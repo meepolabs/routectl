@@ -26,6 +26,11 @@ pub const SCHEMA_VERSION: u32 = 1;
 /// before expiry on a healthy network.
 pub(crate) const REFRESH_LEAD_SECS: u64 = 300;
 
+/// The least time a stored token must have left to be sent when it could not
+/// be renewed ahead of its expiry: enough for the request to reach the
+/// upstream first.
+const SEND_MARGIN_SECS: u64 = 10;
+
 /// The life of a token whose own life is unknown. Long enough that a working
 /// login is not renewed for every request; bounded, because an upstream that
 /// answers an expired token with something other than a 401 would otherwise
@@ -258,6 +263,12 @@ impl TokenRecord {
     pub const fn is_due(&self, now_unix: u64) -> bool {
         let left = self.expiry().saturating_sub(now_unix);
         left < REFRESH_LEAD_SECS && left * 2 < self.life()
+    }
+
+    /// Whether a request can still go out with the access token although it
+    /// was not renewed when it was due.
+    pub(crate) const fn outlives_a_send(&self, now_unix: u64) -> bool {
+        self.expiry().saturating_sub(now_unix) >= SEND_MARGIN_SECS
     }
 
     /// True when this seat can serve or renew a request without a fresh

@@ -962,3 +962,6 @@ async fn a_newer_login_rejected_like_the_old_one_is_renewed_once_its_reload_has_
 
 #[path = "reload_client_left_tests.rs"]
 mod client_left;
+
+#[path = "reload_unrenewed_login_tests.rs"]
+mod unrenewed;

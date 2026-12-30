@@ -217,6 +217,9 @@ impl OAuthFlow for CountingFlow {
             }
             minted @ ScriptedRefresh::MintPair { .. } => minted.to_result(),
             ScriptedRefresh::RefreshExpired => Err(OAuthError::RefreshExpired("anthropic".into())),
+            ScriptedRefresh::NoToken => Err(OAuthError::TokenEndpoint(
+                "token response missing access_token".into(),
+            )),
             ScriptedRefresh::Transient => {
                 Err(OAuthError::Network("simulated upstream outage".into()))
             }
@@ -255,7 +258,7 @@ pub(super) async fn open_with_flow_and_reload_gate<P: Into<PathBuf>>(
     OAuthStore {
         inner: Arc::new(Inner {
             path,
-            file: RwLock::new(TokenCache::new(cf)),
+            file: Arc::new(RwLock::new(TokenCache::new(cf))),
             load_error: std::sync::RwLock::new(None),
             http,
             refresh_locks: std::sync::Mutex::new(BTreeMap::new()),
@@ -320,14 +323,15 @@ pub(super) fn write_creds_0600(path: &Path, bytes: &[u8]) {
     }
 }
 
-/// Helper: seed a near-expiry record on disk, then open a store whose
-/// refresh path is the injected counting fake. Returns the store.
+/// Helper: seed a record on disk whose token is too close to its expiry to
+/// be sent, then open a store whose refresh path is the injected counting
+/// fake. Returns the store.
 pub(super) async fn seed_near_expiry_with_flow(
     path: &std::path::Path,
     flow: Arc<dyn OAuthFlow>,
 ) -> OAuthStore {
     let seed = OAuthStore::open(path).await.unwrap();
-    seed.write_record("anthropic", rec_at(unix_now() + 10))
+    seed.write_record("anthropic", rec_at(unix_now() + 5))
         .await
         .unwrap();
     drop(seed);

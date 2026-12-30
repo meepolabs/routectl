@@ -110,37 +110,6 @@ fn answered_after_the_deadline_cases() -> Vec<Case> {
         .collect()
 }
 
-/// The token call gets no answer within its own 30 s. Three requests come
-/// meanwhile and end at their deadline; the 4th comes during the pause that
-/// the call leaves behind.
-fn never_answered_cases() -> Vec<Case> {
-    let row = Row {
-        stored: DUE,
-        endpoint: Endpoint::Answers(503),
-        rejects: Rejects::Nothing,
-        traffic: Traffic::Spaced {
-            requests: 4,
-            gap_ms: 10_400,
-        },
-        end: End::Failing,
-        ..ROW
-    };
-    whole_and_streamed(row, &limits([1, 1], 1))
-        .map(|case| Case {
-            timing: Timing {
-                token_delay: Duration::from_secs(30),
-                attempts: Some(Attempts {
-                    count: 2,
-                    deadline_ms: 300,
-                    backoff_ms: 10,
-                }),
-                ..TIMING
-            },
-            ..case
-        })
-        .to_vec()
-}
-
 #[tokio::test(start_paused = true)]
 #[serial_test::serial]
 async fn a_healthy_login_serves_everyone_who_stays_when_clients_leave_its_renewal() {
@@ -159,8 +128,49 @@ async fn a_retry_is_served_by_the_token_call_its_first_attempt_did_not_wait_for(
     assert_cases(answered_after_the_deadline_cases(), Clock::Held).await;
 }
 
+/// The token call gets no answer within its own 30 s. Two requests come
+/// meanwhile and end at their deadline, too few to open the breaker. The third
+/// comes during the pause that the call leaves behind and is served with the
+/// stored token.
 #[tokio::test(start_paused = true)]
 #[serial_test::serial]
-async fn a_token_call_without_an_answer_outlasts_every_deadline_and_leaves_its_pause() {
-    assert_cases(never_answered_cases(), Clock::Held).await;
+async fn a_token_call_without_an_answer_leaves_a_pause_in_which_the_stored_token_serves() {
+    let dir = tempfile::tempdir().unwrap();
+    let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", dir.path());
+    for streamed in [false, true] {
+        // Arrange
+        let row = Row {
+            stored: DUE,
+            endpoint: Endpoint::Answers(503),
+            rejects: Rejects::Nothing,
+            ..ROW
+        };
+        let timing = Timing {
+            token_delay: Duration::from_secs(30),
+            attempts: Some(Attempts {
+                count: 2,
+                deadline_ms: 300,
+                backoff_ms: 10,
+            }),
+            ..TIMING
+        };
+        let rig = Rig::timed(timing, &row, Clock::Held).await;
+        let traffic = Traffic::Spaced {
+            requests: 3,
+            gap_ms: 15_500,
+        };
+
+        // Act
+        let answers = traffic.run(&rig, row.model, streamed).await;
+
+        // Assert
+        assert!(!rig.world.wire.is_stuck(), "the clock was held");
+        let served: Vec<_> = answers
+            .iter()
+            .map(|answer| answer.as_deref() == Some("served"))
+            .collect();
+        assert_eq!(served, [false, false, true], "{answers:?}");
+        let calls = rig.world.token_calls.load(Ordering::SeqCst);
+        assert_eq!(calls, 1, "streamed {streamed}");
+    }
 }

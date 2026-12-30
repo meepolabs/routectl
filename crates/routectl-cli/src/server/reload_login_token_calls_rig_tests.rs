@@ -33,7 +33,11 @@ pub(super) enum Endpoint {
     Mints,
     /// Renews the stored access token itself, with a new refresh token.
     MintsTheSameToken,
+    /// Renews the login, whose file cannot be written.
+    MintsUnsaved,
     Answers(u16),
+    AnswersWithoutToken,
+    Unreachable,
     /// Refuses the refresh token itself.
     Refuses,
 }
@@ -66,6 +70,8 @@ pub(super) enum End {
 pub(super) enum Event {
     /// This many seconds of the stored token's life pass.
     Ages(u64),
+    /// The same, and the credentials file can be written again.
+    AgesAndCanBeSaved(u64),
     /// Another client that shares the login renews it and writes the file;
     /// the reload follows after `reload_after`.
     RotatedElsewhere { reload_after: Duration },
@@ -108,8 +114,10 @@ impl World {
     fn renew(&self, spent: &str) -> ScriptedRefresh {
         match self.endpoint {
             Endpoint::Answers(status) => return ScriptedRefresh::TokenEndpoint(status),
+            Endpoint::AnswersWithoutToken => return ScriptedRefresh::NoToken,
+            Endpoint::Unreachable => return ScriptedRefresh::Transient,
             Endpoint::Refuses => return ScriptedRefresh::RefreshExpired,
-            Endpoint::Mints | Endpoint::MintsTheSameToken => {}
+            Endpoint::Mints | Endpoint::MintsTheSameToken | Endpoint::MintsUnsaved => {}
         }
         let mut minted = self.minted.lock().unwrap();
         let mut unspent = self.unspent.lock().unwrap();
@@ -556,7 +564,8 @@ impl Rig {
             clock: OnceLock::new(),
             first_answer_after: Mutex::default(),
             wire: Arc::default(),
-            written: (clock == Clock::Held).then(|| tx.clone()),
+            written: (clock == Clock::Held && !matches!(row.endpoint, Endpoint::MintsUnsaved))
+                .then(|| tx.clone()),
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let server = format!("http://{}", listener.local_addr().unwrap());
@@ -596,6 +605,10 @@ impl Rig {
             .unwrap();
         let swap = Arc::new(ArcSwap::from_pointee(router));
         row.stored.write(&creds);
+        if matches!(row.endpoint, Endpoint::MintsUnsaved) {
+            // The lock file of a write cannot be opened.
+            std::fs::create_dir(creds.with_file_name("credentials.json.lock")).unwrap();
+        }
         oauth.reload_from_disk().await.unwrap();
         oauth.require_request_record_for_tests();
 
@@ -657,6 +670,11 @@ impl Rig {
     pub(super) async fn happen(&self, event: Event) {
         match event {
             Event::Ages(seconds) => self.age(seconds).await,
+            Event::AgesAndCanBeSaved(seconds) => {
+                let lock = self.creds.with_file_name("credentials.json.lock");
+                std::fs::remove_dir(lock).unwrap();
+                self.age(seconds).await;
+            }
             Event::RotatedElsewhere { .. } | Event::RotatedAndRebuilt => {
                 *self.world.unspent.lock().unwrap() = "rt-shared".into();
                 self.edit_login(|login| {

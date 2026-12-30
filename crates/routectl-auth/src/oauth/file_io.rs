@@ -27,9 +27,10 @@
 //!
 //! Lock ordering (see [`update_under_lock`]; never violated): per-seat
 //! async refresh mutex -> network I/O (the refresh POST, OUTSIDE all file
-//! locks) -> in-process `RwLock` write guard (owned by `OAuthStore`) ->
+//! locks) -> in-process `RwLock` write guard (of `OAuthStore`'s cache) ->
 //! cross-process advisory flock (owned here). Every credential mutation
-//! acquires them in that order.
+//! acquires them in that order, and holds the write guard only for one try
+//! of the flock at a time.
 //!
 //! Non-goal (settled): the merge targets a LOCAL-DISK SINGLE-HOST
 //! deployment -- the daemon and the CLI on one box are the only concurrent
@@ -44,7 +45,11 @@
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+use tokio::runtime::Handle;
+use tokio::sync::{OwnedRwLockWriteGuard, RwLock};
 
 use crate::oauth::types::{CredentialsFile, SCHEMA_VERSION};
 use crate::oauth::{OAuthError, OAuthResult};
@@ -209,11 +214,15 @@ const LOCK_RETRY_PAUSE: Duration = Duration::from_millis(20);
 /// One `spawn_blocking` performs, in order:
 ///   1. Ensure the parent directory exists (`0o700`) so the sibling lock
 ///      file can be created on a first-ever write.
-///   2. Open the sibling lock file and acquire its advisory WRITE guard.
-///      The critical section is commit-only and short, so a holder that
-///      keeps the lock past `lock_wait` hangs or is suspended: the update
-///      then fails with [`OAuthError::Locked`] and has written nothing. A
-///      wait past [`LOCK_WAIT_LOG_THRESHOLD`] is logged.
+///   2. Open the sibling lock file and try to acquire its advisory WRITE
+///      guard, each time under the write guard of `cache`, which is free
+///      between two tries: whoever reads the cache never waits for another
+///      process. `may_write` can end the update before each try, and
+///      `on_locked` runs after each one that found the lock held. The
+///      critical section is commit-only and short, so a holder that keeps
+///      the lock past `lock_wait`, counted from the call, hangs or is
+///      suspended: the update then fails with [`OAuthError::Locked`] and has
+///      written nothing. A wait past [`LOCK_WAIT_LOG_THRESHOLD`] is logged.
 ///   3. Re-read the file from disk applying the SAME validation as
 ///      [`load`] (TOCTOU-safe open + perms + parse + schema check; empty
 ///      on NotFound). A corrupt / wrong-schema disk-fresh state ABORTS the
@@ -222,17 +231,17 @@ const LOCK_RETRY_PAUSE: Duration = Duration::from_millis(20);
 ///   4. Run `mutate` against the disk-fresh [`CredentialsFile`]. On
 ///      [`WriteDirective::Write`], serialize and `write_0600_atomic`; on
 ///      [`WriteDirective::Skip`], write nothing.
-///   5. Return the (possibly mutated) disk-fresh file plus the closure's
-///      report. The caller commits the returned file to its in-memory
-///      cache -- never a stale clone. The lock releases on drop.
+///   5. Return the write guard of `cache`, the (possibly mutated) disk-fresh
+///      file and the closure's report. The caller commits the returned file
+///      to its in-memory cache under that guard, never a stale clone. The
+///      lock releases on drop.
 ///
 /// # Lock ordering (never violated)
 ///
 /// per-seat async refresh mutex -> network I/O (refresh POST, OUTSIDE all
-/// file locks) -> in-process `RwLock` write guard (held by the `OAuthStore`
-/// caller across this call) -> the cross-process flock acquired here. The
-/// lock is held for the re-read + commit ONLY; no network I/O or
-/// interactive prompt ever runs under it.
+/// file locks) -> in-process write guard of `cache` -> the cross-process
+/// flock, both acquired here. The flock is held for the re-read + commit
+/// ONLY; no network I/O or interactive prompt ever runs under it.
 ///
 /// # On-disk naming convention (permanent)
 ///
@@ -247,84 +256,100 @@ const LOCK_RETRY_PAUSE: Duration = Duration::from_millis(20);
 ///
 /// Local-disk single-host only (see the module doc). No network-filesystem
 /// merge layer.
-pub async fn update_under_lock<F, R>(
+pub async fn update_under_lock<C, F, R>(
     path: &Path,
     lock_wait: Duration,
+    cache: &Arc<RwLock<C>>,
+    may_write: impl Fn() -> OAuthResult<()> + Send + 'static,
+    on_locked: impl Fn() + Send + 'static,
     mutate: F,
-) -> OAuthResult<(CredentialsFile, R)>
+) -> OAuthResult<(OwnedRwLockWriteGuard<C>, CredentialsFile, R)>
 where
+    C: Send + Sync + 'static,
     F: FnOnce(&mut CredentialsFile) -> Mutation<R> + Send + 'static,
     R: Send + 'static,
 {
-    let path_owned = path.to_path_buf();
+    let path = path.to_path_buf();
+    let cache = cache.clone();
+    let started = Instant::now();
+    let runtime = Handle::current();
 
-    tokio::task::spawn_blocking(move || update_under_lock_blocking(&path_owned, lock_wait, mutate))
-        .await
-        .map_err(|e| OAuthError::Internal(format!("update task failed: {e}")))?
+    tokio::task::spawn_blocking(move || {
+        let mut lock = fd_lock::RwLock::new(open_lock_of(&path)?);
+        loop {
+            let guard = runtime.block_on(cache.clone().write_owned());
+            may_write()?;
+            match lock.try_write() {
+                Ok(_held) => {
+                    log_long_wait(started.elapsed());
+                    let (fresh, report) = rewrite_locked(&path, mutate)?;
+                    return Ok((guard, fresh, report));
+                }
+                Err(e) if e.kind() == ErrorKind::WouldBlock => on_locked(),
+                Err(e) => {
+                    return Err(OAuthError::Io(format!(
+                        "acquire credentials write lock: {e}"
+                    )));
+                }
+            }
+            drop(guard);
+            let left = lock_wait.saturating_sub(started.elapsed());
+            if left.is_zero() {
+                return Err(OAuthError::Locked);
+            }
+            std::thread::sleep(left.min(LOCK_RETRY_PAUSE));
+        }
+    })
+    .await
+    .map_err(|e| OAuthError::Internal(format!("update task failed: {e}")))?
 }
 
-/// Blocking core of [`update_under_lock`]: parent-dir ensure, flock
-/// acquire, re-read, mutate, conditional atomic write. Runs entirely
-/// inside one `spawn_blocking` so the advisory lock (an OS fd guard) is
-/// held on a single thread for its whole lifetime.
-fn update_under_lock_blocking<F, R>(
-    path: &Path,
-    lock_wait: Duration,
-    mutate: F,
-) -> OAuthResult<(CredentialsFile, R)>
-where
-    F: FnOnce(&mut CredentialsFile) -> Mutation<R>,
-{
-    let display = path.display().to_string();
-
-    // Step 1: the sibling lock file lives next to the credentials file, so
-    // the parent directory must exist before we can create it -- the very
-    // first login writes into a not-yet-created config dir. The Write path
-    // below repeats this ensure inside write_0600_atomic by design: the
-    // ensure is idempotent, and the Skip path (no write) still needs the
-    // parent here for the lock file, so this call is not redundant.
-    let parent = path
-        .parent()
-        .ok_or_else(|| OAuthError::Io(format!("path has no parent directory: {display}")))?;
+/// Open the lock file beside `path`, whose directory the first login has yet
+/// to create.
+fn open_lock_of(path: &Path) -> OAuthResult<std::fs::File> {
+    let parent = path.parent().ok_or_else(|| {
+        OAuthError::Io(format!("path has no parent directory: {}", path.display()))
+    })?;
     crate::atomic_write::ensure_dir_0700(parent).map_err(OAuthError::Io)?;
+    open_lock_file(&lock_path_for(path))
+        .map_err(|e| OAuthError::Io(format!("open credentials lock file: {e}")))
+}
 
-    // Step 2: acquire the cross-process advisory write lock. Do not name the
-    // path in the log -- it embeds the operator's home directory.
-    let lock_path = lock_path_for(path);
-    let lock_file = open_lock_file(&lock_path)
-        .map_err(|e| OAuthError::Io(format!("open credentials lock file: {e}")))?;
-    let mut file_lock = fd_lock::RwLock::new(lock_file);
-    let wait_start = Instant::now();
-    let _guard = loop {
-        match file_lock.try_write() {
-            Ok(guard) => break guard,
-            Err(e) if e.kind() == ErrorKind::WouldBlock => {
-                let left = lock_wait.saturating_sub(wait_start.elapsed());
-                if left.is_zero() {
-                    return Err(OAuthError::Locked);
-                }
-                std::thread::sleep(left.min(LOCK_RETRY_PAUSE));
-            }
-            Err(e) => {
-                return Err(OAuthError::Io(format!(
-                    "acquire credentials write lock: {e}"
-                )));
-            }
-        }
-    };
-    let waited = wait_start.elapsed();
+/// [`load`] under the write guard of `cache`, which is returned with the file.
+/// Whoever takes that guard and then waits for a blocking thread could wait for
+/// one that an [`update_under_lock`] keeps while it waits for the guard, so the
+/// guard is taken on the thread that reads.
+pub async fn load_for_cache<C: Send + Sync + 'static>(
+    path: &Path,
+    cache: &Arc<RwLock<C>>,
+) -> OAuthResult<(OwnedRwLockWriteGuard<C>, CredentialsFile)> {
+    let path = path.to_path_buf();
+    let cache = cache.clone();
+    let runtime = Handle::current();
+    tokio::task::spawn_blocking(move || {
+        let guard = runtime.block_on(cache.write_owned());
+        load_blocking(&path).map(|file| (guard, file))
+    })
+    .await
+    .map_err(|e| OAuthError::Internal(format!("load task failed: {e}")))?
+}
+
+/// The path stays out of the log: it embeds the operator's home directory.
+fn log_long_wait(waited: Duration) {
     if waited >= LOCK_WAIT_LOG_THRESHOLD {
         tracing::debug!(
             waited_ms = waited.as_millis() as u64,
             "waited on cross-process credentials write lock"
         );
     }
+}
 
-    // Step 3: re-read the disk-fresh state under the lock. A corrupt /
-    // wrong-schema file aborts rather than being overwritten.
+/// Steps 3 and 4 of [`update_under_lock`], under the lock.
+fn rewrite_locked<F, R>(path: &Path, mutate: F) -> OAuthResult<(CredentialsFile, R)>
+where
+    F: FnOnce(&mut CredentialsFile) -> Mutation<R>,
+{
     let mut fresh = load_blocking(path)?;
-
-    // Step 4: apply the one-seat mutation and conditionally persist.
     let Mutation { directive, report } = mutate(&mut fresh);
     match directive {
         WriteDirective::Write => {
@@ -334,10 +359,6 @@ where
         }
         WriteDirective::Skip => {}
     }
-
-    // Step 5: hand the merged disk-fresh file back so the caller replaces
-    // its in-memory cache with it (never a stale clone). Lock releases when
-    // `_guard` drops at end of scope.
     Ok((fresh, report))
 }
 
@@ -387,13 +408,30 @@ mod tests {
         }
     }
 
+    /// [`update_under_lock`] for a caller that caches nothing.
+    async fn update<R: Send + 'static>(
+        path: &Path,
+        mutate: impl FnOnce(&mut CredentialsFile) -> Mutation<R> + Send + 'static,
+    ) -> OAuthResult<(CredentialsFile, R)> {
+        update_under_lock(
+            path,
+            LOCK_WAIT_LIMIT,
+            &Arc::default(),
+            || Ok(()),
+            || {},
+            mutate,
+        )
+        .await
+        .map(|(_, file, report): (OwnedRwLockWriteGuard<()>, _, _)| (file, report))
+    }
+
     /// Write `cf` to `path` through the live locked write path, replacing
     /// whatever disk-fresh state is present. Test convenience mirroring the
     /// production single-seat writers, which all commit through
     /// `update_under_lock`.
     async fn write_all(path: &Path, cf: &CredentialsFile) {
         let cf = cf.clone();
-        update_under_lock(path, LOCK_WAIT_LIMIT, move |disk| {
+        update(path, move |disk| {
             *disk = cf;
             Mutation {
                 directive: WriteDirective::Write,
@@ -554,7 +592,7 @@ mod tests {
         let path = dir.path().join("credentials.json");
 
         // Seed seat A on disk.
-        update_under_lock(&path, LOCK_WAIT_LIMIT, |cf| {
+        update(&path, |cf| {
             cf.upsert("anthropic", rec());
             Mutation {
                 directive: WriteDirective::Write,
@@ -566,7 +604,7 @@ mod tests {
 
         // A caller that never read seat A upserts only seat B. Because the
         // closure receives the disk-fresh state, A survives.
-        let (merged, ()) = update_under_lock(&path, LOCK_WAIT_LIMIT, |cf| {
+        let (merged, ()) = update(&path, |cf| {
             cf.upsert("codex", rec());
             Mutation {
                 directive: WriteDirective::Write,
@@ -599,7 +637,7 @@ mod tests {
         }
         let before = std::fs::read(&path).unwrap();
 
-        let err = update_under_lock(&path, LOCK_WAIT_LIMIT, |cf| {
+        let err = update(&path, |cf| {
             cf.upsert("anthropic", rec());
             Mutation {
                 directive: WriteDirective::Write,
@@ -632,7 +670,7 @@ mod tests {
         write_all(&path, &seeded).await;
         let before = std::fs::read(&path).unwrap();
 
-        let (merged, report) = update_under_lock(&path, LOCK_WAIT_LIMIT, |_cf| Mutation {
+        let (merged, report) = update(&path, |_cf| Mutation {
             directive: WriteDirective::Skip,
             report: 7_u32,
         })

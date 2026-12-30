@@ -42,6 +42,8 @@ pub enum ScriptedRefresh {
     },
     /// The identity provider refuses the refresh token itself.
     RefreshExpired,
+    /// The token endpoint answers without an access token.
+    NoToken,
     /// The POST fails at the transport layer (connection reset, DNS).
     Transient,
     /// The token endpoint answers with this HTTP status, formatted the way
@@ -70,6 +72,9 @@ impl ScriptedRefresh {
                 Ok(record)
             }
             Self::RefreshExpired => Err(OAuthError::RefreshExpired("scripted".into())),
+            Self::NoToken => Err(OAuthError::TokenEndpoint(
+                "token response missing access_token".into(),
+            )),
             Self::Transient => Err(OAuthError::Network("scripted upstream outage".into())),
             Self::TokenEndpoint(status) => Err(OAuthError::TokenEndpoint(format!(
                 "{status} https://idp.example/token"
@@ -195,7 +200,7 @@ impl OAuthStore {
         Ok(Self {
             inner: Arc::new(Inner {
                 path,
-                file: RwLock::new(TokenCache::new(cf)),
+                file: Arc::new(RwLock::new(TokenCache::new(cf))),
                 load_error: std::sync::RwLock::new(None),
                 http,
                 refresh_locks: std::sync::Mutex::new(BTreeMap::new()),

@@ -734,6 +734,18 @@ standalone release tags; their changes are folded into the 0.4.0 and
   one renewal, or its final refusal, and a late rejection of an old token no longer renews the new login again or sets
   it aside. A renewed token that is rejected before it has served any request is not renewed again for a minute.
   Breaking for Rust users: `on_auth_failure` of `Provider`, `TokenSource` and `SecretStore` returns an `AuthRecovery`.
+- **A login keeps working until its token expires when the early renewal fails.** routectl renews a stored login's token
+  before it expires. When that failed without the provider refusing the login (no connection, a timeout, an error status,
+  an answer without a token, or a credentials file that could not be written), requests on the login failed although the
+  stored token still worked. They now go out with it while it has at least 10 seconds left, and a routectl that starts
+  or reloads in such a moment keeps the login in service. Every such failure now starts the pause of 5 to 60 seconds
+  before the next try; some started none, so each request asked the provider again. After a renewed login could not be
+  written, the stored token is used until it runs out before routectl asks again, since a refresh token may work only
+  once. A final refusal and an expired token are handled as before.
+- **A locked credentials file no longer holds up other logins.** While another routectl process kept `credentials.json`
+  locked, requests on every login waited with the one being written, the background check stopped at it, and a start or
+  reload waited without end. Requests on other logins now go on at once, one whose own token still works does too, and
+  the check, a start and a reload wait 5 seconds at most for each such login. It comes back once it is saved.
 - **A login is no longer lost when the client leaves while its token is renewed.** When a client disconnected, or the
   request ran into `request_timeout_ms` or `stream_first_byte_timeout_ms`, routectl dropped the renewal with the
   request. A new token the provider had already issued was never stored, and where a refresh token works only once, the

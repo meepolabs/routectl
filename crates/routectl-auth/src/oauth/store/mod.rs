@@ -7,7 +7,7 @@
 //! body POSTs through the per-provider `OAuthFlow::refresh_token`,
 //! double-checks under a per-provider mutex so concurrent callers do
 //! not stampede the token endpoint, and persists every mutation through
-//! `file_io::update_under_lock`: take the in-process write guard, re-read
+//! `file_io::update_under_lock`: under the in-process write guard, re-read
 //! the disk-fresh state under a cross-process advisory lock, merge the
 //! one-seat change, atomic-write, then commit the returned merged file to
 //! the cache. Re-reading under the lock is what stops a stale cache from
@@ -37,7 +37,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use tokio::sync::{Mutex as AsyncMutex, RwLock};
+use tokio::sync::{Mutex as AsyncMutex, OwnedRwLockWriteGuard, RwLock, watch};
 
 use crate::oauth::file_io;
 use crate::oauth::types::{CredentialsFile, SecretToken, TokenRecord};
@@ -147,7 +147,7 @@ pub struct OAuthStore {
 
 struct Inner {
     path: PathBuf,
-    file: RwLock<TokenCache>,
+    file: Arc<RwLock<TokenCache>>,
     /// Sanitized degrade cause, `Some` when this store was opened over a
     /// credentials file that failed to load (`open_or_degraded`). While
     /// `Some`, every request surfaces this cause instead of resolving and
@@ -182,7 +182,7 @@ struct Inner {
     /// (refresh contention is cents-per-day either way). The map itself
     /// is guarded by a sync `std::sync::Mutex` because get-or-insert is
     /// a tiny CPU-only critical section.
-    refresh_locks: std::sync::Mutex<BTreeMap<String, Arc<AsyncMutex<()>>>>,
+    refresh_locks: std::sync::Mutex<BTreeMap<String, Arc<SeatRefresh>>>,
     /// Monotonic counter bumped by every successful `reload_from_disk`
     /// call (under the file `RwLock` write guard), so a reader holding the
     /// read guard sees a value that matches the cache it reads. It counts
@@ -238,6 +238,33 @@ struct Inner {
     reload_read_gate: Option<Arc<test_support::ParkGate>>,
 }
 
+/// The renewals of one seat.
+#[derive(Default)]
+struct SeatRefresh {
+    lock: Arc<AsyncMutex<()>>,
+    /// The renewed token that waits for the locked credentials file, if one
+    /// does. Its renewal holds `lock` meanwhile.
+    waiting_save: watch::Sender<Option<WaitingSave>>,
+}
+
+impl SeatRefresh {
+    /// Whether `token` was rejected and the one that replaces it waits to be
+    /// saved.
+    fn is_successor_of_rejected_waiting(&self, token: &Arc<IssuedToken>) -> bool {
+        let waiting = self.waiting_save.borrow();
+        let is_replaced_by_it = |waiting: &WaitingSave| Arc::ptr_eq(&waiting.replaces, token);
+        token.is_rejected() && waiting.as_ref().is_some_and(is_replaced_by_it)
+    }
+}
+
+#[derive(Clone)]
+struct WaitingSave {
+    /// The token it replaces.
+    replaces: Arc<IssuedToken>,
+    /// It has waited for as long as one update of the file does.
+    is_overdue: bool,
+}
+
 /// A stored record and what the store remembers about its access token.
 type Login = (TokenRecord, Arc<IssuedToken>);
 
@@ -255,7 +282,7 @@ struct SeatCooldown {
     /// per suppressed attempt.
     suppressed: u64,
     /// Class-only last transient failure reason (e.g. `"token_endpoint
-    /// 503"` / `"network"`, never a URL). Kept for the recovery/entry
+    /// 503"` / `"network"`, never a URL or a path). Kept for the recovery/entry
     /// observability only.
     last_error: String,
 }
@@ -288,7 +315,7 @@ impl OAuthStore {
         Ok(Self {
             inner: Arc::new(Inner {
                 path,
-                file: RwLock::new(TokenCache::new(cf)),
+                file: Arc::new(RwLock::new(TokenCache::new(cf))),
                 load_error: std::sync::RwLock::new(None),
                 http,
                 refresh_locks: std::sync::Mutex::new(BTreeMap::new()),
@@ -327,7 +354,7 @@ impl OAuthStore {
         Ok(Self {
             inner: Arc::new(Inner {
                 path,
-                file: RwLock::new(TokenCache::new(cf)),
+                file: Arc::new(RwLock::new(TokenCache::new(cf))),
                 load_error: std::sync::RwLock::new(load_error),
                 http,
                 refresh_locks: std::sync::Mutex::new(BTreeMap::new()),
@@ -421,13 +448,33 @@ impl OAuthStore {
             .clone()
     }
 
-    /// [`file_io::update_under_lock`] on this store's file.
-    async fn update_file<F, R>(&self, mutate: F) -> OAuthResult<(CredentialsFile, R)>
+    /// [`file_io::update_under_lock`] on this store's file. The caller caches
+    /// the file it gets under the guard it gets. A degraded store writes
+    /// nothing, also when it became one while the update waited.
+    async fn update_file<F, R>(
+        &self,
+        on_locked: impl Fn() + Send + 'static,
+        mutate: F,
+    ) -> OAuthResult<(OwnedRwLockWriteGuard<TokenCache>, CredentialsFile, R)>
     where
         F: FnOnce(&mut CredentialsFile) -> file_io::Mutation<R> + Send + 'static,
         R: Send + 'static,
     {
-        file_io::update_under_lock(&self.inner.path, self.lock_wait(), mutate).await
+        let store = self.clone();
+        let may_write = move || match store.load_error_cause() {
+            Some(cause) => Err(OAuthError::Degraded(cause)),
+            None => Ok(()),
+        };
+        let inner = &self.inner;
+        file_io::update_under_lock(
+            &inner.path,
+            self.lock_wait(),
+            &inner.file,
+            may_write,
+            on_locked,
+            mutate,
+        )
+        .await
     }
 
     fn lock_wait(&self) -> std::time::Duration {

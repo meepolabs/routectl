@@ -7220,7 +7220,24 @@ stands. So it does for a newer login from the credentials file, until
 routectl has reloaded that file. A refresh that has begun is finished and
 stored even when the client disconnects or the request's own timeout ends
 first. Other requests on that login wait for it, and its call to the
-provider ends after 30 seconds at most. A stored login with no refresh token
+provider ends after 30 seconds at most.
+
+A refresh ahead of expiry can fail without the provider refusing the login:
+no connection, a timeout, an error status, an answer without a token, or a
+`credentials.json` that cannot be written. The request then goes out with the
+stored token while that has at least 10 seconds left. After each such failure
+routectl waits before it tries again, 5 seconds at first and up to a minute;
+requests go out with the stored token meanwhile. A new login stored during a
+failed refresh does not have to wait: if the provider rejects it as well, or it
+comes due, it gets one refresh of its own. Requests also go out with the stored
+token while a refreshed login waits for a locked `credentials.json`, unless the
+provider rejected that token and it has served no request since; then they wait
+for the new one. After a refreshed login could not be written at all, routectl
+refreshes again only once the stored token has less than 10 seconds left or is
+rejected, because the refresh token may work only once. A token with less time
+left is not sent, and the request fails with the refresh.
+
+A stored login with no refresh token
 cannot be refreshed. A login whose rejection stands and which the
 upstream names invalid is set aside (`account_parked`) and tested again
 after an hour or when its login changes. A 401 that persists, or a
@@ -7250,9 +7267,13 @@ live one hour from its issue. Otherwise the check sends nothing.
   seat unusable at once: every model on it answers `credential_unusable` and is
   skipped. It rejoins after `routectl login <provider> [--label <label>]`, with
   no restart. Until then the driver does not retry it.
-- Network errors, 429 and 5xx keep the seat in service until its access token
-  actually expires; then it is marked `expired` until a later refresh succeeds
-  or a later check finds the token renewed, by a request for example.
+- Any other failure (a network error, an error status that is no refusal, a
+  login that could not be saved) keeps the seat in service until its access
+  token actually expires; then it is marked `expired` until a later refresh
+  succeeds or a later check finds the token renewed, by a request for example.
+- A refreshed login that waits because another routectl process keeps
+  `credentials.json` locked is not marked, even when its old token has expired.
+  The check waits for it for 5 seconds at most and goes on to the next login.
 - A revocation is only seen when a refresh is attempted, so it can surface up to
   one access-token lifetime after it happened.
 - The driver's health (running, last sweep, last sweep with no failure, sweep
@@ -8102,7 +8123,9 @@ routectl's own token refresh writes the rotated record and then updates
 its in-memory copy to match, so the reload that write triggers sees no
 changed seat and does not rebuild for a seat that was built.
 
-A seat kept as a placeholder because its token had expired and could not be
+A login whose token is due for a refresh that fails at startup is built as
+usual while that token has at least 10 seconds left. A seat kept as a
+placeholder because its token had expired and could not be
 refreshed at startup, for instance on a machine that starts before its
 network is up, comes back on its own: once the
 [background refresh](#background-refresh-of-managed-logins) has renewed the

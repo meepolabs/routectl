@@ -374,12 +374,37 @@ fn emit_activation_delta(
 
 /// Drain `ReloadRequest`s, each to completion before the next is read so
 /// a Router swap and a credentials reload do not interleave.
+///
+/// Runs once the file watch is set up. The watch reports only what is written
+/// from then on, so a login that the first build gave up and that was saved
+/// before is looked for here. That needs no read of the file, which would also
+/// end every login's refresh pause.
 async fn run_reload_coordinator(
     mut current_config: Arc<Config>,
     ctx: ReloadContext,
     mut reload_rx: mpsc::Receiver<ReloadRequest>,
     mut shutdown: watch::Receiver<()>,
 ) {
+    if let Some(store) = &ctx.oauth_store
+        && !ready_placeholders(store, &ctx.router_swap.load_full())
+            .await
+            .is_empty()
+    {
+        let stored = store.credential_keys().await;
+        apply_stored_logins(
+            store,
+            &current_config,
+            ctx.secrets.clone(),
+            &ctx.router_swap,
+            &ctx.activation_swap,
+            StoredSeats {
+                before: stored.clone(),
+                after: stored,
+                changed: std::collections::BTreeSet::new(),
+            },
+        )
+        .await;
+    }
     loop {
         tokio::select! {
             _ = shutdown.changed() => return,
@@ -387,14 +412,7 @@ async fn run_reload_coordinator(
                 let Some(req) = req else { return; };
                 match req {
                     ReloadRequest::Credentials => {
-                        handle_credentials_reload(
-                            &ctx.oauth_store,
-                            &current_config,
-                            ctx.secrets.clone(),
-                            &ctx.router_swap,
-                            &ctx.activation_swap,
-                        )
-                        .await;
+                        reload_credentials(&ctx, &current_config).await;
                     }
                     ReloadRequest::Config => {
                         apply_config_reload(&ctx, &mut current_config, &mut shutdown).await;
@@ -403,6 +421,17 @@ async fn run_reload_coordinator(
             }
         }
     }
+}
+
+async fn reload_credentials(ctx: &ReloadContext, current_config: &Arc<Config>) {
+    handle_credentials_reload(
+        &ctx.oauth_store,
+        current_config,
+        ctx.secrets.clone(),
+        &ctx.router_swap,
+        &ctx.activation_swap,
+    )
+    .await;
 }
 
 /// Run one config reload and record its outcome on the daemon meta: an
@@ -492,6 +521,43 @@ pub(super) async fn handle_credentials_reload(
         path = %store.path().display(),
         "credentials reloaded from disk",
     );
+    apply_stored_logins(
+        store,
+        current_config,
+        secrets,
+        router_swap,
+        activation_swap,
+        StoredSeats {
+            before,
+            after: store.credential_keys().await,
+            changed: changed_seats,
+        },
+    )
+    .await;
+}
+
+/// The seats with a stored login before and after a reload, and those whose
+/// record it changed.
+struct StoredSeats {
+    before: std::collections::BTreeSet<String>,
+    after: std::collections::BTreeSet<String>,
+    changed: std::collections::BTreeSet<String>,
+}
+
+/// Bring the live router in line with the logins the store holds now.
+async fn apply_stored_logins(
+    store: &Arc<routectl_auth::OAuthStore>,
+    current_config: &Arc<Config>,
+    secrets: Arc<dyn SecretStore>,
+    router_swap: &Arc<ArcSwap<Router>>,
+    activation_swap: &Arc<ArcSwap<ActivationState>>,
+    seats: StoredSeats,
+) {
+    let StoredSeats {
+        before,
+        after,
+        changed: changed_seats,
+    } = seats;
 
     // The shared token cache already dials each changed seat with its new
     // record, whatever the rebuild below does, so the readings taken under the
@@ -517,7 +583,6 @@ pub(super) async fn handle_credentials_reload(
     // leaves the seat a placeholder, is not repeated at every reload. That
     // rebuild alone takes over what the live router knows of every other pool
     // login: nothing about them changed, and reading one can refresh it.
-    let after = store.credential_keys().await;
     let has_newly_ready_placeholder =
         live.note_ready_placeholders(ready_placeholders(store, &live).await);
     let has_changed_placeholder = changed_seats
@@ -544,7 +609,7 @@ pub(super) async fn handle_credentials_reload(
     // skips the rebuild must still recompute. Runs after `reload_from_disk`
     // so the probe observes the post-reload cache.
     apply_activation(
-        oauth_store,
+        &Some(store.clone()),
         current_config,
         activation_swap,
         ActivationTrigger::CredentialsChange,

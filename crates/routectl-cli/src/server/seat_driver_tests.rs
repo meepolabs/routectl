@@ -1432,3 +1432,106 @@ fn each_driver_health_is_its_own() {
     assert_eq!(meta.usage_poll_driver_health().snapshot().transient, 3);
     assert_eq!(meta.seat_driver_health().snapshot().transient, 1);
 }
+
+#[tokio::test]
+#[serial_test::serial]
+async fn the_driver_renews_a_pool_login_whose_router_was_built_during_an_outage() {
+    // Arrange: building a pool reads each member's credential.
+    let failing = ScriptedRefresh::TokenEndpoint(503);
+    let rig = Rig::new(&[(SEAT_A, "tok-a", due_soon())], failing).await;
+    rig.store.set_cooldown_clock_for_tests(1_000);
+    let pooled = rig_config_text().replace("provider = \"seat_a\"", "provider = \"the-pool\"")
+        + "\n[pools.the-pool]\nmembers = [\"seat_a\"]\n";
+    rig.swap_config(&pooled).await;
+    let login = SecretRef::parse("oauth://anthropic#a").expect("ref");
+    let is_placeholder = rig.swap.load().is_placeholder_account(SEAT_A);
+    let during = rig.store.get(&login).await.ok();
+    rig.sweep().await;
+    let failure = rig.seat_a_failure().map(|failure| failure.token);
+
+    // Act
+    rig.flow
+        .set_script(ScriptedRefresh::Mint("tok-a-new".into()));
+    rig.store.set_cooldown_clock_for_tests(1_005);
+    rig.sweep().await;
+
+    // Assert
+    assert!(!is_placeholder);
+    assert_eq!(during.as_deref(), Some("tok-a"));
+    assert_eq!(failure, Some("transient"), "the failure stays on record");
+    assert!(rig.seat_a_failure().is_none());
+    assert_eq!(rig.flow.post_count(), 2);
+    let renewed = rig.store.get(&login).await.ok();
+    assert_eq!(renewed.as_deref(), Some("tok-a-new"));
+}
+
+/// Longer than two attempts to save, and an attempt.
+const HELD_FOR: Duration = Duration::from_millis(900);
+const ATTEMPT: Duration = Duration::from_millis(300);
+const SEAT_B: &str = "anthropic#b";
+
+/// Another process keeps the credentials file locked. No login can be saved
+/// meanwhile, so the check of each ends with its token call made and the new
+/// token waiting, in one attempt or at once, and none is marked: the renewed
+/// tokens exist and are used once the file is free.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_login_that_waits_to_be_saved_does_not_stop_the_check_of_the_next() {
+    for (case, expires_at, attempts) in [("due", due_soon(), 0), ("expired", expired(), 1)] {
+        // Arrange
+        let mints = ScriptedRefresh::Mint("tok-new".into());
+        let seats = [(SEAT_A, "tok-a", expires_at), (SEAT_B, "tok-b", due_soon())];
+        let rig = Rig::new(&seats, mints).await;
+        let text = rig_config_text()
+            + "\n[providers.seat_b]\nformat = \"anthropic-messages\"\n\
+               base_url = \"https://api.anthropic.com\"\n\
+               credential = \"oauth://anthropic#b\"\nauth = \"bearer\"\n\n\
+               [models.claude-b]\nprovider = \"seat_b\"\nupstream = \"claude-sonnet-4-6\"\n";
+        rig.swap_config(&text).await;
+        rig.store.set_lock_wait_for_tests(ATTEMPT);
+        let lock = std::fs::File::create(rig.creds.with_file_name("credentials.json.lock"))
+            .expect("the lock file");
+        lock.lock().expect("lock");
+        let started = Instant::now();
+
+        // Act
+        let mut sweeps = Vec::new();
+        for _ in 0..2 {
+            let at = Instant::now();
+            let sweep = tokio::time::timeout(HELD_FOR * 3, rig.sweep()).await;
+            assert!(sweep.is_ok(), "{case}: the check waits for the holder");
+            sweeps.push(at.elapsed());
+        }
+        let marks = [rig.unusable("claude-a"), rig.unusable("claude-b")];
+        let failures: Vec<_> = rig.failures().values().map(|f| f.token).collect();
+        let calls = rig.flow.post_count();
+        tokio::time::sleep(HELD_FOR.saturating_sub(started.elapsed())).await;
+        drop(lock);
+        let is_saved = || async {
+            let stored = rig.store.list().await;
+            stored
+                .iter()
+                .all(|(_, login)| login.access_token.expose() == "tok-new")
+        };
+        tokio::time::timeout(HELD_FOR * 5, async {
+            while !is_saved().await {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("both are saved");
+        rig.sweep().await;
+
+        // Assert
+        assert!(
+            sweeps[0] < ATTEMPT * attempts + ATTEMPT / 2,
+            "{case}: {sweeps:?}"
+        );
+        assert!(sweeps[1] < ATTEMPT / 2, "{case}: {sweeps:?}");
+        assert_eq!(calls, 2, "{case}: one for each login");
+        assert_eq!(marks, [None, None], "{case}");
+        assert_eq!(failures, ["transient"; 2], "{case}");
+        assert!(rig.failures().is_empty(), "{case}: nothing is left behind");
+        assert_eq!(rig.flow.post_count(), 2, "{case}");
+    }
+}

@@ -107,11 +107,10 @@ impl OAuthStore {
         if let Some(cause) = self.load_error_cause() {
             return Err(OAuthError::Degraded(cause));
         }
-        let mut guard = self.inner.file.write().await;
         let provider = provider.to_string();
         let project_id = project_id.to_string();
-        let (merged, found) = self
-            .update_file({
+        let (mut guard, merged, found) = self
+            .update_file(|| {}, {
                 let provider = provider.clone();
                 move |cf| match cf.get(&provider).cloned() {
                     Some(mut rec) => {
@@ -166,11 +165,10 @@ impl OAuthStore {
         if let Some(cause) = self.load_error_cause() {
             return Err(OAuthError::Degraded(cause));
         }
-        let mut guard = self.inner.file.write().await;
         let provider = provider.to_string();
         let expected = expected.to_string();
-        let (merged, cleared) = self
-            .update_file({
+        let (mut guard, merged, cleared) = self
+            .update_file(|| {}, {
                 let provider = provider.clone();
                 move |cf| match cf.get(&provider).cloned() {
                     Some(mut rec) if rec.cloud_project_id.as_deref() == Some(expected.as_str()) => {
@@ -197,10 +195,10 @@ impl OAuthStore {
         Ok(cleared)
     }
 
-    /// Persist a token record. Takes the in-process write guard first, then
-    /// merges the one-seat upsert onto the disk-fresh state under the
-    /// cross-process advisory lock (`file_io::update_under_lock`), and
-    /// commits the returned merged file to the in-memory cache. Re-reading
+    /// Persist a token record. Merges the one-seat upsert onto the disk-fresh
+    /// state under the in-process write guard and the cross-process advisory
+    /// lock (`file_io::update_under_lock`), and commits the returned merged
+    /// file to the in-memory cache under that same guard. Re-reading
     /// under the lock is what stops a stale cache from clobbering a seat a
     /// sibling process wrote concurrently; a failed disk write leaves both
     /// halves consistent (the cache is committed only after the write
@@ -212,17 +210,19 @@ impl OAuthStore {
         if let Some(cause) = self.load_error_cause() {
             return Err(OAuthError::Degraded(cause));
         }
-        let mut guard = self.inner.file.write().await;
         let provider = provider.to_string();
         let seat_key = provider.clone();
-        let (merged, ()) = self
-            .update_file(move |cf| {
-                cf.upsert(&provider, rec);
-                file_io::Mutation {
-                    directive: file_io::WriteDirective::Write,
-                    report: (),
-                }
-            })
+        let (mut guard, merged, ()) = self
+            .update_file(
+                || {},
+                move |cf| {
+                    cf.upsert(&provider, rec);
+                    file_io::Mutation {
+                        directive: file_io::WriteDirective::Write,
+                        report: (),
+                    }
+                },
+            )
             .await?;
         self.cache_file(&mut guard, merged);
         // Reset trigger: a login/writeback for this seat supersedes any
@@ -243,22 +243,24 @@ impl OAuthStore {
         if let Some(cause) = self.load_error_cause() {
             return Err(OAuthError::Degraded(cause));
         }
-        let mut guard = self.inner.file.write().await;
         let provider = provider.to_string();
         let seat_key = provider.clone();
-        let (merged, was_present) = self
-            .update_file(move |cf| {
-                let was_present = cf.remove(&provider).is_some();
-                let directive = if was_present {
-                    file_io::WriteDirective::Write
-                } else {
-                    file_io::WriteDirective::Skip
-                };
-                file_io::Mutation {
-                    directive,
-                    report: was_present,
-                }
-            })
+        let (mut guard, merged, was_present) = self
+            .update_file(
+                || {},
+                move |cf| {
+                    let was_present = cf.remove(&provider).is_some();
+                    let directive = if was_present {
+                        file_io::WriteDirective::Write
+                    } else {
+                        file_io::WriteDirective::Skip
+                    };
+                    file_io::Mutation {
+                        directive,
+                        report: was_present,
+                    }
+                },
+            )
             .await?;
         self.cache_file(&mut guard, merged);
         // Reset trigger: a logout for this seat clears any stale

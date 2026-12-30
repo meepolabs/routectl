@@ -26,6 +26,11 @@ struct Standing {
     is_replaced: bool,
     /// How often the token endpoint finally refused to renew the token.
     refusals: u64,
+    /// The token endpoint renewed the token and the new one was lost, so the
+    /// refresh token beside this one may be spent.
+    is_successor_lost: bool,
+    /// An upstream rejected the token, and it has served nothing since.
+    is_rejected: bool,
 }
 
 #[derive(Debug)]
@@ -73,7 +78,9 @@ impl IssuedToken {
 
     /// The token served a request.
     pub fn mark_served(&self) {
-        self.standing().trial = None;
+        let mut standing = self.standing();
+        standing.trial = None;
+        standing.is_rejected = false;
     }
 
     /// Whether another token, or none, has taken this one's place.
@@ -91,8 +98,29 @@ impl IssuedToken {
         self.standing().refusals += 1;
     }
 
-    fn forget_refusals(&self) {
-        self.standing().refusals = 0;
+    pub(super) fn note_rejection(&self) {
+        self.standing().is_rejected = true;
+    }
+
+    /// Whether an upstream rejected the token and it has served nothing since.
+    pub(super) fn is_rejected(&self) -> bool {
+        self.standing().is_rejected
+    }
+
+    pub(super) fn note_lost_successor(&self) {
+        self.standing().is_successor_lost = true;
+    }
+
+    pub(super) fn is_successor_lost(&self) -> bool {
+        self.standing().is_successor_lost
+    }
+
+    /// Forget what was about the refresh token beside this token, which was
+    /// replaced or has worked since.
+    pub(super) fn forget_renewals(&self) {
+        let mut standing = self.standing();
+        standing.refusals = 0;
+        standing.is_successor_lost = false;
     }
 
     fn mark_replaced(&self) {
@@ -140,12 +168,12 @@ impl TokenCache {
                 token.mark_replaced();
             }
         }
-        // A refusal was about the refresh token, which can change alone.
+        // The refresh token can change alone.
         for (seat, token) in &kept {
             let refresh_token =
                 |file: &CredentialsFile| file.get(seat).map(|record| record.refresh_token.clone());
             if refresh_token(&self.file) != refresh_token(&next) {
-                token.forget_refusals();
+                token.forget_renewals();
             }
         }
         self.issued = next

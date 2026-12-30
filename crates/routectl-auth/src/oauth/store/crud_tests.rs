@@ -123,7 +123,7 @@ async fn write_record_failure_does_not_corrupt_memory_cache() {
     let store = OAuthStore {
         inner: Arc::new(Inner {
             path: bad_path,
-            file: RwLock::new(TokenCache::new(CredentialsFile::empty())),
+            file: Arc::new(RwLock::new(TokenCache::new(CredentialsFile::empty()))),
             load_error: std::sync::RwLock::new(None),
             http,
             refresh_locks: std::sync::Mutex::new(BTreeMap::new()),

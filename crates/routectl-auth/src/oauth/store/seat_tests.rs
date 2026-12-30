@@ -692,7 +692,7 @@ async fn every_failure_of_a_stored_login_is_typed_as_one() {
         let path = dir.path().join(name);
         async move {
             let seed = OAuthStore::open(&path).await.unwrap();
-            seed.write_record("anthropic", rec_at(unix_now() + 10))
+            seed.write_record("anthropic", rec_at(unix_now() + 5))
                 .await
                 .unwrap();
             open_with_flow(&path, Arc::new(ScriptedRefreshFlow::new(answer))).await

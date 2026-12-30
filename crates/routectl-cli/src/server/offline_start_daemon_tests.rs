@@ -150,6 +150,16 @@ impl Daemon {
 
     /// Start over `config_text` and the credentials file `write_logins` writes.
     async fn start_over(config_text: &str, write_logins: impl FnOnce(&Path)) -> Self {
+        Self::start_prepared(config_text, write_logins, |_, _| {}).await
+    }
+
+    /// [`Self::start_over`], once `prepare` has set up the store and its token
+    /// endpoint.
+    async fn start_prepared(
+        config_text: &str,
+        write_logins: impl FnOnce(&Path),
+        prepare: impl FnOnce(&OAuthStore, &ScriptedRefreshFlow),
+    ) -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
         let creds = dir.path().join("credentials.json");
         write_logins(&creds);
@@ -160,6 +170,7 @@ impl Daemon {
                 .expect("open the scripted store");
         let pause_clock = unix_now();
         store.set_cooldown_clock_for_tests(pause_clock);
+        prepare(&store, &token_endpoint);
         let mut config = parse_config(config_text).expect("fixture parses");
         let usage_dir = isolate_usage_db(&mut config);
         let upstream = upstream().await;
@@ -301,6 +312,41 @@ impl Daemon {
 enum Answer {
     Served,
     Refused(u16),
+}
+
+/// The file is locked for longer than the build of the start waits for the
+/// login it renews, and is free soon after.
+#[tokio::test]
+async fn a_login_the_start_gave_up_for_a_locked_file_serves_without_a_restart() {
+    const ATTEMPT: Duration = Duration::from_millis(300);
+    for is_streamed in [false, true] {
+        // Arrange
+        let text = Layout::PoolAndDirect.config_text();
+        let daemon = Daemon::start_prepared(&text, write_expired_login, |store, endpoint| {
+            endpoint.set_script(ScriptedRefresh::MintWithAccount(
+                RENEWED.into(),
+                ACCOUNT.into(),
+            ));
+            store.set_lock_wait_for_tests(ATTEMPT);
+            let lock = store.path().with_file_name("credentials.json.lock");
+            let lock = std::fs::File::create(lock).expect("the lock file");
+            lock.lock().expect("lock");
+            std::thread::spawn(move || {
+                std::thread::sleep(ATTEMPT * 2);
+                drop(lock);
+            });
+        })
+        .await;
+
+        // Act
+        let answer = daemon.settled_answer("pooled", is_streamed).await;
+
+        // Assert
+        assert_eq!(answer, Answer::Served, "streamed: {is_streamed}");
+        assert_eq!(daemon.token_endpoint.post_count(), 1);
+        assert!(daemon.only_the_renewed_token_was_sent().await);
+        daemon.stop().await;
+    }
 }
 
 #[tokio::test]

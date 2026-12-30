@@ -9,15 +9,19 @@ use crate::oauth::types::{TokenRecord, seat_key, unix_now};
 use crate::oauth::{OAuthError, providers, token_scope};
 use crate::{CredentialProbeFailure, SecretRef, SecretStore, StoredLogin};
 
-use super::OAuthStore;
+use super::refresh::RefreshFailure;
+use super::{Login, OAuthStore};
 
 impl OAuthStore {
     /// The stored record `secret_ref` names, refreshed first when its access
-    /// token is due for renewal. Token and identity are read from this one
-    /// record: the cache read, the refresh's re-read under its seat lock and
-    /// the record a refresh commits (or finds superseded) each hand back a
-    /// whole record, never fields read at different times. The calling
-    /// request's record notes which token it was given.
+    /// token is due for renewal, or was rejected and the one that replaces it
+    /// waits to be saved. When that fails for a reason that may pass,
+    /// the record the seat holds then is used while its token can still be
+    /// sent. Token and identity are read from this one record: the cache
+    /// read, the refresh's re-read under its seat lock, the record a refresh
+    /// commits (or finds superseded) and the one held after a failure each
+    /// hand back a whole record, never fields read at different times. The
+    /// calling request's record notes which token it was given.
     async fn current_record(&self, secret_ref: &SecretRef) -> Result<TokenRecord> {
         let (provider, label) = login_ref(secret_ref)?;
         // Validate provider is known. The lookup also gives operators
@@ -35,22 +39,44 @@ impl OAuthStore {
             .await
             .map_err(|err| resolve_error(err, provider, label.is_none()))?;
 
-        if record.is_due(unix_now()) {
+        let is_due = record.is_due(unix_now());
+        if is_due
+            || self
+                .refresh_of(&seat)
+                .is_successor_of_rejected_waiting(&token)
+        {
             // A failed renewal is about this token.
             token_scope::note_given(&seat, &token);
             tracing::debug!(
                 provider = %provider,
                 seat = %seat,
                 expires_at_unix = record.expiry(),
-                "oauth access token near expiry; entering refresh single-flight"
+                is_due,
+                "oauth access token due or rejected; entering refresh single-flight"
             );
-            (record, token) = self
+            (record, token) = match self
                 .renew_due(provider, &seat, &SeenToken::now(&token))
                 .await
-                .map_err(|failure| failure.into_error(provider, &seat))?;
+            {
+                Ok(login) => login,
+                Err(failure) => self
+                    .usable_after(&failure, &seat)
+                    .await
+                    .ok_or_else(|| failure.into_error(provider, &seat))?,
+            };
         }
         token_scope::note_given(&seat, &token);
         Ok(record)
+    }
+
+    /// The login `seat` holds now that its renewal ended in `failure`, if that
+    /// may pass and a request can still go out with its token.
+    async fn usable_after(&self, failure: &RefreshFailure, seat: &str) -> Option<Login> {
+        if failure.relogin_cause().is_some() {
+            return None;
+        }
+        let held = self.read_login(seat).await.ok()?;
+        held.0.outlives_a_send(unix_now()).then_some(held)
     }
 
     /// Answer an upstream's rejection of the token `secret_ref` resolved to.

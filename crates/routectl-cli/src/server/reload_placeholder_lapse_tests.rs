@@ -665,6 +665,371 @@ async fn a_login_that_stays_a_placeholder_with_a_usable_token_rebuilds_the_route
     assert_eq!(published, [true, false, false, false]);
 }
 
+/// A store in which login a comes due just before a build reads it.
+struct FallsDueBeforeTheBuild {
+    creds: PathBuf,
+    oauth: Arc<routectl_auth::OAuthStore>,
+}
+
+#[async_trait::async_trait]
+impl SecretStore for FallsDueBeforeTheBuild {
+    async fn get(&self, r: &routectl_auth::SecretRef) -> routectl_core::Result<String> {
+        self.oauth.get(r).await
+    }
+    async fn set(&self, r: &routectl_auth::SecretRef, v: &str) -> routectl_core::Result<()> {
+        self.oauth.set(r, v).await
+    }
+    async fn delete(&self, r: &routectl_auth::SecretRef) -> routectl_core::Result<()> {
+        self.oauth.delete(r).await
+    }
+    async fn probe_credential(
+        &self,
+        r: &routectl_auth::SecretRef,
+    ) -> Result<(), routectl_auth::CredentialProbeFailure> {
+        let four_minutes_left = routectl_auth::oauth::unix_now() + 240;
+        rewrite_login(
+            &self.creds,
+            "anthropic#a",
+            "tok-a-renewed",
+            four_minutes_left,
+        );
+        self.oauth.reload_from_disk().await.expect("reload");
+        self.oauth.probe_credential(r).await
+    }
+}
+
+/// The reload finds the renewed token usable and asks for the build, which
+/// finds it due while the token endpoint fails again.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_placeholder_whose_token_comes_due_before_the_build_comes_back_with_it() {
+    // Arrange
+    let dir = tempfile::tempdir().unwrap();
+    let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", dir.path());
+    let failing = ScriptedRefresh::TokenEndpoint(503);
+    let mut start = OfflineStart::new(dir.path(), &pool_only_config_text(), failing.clone()).await;
+    start.renew("a").await;
+    start.flow.set_script(failing);
+    start.rig.secrets = Arc::new(FallsDueBeforeTheBuild {
+        creds: start.rig.creds.clone(),
+        oauth: start.rig.oauth.clone(),
+    });
+    let calls = start.flow.post_count();
+
+    // Act
+    start.rig.reload_credentials().await;
+
+    // Assert
+    assert_eq!(start.rig.seat("claude#seat_a"), (None, true));
+    assert_eq!(start.flow.post_count() - calls, 1, "premise: it was due");
+    let login = routectl_auth::SecretRef::parse("oauth://anthropic#a").expect("a login ref");
+    let token = start.rig.oauth.get(&login).await;
+    assert_eq!(token.ok().as_deref(), Some("tok-a-renewed"));
+}
+
+/// What builds a router while the renewed login cannot be saved.
+#[derive(Clone, Copy, Debug)]
+enum Builds {
+    Start,
+    Reload,
+}
+
+/// Another process keeps the credentials file locked for longer than two
+/// attempts to save. The build gives the login up after one, and the reload
+/// that follows the save brings it back.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_build_waits_one_attempt_for_a_login_that_cannot_be_saved() {
+    const ATTEMPT: Duration = Duration::from_millis(400);
+    for builds in [Builds::Start, Builds::Reload] {
+        for left in [0, 8] {
+            // Arrange
+            let case = format!("{builds:?}, {left} s left");
+            let dir = tempfile::tempdir().unwrap();
+            let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", dir.path());
+            let creds = dir.path().join("routectl").join("credentials.json");
+            let now = routectl_auth::oauth::unix_now();
+            let logins = [("anthropic#a", "tok-a"), ("anthropic#b", "tok-b")];
+            write_pool_credentials_at(&creds, &logins, now);
+            let flow = Arc::new(ScriptedRefreshFlow::new(ScriptedRefresh::Mint(
+                "tok-a-renewed".into(),
+            )));
+            let oauth = Arc::new(
+                routectl_auth::OAuthStore::open_with_scripted_refresh_for_tests(
+                    &creds,
+                    flow.clone(),
+                )
+                .await
+                .expect("open the scripted store"),
+            );
+            oauth.set_lock_wait_for_tests(ATTEMPT);
+            let lock = std::fs::File::create(creds.with_file_name("credentials.json.lock"))
+                .expect("the lock file");
+            let rig = |oauth: &Arc<routectl_auth::OAuthStore>| {
+                let secrets: Arc<dyn SecretStore> = oauth.clone();
+                let text = pool_only_config_text();
+                let (creds, oauth, dir) = (creds.clone(), oauth.clone(), dir.path());
+                async move { Rig::over(dir, &text, creds, oauth, secrets).await }
+            };
+            let expires_soon = || rewrite_login(&creds, "anthropic#a", "tok-a", now + left);
+
+            // Act
+            let (rig, took) = match builds {
+                Builds::Start => {
+                    expires_soon();
+                    oauth.reload_from_disk().await.expect("reload");
+                    lock.lock().expect("lock");
+                    let started = Instant::now();
+                    {
+                        let built = tokio::time::timeout(ATTEMPT * 5, rig(&oauth)).await;
+                        (built.expect("the start goes on"), started.elapsed())
+                    }
+                }
+                Builds::Reload => {
+                    let rig = rig(&oauth).await;
+                    expires_soon();
+                    store_codex_login(&creds, "codex#new", now, None);
+                    lock.lock().expect("lock");
+                    let started = Instant::now();
+                    let reload = tokio::time::timeout(ATTEMPT * 5, rig.reload_credentials());
+                    reload.await.expect("the reload goes on");
+                    (rig, started.elapsed())
+                }
+            };
+            let without_it = rig.seat("claude#seat_a");
+            tokio::time::sleep(ATTEMPT * 2).await;
+            drop(lock);
+            let login = routectl_auth::SecretRef::parse("oauth://anthropic#a").expect("a ref");
+            let request = routectl_auth::oauth::token_scope::per_request(oauth.get(&login));
+            let renewed = request.await;
+            rig.reload_credentials().await;
+
+            // Assert
+            assert!(took < ATTEMPT + ATTEMPT / 2, "{case}: {took:?}");
+            assert_eq!(
+                without_it,
+                (Some(UnusableCause::Unreadable), false),
+                "{case}"
+            );
+            assert_eq!(renewed.ok().as_deref(), Some("tok-a-renewed"), "{case}");
+            assert_eq!(rig.seat("claude#seat_a"), (None, true), "{case}");
+            assert_eq!(flow.post_count(), 1, "{case}");
+        }
+    }
+}
+
+/// Mints for the refresh token of login a and fails for every other one.
+#[derive(Debug, Default)]
+struct RenewsOnlyA {
+    calls: std::sync::Mutex<Vec<String>>,
+}
+
+#[async_trait::async_trait]
+impl routectl_auth::oauth::testing::TokenEndpoint for RenewsOnlyA {
+    async fn answer(&self, refresh_token: &str) -> ScriptedRefresh {
+        self.calls.lock().unwrap().push(refresh_token.into());
+        if refresh_token == "rt-a" {
+            ScriptedRefresh::Mint("tok-a-renewed".into())
+        } else {
+            ScriptedRefresh::TokenEndpoint(503)
+        }
+    }
+}
+
+/// A start whose build met login a expired and the credentials file locked.
+struct LockedStart {
+    rig: Rig,
+    endpoint: Arc<RenewsOnlyA>,
+    lock: Option<std::fs::File>,
+    _dir: tempfile::TempDir,
+    _xdg: ScopedEnv,
+}
+
+impl LockedStart {
+    /// Login b has `left_b` seconds to go. `release_after` lets go of the
+    /// file during the build.
+    async fn new(left_b: u64, release_after: Option<Duration>) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let xdg = ScopedEnv::set("XDG_CONFIG_HOME", dir.path());
+        let creds = dir.path().join("routectl").join("credentials.json");
+        let now = routectl_auth::oauth::unix_now();
+        let logins = [("anthropic#a", "tok-a"), ("anthropic#b", "tok-b")];
+        write_pool_credentials_at(&creds, &logins, now);
+        let mut doc: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&creds).unwrap()).unwrap();
+        for (seat, refresh, expires_at) in [
+            ("anthropic#a", "rt-a", now - 60),
+            ("anthropic#b", "rt-b", now + left_b),
+        ] {
+            let login = &mut doc["providers"][seat];
+            login["refresh_token"] = refresh.into();
+            login["expires_at_unix"] = expires_at.into();
+            login["obtained_at_unix"] = (expires_at - 3600).into();
+        }
+        std::fs::write(&creds, doc.to_string()).unwrap();
+        let endpoint = Arc::new(RenewsOnlyA::default());
+        let flow = Arc::new(ScriptedRefreshFlow::answered_by(endpoint.clone()));
+        let oauth = Arc::new(
+            routectl_auth::OAuthStore::open_with_scripted_refresh_for_tests(&creds, flow)
+                .await
+                .expect("open the scripted store"),
+        );
+        oauth.set_cooldown_clock_for_tests(1_000);
+        oauth.set_lock_wait_for_tests(Duration::from_millis(300));
+        let lock = std::fs::File::create(creds.with_file_name("credentials.json.lock"))
+            .expect("the lock file");
+        lock.lock().expect("lock");
+        let mut lock = Some(lock);
+        if let Some(after) = release_after {
+            let lock = lock.take();
+            std::thread::spawn(move || {
+                std::thread::sleep(after);
+                drop(lock);
+            });
+        }
+        let secrets: Arc<dyn SecretStore> = oauth.clone();
+        let rig = Rig::over(dir.path(), &pool_only_config_text(), creds, oauth, secrets).await;
+        Self {
+            rig,
+            endpoint,
+            lock,
+            _dir: dir,
+            _xdg: xdg,
+        }
+    }
+
+    async fn until_saved(&self) {
+        let is_saved = || async {
+            let logins = self.rig.oauth.list().await;
+            let mut tokens = logins.iter().map(|(_, login)| login.access_token.expose());
+            tokens.any(|token| token == "tok-a-renewed")
+        };
+        let saved = async {
+            while !is_saved().await {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let saved = tokio::time::timeout(Duration::from_secs(20), saved).await;
+        saved.expect("login a is saved");
+    }
+
+    /// Run the reload pipeline with its file watch, `during` beside it, until
+    /// login a serves or 3 s have passed. Whether it serves.
+    async fn is_a_back(&self, during: impl FnOnce()) -> bool {
+        let (stop, stopped) = watch::channel(());
+        let tasks = spawn_reload_pipeline(
+            self.rig.config.clone(),
+            None,
+            Some(self.rig.oauth.clone()),
+            self.rig.secrets.clone(),
+            self.rig.swap.clone(),
+            Arc::new(ArcSwap::from_pointee(ActivationState::default())),
+            routectl_usage::handle_with_closed_channel(),
+            stopped,
+            Arc::new(crate::handlers::status::DaemonMeta::new(
+                "127.0.0.1:0".into(),
+            )),
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        during();
+        let is_back = tokio::time::timeout(Duration::from_secs(3), async {
+            while !self.rig.seat("claude#seat_a").1 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        });
+        let is_back = is_back.await.is_ok();
+        stop.send(()).expect("tasks run");
+        crate::server::reload_shutdown::await_reload_tasks(tasks).await;
+        is_back
+    }
+
+    fn calls_for(&self, refresh_token: &str) -> usize {
+        let calls = self.endpoint.calls.lock().unwrap();
+        calls.iter().filter(|call| *call == refresh_token).count()
+    }
+}
+
+/// Login b cannot be renewed and is in its pause, with four minutes left on its
+/// token, when the start brings login a back. That reads no file, so it ends no
+/// pause: login b is served with its stored token and makes no further call. The
+/// next reload finds nothing left to do.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_start_that_brings_a_login_back_leaves_the_pause_of_another_one() {
+    // Arrange
+    let start = LockedStart::new(240, Some(Duration::from_millis(500))).await;
+    start.until_saved().await;
+    assert_eq!(start.calls_for("rt-b"), 1, "premise: the build asked");
+
+    // Act
+    let (is_back, events) = routectl_testkit::with_capture(start.is_a_back(|| {})).await;
+    let login_b = routectl_auth::SecretRef::parse("oauth://anthropic#b").expect("a login ref");
+    let token_b = start.rig.oauth.get(&login_b).await;
+    let live = start.rig.swap.load_full();
+    start.rig.reload_credentials().await;
+
+    // Assert
+    assert!(is_back);
+    assert_eq!(token_b.ok().as_deref(), Some("tok-b"));
+    assert_eq!([start.calls_for("rt-a"), start.calls_for("rt-b")], [1, 1]);
+    let logged = |text: &str| events.iter().filter(|e| e.message.contains(text)).count();
+    assert_eq!(logged("rebuilt the router"), 1, "{events:?}");
+    assert_eq!(logged("reloaded from disk"), 0, "{events:?}");
+    assert!(Arc::ptr_eq(&live, &start.rig.swap.load_full()));
+}
+
+/// The build of a start gave login a up while the file was locked. Its save
+/// lands before the file watch is set up, or right after.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_login_saved_after_the_build_of_a_start_comes_back_without_a_restart() {
+    for is_saved_before_the_watch in [true, false] {
+        // Arrange
+        let mut start = LockedStart::new(3600, None).await;
+        assert!(!start.rig.seat("claude#seat_a").1, "premise: given up");
+        let mut lock = start.lock.take();
+        if is_saved_before_the_watch {
+            drop(lock.take());
+            start.until_saved().await;
+        }
+
+        // Act
+        let is_back = start.is_a_back(|| drop(lock)).await;
+
+        // Assert
+        assert!(
+            is_back,
+            "saved before the watch: {is_saved_before_the_watch}"
+        );
+        assert_eq!(start.calls_for("rt-a"), 1);
+    }
+}
+
+/// A start with nothing to bring back reads no file, says nothing and makes no
+/// token call.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_start_without_a_login_to_bring_back_does_not_reload() {
+    for is_held in [true, false] {
+        // Arrange: login a stays out, or the build had it renewed.
+        let release = (!is_held).then_some(Duration::from_millis(50));
+        let start = LockedStart::new(3600, release).await;
+        assert_eq!(start.rig.seat("claude#seat_a").1, !is_held, "premise");
+
+        // Act
+        let (is_back, events) = routectl_testkit::with_capture(start.is_a_back(|| {})).await;
+
+        // Assert
+        assert_eq!(is_back, !is_held);
+        assert_eq!(start.calls_for("rt-a"), 1);
+        let reloads = events
+            .iter()
+            .filter(|event| event.message.contains("credentials reload"))
+            .count();
+        assert_eq!(reloads, 0, "{events:?}");
+    }
+}
+
 /// The reload here is the one the renewal of seat `b`, which was built,
 /// triggers.
 #[tokio::test]

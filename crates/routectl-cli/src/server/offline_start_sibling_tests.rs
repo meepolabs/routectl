@@ -11,8 +11,8 @@ const RENEWED_B: &str = "tok-synthetic-b-renewed";
 const MINUTES_LEFT: u64 = 240;
 
 /// The answers of login b while its own refresh fails and its token still has
-/// [`MINUTES_LEFT`]: a request renews the token first and goes no further.
-const DURING_THE_OUTAGE: (Answer, &[&str]) = (Answer::Refused(503), &[]);
+/// [`MINUTES_LEFT`], and what the upstream got: the stored token serves.
+const DURING_THE_OUTAGE: (Answer, &[&str]) = (Answer::Served, &[STORED_B; 2]);
 
 /// How model `b`, which only login b can answer, reaches login b.
 const LAYOUTS: [(&str, &str); 3] = [

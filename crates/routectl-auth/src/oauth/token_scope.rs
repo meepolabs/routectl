@@ -89,7 +89,7 @@ pub(super) fn spend_call(seat: &str) -> bool {
     .unwrap_or(true)
 }
 
-#[cfg(any(test, feature = "test-utils"))]
+/// Whether the caller runs for a client request.
 pub(super) fn is_entered() -> bool {
     LOGINS.try_with(|_| ()).is_ok()
 }

@@ -231,12 +231,22 @@ impl Rig {
         self.dispatch(surface).await
     }
 
+    /// The last request of a test, which uses up the steps.
     async fn dispatch(&self, surface: Surface) -> bool {
+        let is_served = self.dispatch_one(surface).await;
+        assert!(
+            self.provider.script.lock().unwrap().is_empty(),
+            "every step was used"
+        );
+        is_served
+    }
+
+    async fn dispatch_one(&self, surface: Surface) -> bool {
         let request = ChatRequest {
             model: "m".into(),
             ..Default::default()
         };
-        let is_served = match surface {
+        match surface {
             Surface::Complete => self.router.complete(request).await.is_ok(),
             Surface::CountTokens => self.router.count_tokens(request).await.is_ok(),
             Surface::Stream => match self.router.stream(request).await {
@@ -246,12 +256,7 @@ impl Rig {
                 }
                 Err(_) => false,
             },
-        };
-        assert!(
-            self.provider.script.lock().unwrap().is_empty(),
-            "every step was used"
-        );
-        is_served
+        }
     }
 
     fn needs_login(&self) -> bool {
@@ -420,10 +425,10 @@ async fn only_an_attempt_that_went_out_is_counted() {
         (ScriptedRefresh::TokenEndpoint(503), &[Step::Reject(401)], 1),
         (ScriptedRefresh::RefreshExpired, &[Step::Reject(401)], 1),
     ] {
-        // Arrange: a login that is due fails before it is sent.
+        // Arrange: a login too close to its expiry to be sent fails before that.
         let rig = Rig::new().await;
         if steps.is_empty() {
-            write_login_with(&rig.provider.creds, "due", 100);
+            write_login_with(&rig.provider.creds, "due", 5);
             rig.provider.store.reload_from_disk().await.unwrap();
         }
         rig.provider.script.lock().unwrap().extend(steps);
@@ -474,5 +479,74 @@ async fn a_refused_renewal_ahead_of_expiry_pauses_only_the_login_it_was_about() 
                 "{surface:?}, replaced {is_replaced}"
             );
         }
+    }
+}
+
+/// The token is due with four minutes left and cannot be renewed. It serves on
+/// every surface; rejected, it costs no second token call and the rejection
+/// neither pauses nor marks the login.
+#[tokio::test]
+async fn a_due_token_that_cannot_be_renewed_goes_out_on_every_surface() {
+    for surface in SURFACES {
+        for failure in [
+            ScriptedRefresh::TokenEndpoint(503),
+            ScriptedRefresh::TokenEndpoint(400),
+        ] {
+            for (step, is_served) in [(Step::Serve, true), (Step::Reject(401), false)] {
+                // Arrange
+                let rig = Rig::new().await;
+                write_login_with(&rig.provider.creds, "due", 240);
+                rig.provider.store.reload_from_disk().await.unwrap();
+                rig.token_endpoint.set_script(failure.clone());
+                rig.provider.script.lock().unwrap().extend([step, step]);
+
+                // Act
+                let served = [rig.dispatch_one(surface).await, rig.dispatch(surface).await];
+
+                // Assert
+                let case = format!("{surface:?}, {failure:?}, {step:?}");
+                assert_eq!(served, [is_served; 2], "{case}");
+                assert_eq!(rig.token_endpoint.post_count(), 1, "{case}");
+                assert_eq!(
+                    (rig.is_paused(), rig.needs_login()),
+                    (false, false),
+                    "{case}"
+                );
+                assert_eq!(*rig.provider.sent.lock().unwrap(), ["due", "due"], "{case}");
+            }
+        }
+    }
+}
+
+/// The renewed token waits for the locked credentials file, longer than a
+/// caller without a request would. A request whose stored token has expired
+/// waits on and is served with the new one.
+#[tokio::test]
+async fn a_request_with_an_expired_token_waits_for_the_file_on_every_surface() {
+    const ATTEMPT: std::time::Duration = std::time::Duration::from_millis(100);
+    for surface in SURFACES {
+        // Arrange
+        let rig = Rig::new().await;
+        write_login_with(&rig.provider.creds, "expired", 0);
+        rig.provider.store.reload_from_disk().await.unwrap();
+        rig.provider.store.set_lock_wait_for_tests(ATTEMPT);
+        let lock_path = rig.provider.creds.with_file_name("credentials.json.lock");
+        let lock = std::fs::File::create(lock_path).unwrap();
+        lock.lock().unwrap();
+
+        // Act
+        let (is_served, ()) = tokio::join!(rig.send(surface, &[Step::Serve], "minted"), async {
+            tokio::time::sleep(ATTEMPT * 4).await;
+            drop(lock);
+        });
+
+        // Assert
+        assert!(is_served, "{surface:?}");
+        assert_eq!(
+            *rig.provider.sent.lock().unwrap(),
+            ["minted"],
+            "{surface:?}"
+        );
+        assert_eq!(rig.token_endpoint.post_count(), 1, "{surface:?}");
     }
 }

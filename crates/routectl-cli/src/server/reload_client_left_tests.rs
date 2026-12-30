@@ -238,7 +238,7 @@ impl WaitingClient {
     }
 }
 
-fn sse_reply() -> String {
+pub(super) fn sse_reply() -> String {
     [
         serde_json::json!({"type": "message_start", "message": {
             "id": "msg_1", "type": "message", "role": "assistant", "content": [],
@@ -261,15 +261,14 @@ fn sse_reply() -> String {
     .collect()
 }
 
-/// Another write of the store that waits for the credentials file, and keeps
-/// the renewed login from being saved until it is let go.
+/// The lock of the credentials file, which keeps the renewed login from being
+/// saved until it is let go.
 struct BusyFile {
-    lock: std::fs::File,
-    writer: tokio::task::JoinHandle<()>,
+    _lock: std::fs::File,
 }
 
 impl BusyFile {
-    async fn occupy(daemon: &Daemon) -> Self {
+    fn occupy(daemon: &Daemon) -> Self {
         let lock = std::fs::OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -277,28 +276,7 @@ impl BusyFile {
             .open(daemon.creds.with_file_name("credentials.json.lock"))
             .expect("open the lock file");
         lock.lock().expect("lock");
-        let oauth = daemon.oauth.clone();
-        let writer = tokio::spawn(async move {
-            oauth
-                .set_cloud_project_id(SEAT_A, "projects/synthetic")
-                .await
-                .expect("the other write");
-        });
-        let is_free = || async {
-            let read = daemon.oauth.credential_keys();
-            tokio::time::timeout(Duration::from_millis(20), read)
-                .await
-                .is_ok()
-        };
-        while is_free().await {
-            tokio::task::yield_now().await;
-        }
-        Self { lock, writer }
-    }
-
-    async fn let_go(self) {
-        self.lock.unlock().expect("unlock");
-        self.writer.await.expect("the other write");
+        Self { _lock: lock }
     }
 }
 
@@ -333,14 +311,14 @@ async fn next_client_after(
             tokio::join!(next, let_go_later).0
         }
         Leaves::AfterTheAnswer => {
-            let busy = BusyFile::occupy(&daemon).await;
+            let busy = BusyFile::occupy(&daemon);
             endpoint.let_go();
             eventually("the answer", || {
                 endpoint.answers.load(Ordering::SeqCst) == 1
             })
             .await;
             daemon.leaves(client).await;
-            busy.let_go().await;
+            drop(busy);
             next.await
         }
     }
@@ -373,6 +351,44 @@ async fn the_next_client_is_served_without_a_new_login_after_one_left_during_the
         }
     }
     assert!(mismatches.is_empty(), "\n{}", mismatches.join("\n"));
+}
+
+/// The token call for the stored login fails after another login was stored.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_client_that_waited_for_a_failed_renewal_is_served_with_the_login_stored_meanwhile() {
+    for streamed in [false, true] {
+        // Arrange
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", dir.path());
+        let daemon = Daemon::start(dir.path(), Renewal::AheadOfExpiry, Reply::Answers(503)).await;
+        let client = async {
+            let answer = daemon.message(streamed).send().await.expect("an answer");
+            (
+                answer.status().as_u16(),
+                answer.text().await.expect("a body"),
+            )
+        };
+
+        // Act
+        let ((status, body), ()) = tokio::join!(client, async {
+            daemon.endpoint.until_called().await;
+            let now = routectl_auth::oauth::unix_now();
+            write_logins(&daemon.creds, now, MINTED, "rtok-of-the-new-login");
+            daemon.oauth.reload_from_disk().await.expect("reload");
+            daemon.endpoint.let_go();
+        });
+        daemon.serving.abort();
+
+        // Assert
+        let is_whole = body.contains("\"ok\"") && body.contains("message_stop") == streamed;
+        assert_eq!(
+            (status, is_whole),
+            (200, true),
+            "streamed {streamed}: {body}"
+        );
+        assert_eq!(daemon.endpoint.calls(), 1);
+    }
 }
 
 /// Run `test` with everything the process logs in a file.
@@ -453,7 +469,7 @@ fn a_client_whose_renewal_panics_reads_the_words_of_any_login_failure() {
             ] {
                 // Arrange
                 let dir = home.join(format!("streamed-{streamed}"));
-                let daemon = Daemon::start(&dir, Renewal::AheadOfExpiry, Reply::Panics).await;
+                let daemon = Daemon::start(&dir, Renewal::AfterA401, Reply::Panics).await;
                 if !streamed {
                     daemon.endpoint.let_go();
                 }

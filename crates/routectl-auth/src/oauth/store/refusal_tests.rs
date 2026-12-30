@@ -148,17 +148,18 @@ async fn requests_that_held_the_token_share_one_slow_refusal() {
     }
 }
 
-/// A 400 starts no cooldown, so every request asks for itself; after a 503 or
-/// a lost connection the cooldown answers the others, as a passing failure.
+/// The cooldown answers the requests that waited, as a passing failure: one
+/// whose token is only due goes out with it. The next one after the cooldown
+/// asks for itself.
 #[tokio::test(start_paused = true)]
 async fn a_failure_that_is_not_a_final_refusal_is_not_shared() {
     let rows = [
-        (ScriptedRefresh::TokenEndpoint(400), REQUESTS),
-        (ScriptedRefresh::TokenEndpoint(503), 1),
-        (ScriptedRefresh::Transient, 1),
+        ScriptedRefresh::TokenEndpoint(400),
+        ScriptedRefresh::TokenEndpoint(503),
+        ScriptedRefresh::Transient,
     ];
     for token in BOTH {
-        for (answer, calls) in &rows {
+        for answer in &rows {
             // Arrange
             let fixture = Fixture::new(token, answer.clone()).await;
             fixture.store.set_cooldown_clock_for_tests(1_000);
@@ -170,9 +171,13 @@ async fn a_failure_that_is_not_a_final_refusal_is_not_shared() {
 
             // Assert
             let case = format!("{token:?} {answer:?}");
-            assert_eq!(fixture.calls(), calls + 1, "{case}: a later request asks");
+            assert_eq!(fixture.calls(), 2, "{case}: a later request asks");
             for answer in answers.iter().chain([&later]) {
-                assert!(matches!(answer, Err(Error::StoredLogin(_))), "{case}");
+                let is_passing = match token {
+                    Token::Due => answer.as_deref().ok() == Some("stored"),
+                    Token::Rejected => matches!(answer, Err(Error::StoredLogin(_))),
+                };
+                assert!(is_passing, "{case}: {answer:?}");
             }
         }
     }
@@ -366,6 +371,8 @@ async fn a_noted_refusal_shows_a_count_and_nothing_of_the_answer_or_the_login() 
 
     assert_eq!(
         format!("{tag:?}").split("data: ").nth(1),
-        Some("Standing { trial: None, is_replaced: false, refusals: 1 }, poisoned: false, .. })")
+        Some(
+            "Standing { trial: None, is_replaced: false, refusals: 1, is_successor_lost: false, is_rejected: false }, poisoned: false, .. })"
+        )
     );
 }

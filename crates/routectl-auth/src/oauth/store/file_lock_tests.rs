@@ -19,6 +19,8 @@ const SEAT: &str = "anthropic";
 const OTHER: &str = "anthropic#other";
 const STORED: &str = "tok-stored";
 const MINTED: &str = "tok-minted";
+/// Due, and too close to its expiry to be sent.
+const UNSENDABLE: u64 = 8;
 /// The limit of one attempt in these tests.
 const LIMIT: Duration = Duration::from_millis(100);
 /// Longer than two attempts.
@@ -74,9 +76,14 @@ impl Rig {
         per_request(self.store.get(&anthropic_ref())).await
     }
 
-    async fn token_after_a_rejection(&self) -> routectl_core::Result<String> {
+    /// The token is rejected once `goes_on` has let the request go on.
+    async fn token_after_a_rejection(
+        &self,
+        goes_on: impl Future<Output = ()>,
+    ) -> routectl_core::Result<String> {
         per_request(async {
             self.store.get(&anthropic_ref()).await?;
+            goes_on.await;
             let recovery = self.store.on_auth_failure(&anthropic_ref()).await?;
             assert_eq!(recovery, AuthRecovery::Renewed);
             self.store.get(&anthropic_ref()).await
@@ -168,6 +175,7 @@ async fn a_write_goes_through_when_the_lock_is_released_in_time() {
         let rig = Rig::new(3600).await;
         rig.store.set_lock_wait_for_tests(LONG * 20);
         let held = rig.hold();
+        let started = Instant::now();
 
         // Act
         let (written, ()) = tokio::join!(write.run(&rig.store), async {
@@ -177,6 +185,8 @@ async fn a_write_goes_through_when_the_lock_is_released_in_time() {
 
         // Assert
         written.unwrap_or_else(|err| panic!("{write:?}: {err}"));
+        let took = started.elapsed();
+        assert!(took < TOO_LATE, "{write:?}: {took:?}");
     }
 }
 
@@ -197,23 +207,34 @@ async fn a_renewed_token_waits_for_the_lock_and_serves_every_waiting_request() {
     for requests in [1, 8] {
         for is_due in [true, false] {
             // Arrange
-            let rig = Rig::new(if is_due { 100 } else { 3600 }).await;
+            let rig = Rig::new(if is_due { UNSENDABLE } else { 3600 }).await;
             let held = rig.hold();
-            let ask = || {
+            let ask = |goes_on: Option<Arc<tokio::sync::Barrier>>| {
                 let rig = rig.clone();
+                let goes_on = async move {
+                    if let Some(barrier) = goes_on {
+                        barrier.wait().await;
+                    }
+                };
                 async move {
                     if is_due {
+                        goes_on.await;
                         rig.token().await
                     } else {
-                        rig.token_after_a_rejection().await
+                        rig.token_after_a_rejection(goes_on).await
                     }
                 }
             };
+            let first_has_left = Arc::new(tokio::sync::Barrier::new(requests + 1));
 
             // Act
             let ((answers, left), events) = with_capture(async {
-                let left = tokio::time::timeout(LIMIT / 2, ask()).await;
-                let asking: tokio::task::JoinSet<_> = (0..requests).map(|_| ask()).collect();
+                let asking: tokio::task::JoinSet<_> = (0..requests)
+                    .map(|_| ask(Some(first_has_left.clone())))
+                    .collect();
+                tokio::task::yield_now().await;
+                let left = tokio::time::timeout(LIMIT / 2, ask(None)).await;
+                first_has_left.wait().await;
                 tokio::time::sleep(LONG).await;
                 drop(held);
                 (asking.join_all().await, left)
@@ -245,30 +266,70 @@ async fn a_renewed_token_waits_for_the_lock_and_serves_every_waiting_request() {
     }
 }
 
-/// The cache is free between two attempts, so a request on another login
-/// waits for one attempt at most, not for the holder.
-#[tokio::test]
-async fn another_login_is_served_while_a_renewed_token_waits_for_the_lock() {
-    // Arrange
-    let rig = Rig::new(100).await;
-    let held = rig.hold();
-    let other = SecretRef::OAuth {
+fn other_ref() -> SecretRef {
+    SecretRef::OAuth {
         provider: "anthropic".into(),
         label: Some("other".into()),
-    };
+    }
+}
+
+/// The cache is free between two tries of the lock, so no other login waits
+/// for the holder, whatever is waiting to be written.
+#[tokio::test]
+async fn another_login_is_served_at_once_while_a_write_waits_for_the_lock() {
+    for write in std::iter::once(None).chain(Write::ALL.map(Some)) {
+        // Arrange
+        let rig = Rig::new(UNSENDABLE).await;
+        rig.store.set_lock_wait_for_tests(TOO_LATE);
+        let held = rig.hold();
+
+        // Act
+        let writes = async {
+            match write {
+                Some(write) => write.run(&rig.store).await.is_ok(),
+                None => rig.token().await.is_ok(),
+            }
+        };
+        let (was_written, waited) = tokio::join!(writes, async {
+            tokio::time::sleep(LIMIT).await;
+            let asked = Instant::now();
+            per_request(rig.store.get(&other_ref())).await.unwrap();
+            let waited = asked.elapsed();
+            drop(held);
+            waited
+        });
+
+        // Assert
+        let case = write.map_or("a renewal".into(), |write| format!("{write:?}"));
+        assert!(waited < LONG, "{case}: {waited:?}");
+        assert!(was_written, "{case}: written once the lock is free");
+    }
+}
+
+#[tokio::test]
+async fn another_login_is_served_at_once_while_ten_project_ids_wait_for_the_lock() {
+    // Arrange
+    let rig = Rig::new(3600).await;
+    rig.store.set_lock_wait_for_tests(TOO_LATE);
+    let held = rig.hold();
+    let writers: tokio::task::JoinSet<_> = (0..10)
+        .map(|_| {
+            let rig = rig.clone();
+            async move { Write::ProjectId.run(&rig.store).await.is_ok() }
+        })
+        .collect();
+    tokio::time::sleep(LIMIT).await;
 
     // Act
-    let (renewed, served_while_held) = tokio::join!(rig.token(), async {
-        tokio::time::sleep(LIMIT / 2).await;
-        let limit = tokio::time::timeout(TOO_LATE, per_request(rig.store.get(&other)));
-        let served = limit.await.is_ok_and(|token| token.is_ok());
-        drop(held);
-        served
-    });
+    let asked = Instant::now();
+    let served = per_request(rig.store.get(&other_ref())).await;
+    let waited = asked.elapsed();
+    drop(held);
 
     // Assert
-    assert!(served_while_held);
-    assert_eq!(renewed.as_deref().ok(), Some(MINTED));
+    assert!(served.is_ok());
+    assert!(waited < LONG, "{waited:?}");
+    assert_eq!(writers.join_all().await, [true; 10]);
 }
 
 /// The holder is another routectl process that logs the seat in or out: the
@@ -277,7 +338,7 @@ async fn another_login_is_served_while_a_renewed_token_waits_for_the_lock() {
 async fn a_login_or_a_logout_by_the_holder_wins_over_the_waiting_token() {
     for relogin in [true, false] {
         // Arrange
-        let rig = Rig::new(100).await;
+        let rig = Rig::new(UNSENDABLE).await;
         let held = rig.hold();
 
         // Act
@@ -308,7 +369,8 @@ async fn a_login_or_a_logout_by_the_holder_wins_over_the_waiting_token() {
 #[tokio::test]
 async fn a_store_that_becomes_unreadable_ends_the_wait_of_a_renewed_token() {
     // Arrange
-    let rig = Rig::new(100).await;
+    let rig = Rig::new(UNSENDABLE).await;
+    rig.store.set_lock_wait_for_tests(TOO_LATE);
     let _held = release_too_late(rig.hold());
     let started = Instant::now();
 
@@ -335,7 +397,7 @@ fn the_end_of_the_runtime_waits_for_one_attempt_at_most() {
             .enable_all()
             .build()
             .unwrap();
-        let rig = runtime.block_on(Rig::new(100));
+        let rig = runtime.block_on(Rig::new(UNSENDABLE));
         let _held = release_too_late(rig.hold());
         runtime.block_on(async {
             let _ = tokio::time::timeout(waited, rig.token()).await;
@@ -354,7 +416,96 @@ fn the_end_of_the_runtime_waits_for_one_attempt_at_most() {
     }
 }
 
+#[test]
+fn a_lock_released_while_the_runtime_ends_still_lets_the_renewed_token_be_saved() {
+    // Arrange
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let rig = runtime.block_on(Rig::new(UNSENDABLE));
+    rig.store.set_lock_wait_for_tests(TOO_LATE);
+    let held = rig.hold();
+    runtime.block_on(async {
+        let _ = tokio::time::timeout(LIMIT, rig.token()).await;
+    });
+    let releasing = std::thread::spawn(move || {
+        std::thread::sleep(LIMIT);
+        drop(held);
+    });
+
+    // Act
+    drop(runtime);
+
+    // Assert
+    releasing.join().unwrap();
+    let file: serde_json::Value = serde_json::from_slice(&rig.on_disk()).unwrap();
+    assert_eq!(file["providers"][SEAT]["access_token"], MINTED);
+}
+
+/// What needs a blocking thread and the cache while every blocking thread
+/// belongs to a write that waits for the file.
+#[derive(Clone, Copy, Debug)]
+enum Beside {
+    MoreWrites,
+    Reload,
+    Rejection,
+}
+
+#[test]
+fn writes_that_fill_the_blocking_threads_end_once_the_lock_is_free() {
+    const THREADS: usize = 4;
+    for beside in [Beside::MoreWrites, Beside::Reload, Beside::Rejection] {
+        // Arrange
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .max_blocking_threads(THREADS)
+            .enable_all()
+            .build()
+            .unwrap();
+        let has_ended = runtime.block_on(async {
+            let rig = Rig::new(3600).await;
+            rig.store.set_lock_wait_for_tests(TOO_LATE);
+            let held = rig.hold();
+            let mut running = tokio::task::JoinSet::new();
+            let write = |running: &mut tokio::task::JoinSet<()>| {
+                let rig = rig.clone();
+                running.spawn(async move { drop(Write::ProjectId.run(&rig.store).await) });
+            };
+            (0..THREADS).for_each(|_| write(&mut running));
+            tokio::time::sleep(LIMIT).await;
+            let store = rig.store.clone();
+            match beside {
+                Beside::MoreWrites => (0..THREADS).for_each(|_| write(&mut running)),
+                Beside::Reload => {
+                    running.spawn(async move { drop(store.reload_from_disk().await) });
+                }
+                Beside::Rejection => {
+                    running.spawn(async move {
+                        drop(store.on_auth_failure(&anthropic_ref()).await);
+                    });
+                }
+            }
+            tokio::time::sleep(LIMIT).await;
+
+            // Act
+            drop(held);
+            let all = async { while running.join_next().await.is_some() {} };
+            let has_ended = tokio::time::timeout(TOO_LATE * 2, all).await.is_ok();
+            running.detach_all();
+            has_ended
+        });
+        runtime.shutdown_background();
+
+        // Assert
+        assert!(has_ended, "{beside:?}");
+    }
+}
+
 const HOLD_ENV: &str = "ROUTECTL_TEST_HOLD_LOCK";
+/// How long the second process may take to say that it holds the lock.
+const TO_START: Duration = Duration::from_secs(20);
 
 /// A second process that holds the lock until its stdin closes, which it
 /// does with this one, or until nothing may still wait for it.
@@ -363,7 +514,7 @@ struct Holder(Child);
 impl Holder {
     fn start(lock: &Path) -> Self {
         let (_, module) = module_path!().split_once("::").unwrap();
-        let mut child = Command::new(std::env::current_exe().unwrap())
+        let child = Command::new(std::env::current_exe().unwrap())
             .args([
                 &format!("{module}::holds_the_lock_when_run_as_the_second_process"),
                 "--exact",
@@ -374,14 +525,24 @@ impl Holder {
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
-        let mut said = Vec::new();
-        let stdout = child.stdout.as_mut().unwrap();
-        while !said.ends_with(b"held\n") {
+        // Dropped, and with it the child ended, when it says nothing.
+        let mut holder = Self(child);
+        let mut stdout = holder.0.stdout.take().unwrap();
+        let (says, heard) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut said = Vec::new();
             let mut byte = [0];
-            assert_eq!(stdout.read(&mut byte).unwrap(), 1, "the holder ended");
-            said.push(byte[0]);
-        }
-        Self(child)
+            while !said.ends_with(b"held\n") && matches!(stdout.read(&mut byte), Ok(1)) {
+                said.push(byte[0]);
+            }
+            let _ = says.send((said.ends_with(b"held\n"), stdout));
+        });
+        let (is_held, stdout) = heard
+            .recv_timeout(TO_START)
+            .expect("the second process says in time that it holds the lock");
+        assert!(is_held, "the second process ended without the lock");
+        holder.0.stdout = Some(stdout);
+        holder
     }
 }
 

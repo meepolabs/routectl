@@ -25,8 +25,6 @@ const SPENT_ONCE: &str = "rt-0";
 const CALL: Duration = Duration::from_secs(20);
 /// When a requester that leaves during the call does so.
 const DURING: Duration = Duration::from_secs(10);
-/// After the answer, while the new record waits to be stored.
-const AFTER_THE_ANSWER: Duration = Duration::from_secs(25);
 /// When everything a test started has ended.
 const SETTLED: Duration = Duration::from_mins(1);
 
@@ -44,6 +42,7 @@ struct Endpoint {
     answer: Mutex<Answer>,
     spent: Mutex<BTreeSet<String>>,
     calls: AtomicUsize,
+    answered: tokio::sync::Notify,
 }
 
 #[async_trait::async_trait]
@@ -53,6 +52,7 @@ impl TokenEndpoint for Endpoint {
         let is_unspent = self.spent.lock().unwrap().insert(refresh_token.into());
         let answer = self.answer.lock().unwrap().clone();
         tokio::time::sleep(CALL).await;
+        self.answered.notify_one();
         match answer {
             Answer::MintsOnce if is_unspent => ScriptedRefresh::MintPair {
                 access: MINTED.into(),
@@ -113,6 +113,7 @@ impl Rig {
             answer: Mutex::new(answer),
             spent: Mutex::default(),
             calls: AtomicUsize::new(0),
+            answered: tokio::sync::Notify::new(),
         });
         let flow = Arc::new(ScriptedRefreshFlow::answered_by(endpoint.clone()));
         let reload_gate = Arc::new(ParkGate::default());
@@ -167,6 +168,31 @@ impl Rig {
         assert!(left.is_err(), "premise: {caller:?} was waiting: {left:?}");
     }
 
+    /// `caller` asks and is dropped once the endpoint has answered, while a
+    /// reload keeps the new record from being stored. The clock stands still
+    /// then, because a thread waits for the reload.
+    async fn ask_and_leave_after_the_answer(&self, caller: Caller) {
+        let reload = async {
+            tokio::time::sleep(DURING).await;
+            self.store.reload_from_disk().await.unwrap();
+        };
+        let leave = async {
+            tokio::select! {
+                answer = self.ask(caller) => panic!("{caller:?} was waiting: {answer:?}"),
+                () = async {
+                    let answered = self.endpoint.answered.notified();
+                    let answered = tokio::time::timeout(SETTLED, answered).await;
+                    answered.expect("the endpoint answers");
+                    for _ in 0..20 {
+                        tokio::task::yield_now().await;
+                    }
+                } => {}
+            }
+            self.reload_gate.release();
+        };
+        tokio::join!(reload, leave);
+    }
+
     /// The access token in the file and in memory.
     async fn held(&self) -> [Option<String>; 2] {
         let on_disk = OAuthStore::open(&self.path).await.unwrap();
@@ -186,21 +212,16 @@ impl Rig {
 async fn a_renewal_whose_requester_left_is_stored_and_serves_the_next_request() {
     let mut mismatches = Vec::new();
     for caller in EVERY_CALLER {
-        for leaves in [DURING, AFTER_THE_ANSWER] {
+        for leaves_after_the_answer in [false, true] {
             // Arrange
             let rig = Rig::new(caller, Answer::MintsOnce).await;
-            let holds_the_cache = async {
-                if leaves == AFTER_THE_ANSWER {
-                    tokio::time::sleep(DURING).await;
-                    rig.store.reload_from_disk().await.unwrap();
-                }
-            };
 
             // Act
-            tokio::join!(holds_the_cache, async {
-                rig.ask_and_leave(caller, leaves).await;
-                rig.reload_gate.release();
-            });
+            if leaves_after_the_answer {
+                rig.ask_and_leave_after_the_answer(caller).await;
+            } else {
+                rig.ask_and_leave(caller, DURING).await;
+            }
             tokio::time::sleep(SETTLED).await;
             let held = rig.held().await;
             let next = rig.ask(Caller::AheadOfExpiry).await.ok();
@@ -209,7 +230,9 @@ async fn a_renewal_whose_requester_left_is_stored_and_serves_the_next_request() 
             let minted = || Some(MINTED.to_string());
             let outcome = (held, next, rig.calls());
             if outcome != ([minted(), minted()], minted(), 1) {
-                mismatches.push(format!("{caller:?}, left after {leaves:?}: {outcome:?}"));
+                mismatches.push(format!(
+                    "{caller:?}, left after the answer: {leaves_after_the_answer}: {outcome:?}"
+                ));
             }
         }
     }
@@ -238,21 +261,19 @@ async fn a_request_that_comes_when_every_other_left_waits_for_the_running_call()
     }
 }
 
-/// The endpoint answers 400, which starts no pause and is no shared refusal,
-/// so nothing else would stop a second call.
+/// The call panics, which starts no pause and is no shared refusal, so nothing
+/// else would stop a second one.
 #[tokio::test(start_paused = true)]
 async fn a_request_that_leaves_while_it_waits_for_the_lock_starts_no_call() {
     for caller in REQUESTS {
         // Arrange
-        let refuses = Answer::Is(ScriptedRefresh::TokenEndpoint(400));
-        let rig = Rig::new(caller, refuses).await;
+        let rig = Rig::new(caller, Answer::Panics).await;
 
         // Act
-        let (first, ()) = tokio::join!(rig.ask(caller), rig.ask_and_leave(caller, DURING));
+        let (_first, ()) = tokio::join!(rig.ask(caller), rig.ask_and_leave(caller, DURING));
         tokio::time::sleep(SETTLED).await;
 
         // Assert
-        assert!(first.is_err(), "{caller:?}: {first:?}");
         assert_eq!(rig.calls(), 1, "{caller:?}");
     }
 }
@@ -272,8 +293,12 @@ async fn a_call_that_fails_after_its_requester_left_starts_the_pause_and_is_logg
         .await;
 
         // Assert
-        let error = next.expect_err("the pause refuses a new call").to_string();
-        assert!(error.contains("temporarily unavailable"), "{error}");
+        if matches!(caller, Caller::AheadOfExpiry) {
+            assert_eq!(next.as_deref().ok(), Some(STORED));
+        } else {
+            let error = next.expect_err("the pause refuses a new call").to_string();
+            assert!(error.contains("temporarily unavailable"), "{error}");
+        }
         assert_eq!(rig.calls(), 1, "{caller:?}");
         let lines: Vec<_> = warnings(&events)
             .into_iter()
@@ -369,7 +394,7 @@ async fn a_token_renewed_for_a_requester_that_left_ends_its_trial_when_it_serves
 }
 
 /// The lock file cannot be opened, so the new record is not saved. It is
-/// dropped and the next request asks again.
+/// dropped, and the next request goes out with the stored token.
 #[tokio::test(start_paused = true)]
 async fn a_renewed_token_that_cannot_be_saved_is_dropped_and_logged_once() {
     for leaves in [true, false] {
@@ -384,7 +409,8 @@ async fn a_renewed_token_that_cannot_be_saved_is_dropped_and_logged_once() {
             if leaves {
                 rig.ask_and_leave(Caller::AheadOfExpiry, DURING).await;
             } else {
-                rig.ask(Caller::AheadOfExpiry).await.unwrap_err();
+                let answer = rig.ask(Caller::AheadOfExpiry).await;
+                assert_eq!(answer.as_deref().ok(), Some(STORED));
             }
             tokio::time::sleep(SETTLED).await;
         })
@@ -395,18 +421,18 @@ async fn a_renewed_token_that_cannot_be_saved_is_dropped_and_logged_once() {
         // Assert
         let stored = || Some(STORED.to_string());
         assert_eq!(held, [stored(), stored()]);
-        assert!(next.is_err(), "{next:?}");
-        assert_eq!(rig.calls(), 2);
+        assert_eq!(next.ok(), stored());
+        assert_eq!(rig.calls(), 1);
         let lines: Vec<_> = warnings(&events)
             .into_iter()
-            .map(|event| (event.message.as_str(), event.fields.clone()))
+            .map(|event| (event.message.as_str(), event.field("seat")))
             .collect();
-        let fields = ["provider", "seat"].map(|name| (name.to_string(), SEAT.to_string()));
         assert_eq!(
             lines,
             [(
-                "renewed login could not be saved; its new token is dropped",
-                fields.to_vec()
+                "renewed login could not be saved; its new token is dropped, the stored one is \
+                 still used",
+                Some(SEAT)
             )],
             "leaves: {leaves}"
         );
@@ -444,7 +470,7 @@ async fn a_store_that_could_not_read_its_file_logs_no_failed_save() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_call_that_panics_is_an_error_to_its_requester_and_leaves_the_login_usable() {
+async fn a_call_that_panics_is_a_passing_failure_and_leaves_the_login_usable() {
     for caller in REQUESTS {
         // Arrange
         let rig = Rig::new(caller, Answer::Panics).await;
@@ -455,12 +481,16 @@ async fn a_call_that_panics_is_an_error_to_its_requester_and_leaves_the_login_us
         let next = rig.ask(caller).await;
 
         // Assert
-        let error = failed.expect_err("no token was minted");
-        assert!(matches!(error, Error::StoredLogin(_)), "{error:?}");
-        assert_eq!(
-            error.to_string(),
-            "auth: internal: the token refresh was interrupted"
-        );
+        if matches!(caller, Caller::AheadOfExpiry) {
+            assert_eq!(failed.as_deref().ok(), Some(STORED));
+        } else {
+            let error = failed.expect_err("no token was minted");
+            assert!(matches!(error, Error::StoredLogin(_)), "{error:?}");
+            assert_eq!(
+                error.to_string(),
+                "auth: internal: the token refresh was interrupted"
+            );
+        }
         assert_eq!(next.as_deref().ok(), Some(MINTED), "{caller:?}");
     }
 }
@@ -484,11 +514,11 @@ fn a_runtime_that_ends_during_the_call_ends_it_with_an_error() {
         tokio::select! {
             biased;
             answer = &mut request => panic!("the call takes longer: {answer:?}"),
-            () = async {
+            called = tokio::time::timeout(CALL / 2, async {
                 while rig.calls() == 0 {
                     tokio::time::sleep(Duration::from_millis(1)).await;
                 }
-            } => {}
+            }) => called.expect("the token call begins"),
         }
     });
 

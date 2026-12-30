@@ -26,6 +26,9 @@ mod rejections;
 #[path = "reload_login_token_calls_leaving_tests.rs"]
 mod leaving;
 
+#[path = "reload_login_token_calls_outage_tests.rs"]
+mod outage;
+
 use rig::{Clock, End, Endpoint, HOUR, NO_EXPIRY, Rejects, Rig, SHORT, Stored, Traffic};
 
 #[derive(Clone, Copy, Debug)]
@@ -151,15 +154,16 @@ fn rejected_rows() -> Vec<Row> {
     rows
 }
 
-/// The token endpoint fails. While it does, a login is not served even with a
-/// stored token that is still accepted, and a 400 starts no pause between calls.
-/// A final refusal is shared by the requests that held the token before it.
+/// The token endpoint fails. Every failure starts a pause between calls, and a
+/// stored token that is still accepted serves meanwhile, but not once it has
+/// expired. A final refusal is shared by the requests that held the token
+/// before it.
 fn failing_endpoint_rows() -> Vec<Row> {
     use Rejects::{EveryToken, Nothing};
     let endpoints = [
-        (Endpoint::Answers(503), [1, 1, 1, 1], End::Failing),
-        (Endpoint::Answers(400), [8, 8, 8, 8], End::Failing),
-        (Endpoint::Refuses, [1, 1, 1, 1], End::Paused),
+        (Endpoint::Answers(503), End::Failing),
+        (Endpoint::Answers(400), End::Failing),
+        (Endpoint::Refuses, End::Paused),
     ];
     let stored = [
         (240, Nothing),
@@ -169,9 +173,9 @@ fn failing_endpoint_rows() -> Vec<Row> {
     ];
     endpoints
         .into_iter()
-        .flat_map(|(endpoint, held, end)| {
+        .flat_map(|(endpoint, end)| {
             stored.into_iter().flat_map(move |(left, rejects)| {
-                let is_dead = left == HOUR && matches!(endpoint, Endpoint::Refuses);
+                let is_refused = matches!(endpoint, Endpoint::Refuses);
                 let row = Row {
                     stored: Stored {
                         lifetime: HOUR,
@@ -179,10 +183,14 @@ fn failing_endpoint_rows() -> Vec<Row> {
                     },
                     endpoint,
                     rejects,
-                    end: if is_dead { End::NeedsLogin } else { end },
+                    end: match (is_refused, left, rejects) {
+                        (true, HOUR, _) => End::NeedsLogin,
+                        (false, 240, Nothing) => End::Served,
+                        _ => end,
+                    },
                     ..ROW
                 };
-                four(row, EIGHT, calls(held))
+                four(row, EIGHT, calls([1; 4]))
             })
         })
         .collect()
@@ -205,11 +213,11 @@ fn chain_rows() -> Vec<Row> {
         (Mints, EveryToken, 240, SHORT, calls([1, 1, 2, 2]), [End::Failing, End::Paused]),
         (Mints, EveryTokenUnnamed, 240, HOUR, calls([1, 1, 2, 2]), [End::Failing; 2]),
         (Mints, EveryTokenUnnamed, 240, SHORT, calls([1, 1, 2, 2]), [End::Failing; 2]),
-        (Answers(503), Nothing, 240, HOUR, calls([1, 1, 1, 1]), [End::Failing; 2]),
-        (Answers(400), Nothing, 240, HOUR, calls([1, 1, 8, 8]), [End::Failing; 2]),
+        (Answers(503), Nothing, 240, HOUR, calls([1, 1, 1, 1]), [End::Served; 2]),
+        (Answers(400), Nothing, 240, HOUR, calls([1, 1, 1, 1]), [End::Served; 2]),
         (Refuses, Nothing, 240, HOUR, calls([1, 1, 1, 1]), [End::Paused; 2]),
         (Answers(503), EveryToken, HOUR, HOUR, calls([1, 1, 1, 1]), [End::Failing; 2]),
-        (Answers(400), EveryToken, HOUR, HOUR, calls([1, 1, 8, 8]), [End::Failing; 2]),
+        (Answers(400), EveryToken, HOUR, HOUR, calls([1, 1, 1, 1]), [End::Failing; 2]),
         (Refuses, EveryToken, HOUR, HOUR, calls([1, 1, 1, 1]), [End::NeedsLogin; 2]),
     ];
     table
@@ -251,7 +259,7 @@ fn one_model_rows() -> Vec<Row> {
         (Mints, Nothing, SIXTY, [0, 0], Served),
         (Mints, EveryToken, ONE, [1, 1], Paused),
         (Mints, EveryToken, PARALLEL, [1, 1], Paused),
-        (Answers(400), EveryToken, SIXTY, [60, 60], Failing),
+        (Answers(400), EveryToken, SIXTY, [1, 1], Failing),
     ];
     [HOUR, SHORT, NO_EXPIRY]
         .into_iter()
