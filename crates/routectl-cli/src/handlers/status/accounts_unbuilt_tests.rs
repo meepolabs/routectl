@@ -290,8 +290,7 @@ async fn query_seat_groups_name_a_login_whose_provider_did_not_build() {
 
 /// The item of a model that failed to load, and the verdict drawn from it,
 /// link to Accounts exactly while Accounts shows the item's account as not
-/// built. A credential on a login provider this build does not know is left
-/// out: its item withholds the account, so it never links.
+/// built.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
 async fn a_failed_models_item_links_to_accounts_exactly_while_its_account_reads_not_built() {
