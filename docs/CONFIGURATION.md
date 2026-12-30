@@ -2414,9 +2414,11 @@ its error code, or another capability. A field among the tools, in
 `tool_choice`, an `include` entry routectl added for the search, or the
 `max_tool_calls` it wrote for the search's own limit does count as
 the search's, and so does OpenAI's `unsupported_parameter` or
-`unsupported_value` when no field is named. A member the client added to another
-tool or to the request is not the search's: routectl leaves that member out and
-keeps the search.
+`unsupported_value` when no field is named. A member the client added to the
+request or to a function tool is not the search's: routectl leaves that member
+out and keeps the search. A refused member of any other tool, such as
+`local_shell`, counts as the search's: the retry goes out without the search,
+and when the provider refuses that too, the client gets the refusal.
 
 The second attempt is one of the request's five repairs, and its own answer
 counts: it can be repaired, move the request on, or reach the client. When the

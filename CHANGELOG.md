@@ -633,8 +633,9 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Fixed
 
-- **A cut, filtered or refused reply reaches a Responses client as unfinished.** From every provider format, the reply
-  has the status `incomplete` with its reason, and a stream ends with `response.incomplete`. The reason is
+- **A cut, filtered or refused reply reaches a Responses client as unfinished.** From every provider format, with one
+  exception, the reply has the status `incomplete` with its reason, and a stream ends with `response.incomplete`. The
+  exception is a Gemini reply that holds a tool call: it still reads as completed, however it ended. The reason is
   `max_output_tokens` for a reply cut at the token limit or the context window, `content_filter` for a filtered one, and
   `refusal` for one Claude refused. Streams used to end with `response.completed`, and a refusal, an exceeded context
   window or a Bedrock filter read as completed. `refusal` is routectl's own reason, not one of OpenAI's: by its source
@@ -656,14 +657,14 @@ standalone release tags; their changes are folded into the 0.4.0 and
   without it. A client's unknown field used to fail every turn, and a refused `none` for thinking cost an extra call on
   every one. A one-call-at-a-time choice sent to `openai-chat` is dropped the same way and reported as lost on each
   request. A refused effort level on `openai-chat` still reaches the client.
-- **A refused member the client added no longer costs its web search.** A refused member of the search tool itself, or
-  the search limit routectl writes for it, leads to a retry without the search instead of an error. A refused field of
-  another tool can cost one more call before the same error.
+- **A refused member the client added to the request or to a function tool no longer costs its web search.** A refused
+  member of the search tool itself, or the search limit routectl writes for it, leads to a retry without the search
+  instead of an error. A refused field or member of another tool, such as `local_shell`, can cost one more call before
+  the same error.
 - **Tools only another vendor defines are not sent to Claude.** A Chat or Responses client's `file_search`,
   `local_shell` or other tool that is not a function is left out on `anthropic-messages` targets, Bedrock Mantle
   included, and on Bedrock Invoke. A `tool_choice` that needs such a tool becomes `auto`, or is not sent when no tool is
-  left. Each request counts once as `builtin_tool_unrepresentable` and logs one warning, which says where such a tool
-  can be sent.
+  left. Each request counts once as `builtin_tool_unrepresentable` and logs one warning.
 - **A computer tool that was not sent no longer changes what routectl remembers about it.** A success without the tool
   could lift a remembered refusal of `computer_use`.
 - **An assistant turn with nothing left for Claude is left out.** A turn that held only reasoning a Claude provider is

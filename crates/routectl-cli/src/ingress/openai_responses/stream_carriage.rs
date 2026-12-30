@@ -10,10 +10,11 @@
 //! ties the upstream index to the item this render opens for it. A carried
 //! event is re-stamped (`sequence_number`, `output_index`, `item_id`, and the
 //! `content_index` of a message part) and emitted in order: at once when its
-//! item and part are open, otherwise right after this render opens them. Members of a modeled event merge into the
-//! render's own event of that type for the same item, the render's members
-//! winning; several upstream events this render emits as one (a buffered
-//! call's argument deltas) merge first-wins.
+//! item and part are open, otherwise right after this render opens them.
+//! Members of a modeled event merge into the render's own event of that type
+//! for the same item, the render's members winning; several upstream events
+//! this render emits as one (a buffered call's argument deltas) merge
+//! first-wins.
 //!
 //! An event naming an item this render cannot place (no carried identity,
 //! an `item_id` the render's item does not carry, an item never opened by
@@ -352,9 +353,9 @@ fn emit_for_item(
     super::stream::push_event(state, events, event_type, Value::Object(body));
 }
 
-/// Record that this render opens `item`, keyed `key`, at `output_index`, unless it opened
-/// it before. Called before the item's own `output_item.added` goes out, so
-/// members carried for that event find it.
+/// Record that this render opens `item`, keyed `key`, at `output_index`,
+/// unless it opened it before. Called before the item's own
+/// `output_item.added` goes out, so members carried for that event find it.
 pub(super) fn note_opened(
     key: ItemKey,
     item: &Value,

@@ -121,7 +121,7 @@ pub struct ResponsesStreamState {
     /// Response id echoed on every event (`resp_...`); cached from the
     /// first chunk or synthesized when the upstream omitted one.
     response_id: Option<String>,
-    /// Model label echoed on `response.created` / `response.completed`.
+    /// Model label echoed on `response.created` and the terminal event.
     response_model: Option<String>,
     /// `created_at` echoed on the response object: the upstream Responses
     /// `created_at` carried on a chunk's `upstream_meta`, else 0 (canonical
@@ -129,14 +129,14 @@ pub struct ResponsesStreamState {
     /// handling of a zero `ChatResponse.created`.
     created_at: i64,
     /// Buffered `finish_reason` from a terminal chunk, flushed into the
-    /// `response.completed` status at EOS (mirrors the anthropic
+    /// terminal event's name and status at EOS (mirrors the anthropic
     /// ingress `pending_finish_reason`).
     pending_finish_reason: Option<String>,
     /// Accumulated usage from the terminal/usage chunk, rendered into
-    /// the `response.completed` body.
+    /// the terminal event's body.
     pending_usage: Option<routectl_core::UsageDelta>,
     /// Accumulated assistant content per upstream message item, in
-    /// first-seen order, replayed into the `response.completed` body as one
+    /// first-seen order, replayed into the terminal event's body as one
     /// message item each. A stream whose chunks identify no item
     /// accumulates into one entry, which renders exactly like the
     /// non-stream render's single message item.
@@ -169,7 +169,7 @@ pub struct ResponsesStreamState {
     /// onto each returned `function_call` item.
     tool_namespaces: BTreeMap<String, String>,
     /// Unmodeled top-level members of the upstream's terminal response,
-    /// emitted on the `response.completed` body.
+    /// emitted on the terminal event's body.
     response_members: Map<String, Value>,
     /// Upstream events and event members carried from a Responses upstream,
     /// held until the item or event they belong to is emitted.

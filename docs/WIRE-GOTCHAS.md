@@ -686,6 +686,8 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   every provider format the status is `incomplete`, `incomplete_details`
   gives the reason, and a stream ends with the event `response.incomplete`,
   because Codex reads the ending by the event's name and not by the status.
+  Exception: a Gemini reply that holds a tool call reads as completed however
+  it ended (`map_finish_reason` in `gemini/response.rs`).
   The reason is `max_output_tokens` for a reply cut at the token limit or at
   the context window (`model_context_window_exceeded`), `content_filter` for
   a filtered one (`content_filter`, and Bedrock's `guardrail_intervened` and

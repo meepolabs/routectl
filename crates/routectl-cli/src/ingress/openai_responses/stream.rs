@@ -118,7 +118,7 @@ pub(super) fn render_chunk_declared(
     let mut events: Vec<SseEvent> = Vec::new();
 
     // Post-completion straggler guard: once the terminal event fired,
-    // any further chunk would land after `response.completed` (a
+    // any further chunk would land after it (a
     // protocol violation). Drop with a WARN so the misbehaving upstream
     // is visible without breaking the wire.
     if state.finished {
@@ -1373,7 +1373,7 @@ fn reasoning_done_item(detail_id: Option<String>, details: &[ReasoningDetail]) -
 }
 
 /// Buffer the terminal `finish_reason` (and any inline usage) for the
-/// `response.completed` body emitted at EOS. First-wins on a duplicate
+/// terminal event emitted at EOS. First-wins on a duplicate
 /// finish_reason, matching the anthropic ingress.
 fn stash_finish(fr: &str, usage: Option<UsageDelta>, state: &mut ResponsesStreamState) {
     if state.pending_finish_reason.is_none() {
