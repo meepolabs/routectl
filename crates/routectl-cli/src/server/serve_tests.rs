@@ -1,6 +1,7 @@
 use super::*;
 use crate::server::build_router_from_config;
 use crate::server::test_support::isolate_usage_db;
+use routectl_usage::test_support::prepare_ledger;
 
 #[test]
 fn cache_policy_banner_reflects_both_switches() {
@@ -234,6 +235,7 @@ async fn shutdown_trigger_starts_graceful_shutdown_and_serve_returns() {
         .expect("bind ephemeral loopback port");
     let mut config = Config::default();
     let _usage_dir = isolate_usage_db(&mut config);
+    prepare_ledger(&config.usage.db_path);
     let (trigger, server) = spawn_with_shutdown_trigger(Arc::new(config), listener);
 
     // Act: request shutdown. No readiness wait is needed: the oneshot holds the
@@ -281,6 +283,7 @@ async fn mitm_start_failure_degrades_and_server_keeps_serving() {
     let bad_cert_dir = tempfile::NamedTempFile::new().expect("temp file to stand in for cert_dir");
     let mut config = Config::default();
     let _usage_dir = isolate_usage_db(&mut config);
+    prepare_ledger(&config.usage.db_path);
     config.mitm = Some(MitmConfig {
         listen_port: 0,
         cert_dir: bad_cert_dir.path().to_path_buf(),

@@ -1655,8 +1655,8 @@ mod tests {
         assert_eq!(remaining, 3);
     }
 
-    #[tokio::test]
-    async fn try_send_round_trips_a_representative_row() {
+    #[test]
+    fn try_send_round_trips_a_representative_row() {
         // Arrange: `resolved_class` is the first column bound after the
         // write-stopped legacy gap and `cache_write_tokens` is next to last,
         // so distinct values in both catch a placeholder shift.
@@ -1703,8 +1703,8 @@ mod tests {
     /// The write-stopped legacy columns survive in the DDL but are no longer
     /// bound by the INSERT, so every newly written row stores NULL, never 0.
     /// Fails loudly if a binding is ever re-added.
-    #[tokio::test]
-    async fn insert_leaves_write_stopped_legacy_columns_null() {
+    #[test]
+    fn insert_leaves_write_stopped_legacy_columns_null() {
         // Arrange
         let (_dir, path) = temp_path();
         let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
@@ -1733,8 +1733,8 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn try_send_round_trips_resolved_class() {
+    #[test]
+    fn try_send_round_trips_resolved_class() {
         // Arrange: a row carrying the v12 resolved_class token.
         let (_dir, path) = temp_path();
         let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
@@ -1760,8 +1760,8 @@ mod tests {
         assert_eq!(resolved_class, Some("rate-limited".to_string()));
     }
 
-    #[tokio::test]
-    async fn try_send_round_trips_the_calibration_evidence_pair() {
+    #[test]
+    fn try_send_round_trips_the_calibration_evidence_pair() {
         // Arrange: the pair binds at the two LAST column positions, so
         // distinct values catch a placeholder shift at the tail.
         let (_dir, path) = temp_path();
@@ -1795,8 +1795,8 @@ mod tests {
     /// `reduction_strategy` column stays NULL. Distinct counter values catch a
     /// placeholder shift at the tail; the NULL assertion fails loudly if a
     /// future change ever re-points the outcome token at the legacy column.
-    #[tokio::test]
-    async fn try_send_writes_reduction_decision_and_leaves_reduction_strategy_null() {
+    #[test]
+    fn try_send_writes_reduction_decision_and_leaves_reduction_strategy_null() {
         // Arrange
         let (_dir, path) = temp_path();
         let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
@@ -1862,8 +1862,8 @@ mod tests {
     /// placeholders shifts every later index if the VALUES list and the params
     /// list ever disagree, and a shift is only detectable when the surrounding
     /// columns carry values distinct from each other.
-    #[tokio::test]
-    async fn try_send_writes_cache_decisions_without_shifting_earlier_columns() {
+    #[test]
+    fn try_send_writes_cache_decisions_without_shifting_earlier_columns() {
         // Arrange
         let (_dir, path) = temp_path();
         let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
@@ -1948,8 +1948,8 @@ mod tests {
     /// that field, so a bind landing in the wrong column (or not at all)
     /// fails the row that names it. The all-default row pins what a record
     /// with nothing observed persists: values, never NULL.
-    #[tokio::test]
-    async fn try_send_round_trips_each_request_observation_field() {
+    #[test]
+    fn try_send_round_trips_each_request_observation_field() {
         // Arrange
         let defaults: ObservationRow = ("inference".into(), 0, "other".into(), 0, 0, 0, 0, 0);
         type Setter = fn(&mut UsageRecord);
@@ -2055,8 +2055,8 @@ mod tests {
     /// field, so a bind landing in the wrong column (or not at all) fails the
     /// row that names it. The all-default row pins that a record with nothing
     /// skipped persists 0s, never NULL.
-    #[tokio::test]
-    async fn try_send_round_trips_each_skip_count_field() {
+    #[test]
+    fn try_send_round_trips_each_skip_count_field() {
         // Arrange
         type Setter = fn(&mut UsageRecord);
         let cases: [(&str, Setter, SkipRow); 7] = [
@@ -2146,8 +2146,8 @@ mod tests {
     /// existed). Each other row carries a non-zero value in exactly one walk
     /// field, so a bind landing in the wrong column, or not at all, fails the
     /// row that names it.
-    #[tokio::test]
-    async fn the_writer_binds_zero_not_null_for_a_default_record() {
+    #[test]
+    fn the_writer_binds_zero_not_null_for_a_default_record() {
         // Arrange
         type Setter = fn(&mut UsageRecord);
         let some = |v: [i64; 5]| v.map(Some);
@@ -2214,8 +2214,8 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn duplicate_request_id_persists_one_row() {
+    #[test]
+    fn duplicate_request_id_persists_one_row() {
         // Arrange
         let (_dir, path) = temp_path();
         let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
@@ -2235,8 +2235,8 @@ mod tests {
         assert_eq!(counters.persisted(), 1);
     }
 
-    #[tokio::test]
-    async fn unopenable_db_degrades_but_handle_still_accepts() {
+    #[test]
+    fn unopenable_db_degrades_but_handle_still_accepts() {
         // Arrange: point at a path whose parent is a file, so open fails.
         let dir = TempDir::new().expect("tempdir");
         let blocker = dir.path().join("not-a-dir");
@@ -2269,8 +2269,8 @@ mod tests {
         assert_eq!(counters.persisted(), 0);
     }
 
-    #[tokio::test]
-    async fn shutdown_drains_queued_rows() {
+    #[test]
+    fn shutdown_drains_queued_rows() {
         // Arrange
         let (_dir, path) = temp_path();
         let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
@@ -2311,8 +2311,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn shutdown_then_drop_does_not_double_join() {
+    #[test]
+    fn shutdown_then_drop_does_not_double_join() {
         // Arrange
         let (_dir, path) = temp_path();
         let (handle, writer) = start_writer(path, CHANNEL_CAPACITY, 0);
@@ -2349,8 +2349,8 @@ mod tests {
         assert_eq!(handle.counters().dropped_full(), 0);
     }
 
-    #[tokio::test]
-    async fn startup_prune_deletes_old_keeps_new() {
+    #[test]
+    fn startup_prune_deletes_old_keeps_new() {
         // Arrange: seed an old and a new row directly, then start the
         // writer with a retention window that should drop the old one.
         let (_dir, path) = temp_path();
@@ -2385,8 +2385,8 @@ mod tests {
         assert_eq!(row_count(&path), 1);
     }
 
-    #[tokio::test]
-    async fn startup_prune_drops_old_gap_rows_and_keeps_in_window_ones() {
+    #[test]
+    fn startup_prune_drops_old_gap_rows_and_keeps_in_window_ones() {
         // Arrange: one gap row past a 30-day retention and one inside it.
         let (_dir, path) = temp_path();
         {
@@ -2421,8 +2421,8 @@ mod tests {
         assert_eq!(survivors, vec![3]);
     }
 
-    #[tokio::test]
-    async fn retention_zero_keeps_everything_at_startup() {
+    #[test]
+    fn retention_zero_keeps_everything_at_startup() {
         // Arrange
         let (_dir, path) = temp_path();
         {
@@ -2485,8 +2485,8 @@ mod tests {
         true
     }
 
-    #[tokio::test]
-    async fn capability_event_round_trips_through_the_shared_writer() {
+    #[test]
+    fn capability_event_round_trips_through_the_shared_writer() {
         // Arrange
         let (_dir, path) = temp_path();
         let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);

@@ -30,17 +30,23 @@ fn handle_over(tx: mpsc::Sender<WriterMessage>, counters: &Arc<UsageCounters>) -
 }
 
 /// Send `n` records from another thread and fail if the loop does not finish
-/// within `BOUND`, so a blocking `try_send` is a failure, not a hang.
+/// within `BOUND` of the thread running, so a blocking `try_send` is a
+/// failure, not a hang.
 fn send_within_bound(handle: &UsageHandle, prefix: &str, n: usize) {
+    let (running_tx, running_rx) = std::sync::mpsc::channel();
     let (done_tx, done_rx) = std::sync::mpsc::channel();
     let handle = handle.clone();
     let prefix = prefix.to_string();
     std::thread::spawn(move || {
+        let _ = running_tx.send(());
         for i in 0..n {
             handle.try_send(record(&format!("{prefix}-{i}")));
         }
         let _ = done_tx.send(());
     });
+    running_rx
+        .recv_timeout(WRITER_HANG_LIMIT)
+        .expect("the sending thread never ran");
     done_rx
         .recv_timeout(BOUND)
         .expect("try_send blocked: the send loop did not finish within the bound");

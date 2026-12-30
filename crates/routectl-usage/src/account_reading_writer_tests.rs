@@ -11,8 +11,8 @@ use crate::handle::{UsageCounters, UsageHandle};
 use crate::test_support::{Losses, WRITER_HANG_LIMIT, drain_writer_with_losses, start_writer};
 use crate::writer::{CHANNEL_CAPACITY, UsageWriter, WriterMessage};
 
-/// Bound on any wait or send loop below: a regression that blocks or never
-/// persists fails here instead of hanging the suite.
+/// Bound on any send loop below: a regression that blocks fails here
+/// instead of hanging the suite.
 const BOUND: Duration = Duration::from_secs(5);
 
 const DAY_MS: i64 = 86_400_000;
@@ -112,8 +112,8 @@ fn stored_rows(path: &Path) -> Vec<StoredRow> {
     .expect("collect")
 }
 
-#[tokio::test]
-async fn writer_round_trips_every_column_and_a_no_windows_row() {
+#[test]
+fn writer_round_trips_every_column_and_a_no_windows_row() {
     // Arrange: every field of each row holds a value no other field shares,
     // so a swapped or dropped binding changes what reads back.
     let (_dir, path) = temp_db();
@@ -232,8 +232,8 @@ async fn writer_round_trips_every_column_and_a_no_windows_row() {
     );
 }
 
-#[tokio::test]
-async fn a_failing_row_rolls_back_its_observation_and_the_writer_keeps_draining() {
+#[test]
+fn a_failing_row_rolls_back_its_observation_and_the_writer_keeps_draining() {
     // Arrange: SQLite stores a NaN double as NULL, so a NaN `used` breaks the
     // `windows` shape CHECK on the observation's SECOND row, after the first
     // row has already been inserted inside the transaction.
@@ -269,8 +269,8 @@ async fn a_failing_row_rolls_back_its_observation_and_the_writer_keeps_draining(
     assert_eq!(counters.write_errors(), 0);
 }
 
-#[tokio::test]
-async fn a_writer_without_a_database_counts_the_observation_as_a_write_error() {
+#[test]
+fn a_writer_without_a_database_counts_the_observation_as_a_write_error() {
     // Arrange: a path whose parent is a file, so the open fails and the writer
     // runs degraded.
     let dir = TempDir::new().expect("tempdir");
@@ -297,17 +297,22 @@ async fn a_writer_without_a_database_counts_the_observation_as_a_write_error() {
 }
 
 /// Send `n` single-row observations from another thread, failing if the loop
-/// does not finish within `BOUND`, so a blocking producer is a failure rather
-/// than a hang.
+/// does not finish within `BOUND` of the thread running, so a blocking
+/// producer is a failure rather than a hang.
 fn send_within_bound(handle: &UsageHandle, n: usize) {
+    let (running_tx, running_rx) = std::sync::mpsc::channel();
     let (done_tx, done_rx) = std::sync::mpsc::channel();
     let handle = handle.clone();
     std::thread::spawn(move || {
+        let _ = running_tx.send(());
         for i in 0..n {
             handle.try_send_account_readings(vec![no_windows_row(1, &format!("acct-{i}"))]);
         }
         let _ = done_tx.send(());
     });
+    running_rx
+        .recv_timeout(WRITER_HANG_LIMIT)
+        .expect("the sending thread never ran");
     done_rx
         .recv_timeout(BOUND)
         .expect("the account-reading producer blocked");
@@ -340,8 +345,8 @@ fn full_and_closed_channels_drop_on_distinct_counters_without_blocking() {
     assert_eq!(counters.dropped_closed(), 0);
 }
 
-#[tokio::test]
-async fn startup_prune_drops_old_readings_and_keeps_in_window_ones() {
+#[test]
+fn startup_prune_drops_old_readings_and_keeps_in_window_ones() {
     // Arrange: one reading past a 30-day retention and one inside it.
     let (_dir, path) = temp_db();
     let now = i64::try_from(

@@ -333,8 +333,8 @@ fn physical_columns(conn: &Connection) -> Vec<(String, String)> {
         .expect("columns")
 }
 
-#[tokio::test]
-async fn every_written_column_round_trips_its_own_value() {
+#[test]
+fn every_written_column_round_trips_its_own_value() {
     // Arrange: no two columns share a value, so any misplaced binding shows.
     let want = full_row();
     for (i, (column, value)) in want.iter().enumerate() {
@@ -398,8 +398,8 @@ fn typed_value(position: i64, name: &str, declared: &str) -> Value {
     }
 }
 
-#[tokio::test]
-async fn the_v0_10_0_insert_lands_every_value_on_a_cleared_ledger_and_an_upgrade_keeps_them() {
+#[test]
+fn the_v0_10_0_insert_lands_every_value_on_a_cleared_ledger_and_an_upgrade_keeps_them() {
     // Arrange: a v0.10.0 file.
     let dir = TempDir::new().expect("tempdir");
     let path = dir.path().join("usage.db");

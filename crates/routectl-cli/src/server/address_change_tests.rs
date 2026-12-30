@@ -840,11 +840,21 @@ async fn a_start_that_cannot_store_the_address_still_forgets() {
     for _ in 0..2 {
         let process = world.boot(At::B);
         seen.push(world.seen(&process).await);
-        lost.push(world.stop_with_losses(process).await.write_errors);
+        lost.push(world.stop_with_losses(process).await);
     }
 
     // Assert
-    assert!(lost.iter().all(|refused| *refused > 0), "{lost:?}");
+    for losses in lost {
+        assert!(losses.write_errors > 0, "{losses:?}");
+        assert_eq!(
+            losses,
+            Losses {
+                write_errors: losses.write_errors,
+                ..Losses::default()
+            },
+            "only the refused address store"
+        );
+    }
     assert_eq!(seen, [forgotten(), forgotten()]);
 }
 

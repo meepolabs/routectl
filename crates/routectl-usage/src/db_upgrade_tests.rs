@@ -2,7 +2,7 @@
 //! way it can end, and which copies survive.
 
 use super::*;
-use crate::test_support::{Losses, drain_writer_with_losses};
+use crate::test_support::{Losses, drain_writer_with_losses, on_the_blocking_pool};
 
 /// Lower the ledger at `path` to `version`. Only the stamps change: every step
 /// skips what is already there, so each one still runs.
@@ -428,11 +428,11 @@ async fn a_writer_given_a_failed_open_does_not_open_the_ledger_again() {
     // Act
     let (handle, writer) = crate::UsageWriter::start_opened(failed, 4, 0);
     drop(handle);
-    let ended = tokio::task::spawn_blocking(move || drain_writer_with_losses(writer)).await;
+    let losses = on_the_blocking_pool(move || drain_writer_with_losses(writer)).await;
 
     // Assert
     assert_eq!(
-        ended.expect("join"),
+        losses,
         Losses {
             write_errors: 1,
             ..Losses::default()

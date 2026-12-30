@@ -3,7 +3,9 @@
 use std::path::PathBuf;
 
 use routectl_router::Config;
-use routectl_usage::test_support::{Losses, drain_writer, drain_writer_with_losses, start_writer};
+use routectl_usage::test_support::{
+    Losses, drain_writer, drain_writer_with_losses, on_the_blocking_pool, start_writer,
+};
 use routectl_usage::{CHANNEL_CAPACITY, UsageHandle, UsageWriter};
 use tokio::sync::watch;
 
@@ -32,14 +34,6 @@ pub async fn drain_usage_writer_strict(writer: UsageWriter) {
 #[must_use = "a test that loses records on purpose asserts which"]
 pub async fn drain_usage_writer_with_losses(writer: UsageWriter) -> Losses {
     on_the_blocking_pool(move || drain_writer_with_losses(writer)).await
-}
-
-/// Run `drain` off the runtime's workers; its panic is the caller's.
-async fn on_the_blocking_pool<T: Send + 'static>(drain: impl FnOnce() -> T + Send + 'static) -> T {
-    match tokio::task::spawn_blocking(drain).await {
-        Ok(drained) => drained,
-        Err(failed) => std::panic::resume_unwind(failed.into_panic()),
-    }
 }
 
 /// A shutdown receiver that never fires, for reload tests whose subject is not

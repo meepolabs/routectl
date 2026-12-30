@@ -3,6 +3,10 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
+use std::pin::pin;
+use std::sync::{Arc, Barrier};
+use std::task::{Context, Wake, Waker};
+use std::thread::ScopedJoinHandle;
 use std::time::Instant;
 
 use rusqlite::Connection;
@@ -132,11 +136,47 @@ fn a_writer_still_working_after_its_last_sender_is_named() {
     assert!(said.contains("still working"), "{said}");
 }
 
+/// Panics on the thread that wakes it.
+struct PanicWhenWoken;
+
+impl Wake for PanicWhenWoken {
+    fn wake(self: Arc<Self>) {
+        panic!("woken on purpose");
+    }
+}
+
+/// The writer wakes whoever waits for an acknowledged write, on its own
+/// thread, so a waiter that panics when woken takes that thread down.
 #[test]
 fn a_writer_thread_that_panicked_is_named() {
-    let said = unfinished(ShutdownOutcome::Panicked, SHORT_LIMIT).expect("a failure");
+    // Arrange: the waiter is in place before the writer takes the write.
+    let dir = TempDir::new().expect("tempdir");
+    let path = dir.path().join("usage.db");
+    prepare_ledger(&path);
+    let (tx, rx) = tokio::sync::mpsc::channel(1);
+    let counters = Arc::new(UsageCounters::default());
+    let handle = UsageHandle::new(tx, Arc::clone(&counters));
+    let receipt = handle
+        .admit_capability_batch(Vec::new(), 1)
+        .expect("the queue has room");
+    drop(handle);
+    let mut outcome = pin!(receipt.await_outcome());
+    let waker = Waker::from(Arc::new(PanicWhenWoken));
+    assert!(
+        outcome
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending(),
+        "premise: nothing is acknowledged yet"
+    );
+    let writer = UsageWriter::start_over_channel(path, 0, rx, counters);
 
-    assert!(said.contains("panicked"), "{said}");
+    // Act
+    let said = complaint(writer, WRITER_HANG_LIMIT).expect("the drain fails");
+
+    // Assert
+    assert!(said.contains("did not finish"), "{said}");
+    assert!(said.contains("its thread panicked"), "{said}");
 }
 
 type Lose = fn(&Path) -> (UsageHandle, UsageWriter);
@@ -288,7 +328,7 @@ fn contents(path: &Path) -> (i64, Vec<String>, Vec<(String, String)>) {
 
 #[test]
 fn a_prepared_ledger_is_what_a_real_open_leaves_behind() {
-    // Arrange: two, since the first of a process is the one that is copied.
+    // Arrange: two, since the first call of a process also makes the image.
     let dir = TempDir::new().expect("tempdir");
     let created = dir.path().join("created.db");
     drop(crate::open(&created).expect("real open"));
@@ -319,6 +359,101 @@ fn a_prepared_ledger_is_what_a_real_open_leaves_behind() {
         assert_eq!(journal, "wal");
         assert_eq!(contents(path), contents(&created));
     }
+}
+
+fn names_in(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(dir)
+        .expect("read the folder")
+        .map(|entry| {
+            let name = entry.expect("entry").file_name();
+            name.to_string_lossy().into_owned()
+        })
+        .collect()
+}
+
+/// Every caller reads the file as soon as its own call returns, so one that
+/// was sent away while another still wrote shows as a shorter file.
+#[test]
+fn callers_that_prepare_one_new_path_at_once_all_get_the_whole_ledger() {
+    const CALLERS: usize = 64;
+    const ROUNDS: usize = 20;
+
+    // Arrange
+    let created_dir = TempDir::new().expect("tempdir");
+    let created = created_dir.path().join("created.db");
+    drop(crate::open(&created).expect("real open"));
+    let want = contents(&created);
+
+    for round in 0..ROUNDS {
+        let dir = TempDir::new().expect("tempdir");
+        let path = dir.path().join("usage.db");
+        let at_once = Barrier::new(CALLERS);
+
+        // Act
+        let seen: Vec<_> = std::thread::scope(|scope| {
+            let callers: Vec<_> = (0..CALLERS)
+                .map(|_| {
+                    scope.spawn(|| {
+                        at_once.wait();
+                        prepare_ledger(&path);
+                        std::fs::read(&path).expect("read the ledger")
+                    })
+                })
+                .collect();
+            callers.into_iter().map(ScopedJoinHandle::join).collect()
+        });
+
+        // Assert
+        let failed = seen.iter().filter(|caller| caller.is_err()).count();
+        assert_eq!(failed, 0, "round {round}: callers that panicked");
+        let whole = std::fs::read(&path).expect("read the ledger");
+        let short = seen
+            .iter()
+            .filter(|caller| caller.as_ref().is_ok_and(|bytes| *bytes != whole))
+            .count();
+        assert_eq!(short, 0, "round {round}: callers that saw part of it");
+        assert_eq!(names_in(dir.path()), ["usage.db"], "round {round}");
+        assert_eq!(contents(&path), want, "round {round}");
+    }
+}
+
+#[test]
+fn a_first_ledger_that_fails_leaves_nothing_a_later_call_takes_for_one() {
+    // Arrange
+    let dir = TempDir::new().expect("tempdir");
+    let path = dir.path().join("usage.db");
+
+    // Act
+    let failed = catch_unwind(AssertUnwindSafe(|| {
+        ledger_image(&path, |staged| {
+            std::fs::write(staged, b"half a ledger").expect("write half");
+            panic!("stopped halfway on purpose");
+        })
+    }));
+    let left = names_in(dir.path());
+    prepare_ledger(&path);
+
+    // Assert
+    assert!(failed.is_err(), "premise: the first ledger failed");
+    assert_eq!(left, Vec::<String>::new());
+    let version: i64 = Connection::open(&path)
+        .expect("open")
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .expect("version");
+    assert_eq!(version, crate::schema::SCHEMA_VERSION);
+}
+
+/// The file appears between a caller's look at the path and its publication.
+#[test]
+fn publishing_over_a_file_that_appeared_meanwhile_leaves_it_alone() {
+    let dir = TempDir::new().expect("tempdir");
+    let path = dir.path().join("usage.db");
+    std::fs::write(&path, b"someone else's").expect("write");
+
+    publish(&path, b"an empty ledger");
+
+    assert_eq!(std::fs::read(&path).expect("read"), b"someone else's");
+    assert_eq!(names_in(dir.path()), ["usage.db"]);
 }
 
 #[test]

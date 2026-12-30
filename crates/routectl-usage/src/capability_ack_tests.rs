@@ -10,7 +10,9 @@
 use super::*;
 use crate::capability_batch::BatchCommit;
 use crate::capability_event::CapabilityEvent;
-use crate::test_support::{Losses, drain_writer, drain_writer_with_losses, start_writer};
+use crate::test_support::{
+    Losses, drain_writer, drain_writer_with_losses, on_the_blocking_pool, start_writer,
+};
 use crate::writer::{CHANNEL_CAPACITY, UsageWriter};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -85,7 +87,7 @@ async fn a_committed_event_reports_durable_and_is_on_disk() {
     );
 
     drop(handle);
-    drain_writer(writer);
+    on_the_blocking_pool(move || drain_writer(writer)).await;
 }
 
 #[tokio::test]
@@ -141,7 +143,7 @@ async fn an_event_older_than_the_committed_boundary_reports_superseded_and_write
     assert_eq!(ledger_row_count(&path), before + 1);
 
     drop(handle);
-    drain_writer(writer);
+    on_the_blocking_pool(move || drain_writer(writer)).await;
 }
 
 #[tokio::test]
@@ -192,7 +194,7 @@ async fn an_event_superseded_by_a_purge_reports_so_and_writes_nothing() {
     assert_eq!(ledger_row_count(&path), before + 1);
 
     drop(handle);
-    drain_writer(writer);
+    on_the_blocking_pool(move || drain_writer(writer)).await;
 }
 
 /// A `cleared` row for `capability` on `lane_key`.
@@ -280,7 +282,7 @@ async fn a_committed_single_clear_raises_the_purge_floor() {
         assert_eq!(outcome, expected, "{name}");
         assert_eq!(ledger_verdicts(&path), verdicts, "{name}");
         drop(handle);
-        drain_writer(writer);
+        on_the_blocking_pool(move || drain_writer(writer)).await;
     }
 }
 
@@ -313,7 +315,7 @@ async fn a_failed_write_reports_write_failed() {
     );
 
     drop(handle);
-    let losses = drain_writer_with_losses(writer);
+    let losses = on_the_blocking_pool(move || drain_writer_with_losses(writer)).await;
     assert_eq!(
         losses,
         Losses {
@@ -382,7 +384,7 @@ async fn an_abandoned_receipt_leaves_the_writer_unblocked() {
     );
 
     drop(handle);
-    drain_writer(writer);
+    on_the_blocking_pool(move || drain_writer(writer)).await;
 }
 
 #[test]

@@ -2,7 +2,9 @@
 
 use super::*;
 use crate::handle::UsageCounters;
-use crate::test_support::{Losses, drain_writer, drain_writer_with_losses, start_writer};
+use crate::test_support::{
+    Losses, drain_writer, drain_writer_with_losses, on_the_blocking_pool, start_writer,
+};
 use crate::writer::CHANNEL_CAPACITY;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -317,7 +319,7 @@ async fn admission_returns_a_receipt_without_blocking_and_the_wait_is_separate()
     assert_eq!(ledger_rows(&path).len(), 1);
 
     drop(handle);
-    drain_writer(writer);
+    on_the_blocking_pool(move || drain_writer(writer)).await;
 }
 
 /// Admission failure is reported at admission time, so a caller learns it
@@ -358,7 +360,7 @@ async fn a_dropped_receipt_leaves_the_writer_healthy() {
     assert_eq!(second, BatchCommit::Committed { rows: 1 });
 
     drop(handle);
-    drain_writer(writer);
+    on_the_blocking_pool(move || drain_writer(writer)).await;
 }
 
 /// The writer REJECTS a capability event stamped with a generation older than
@@ -389,7 +391,7 @@ async fn an_event_older_than_the_committed_generation_is_rejected() {
 
     // Drain, then inspect.
     drop(handle);
-    drain_writer(writer);
+    on_the_blocking_pool(move || drain_writer(writer)).await;
 
     let capabilities: Vec<String> = ledger_rows(&path).into_iter().map(|(_, _, c)| c).collect();
     assert!(
