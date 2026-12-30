@@ -129,6 +129,10 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Changed
 
+- **Commit checks that compile run only where they count.** The clippy, lean-build and rustdoc commit hooks are skipped
+  on a `wt-*` branch and for a commit that only adds or edits `*.md` in the repo root or under `docs/`, and each prints
+  a line saying so. The pre-push gate now also tests the reduced-feature lanes, as CI does. See "When the compiling
+  checks run" in `docs/DEVELOPMENT.md`.
 - **Anthropic's own tools from a Chat or Responses client no longer reach Claude.** A tool such as `bash_20250124` that
   such a client declares is left out on `anthropic-messages` targets, Bedrock Mantle included, and on Bedrock Invoke, as
   Bedrock Converse already did. It used to be sent as written. Requests from Messages clients are unchanged, and a web
@@ -645,6 +649,13 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Fixed
 
+- **Every Claude Code request on a Claude login carries an identity line.** When no `system` block of the request starts
+  with one of the three lines Claude Code uses, routectl adds "You are Claude Code, Anthropic's official CLI for
+  Claude." as the first block, without a cache marker. The client's own content follows, and token counts include the
+  line. A request that has a line gets no other, and `cloak_mode = "never"` adds nothing. The third line, "You are
+  Claude Code, Anthropic's official CLI for Claude, running within the Claude Agent SDK.", is now recognized. For
+  clients without the Claude Code session header, and under `cloak_mode = "always"`, a block that is exactly that line
+  is therefore left out of the system text moved into the first user message, like the other two.
 - **A streamed reply that was refused, blocked or cut before any content reaches the client with that ending.** The
   model refused, a filter or guardrail blocked the reply, or the output token limit was reached: the client now gets
   the ending a whole reply gives. It got an HTTP 502 before, or the answer of the next target where the alias had one:

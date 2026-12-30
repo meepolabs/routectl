@@ -141,8 +141,9 @@ license.
 - `src/wire_check/diff.rs` -- `diff`: total structural compare of two
   `serde_json::Value` bodies into content-free `Finding`s (`WirePath` +
   `PathClass`); FIDELITY order-aware array alignment with declared-edit
-  suppression (scalar-only rewrites matched against changed scalars only)
-  and Relocate pairing, TRANSLATION top-level unconsumed
+  suppression (scalar-only rewrites matched against changed scalars only; an
+  array sent where the client sent nothing is walked element by element when
+  an Add names one of its elements by index) and Relocate pairing, TRANSLATION top-level unconsumed
   extras (a key carried in the Converse field bag, `CONVERSE_FIELD_BAG`,
   counts as consumed); depth 64 / 200k-node budget sets `DiffOutcome.truncated`
 - `src/wire_check/outline.rs` -- `outline`: a client body and its
@@ -1391,6 +1392,9 @@ license.
   refusals, carried image/document blocks, breakpoint cap/ordering
 - `src/anthropic_api/mod_cloak_refusal_tests.rs` -- a relocation refusal halts
   complete, stream, and count_tokens before token resolution
+- `src/anthropic_api/mod_identity_line_tests.rs` -- the identity line in
+  `system` on the login lane: the bytes complete, stream and count_tokens send
+  with and without one, and what the wire check reports beside it
 - `src/anthropic_api/mod_scope_lane_tests.rs` -- the scope lane reaches the
   recognizer only from the provider's own OAuth bearer: the recorded bare 429
   (`tests/fixtures/anthropic_api/bare_429_capture.json`) is recognized on
@@ -1404,7 +1408,9 @@ license.
   system turn into the user turn beside it; identity-only system, minted
   `metadata.user_id` (`relocate_client_system` -> `Relocated` (the
   `RelocationOutcome` plus each `Landed` message) / `RelocationRefusal`,
-  `mint_metadata_user_id`)
+  `mint_metadata_user_id`); also the recognized identity lines and the line put
+  ahead of a Claude Code client's `system` that has none
+  (`add_missing_identity_line`)
 - `src/anthropic_api/cloak/tool_rename.rs` -- tool-name `mcp__` normalization
   over every tool-name path, recording the per-request reverse map
   (`normalize_tool_names_to_mcp`); `NamePlan` decides each name once, numbers
