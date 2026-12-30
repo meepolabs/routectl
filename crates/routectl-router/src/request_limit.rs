@@ -90,7 +90,8 @@ pub enum RequestLimitPlace {
     ProviderEntry(String),
     /// The `[pools]` block of this name.
     Pool(String),
-    /// More than one of them: the model's accounts have limits of their own.
+    /// More than one of them: the model's accounts take their limits from
+    /// different places.
     Several,
 }
 

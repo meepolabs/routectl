@@ -7584,23 +7584,22 @@ is `degraded`.
 
 A `request_limit_reached` item names one model. It is listed while both hold
 over the last five minutes, counted by the minute with the current one
-included: the limit held requests back in at least three of those minutes,
-and it held back more requests than it let through. A request is held back
-only when it ended with nothing sent to any provider, so one that another
-model of the alias was tried for does not count, whether or not that model
-answered. It is let through once any account of the model admits it. A
-request counts once per model, token counts and routectl's own checks do not
-count, and the two totals are in `raw_token`, e.g.
-`rate_limited (held=99, let_through=1)`. The remediation names the
-`[providers]` entry or the pool the limit is set in, or neither when the
-model's accounts have limits from more than one place. The item clears once
-the rule no longer holds, with or without further traffic. The counts are in
-memory, and a restart starts with none. A config reload keeps them only when
-the model runs under the same limits before and after it: its own limit, or
-in a pool the limit of each account that could be built. Adding, removing or
-changing an account's limit starts them over; renaming a limited account, or
-adding or removing one without a limit, does not. Two effects follow from
-the rule:
+included: the limit held requests back in at least three of those minutes, and
+it held back more requests than it let through. A request is held back only
+when it ended with nothing sent to any provider, so one that was sent to
+another model of the alias does not count, whether or not that model answered.
+It is let through once any account of the model admits it. A request counts
+once per model, token counts and routectl's own checks do not count, and the
+two totals are in `raw_token`, e.g. `rate_limited (held=99, let_through=1)`.
+The remediation names the `[providers]` entry or the pool the limit is set in,
+or neither when the model's accounts have limits from more than one place. The
+item clears once the rule no longer holds, with or without further traffic.
+The counts are in memory, and a restart starts with none. A config reload
+keeps them only when the model runs under the same limits before and after it:
+its own limit, or in a pool the limit of each account that could be built.
+Adding, removing or changing an account's limit starts them over; renaming a
+limited account, or adding or removing one without a limit, does not. Two
+effects follow from the rule:
 
 - A client that retries by itself counts each time.
 - With `rpm_limit = 0` and requests in only one or two of the five minutes

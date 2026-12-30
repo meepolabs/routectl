@@ -12,6 +12,13 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Added
 
+- **"Needs attention" names a request limit that keeps holding requests back.** A model is listed as
+  `request_limit_reached` when its `rpm_limit` held requests back in at least three of the last five minutes, and held
+  back more than it let through. A request counts as held back only when it was not sent to any provider, so one that
+  was sent to a fallback model does not count. Until now the page could say "All routes healthy" while nothing got
+  through. The item says which provider entry or pool sets the limit, unless the model's accounts have limits from
+  more than one place, and links to Traffic. It is on the dashboard, in `/status/attention` (still schema 1) and in
+  `routectl doctor`. See "Needs-attention list on `/status/attention`" in `docs/CONFIGURATION.md`.
 - **Reasoning from Chat providers on the default dialect is shown.** When a provider left on the default
   `reasoning_dialect` sends `reasoning_content` or `reasoning`, Messages clients now get it as thinking and Responses
   clients as a reasoning item, before the answer, whole and streamed. Text the provider also sends in

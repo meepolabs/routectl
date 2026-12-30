@@ -3185,7 +3185,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   park, unless a reload replaced that login mid-attempt), the skip tally
   (`tally_gate_skip`: a gate refusal on a target not yet attempted, and every
   placeholder seat, count one skip under
-  its `EligibilityReason`), the learner repair
+  its `EligibilityReason`), what each model's request limit did with the
+  request (let through at its first admission, held in `finish_dispatch` when
+  nothing was sent), the learner repair
   branch, classify, the one `outcome_rule::decide` call (its
   `Disposition` settles the breaker, then `after_breaker` and `record_on` the
   request's `walk_state::RequestWalk`), credential park, the per-target
@@ -5293,7 +5295,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `emit_probe_settlement`/`is_probe_request`
 - `src/router/state_slots.rs` -- runtime-state slot ownership: `SlotOwner`,
   `claim_state_slot`, `state_slot_refusal`; the per-slot tuning stamp
-  (`stamp_tuning` / `tuning_for`) every dispatch deadline reads
+  (`stamp_tuning` / `tuning_for`) every dispatch deadline reads; and the
+  request-limit counts by model (`count_for_limit`, `request_limit_status`)
+  with the place the limit is set in, read from those stamps
 - `src/router/placement_record.rs` -- the pace placement record and its
   counters: `PlacementRecord` (`to_value` renders the `extra.placement`
   JSON: `rule` `pace_v1`, `event`, `arm`, `seat`, `trigger` on a move),
@@ -5350,16 +5354,16 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   otherwise it excludes its endpoint and the walk reaches only another origin)
 - `src/router/walk_state.rs` -- request-scoped walk state (`RequestWalk`:
   same-target retries spent, exclusions, the recognized scope row, skips per
-  scope, request-caused failures; `would_admit` answers `admits` without
-  tallying), the five `Exclusion` identities (endpoint, `[models]` entry,
-  `Upstream { upstream, window }` covering every target sending that wire
-  upstream id except one declaring a strictly larger context window, chain
-  run, runtime-state key), `WalkTarget` (carries the target's wire upstream
-  id and declared window) and `endpoint_key`, the one endpoint-identity derivation (normalized
-  origin of the provider entry's egress or forwarded base, else
-  `provider:<name>`) and `RequestWalk::log_summary`, the INFO `walk summary`
-  line; tests in `walk_state_tests.rs`, `walk_summary_tests.rs` and
-  `walk_upstream_tests.rs`
+  scope, request-caused failures, what each model's request limit did with the
+  request; `would_admit` answers `admits` without tallying), the five
+  `Exclusion` identities (endpoint, `[models]` entry, `Upstream { upstream,
+  window }` covering every target sending that wire upstream id except one
+  declaring a strictly larger context window, chain run, runtime-state key),
+  `WalkTarget` (carries the target's wire upstream id and declared window) and
+  `endpoint_key`, the one endpoint-identity derivation (normalized origin of
+  the provider entry's egress or forwarded base, else `provider:<name>`) and
+  `RequestWalk::log_summary`, the INFO `walk summary` line; tests in
+  `walk_state_tests.rs`, `walk_summary_tests.rs` and `walk_upstream_tests.rs`
 - `src/router/walk_upstream_tests.rs` -- `#[path]` sidecar of
   `walk_state.rs`: which targets an upstream-id exclusion covers under every
   nickname, the strictly-larger-window spare, and the upstream id and window
@@ -5401,41 +5405,42 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   (`SKIP_WARN_INTERVAL_SECS`) bounding the skip WARN to one line per interval
   across requests, while `RouterMetrics::window_gate_skips_total` stays the
   exact skip count
-- `src/runtime_state.rs` -- per-state-key (bare nickname, or
-  `nickname#member` for a pool seat) token-bucket RPM
-  limiter + circuit breaker state machine, seeded by `from_gate` and retuned
-  in place by `retune`; a breaker epoch advances on every breaker transition,
-  and every settlement (`record_success_closing`, `record_failure_debit`,
-  `force_open_in_epoch`, `release_probe_slot_in_epoch`) applies only under the
-  epoch its admission carried; `force_open` parks the breaker for
-  an explicit reset hint, bypassing the consecutive-failure threshold;
-  `capacity_snapshot_under(&self, now, park, unusable)` is the non-mutating
-  read (`capacity_snapshot` and `gate_status` survive as test-only shorthands
-  with no park or mark; `CapacitySnapshot` =
-  projected RPM headroom + `CircuitPhase` {Closed, Open, HalfOpenReady} +
-  `is_dispatchable`) for least-loaded seat selection -- it shares the leak
-  arithmetic with `refill_tokens` (via `projected_tokens`) so the two cannot
-  drift, and never claims the half-open probe slot the way a
+- `src/runtime_state.rs` -- per-state-key (bare nickname, or `nickname#member`
+  for a pool seat) token-bucket RPM limiter + circuit breaker state machine,
+  seeded by `from_gate` and retuned in place by `retune`; the nickname's slot
+  also holds the model's `LimitCounts`; a breaker epoch advances on every
+  breaker transition, and every settlement (`record_success_closing`,
+  `record_failure_debit`, `force_open_in_epoch`,
+  `release_probe_slot_in_epoch`) applies only under the epoch its admission
+  carried; `force_open` parks the breaker for an explicit reset hint,
+  bypassing the consecutive-failure threshold; `capacity_snapshot_under(&self,
+  now, park, unusable)` is the non-mutating read (`capacity_snapshot` and
+  `gate_status` survive as test-only shorthands with no park or mark;
+  `CapacitySnapshot` = projected RPM headroom + `CircuitPhase` {Closed, Open,
+  HalfOpenReady} + `is_dispatchable`) for least-loaded seat selection -- it
+  shares the leak arithmetic with `refill_tokens` (via `projected_tokens`) so
+  the two cannot drift, and never claims the half-open probe slot the way a
   `try_dispatch`-based read would. `first_opened_at` (observation only,
-  surfaced as `ProviderGateStatus::first_opened_elapsed`) dates an outage
-  from the circuit's opening from closed, unmoved by failed probes. A credential park (`CredentialPark`:
-  `UpstreamReason` + deadline, `CREDENTIAL_PARK_BACKSTOP` = 1 h) is NOT held
-  by `ProviderState`: it lives on the account's `AccountCredential` (park +
-  generation + the `Unusable` mark {`UnusableCause` NotLoggedIn / Unreadable /
-  Expired / Revoked, since}; `park_until` / `park_in_generation` /
-  `clear_in_generation` -> bool (generation matched) / `mark_unusable` -> `MarkOutcome` /
+  surfaced as `ProviderGateStatus::first_opened_elapsed`) dates an outage from
+  the circuit's opening from closed, unmoved by failed probes. A credential
+  park (`CredentialPark`: `UpstreamReason` + deadline,
+  `CREDENTIAL_PARK_BACKSTOP` = 1 h) is NOT held by `ProviderState`: it lives
+  on the account's `AccountCredential` (park + generation + the `Unusable`
+  mark {`UnusableCause` NotLoggedIn / Unreadable / Expired / Revoked, since};
+  `park_until` / `park_in_generation` / `clear_in_generation` -> bool
+  (generation matched) / `mark_unusable` -> `MarkOutcome` /
   `refreshed_in_generation` -> `RefreshSettlement` / `reset` ->
   `ResetOutcome`, the generation advanced by every `reset` and successful
   refresh so earlier evidence cannot re-park, mark or un-park the account),
   and the model gate takes it as an input (`admit_under_park`,
   `capacity_snapshot_under`, `gate_status_under`; `CapacitySnapshot::reason`
   names the highest-priority `EligibilityReason`, and
-  `CapacitySnapshot::outage_remaining` the time left in a live park or an
-  open breaker's window, `None` when the end is unknown). An unusable mark refuses
+  `CapacitySnapshot::outage_remaining` the time left in a live park or an open
+  breaker's window, `None` when the end is unknown). An unusable mark refuses
   with `GateDecision::CredentialUnusable`, a live park with
-  `GateDecision::CredentialParked { reason, until }`;
-  a lapsed park shares the slot's single half-open re-test with a lapsed
-  cooldown, so each model slot on a lapsed account re-tests once.
+  `GateDecision::CredentialParked { reason, until }`; a lapsed park shares the
+  slot's single half-open re-test with a lapsed cooldown, so each model slot
+  on a lapsed account re-tests once.
 - `src/search_choice_tests.rs` -- one `tool_choice` through routing and the body
   a Claude or an OpenAI target is sent: both demand the search or neither does,
   save for the differences listed with a reason
@@ -8739,7 +8744,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   loads a snapshot into `StatusRouterView` (also private inner `Arc<Router>`)
   which exposes ONLY read methods -- `route_targets(now)`,
   `load_failures()` (each configured model the build left out, as a
-  `LoadFailureSnapshot`),
+  `LoadFailureSnapshot`), `request_limits(now)` (what each model's request
+  limit did in the last five minutes),
   `pool_eligibility(now)` (live per-pool seat counts), `seat_fix(entry)` (the
   `SeatFix` that readmits a seat, derived from the served config),
   `learned_capabilities(now)` (each resident entry with its cell resolved
