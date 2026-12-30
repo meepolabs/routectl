@@ -17,6 +17,9 @@ use std::collections::BTreeMap;
 #[path = "reload_login_token_calls_rig_tests.rs"]
 mod rig;
 
+#[path = "reload_login_token_calls_events_tests.rs"]
+mod events;
+
 use rig::{Clock, End, Endpoint, HOUR, NO_EXPIRY, Rejects, Rig, SHORT, Stored, Traffic};
 
 #[derive(Clone, Copy, Debug)]
@@ -37,8 +40,9 @@ struct Row {
 }
 
 impl Row {
-    /// What the row did beyond its limit, if anything.
-    async fn fault(self, clock: Clock) -> Option<String> {
+    /// The token calls of one run, and what it did beyond its limit, if
+    /// anything.
+    async fn fault(self, clock: Clock) -> (usize, Option<String>) {
         let rig = Rig::new(&self, clock).await;
         let answers = self.traffic.run(&rig, self.model, self.streamed).await;
         assert!(!rig.world.wire.is_stuck(), "the clock was held: {self:?}");
@@ -52,8 +56,9 @@ impl Row {
         for answer in answers {
             *tally.entry(answer).or_default() += 1;
         }
-        (calls > limit || end != self.end)
-            .then(|| format!("{calls} token calls, {end:?}, {tally:?}: {self:?}"))
+        let fault = (calls > limit || end != self.end)
+            .then(|| format!("{calls} token calls, {end:?}, {tally:?}: {self:?}"));
+        (calls, fault)
     }
 }
 
@@ -236,44 +241,76 @@ fn chain_rows() -> Vec<Row> {
         .collect()
 }
 
-async fn assert_within_limits(rows: Vec<Row>, clock: Clock, at_once: usize) {
+/// Run every row and fail on those over their limits. In real time a count
+/// varies and now and then doubles, so each row runs five times there and is
+/// over when most of its runs are: that shows a shift of the usual count, not
+/// a rare high one. All five counts are printed with a failure.
+async fn assert_no_faults<T, F>(rows: Vec<T>, clock: Clock, fault: impl Fn(T) -> F + Send + Sync)
+where
+    T: Copy + Send + Sync,
+    F: Future<Output = (usize, Option<String>)> + Send,
+{
+    let (rounds, at_once) = match clock {
+        Clock::Held => (1, 1),
+        Clock::Wall => (5, 8),
+    };
     let dir = tempfile::tempdir().unwrap();
     let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", dir.path());
-    let faults: Vec<String> = futures::stream::iter(rows)
-        .map(|row| Box::pin(row.fault(clock)))
+    let runs = (0..rounds).flat_map(|_| rows.iter().copied().enumerate());
+    let results: Vec<_> = futures::stream::iter(runs)
+        .map(|(row, input)| {
+            let run = Box::pin(fault(input));
+            async move { (row, run.await) }
+        })
         .buffer_unordered(at_once)
-        .filter_map(std::future::ready)
         .collect()
         .await;
-    assert!(faults.is_empty(), "\n{}", faults.join("\n"));
+    let mut by_row = BTreeMap::<usize, (Vec<usize>, Vec<String>)>::new();
+    for (row, (calls, fault)) in results {
+        let (counts, faults) = by_row.entry(row).or_default();
+        counts.push(calls);
+        faults.extend(fault);
+    }
+    let over: Vec<String> = by_row
+        .into_values()
+        .filter(|(_, faults)| faults.len() > rounds / 2)
+        .map(|(counts, faults)| format!("token calls {counts:?}\n  {}", faults.join("\n  ")))
+        .collect();
+    assert!(over.is_empty(), "\n{}", over.join("\n"));
+}
+
+async fn assert_within_limits(rows: Vec<Row>, clock: Clock) {
+    assert_no_faults(rows, clock, |row| row.fault(clock)).await;
 }
 
 #[tokio::test(start_paused = true)]
 #[serial_test::serial]
 async fn a_login_whose_tokens_are_accepted_is_served_within_its_token_calls() {
-    assert_within_limits(healthy_rows(), Clock::Held, 1).await;
+    assert_within_limits(healthy_rows(), Clock::Held).await;
 }
 
 #[tokio::test(start_paused = true)]
 #[serial_test::serial]
 async fn a_login_whose_every_token_is_rejected_is_set_aside_within_its_token_calls() {
-    assert_within_limits(rejected_rows(), Clock::Held, 1).await;
+    assert_within_limits(rejected_rows(), Clock::Held).await;
 }
 
 #[tokio::test(start_paused = true)]
 #[serial_test::serial]
 async fn a_failing_token_endpoint_is_called_within_the_limit() {
-    assert_within_limits(failing_endpoint_rows(), Clock::Held, 1).await;
+    assert_within_limits(failing_endpoint_rows(), Clock::Held).await;
 }
 
 #[tokio::test(start_paused = true)]
 #[serial_test::serial]
 async fn a_chain_that_comes_back_to_a_login_stays_within_its_token_calls() {
-    assert_within_limits(chain_rows(), Clock::Held, 1).await;
+    assert_within_limits(chain_rows(), Clock::Held).await;
 }
 
-/// The whole table in real time with the real file watcher. The limits are
-/// the largest counts seen on an idle machine; a busy one can exceed them.
+/// The whole table in real time with the real file watcher. The limits here
+/// are the largest counts of 12 rounds on an idle machine. It can show that
+/// the usual count of a row went up, not that a rare high count became more
+/// likely; the limits that hold are those on the held clock.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[serial_test::serial]
 #[ignore = "real time, needs a quiet machine; see docs/DEVELOPMENT.md \"Explicit runs\""]
@@ -284,5 +321,5 @@ async fn every_row_stays_within_its_token_calls_in_real_time() {
         failing_endpoint_rows(),
         chain_rows(),
     ];
-    assert_within_limits(rows.concat(), Clock::Wall, 8).await;
+    assert_within_limits(rows.concat(), Clock::Wall).await;
 }

@@ -3,6 +3,7 @@
 
 use super::super::*;
 use super::Row;
+use crate::server::seat_driver::{self, ManagedSeat, RefreshJob, SeatJob, SeatVerdict};
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse as _, Response};
@@ -11,7 +12,7 @@ use routectl_auth::oauth::testing::{ScriptedRefresh, ScriptedRefreshFlow, TokenE
 use routectl_auth::{SecretRef, StoredLogin};
 use routectl_core::{AuthRecovery, ChatRequest, Credential, Error};
 use routectl_router::RouterOptions;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::RecvTimeoutError;
@@ -27,6 +28,8 @@ pub(super) const NO_EXPIRY: u64 = 0;
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Endpoint {
     Mints,
+    /// Renews the stored access token itself, with a new refresh token.
+    MintsTheSameToken,
     Answers(u16),
     /// Refuses the refresh token itself.
     Refuses,
@@ -36,6 +39,8 @@ pub(super) enum Endpoint {
 pub(super) enum Rejects {
     Nothing,
     EveryToken,
+    /// Every token but the one another client stored.
+    EveryTokenButTheSharedOne,
     /// Every token, with a 401 that does not name the token as the cause.
     EveryTokenUnnamed,
 }
@@ -51,6 +56,16 @@ pub(super) enum End {
     NeedsLogin,
 }
 
+/// What happens to login a while the requests run.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Event {
+    /// This many seconds of the stored token's life pass.
+    Ages(u64),
+    /// Another client that shares the login renews it and writes the file;
+    /// the reload follows after `reload_after`.
+    RotatedElsewhere { reload_after: Duration },
+}
+
 /// The loopback server. Login a holds `acc-<n>` and `rt-<n>`, counted up by
 /// each renewal from the stored 0; login b holds `acc-b` and gets a 503.
 #[derive(Debug)]
@@ -62,7 +77,11 @@ pub(super) struct World {
     /// A refresh token works again after it was spent.
     pub(super) is_reusable: bool,
     pub(super) minted: Mutex<u64>,
+    /// The refresh token not spent yet.
+    pub(super) unspent: Mutex<String>,
     pub(super) token_calls: AtomicUsize,
+    pub(super) calls_by_request: Mutex<BTreeMap<usize, usize>>,
+    pub(super) upstream_delay: Duration,
     pub(super) wire: Arc<Wire>,
     /// Asks for the reload that follows a write of the credentials file.
     pub(super) written: Option<mpsc::Sender<file_watch::ReloadRequest>>,
@@ -78,16 +97,22 @@ impl World {
         match self.endpoint {
             Endpoint::Answers(status) => return ScriptedRefresh::TokenEndpoint(status),
             Endpoint::Refuses => return ScriptedRefresh::RefreshExpired,
-            Endpoint::Mints => {}
+            Endpoint::Mints | Endpoint::MintsTheSameToken => {}
         }
         let mut minted = self.minted.lock().unwrap();
-        if !self.is_reusable && spent != format!("rt-{minted}") {
+        let mut unspent = self.unspent.lock().unwrap();
+        if !self.is_reusable && spent != *unspent {
             return ScriptedRefresh::RefreshExpired;
         }
         *minted += 1;
+        *unspent = format!("rt-{minted}");
+        let access = match self.endpoint {
+            Endpoint::MintsTheSameToken => "acc-0".into(),
+            _ => format!("acc-{minted}"),
+        };
         ScriptedRefresh::MintPair {
-            access: format!("acc-{minted}"),
-            refresh: format!("rt-{minted}"),
+            access,
+            refresh: unspent.clone(),
             expires_in: (self.lifetime != NO_EXPIRY).then_some(self.lifetime),
         }
     }
@@ -98,7 +123,10 @@ impl World {
         }
         let rejection = match self.rejects {
             Rejects::Nothing => None,
-            Rejects::EveryToken => Some("OAuth access token is invalid."),
+            Rejects::EveryTokenButTheSharedOne if bearer == "acc-shared" => None,
+            Rejects::EveryToken | Rejects::EveryTokenButTheSharedOne => {
+                Some("OAuth access token is invalid.")
+            }
             Rejects::EveryTokenUnnamed => Some("unauthorized"),
         };
         if let Some(message) = rejection {
@@ -146,6 +174,14 @@ impl World {
 impl TokenEndpoint for World {
     async fn answer(&self, refresh_token: &str) -> ScriptedRefresh {
         self.token_calls.fetch_add(1, Ordering::SeqCst);
+        if let Ok(request) = REQUEST.try_with(|request| *request) {
+            *self
+                .calls_by_request
+                .lock()
+                .unwrap()
+                .entry(request)
+                .or_default() += 1;
+        }
         let answer = self.renew(refresh_token);
         tokio::time::sleep(TOKEN_DELAY).await;
         if let (ScriptedRefresh::MintPair { .. }, Some(written)) = (&answer, self.written.clone()) {
@@ -170,7 +206,7 @@ pub(super) async fn upstream(
     let digits: String = text.chars().filter(char::is_ascii_digit).collect();
     let request = digits.parse().unwrap();
     world.wire.left(request);
-    tokio::time::sleep(UPSTREAM_DELAY).await;
+    tokio::time::sleep(world.upstream_delay).await;
     world.wire.back_on(request);
     answer
 }
@@ -400,6 +436,9 @@ pub(super) enum Clock {
 pub(super) struct Rig {
     pub(super) world: Arc<World>,
     pub(super) swap: Arc<ArcSwap<Router>>,
+    oauth: Arc<routectl_auth::OAuthStore>,
+    creds: PathBuf,
+    reload: mpsc::Sender<file_watch::ReloadRequest>,
     _tasks: JoinSet<()>,
     _stop_watching: watch::Sender<()>,
     _dir: tempfile::TempDir,
@@ -410,6 +449,11 @@ impl Rig {
     /// The router is built on a fresh login; `stored` replaces it before the
     /// first request, as when time has passed since the start.
     pub(super) async fn new(row: &Row, clock: Clock) -> Self {
+        Self::answering_after(UPSTREAM_DELAY, row, clock).await
+    }
+
+    /// As [`Self::new`], with an upstream that takes `upstream_delay`.
+    pub(super) async fn answering_after(upstream_delay: Duration, row: &Row, clock: Clock) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let creds = dir.path().join("credentials.json");
         Stored::new(HOUR).write(&creds);
@@ -420,7 +464,10 @@ impl Rig {
             lifetime: row.lifetime,
             is_reusable: row.is_reusable,
             minted: Mutex::new(0),
+            unspent: Mutex::new("rt-0".into()),
             token_calls: AtomicUsize::new(0),
+            calls_by_request: Mutex::default(),
+            upstream_delay,
             wire: Arc::default(),
             written: (clock == Clock::Held).then(|| tx.clone()),
         });
@@ -455,12 +502,14 @@ impl Rig {
 
         let (stop_watching, stopped) = watch::channel(());
         if clock == Clock::Wall {
-            file_watch::spawn_watcher(vec![WatchTarget::Credentials(creds)], tx, stopped).unwrap();
+            let target = WatchTarget::Credentials(creds.clone());
+            file_watch::spawn_watcher(vec![target], tx.clone(), stopped).unwrap();
         }
         let live = swap.clone();
+        let reloaded = oauth.clone();
         tasks.spawn(async move {
             let activation = Arc::new(ArcSwap::from_pointee(ActivationState::default()));
-            let store = Some(oauth.clone());
+            let store = Some(reloaded.clone());
             while rx.recv().await.is_some() {
                 handle_credentials_reload(&store, &config, secrets.clone(), &live, &activation)
                     .await;
@@ -469,11 +518,61 @@ impl Rig {
         Self {
             world,
             swap,
+            oauth,
+            creds,
+            reload: tx,
             _tasks: tasks,
             _stop_watching: stop_watching,
             _dir: dir,
             _usage_dir: usage_dir,
         }
+    }
+
+    /// Change login a's stored record.
+    fn edit_login(&self, edit: impl FnOnce(&mut serde_json::Value)) {
+        let mut doc: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&self.creds).unwrap()).unwrap();
+        edit(&mut doc["providers"]["test-loopback#seat-a"]);
+        std::fs::write(&self.creds, serde_json::to_vec(&doc).unwrap()).unwrap();
+    }
+
+    /// Take `seconds` off the stored token's life. A token's expiry follows
+    /// the wall clock, so this stands in for time that passes.
+    async fn age(&self, seconds: u64) {
+        self.edit_login(|login| {
+            for field in ["expires_at_unix", "obtained_at_unix"] {
+                login[field] = (login[field].as_u64().unwrap() - seconds).into();
+            }
+        });
+        self.oauth.reload_from_disk().await.unwrap();
+    }
+
+    pub(super) async fn happen(&self, event: Event) {
+        match event {
+            Event::Ages(seconds) => self.age(seconds).await,
+            Event::RotatedElsewhere { reload_after } => {
+                *self.world.unspent.lock().unwrap() = "rt-shared".into();
+                self.edit_login(|login| {
+                    login["access_token"] = "acc-shared".into();
+                    login["refresh_token"] = "rt-shared".into();
+                });
+                tokio::time::sleep(reload_after).await;
+                let request = file_watch::ReloadRequest::Credentials;
+                self.reload.send(request).await.unwrap();
+            }
+        }
+    }
+
+    /// One pass of the background check over login a.
+    async fn check_in_background(&self) {
+        let job = LoginA(RefreshJob::new(self.oauth.clone(), Arc::default()));
+        seat_driver::sweep(&job, &self.swap.load_full()).await;
+    }
+
+    /// The most token calls any one request made.
+    pub(super) fn calls_per_request(&self) -> usize {
+        let calls = self.world.calls_by_request.lock().unwrap();
+        calls.values().copied().max().unwrap_or(0)
     }
 
     pub(super) fn end(&self, all_served: bool) -> End {
@@ -488,6 +587,39 @@ impl Rig {
             (None, None) if all_served => End::Served,
             (None, None) => End::Failing,
         }
+    }
+}
+
+/// The real refresh job, for login a: the driver picks only the logins of
+/// real vendors.
+struct LoginA(RefreshJob);
+
+impl SeatJob for LoginA {
+    const KIND: &'static str = RefreshJob::KIND;
+    type Outcome = <RefreshJob as SeatJob>::Outcome;
+
+    fn due(&self, _router: &Router) -> Vec<ManagedSeat> {
+        vec![ManagedSeat {
+            entry: "seat-a".into(),
+            provider: "test-loopback".into(),
+            label: Some("seat-a".into()),
+            account: "test-loopback#seat-a".into(),
+            user_agent: None,
+        }]
+    }
+
+    fn run(&self, seat: &ManagedSeat) -> impl Future<Output = Self::Outcome> + Send {
+        self.0.run(seat)
+    }
+
+    fn apply(
+        &self,
+        router: &Router,
+        seat: &ManagedSeat,
+        generation: u64,
+        outcome: Self::Outcome,
+    ) -> SeatVerdict {
+        self.0.apply(router, seat, generation, outcome)
     }
 }
 
@@ -531,6 +663,15 @@ pub(super) enum Traffic {
         gap_ms: u64,
         leaves: bool,
     },
+    /// This many requests, this far apart, answered or not.
+    Spaced {
+        requests: usize,
+        gap_ms: u64,
+    },
+    /// A request every 10 s and the background check every minute.
+    WithBackgroundCheck {
+        minutes: usize,
+    },
 }
 
 impl Traffic {
@@ -559,6 +700,26 @@ impl Traffic {
                     Some(one(n).await)
                 };
                 futures::future::join_all((0..60).map(client)).await
+            }
+            Self::Spaced { requests, gap_ms } => {
+                let client = |n: usize| async move {
+                    tokio::time::sleep(Duration::from_millis(gap_ms * n as u64)).await;
+                    Some(one(n).await)
+                };
+                futures::future::join_all((0..requests).map(client)).await
+            }
+            Self::WithBackgroundCheck { minutes } => {
+                let mut answers = Vec::new();
+                for n in 0..minutes * 6 {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    answers.push(Some(one(n).await));
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    rig.age(10).await;
+                    if n % 6 == 5 {
+                        rig.check_in_background().await;
+                    }
+                }
+                answers
             }
         }
     }
