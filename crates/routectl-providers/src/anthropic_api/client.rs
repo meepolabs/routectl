@@ -1175,10 +1175,9 @@ impl AnthropicApiProvider {
             return Ok(None);
         };
         // Trust boundary: the session-id header is client-supplied, so this
-        // non-CC signal is advisory, not authoritative. The fail-safe is that
-        // a misclassification cannot cause a silent billing leak -- a wrong
-        // call yields an upstream rejection, not a paid overage applied
-        // quietly.
+        // non-CC signal is advisory, not authoritative. It picks one of two
+        // arms, which both send an identity line, and grants no credential
+        // or lane. An entry into overage is logged (`log_overage_flip`).
         let is_non_cc = self.is_non_cc(req);
         // The classification SPLIT, counted on both arms so the ratio between
         // them is derivable from the emitted metrics.

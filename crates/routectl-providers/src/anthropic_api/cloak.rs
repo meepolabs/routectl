@@ -45,8 +45,8 @@ use tool_sort::sort_custom_tools_by_name;
 #[cfg(test)]
 use billing::BILLING_PREFIX;
 #[cfg(test)]
-use identity::{INTERACTIVE_IDENTITY_LINE, RECOGNIZED_IDENTITY_LINES};
-pub(super) use identity::{SYSTEM_REMINDER_CLOSE, SYSTEM_REMINDER_OPEN};
+use identity::RECOGNIZED_IDENTITY_LINES;
+pub(super) use identity::{INTERACTIVE_IDENTITY_LINE, SYSTEM_REMINDER_CLOSE, SYSTEM_REMINDER_OPEN};
 
 /// Operator-facing cloak mode. Selects how aggressively the OAuth-egress
 /// cloak rewrites the outgoing body. `Auto` (default) preserves the
@@ -333,7 +333,7 @@ pub fn cloak_oauth_egress(
         mint_metadata_user_id(body, identity);
         wire_edits::declare_cloak_user_id(tap, before.as_ref(), body);
     } else if add_missing_identity_line(body) {
-        wire_edits::declare_cloak_identity_line(tap, before.as_ref(), body);
+        wire_edits::declare_cloak_identity_line(tap, req.system.as_ref(), body);
     }
     let names_before = wire_edits::ToolNames::capture(tap, body);
     let tool_reverse = normalize_tool_names_to_mcp(body);

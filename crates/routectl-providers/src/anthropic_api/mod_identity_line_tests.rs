@@ -306,6 +306,9 @@ type LossRow = (
     &'static [(&'static str, &'static str)],
 );
 
+/// A case name, and the change made to the assembled body before the step.
+type StringLossRow = (&'static str, fn(&mut Value));
+
 /// A client block that is lost, or a block nobody declared, is still reported
 /// beside the added line.
 #[tokio::test]
@@ -360,6 +363,71 @@ async fn a_real_loss_beside_the_added_line_is_still_reported() {
             .map(|(path, class)| (path.as_str(), class.as_str()))
             .collect();
         assert_eq!(found, expected, "{name}: {wire}");
+    }
+
+    let string_rows: [StringLossRow; 3] = [
+        ("string shortened before the step", |body| {
+            body["system"] = json!("report");
+        }),
+        ("string lost before the step", |body| {
+            body["system"] = Value::Null;
+        }),
+        ("a block beside the string before the step", |body| {
+            body["system"] = json!([text_block("report the state"), text_block("x")]);
+        }),
+    ];
+    let client = client_body(Some(json!("report the state")), SendPath::Complete);
+    let (intact, edits) = cloaked_after(&client, |_| {});
+    assert_eq!(system_findings(&client, &intact, &edits), [], "control");
+    for (name, damage) in string_rows {
+        let (wire, edits) = cloaked_after(&client, damage);
+
+        assert_eq!(wire["system"][0], line_block(), "{name}: premise");
+        assert_eq!(
+            system_findings(&client, &wire, &edits),
+            [("/system".to_string(), "changed".to_string())],
+            "{name}: {wire}"
+        );
+    }
+}
+
+/// The body the cloak step makes of `client` when `damage` changed the
+/// assembled body before the step ran, and the declared edits.
+fn cloaked_after(client: &Value, damage: fn(&mut Value)) -> (Value, Vec<DeclaredEdit>) {
+    let mut cfg = AnthropicApiConfig::new("identity-line-test", "oat-token");
+    cfg.base_url = "https://api.anthropic.com".into();
+    cfg.auth_kind = AuthKind::OauthBearer;
+    cfg.client_identity = true;
+    let provider = AnthropicApiProvider::new(cfg);
+    let (req, tap) = claude_code_request(client);
+    let mut body = provider.normalize_request(&req).expect("assembles");
+
+    damage(&mut body);
+    provider.cloak_body(&mut body, &req, None).expect("cloaks");
+
+    (body, tap.take_request().edits(Leg::Request).to_vec())
+}
+
+/// Without a client `system`, the text of a leading system turn is lifted
+/// into the field. It is reported there beside the declared line, whichever
+/// way the client left the field empty.
+#[test]
+fn a_lifted_system_turn_beside_the_added_line_is_reported_at_its_block() {
+    for system in [None, Some(Value::Null), Some(json!(" "))] {
+        let mut client = client_body(system.clone(), SendPath::Complete);
+        client["messages"] = json!([
+            {"role": "system", "content": "lead"},
+            {"role": "user", "content": "state?"},
+        ]);
+
+        let (wire, edits) = cloaked_after(&client, |_| {});
+
+        assert_eq!(wire["system"], json!([line_block(), text_block("lead")]));
+        assert_eq!(
+            system_findings(&client, &wire, &edits),
+            [("/system/1".to_string(), "added".to_string())],
+            "{system:?}"
+        );
     }
 }
 

@@ -980,6 +980,43 @@ fn a_string_system_that_does_not_land_verbatim_gets_no_scalar_rewrite() {
     }
 }
 
+/// The string's replacement is declared for the line and the client's own
+/// text alone, whatever the sent `system` holds beside them.
+#[test]
+fn the_added_line_declares_a_client_string_only_in_the_exact_array() {
+    let client = routectl_core::SystemContent::Text(CLIENT_RULES.into());
+    let text = |text: &str| json!({"type": "text", "text": text});
+    let rows: [(&str, Value, bool); 6] = [
+        ("exact", json!([line_block(), text(CLIENT_RULES)]), true),
+        ("shortened", json!([line_block(), text("Answer")]), false),
+        ("lost", json!([line_block()]), false),
+        (
+            "an extra block",
+            json!([line_block(), text(CLIENT_RULES), text("x")]),
+            false,
+        ),
+        (
+            "another first block",
+            json!([text("x"), text(CLIENT_RULES)]),
+            false,
+        ),
+        (
+            "a member beside the text",
+            json!([line_block(), {"type": "text", "text": CLIENT_RULES, "x": 1}]),
+            false,
+        ),
+    ];
+    for (name, system, is_declared) in rows {
+        let tap = WireTap::default();
+
+        super::declare_cloak_identity_line(Some(&tap), Some(&client), &json!({"system": system}));
+
+        let edits = tap.take_request().edits(Leg::Request).to_vec();
+        let expected = is_declared.then(|| (EditSite::Cloak, "/system".to_string()));
+        assert_eq!(scalar_only(&edits), Vec::from_iter(expected), "{name}");
+    }
+}
+
 #[test]
 fn an_undeclared_string_rewrite_outside_the_cloak_still_reports() {
     let client = json!({"system": line_block()["text"], "messages": [user_turn()]});

@@ -1536,6 +1536,37 @@ mod item_normalization {
         }
     }
 
+    /// Functions a client declares only inside an `additional_tools` item
+    /// go to Mantle as a `tools` array the client never sent.
+    #[test]
+    fn mantle_tools_a_client_declared_only_inline_report_an_undeclared_entry_alone() {
+        // Arrange
+        let client = json!({"model": "m", "stream": false, "store": false, "input": [
+            {"type": "additional_tools", "role": "developer",
+             "tools": [super::ns_function("alpha_wait"), super::ns_function("beta_read")]},
+            super::user_input_item()
+        ]});
+        let tool_findings = |tamper: fn(&mut Value)| -> Vec<String> {
+            findings(&client, AuthKind::BedrockMantle, tamper)
+                .into_iter()
+                .filter(|f| f.contains(" /tools"))
+                .collect()
+        };
+
+        // Act
+        let as_sent = tool_findings(|sent| {
+            assert_eq!(sent["tools"].as_array().map(Vec::len), Some(2), "{sent}");
+        });
+        let with_one_more = tool_findings(|sent| {
+            let tools = sent["tools"].as_array_mut().expect("tools array");
+            tools.push(super::ns_function("undeclared"));
+        });
+
+        // Assert
+        assert_eq!(as_sent, Vec::<String>::new());
+        assert_eq!(with_one_more, ["added /tools/2"]);
+    }
+
     #[test]
     fn a_text_change_inside_array_content_is_reported() {
         for lane in LANES {

@@ -402,21 +402,36 @@ pub(super) fn declare_cloak_billing_strip(tap: Option<&WireTap>, before: Option<
 
 /// Declare the identity line added ahead of the client's `system`: a block
 /// added at the head of the array, or, for a client string, the string
-/// replaced by an array. The string's replacement is declared only when its
-/// text is the block after the line.
+/// replaced by an array. The replacement is declared only when the sent
+/// `system` is exactly the line and a text block holding the client's own
+/// string, taken from the request and not from the body the step found.
+///
+/// The replacement covers the whole field, so a change made to `system`
+/// after this step is not reported for a client string.
 pub(super) fn declare_cloak_identity_line(
     tap: Option<&WireTap>,
-    before: Option<&CloakView>,
+    client_system: Option<&SystemContent>,
     body: &Value,
 ) {
-    let Some(before) = before else {
+    if tap.is_none() {
         return;
+    }
+    let client_text = match client_system {
+        Some(SystemContent::Text(text)) if !text.trim().is_empty() => text,
+        _ => {
+            declare(tap, EditSite::Cloak, "/system/0", EditKind::Add);
+            return;
+        }
     };
-    let Some(text) = before.system_text.as_deref() else {
-        declare(tap, EditSite::Cloak, "/system/0", EditKind::Add);
-        return;
-    };
-    if body.pointer("/system/1/text").and_then(Value::as_str) == Some(text) {
+    let expected = [
+        serde_json::json!({"type": "text", "text": super::cloak::INTERACTIVE_IDENTITY_LINE}),
+        serde_json::json!({"type": "text", "text": client_text}),
+    ];
+    if body
+        .get("system")
+        .and_then(Value::as_array)
+        .is_some_and(|sent| *sent == expected)
+    {
         declare_scalar_rewrite(tap, EditSite::Cloak, "/system");
     }
 }

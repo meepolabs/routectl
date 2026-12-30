@@ -595,9 +595,10 @@ impl Provider for AnthropicApiProvider {
 
         // See complete(): cloak the OAuth anthropic-api body before
         // serialize/resign (billing strip always; identity + metadata for
-        // a non-CC client; a missing identity line for a CC one; mcp_ tool-name normalization). The reverse map
-        // is threaded into SseState so streamed tool_use names are
-        // restored to the client's originals.
+        // a non-CC client; a missing identity line for a CC one; mcp_
+        // tool-name normalization). The reverse map is threaded into
+        // SseState so streamed tool_use names are restored to the client's
+        // originals.
         let cloak_result = self.cloak_body(&mut body, &req, Some(&origins))?;
 
         // See complete(): strip caller/thinking-forced sampling the OAuth

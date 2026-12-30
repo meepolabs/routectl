@@ -19,7 +19,7 @@ pub(super) const RECOGNIZED_IDENTITY_LINES: &[&str] = &[
 ];
 
 /// The identity line we add: the interactive (first) recognized line.
-pub(super) const INTERACTIVE_IDENTITY_LINE: &str = RECOGNIZED_IDENTITY_LINES[0];
+pub(in crate::anthropic_api) const INTERACTIVE_IDENTITY_LINE: &str = RECOGNIZED_IDENTITY_LINES[0];
 
 /// Opening tag wrapping the relocated client system content in the first
 /// user message. The client's real system prompt is moved here verbatim so

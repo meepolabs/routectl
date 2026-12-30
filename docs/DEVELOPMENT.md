@@ -295,8 +295,10 @@ still shows such a hook as `Passed`, so read the line under it.
 | anything else: other branches, code, any other `*.md`, a removed or renamed page | run | run |
 | git gives no clear answer: a detached HEAD, a rebase, nothing staged, an error | run | run |
 
-There is no flag or variable for this. `scripts/commit-compile-checks.test.sh`
-is its self-test and runs in the commit stage.
+The script has no flag or variable of its own. pre-commit's own
+`SKIP=<hook-id>` still skips a hook it names, and pre-commit then shows that
+hook as `Skipped`. `scripts/commit-compile-checks.test.sh` is the script's
+self-test and runs in the commit stage.
 
 What a skipped commit still needs before it lands:
 
@@ -304,9 +306,10 @@ What a skipped commit still needs before it lands:
   example with `git merge --squash wt-x` and then `git commit`: that commit
   runs the checks. A fast-forward, a `git merge` without conflicts, a plain
   `git cherry-pick` and a branch rename do not run the commit-stage checks, so
-  the work would arrive unchecked. The pre-push leg does not make up for it: it runs neither
-  the all-features clippy nor `cargo doc`. If you land work one of those ways,
-  run the four commands from `.pre-commit-config.yaml` by hand first.
+  the work would arrive unchecked. The pre-push leg does not make up for it:
+  it runs neither the all-features clippy nor `cargo doc`. If you land work
+  one of those ways, run the four commands from `.pre-commit-config.yaml` by
+  hand first.
 - **A documentation commit** needs the test suite, since tests read these
   pages. The pre-push leg runs it.
 
