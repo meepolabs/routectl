@@ -173,10 +173,11 @@ impl SurfaceAdapter for CompleteAdapter {
 }
 
 /// The streaming surface: one upstream stream per attempt, committed at its
-/// first CONTENT chunk and bounded until then by the resolved
-/// `stream_first_byte_timeout_ms`. Leading content-free chunks are buffered
-/// inside the attempt, so a failure before content still walks on. `opening`
-/// is the caller's slot for each attempt's first-event opening usage, if any.
+/// first CONTENT chunk, or at its end when it was refused or cut without any,
+/// and bounded until then by the resolved `stream_first_byte_timeout_ms`.
+/// Leading content-free chunks are buffered inside the attempt, so a failure
+/// before content still walks on. `opening` is the caller's slot for each
+/// attempt's first-event opening usage, if any.
 struct StreamAdapter {
     opening: Option<AttemptOpening>,
 }
@@ -233,8 +234,8 @@ impl SurfaceAdapter for StreamAdapter {
             meta,
             breaker_epoch,
         } = ctx;
-        // The walk has already closed a half-open probe's breaker at first
-        // content and left a healthy breaker's failure count alone: the
+        // The walk has already closed a half-open probe's breaker at the
+        // commit and left a healthy breaker's failure count alone: the
         // wrapped stream's breaker accounting below owns the tail, so
         // mid-stream errors of a debiting class still accumulate toward
         // `circuit_failures`.
@@ -248,7 +249,7 @@ impl SurfaceAdapter for StreamAdapter {
                 state_key: target.state_key.clone(),
                 epoch: breaker_epoch,
             });
-        // First content proves the capability is not rejected: clear any
+        // A committed stream proves the capability is not rejected: clear any
         // learned negative this dispatch re-probed, and ride each clear out on
         // the meta so the ledger records it and a warm rebuild does not
         // resurrect it. Beta flags the engine's repair withheld settle first,
@@ -261,8 +262,8 @@ impl SurfaceAdapter for StreamAdapter {
             attempt_req,
         );
         // Then settle the replay carry and the envelope-field carry against
-        // this first content; a stream holds no canary. First content is not
-        // the end of the response, so the evidence scope rides out on the
+        // this commit; a stream holds no canary. The commit is not the
+        // delivered end of the response, so the evidence scope rides out on the
         // meta and the caller settles it once the stream has ended naturally.
         meta.stream_evidence = learning
             .on_success(

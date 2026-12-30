@@ -992,13 +992,13 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   ledger input-only numbers. The opening value can legitimately differ from
   the terminal `message_delta` usage (server-side tools add input
   mid-response). The router's pre-content buffer replays it only for the
-  attempt that reaches first content; a failed attempt's opener is dropped
+  attempt that commits; a failed attempt's opener is dropped
   with its buffer, and no failed attempt's opener reaches a later attempt.
   The Anthropic ingress renders it into the client `message_start` when the
   dispatch resolved inside the 2500ms flush grace. When the grace expires
   first, a metered turn reads once, at the grace mark, a copy the router
   keeps of the in-flight attempt's opener (`RouterOptions.attempt_opening`;
-  the buffer itself is still released only on first content). If that
+  the buffer itself is still released only when an attempt commits). If that
   attempt's first event had arrived, the early `message_start` carries it
   field for field; otherwise it carries an estimate (session anchor, session
   ratio, model ratio, calibrated or raw). Either way the opening is

@@ -112,12 +112,14 @@ failure.
 | The provider's reply arrives, but routectl cannot read it. | Moves on, without asking the same entry again. |
 | The provider refuses the credential (401, 403). | Moves on. After a 401 it first tries the entry once more. |
 | The provider refuses the request (400, 404, 408, 409, 413, 422). | Moves on. After a 400 or 422 it also skips every later entry at the same provider address, with the exceptions in the note below. |
-| A streamed reply fails before its first content. | Moves on. |
+| A streamed reply fails before its first content, or ends without any in the ordinary way or with a full context window. | Moves on. |
 | The entry is a subscription account with no usable login. | Skips the entry without calling the provider. |
 | The entry is being rested after repeated failures (see "Resting" below). | Skips the entry without calling the provider. |
 
 - **The harness sees one reply.** It gets the answer of the first entry that answers. The `model` field of
   the reply repeats the name the harness asked for, whichever entry answered.
+- **A reply in which the model refuses is a reply, not a failure.** The same holds for one a filter blocked and for
+  one that reached its output token limit, even before any content: the harness gets it, and routectl does not move on.
 - **When every entry fails**, the harness gets the error that says the most about the request, not
   simply the last one. A context window exceeded ranks highest, then a refused request (400 or a content
   policy refusal), then every other error (an unsupported feature, a rejected credential, a rate limit, an

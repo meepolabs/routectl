@@ -1,10 +1,11 @@
 //! Settling a streamed reply's response evidence at the stream's natural end.
 //!
 //! The router hands a successful stream's evidence carrier out on the
-//! dispatch meta at first content. First content is not the end of the reply,
-//! so the carrier rides into the render task and is settled only where the
-//! whole stream, including its end-of-stream frames, has reached the client.
-//! Every other exit drops it unsettled, which writes nothing and only counts.
+//! dispatch meta when the attempt commits. That is not the delivered end of
+//! the reply, so the carrier rides into the render task and is settled only
+//! where the whole stream, including its end-of-stream frames, has reached the
+//! client. Every other exit drops it unsettled, which writes nothing and only
+//! counts.
 //!
 //! Settlement reads through the router published AT SETTLE TIME, not the one
 //! the request started on: a reload that turns the capability subsystem off,

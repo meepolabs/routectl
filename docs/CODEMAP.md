@@ -3219,9 +3219,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   commit. `StreamAdapter`: the first-content timeout
   (`stream_first_content_timed_out`) per attempt, `invoke` through
   `stream_commit::try_stream_with_first_content` with the
-  `RouterOptions::attempt_opening` slot the adapter carries (first CONTENT, not
-  stream-open, is the fallback boundary), and a commit that relabels and wraps
-  the stream in `stream_commit::wrap_with_breaker_accounting`. The walk
+  `RouterOptions::attempt_opening` slot the adapter carries (first CONTENT, or a
+  refused or cut end without any, is the fallback boundary, not stream-open),
+  and a commit that relabels and wraps the stream in `stream_commit::wrap_with_breaker_accounting`. The walk
   itself (chain resolution via `chain::dispatch_chain_for_request`, the
   `transcript_defect::record_transcript_defect` pairing record, same-target
   retries bounded request-wide per `RetryPolicy` with
@@ -5135,10 +5135,11 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   empty_text > empty_reasoning > finish > usage > upstream_meta >
   empty_choices > other) and `precontent_summary` (ordered run-length
   list, e.g. `role, empty_reasoning, usage x2, finish`) appended to the guard's
-  errors; `ends_refused_or_cut` (every finished choice was refused, blocked or
-  cut at the output limit) and `finish_reason_words` (the fixed words the
-  closed-before-content error and log line name); pinned in
-  `src/router/precontent_guard_tests.rs`. Classification ignores the refusal mark
+  errors, pinned in `src/router/precontent_guard_tests.rs`;
+  `ends_refused_or_cut` (every finished choice was refused, blocked or cut at
+  the output limit) and `finish_reason_words` (the fixed words the
+  closed-before-content error and log line name), pinned in
+  `src/router/empty_ending_tests.rs`. Classification ignores the refusal mark
 - `src/router/prefix_rewrite.rs` -- the pure prefix-rewrite detector:
   `fingerprint_prefix` (FNV-1a over system + tools + `messages[0..len-1]`,
   newest turn EXCLUDED because it grows every turn by construction, cache
@@ -8214,7 +8215,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   boolean) -- never the forwarded token itself
 - `src/handlers/stream_evidence_settle.rs` -- settles a streamed reply's
   response evidence. `StreamEvidenceSlot` holds the router's
-  `StreamEvidence` carrier taken off the dispatch meta at first content;
+  `StreamEvidence` carrier taken off the dispatch meta at the commit;
   `drive_stream` turns it into a `PendingStreamEvidence` and calls `settle`
   only at the natural, fully delivered end (after `render_eos`, beside
   `finalize(Outcome::Ok)`), reading verified observations only through the

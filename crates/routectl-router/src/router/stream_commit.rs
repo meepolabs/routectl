@@ -41,7 +41,7 @@ use super::precontent::{
 /// never parks.
 ///
 /// For a half-open PROBE the call site already closed the breaker and
-/// released the probe slot on first content, so a mid-stream failure here
+/// released the probe slot at the commit, so a mid-stream failure here
 /// debits the just-closed breaker. For a HEALTHY (closed) breaker the call
 /// site did NOT touch the breaker, so this wrap is where mid-stream failures
 /// accumulate toward the threshold and a natural end resets the counter.

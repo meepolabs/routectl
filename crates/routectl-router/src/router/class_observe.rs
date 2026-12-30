@@ -60,10 +60,10 @@ impl DispatchSurface {
         }
     }
 
-    /// Whether a committed attempt records a breaker success. A stream
-    /// commits at first content, which proves only a half-open probe; a
-    /// healthy breaker's failure count must keep accumulating mid-stream
-    /// errors, so the stream tail settles it instead.
+    /// Whether a committed attempt records a breaker success. A stream's
+    /// commit proves only a half-open probe; a healthy breaker's failure count
+    /// must keep accumulating mid-stream errors, so the stream tail settles it
+    /// instead.
     pub(super) const fn records_success_on_commit(self) -> bool {
         match self {
             Self::Complete | Self::CountTokens => true,

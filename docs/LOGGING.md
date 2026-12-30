@@ -1005,8 +1005,9 @@ DEBUG routectl_router::router::stream_commit
 The reason is one of these words, never the provider's own text:
 `content_filter` (a refusal or a block), `length` (the output token limit),
 `context_window` (the context window was full), `stop`, `tool_calls`, or `other`
-for any reason routectl has no word for. Several choices that ended differently
-give several words. With no reason, the error names none.
+for any reason routectl has no word for. A Responses provider that ends a reply
+as incomplete without saying why is also `other`. Several choices that ended
+differently give several words. A stream that no finish reason ended names none.
 
 ### Why part of a reply was lost
 
