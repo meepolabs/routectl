@@ -1202,6 +1202,7 @@ fn item(kind: AttentionKind, subject: &str) -> AttentionItem {
         remediation: None,
         target: Some(kind.target()),
         targets: None,
+        verdict_cause: None,
     }
 }
 

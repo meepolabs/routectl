@@ -457,6 +457,9 @@ pub struct AttentionItem {
     /// The state keys of the routes a `provider_failing` item names, or the
     /// models a `model_not_loaded` item names, sorted.
     pub targets: Option<Vec<String>>,
+    /// The cause as the verdict words it, when that differs from `cause`.
+    #[serde(skip)]
+    pub verdict_cause: Option<String>,
 }
 
 impl AttentionItem {
@@ -570,7 +573,7 @@ fn verdict_of(items: &[AttentionItem]) -> Verdict {
                 text: format!(
                     "{}: {}{more}{others}",
                     worst.subject,
-                    model_load::verdict_cause(worst)
+                    worst.verdict_cause.as_ref().unwrap_or(&worst.cause)
                 ),
                 target: worst.target,
             }
@@ -837,6 +840,7 @@ impl Draft {
             remediation: self.remediation,
             target: Some(self.kind.target()),
             targets: self.targets,
+            verdict_cause: None,
         }
     }
 

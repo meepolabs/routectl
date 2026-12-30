@@ -148,16 +148,6 @@ fn view_of(inputs: &AttentionInputs, account: Option<&str>) -> Option<ViewTarget
         .then_some(AttentionKind::ModelNotLoaded.target())
 }
 
-/// The cause of `item` as the verdict words it: without the model names a
-/// folded item's cause ends in.
-pub(super) fn verdict_cause(item: &AttentionItem) -> &str {
-    item.targets
-        .as_deref()
-        .filter(|_| item.kind == AttentionKind::ModelNotLoaded)
-        .and_then(|models| item.cause.strip_suffix(&names_suffix(models)))
-        .unwrap_or(&item.cause)
-}
-
 /// One item per provider entry and cause, naming every model it kept from
 /// loading.
 pub(super) fn model_items(inputs: &AttentionInputs, out: &mut ActiveItems) {
@@ -190,16 +180,12 @@ fn model_item(
     models.sort();
     let first = failed[0];
     let reason = reason(&first.failure.cause);
-    let (subject, cause) = match models.as_slice() {
-        [model] => (model.clone(), format!("Failed to load: {reason}")),
-        several => (
-            entry.to_string(),
-            format!(
-                "{} models failed to load: {reason}{}",
-                several.len(),
-                names_suffix(several)
-            ),
-        ),
+    let (subject, cause, verdict_cause) = match models.as_slice() {
+        [model] => (model.clone(), format!("Failed to load: {reason}"), None),
+        several => {
+            let (cause, verdict_cause) = several_failed(several, &reason);
+            (entry.to_string(), cause, Some(verdict_cause))
+        }
     };
     let refresh = first
         .faulty_login()
@@ -218,6 +204,7 @@ fn model_item(
     .finish();
     AttentionItem {
         target: view_of(inputs, first.account.as_deref()),
+        verdict_cause,
         ..item
     }
 }
@@ -232,12 +219,22 @@ fn folded_refresh<'a>(inputs: &'a AttentionInputs, account: &str) -> Option<&'a 
         .as_ref()
 }
 
-fn names_suffix(models: &[String]) -> String {
-    let named = match models.split_at_checked(MAX_NAMED_MODELS) {
+/// The cause of an item over several models, and its verdict form: without
+/// the names, and the reason in brackets because the verdict can go on after
+/// it.
+fn several_failed(models: &[String], reason: &str) -> (String, String) {
+    let counted = format!("{} models failed to load", models.len());
+    (
+        format!("{counted}: {reason} ({})", named(models)),
+        format!("{counted} ({reason})"),
+    )
+}
+
+fn named(models: &[String]) -> String {
+    match models.split_at_checked(MAX_NAMED_MODELS) {
         Some((named, rest)) if !rest.is_empty() => {
             format!("{} and {} more", named.join(", "), rest.len())
         }
         _ => models.join(", "),
-    };
-    format!(" ({named})")
+    }
 }

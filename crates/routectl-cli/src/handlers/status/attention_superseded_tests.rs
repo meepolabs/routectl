@@ -1,6 +1,7 @@
 //! A model that fails to load for a new cause is listed under that cause
 //! alone: the item of its former cause is neither kept nor shown recovered,
-//! because the model never loaded.
+//! because the model never loaded. An item over several models read back from
+//! the memory words the verdict as a new one does.
 
 use routectl_core::failure_class::LastOutcome;
 use routectl_router::{LoadFailureCause, ModelLoadFailure};
@@ -303,4 +304,25 @@ fn an_older_read_neither_supersedes_nor_restores_an_item() {
         assert_eq!(listed(&late), [expected], "{name}");
         assert_eq!(memory.sample_state_debug(), stored, "{name}");
     }
+}
+
+/// The item is new in the first read, stored again by the second, and read
+/// back from the memory by a sample older than both that saw no failure.
+#[test]
+fn a_remembered_item_over_several_models_words_the_verdict_as_a_new_one() {
+    let memory = AttentionMemory::new();
+    let failed = [("a", "entry-a", OTHER), ("b", "entry-a", OTHER)];
+    let doctor = || DoctorRead::Current(memory.gathered_now());
+    let (older, ()) = memory.sample_with(|| ());
+
+    let new = memory.build(with_failures(read_at(0), &failed), DoctorCoverage::Current);
+    let again = memory.build(with_failures(read_at(1), &failed), DoctorCoverage::Current);
+    let remembered = memory.build_sampled(older, with_failures(read_at(2), &[]), doctor());
+
+    assert_eq!(
+        new.verdict.text,
+        "entry-a: 2 models failed to load (routectl's log says why)"
+    );
+    assert_eq!(again.verdict, new.verdict);
+    assert_eq!(remembered.verdict, new.verdict);
 }

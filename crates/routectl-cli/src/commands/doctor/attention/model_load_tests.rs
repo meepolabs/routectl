@@ -396,17 +396,17 @@ fn the_verdict_counts_several_failed_models_without_naming_them() {
         ),
         (
             &["a", "b"],
-            "codex-one: 2 models failed to load: this login is not stored",
+            "codex-one: 2 models failed to load (this login is not stored)",
             "2 models failed to load: this login is not stored (a, b)",
         ),
         (
             &["a", "b", "c"],
-            "codex-one: 3 models failed to load: this login is not stored",
+            "codex-one: 3 models failed to load (this login is not stored)",
             "3 models failed to load: this login is not stored (a, b, c)",
         ),
         (
             &["a", "b", "c", "d"],
-            "codex-one: 4 models failed to load: this login is not stored",
+            "codex-one: 4 models failed to load (this login is not stored)",
             "4 models failed to load: this login is not stored (a, b, c and 1 more)",
         ),
     ];
@@ -449,6 +449,45 @@ fn the_verdict_counts_several_failed_models_without_naming_them() {
             assert_eq!(attention.items[0].cause, cause, "{name}");
         }
     }
+}
+
+/// The words the verdict takes from an item stay off the wire.
+#[test]
+fn an_item_over_several_models_serializes_the_documented_keys_alone() {
+    let failures = ["a", "b"]
+        .map(|model| failed(model, not_stored(Some("work"))))
+        .to_vec();
+
+    let items = active_items(&with_failures(failures));
+
+    let served = serde_json::to_value(&items[0]).expect("the item serializes");
+    let mut keys: Vec<&str> = served
+        .as_object()
+        .expect("an object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "account",
+            "cause",
+            "fix",
+            "key",
+            "kind",
+            "raw_token",
+            "recovered_at_ms",
+            "remediation",
+            "severity",
+            "since_ms",
+            "state",
+            "subject",
+            "target",
+            "targets",
+            "until_ms",
+        ]
+    );
 }
 
 /// A login file that cannot be read keeps two entries on two logins from

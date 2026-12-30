@@ -7504,10 +7504,11 @@ should read `panels.attention` from it rather than also polling
 - `verdict`: `severity` (`ok`, `degraded` or `broken`), `text` (one
   sentence) and `target` (the worst item's own `target`, or null when the
   severity is `ok`). For a `model_not_loaded` item over several models `text`
-  counts them and leaves their names to the item's `cause`. Only the routing
-  and account kinds move it: `doctor_failure` and `records_dropped` are
-  listed and counted but leave the verdict alone, and its text then adds "N
-  other items need attention".
+  counts them, puts the reason in brackets and leaves their names to the
+  item's `cause`, e.g. `codex-one: 4 models failed to load (this login is not
+  stored)`. Only the routing and account kinds move it: `doctor_failure` and
+  `records_dropped` are listed and counted but leave the verdict alone, and
+  its text then adds "N other items need attention".
 - `counts`: `broken` and `degraded` (active items of each severity),
   `recovered`, and `doctor_fail` (active `doctor_failure` items).
 - `coverage`: `doctor` is `current` when a doctor report was built for this

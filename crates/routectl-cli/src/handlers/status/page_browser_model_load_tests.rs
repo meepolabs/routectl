@@ -1,7 +1,8 @@
 // Models that could not load, drawn on Now and Doctor in a real headless
 // Chrome from the list the daemon's own builder makes: each item's words, fix
-// and link, the verdict with its color, and the fit of long names and a
-// four-model item at the narrow floor and with the text doubled. `include!`d
+// and link, the verdict with its color, and the fit of long names, a
+// four-model item and the longest top line at the narrow floor and with the
+// text doubled. `include!`d
 // into a child module of `page::tests` beside `browser`; the scenarios live
 // in page_browser_model_load_driver.js.
 
@@ -13,7 +14,7 @@ use crate::commands::doctor::attention::{
     AccountSnapshot, AttentionInputs, CredentialState, LoadFailureSnapshot, RouteSnapshot, build,
 };
 use crate::handlers::status::panel_fixtures::FIXTURE_NOW_MS;
-use routectl_router::{Billing, LoadFailureCause, ModelLoadFailure};
+use routectl_router::{Billing, Finding, LoadFailureCause, ModelLoadFailure, Status};
 
 const MODEL_LOAD_DRIVER: &str = include_str!("page_browser_model_load_driver.js");
 
@@ -97,13 +98,49 @@ fn served_list(loaded: &[&str]) -> Value {
             name: Some("RELAY_KEY".to_string()),
         },
     ));
-    let list = build(&AttentionInputs {
+    served(&AttentionInputs {
         now_ms: FIXTURE_NOW_MS,
         load_failures,
         accounts: ACCOUNTS.map(configured).to_vec(),
         routes: loaded.iter().copied().map(loaded_route).collect(),
         ..AttentionInputs::default()
-    });
+    })
+}
+
+/// The attention data whose top line is the longest: several models on a
+/// long-named entry with the longest fixed reason, beside another item and a
+/// doctor failure.
+fn served_longest_line() -> Value {
+    let unreadable = |n: usize, entry: &str, account: &str| {
+        failure(
+            long_name(n),
+            entry,
+            account,
+            LoadFailureCause::LoginsUnreadable,
+        )
+    };
+    let entry = format!("a-{}", "p".repeat(LONG_NAME_LEN - 2));
+    let mut load_failures: Vec<LoadFailureSnapshot> = (1..=4)
+        .map(|n| unreadable(n, &entry, ACCOUNTS[0]))
+        .collect();
+    load_failures.push(unreadable(5, "relay", ACCOUNTS[1]));
+    served(&AttentionInputs {
+        now_ms: FIXTURE_NOW_MS,
+        load_failures,
+        accounts: ACCOUNTS.map(configured).to_vec(),
+        doctor_findings: vec![Finding {
+            section: "auth",
+            name: "oauth credentials".to_string(),
+            status: Status::Fail,
+            detail: "credential store could not be opened".to_string(),
+            remediation: None,
+        }],
+        ..AttentionInputs::default()
+    })
+}
+
+fn served(inputs: &AttentionInputs) -> Value {
+    let list = build(inputs);
     let mut data = serde_json::to_value(list).expect("the list serializes");
     data["coverage"] = json!({ "doctor": "current" });
     data
@@ -169,6 +206,40 @@ fn page_browser_models_that_did_not_load_read_in_full_on_now_and_doctor() {
             assert_eq!(verdict["href"], "#accounts", "{at}: {out:#}");
             assert_eq!(verdict["spills"], false, "{at}: {out:#}");
         }
+    }
+}
+
+/// The longest top line wraps in the strip at the narrow floor and is readable
+/// to its last character, clear of its link and the tabs.
+///
+/// Mutation check: `white-space: nowrap` on `.verdict-text` -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_the_longest_top_line_wraps_and_reads_to_its_end() {
+    let served = served_longest_line();
+    let text = served["verdict"]["text"].as_str().expect("the top line");
+    assert!(
+        text.ends_with(
+            ": 4 models failed to load (the file with the stored logins could not be read), \
+             and 1 more; 1 other item needs attention"
+        ),
+        "premise: {text}"
+    );
+    for view in ["now", "doctor"] {
+        let out = run(&FLOOR, "model-load-items", view, &served);
+
+        assert_eq!(out["view"], view, "{out:#}");
+        assert_eq!(out["inner_width"], FLOOR.width, "{view}");
+        assert_eq!(out["page_scrolls_sideways"], false, "{view}: {out:#}");
+        let verdict = &out["verdict"];
+        assert_eq!(verdict["text"], text, "{view}");
+        assert_eq!(verdict["spills"], false, "{view}: {verdict:#}");
+        let fit = &verdict["fit"];
+        assert!(fit["lines"].as_u64() > Some(1), "{view}: {fit:#}");
+        assert_eq!(fit["inside"], true, "{view}: {fit:#}");
+        assert_eq!(fit["end_shows"], true, "{view}: {fit:#}");
+        assert_eq!(fit["others"], 2, "{view}: the tabs and the link: {fit:#}");
+        assert_eq!(fit["overlaps"], false, "{view}: {fit:#}");
     }
 }
 

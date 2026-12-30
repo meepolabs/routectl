@@ -45,6 +45,41 @@
       });
   }
 
+  function touches(a, b) {
+    return a.left < b.right - SLACK_PX && b.left < a.right - SLACK_PX &&
+      a.top < b.bottom - SLACK_PX && b.top < a.bottom - SLACK_PX;
+  }
+
+  // How the top line's sentence sits: its lines, whether all of them are
+  // inside the strip, whether its last character is the topmost thing where it
+  // is drawn, and whether any line runs into the link or the tabs.
+  function fitOf(sentence, strip) {
+    var whole = document.createRange();
+    whole.selectNodeContents(sentence);
+    var lines = Array.prototype.slice.call(whole.getClientRects());
+    var box = strip.getBoundingClientRect();
+    var last = document.createRange();
+    last.setStart(sentence.firstChild, sentence.textContent.length - 1);
+    last.setEnd(sentence.firstChild, sentence.textContent.length);
+    var end = last.getBoundingClientRect();
+    var others = [document.getElementById('tabbar')]
+      .concat(Array.prototype.slice.call(document.querySelectorAll('#verdict-link a')))
+      .map(function (n) { return n.getBoundingClientRect(); });
+    return {
+      lines: lines.length,
+      inside: lines.every(function (r) {
+        return r.left >= box.left && r.right <= box.right + SLACK_PX &&
+          r.top >= box.top && r.bottom <= box.bottom + SLACK_PX;
+      }),
+      end_shows: end.width > 0 && document.elementFromPoint(
+        (end.left + end.right) / 2, (end.top + end.bottom) / 2) === sentence,
+      others: others.length,
+      overlaps: others.some(function (o) {
+        return lines.some(function (r) { return touches(r, o); });
+      })
+    };
+  }
+
   function itemOf(row) {
     var link = row.querySelector('.attn-target');
     return {
@@ -74,6 +109,7 @@
       var strip = document.getElementById('verdict');
       var word = document.getElementById('verdict-state');
       var link = document.querySelector('#verdict-link a');
+      var sentence = document.getElementById('verdict-text');
       var badge = document.getElementById('badge-doctor');
       return {
         view: view(),
@@ -87,7 +123,8 @@
           word: word.textContent,
           word_color: getComputedStyle(word).color,
           is_warn: strip.classList.contains('verdict--warn'),
-          text: document.getElementById('verdict-text').textContent,
+          text: sentence.textContent,
+          fit: fitOf(sentence, strip),
           href: link ? link.getAttribute('href') : null,
           spills: spills(strip, strip)
         }
