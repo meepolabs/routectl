@@ -295,7 +295,7 @@ impl ToolWithholdTally {
                 tool_choice_withheld = self.builtin.tool_choice,
                 "anthropic-shaped egress: tool that is no function withheld (the client's format \
                  is not Anthropic's); the turn runs without it. To use such a tool, route the \
-                 request to a provider that speaks the client's own format",
+                 request to an openai-responses provider that is not on Bedrock Mantle",
             );
         }
         crate::withheld_capability::warn_freeform_loss(provider_id, self.freeform);

@@ -186,11 +186,54 @@ fn the_loss_is_counted_reported_and_logged_once_and_each_tool_is_declared() {
             assert_eq!(warns.len(), 1, "{row}: {warns:?}");
             assert_eq!(warns[0].field("count"), Some("3"), "{row}");
             assert_eq!(warns[0].field("tool_choice_withheld"), Some("true"));
-            let remedy = "route the request to a provider that speaks the client's own format";
-            assert!(warns[0].message.contains(remedy), "{row}: {warns:?}");
             let logged = format!("{events:?}");
             for value in ["sentinel_store", "file_search", "bash"] {
                 assert!(!logged.contains(value), "{row}: {logged}");
+            }
+        }
+    }
+}
+
+/// Gemini is not asked: it declares a tool that has a name as a function.
+#[test]
+fn the_warning_names_the_openai_format_that_is_sent_the_tool() {
+    let openai_formats = [
+        EgressKind::OpenaiCompat,
+        EgressKind::OpenaiCompatMantle,
+        EgressKind::OpenaiResponses,
+        EgressKind::OpenaiResponsesMantle,
+    ];
+    for from in FOREIGN_CLIENTS {
+        for tool in [file_search(), json!({"type": "local_shell"}), bash()] {
+            let mut req = request(from, &[], None);
+            let td = ToolDef::Other(tool);
+            req.tools = Some(vec![td.clone()]);
+
+            let carrying: Vec<&str> = openai_formats
+                .into_iter()
+                .filter(|egress| crate::egress_carries_tool(*egress, CLAUDE, &req, &td))
+                .map(EgressKind::label)
+                .collect();
+            assert_eq!(carrying, ["openai-responses"], "{from:?} {td:?}");
+
+            let remedy = format!(
+                "route the request to an {} provider that is not on Bedrock Mantle",
+                carrying[0]
+            );
+            for (egress, _) in LANES {
+                let row = format!("{egress:?} {from:?} {td:?}");
+                let events = routectl_testkit::capture_events(|| {
+                    body(egress, &req);
+                });
+                let warns: Vec<&str> = events
+                    .iter()
+                    .filter(|e| e.level == tracing::Level::WARN)
+                    .map(|e| e.message.as_str())
+                    .collect();
+                assert_eq!(warns.len(), 1, "{row}: {warns:?}");
+                let opening = "anthropic-shaped egress: tool that is no function withheld";
+                assert!(warns[0].starts_with(opening), "{row}: {warns:?}");
+                assert!(warns[0].ends_with(&remedy), "{row}: {warns:?}");
             }
         }
     }
