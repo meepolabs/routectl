@@ -7014,7 +7014,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `config_key` `None` for the caller to fill), and
   `cache_write_unknown_tokens` (summed cache writes with no reported
   lifetime). Under the alias grouping each `QueryGroup` also carries
-  `requests_by_model` (requests per served fine model; `serde(skip)`, not on
+  `requests_by_model` (sent requests per fine model; `serde(skip)`, not on
   the wire). `QuerySpec::bucket` switches on the bucketed
   statement: each bucket is priced over its own rows and the groups over the
   same rows merged across buckets first, so groups are the whole window's
@@ -8626,12 +8626,13 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   the panel's own `AttentionState`, so the list carries a broken, degraded and
   recovered item, and both doctor coverage states
 - `src/handlers/status/query/alias_steps.rs` -- `alias_shares`: an `alias`
-  group's requests split over the top-level steps of the chain its wire-name
+  group's sent requests split over the top-level steps of the chain its wire-name
   label resolves to (`QueryPricer::alias_chain_steps`, the router's
   `resolve_alias_value` + `alias_steps` over the request's pinned config),
   from the group's `requests_by_model`; each served model counts at its first
   chain position, a nested alias step owns its expansion; remainders
-  `off_chain` and `not_dispatched`; a label with no chain (or one nested past
+  `off_chain` and `not_dispatched`, so with `not_sent_total` they sum to the
+  group's `requests`; a label with no chain (or one nested past
   the depth bound) has `steps: []`
 - `src/handlers/status/models.rs` -- `/status/models` (schema_version 2):
   one row per learned lane (`provider#upstream`) the live router dispatches
@@ -8666,8 +8667,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   provenance tokens `override`/`learned`, signal-tier
   tokens) plus the `unavailable` reason codes
   (`no_data`/`schema_mismatch`/`db_busy`/`db_unavailable`/`config_unavailable`/`doctor_unavailable`/`no_config_path`/`query_timeout`)
-- `src/handlers/status/query.rs` -- `QUERY /status/query` (schema_version 8;
-  at 8 `errors` and `errors_by_class` leave out the requests never sent to a
+- `src/handlers/status/query.rs` -- `QUERY /status/query` (schema_version 9;
+  at 9 the `steps`, `off_chain` and `not_dispatched` of an `alias` group leave
+  out the requests never sent; at 8 `errors` and `errors_by_class` leave out the requests never sent to a
   provider, counted in `not_sent_total`; at 7 `fallback_served` counts only requests that succeeded at a later chain
   position, a `seat` group's label follows the credential evidence recorded with
   each request, `cache_hit_pct` is over the requests that reported a cache read,
@@ -8687,7 +8689,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   alias/provider/model filters -- or over `MAX_BODY_BYTES` (8 KiB), or still arriving
   at the `BODY_READ_TIMEOUT` (1s) read deadline that stops a stalled send from
   parking a concurrency permit; all refused with the FIXED envelope
-  `{"schema_version":8,"error":{"code":"invalid_query",...}}` that never echoes
+  `{"schema_version":9,"error":{"code":"invalid_query",...}}` that never echoes
   serde text or body bytes and never opens the ledger), and 200 for everything
   else including every data-source failure. Runs `routectl_usage::query` under
   `run_blocking_panel` (blocking worker + `catch_unwind`, per-request
@@ -9446,7 +9448,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   one pair per observed p50 / p90 / p99 of TTFT and of latency, latency over
   every request per `LATENCY_POPULATION`; the cache write's
   unknown-lifetime share when any), then the errors by class, the "Not in error
-  rate" block (`endedEarlyBlock`: disconnected, cancelled and not sent counts from
+  rate" block (`endedEarlyBlock`: not sent, disconnected and cancelled counts from
   `earlyEndings`, which the lines under Requests here and on Now
   read too, through `earlyEndingLines`), the alias chain
   block, the "Cost by credential" block (`costSourcesBlock`: dollars per
@@ -9454,7 +9456,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   "No price" block
   (each missing price per model with the server's `config_key`, the
   unknown-lifetime dimension left to the cost figure's hover), an alias
-  group's chain steps
+  group's chain steps, their shares over the sent requests
   ("via alias" for a nested one; `globStepHint` says what a trailing-`*`
   alias key matches; each step a label beside a wrapping value) with the
   off-chain and not-dispatched remainders. A section waiting on a new selection keeps the height it last
@@ -10824,8 +10826,11 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `src/commands/doctor/attention/model_load.rs` -- the `model_not_loaded`
   item: `LoadFailureSnapshot` (the router's `ModelLoadFailure` with its
   entry's account and `SeatFix`) -> one item per provider entry and `LoadFailureCause`
-  (`model_items`), each cause's words and fix, and `names_unloaded_login`,
-  which decides whether a failing refresh is folded into it
+  (`model_items`), each cause's words and fix, whether the item links to
+  Accounts (`view_of`), both wordings of an item over several models
+  (`several_failed`: the item's cause and the verdict's), and
+  `names_unloaded_login`, which decides whether a failing refresh is folded
+  into it
 - `src/commands/doctor/daemon_attention.rs` -- the running daemon's
   needs-attention list read over the wire: `fetch(&Config)` sends one
   `GET /status/attention` through `daemon_client` (body capped) and returns
