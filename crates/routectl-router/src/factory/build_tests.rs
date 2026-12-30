@@ -2569,3 +2569,59 @@ mod managed_family_store_read_tests {
         assert_eq!(counting.probes(), 1);
     }
 }
+
+#[cfg(test)]
+mod future_size_tests {
+    use super::*;
+    use routectl_auth::MemoryStore;
+    use std::mem::size_of_val;
+
+    /// A caller that wraps a build holds its future more than once, so this
+    /// sits well under the 16384 bytes clippy's large-futures lint allows.
+    const MAX_FUTURE_BYTES: usize = 4096;
+
+    #[test]
+    fn every_public_build_returns_a_small_future() {
+        let config = Config::default();
+        let entry = ProviderEntry::anthropic_api("env://UNREAD");
+        let store: Arc<dyn SecretStore> = Arc::new(MemoryStore);
+        let opts = BuildOptions::default;
+
+        let sizes = [
+            (
+                "build_provider",
+                size_of_val(&build_provider("p", &entry, store.clone())),
+            ),
+            (
+                "build_provider_with_options",
+                size_of_val(&build_provider_with_options(
+                    "p",
+                    &entry,
+                    store.clone(),
+                    opts(),
+                )),
+            ),
+            (
+                "pool_member_refusals",
+                size_of_val(&pool_member_refusals(&config, store.clone(), opts())),
+            ),
+            (
+                "build_resolved_models",
+                size_of_val(&build_resolved_models(&config, store.clone(), opts())),
+            ),
+            (
+                "build_resolved_models_reported",
+                size_of_val(&build_resolved_models_reported(&config, store, opts())),
+            ),
+        ];
+
+        let too_large: Vec<_> = sizes
+            .into_iter()
+            .filter(|(_, bytes)| *bytes > MAX_FUTURE_BYTES)
+            .collect();
+        assert!(
+            too_large.is_empty(),
+            "futures over {MAX_FUTURE_BYTES} bytes: {too_large:?}"
+        );
+    }
+}

@@ -400,7 +400,9 @@ async fn resolve_aws_credentials(
     creds: &BedrockCreds,
     region: &str,
 ) -> BuildResult<routectl_providers::bedrock::auth::ResolvedCreds> {
-    routectl_providers::bedrock::auth::resolve(creds, region)
+    // The AWS SDK's future is several kilobytes; unboxed, every provider build
+    // and all of its callers carry it on the stack, whatever they build.
+    Box::pin(routectl_providers::bedrock::auth::resolve(creds, region))
         .await
         .map_err(|error| match error {
             routectl_core::Error::Auth(_) => {
