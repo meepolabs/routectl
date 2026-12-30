@@ -893,7 +893,7 @@ fn a_held_credential_error_without_a_park_deadline_outranks_a_parked_seat() {
 
 /// Alias `alias` -> `[pooled, m-b]`: `pooled` is a two-seat pool on its own
 /// provider pair, `m-b` a single seat on another provider.
-fn pool_then_sibling_router(
+pub(super) fn pool_then_sibling_router(
     seats: [Arc<ScriptedProvider>; 2],
     sibling: Arc<ScriptedProvider>,
 ) -> Router {

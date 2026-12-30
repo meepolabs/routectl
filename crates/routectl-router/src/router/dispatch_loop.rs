@@ -48,7 +48,8 @@ use super::field_repair::{FieldSettlementMode, emit_field_repair};
 use super::learn_engine::{AttemptLearning, FailureDecision, Rejection, RejectionSite};
 use super::local_refusal::RefusalOrigin;
 use super::outcome_rule::{
-    BreakerOutcome, Failure, Next, SameProvider, decide, rate_limit_reset_hint,
+    BreakerOutcome, Failure, Next, SameProvider, decide, is_passing_login_failure,
+    rate_limit_reset_hint,
 };
 use super::overlays::apply_layered_overlays;
 use super::probe_payload_capture::ProbeFieldCapture;
@@ -294,23 +295,45 @@ const fn is_unauthorized(err: &Error) -> bool {
 ///
 /// A static key the upstream typed as invalid is not asked: nothing revives
 /// it.
+///
+/// The wait takes a `deadline` of its own, since the rejection may have used up
+/// the attempt's. When it expires only the wait ends: a renewal under way is
+/// finished by the credentials store.
 async fn recover_auth(
     target: &DispatchTarget,
     provider: &dyn Provider,
     rejection: &Error,
+    deadline: Option<Deadline>,
 ) -> Option<Result<()>> {
     let is_named = rejection.upstream_reason() == Some(UpstreamReason::CredentialInvalid);
-    let recovery = if is_named {
+    if is_named {
         target.seat.as_ref()?;
-        provider.on_credential_rejected().await
-    } else {
-        provider.on_auth_failure().await
+    }
+    let recovery = async {
+        if is_named {
+            provider.on_credential_rejected().await
+        } else {
+            provider.on_auth_failure().await
+        }
+    };
+    let recovery = match deadline {
+        Some(deadline) => tokio::time::timeout(deadline.after(), recovery)
+            .await
+            .unwrap_or_else(|_| Err(renewal_not_awaited(deadline))),
+        None => recovery.await,
     };
     match recovery {
         Ok(AuthRecovery::Renewed) => Some(Ok(())),
         Ok(AuthRecovery::NotRenewable) => None,
         Err(refresh_err) => Some(Err(refresh_err)),
     }
+}
+
+fn renewal_not_awaited(deadline: Deadline) -> Error {
+    Error::StoredLogin(format!(
+        "oauth refresh still running after {}ms; the request did not wait for it",
+        deadline.ms
+    ))
 }
 
 impl Router {
@@ -422,6 +445,9 @@ impl Router {
         // output is unread, so the failure decision keeps it in its own
         // run of seats and never retries it. See `decide`.
         let is_probe = is_probe_request(&req, &policy);
+        if is_probe {
+            token_scope::mark_probe();
+        }
         if let Some(observation) = req.routectl_internal.observation.as_ref() {
             observation.set_probe(is_probe);
         }
@@ -835,12 +861,7 @@ impl Router {
                             &e,
                             meta,
                         );
-                        // Read off the status before any lift: see
-                        // `is_transcript_rejection`.
-                        let transcript_rejection =
-                            is_transcript_rejection(&e, req.routectl_internal.transcript_defect);
-                        let cf = learning.classify(&e, target.provider_kind);
-                        let original_class = cf.class.clone();
+                        let mut cf = learning.classify(&e, target.provider_kind);
                         // A forwarded-credential TARGET that drew
                         // an upstream 401/403/429 is TERMINAL -- bypass BOTH
                         // the on_auth_failure refresh-and-retry (below) AND
@@ -880,8 +901,11 @@ impl Router {
                         // store renews only a token that is still the
                         // stored one, so a 401 storm costs a single
                         // token-endpoint POST. A refused refresh
-                        // token marks the seat unusable and walks on; any
-                        // other refresh failure is surfaced at once. A
+                        // token marks the seat unusable and walks on. A
+                        // failure that may pass takes the place of the 401
+                        // and is decided below like one met before the
+                        // request was sent. Any other error of the refresh
+                        // is surfaced at once. A
                         // 401 the upstream typed as an invalid credential
                         // skips the redial on a static key: no refresh
                         // revives a key that was never valid, so it falls
@@ -893,26 +917,36 @@ impl Router {
                         let recovery = if is_unauthorized(&e)
                             && auth_retries.admit(used_replaced_token(target))
                         {
-                            recover_auth(target, provider.as_ref(), &e).await
+                            recover_auth(target, provider.as_ref(), &e, adapter.deadline(&tuning))
+                                .await
                         } else {
                             None
                         };
-                        if let Some(recovered) = recovery {
+                        if recovery.is_some() {
                             tracing::debug!(
                                 provider = provider_name,
                                 model = %routectl_core::sanitize_for_log(target.nickname.as_deref().unwrap_or("")),
                                 attempt = attempts_made,
                                 "upstream 401; refreshing auth and retrying once",
                             );
-                            // Every refresh-failure exit first releases any
+                        }
+                        let mut has_failed_renewal = false;
+                        match recovery {
+                            None => {}
+                            Some(Err(login_err)) if is_passing_login_failure(&login_err) => {
+                                e = login_err;
+                                cf = learning.classify(&e, target.provider_kind);
+                                has_failed_renewal = true;
+                            }
+                            // Both exits first release any
                             // half-open probe slot this attempt claimed via
                             // the gate, or the breaker stays locked open
                             // until restart. A refused refresh token marked
                             // under this admission's generation walks on as
                             // the unusable refusal later requests answer;
-                            // any other refresh failure, or a refusal a
-                            // reload has since overtaken, is surfaced.
-                            if let Err(refresh_err) = recovered {
+                            // a refusal a reload has since overtaken, and an
+                            // error of another kind, is surfaced.
+                            Some(Err(refresh_err)) => {
                                 let marked = !used_replaced_token(target)
                                     && self.mark_unusable_on_refused_refresh(
                                         target.account.as_deref(),
@@ -932,24 +966,31 @@ impl Router {
                                 }
                                 continue 'chain;
                             }
-                            // Refresh succeeded. Release the half-open probe
-                            // slot this attempt claimed at the gate BEFORE the
-                            // `continue` re-enters the loop and re-runs
-                            // the gate. While this caller still holds the
-                            // slot, the in-loop re-gate's `try_dispatch` sees
-                            // `half_open_in_flight` and returns CircuitOpen,
-                            // which would leave the breaker locked open until
-                            // restart. Releasing here lets the re-gate claim a
-                            // fresh slot (the per-attempt accounting the
-                            // in-loop gate promises).
-                            probe_guard.release();
-                            // Hold the genuine upstream 401 across the
-                            // re-gate. If the re-gate then refuses
-                            // (CircuitOpen / RPM), the refusal cannot displace
-                            // it, so the client sees the true 401.
-                            chain_err.hold_recovered(e, &cf.class);
-                            continue;
+                            Some(Ok(())) => {
+                                // Refresh succeeded. Release the half-open probe
+                                // slot this attempt claimed at the gate BEFORE the
+                                // `continue` re-enters the loop and re-runs
+                                // the gate. While this caller still holds the
+                                // slot, the in-loop re-gate's `try_dispatch` sees
+                                // `half_open_in_flight` and returns CircuitOpen,
+                                // which would leave the breaker locked open until
+                                // restart. Releasing here lets the re-gate claim a
+                                // fresh slot (the per-attempt accounting the
+                                // in-loop gate promises).
+                                probe_guard.release();
+                                // Hold the genuine upstream 401 across the
+                                // re-gate. If the re-gate then refuses
+                                // (CircuitOpen / RPM), the refusal cannot displace
+                                // it, so the client sees the true 401.
+                                chain_err.hold_recovered(e, &cf.class);
+                                continue;
+                            }
                         }
+                        // Read off the status before any lift: see
+                        // `is_transcript_rejection`.
+                        let transcript_rejection =
+                            is_transcript_rejection(&e, req.routectl_internal.transcript_defect);
+                        let original_class = cf.class.clone();
                         learning.settle_failure();
                         if adapter.disposition(target, &e) == ErrorDisposition::WalkWithoutDebit {
                             probe_guard.release();
@@ -1056,8 +1097,12 @@ impl Router {
                         // it here, before the breaker is read and before any
                         // retry, walk or terminal exit.
                         probe_guard.settle(disposition.breaker);
-                        let disposition =
+                        let mut disposition =
                             disposition.after_breaker(self.breaker_reads_open(state_key));
+                        // A retry could only send the rejected token again.
+                        if has_failed_renewal {
+                            disposition = disposition.without_retry();
+                        }
                         disposition.record_on(walk);
                         // Outside the debit gate: a credential rejection
                         // classifies Auth, which never debits.

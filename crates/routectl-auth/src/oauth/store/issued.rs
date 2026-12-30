@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::ops::Deref;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 
 use crate::oauth::types::{CredentialsFile, TokenRecord};
 
@@ -26,11 +27,21 @@ struct Standing {
     is_replaced: bool,
     /// How often the token endpoint finally refused to renew the token.
     refusals: u64,
+    unheard_refusal: Option<UnheardRefusal>,
     /// The token endpoint renewed the token and the new one was lost, so the
     /// refresh token beside this one may be spent.
     is_successor_lost: bool,
     /// An upstream rejected the token, and it has served nothing since.
     is_rejected: bool,
+}
+
+/// A final refusal whose requester had left when it came. When it was taken is
+/// kept, because a request that began before may have passed the router before
+/// the login was set aside.
+#[derive(Debug)]
+struct UnheardRefusal {
+    /// When a later caller took it as its own, if one has.
+    taken_at: Option<Instant>,
 }
 
 #[derive(Debug)]
@@ -94,8 +105,37 @@ impl IssuedToken {
         self.standing().refusals
     }
 
+    /// The renewal was finally refused. Unless its requester hears of it, the
+    /// refusal is left for the next caller that would renew the token.
     pub(super) fn note_refusal(&self) {
-        self.standing().refusals += 1;
+        let mut standing = self.standing();
+        standing.refusals += 1;
+        standing.unheard_refusal = Some(UnheardRefusal { taken_at: None });
+    }
+
+    /// The caller that asked for a renewal got its outcome.
+    pub(super) fn note_outcome_heard(&self) {
+        self.standing().unheard_refusal = None;
+    }
+
+    /// Whether a refusal was left that no caller has taken, or one took after
+    /// the calling request `began`: that request may have passed the router
+    /// before the login was set aside.
+    pub(super) fn leaves_refusal_to(&self, began: Option<Instant>) -> bool {
+        self.standing()
+            .unheard_refusal
+            .as_ref()
+            .is_some_and(|left| {
+                left.taken_at
+                    .is_none_or(|taken_at| began.is_some_and(|began| began < taken_at))
+            })
+    }
+
+    /// A caller takes the refusal that was left, if there is one.
+    pub(super) fn take_refusal(&self) {
+        if let Some(left) = &mut self.standing().unheard_refusal {
+            left.taken_at.get_or_insert_with(Instant::now);
+        }
     }
 
     pub(super) fn note_rejection(&self) {
@@ -120,6 +160,7 @@ impl IssuedToken {
     pub(super) fn forget_renewals(&self) {
         let mut standing = self.standing();
         standing.refusals = 0;
+        standing.unheard_refusal = None;
         standing.is_successor_lost = false;
     }
 

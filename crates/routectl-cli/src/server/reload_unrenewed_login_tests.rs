@@ -122,14 +122,21 @@ async fn the_daemon_answers_with_a_token_that_still_works_while_the_token_endpoi
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }
 
-/// The rejected request asks for a new token, which the pause refuses. The
-/// login stays in service: neither parked nor marked.
+/// The rejected request asks for a new token, which the pause refuses, and goes
+/// on to the pool's other login where there is one. The rejected login stays in service: neither parked nor marked.
 #[tokio::test]
 #[serial_test::serial]
 async fn a_rejection_of_that_token_during_the_pause_makes_no_second_token_call() {
     let mut mismatches = Vec::new();
     for message in [INVALID_CREDENTIAL, UNCLASSIFIED] {
-        for model in ["pooled", "solo"] {
+        for (model, answer, dialed) in [
+            (
+                "pooled",
+                Answer::ServedBy("seat-b"),
+                &[REJECTED, TOKEN_B][..],
+            ),
+            ("solo", Answer::RefreshFailure, &[REJECTED]),
+        ] {
             // Arrange
             let dir = tempfile::tempdir().expect("tempdir");
             let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", dir.path());
@@ -148,12 +155,7 @@ async fn a_rejection_of_that_token_during_the_pause_makes_no_second_token_call()
                 rig.token_endpoint.post_count(),
                 rig.account("seat-a"),
             );
-            let expected = (
-                [Answer::RefreshFailure; 2],
-                vec![REJECTED; 2],
-                1,
-                Account::InService,
-            );
+            let expected = ([answer; 2], dialed.repeat(2), 1, Account::InService);
             if outcome != expected {
                 mismatches.push(format!("{message}, {model}: {outcome:?}"));
             }

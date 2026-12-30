@@ -47,8 +47,8 @@ fn healthy_cases() -> Vec<Case> {
 }
 
 /// The endpoint finally refuses, and the request that asked has left. The
-/// requests that held the token take the refusal; each later one would ask
-/// for itself, but the first refusal it meets sets the login aside.
+/// requests that held the token take the refusal, or else the next one does, and
+/// that sets the login aside.
 fn refused_cases() -> Vec<Case> {
     let traffic = Traffic::Paced {
         gap_ms: 50,
@@ -70,7 +70,7 @@ fn refused_cases() -> Vec<Case> {
         end: End::Paused,
         ..fresh
     };
-    [(fresh, limits([1, 1], 1)), (due, limits([2, 2], 1))]
+    [(fresh, limits([1, 1], 1)), (due, limits([1, 1], 1))]
         .into_iter()
         .flat_map(|(row, limits)| whole_and_streamed(row, &limits))
         .collect()

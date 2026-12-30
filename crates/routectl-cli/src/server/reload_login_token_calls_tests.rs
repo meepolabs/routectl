@@ -29,6 +29,9 @@ mod leaving;
 #[path = "reload_login_token_calls_outage_tests.rs"]
 mod outage;
 
+#[path = "reload_login_token_calls_pool_tests.rs"]
+mod pool;
+
 use rig::{Clock, End, Endpoint, HOUR, NO_EXPIRY, Rejects, Rig, SHORT, Stored, Traffic};
 
 #[derive(Clone, Copy, Debug)]
@@ -199,7 +202,7 @@ fn failing_endpoint_rows() -> Vec<Row> {
 /// A chain over login a, login b and login a again: one request, then 8
 /// parallel. A request makes one token call for login a, also when it comes back
 /// to it. When it made that call because the token was due and the new token is
-/// rejected, it fails there without reaching login b; the next request renews.
+/// rejected, it goes on to login b, which answers 503; the next request renews.
 fn chain_rows() -> Vec<Row> {
     use Endpoint::{Answers, Mints, Refuses};
     use Rejects::{EveryToken, EveryTokenUnnamed, Nothing};

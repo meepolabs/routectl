@@ -23,6 +23,10 @@ enum Upstream {
     Fails,
     /// Declines the request before anything is sent.
     Refuses,
+    /// Rejects its login, which cannot be renewed.
+    RejectsLogin,
+    /// Its login is due and cannot be renewed, so nothing is sent.
+    DueLogin,
     /// Never answers.
     Hangs,
 }
@@ -37,9 +41,15 @@ impl Upstream {
                 detail: "odd".into(),
                 reason: RefusalReason::Unrepresentable,
             }),
+            Self::RejectsLogin => Err(Error::upstream("up", 401, "expired")),
+            Self::DueLogin => Err(renewal_outage()),
             Self::Hangs => std::future::pending().await,
         }
     }
+}
+
+fn renewal_outage() -> Error {
+    Error::StoredLogin("renewal outage".into())
 }
 
 #[async_trait::async_trait]
@@ -62,6 +72,9 @@ impl Provider for Upstream {
             let chunk = content_chunk();
             futures::stream::iter([Ok(chunk)]).boxed()
         })
+    }
+    async fn on_auth_failure(&self) -> Result<routectl_core::AuthRecovery> {
+        Err(renewal_outage())
     }
     async fn count_tokens(&self, _: ChatRequest) -> Result<routectl_core::TokenCount> {
         self.take().await.map(|()| routectl_core::TokenCount {
@@ -189,7 +202,7 @@ fn expected(rows: &[(&str, u32, u32)]) -> Counts {
 
 #[tokio::test]
 async fn a_request_counts_once_per_model_by_how_it_ended() {
-    use Upstream::{Answers, Fails, Refuses};
+    use Upstream::{Answers, DueLogin, Fails, Refuses, RejectsLogin};
     let opened = |router: Router, key: &str| {
         assert!(
             router.force_open_breaker(key, Duration::from_hours(1)),
@@ -242,6 +255,24 @@ async fn a_request_counts_once_per_model_by_how_it_ended() {
             direct(&["m0", "m1"], &[("p", zero, Answers), ("q", None, Refuses)]),
             1,
             &[("m0", 1, 0)],
+        ),
+        (
+            "a login rejected and not renewed, then a model that holds",
+            direct(
+                &["m0", "m1"],
+                &[("p", Some(9), RejectsLogin), ("q", zero, Answers)],
+            ),
+            1,
+            &[("m0", 0, 1), ("m1", 0, 0)],
+        ),
+        (
+            "a login that could not be sent, then a model that holds",
+            direct(
+                &["m0", "m1"],
+                &[("p", Some(9), DueLogin), ("q", zero, Answers)],
+            ),
+            1,
+            &[("m0", 0, 1), ("m1", 1, 0)],
         ),
         (
             "two limited models, both holding",

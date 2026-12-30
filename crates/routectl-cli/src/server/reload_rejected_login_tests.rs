@@ -442,9 +442,10 @@ async fn a_rejected_login_is_refreshed_only_when_it_can_be_and_is_otherwise_set_
         seat_a: Account::Parked(UpstreamReason::CredentialInvalid),
         seat_b: Account::InService,
     };
-    let refresh_failure_surfaced = || PoolOutcome {
-        answers: [Answer::RefreshFailure; 3],
-        dialed: vec![REJECTED; 3],
+    let refresh_failed = || PoolOutcome {
+        answers: [Answer::ServedBy("seat-b"); 3],
+        // Never set aside, so each request offers the login its turn first.
+        dialed: vec![REJECTED, TOKEN_B, REJECTED, TOKEN_B, REJECTED, TOKEN_B],
         // The later requests fall inside the store's refresh cooldown.
         refresh_posts: 1,
         seat_a: Account::InService,
@@ -503,14 +504,14 @@ async fn a_rejected_login_is_refreshed_only_when_it_can_be_and_is_otherwise_set_
             refresh_a: REFRESH_TOKEN,
             message: INVALID_CREDENTIAL,
             token_endpoint: ScriptedRefresh::TokenEndpoint(503),
-            expected: refresh_failure_surfaced(),
+            expected: refresh_failed(),
         },
         PoolRow {
             case: "no refresh token, unclassified 401",
             refresh_a: "",
             message: UNCLASSIFIED,
             token_endpoint: ScriptedRefresh::TokenEndpoint(503),
-            expected: refresh_failure_surfaced(),
+            expected: refresh_failed(),
         },
     ];
     let mut mismatches = Vec::new();

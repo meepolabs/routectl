@@ -330,5 +330,9 @@ mod exit_tests;
 mod login_tests;
 
 #[cfg(test)]
+#[path = "chain_error_renewal_tests.rs"]
+mod renewal_tests;
+
+#[cfg(test)]
 #[path = "chain_error_count_tests.rs"]
 mod count_tests;

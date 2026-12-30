@@ -35,9 +35,15 @@ pub trait TokenSource: Send + Sync + std::fmt::Debug {
     /// the upstream (typically a 401). Refreshable sources should
     /// rotate; static sources should no-op (they have no rotation
     /// path -- the operator must intervene). The router calls this
-    /// before it retries the same provider; if it returns an error the
-    /// router surfaces that to the caller rather than walking the fallback
-    /// chain (the OAuth identity is dead until re-login).
+    /// before it retries the same provider. On an error it does not retry,
+    /// and the variant says what follows. [`crate::Error::StoredLogin`] is a
+    /// failure that may pass: the login stays in service and the next target
+    /// of the chain is tried. [`crate::Error::Credential`] with
+    /// [`crate::UpstreamReason::CredentialInvalid`] means the refresh token
+    /// itself was refused: the login is set aside, unless it was replaced
+    /// meanwhile, and the next target is tried. Every other error ends the
+    /// request. The router waits no longer than an attempt may take, so
+    /// dropping the call must not lose a renewal under way.
     /// [`AuthRecovery::Renewed`] allows the retry with whatever the source
     /// resolves then, which for a static source is the same value;
     /// [`AuthRecovery::NotRenewable`] asks for none. The default does nothing

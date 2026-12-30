@@ -274,7 +274,8 @@ async fn walked(surface: &str, first: fn() -> Error, second: fn() -> Error) -> V
 }
 
 #[tokio::test]
-async fn a_stored_login_failure_differs_from_any_other_auth_failure_only_in_the_client_text() {
+async fn a_stored_login_failure_differs_from_any_other_auth_failure_only_in_the_client_text_and_on_token_counts()
+ {
     let auth = || Error::Auth(DETAIL.into());
     let login = || Error::StoredLogin(DETAIL.into());
     let outage = || Error::upstream("p", 500, "down");
@@ -328,25 +329,42 @@ async fn a_stored_login_failure_differs_from_any_other_auth_failure_only_in_the_
     };
     assert_eq!(logged(login), logged(auth));
 
-    type Walk = (&'static str, [fn() -> Error; 2], [fn() -> Error; 2]);
+    const MESSAGES: &[&str] = &["complete", "stream"];
+    const EVERY: &[&str] = &["complete", "stream", "count"];
+    type Walk = (
+        &'static str,
+        [fn() -> Error; 2],
+        [fn() -> Error; 2],
+        &'static [&'static str],
+    );
     let walks: [Walk; 4] = [
-        ("then an outage", [login, outage], [auth, outage]),
-        ("after an outage", [outage, login], [outage, auth]),
+        ("then an outage", [login, outage], [auth, outage], MESSAGES),
+        ("after an outage", [outage, login], [outage, auth], EVERY),
         (
             "after a bad request",
             [bad_request, login],
             [bad_request, auth],
+            EVERY,
         ),
-        ("twice", [login, login], [auth, auth]),
+        ("twice", [login, login], [auth, auth], MESSAGES),
     ];
-    for (name, login_walk, auth_walk) in walks {
-        for surface in ["complete", "stream", "count"] {
+    for (name, login_walk, auth_walk, surfaces) in walks {
+        for surface in surfaces.iter().copied() {
             assert_eq!(
                 walked(surface, login_walk[0], login_walk[1]).await,
                 walked(surface, auth_walk[0], auth_walk[1]).await,
                 "{name}, {surface}"
             );
         }
+    }
+
+    // A token count goes on past a stored login and ends at any other
+    // credential failure.
+    for (first, calls) in [
+        (login as fn() -> Error, ["calls 1", "calls 1"]),
+        (auth, ["calls 1", "calls 0"]),
+    ] {
+        assert_eq!(walked("count", first, outage).await[1..3], calls);
     }
 }
 

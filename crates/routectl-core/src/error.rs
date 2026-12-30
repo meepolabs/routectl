@@ -132,7 +132,9 @@ pub enum Error {
 
     /// A stored login could not be used: it is missing, cannot be read, or
     /// could not be renewed. Displays and classifies like [`Error::Auth`],
-    /// which carries every credential failure that is not a stored login.
+    /// which carries every credential failure that is not a stored login. It
+    /// may pass, so a request goes on to its next target after it, a token
+    /// count and a login the upstream has just rejected included.
     #[error("auth: {}", scrub_upstream_text(.0))]
     StoredLogin(String),
 

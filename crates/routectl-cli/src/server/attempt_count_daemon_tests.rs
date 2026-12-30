@@ -41,6 +41,8 @@ enum Does {
     Fails(u16),
     /// Answers 401 to the first token and serves the one a refresh gives.
     ServesAfterRefresh,
+    /// Answers 401, and the login behind the token cannot be renewed.
+    RejectsLogin,
     /// Accepts the request and does not answer before the deadline.
     Hangs,
     /// Refuses the connection.
@@ -60,6 +62,20 @@ struct NoCredential;
 impl TokenSource for NoCredential {
     async fn token(&self) -> Result<String> {
         Err(Error::Auth("the stored login cannot be read".into()))
+    }
+}
+
+#[derive(Debug)]
+struct UnrenewableLogin;
+
+#[async_trait::async_trait]
+impl TokenSource for UnrenewableLogin {
+    async fn token(&self) -> Result<String> {
+        Ok(OLD_TOKEN.into())
+    }
+
+    async fn on_auth_failure(&self) -> Result<routectl_core::AuthRecovery> {
+        Err(Error::StoredLogin("renewal outage".into()))
     }
 }
 
@@ -142,6 +158,11 @@ async fn stub((lane, does): Target, surface: Surface) -> MockServer {
         Does::Fails(status) => {
             let body = json!({"error": {"type": "api_error", "message": "refused"}});
             let answer = ResponseTemplate::new(status).set_body_json(body);
+            post().respond_with(answer).mount(&server).await;
+        }
+        Does::RejectsLogin => {
+            let body = json!({"error": {"message": "expired"}});
+            let answer = ResponseTemplate::new(401).set_body_json(body);
             post().respond_with(answer).mount(&server).await;
         }
         Does::ServesAfterRefresh => {
@@ -228,6 +249,7 @@ async fn send(
         };
         let auth: Option<Arc<dyn TokenSource>> = match does {
             Does::HasNoCredential => Some(Arc::new(NoCredential)),
+            Does::RejectsLogin => Some(Arc::new(UnrenewableLogin)),
             Does::WaitsForCredential => Some(Arc::new(LateCredential)),
             Does::ServesAfterRefresh => Some(Arc::new(RefreshingCredential::default())),
             _ => None,
@@ -532,6 +554,16 @@ async fn a_row_counts_the_calls_that_were_sent_or_tried() {
             (2, "ok", &[2]),
         ),
         Row::alike(
+            "a rejected login that cannot be renewed",
+            &[(Lane::Chat, Does::RejectsLogin)],
+            (1, UPSTREAM_ERROR, &[1]),
+        ),
+        Row::alike(
+            "a rejected login that cannot be renewed, then answered",
+            &[(Lane::Chat, Does::RejectsLogin), (Lane::Chat, Does::Serves)],
+            (2, "ok", &[1, 1]),
+        ),
+        Row::alike(
             "a credential that cannot be read",
             &[(Lane::Chat, Does::HasNoCredential)],
             (0, GATE_BLOCKED, &[0]),
@@ -569,6 +601,31 @@ async fn a_row_counts_the_calls_that_were_sent_or_tried() {
         }
     }
     assert_eq!(got_rows, expected_rows);
+}
+
+/// The row of a rejected login that could not be renewed names the login's
+/// failure, with the status the client got.
+#[tokio::test]
+async fn a_rejected_login_that_cannot_be_renewed_is_an_auth_error_of_the_request() {
+    for surface in [Surface::Whole, Surface::Streamed] {
+        let body = plain(surface == Surface::Streamed);
+
+        let got = send(
+            &[(Lane::Chat, Does::RejectsLogin)],
+            1,
+            surface,
+            (CHAT, &body),
+        )
+        .await;
+
+        assert_eq!(got.counted, counted(1, UPSTREAM_ERROR, &[1]), "{surface:?}");
+        assert_eq!(
+            (got.error_class.as_deref(), got.resolved_class.as_deref()),
+            (Some("auth"), Some("auth")),
+            "{surface:?}: an upstream's own 401 reads `upstream`"
+        );
+        assert_eq!(got.status, 503, "{surface:?}");
+    }
 }
 
 #[tokio::test]

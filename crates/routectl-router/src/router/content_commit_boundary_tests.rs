@@ -568,45 +568,47 @@ async fn role_then_opaque_event_commits_as_content() {
 #[tokio::test]
 async fn role_then_content_then_error_is_terminal_mid_stream() {
     // Once content commits, a subsequent error is terminal in-stream --
-    // the sibling is NEVER dispatched.
-    let c1 = Arc::new(AtomicUsize::new(0));
-    let c2 = Arc::new(AtomicUsize::new(0));
-    let leg1 = Arc::new(ScriptedProvider::new(
-        "p1",
-        vec![vec![
-            chunk(role_chunk("leg1-role")),
-            chunk(text_chunk("leg1-text", "hi")),
-            Step::Upstream(503),
-        ]],
-        c1.clone(),
-    ));
-    let leg2 = Arc::new(ScriptedProvider::new(
-        "p2",
-        vec![vec![chunk(text_chunk("leg2-text", "no"))]],
-        c2.clone(),
-    ));
-    let router = two_leg_router(leg1, leg2, None);
+    // the sibling is NEVER dispatched, and a 401 asks for no renewal.
+    for status in [503, 401] {
+        let c1 = Arc::new(AtomicUsize::new(0));
+        let c2 = Arc::new(AtomicUsize::new(0));
+        let leg1 = Arc::new(ScriptedProvider::new(
+            "p1",
+            vec![vec![
+                chunk(role_chunk("leg1-role")),
+                chunk(text_chunk("leg1-text", "hi")),
+                Step::Upstream(status),
+            ]],
+            c1.clone(),
+        ));
+        let leg2 = Arc::new(ScriptedProvider::new(
+            "p2",
+            vec![vec![chunk(text_chunk("leg2-text", "no"))]],
+            c2.clone(),
+        ));
+        let router = two_leg_router(leg1, leg2, None);
 
-    let stream = router
-        .stream(alias_req())
-        .await
-        .expect("content committed -> Ok stream even though it errors mid-way");
-    let items: Vec<_> = stream.collect().await;
+        let stream = router
+            .stream(alias_req())
+            .await
+            .expect("content committed -> Ok stream even though it errors mid-way");
+        let items: Vec<_> = stream.collect().await;
 
-    assert_eq!(c1.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        c2.load(Ordering::SeqCst),
-        0,
-        "a post-content error is terminal: no fallback to the sibling",
-    );
-    assert!(
-        items.last().expect("at least one item").is_err(),
-        "the mid-stream error propagates as the terminal frame",
-    );
-    assert!(
-        items.iter().filter(|r| r.is_ok()).count() >= 2,
-        "role + text delivered before the error",
-    );
+        assert_eq!(c1.load(Ordering::SeqCst), 1, "{status}");
+        assert_eq!(
+            c2.load(Ordering::SeqCst),
+            0,
+            "{status}: a post-content error is terminal: no fallback to the sibling",
+        );
+        assert!(
+            items.last().expect("at least one item").is_err(),
+            "{status}: the mid-stream error propagates as the terminal frame",
+        );
+        assert!(
+            items.iter().filter(|r| r.is_ok()).count() >= 2,
+            "{status}: role + text delivered before the error",
+        );
+    }
 }
 
 #[tokio::test]

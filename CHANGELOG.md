@@ -734,6 +734,17 @@ standalone release tags; their changes are folded into the 0.4.0 and
   one renewal, or its final refusal, and a late rejection of an old token no longer renews the new login again or sets
   it aside. A renewed token that is rejected before it has served any request is not renewed again for a minute.
   Breaking for Rust users: `on_auth_failure` of `Provider`, `TokenSource` and `SecretStore` returns an `AuthRecovery`.
+- **A login that cannot be renewed right now no longer ends the request.** When a provider rejected a stored login's
+  token and the renewal then failed for a passing reason (no connection, a timeout, an error status, an answer without a
+  token, a login that could not be saved), the client got the login error at once. The pool's next login now answers,
+  then the next model: whole, streamed and on token counts, which now also move on when the token had to be renewed
+  before sending. The same holds for a login that is missing or cannot be read. The login stays in service and later
+  requests try it again. When every target fails, the client gets the error that says the most about the request, for
+  example the next model's 429, and the log names the login's failure. A request waits for a renewal as long as an
+  attempt may take, then moves on while the renewal is finished; with several rejected logins it waits for each in turn,
+  so it can take longer to fail than before. A final refusal is handled as before. For Rust users, the error of
+  `on_auth_failure` now decides what follows: `Error::StoredLogin` moves on, and any error but it and a final refusal
+  ends the request.
 - **A login keeps working until its token expires when the early renewal fails.** routectl renews a stored login's token
   before it expires. When that failed without the provider refusing the login (no connection, a timeout, an error status,
   an answer without a token, or a credentials file that could not be written), requests on the login failed although the

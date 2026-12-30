@@ -53,11 +53,15 @@ pub(super) enum Step {
 
 /// How a chain entry is configured, which decides whether the router itself
 /// refuses the request for it.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 pub(super) enum Entry {
     Plain,
     /// A login whose refresh token is refused when a 401 asks for a refresh.
     RefusedLogin,
+    /// A login whose renewal, when a 401 asks for one, fails with this error.
+    FailedRenewal(fn() -> Error),
+    /// A login whose renewal, when a 401 asks for one, gets no answer.
+    HangingRenewal,
     /// Its login was already unusable before the request.
     UnusableLogin,
     /// Its login was parked before the request.
@@ -125,12 +129,21 @@ fn field_type() -> Error {
     Error::Validation("wrong type".into(), RefusalReason::FieldType)
 }
 
+fn refresh_token_refused() -> Error {
+    Error::Credential {
+        detail: "refresh token refused".into(),
+        reason: UpstreamReason::CredentialInvalid,
+        parked_until_ms: None,
+    }
+}
+
 struct Scripted {
     name: &'static str,
     router: OnceLock<Weak<Router>>,
     script: &'static [Step],
-    refuses_refresh: bool,
+    entry: Entry,
     calls: AtomicUsize,
+    renewals: AtomicUsize,
 }
 
 impl Scripted {
@@ -178,14 +191,13 @@ impl Provider for Scripted {
         self.answer().await.map(|()| TokenCount::default())
     }
     async fn on_auth_failure(&self) -> Result<routectl_core::AuthRecovery> {
-        if self.refuses_refresh {
-            return Err(Error::Credential {
-                detail: "refresh token refused".into(),
-                reason: UpstreamReason::CredentialInvalid,
-                parked_until_ms: None,
-            });
+        self.renewals.fetch_add(1, Ordering::SeqCst);
+        match self.entry {
+            Entry::RefusedLogin => Err(refresh_token_refused()),
+            Entry::FailedRenewal(make) => Err(make()),
+            Entry::HangingRenewal => std::future::pending().await,
+            _ => Ok(routectl_core::AuthRecovery::Renewed),
         }
-        Ok(routectl_core::AuthRecovery::Renewed)
     }
 }
 
@@ -213,6 +225,8 @@ fn provider_entry(entry: Entry, idx: usize) -> ProviderEntry {
     match entry {
         Entry::Plain
         | Entry::RefusedLogin
+        | Entry::FailedRenewal(_)
+        | Entry::HangingRenewal
         | Entry::UnusableLogin
         | Entry::ParkedLogin
         | Entry::OpenBreaker
@@ -279,15 +293,16 @@ fn router_over(legs: &[Leg], max_attempts: u32) -> (Arc<Router>, Vec<Arc<Scripte
         config
             .providers
             .insert(name.into(), provider_entry(leg.entry, idx));
-        if leg.entry == Entry::Stripped {
+        if matches!(leg.entry, Entry::Stripped) {
             negatives.push(advisor_negative(format!("{name}#{upstream}")));
         }
         let target = Arc::new(Scripted {
             name,
             router: OnceLock::new(),
             script: leg.script,
-            refuses_refresh: leg.entry == Entry::RefusedLogin,
+            entry: leg.entry,
             calls: AtomicUsize::new(0),
+            renewals: AtomicUsize::new(0),
         });
         let provider = Arc::clone(&target) as Arc<dyn Provider>;
         models.insert(
@@ -306,7 +321,10 @@ fn router_over(legs: &[Leg], max_attempts: u32) -> (Arc<Router>, Vec<Arc<Scripte
     for (leg, name) in legs.iter().zip(NICKNAMES) {
         block(&router, name, leg.entry);
     }
-    if let Some(idx) = legs.iter().position(|l| l.entry == Entry::Providerless) {
+    if let Some(idx) = legs
+        .iter()
+        .position(|l| matches!(l.entry, Entry::Providerless))
+    {
         router = router.with_providerless_model_for_tests(NICKNAMES[idx]);
     }
     let router = Arc::new(router);
@@ -352,6 +370,7 @@ fn unpaired_request() -> ChatRequest {
 pub(super) struct Walked {
     pub(super) returned: String,
     pub(super) calls: Vec<usize>,
+    pub(super) renewals: Vec<usize>,
     events: Vec<CapturedEvent>,
 }
 
@@ -414,6 +433,10 @@ pub(super) async fn walk(
             .iter()
             .map(|t| t.calls.load(Ordering::SeqCst))
             .collect(),
+        renewals: targets
+            .iter()
+            .map(|t| t.renewals.load(Ordering::SeqCst))
+            .collect(),
         events,
     }
 }
@@ -432,7 +455,7 @@ impl Walked {
     }
 
     /// Each "fallback to next" WARN as `(provider, error)`.
-    fn walked_past(&self) -> Vec<(&str, &str)> {
+    pub(super) fn walked_past(&self) -> Vec<(&str, &str)> {
         self.events
             .iter()
             .filter(|e| e.message == "fallback to next")

@@ -384,6 +384,10 @@ pub(crate) mod login_token_record_tests;
 mod login_token_walk_tests;
 
 #[cfg(test)]
+#[path = "login_walk_on_tests.rs"]
+mod login_walk_on_tests;
+
+#[cfg(test)]
 #[path = "failure_scope_daemon_tests.rs"]
 mod failure_scope_daemon_tests;
 

@@ -2931,6 +2931,30 @@ raised before dialing a target and over the account's model refusal
 above, whichever came first, and any other error recorded from another
 dialed target wins over it.
 
+A managed login that cannot be used for any other reason is an `auth`
+failure of that login alone, rank 3. Its token could not be renewed (no
+connection, a timeout, an error answer of the token endpoint, the pause
+after such a failure, a renewed login that could not be saved), or the
+login is missing or cannot be read. The walk goes on to the pool's next
+login, then to the next model, whole, streamed and on token counts, both
+when the upstream answered 401 and when the token had to be renewed
+before the request could be sent. In the same request that `[models]`
+entry does not dial the login again; a later entry on the same login
+does, without a second token call. An availability probe stays with the
+logins of its own entry. The login is neither parked nor marked unusable
+and its breaker counts no failure, so later requests try it again. One
+case differs: when an attempt's own time limit runs out while a token is
+renewed before sending, it is a `timeout` like any other and counts at
+the breaker.
+
+After a 401 the request waits for the renewal as long as an attempt may
+take (`request_timeout_ms`, for a stream `stream_first_byte_timeout_ms`),
+counted from the 401, and then goes on; the renewal is finished for later
+requests. The wait is per login, so a request that meets several rejected
+logins while the token endpoint does not answer waits for each in turn. A
+token call itself ends after 30 seconds; a refreshed login that waits for a
+locked `credentials.json` is waited for until the time limit of the attempt.
+
 An error held across a same-target recovery (a 401 refresh, a repair
 resend) is replaced by the second attempt's error when that attempt was
 dialed, and kept when it was refused before dialing.
@@ -7232,10 +7256,13 @@ failed refresh does not have to wait: if the provider rejects it as well, or it
 comes due, it gets one refresh of its own. Requests also go out with the stored
 token while a refreshed login waits for a locked `credentials.json`, unless the
 provider rejected that token and it has served no request since; then they wait
-for the new one. After a refreshed login could not be written at all, routectl
+for the new one, up to the time limit of an attempt. After a refreshed login could not be written at all, routectl
 refreshes again only once the stored token has less than 10 seconds left or is
 rejected, because the refresh token may work only once. A token with less time
-left is not sent, and the request fails with the refresh.
+left is not sent. When its refresh fails, or a rejected token cannot be
+refreshed, the request goes on to the next login or model, and the client gets
+an error only when none of them serves it (see
+[Same-target retry counts](#same-target-retry-counts-retryclasses)).
 
 A stored login with no refresh token
 cannot be refreshed. A login whose rejection stands and which the
@@ -8256,9 +8283,9 @@ from the client's request, the provider entry and the model entry; see
 | Capability | Status | Note |
 |---|---|---|
 | `/v1/messages` (sync + streaming) | works | full forward + headers union |
-| `/v1/messages/count_tokens` | works | sent to the first target in the chain that can count tokens (Anthropic-family targets only). It moves to the next such target when one cannot count, answers 501, times out, or sends a reply routectl refuses. A 429, a 5xx or a network failure, a reply cut off before its end included, is returned and does not move on |
+| `/v1/messages/count_tokens` | works | sent to the first target in the chain that can count tokens (Anthropic-family targets only). It moves to the next such target when one cannot count, answers 501, times out, sends a reply routectl refuses, or has a managed login that cannot be used right now. A 429, a 5xx or a network failure, a reply cut off before its end included, is returned and does not move on |
 | `/v1/models` (`CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1`) | works | glob alias keys and `default` skipped |
-| OAuth refresh on 401 | works | an upstream 401 forces one token refresh and one retry; a login with no refresh token that the upstream names invalid is set aside instead; the background seat driver also refreshes a due login; a refused refresh token names the seat in its error and needs a fresh login of that seat (`routectl login anthropic --label <label>`, or `routectl login anthropic` for the default seat) |
+| OAuth refresh on 401 | works | an upstream 401 forces one token refresh and one retry; a login with no refresh token that the upstream names invalid is set aside instead; the background seat driver also refreshes a due login; when the refresh fails for a passing reason (no connection, a timeout, a 5xx) the next login or model answers and the login stays in service; a refused refresh token names the seat in its error and needs a fresh login of that seat (`routectl login anthropic --label <label>`, or `routectl login anthropic` for the default seat) |
 | `WebSearch` tool on Bedrock | learned per provider | not checked against Bedrock for this release. When a Bedrock provider rejects claude-code's `web_search_<v>` tool, the router learns the rejection after the first miss for that provider and model and tries it last for later requests that only search. A search offered beside other tools is left out there instead. Optionally declare `unsupported = ["web_search"]` under `[capability.overrides.<bedrock-provider>]` to skip even that first miss (see "Per-provider capability filter" above) |
 | Tool use + streaming | works | end-to-end SSE, multi-turn |
 | Subagent / agent-team dispatch | works | a subagent request that arrives on `/v1/messages` is routed like any other. Whether every subagent call uses that route is the client's behavior and was not checked for this release |

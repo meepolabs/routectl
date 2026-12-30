@@ -111,6 +111,7 @@ failure.
 | No answer comes back: the connection fails, or the attempt runs out of time. | The same. |
 | The provider's reply arrives, but routectl cannot read it. | Moves on, without asking the same entry again. |
 | The provider refuses the credential (401, 403). | Moves on. After a 401 it first tries the entry once more. |
+| A subscription account's login cannot be renewed right now (the login service is down or does not answer). | Moves on. The account stays in use for later requests. |
 | The provider refuses the request (400, 404, 408, 409, 413, 422). | Moves on. After a 400 or 422 it also skips every later entry at the same provider address, with the exceptions in the note below. |
 | A streamed reply fails before its first content, or ends without any in the ordinary way or with a full context window. | Moves on. |
 | The entry is a subscription account with no usable login. | Skips the entry without calling the provider. |

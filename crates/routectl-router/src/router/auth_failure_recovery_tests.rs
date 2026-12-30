@@ -3,8 +3,8 @@
 //! lower-level tests for `refresh_under_lock` semantics; these
 //! tests pin the router-side wiring: that a 401 from a provider
 //! actually triggers `on_auth_failure`, that the retry happens
-//! exactly once, and that a refresh failure propagates without
-//! walking the fallback chain.
+//! exactly once, and that a failed refresh makes no retry and is what
+//! a request with no other target returns.
 use super::*;
 use crate::config::ProviderEntry;
 use crate::resolved::ResolvedModel;
@@ -24,7 +24,7 @@ struct Recovering401Provider {
     complete_calls: AtomicUsize,
     on_auth_failure_calls: AtomicUsize,
     /// If set, `on_auth_failure` returns this error string wrapped
-    /// in `Error::Auth` (simulating a refresh-token-revoked path).
+    /// in `Error::StoredLogin`, as for a refresh that may work later.
     refresh_failure: Option<String>,
 }
 
@@ -78,7 +78,7 @@ impl Provider for Recovering401Provider {
     async fn on_auth_failure(&self) -> Result<routectl_core::AuthRecovery> {
         self.on_auth_failure_calls.fetch_add(1, Ordering::SeqCst);
         if let Some(msg) = &self.refresh_failure {
-            Err(Error::Auth(msg.clone()))
+            Err(Error::StoredLogin(msg.clone()))
         } else {
             Ok(routectl_core::AuthRecovery::Renewed)
         }
@@ -144,18 +144,13 @@ async fn router_401_triggers_on_auth_failure_and_retries_once() {
 }
 
 #[tokio::test]
-async fn router_refresh_failure_propagates_without_fallback() {
-    // When provider.on_auth_failure() itself errors (e.g.,
-    // invalid_grant from the IdP), the router must surface that
-    // error directly rather than walking the fallback chain. The
-    // OAuth identity is dead; falling back over a known-broken
-    // credential masks the failure.
+async fn a_failed_refresh_makes_no_retry_and_is_returned_when_no_target_is_left() {
     let provider = Arc::new(Recovering401Provider {
         id: "p-recover".into(),
         complete_calls: AtomicUsize::new(0),
         on_auth_failure_calls: AtomicUsize::new(0),
         refresh_failure: Some(
-            "oauth refresh failed: refresh token for `anthropic` expired or revoked".into(),
+            "oauth refresh failed for `anthropic`: network error during oauth flow".into(),
         ),
     });
     let router = build_router_with_provider(provider.clone() as Arc<dyn Provider>);
@@ -163,9 +158,9 @@ async fn router_refresh_failure_propagates_without_fallback() {
     let err = router
         .complete(req_for("alias"))
         .await
-        .expect_err("refresh failure must surface as an error, not a fallback success");
+        .expect_err("no other target can serve");
     match err {
-        Error::Auth(msg) => {
+        Error::StoredLogin(msg) => {
             assert!(
                 msg.contains("oauth refresh failed"),
                 "auth error must carry the refresh-failure message: {msg}",
@@ -175,7 +170,7 @@ async fn router_refresh_failure_propagates_without_fallback() {
                 "auth error must name the seat that failed: {msg}",
             );
         }
-        other => panic!("expected Error::Auth, got: {other:?}"),
+        other => panic!("expected Error::StoredLogin, got: {other:?}"),
     }
     assert_eq!(
         provider.complete_calls.load(Ordering::SeqCst),

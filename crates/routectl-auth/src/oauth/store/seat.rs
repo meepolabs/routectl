@@ -62,7 +62,7 @@ impl OAuthStore {
                 Err(failure) => self
                     .usable_after(&failure, &seat)
                     .await
-                    .ok_or_else(|| failure.into_error(provider, &seat))?,
+                    .ok_or_else(|| failure.into_request_error(provider, &seat))?,
             };
         }
         token_scope::note_given(&seat, &token);
@@ -87,7 +87,7 @@ impl OAuthStore {
         let seat = seat_key(provider, label);
         self.recover_rejected(provider, &seat, is_named)
             .await
-            .map_err(|failure| failure.into_error(provider, &seat))
+            .map_err(|failure| failure.into_request_error(provider, &seat))
     }
 
     #[cfg(not(any(test, feature = "test-utils")))]

@@ -97,9 +97,9 @@ pub trait Provider: Send + Sync {
     /// calls this before it retries the same provider.
     /// [`AuthRecovery::Renewed`] allows that retry with whatever credential
     /// the provider resolves then, which for a static key or no token source
-    /// is the same one; [`AuthRecovery::NotRenewable`] asks for none. A
-    /// non-`Ok` return surfaces directly to the caller (the OAuth identity is
-    /// dead until re-login -- walking the fallback chain would mask that).
+    /// is the same one; [`AuthRecovery::NotRenewable`] asks for none. An
+    /// error makes no retry, and its variant decides what follows; see
+    /// [`crate::TokenSource::on_auth_failure`].
     async fn on_auth_failure(&self) -> Result<AuthRecovery> {
         Ok(AuthRecovery::Renewed)
     }

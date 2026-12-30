@@ -8,10 +8,11 @@
 //! CLI) runs without one, and is then taken to use the current token and to
 //! have a call to spend.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::Arc;
+use std::time::Instant;
 
 use super::store::IssuedToken;
 
@@ -47,12 +48,31 @@ struct LoginUse {
 tokio::task_local! {
     /// By seat key.
     static LOGINS: RefCell<BTreeMap<String, LoginUse>>;
+    static BEGAN: Instant;
+    static IS_PROBE: Cell<bool>;
 }
 
 /// Run `walk`, the whole dispatch of one client request, with a record of its
 /// own.
 pub async fn per_request<F: Future>(walk: F) -> F::Output {
-    LOGINS.scope(RefCell::default(), walk).await
+    let walk = LOGINS.scope(RefCell::default(), walk);
+    let walk = IS_PROBE.scope(Cell::new(false), walk);
+    BEGAN.scope(Instant::now(), walk).await
+}
+
+/// Note that the calling request is an availability probe, whose failures never
+/// set a login aside.
+pub fn mark_probe() {
+    let _ = IS_PROBE.try_with(|is_probe| is_probe.set(true));
+}
+
+pub(super) fn is_probe() -> bool {
+    IS_PROBE.try_with(Cell::get).unwrap_or(false)
+}
+
+/// When the calling request began; `None` for a caller with no request.
+pub(super) fn began() -> Option<Instant> {
+    BEGAN.try_with(|began| *began).ok()
 }
 
 /// Whether the token this request was last given for `seat` is no longer the

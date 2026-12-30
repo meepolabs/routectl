@@ -11,6 +11,7 @@ use routectl_core::AuthRecovery::{NotRenewable, Renewed};
 use routectl_core::{Error, UpstreamReason};
 use routectl_testkit::with_capture;
 
+use super::{DefinitiveCause, RefreshOutcome};
 use crate::oauth::store::scripted::{ScriptedRefreshFlow, TokenEndpoint};
 use crate::oauth::store::test_support::*;
 use crate::oauth::token_scope::{mark_token_served, per_request};
@@ -544,6 +545,150 @@ fn is_refusal(answer: &routectl_core::Result<String>) -> bool {
             ..
         })
     )
+}
+
+/// Nobody was left to hear the refusal. The next caller that would renew the
+/// token takes it without a call, and so do the 7 requests that had begun by
+/// then, whether or not they had read the token. Each later one asks
+/// for itself.
+#[tokio::test(start_paused = true)]
+async fn a_final_refusal_nobody_heard_is_taken_by_the_next_callers() {
+    for caller in REQUESTS {
+        // Arrange
+        let rig = Rig::new(caller, Answer::Is(ScriptedRefresh::RefreshExpired)).await;
+        rig.ask_and_leave(caller, DURING).await;
+        tokio::time::sleep(SETTLED).await;
+
+        // Act
+        let (store, login) = (&rig.store, anthropic_ref());
+        let ask = || {
+            per_request(async {
+                tokio::task::yield_now().await;
+                let token = store.get(&login).await?;
+                if matches!(caller, Caller::AfterA401) {
+                    store.on_auth_failure(&login).await?;
+                }
+                Ok(token)
+            })
+        };
+        let answers: [_; 8] =
+            tokio::join!(ask(), ask(), ask(), ask(), ask(), ask(), ask(), ask()).into();
+        let calls_of_those = rig.calls();
+        let mut later = Vec::new();
+        for _ in 0..2 {
+            later.push((is_refusal(&rig.ask(caller).await), rig.calls()));
+        }
+
+        // Assert
+        assert!(answers.iter().all(is_refusal), "{caller:?}: {answers:?}");
+        assert_eq!(calls_of_those, 1, "{caller:?}");
+        assert_eq!(later, [(true, 2), (true, 3)], "{caller:?}");
+    }
+}
+
+/// It is not held against a login stored afterwards, which is renewed when due.
+#[tokio::test(start_paused = true)]
+async fn the_background_check_takes_a_final_refusal_nobody_heard() {
+    // Arrange
+    let refuses = Answer::Is(ScriptedRefresh::RefreshExpired);
+    let rig = Rig::new(Caller::BackgroundCheck, refuses).await;
+    rig.ask_and_leave(Caller::AheadOfExpiry, DURING).await;
+    tokio::time::sleep(SETTLED).await;
+
+    // Act
+    let first = (rig.store.refresh_if_due(SEAT, None).await, rig.calls());
+    *rig.endpoint.answer.lock().unwrap() = Answer::Is(ScriptedRefresh::Mint(MINTED.into()));
+    let mut with_a_new_login = Vec::new();
+    for left in [3600, 100] {
+        let record = seat_rec(
+            &format!("{NEW_LOGIN}-{left}"),
+            "rt-new-login",
+            unix_now() + left,
+        );
+        rig.store.write_record(SEAT, record).await.unwrap();
+        with_a_new_login.push((rig.store.refresh_if_due(SEAT, None).await, rig.calls()));
+    }
+
+    // Assert
+    let revoked = RefreshOutcome::Definitive(DefinitiveCause::Revoked);
+    assert_eq!(first, (revoked, 1));
+    assert_eq!(
+        with_a_new_login,
+        [(RefreshOutcome::NotDue, 1), (RefreshOutcome::Refreshed, 2)]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_operator_asks_again_after_a_final_refusal_nobody_heard() {
+    for caller in REQUESTS {
+        // Arrange
+        let rig = Rig::new(caller, Answer::Is(ScriptedRefresh::RefreshExpired)).await;
+        rig.ask_and_leave(caller, DURING).await;
+        tokio::time::sleep(SETTLED).await;
+
+        // Act: the operator hears the second refusal, so the third call is the
+        // next request's own.
+        let operator = rig.ask(Caller::Operator).await;
+        let calls_of_the_operator = rig.calls();
+        let later = rig.ask(caller).await;
+
+        // Assert
+        assert!(is_refusal(&operator) && is_refusal(&later), "{caller:?}");
+        assert_eq!([calls_of_the_operator, rig.calls()], [2, 3], "{caller:?}");
+    }
+}
+
+/// Another login, or another refresh token beside the same access token, is
+/// not what was refused.
+#[tokio::test(start_paused = true)]
+async fn a_final_refusal_nobody_heard_ends_with_the_tokens_it_was_about() {
+    for caller in REQUESTS {
+        for access in [NEW_LOGIN, STORED] {
+            // Arrange
+            let rig = Rig::new(caller, Answer::Is(ScriptedRefresh::RefreshExpired)).await;
+            rig.ask_and_leave(caller, DURING).await;
+            tokio::time::sleep(SETTLED).await;
+            let left = if matches!(caller, Caller::AheadOfExpiry) {
+                100
+            } else {
+                3600
+            };
+            let record = seat_rec(access, "rt-new-login", unix_now() + left);
+            rig.store.write_record(SEAT, record).await.unwrap();
+            *rig.endpoint.answer.lock().unwrap() = Answer::Is(ScriptedRefresh::Mint(MINTED.into()));
+
+            // Act
+            let next = rig.ask(caller).await;
+
+            // Assert
+            assert_eq!(next.as_deref().ok(), Some(MINTED), "{caller:?} {access}");
+            assert_eq!(rig.calls(), 2, "{caller:?} {access}: its own call");
+        }
+    }
+}
+
+/// The credentials file cannot be read when the renewed login is saved. Its
+/// path names the home directory: the operator is shown it, a request is not.
+#[tokio::test(start_paused = true)]
+async fn only_the_operator_is_told_which_file_could_not_be_written() {
+    for (caller, is_told) in [(Caller::AfterA401, false), (Caller::Operator, true)] {
+        // Arrange
+        let rig = Rig::new(caller, Answer::MintsOnce).await;
+        std::fs::write(&rig.path, "{").unwrap();
+
+        // Act
+        let error = rig.ask(caller).await.expect_err("nothing was saved");
+
+        // Assert
+        let path = rig.path.display().to_string();
+        assert_eq!(error.to_string().contains(&path), is_told, "{caller:?}");
+        if !is_told {
+            assert_eq!(
+                error.to_string(),
+                "auth: the renewed login could not be saved"
+            );
+        }
+    }
 }
 
 /// The refusal is noted as if the requester were there: whoever held the

@@ -1057,10 +1057,8 @@ impl routectl_core::TokenSource for ManagedToken {
     /// For `oauth://` refs this lands in `OAuthStore::on_auth_failure`,
     /// which renews the login, if the token this request used is still the
     /// stored one, through the same per-login single-flight gate that
-    /// refreshes ahead of expiry use. Failures
-    /// (invalid_grant, network error to token endpoint) propagate so
-    /// the router surfaces an actionable auth error rather than
-    /// masking dead credentials by walking the fallback chain.
+    /// refreshes ahead of expiry use. A failure is passed on, and its variant
+    /// decides whether the router goes on to the next target.
     async fn on_auth_failure(&self) -> Result<routectl_core::AuthRecovery> {
         self.store.on_auth_failure(&self.secret_ref).await
     }

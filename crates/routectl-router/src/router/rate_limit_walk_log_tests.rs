@@ -183,7 +183,7 @@ impl TokenSource for RefreshUnreachable {
         Ok("k".into())
     }
     async fn on_auth_failure(&self) -> Result<routectl_core::AuthRecovery> {
-        Err(Error::Auth("refresh endpoint unreachable".into()))
+        Err(Error::StoredLogin("refresh endpoint unreachable".into()))
     }
 }
 
@@ -342,7 +342,7 @@ fn reply(result: std::result::Result<(), Error>) -> String {
     match result {
         Ok(()) => "served".into(),
         Err(Error::Upstream { status, .. }) => format!("upstream {status}"),
-        Err(Error::Auth(_)) => "auth".into(),
+        Err(Error::StoredLogin(_)) => "stored login".into(),
         Err(other) => format!("{other:?}"),
     }
 }
@@ -735,9 +735,18 @@ fn failed_rows() -> Vec<Row> {
         row(
             "429 then a refresh failure",
             vec![LIMITED, leg_of(Kind::FailsRefresh, &[Fails(401)])],
-            "auth",
+            "stored login",
             "2/1 t1",
-            vec![own("t0"), auth_failed("t1"), refused("t0")],
+            vec![
+                own("t0"),
+                auth_failed("t1"),
+                refused("t0"),
+                "WARN chain exhausted; no fallback target available; request will fail \
+                 provider=t1 model=t1 state_key=t1 \
+                 error=StoredLogin(\"refresh endpoint unreachable\") \
+                 returned_class=auth returned_status=None returned_from=this_attempt"
+                    .into(),
+            ],
         ),
         row(
             "429 then another error to the client",

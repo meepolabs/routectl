@@ -1054,9 +1054,8 @@ impl Provider for AnthropicApiProvider {
     /// `oauth://` ref can force-refresh through the OAuth store's
     /// per-provider single-flight gate. Static-auth providers
     /// (`env://`, `file://`, `literal:`) inherit the no-op default
-    /// from `TokenSource::on_auth_failure`. Errors propagate so the
-    /// router surfaces an actionable auth message rather than walking
-    /// the fallback chain over a dead OAuth identity.
+    /// from `TokenSource::on_auth_failure`. An error is passed on, and its
+    /// variant decides whether the router goes on to the next target.
     async fn on_auth_failure(&self) -> Result<AuthRecovery> {
         self.cfg.auth.on_auth_failure().await
     }

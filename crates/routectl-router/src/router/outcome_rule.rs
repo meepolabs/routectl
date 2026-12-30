@@ -146,6 +146,14 @@ pub const fn class_debits(class: &FailureClass) -> bool {
     )
 }
 
+/// Whether `err` is a stored login that could not be used for a reason that may
+/// pass: its renewal failed or was not waited for, or the login could not be
+/// read. It judges nothing about the login, and another target may serve. A
+/// finally refused renewal is an [`Error::Credential`] instead.
+pub(super) const fn is_passing_login_failure(err: &Error) -> bool {
+    matches!(err, Error::StoredLogin(_))
+}
+
 /// One failed upstream attempt, as the decision reads it. Built after auth
 /// recovery and learner repair have declined the failure.
 #[derive(Debug, Clone, Copy)]
@@ -216,12 +224,19 @@ impl Disposition {
     #[must_use]
     pub(super) fn after_breaker(self, breaker_open: bool) -> Self {
         if breaker_open {
-            Self {
-                same_target: SameProvider::No,
-                ..self
-            }
+            self.without_retry()
         } else {
             self
+        }
+    }
+
+    /// This disposition with no same-target retry; the walk moves on per
+    /// `next`.
+    #[must_use]
+    pub(super) fn without_retry(self) -> Self {
+        Self {
+            same_target: SameProvider::No,
+            ..self
         }
     }
 
@@ -263,8 +278,9 @@ impl Disposition {
 /// later chain entry, whatever the failure; it takes the shared debit rule
 /// ([`breaker_outcome`]), which spares only its native 429 or 529.
 /// `disable_fallbacks` ends the request at the first failure. Outside a
-/// completion or stream, only an attempt whose deadline fired or whose reply
-/// was refused walks on.
+/// completion or stream, only an attempt whose deadline fired, whose reply was
+/// refused or whose stored login failed for now
+/// ([`is_passing_login_failure`]) walks on.
 pub(super) fn decide(
     failure: &Failure<'_>,
     policy: &RetryPolicy,
@@ -402,6 +418,7 @@ fn next_step(failure: &Failure<'_>, policy: &RetryPolicy) -> Next {
     let fallback = policy.resolved_class(failure.class).1;
     let surface_walks = failure.deadline_fired
         || matches!(failure.class, FailureClass::RefusedReply)
+        || is_passing_login_failure(failure.err)
         || failure.surface.health_error_walks();
     if fallback && surface_walks && !failure.disable_fallbacks {
         Next::Walk

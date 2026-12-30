@@ -9,7 +9,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use futures::TryStreamExt as _;
 use routectl_auth::oauth::testing::{ScriptedRefresh, ScriptedRefreshFlow, TokenEndpoint};
-use routectl_auth::{SecretRef, StoredLogin};
+use routectl_auth::{CredentialProbeFailure, SecretRef, StoredLogin};
 use routectl_core::{AuthRecovery, ChatRequest, Credential, Error};
 use routectl_router::RouterOptions;
 use std::collections::{BTreeMap, BTreeSet};
@@ -81,7 +81,9 @@ pub(super) enum Event {
 }
 
 /// The loopback server. Login a holds `acc-<n>` and `rt-<n>`, counted up by
-/// each renewal from the stored 0; login b holds `acc-b` and gets a 503.
+/// each renewal from the stored 0; login b holds `acc-b` and gets a 503. The
+/// logins of [`POOL`] hold `acc-<name>` and `rt-<name>` and live as long as
+/// login a.
 #[derive(Debug)]
 pub(super) struct World {
     pub(super) endpoint: Endpoint,
@@ -95,6 +97,8 @@ pub(super) struct World {
     pub(super) unspent: Mutex<String>,
     pub(super) token_calls: AtomicUsize,
     pub(super) calls_by_request: Mutex<BTreeMap<usize, usize>>,
+    /// By the refresh token spent.
+    pub(super) calls_by_token: Mutex<BTreeMap<String, usize>>,
     pub(super) timing: Timing,
     /// The clock of the refresh pause.
     clock: OnceLock<PauseClock>,
@@ -195,6 +199,12 @@ impl World {
 impl TokenEndpoint for World {
     async fn answer(&self, refresh_token: &str) -> ScriptedRefresh {
         self.token_calls.fetch_add(1, Ordering::SeqCst);
+        *self
+            .calls_by_token
+            .lock()
+            .unwrap()
+            .entry(refresh_token.into())
+            .or_default() += 1;
         if let Some(request) = request_of_the_current_span() {
             *self
                 .calls_by_request
@@ -437,6 +447,9 @@ impl SecretStore for Store {
     ) -> routectl_core::Result<AuthRecovery> {
         self.during(self.store.on_credential_rejected(login)).await
     }
+    async fn probe_credential(&self, login: &SecretRef) -> Result<(), CredentialProbeFailure> {
+        self.store.probe_credential(login).await
+    }
     async fn stored_login(&self, login: &SecretRef) -> routectl_core::Result<StoredLogin> {
         self.store.stored_login(login).await
     }
@@ -479,10 +492,14 @@ impl Stored {
                 "obtained_at_unix": now + stored.left - stored.lifetime
             })
         };
-        let doc = serde_json::json!({"schema_version": 1, "providers": {
+        let mut doc = serde_json::json!({"schema_version": 1, "providers": {
             "test-loopback#seat-a": record("acc-0", "rt-0", self),
             "test-loopback#seat-b": record("acc-b", "rt-b", Self::new(HOUR)),
         }});
+        for seat in POOL {
+            doc["providers"][format!("test-loopback#{seat}")] =
+                record(&format!("acc-{seat}"), &format!("rt-{seat}"), self);
+        }
         std::fs::write(creds, serde_json::to_vec(&doc).unwrap()).unwrap();
         #[cfg(unix)]
         {
@@ -492,12 +509,16 @@ impl Stored {
     }
 }
 
+/// Five more logins, all of them rejected whenever login a is.
+pub(super) const POOL: [&str; 5] = ["pool-1", "pool-2", "pool-3", "pool-4", "pool-5"];
+
 /// Models `first` and `third` on login a and `second` on login b, and the
-/// alias `chain` over the three.
+/// alias `chain` over the three; model `pooled` on a pool of [`POOL`], and the
+/// alias `pair` over a model on its first login and one on its second.
 pub(super) fn config_text(server: &str) -> String {
     let mut text =
         format!("version = {CURRENT_CONFIG_VERSION}\n[retry]\nmax_attempts = 1\njitter_ms = 0\n");
-    for seat in ["seat-a", "seat-b"] {
+    for seat in ["seat-a", "seat-b"].into_iter().chain(POOL) {
         text.push_str(&format!(
             "[providers.{seat}]\nformat = \"anthropic-messages\"\nbase_url = \"{server}\"\n\
              credential = \"oauth://test-loopback#{seat}\"\nauth = \"bearer\"\n"
@@ -507,12 +528,16 @@ pub(super) fn config_text(server: &str) -> String {
         ("first", "seat-a"),
         ("second", "seat-b"),
         ("third", "seat-a"),
+        ("pooled", "five"),
+        ("one", POOL[0]),
+        ("two", POOL[1]),
     ] {
         text.push_str(&format!(
             "[models.{model}]\nprovider = \"{seat}\"\nupstream = \"claude-sonnet-4-6\"\n"
         ));
     }
-    text + "[aliases]\nchain = [\"first\", \"second\", \"third\"]\n"
+    text.push_str(&format!("[pools.five]\nmembers = {POOL:?}\n"));
+    text + "[aliases]\nchain = [\"first\", \"second\", \"third\"]\npair = [\"one\", \"two\"]\n"
 }
 
 /// The clock a row runs on.
@@ -560,6 +585,7 @@ impl Rig {
             unspent: Mutex::new("rt-0".into()),
             token_calls: AtomicUsize::new(0),
             calls_by_request: Mutex::default(),
+            calls_by_token: Mutex::default(),
             timing,
             clock: OnceLock::new(),
             first_answer_after: Mutex::default(),

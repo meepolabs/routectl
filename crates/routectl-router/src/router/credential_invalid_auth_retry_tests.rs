@@ -204,10 +204,7 @@ async fn a_401_that_names_no_invalid_credential_still_asks_a_login_for_a_refresh
             let served = dispatch(&router, surface, request(None, false)).await;
 
             // Assert
-            assert!(
-                !served,
-                "{surface:?} {name}: the refresh failure is surfaced"
-            );
+            assert!(served, "{surface:?} {name}: the sibling serves");
             assert_eq!(
                 primary.refreshes.load(Ordering::SeqCst),
                 1,

@@ -2,7 +2,7 @@
 //! due, is renewed by another client or is watched by the background check
 //! while requests run, and the token calls a single request makes.
 
-use super::rig::{Event, TIMING, Timing};
+use super::rig::{Attempts, Event, TIMING, Timing};
 use super::*;
 use std::time::Duration;
 
@@ -234,6 +234,47 @@ fn rotated_elsewhere_cases() -> Vec<Case> {
     .collect()
 }
 
+/// The login is replaced while a request waits for its renewal after a
+/// rejection. The request is served with the new login: once the token call
+/// has ended, or, when it gave up the wait before, where its chain comes back
+/// to the login. The new login is neither paused nor marked.
+fn replaced_during_the_wait_cases() -> Vec<Case> {
+    let at_once = Event::RotatedElsewhere {
+        reload_after: Duration::ZERO,
+    };
+    let gives_up = Some(Attempts {
+        count: 1,
+        deadline_ms: 150,
+        backoff_ms: 10,
+    });
+    let mut cases = Vec::new();
+    for event in [at_once, Event::RotatedAndRebuilt] {
+        for traffic in [ONE, PARALLEL] {
+            for (model, attempts) in [("first", None), ("chain", gives_up)] {
+                let row = Row {
+                    rejects: Rejects::EveryTokenButTheSharedOne,
+                    traffic,
+                    model,
+                    end: End::Served,
+                    ..ROW
+                };
+                cases.extend(
+                    whole_and_streamed(row, &limits([1, 1], 1)).map(|case| Case {
+                        event: Some((Duration::from_millis(200), event)),
+                        timing: Timing {
+                            token_delay: Duration::from_millis(400),
+                            attempts,
+                            ..TIMING
+                        },
+                        ..case
+                    }),
+                );
+            }
+        }
+    }
+    cases
+}
+
 /// 240 requests 5 ms apart whose answers take a second: the last one arrives
 /// before the second token is rejected, so none finds the login paused.
 fn heavy_cases() -> Vec<Case> {
@@ -331,6 +372,12 @@ async fn a_renewal_that_returns_the_same_token_stays_within_its_token_calls() {
 #[serial_test::serial]
 async fn a_shared_login_renewed_by_another_client_costs_no_further_token_call() {
     assert_cases(rotated_elsewhere_cases(), Clock::Held).await;
+}
+
+#[tokio::test(start_paused = true)]
+#[serial_test::serial]
+async fn a_login_replaced_while_its_renewal_is_waited_for_serves_the_request() {
+    assert_cases(replaced_during_the_wait_cases(), Clock::Held).await;
 }
 
 #[tokio::test(start_paused = true)]

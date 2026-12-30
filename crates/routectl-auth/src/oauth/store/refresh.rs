@@ -422,11 +422,11 @@ impl OAuthStore {
     ) -> Result<Login, RefreshFailure> {
         let turn = self.lock_refresh(seat).await;
         let mut login = self.read_login(seat).await.map_err(RefreshFailure::Store)?;
-        if seen.was_refused_since(&login.1) {
+        if is_refused_for(seen, &login.1) {
             self.take_newer_login(seat, false).await;
             login = self.read_login(seat).await.map_err(RefreshFailure::Store)?;
-            if seen.was_refused_since(&login.1) {
-                return Err(refused(seat));
+            if is_refused_for(seen, &login.1) {
+                return Err(take_refusal(seat, &login.1));
             }
         }
         if !login.0.is_due(unix_now()) {
@@ -494,8 +494,8 @@ impl OAuthStore {
         if token.is_on_trial(self.now()) || (is_named && !record.has_refresh_token()) {
             return Ok(AuthRecovery::NotRenewable);
         }
-        if rejected.was_refused_since(token) {
-            return Err(refused(seat));
+        if is_refused_for(&rejected, token) {
+            return Err(take_refusal(seat, token));
         }
         self.renew(turn, provider, seat, login, RenewalCause::Rejected)
             .await
@@ -595,6 +595,7 @@ impl OAuthStore {
         if !token_scope::spend_call(seat) {
             return Err(RefreshFailure::CallSpent);
         }
+        let spent_token = login.1.clone();
         let (store, provider, seat) = (self.clone(), provider.to_string(), seat.to_string());
         let call = async move {
             let outcome = store.call_and_commit(&provider, &seat, login, cause).await;
@@ -603,7 +604,10 @@ impl OAuthStore {
         match tokio::spawn(call.in_current_span()).await {
             // The lock comes back with the outcome, so a caller that is still
             // there acts on it before the next one on the lock runs.
-            Ok((outcome, _turn)) => outcome,
+            Ok((outcome, _turn)) => {
+                spent_token.note_outcome_heard();
+                outcome
+            }
             // The join error quotes a panic's message, so it is not passed on.
             Err(_) => Err(RefreshFailure::Store(OAuthError::Internal(
                 "the token refresh was interrupted".into(),
@@ -919,7 +923,20 @@ pub(super) enum RefreshFailure {
 }
 
 impl RefreshFailure {
-    /// The `Error` request-time callers see.
+    /// [`Self::into_error`] for a request. The text of a file failure can name
+    /// the home directory, and a request's error is logged.
+    pub(super) fn into_request_error(self, provider: &str, seat: &str) -> Error {
+        match self {
+            Self::Store(
+                OAuthError::Io(_)
+                | OAuthError::CorruptedFile { .. }
+                | OAuthError::SchemaMismatch { .. },
+            ) => Error::StoredLogin("the renewed login could not be saved".into()),
+            failure => failure.into_error(provider, seat),
+        }
+    }
+
+    /// The error in full, as the operator's own refresh shows it.
     pub(super) fn into_error(self, provider: &str, seat: &str) -> Error {
         match self {
             Self::Store(err) => Error::from(err),
@@ -961,8 +978,18 @@ fn is_paused_by(held: &TokenRecord, spent: &TokenRecord) -> bool {
     is_the_same || held.is_due(unix_now())
 }
 
-/// The refusal of `seat`'s renewal, for a caller that did not make the call.
-fn refused(seat: &str) -> RefreshFailure {
+/// Whether a caller that saw `seen` takes a final refusal of `current`'s renewal
+/// as its own: one since then, or one that was left to it.
+fn is_refused_for(seen: &SeenToken, current: &Arc<IssuedToken>) -> bool {
+    seen.was_refused_since(current) || current.leaves_refusal_to(token_scope::began())
+}
+
+/// The refusal of `seat`'s renewal, for a caller that did not make the call. A
+/// probe leaves it for the next caller, because it never sets a login aside.
+fn take_refusal(seat: &str, token: &IssuedToken) -> RefreshFailure {
+    if !token_scope::is_probe() {
+        token.take_refusal();
+    }
     RefreshFailure::Flow(OAuthError::RefreshExpired(seat.to_string()))
 }
 
