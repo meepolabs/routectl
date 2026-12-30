@@ -422,7 +422,8 @@ impl Store {
             .collect();
         let current: BTreeSet<String> = active.iter().map(|item| item.key.clone()).collect();
         self.fold_subsumed(&built.subsumed, now, reach);
-        self.settle_absent(&current, &built.subsumed, reach, now);
+        let failing = unloaded_models(&active);
+        self.settle_absent(&current, &built.subsumed, &failing, reach, now);
         self.evict_past_bound(&current, reach);
         let mut items = active;
         items.extend(
@@ -592,13 +593,16 @@ impl Store {
 
     /// Marks stored items neither active nor folded in this read as
     /// recovered, holds doctor items while the doctor report is unavailable,
-    /// and forgets what has outlived its hold. Items this read may not change
+    /// and forgets what has outlived its hold. A `model_not_loaded` item
+    /// naming a model in `failing` is superseded: that model never loaded, so
+    /// the item is forgotten, not recovered. Items this read may not change
     /// are left as they are, and only a read that maintains an item forgets
     /// it.
     fn settle_absent(
         &mut self,
         current: &BTreeSet<String>,
         subsumed: &BTreeSet<String>,
+        failing: &BTreeSet<String>,
         reach: Reach,
         now: i64,
     ) {
@@ -606,6 +610,9 @@ impl Store {
         self.entries.retain(|key, entry| {
             if current.contains(key) || subsumed.contains(key) || !reach.changes(entry.item.kind) {
                 return true;
+            }
+            if entry.names_unloaded_model(failing) {
+                return false;
             }
             let held = coverage == DoctorCoverage::Unavailable
                 && entry.item.kind == AttentionKind::DoctorFailure
@@ -669,12 +676,34 @@ impl Entry {
         self.folded && pool_empty_key_naming(&self.item).is_none()
     }
 
+    /// Whether this is a `model_not_loaded` entry naming a model in `failing`.
+    fn names_unloaded_model(&self, failing: &BTreeSet<String>) -> bool {
+        self.item.kind == AttentionKind::ModelNotLoaded
+            && self
+                .item
+                .targets
+                .iter()
+                .flatten()
+                .any(|model| failing.contains(model))
+    }
+
     fn shown(&self) -> AttentionItem {
         match self.recovered_at_ms {
             Some(at_ms) => self.item.clone().into_recovered(at_ms),
             None => self.item.clone(),
         }
     }
+}
+
+/// The models the `model_not_loaded` items among `active` name.
+fn unloaded_models(active: &[AttentionItem]) -> BTreeSet<String> {
+    active
+        .iter()
+        .filter(|item| item.kind == AttentionKind::ModelNotLoaded)
+        .filter_map(|item| item.targets.as_ref())
+        .flatten()
+        .cloned()
+        .collect()
 }
 
 /// `items` without each active item that an active `pool_empty` in `items`
@@ -725,3 +754,7 @@ mod mixed_tests;
 #[cfg(test)]
 #[path = "attention_fold_tests.rs"]
 mod fold_tests;
+
+#[cfg(test)]
+#[path = "attention_superseded_tests.rs"]
+mod superseded_tests;

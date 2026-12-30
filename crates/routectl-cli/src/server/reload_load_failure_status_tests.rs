@@ -211,9 +211,51 @@ async fn a_changed_login_clears_the_item_of_the_model_waiting_on_it() {
     assert_eq!(surface.verdict().await, HEALTHY_VERDICT);
 }
 
+/// A login file moved aside while it is damaged changes why the model is not
+/// loaded, twice over, and only the login stored in the end loads it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_model_reads_recovered_only_once_it_loads_not_when_its_cause_changes() {
+    // Arrange
+    const UNREADABLE: &str = "model_not_loaded:codex-one/logins_unreadable";
+    const NOT_STORED: &str = "model_not_loaded:codex-one/login_not_stored";
+    let extra = one_codex_model("credential = \"oauth://codex\"");
+    let rig = Rig::start(&extra, |path| {
+        write_private(path, "{\"schema_version\": 1,");
+    })
+    .await
+    .expect("starts");
+    let surface = Surface::over(&rig);
+    let listed = async || -> Vec<(String, String)> {
+        let items = surface.items().await;
+        let row = |item: &Value| (text(&item["key"]), text(&item["state"]));
+        items.iter().map(row).collect()
+    };
+    let row = |key: &str, state: &str| (key.to_string(), state.to_string());
+
+    // Act
+    let damaged = listed().await;
+    write_private(&rig.credentials(), &credentials_text(&[], "tok-2"));
+    rig.reload_credentials().await;
+    let emptied = listed().await;
+    let logins = [HEALTHY_LOGIN, ("codex", WITH_ID)];
+    write_private(&rig.credentials(), &credentials_text(&logins, "tok-3"));
+    rig.reload_credentials().await;
+    let stored = listed().await;
+
+    // Assert
+    assert_eq!(damaged, [row(UNREADABLE, "active")]);
+    assert_eq!(emptied, [row(NOT_STORED, "active")]);
+    assert_eq!(stored, [row(NOT_STORED, "recovered")]);
+    assert!(rig.loaded().contains(&FAILED.to_string()));
+}
+
 /// Every account Accounts shows as not built has an item naming it, whatever
-/// the cause, an `account_id_ref` fault included. A model that failed on a
-/// login another model loaded from is listed though the login reads usable.
+/// the cause, an `account_id_ref` fault included. The exception is a
+/// credential on a login provider this build does not know: its item names
+/// the provider entry and the model, and leaves the account out. A model that
+/// failed on a login another model loaded from is listed though the login
+/// reads usable.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
 async fn every_account_that_did_not_build_is_named_by_an_item() {
@@ -228,7 +270,9 @@ async fn every_account_that_did_not_build_is_named_by_an_item() {
         + &chat_entry("keyed", &format!("env://{UNSET}"))
         + &model("m-keyed", "keyed")
         + &chat_entry("filed", "file:///nonexistent/routectl-key")
-        + &model("m-filed", "filed");
+        + &model("m-filed", "filed")
+        + &codex_entry("mistyped", "credential = \"oauth://no-such-provider\"")
+        + &model("m-mistyped", "mistyped");
     let logins = [
         HEALTHY_LOGIN,
         ("codex", None),
@@ -240,12 +284,12 @@ async fn every_account_that_did_not_build_is_named_by_an_item() {
 
     // Act
     let accounts = surface.accounts().await;
-    let mut named: Vec<String> = surface
+    let (unnamed, naming): (Vec<Value>, Vec<Value>) = surface
         .items()
         .await
-        .iter()
-        .map(|item| text(&item["account"]))
-        .collect();
+        .into_iter()
+        .partition(|item| item["account"].is_null());
+    let mut named: Vec<String> = naming.iter().map(|item| text(&item["account"])).collect();
 
     // Assert
     let state_of = |wanted: &str| {
@@ -260,11 +304,20 @@ async fn every_account_that_did_not_build_is_named_by_an_item() {
     not_built.sort();
     assert_eq!(
         not_built,
-        ["#filed", "#keyed", "codex#nologin", "codex#own"]
+        [
+            "#filed",
+            "#keyed",
+            "codex#nologin",
+            "codex#own",
+            "no-such-provider"
+        ]
     );
+    assert_eq!(keys(&unnamed), ["model_not_loaded:mistyped/other"]);
+    assert_eq!(unnamed[0]["targets"], json!(["m-mistyped"]));
     assert_eq!(state_of("codex"), Some("usable"), "{accounts:?}");
     named.sort();
     let mut expected = not_built;
+    expected.retain(|account| account != "no-such-provider");
     expected.push("codex".to_string());
     expected.sort();
     assert_eq!(named, expected);
@@ -355,11 +408,14 @@ async fn a_damaged_login_file_lists_each_entry_beside_the_doctor_item() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
 async fn planted_paths_addresses_and_keys_reach_neither_the_page_nor_the_doctor_block() {
-    const PLANTED: [&str; 4] = [
+    const IN_CREDENTIAL: &str = "sk-planted-provider";
+    const IN_ID_REF: &str = "sk-planted-id-login";
+    const PLANTED: [&str; 5] = [
         "planted-folder",
         "planted-host",
         "sk-planted-key",
-        "sk-planted-provider",
+        IN_ID_REF,
+        IN_CREDENTIAL,
     ];
     // Arrange
     let entry = |name: &str, credential: &str| {
@@ -372,9 +428,11 @@ async fn planted_paths_addresses_and_keys_reach_neither_the_page_nor_the_doctor_
         + &codex_entry(
             "three",
             "credential = \"oauth://codex#good\"\n\
-             account_id_ref = \"oauth://sk-planted-provider\"",
+             account_id_ref = \"oauth://sk-planted-id-login\"",
         )
-        + &model("m-login", "three");
+        + &model("m-login", "three")
+        + &codex_entry("four", "credential = \"oauth://sk-planted-provider\"")
+        + &model("m-provider", "four");
     assert!(PLANTED.iter().all(|planted| extra.contains(planted)));
     let logins = [HEALTHY_LOGIN, ("codex#good", WITH_ID)];
     let (rig, log) = routectl_testkit::capture_lines(Rig::with_logins(&extra, &logins)).await;
@@ -383,6 +441,17 @@ async fn planted_paths_addresses_and_keys_reach_neither_the_page_nor_the_doctor_
         log.iter().any(|line| line.contains(PLANTED[0])),
         "control: the log names the path"
     );
+    for (entry, planted) in [("three", IN_ID_REF), ("four", IN_CREDENTIAL)] {
+        assert!(
+            log.iter()
+                .any(|line| line.contains(&format!("openai-responses provider `{entry}`"))),
+            "control: the log has the line of {entry}: {log:#?}"
+        );
+        assert!(
+            !log.iter().any(|line| line.contains(planted)),
+            "{planted} in the log: {log:#?}"
+        );
+    }
     let surface = Surface::over(&rig);
 
     // Act
@@ -399,12 +468,21 @@ async fn planted_paths_addresses_and_keys_reach_neither_the_page_nor_the_doctor_
     .join("\n");
 
     // Assert
-    for model in ["m-file", "m-env", "m-login"] {
+    for model in ["m-file", "m-env", "m-login", "m-provider"] {
         assert!(block.contains(model), "control: {model} is listed: {block}");
     }
-    for shown in [attention.to_string(), accounts.to_string(), block] {
-        for planted in PLANTED {
+    let accounts = accounts.to_string();
+    assert!(
+        accounts.contains(IN_CREDENTIAL),
+        "control: Accounts lists the login the credential names: {accounts}"
+    );
+    for planted in PLANTED {
+        for shown in [&attention.to_string(), &block] {
             assert!(!shown.contains(planted), "{planted}: {shown}");
         }
+        assert!(
+            planted == IN_CREDENTIAL || !accounts.contains(planted),
+            "{planted}: {accounts}"
+        );
     }
 }

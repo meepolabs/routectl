@@ -7546,17 +7546,19 @@ A `model_not_loaded` item covers one `[providers]` entry and one cause,
 however many models that entry kept from loading; its key names both, e.g.
 `model_not_loaded:codex-one/login_not_stored`. For one model the subject is
 the model's name; for several it is the provider entry, and the cause counts
-the models and names up to three of them. Entries that fail for the same
-cause stay separate items. Everything else keeps working, so the kind is
-`degraded`. The item clears once the model loads: after a restart, after a
-config reload, or when the login the model waits on changes, which needs no
-config reload. The cause tokens are `login_not_stored`, `logins_unreadable` (the
-file with the stored logins could not be read), `no_account_id` (the login
-has no ChatGPT account id recorded), `env_not_set`,
-`secret_file_unreadable`, `aws_credentials_unavailable` and `other` (the
-reason is in routectl's log). When the login itself is why the models did
-not load and no model on that login loaded, a failing token refresh on it is
-named in this item's `raw_token` rather than listed on its own.
+the models and names up to three of them. Entries that fail for the same cause
+stay separate items. Everything else keeps working, so the kind is `degraded`.
+The item clears once the model loads: after a restart, after a config reload,
+or when the login the model waits on changes, which needs no config reload.
+When a model it names still fails to load under another item, because its
+cause changed for example, the old item is dropped and not shown as
+`recovered`. The cause tokens are `login_not_stored`, `logins_unreadable` (the
+file with the stored logins could not be read), `no_account_id` (the login has
+no ChatGPT account id recorded), `env_not_set`, `secret_file_unreadable`,
+`aws_credentials_unavailable` and `other` (the reason is in routectl's log).
+When the login itself is why the models did not load and no model on that
+login loaded, a failing token refresh on it is named in this item's
+`raw_token` rather than listed on its own.
 
 The item is the running daemon's state, while `routectl doctor`'s own
 credential checks read the shell it runs in, so a variable set only in that

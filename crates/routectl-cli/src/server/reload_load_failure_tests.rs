@@ -855,7 +855,27 @@ async fn an_alias_to_a_failed_model_refuses_the_start_with_the_reason() {
     let explicit = "credential = \"oauth://codex\"\naccount_id_ref = \"oauth://codex#work\"";
     let stored = credentials_text(&[HEALTHY_LOGIN], "tok-1");
     let without_id = credentials_text(&[HEALTHY_LOGIN, ("codex", None)], "tok-1");
+    let known = routectl_auth::oauth::known_provider_ids().join(", ");
+    let unknown = |reference: &str| {
+        format!(
+            "the login provider named in `{reference}` is unknown (known: {known}). \
+             Correct it in the config file."
+        )
+    };
+    let (unknown_credential, unknown_id_login) = (unknown("credential"), unknown("account_id_ref"));
     let rows = [
+        (
+            "credential names an unknown login provider",
+            "credential = \"oauth://no-such-provider\"",
+            stored.as_str(),
+            unknown_credential.as_str(),
+        ),
+        (
+            "account_id_ref names an unknown login provider",
+            "credential = \"oauth://codex\"\naccount_id_ref = \"oauth://no-such-provider\"",
+            stored.as_str(),
+            unknown_id_login.as_str(),
+        ),
         (
             "no account id",
             own,

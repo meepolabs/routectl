@@ -17,6 +17,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
+use routectl_auth::SecretRef;
+use routectl_auth::oauth::known_provider_ids;
 use routectl_core::{EligibilityReason, UpstreamReason};
 use routectl_router::prices::{PriceBook, PriceTable};
 use routectl_router::router::RouteTargetStatus;
@@ -174,7 +176,9 @@ impl StatusRouterView {
     }
 
     /// Every configured model the router was built without and why, each with
-    /// the account and the fix the served config gives its provider entry.
+    /// the account and the fix the served config gives its provider entry. The
+    /// account is left out when the entry's credential names a login provider
+    /// this build does not know, as the cause leaves that text out.
     pub fn load_failures(&self) -> Vec<LoadFailureSnapshot> {
         self.router
             .load_failures()
@@ -184,10 +188,28 @@ impl StatusRouterView {
                 account: AccountIdentities::account_of_entry(
                     &self.router.config,
                     &failure.provider_entry,
-                ),
+                )
+                .filter(|_| !self.reads_unknown_login(&failure.provider_entry)),
                 entry_fix: self.seat_fix(&failure.provider_entry),
             })
             .collect()
+    }
+
+    /// Whether the credential of `[providers]` entry `entry` is an `oauth://`
+    /// reference to a login provider this build does not know.
+    fn reads_unknown_login(&self, entry: &str) -> bool {
+        let credential = self
+            .router
+            .config
+            .providers
+            .get(entry)
+            .and_then(routectl_router::ProviderEntry::api_key_ref)
+            .and_then(|uri| SecretRef::parse(uri).ok());
+        matches!(
+            credential,
+            Some(SecretRef::OAuth { provider, .. })
+                if !known_provider_ids().contains(&provider.as_str())
+        )
     }
 
     /// Every configured account's meter readings at `now`, with the stale

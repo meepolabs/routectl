@@ -1110,9 +1110,10 @@ async fn no_account_id_failure(
     is_explicit: bool,
 ) -> BuildFailure {
     let name = ctx.name;
-    // Text that names no provider of this build is not repeated in the cause.
+    // Text that names no provider of this build is repeated in neither the
+    // error nor the cause.
     if !routectl_auth::oauth::known_provider_ids().contains(&provider) {
-        return missing_account_id(name, provider, label, is_explicit).into();
+        return unknown_login_provider(name, is_explicit).into();
     }
     let (provider_id, seat) = (provider.to_string(), label.map(str::to_string));
     match ctx.secrets.stored_login(secret_ref).await {
@@ -1154,6 +1155,23 @@ async fn no_account_id_failure(
                 .into()
         }
     }
+}
+
+/// The configuration error for a login reference whose provider this build
+/// does not know, naming the config key and not its text. `is_explicit` is
+/// true when that key is `account_id_ref`.
+#[cfg(feature = "openai-responses")]
+fn unknown_login_provider(name: &str, is_explicit: bool) -> routectl_core::Error {
+    let reference = if is_explicit {
+        "account_id_ref"
+    } else {
+        "credential"
+    };
+    let known = routectl_auth::oauth::known_provider_ids().join(", ");
+    routectl_core::Error::Config(format!(
+        "openai-responses provider `{name}`: the login provider named in `{reference}` \
+         is unknown (known: {known}). Correct it in the config file."
+    ))
 }
 
 /// The configuration error for a seat of `oauth://<provider>` that records
