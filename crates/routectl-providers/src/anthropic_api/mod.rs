@@ -307,7 +307,8 @@ impl Provider for AnthropicApiProvider {
         // always strip the billing block; for a non-CC client also reduce
         // `system` to the identity line only (relocating the client system
         // into the first user message) and mint the metadata user_id, and for
-        // a CC client whose `system` has no identity line add it. Also
+        // a CC client whose first `system` block is not exactly an identity
+        // line add one ahead of it. Also
         // normalize the client's tool names to the `mcp__` prefix. Runs
         // after normalize_request and before serialize/resign. The returned
         // reverse map restores the client's original tool names on the

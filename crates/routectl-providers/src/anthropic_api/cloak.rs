@@ -13,10 +13,10 @@
 //! history holds none) (so client behavior is preserved without the
 //! client fingerprint reaching the subscription classifier), and a
 //! corpus-shaped metadata `user_id` is minted. A Claude Code request whose
-//! `system` has no identity line gets the interactive one as its first
-//! block; its own system content stays in place, and its tool names are
-//! normalized as for any client. The billing/attribution block is always
-//! stripped (CC or not) so the client fingerprint never reaches the
+//! first `system` block is not exactly an identity line gets the interactive
+//! one ahead of it; its own system content follows as sent, and its tool
+//! names are normalized as for any client. The billing/attribution block is
+//! always stripped (CC or not) so the client fingerprint never reaches the
 //! upstream.
 //!
 //! Shapes here are fixed from empirical capture against the live endpoint;
@@ -278,7 +278,7 @@ impl CloakPolicyTally {
 /// it): the system prompt into the first user message, and each later turn
 /// into the user message beside it. A metadata `user_id` is minted. A genuine
 /// CC client's `system` gets the interactive identity line as its first block
-/// when none of its blocks starts with a recognized line.
+/// unless its own first block is exactly a recognized line.
 ///
 /// Errors with [`CloakRefusal::Relocation`] when the relocation has nowhere
 /// legal to land (see `relocate_client_system`). The refusal is returned

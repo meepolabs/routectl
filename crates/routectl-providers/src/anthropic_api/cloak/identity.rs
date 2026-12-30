@@ -1,5 +1,6 @@
 //! Relocates a non-CC client system prompt, adds the identity line to a
-//! Claude Code request without one, and mints the metadata user_id.
+//! Claude Code request that does not begin with one, and mints the metadata
+//! user_id.
 
 use routectl_core::cache_control::{
     self, BreakpointPosition, CacheBreakpointSource, CacheControl, OwnedBreakpoint,
@@ -8,9 +9,9 @@ use serde_json::{Value, json};
 
 use super::ClaudeCodeIdentity;
 
-/// The identity lines Claude Code sends. A Claude Code request with a
-/// `system` block that starts with one, from its first character, gets no
-/// other line; the relocation leaves a block that is exactly one, surrounding
+/// The identity lines Claude Code sends. A Claude Code request whose first
+/// `system` block is exactly one, with no character more or less, gets no
+/// other line; the relocation leaves any block that is one, surrounding
 /// whitespace aside, out of the reminder. The first entry is the interactive
 /// line, the one we add.
 pub(super) const RECOGNIZED_IDENTITY_LINES: &[&str] = &[
@@ -752,12 +753,14 @@ fn identity_block() -> Value {
     json!({"type": "text", "text": INTERACTIVE_IDENTITY_LINE})
 }
 
-/// Add the interactive identity line as the first `system` block when no
-/// block of `system` starts with a recognized line. Returns whether it was
-/// added. The client's string becomes the text block after it, and the
-/// client's blocks follow it unchanged. The added block has no
-/// `cache_control`: the client may already use every marker Claude accepts.
-/// A `system` of any other shape is left alone.
+/// Add the interactive identity line as the first `system` block unless the
+/// first block, or the whole string, is exactly a recognized line: Claude
+/// accepts the line only as a block of its own at the start. Returns whether
+/// it was added. The client's string becomes the text block after it, and the
+/// client's blocks follow it unchanged, a later one that is a recognized line
+/// included. The added block has no `cache_control`: the client may already
+/// use every marker Claude accepts. A `system` of any other shape is left
+/// alone.
 pub(super) fn add_missing_identity_line(body: &mut Value) -> bool {
     let Some(obj) = body.as_object_mut() else {
         return false;
@@ -765,10 +768,10 @@ pub(super) fn add_missing_identity_line(body: &mut Value) -> bool {
     let client_blocks = match obj.get_mut("system") {
         None | Some(Value::Null) => Vec::new(),
         Some(Value::String(text)) if text.trim().is_empty() => Vec::new(),
-        Some(Value::String(text)) if !starts_with_identity_line(text) => {
+        Some(Value::String(text)) if !is_identity_line(text) => {
             vec![json!({"type": "text", "text": std::mem::take(text)})]
         }
-        Some(Value::Array(blocks)) if !blocks.iter().any(block_carries_identity_line) => {
+        Some(Value::Array(blocks)) if !blocks.first().is_some_and(block_is_identity_line) => {
             std::mem::take(blocks)
         }
         Some(_) => return false,
@@ -780,20 +783,17 @@ pub(super) fn add_missing_identity_line(body: &mut Value) -> bool {
     true
 }
 
-fn block_carries_identity_line(block: &Value) -> bool {
+fn block_is_identity_line(block: &Value) -> bool {
     block
         .get("text")
         .and_then(Value::as_str)
-        .is_some_and(starts_with_identity_line)
+        .is_some_and(is_identity_line)
 }
 
-/// Whether `text` begins with a recognized line at its first character.
-/// Leading whitespace is not skipped, so a line after a space or a line break
-/// does not count.
-fn starts_with_identity_line(text: &str) -> bool {
-    RECOGNIZED_IDENTITY_LINES
-        .iter()
-        .any(|line| text.starts_with(line))
+/// Whether `text` is a recognized line, byte for byte. It is not trimmed: a
+/// space or a line break around the line makes it another text.
+fn is_identity_line(text: &str) -> bool {
+    RECOGNIZED_IDENTITY_LINES.contains(&text)
 }
 
 /// Mint `body["metadata"]["user_id"]` to a corpus-shaped JSON-encoded

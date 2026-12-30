@@ -160,8 +160,8 @@ const TIER_ONE: &[TierOneRow] = &[
         file: "anthropic_api/cloak/identity.rs",
         role: Role::Transform,
         gate: Gate::CloakPathGenuineCc,
-        reason: "puts the interactive identity line ahead of a Claude Code client's `system` when \
-                 none of its blocks starts with a recognized line; every client block follows \
+        reason: "puts the interactive identity line ahead of a Claude Code client's `system` \
+                 unless its first block is exactly a recognized line; every client block follows \
                  unchanged and the added block carries no cache marker",
         known_loss: None,
     },

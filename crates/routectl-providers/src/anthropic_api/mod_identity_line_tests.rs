@@ -106,7 +106,7 @@ fn cloak_edits(edits: &[DeclaredEdit]) -> Vec<(EditKind, &str)> {
 /// A case name, the client's `system`, and the `system` the upstream gets.
 type AddedLineRow = (String, Option<Value>, Value);
 
-/// What can stand before a line: it then no longer starts the text.
+/// What can stand before a line: the text is then no longer exactly the line.
 const BEFORE_THE_LINE: [(&str, &str); 7] = [
     ("newline", "\n"),
     ("space", " "),
@@ -138,9 +138,63 @@ fn rows_with_something_before_the_line() -> impl Iterator<Item = AddedLineRow> {
     })
 }
 
-/// Client `system` values that do not start with a known line, each with the
-/// `system` the upstream gets.
-fn rows_without_a_line() -> Vec<AddedLineRow> {
+/// Each known line in a `system` whose first block, or string, is not exactly
+/// that line.
+fn rows_with_a_line_that_is_not_the_whole_first_block() -> impl Iterator<Item = AddedLineRow> {
+    KNOWN_LINES.into_iter().flat_map(|line| {
+        let followed_by = |after: &str| format!("{line}{after}");
+        let shortened = line.strip_suffix('.').expect("a line ends in a full stop");
+        let first_blocks = [
+            ("text in the same line", followed_by(" Follow the rules.")),
+            ("one line break", followed_by("\n")),
+            ("one CRLF", followed_by("\r\n")),
+            ("one line break and text", followed_by("\nrules")),
+            ("two line breaks and text", followed_by("\n\nrules")),
+            ("a trailing space", followed_by(" ")),
+            ("its last character missing", shortened.to_string()),
+        ]
+        .into_iter()
+        .flat_map(|(name, text)| {
+            let (plain, cached) = (text_block(&text), cached_block(&text));
+            [
+                (
+                    format!("first block, {name}"),
+                    json!([cached, cached_block("rules")]),
+                    json!([line_block(), cached, cached_block("rules")]),
+                ),
+                (
+                    format!("string, {name}"),
+                    json!(text),
+                    json!([line_block(), plain]),
+                ),
+                (
+                    format!("behind a billing block, {name}"),
+                    json!([text_block(BILLING), plain]),
+                    json!([line_block(), plain]),
+                ),
+            ]
+        });
+        let second_block = [
+            (
+                "only in the second block".to_string(),
+                json!([text_block("rules"), text_block(line)]),
+                json!([line_block(), text_block("rules"), text_block(line)]),
+            ),
+            (
+                "only in the second block, cached".to_string(),
+                json!([cached_block("rules"), cached_block(line)]),
+                json!([line_block(), cached_block("rules"), cached_block(line)]),
+            ),
+        ];
+        first_blocks
+            .chain(second_block)
+            .map(move |(name, system, sent)| (format!("{name}: {line}"), Some(system), sent))
+    })
+}
+
+/// Client `system` values that do not begin with a known line as a block of
+/// its own, each with the `system` the upstream gets.
+fn rows_that_get_the_line() -> Vec<AddedLineRow> {
     let quoted = format!("Never say \"{LINE}\"");
     let on_a_later_line = format!("Rules:\n{LINE}");
     let rows = [
@@ -193,12 +247,13 @@ fn rows_without_a_line() -> Vec<AddedLineRow> {
     rows.map(|(name, system, sent)| (name.to_string(), system, sent))
         .into_iter()
         .chain(rows_with_something_before_the_line())
+        .chain(rows_with_a_line_that_is_not_the_whole_first_block())
         .collect()
 }
 
 #[tokio::test]
-async fn a_request_without_a_known_line_is_sent_with_it_as_the_first_block() {
-    for (name, system, expected) in rows_without_a_line() {
+async fn a_request_whose_first_block_is_not_exactly_a_known_line_gets_one_ahead_of_it() {
+    for (name, system, expected) in rows_that_get_the_line() {
         for path in PATHS {
             let client = client_body(system.clone(), path);
 
@@ -213,7 +268,7 @@ async fn a_request_without_a_known_line_is_sent_with_it_as_the_first_block() {
 
 #[tokio::test]
 async fn the_added_line_leaves_no_undeclared_difference_on_system() {
-    for (name, system, _) in rows_without_a_line() {
+    for (name, system, _) in rows_that_get_the_line() {
         for path in PATHS {
             let client = client_body(system.clone(), path);
 
@@ -235,47 +290,31 @@ async fn the_added_line_leaves_no_undeclared_difference_on_system() {
 }
 
 #[tokio::test]
-async fn a_request_with_a_known_line_goes_out_as_sent() {
+async fn a_request_whose_first_block_is_exactly_a_known_line_goes_out_as_sent() {
     for line in KNOWN_LINES {
         let rows = [
             (
                 "first block",
+                json!([text_block(line), text_block("rules")]),
+            ),
+            (
+                "first block, cached",
                 json!([cached_block(line), cached_block("rules")]),
             ),
+            ("only block", json!([text_block(line)])),
             ("string", json!(line)),
             (
-                "after a billing block",
+                "behind a billing block",
+                json!([text_block(BILLING), text_block(line), text_block("rules")]),
+            ),
+            (
+                "behind a billing block, cached",
                 json!([
                     text_block(BILLING),
                     cached_block(line),
                     cached_block("rules")
                 ]),
             ),
-            (
-                "later block",
-                json!([cached_block("rules"), cached_block(line)]),
-            ),
-            (
-                "first line of a larger block",
-                json!([cached_block(&format!("{line}\nrules"))]),
-            ),
-            (
-                "first line of a larger block, CRLF",
-                json!([cached_block(&format!("{line}\r\nrules"))]),
-            ),
-            (
-                "same line goes on",
-                json!([cached_block(&format!("{line} Follow the rules."))]),
-            ),
-            (
-                "string that goes on",
-                json!(format!("{line} Follow the rules.")),
-            ),
-            (
-                "trailing newline",
-                json!([cached_block(&format!("{line}\n"))]),
-            ),
-            ("trailing CRLF", json!(format!("{line}\r\n"))),
         ];
         for (name, system) in rows {
             for path in PATHS {
@@ -303,11 +342,9 @@ async fn a_request_with_a_known_line_goes_out_as_sent() {
 #[tokio::test]
 async fn the_added_line_has_no_marker_and_the_clients_four_stay_in_place() {
     let marker = json!({"type": "ephemeral", "ttl": "1h"});
+    let goes_on = cached_block(&format!("{LINE}\n\nrules"));
     for path in PATHS {
-        let mut client = client_body(
-            Some(json!([cached_block("rules"), cached_block("state")])),
-            path,
-        );
+        let mut client = client_body(Some(json!([goes_on, cached_block(LINE)])), path);
         client["tools"] = json!([{
             "name": "mcp__lookup",
             "input_schema": {"type": "object"},
@@ -341,15 +378,18 @@ type LossRow = (
     &'static [(&'static str, &'static str)],
 );
 
-/// A case name, and the change made to the assembled body before the step.
-type StringLossRow = (&'static str, fn(&mut Value));
+/// A case name, the client's string, and the change made to the assembled body
+/// before the step.
+type StringLossRow = (&'static str, String, fn(&mut Value));
 
 /// A client block that is lost, or a block nobody declared, is still reported
 /// beside the added line.
 #[tokio::test]
 async fn a_real_loss_beside_the_added_line_is_still_reported() {
     let two_blocks = json!([cached_block("rules"), cached_block("state")]);
-    let rows: [LossRow; 5] = [
+    let line_second = json!([text_block("rules"), text_block(LINE)]);
+    let line_goes_on = json!([cached_block(&format!("{LINE}\n\nrules"))]);
+    let rows: [LossRow; 8] = [
         (
             "first client block lost",
             Some(two_blocks.clone()),
@@ -384,11 +424,34 @@ async fn a_real_loss_beside_the_added_line_is_still_reported() {
             |system| system.push(text_block("x")),
             &[("/system/1", "added")],
         ),
+        (
+            "the client's own line in the second block lost",
+            Some(line_second.clone()),
+            |system| {
+                system.remove(2);
+            },
+            &[("/system/1", "missing")],
+        ),
+        (
+            "the block ahead of the client's own line lost",
+            Some(line_second),
+            |system| {
+                system.remove(1);
+            },
+            &[("/system/0", "missing")],
+        ),
+        (
+            "text after the line in the first client block lost",
+            Some(line_goes_on),
+            |system| system[1]["text"] = json!(LINE),
+            &[("/system/0/text", "changed")],
+        ),
     ];
     for (name, system, damage, expected) in rows {
         let client = client_body(system, SendPath::Complete);
         let (bytes, edits) = sent(&client, SendPath::Complete).await;
         let mut wire = parsed(&bytes);
+        assert_eq!(wire["system"][0], line_block(), "{name}: premise");
 
         damage(wire["system"].as_array_mut().expect("system is an array"));
 
@@ -400,21 +463,36 @@ async fn a_real_loss_beside_the_added_line_is_still_reported() {
         assert_eq!(found, expected, "{name}: {wire}");
     }
 
-    let string_rows: [StringLossRow; 3] = [
-        ("string shortened before the step", |body| {
+    let state = || "report the state".to_string();
+    let string_rows: [StringLossRow; 4] = [
+        ("string shortened before the step", state(), |body| {
             body["system"] = json!("report");
         }),
-        ("string lost before the step", |body| {
+        ("string lost before the step", state(), |body| {
             body["system"] = Value::Null;
         }),
-        ("a block beside the string before the step", |body| {
-            body["system"] = json!([text_block("report the state"), text_block("x")]);
-        }),
+        (
+            "a block beside the string before the step",
+            state(),
+            |body| {
+                body["system"] = json!([text_block("report the state"), text_block("x")]);
+            },
+        ),
+        (
+            "text after the line in a string lost before the step",
+            format!("{LINE}\n\nrules"),
+            |body| body["system"] = json!(format!("{LINE}\n\n")),
+        ),
     ];
-    let client = client_body(Some(json!("report the state")), SendPath::Complete);
-    let (intact, edits) = cloaked_after(&client, |_| {});
-    assert_eq!(system_findings(&client, &intact, &edits), [], "control");
-    for (name, damage) in string_rows {
+    for (name, system, damage) in string_rows {
+        let client = client_body(Some(json!(system)), SendPath::Complete);
+        let (intact, edits) = cloaked_after(&client, |_| {});
+        assert_eq!(
+            system_findings(&client, &intact, &edits),
+            [],
+            "{name}: control"
+        );
+
         let (wire, edits) = cloaked_after(&client, damage);
 
         assert_eq!(wire["system"][0], line_block(), "{name}: premise");

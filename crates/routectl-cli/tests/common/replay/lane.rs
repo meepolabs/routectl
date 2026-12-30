@@ -215,8 +215,9 @@
 //!   (`cloak/tool_sort.rs`) reorders `tools[]`. Both are gated on a
 //!   NON-Claude-Code client, so a genuine-client capture does not reach
 //!   them. A third, `add_missing_identity_line` (`cloak/identity.rs`), puts
-//!   one block ahead of a Claude Code client's `system` when no block there
-//!   starts with an identity line; every committed capture has one.
+//!   one block ahead of a Claude Code client's `system` unless the first
+//!   block after the billing block is exactly an identity line; in every
+//!   committed capture it is.
 //!
 //! Those entries are deliberately NOT written yet: they would match zero
 //! divergences on today's corpus, and the zero-match rule would correctly

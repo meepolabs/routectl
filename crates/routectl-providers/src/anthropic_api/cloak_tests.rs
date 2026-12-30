@@ -446,16 +446,6 @@ fn relocate_identity_only_system_leaves_messages_untouched() {
     assert_eq!(body["messages"][0]["content"], "hello");
 }
 
-/// The order of the list decides nothing: no text starts with two lines.
-#[test]
-fn no_known_identity_line_starts_with_another() {
-    for (i, line) in RECOGNIZED_IDENTITY_LINES.iter().enumerate() {
-        for (j, other) in RECOGNIZED_IDENTITY_LINES.iter().enumerate() {
-            assert!(i == j || !line.starts_with(other), "{line} / {other}");
-        }
-    }
-}
-
 #[test]
 fn relocate_excludes_every_known_identity_line_from_the_reminder() {
     for line in RECOGNIZED_IDENTITY_LINES {
