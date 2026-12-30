@@ -216,6 +216,54 @@ async fn a_reload_carrying_a_same_seat_login_or_logout_wins_over_the_refresh() {
     }
 }
 
+#[tokio::test]
+async fn a_login_that_wins_over_a_refresh_is_reported_by_one_reload() {
+    let (reported, unchanged) = (vec![SEAT_A.to_string()], Vec::new());
+    for (case, reloads_during, expected) in [
+        (
+            "a reload during the refresh",
+            true,
+            [&reported, &unchanged, &unchanged],
+        ),
+        (
+            "no reload during the refresh",
+            false,
+            [&unchanged, &reported, &unchanged],
+        ),
+    ] {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("credentials.json");
+        let gate = Arc::new(ParkGate::default());
+        let seats = [(SEAT_A, near_expiry("a-stale", RT_A))];
+        let store = open_parked_store(&path, &seats, RT_A, gate.clone(), None).await;
+        let relogin = seat_rec("a-relogin", "rt-a-relogin", unix_now() + 7200);
+        let reload = || async {
+            let changed = store.reload_from_disk().await.unwrap();
+            changed.into_iter().collect::<Vec<_>>()
+        };
+        let mut during = Vec::new();
+
+        // Act
+        let got = refresh_seat_a_around(&store, &gate, || async {
+            let external = OAuthStore::open(&path).await.unwrap();
+            external.write_record(SEAT_A, relogin).await.unwrap();
+            if reloads_during {
+                during = reload().await;
+            }
+        })
+        .await;
+        let after = [reload().await, reload().await];
+
+        // Assert
+        assert!(
+            got.as_deref().ok() == Some("a-relogin"),
+            "{case}: premise: the new login won"
+        );
+        assert_eq!([&during, &after[0], &after[1]], expected, "{case}");
+    }
+}
+
 /// A reload whose disk read is in progress when a refresh commits must not
 /// leave the cache holding the record that read saw.
 #[tokio::test(start_paused = true)]

@@ -8326,7 +8326,7 @@ from the client's request, the provider entry and the model entry; see
 | `/v1/messages` (sync + streaming) | works | full forward + headers union |
 | `/v1/messages/count_tokens` | works | sent to the first target in the chain that can count tokens (Anthropic-family targets only). It moves to the next such target when one cannot count, answers 501, times out, sends a reply routectl refuses, or has a managed login that cannot be used right now. A 429, a 5xx or a network failure, a reply cut off before its end included, is returned and does not move on |
 | `/v1/models` (`CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1`) | works | glob alias keys and `default` skipped |
-| OAuth refresh on 401 | works | an upstream 401 forces one token refresh and one retry; a login with no refresh token that the upstream names invalid is set aside instead; the background seat driver also refreshes a due login; when the refresh fails for a passing reason (no connection, a timeout, a 5xx) the next login or model answers and the login stays in service; a refused refresh token names the seat in its error and needs a fresh login of that seat (`routectl login anthropic --label <label>`, or `routectl login anthropic` for the default seat) |
+| OAuth refresh on 401 | works | an upstream 401 is retried with the current token when the rejected one was replaced meanwhile, or with a newer login from the credentials file, and only otherwise after one refresh per login and request; a login with no refresh token that the upstream names invalid is set aside instead; the background seat driver also refreshes a due login; when the refresh fails for a passing reason (no connection, a timeout, a 5xx) the next login or model answers and the login stays in service; a refused refresh token names the seat in its error and needs a fresh login of that seat (`routectl login anthropic --label <label>`, or `routectl login anthropic` for the default seat) |
 | `WebSearch` tool on Bedrock | learned per provider | not checked against Bedrock for this release. When a Bedrock provider rejects claude-code's `web_search_<v>` tool, the router learns the rejection after the first miss for that provider and model and tries it last for later requests that only search. A search offered beside other tools is left out there instead. Optionally declare `unsupported = ["web_search"]` under `[capability.overrides.<bedrock-provider>]` to skip even that first miss (see "Per-provider capability filter" above) |
 | Tool use + streaming | works | end-to-end SSE, multi-turn |
 | Subagent / agent-team dispatch | works | a subagent request that arrives on `/v1/messages` is routed like any other. Whether every subagent call uses that route is the client's behavior and was not checked for this release |
@@ -8535,8 +8535,10 @@ names its destination. Declining the offer writes nothing and exits 0 --
 pasted by hand.
 
 The `oauth://xai` ref resolves at request time against the credentials store;
-rotation is picked up live without restarting routectl. An upstream 401 makes
-routectl refresh the login and retry the request once. When the upstream marks
+rotation is picked up live without restarting routectl. An upstream 401 is
+retried with the current token when the rejected one was replaced meanwhile, or
+with a newer login from the credentials file, and only otherwise after one
+refresh per login and request. When the upstream marks
 the refresh token dead (`invalid_grant` on 400/401), routectl surfaces a
 "refresh token for `xai` expired or revoked" error naming the seat
 (`xai#<label>` for a labeled one) -- run `routectl login xai`, with

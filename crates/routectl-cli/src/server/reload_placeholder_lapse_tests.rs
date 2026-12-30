@@ -594,6 +594,94 @@ async fn a_placeholder_tried_in_vain_is_tried_again_once_its_changed_record_is_r
     assert_eq!(start.rig.seat("claude#seat_a"), (None, true));
 }
 
+/// Login b was refused for good and is signed in again. Its fresh attempt does
+/// not wait for a rebuild that only the renewed login a asks for.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_new_sign_in_serves_at_once_whatever_becomes_of_a_renewed_logins_rebuild() {
+    let out: Seat = (Some(UnusableCause::Unreadable), false);
+    let in_service: Seat = (None, true);
+    let rows = [
+        ("login a not renewed", false, false, 0, [out, out]),
+        (
+            "login a renewed, the rebuild fails",
+            true,
+            false,
+            1,
+            [out, in_service],
+        ),
+        (
+            "login a renewed, the rebuild works",
+            true,
+            true,
+            0,
+            [in_service, in_service],
+        ),
+    ];
+    let mut mismatches = Vec::new();
+    for (case, is_a_renewed, is_key_kept, failed_rebuilds, login_a) in rows {
+        // Arrange: an attempt on login b is out when its login is refused.
+        let dir = tempfile::tempdir().unwrap();
+        let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", dir.path());
+        let key = ScopedEnv::set(KEY_ENV, "test-key");
+        let start = OfflineStart::new(
+            dir.path(),
+            &oauth_pool_config_text(),
+            ScriptedRefresh::Transient,
+        )
+        .await;
+        let before = start.rig.swap.load_full();
+        let generation = before
+            .admit_for_credential_tests("claude#seat_b")
+            .expect("premise: login b serves");
+        assert!(
+            before.mark_credential_unusable_for_tests("claude#seat_b", UnusableCause::Revoked),
+            "{case}: premise"
+        );
+        if is_a_renewed {
+            start.renew("a").await;
+        }
+        let expires_at = start.now + 3600;
+        rewrite_login(&start.rig.creds, "anthropic#b", "tok-b-new", expires_at);
+        let key = is_key_kept.then_some(key);
+        let calls = start.flow.post_count();
+        let seats = || ["claude#seat_a", "claude#seat_b"].map(|seat| start.rig.seat(seat));
+
+        // Act
+        let failed = start.failed_rebuilds_of_a_reload().await;
+        before.mark_credential_unusable("anthropic#b", UnusableCause::Revoked, Some(generation));
+        let after_the_reload = seats();
+        let router = start.rig.swap.load_full();
+        let generations = router.credential_generation_for_tests("claude#seat_b") - generation;
+        let calls = start.flow.post_count() - calls;
+        drop(key);
+        let _key = ScopedEnv::set(KEY_ENV, "test-key");
+        let repaired = start.rig.sighup().await;
+        let after_the_repair = seats();
+
+        // Assert
+        assert_eq!(repaired, Ok(()), "{case}");
+        let found = (
+            failed,
+            generations,
+            calls,
+            after_the_reload,
+            after_the_repair,
+        );
+        let expected = (
+            failed_rebuilds,
+            1,
+            0,
+            [login_a[0], in_service],
+            [login_a[1], in_service],
+        );
+        if found != expected {
+            mismatches.push(format!("{case}: {found:?}, expected {expected:?}"));
+        }
+    }
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
 /// Refuses a build's read of one login, whatever the store holds for it.
 struct RefusesOneLogin {
     store: Arc<dyn SecretStore>,

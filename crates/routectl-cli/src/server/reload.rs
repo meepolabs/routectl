@@ -595,12 +595,13 @@ async fn apply_stored_logins(
     let probes_every_login = before != after || has_changed_placeholder || may_load_a_model;
     let rebuilds = probes_every_login || has_newly_ready_placeholder;
 
-    // Without a rebuild the reload commits here: the live router already
-    // dials with the reloaded tokens (the OAuth store is shared), so a seat
-    // whose stored record changed gets a fresh attempt now. A seat this
-    // process refreshed itself reads as unchanged, so a routine token refresh
-    // lifts nothing.
-    if !rebuilds {
+    // The live router already dials with the reloaded tokens (the OAuth store
+    // is shared), so a seat whose stored record changed gets a fresh attempt
+    // now, unless the rebuild below is about the changed seats. One that only
+    // a newly usable placeholder asks for may fail, and no later reload would
+    // report these seats again. A seat this process refreshed itself reads as
+    // unchanged, so a routine token refresh lifts nothing.
+    if !probes_every_login {
         lift_changed_seat_parks(router_swap, &changed_seats);
     }
 
@@ -617,8 +618,8 @@ async fn apply_stored_logins(
     )
     .await;
 
-    // A rebuild that fails publishes nothing and lifts nothing: the live
-    // router keeps every park and placeholder mark it had.
+    // A rebuild that fails publishes nothing, and the lift that waits for it
+    // is not made: the live router keeps every park and mark it has by now.
     let known = (!probes_every_login).then(|| live.known_pool_members(&after));
     if rebuilds
         && rebuild_router_for_seat_change(
@@ -630,6 +631,7 @@ async fn apply_stored_logins(
             &after,
         )
         .await
+        && probes_every_login
     {
         lift_changed_seat_parks(router_swap, &changed_seats);
     }
@@ -654,7 +656,7 @@ async fn ready_placeholders(
 }
 
 /// Lift the parks of the OAuth seats a credentials reload changed, on the
-/// router published at that reload's commit point, sparing every seat that
+/// router published at the time of the call, sparing every seat that
 /// router holds as a placeholder: its unusable mark is the build's own
 /// evidence about the record just read. Every changed seat's meter readings
 /// are then forgotten, placeholder or not: they were read under the stored

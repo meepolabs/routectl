@@ -539,10 +539,13 @@ impl OAuthStore {
     }
 
     /// Cache `record`, which the file holds for `seat`, and have the next
-    /// reload report the seat as changed. If `starts_trial`, its access token
-    /// is on trial until that reload, unless it is the cached one: its reload
-    /// may have run already.
+    /// reload report the seat as changed. A record that is cached already
+    /// changes nothing: its reload may have run. If `starts_trial`, another
+    /// access token than the cached one is on trial until that reload.
     fn adopt(&self, cache: &mut TokenCache, seat: &str, record: TokenRecord, starts_trial: bool) {
+        if cache.get(seat) == Some(&record) {
+            return;
+        }
         let is_other_access = cache
             .get(seat)
             .is_none_or(|cached| cached.access_token != record.access_token);
@@ -798,7 +801,8 @@ impl OAuthStore {
     /// locally kept fields come from the disk record, so a concurrent
     /// metadata update survives too. Only this seat changes in the cache,
     /// so a sibling seat's external change stays visible to the next
-    /// `reload_from_disk`; a new login that won is reported by it as well.
+    /// `reload_from_disk`; a new login that won is reported by it as well,
+    /// unless it was cached already.
     /// A degraded store never commits over a file it could not read
     /// (belt-and-braces: every refresh enters through `read_login`, which
     /// already refuses a degraded store).
