@@ -102,9 +102,9 @@ struct AccountRow {
 #[derive(Debug, Clone, Serialize)]
 struct CredentialRow {
     /// `usable`, `unusable`, `parked`, or `not_built` for an account whose
-    /// every configured model failed to load (its provider did not build),
-    /// about which the router knows nothing. One loaded model is enough for
-    /// the account to read its own state.
+    /// every configured model failed to load (its provider did not build);
+    /// the `model_not_loaded` needs-attention item says why. One loaded model
+    /// is enough for the account to read its own state.
     state: &'static str,
     /// The plain-words cause with its age, worded as the needs-attention
     /// list words it; null for `usable` and `not_built`.

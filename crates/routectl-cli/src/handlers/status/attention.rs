@@ -336,8 +336,9 @@ fn credential_only_snapshot(account: &str, credential: &AccountCredential) -> Ac
 
 /// An account's credential as the builder reads it. An account no built
 /// target names carries no mark the router could hold, so nothing is known
-/// against it: it raises no credential item, and its refresh, poll and
-/// window conditions are still listed.
+/// against it: it raises no credential item, and its poll and window
+/// conditions are still listed. So is a failing refresh, unless the item of
+/// a model that did not load names it.
 fn credential_state(credential: Option<&AccountCredential>) -> CredentialState {
     credential.map_or(CredentialState::Usable, |credential| credential.condition)
 }

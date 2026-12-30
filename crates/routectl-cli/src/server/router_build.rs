@@ -167,7 +167,7 @@ async fn build_router_with_options(
     // aren't set in the current environment). But a failed model
     // that an `[aliases.*]` entry actually references is a real
     // misconfiguration -- without this guard, the server starts
-    // "healthy" and the first real request hits `Error::ModelNotLoaded`
+    // "healthy" and the first real request hits `Error::UnknownAlias`
     // at dispatch time, with no configuration-error breadcrumb to
     // follow. Fail loudly here so operators see the issue at startup,
     // not at first traffic. An entry that is itself an alias key

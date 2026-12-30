@@ -2444,8 +2444,9 @@ config reload failed; keeping previous config path=... \
 A credentials reload that rebuilds the router logs `credentials reload
 rebuilt the router and swapped it in` (INFO) with `seats_before`,
 `seats_after` and `seat_set_changed`. The rebuild also runs when a seat
-that could not be built is logged in again under the same key, so equal
-counts with `seat_set_changed=false` is that readmit, not a lost seat.
+that could not be built is logged in again under the same key, and when a
+login changes that a model which failed to load waits on. Equal counts with
+`seat_set_changed=false` mean one of these two, not a lost seat.
 
 ## Stream first-activity mark
 
