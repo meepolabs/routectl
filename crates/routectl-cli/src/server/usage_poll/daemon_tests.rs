@@ -25,6 +25,7 @@ use routectl_usage::{
 use serde_json::Value;
 use tokio::net::TcpListener;
 
+use crate::server::CompositeStore;
 use crate::server::serve::{DaemonTestSeams, serve_on_listener_with_injected_router};
 
 const SEAT: &str = "anthropic#a";
@@ -97,7 +98,7 @@ struct Daemon {
 
 /// Where the daemon's credentials come from.
 enum Credentials {
-    /// The routectl-managed store, opened by the daemon itself at this file.
+    /// The routectl-managed store, at this file.
     ManagedAt(PathBuf),
     /// A caller-supplied resolver: the daemon has no managed store.
     Injected(Arc<dyn SecretStore>),
@@ -106,8 +107,11 @@ enum Credentials {
 impl Daemon {
     /// Serve `config` over `credentials`.
     async fn spawn(config: Config, credentials: Credentials) -> Self {
-        let (secrets, credentials_path) = match credentials {
-            Credentials::ManagedAt(path) => (None, Some(path)),
+        let (secrets, managed_store) = match credentials {
+            Credentials::ManagedAt(path) => {
+                let store = CompositeStore::open_at(path).await.expect("open the store");
+                (None, Some(store))
+            }
             Credentials::Injected(store) => (Some(store), None),
         };
         let listener = TcpListener::bind("127.0.0.1:0")
@@ -124,7 +128,7 @@ impl Daemon {
             DaemonTestSeams {
                 router_observer: Some(observer_tx),
                 shutdown: Some(shutdown),
-                credentials_path,
+                managed_store,
                 ..DaemonTestSeams::default()
             },
         ));

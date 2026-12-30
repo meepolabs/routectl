@@ -158,7 +158,7 @@ pub use load_failure::{LoadFailureCause, ModelLoadFailure};
 pub use override_registry::{
     OverrideRegistry, OverrideRow, OverrideVerdict, validate_capability_overrides,
 };
-pub use pool_build::{PoolPlaceholder, PoolReport};
+pub use pool_build::{KnownPoolMembers, PoolPlaceholder, PoolReport};
 pub use probe_scheduler::ProbeSchedulerSnapshot;
 #[cfg(any(test, feature = "test-utils"))]
 pub use quota::codex_headers::codex_header_fractions_for_tests;

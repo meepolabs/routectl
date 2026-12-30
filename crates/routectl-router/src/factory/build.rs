@@ -8,7 +8,7 @@ use super::warnings::warn_context_management_needs_preserve;
 use crate::config::provider_descriptor::{Auth, Format};
 use crate::config::{Config, PoolEntry, ProviderEntry};
 use crate::load_failure::{BuildFailure, BuildResult, LoadFailureCause, ModelLoadFailure};
-use crate::pool_build::{PoolOutcome, PoolPlaceholder, PoolReport};
+use crate::pool_build::{KnownPoolMembers, PoolOutcome, PoolPlaceholder, PoolReport};
 use crate::resolved::ResolvedModel;
 use crate::runtime_state::UnusableCause;
 use crate::seat_pool::SeatTarget;
@@ -65,6 +65,9 @@ pub struct BuildOptions {
     /// to disk when the provider drops. `false` reads an existing jar and
     /// writes none: the posture of a read-only command. Default `true`.
     pub persist_cookie_jar: bool,
+    /// Pool members taken over from a live router instead of probed. `None`,
+    /// the default, probes every member.
+    pub known_pool_members: Option<Arc<KnownPoolMembers>>,
     #[cfg(all(feature = "openai-responses", feature = "test-utils"))]
     cookie_path_for_tests: TestCookiePath,
     #[cfg(all(feature = "openai-responses", feature = "test-utils"))]
@@ -112,6 +115,7 @@ impl Default for BuildOptions {
             normalize_tools: true,
             mint_installation_id: true,
             persist_cookie_jar: true,
+            known_pool_members: None,
             #[cfg(all(feature = "openai-responses", feature = "test-utils"))]
             cookie_path_for_tests: TestCookiePath::default(),
             #[cfg(all(feature = "openai-responses", feature = "test-utils"))]
@@ -141,6 +145,12 @@ impl BuildOptions {
     /// Set whether built providers write the cookie jar back on drop.
     pub const fn with_persist_cookie_jar(mut self, persist: bool) -> Self {
         self.persist_cookie_jar = persist;
+        self
+    }
+
+    /// Set the pool members the build takes over without probing them.
+    pub fn with_known_pool_members(mut self, known: Option<Arc<KnownPoolMembers>>) -> Self {
+        self.known_pool_members = known;
         self
     }
 
@@ -763,9 +773,22 @@ async fn compile_pool(
         // keeps the member as a placeholder seat whose account is marked
         // unusable at install; a logged-out Codex member could not even
         // build (it has no account id). One read per member per build,
-        // collapsed by the store's own cache + single-flight.
-        if let Err(failure) = secrets.probe_credential(&secret_ref).await {
-            let cause = unusable_cause_for_probe_failure(failure);
+        // collapsed by the store's own cache + single-flight. A member the
+        // caller already knows is not probed: a probe can call the token
+        // endpoint, and its failure would take a serving member out.
+        let known = opts
+            .known_pool_members
+            .as_deref()
+            .and_then(|known| known.get(&(pool_name.to_string(), member.clone())));
+        let unusable = match known {
+            Some(verdict) => *verdict,
+            None => secrets
+                .probe_credential(&secret_ref)
+                .await
+                .err()
+                .map(unusable_cause_for_probe_failure),
+        };
+        if let Some(cause) = unusable {
             let seat = SeatTarget::placeholder(
                 member.clone(),
                 Some(secret_ref),

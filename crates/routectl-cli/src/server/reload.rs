@@ -4,10 +4,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
-use routectl_auth::{LocalProbe, SecretStore};
+use routectl_auth::{LocalProbe, OAuthStore, PeekedAccessToken, SecretStore};
 use routectl_router::{
-    ActivationDelta, ActivationState, Config, Router, compute_activation, diff_activation,
-    unresolved_alias_referenced_entries,
+    ActivationDelta, ActivationState, Config, KnownPoolMembers, Router, compute_activation,
+    diff_activation, unresolved_alias_referenced_entries,
 };
 use routectl_usage::UsageHandle;
 use tokio::sync::{mpsc, watch};
@@ -22,6 +22,7 @@ use super::metrics_driver::run_router_metrics_snapshot_driver;
 use super::probe_driver::PROBE_DRIVER_INTERVAL;
 use super::probe_driver::run_probe_driver;
 use super::reload_failure::ReloadFailure;
+use super::router_build::build_router_with_known_members;
 use super::router_publish::publish_router;
 use super::seat_driver::{RefreshJob, run_seat_driver};
 use super::usage_poll::spawn_usage_poll_driver;
@@ -136,7 +137,7 @@ pub(super) fn spawn_reload_pipeline(
     // exits via `shutdown.changed()` instead.)
     drop(reload_tx);
 
-    let coordinator_handle = tokio::spawn(run_reload_coordinator(
+    let coordinator = run_reload_coordinator(
         initial_config,
         ReloadContext {
             config_path,
@@ -149,8 +150,10 @@ pub(super) fn spawn_reload_pipeline(
         },
         reload_rx,
         shutdown_rx,
-    ));
-    handles.push(coordinator_handle);
+    );
+    #[cfg(test)]
+    let coordinator = super::router_build::test_build_options::carried(coordinator);
+    handles.push(tokio::spawn(coordinator));
 
     handles
 }
@@ -448,12 +451,14 @@ async fn apply_config_reload(
 /// (unchanged) config so a bare-pool `oauth://provider` re-expands to
 /// the new per-seat target set without a daemon restart. A changed record
 /// for a seat the live Router holds as a placeholder rebuilds too, since a
-/// placeholder has no provider for the in-place lift to readmit, and so does
+/// placeholder has no provider for the in-place lift to readmit; so does a
+/// placeholder whose stored token has become usable, which is how one that
+/// routectl refreshed itself comes back, and so does
 /// a changed record for a login that a model which failed to load waits on.
 /// The common case -- routectl's own hourly-ish token auto-refresh, which
 /// rewrites credentials.json with the same keys but new token values -- leaves
-/// the seat set identical and skips the rebuild, so a routine refresh
-/// costs only the cache reload it already performed. For a managed Codex
+/// the seat set identical and skips the rebuild, so a routine refresh of a
+/// built seat costs only the cache reload it already performed. For a managed Codex
 /// seat, each Responses request reads the bearer and session from one
 /// login record. It also reads the account there unless an explicit
 /// reference selects a different source.
@@ -499,22 +504,30 @@ pub(super) async fn handle_credentials_reload(
     // A model one login may not use says nothing about the login replacing it.
     live.forget_model_access_of_seats(changed_seats.iter().map(String::as_str));
 
-    // Gate the Router rebuild on a real seat-set change, a changed
-    // placeholder seat or a changed login a failed model waits on. A
+    // Gate the Router rebuild on a real seat-set change, a changed or newly
+    // usable placeholder seat or a changed login a failed model waits on. A
     // token-value-only refresh of built seats (same keys) must not rebuild,
     // or every routine auto-refresh would needlessly re-run the startup
     // validators and re-expand the pool. A placeholder seat was
     // never built, so a lift alone cannot readmit it: a changed record for one
     // forces the rebuild even when the key set is unchanged (a dead record
-    // re-logged under the same seat).
+    // re-logged under the same seat). A record this process refreshed itself
+    // reads as unchanged, so a placeholder whose token has become usable since
+    // the last reload forces it too, once: a rebuild that fails, or that
+    // leaves the seat a placeholder, is not repeated at every reload. That
+    // rebuild alone takes over what the live router knows of every other pool
+    // login: nothing about them changed, and reading one can refresh it.
     let after = store.credential_keys().await;
-    let readmits_placeholder = changed_seats
+    let has_newly_ready_placeholder =
+        live.note_ready_placeholders(ready_placeholders(store, &live).await);
+    let has_changed_placeholder = changed_seats
         .iter()
-        .any(|seat| router_swap.load().is_placeholder_account(seat));
+        .any(|seat| live.is_placeholder_account(seat));
     // A model that failed to load has no target to lift either: a login it
     // waits on reaches it only through a rebuild.
     let may_load_a_model = router_swap.load().load_failure_may_end_with(&changed_seats);
-    let rebuilds = before != after || readmits_placeholder || may_load_a_model;
+    let probes_every_login = before != after || has_changed_placeholder || may_load_a_model;
+    let rebuilds = probes_every_login || has_newly_ready_placeholder;
 
     // Without a rebuild the reload commits here: the live router already
     // dials with the reloaded tokens (the OAuth store is shared), so a seat
@@ -540,12 +553,38 @@ pub(super) async fn handle_credentials_reload(
 
     // A rebuild that fails publishes nothing and lifts nothing: the live
     // router keeps every park and placeholder mark it had.
+    let known = (!probes_every_login).then(|| live.known_pool_members(&after));
     if rebuilds
-        && rebuild_router_for_seat_change(current_config, secrets, router_swap, &before, &after)
-            .await
+        && rebuild_router_for_seat_change(
+            current_config,
+            secrets,
+            router_swap,
+            known,
+            &before,
+            &after,
+        )
+        .await
     {
         lift_changed_seat_parks(router_swap, &changed_seats);
     }
+}
+
+/// The accounts `router` holds as placeholder seats whose stored token can
+/// serve as it is. Reads the store's cache only: no token call.
+async fn ready_placeholders(
+    store: &OAuthStore,
+    router: &Router,
+) -> std::collections::BTreeSet<String> {
+    let mut ready = std::collections::BTreeSet::new();
+    for account in router.placeholder_accounts() {
+        if matches!(
+            store.peek_access_token(account).await,
+            PeekedAccessToken::Ready(_)
+        ) {
+            ready.insert(account.to_string());
+        }
+    }
+    ready
 }
 
 /// Lift the parks of the OAuth seats a credentials reload changed, on the
@@ -590,21 +629,24 @@ fn log_lifted_parks(resets: &[routectl_router::runtime_state::AccountReset], sou
 }
 
 /// Rebuild the live Router from the unchanged config after a seat-set
-/// change, a changed placeholder seat or a changed login a failed model waits
+/// change, a changed or newly usable placeholder seat or a changed login a failed model waits
 /// on (whose key set can be unchanged, so
 /// the lines say which with `seat_set_changed`), preserving per-seat runtime
 /// state and honoring the disk-first-keep-old invariant on a build failure. The config is not
 /// re-read (it is unchanged); re-running the startup validators on it is
 /// harmless. Split out of `handle_credentials_reload` to keep that function
-/// under the size ceiling. Returns whether the rebuilt router was published.
+/// under the size ceiling. The pool members in `known` are taken over from
+/// the live Router without reading their logins. Returns whether the rebuilt router was published.
 async fn rebuild_router_for_seat_change(
     current_config: &Arc<Config>,
     secrets: Arc<dyn SecretStore>,
     router_swap: &Arc<ArcSwap<Router>>,
+    known: Option<KnownPoolMembers>,
     before: &std::collections::BTreeSet<String>,
     after: &std::collections::BTreeSet<String>,
 ) -> bool {
-    let mut new_router = match build_router_from_config(current_config.clone(), secrets).await {
+    let built = build_router_with_known_members(current_config.clone(), secrets, known).await;
+    let mut new_router = match built {
         Ok(r) => r,
         Err(e) => {
             tracing::warn!(
@@ -625,6 +667,7 @@ async fn rebuild_router_for_seat_change(
     new_router.carry_over_calibration_from(&router_swap.load_full());
     new_router.carry_over_quota_from(&router_swap.load_full());
     new_router.carry_over_metrics_from(&router_swap.load_full());
+    new_router.carry_over_ready_placeholders_from(&router_swap.load_full());
     // After the pins are shared and the counters are: this reconciles the
     // pins against the new pool membership and counts each re-pick.
     new_router.carry_over_pool_state_from(&router_swap.load_full());

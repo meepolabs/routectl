@@ -368,6 +368,10 @@ pub(crate) mod problems_order_tests;
 mod placeholder_seat_daemon_tests;
 
 #[cfg(test)]
+#[path = "offline_start_daemon_tests.rs"]
+mod offline_start_daemon_tests;
+
+#[cfg(test)]
 #[path = "observation_lifecycle_daemon_tests.rs"]
 mod observation_lifecycle_daemon_tests;
 

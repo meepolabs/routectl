@@ -85,7 +85,7 @@ impl CompositeStore {
 
     /// Build a CompositeStore from an already-constructed memory store
     /// + OAuth store. The common construction path.
-    const fn with_oauth(fallback: MemoryStore, oauth: OAuthStore) -> Self {
+    pub(super) const fn with_oauth(fallback: MemoryStore, oauth: OAuthStore) -> Self {
         Self {
             oauth: Some(oauth),
             fallback,

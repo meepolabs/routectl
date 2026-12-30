@@ -23,6 +23,7 @@ use routectl_core::{EligibilityReason, Error, UpstreamReason, sanitize_for_log};
 use super::Router;
 use super::runtime_gate::ProbeSlotGuard;
 use crate::config::Config;
+use crate::pool_build::KnownPoolMembers;
 use crate::runtime_state::{
     AccountCredential, AccountReset, MarkOutcome, RefreshSettlement, SuccessSettlement, Unusable,
     UnusableCause,
@@ -560,6 +561,70 @@ impl Router {
             .collect()
     }
 
+    /// Record `ready`, every placeholder account whose stored token can serve
+    /// at this credentials reload, and return whether one of them could not at
+    /// the reload before. An account left out may ask again later. One marked
+    /// `revoked` is left out whatever time its token has left.
+    #[must_use]
+    pub fn note_ready_placeholders(&self, mut ready: BTreeSet<String>) -> bool {
+        ready.retain(|account| {
+            let mark = self
+                .account_record(Some(account))
+                .and_then(|r| r.unusable());
+            mark.is_none_or(|mark| mark.cause != UnusableCause::Revoked)
+        });
+        let mut noted = self.ready_placeholder_accounts.lock();
+        let has_new = !ready.is_subset(&noted);
+        *noted = ready;
+        has_new
+    }
+
+    /// Carry [`Self::note_ready_placeholders`]' record across a rebuild a
+    /// credentials reload asked for: a login that stays a placeholder with a
+    /// usable token would otherwise ask again at every reload. A config
+    /// reload does not carry it.
+    pub fn carry_over_ready_placeholders_from(&mut self, previous: &Self) {
+        let noted = previous.ready_placeholder_accounts.lock().clone();
+        *self.ready_placeholder_accounts.get_mut() = noted;
+    }
+
+    /// Every pool member a rebuild on behalf of the logins
+    /// [`Self::note_ready_placeholders`] recorded takes over unprobed: all but
+    /// those logins, and all but a login missing from `stored`, the accounts
+    /// with a stored record. This Router can hold such a login as built when
+    /// the rebuild for its logout failed. Probing either makes no token call.
+    #[must_use]
+    pub fn known_pool_members(&self, stored: &BTreeSet<String>) -> KnownPoolMembers {
+        let ready = self.ready_placeholder_accounts.lock();
+        let mut known = KnownPoolMembers::new();
+        for report in &self.pool_reports {
+            let model = report
+                .models
+                .iter()
+                .find_map(|m| self.resolved_models.get(m));
+            for seat in model.and_then(|m| m.seats.as_deref()).unwrap_or_default() {
+                let placeholder = report
+                    .placeholders
+                    .iter()
+                    .find(|placeholder| placeholder.member == seat.provider_name);
+                let is_ready =
+                    placeholder.is_some() && seat.account().is_some_and(|a| ready.contains(a));
+                let is_stored = seat.account().is_some_and(|a| stored.contains(a));
+                if is_ready || !is_stored {
+                    continue;
+                }
+                let key = (report.pool.clone(), seat.provider_name.clone());
+                known.insert(key, placeholder.map(|placeholder| placeholder.cause));
+            }
+        }
+        known
+    }
+
+    /// Record the members this Router's build took over unprobed.
+    pub fn install_known_pool_members(&mut self, known: Option<Arc<KnownPoolMembers>>) {
+        self.known_pool_members = known;
+    }
+
     /// Reset every account the outgoing Router held as a placeholder seat
     /// that this Router builds a target on and holds no placeholder on, while
     /// its record still holds the mark recorded at carry-over. Called at a
@@ -573,7 +638,12 @@ impl Router {
         let readmitted: Vec<CarriedPlaceholder> = carried
             .into_iter()
             .filter(|carried| {
-                !self.is_placeholder_account(&carried.account)
+                let may_reset = self.known_pool_members.is_none()
+                    || carried
+                        .unusable
+                        .is_some_and(|mark| mark.cause != UnusableCause::Revoked);
+                may_reset
+                    && !self.is_placeholder_account(&carried.account)
                     && self.has_built_target_on_account(&carried.account)
             })
             .collect();

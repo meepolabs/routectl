@@ -1,12 +1,17 @@
 //! A reload that publishes a router in which a seat the live router held as a
 //! placeholder is built readmits that seat at its commit point, whatever the
 //! reload changed: the build mark lapses even when the seat's `[providers]`
-//! entry and its stored credential are as they were.
+//! entry and its stored credential are as they were. A placeholder whose token
+//! routectl renewed itself asks for that rebuild once, however many reloads
+//! follow.
 
 use super::*;
+use crate::server::router_build::test_build_options;
+use crate::server::seat_driver::{RefreshFailures, RefreshJob, SeatJob as _, managed_seats, sweep};
 use routectl_auth::oauth::testing::{ScriptedRefresh, ScriptedRefreshFlow};
 use routectl_router::runtime_state::UnusableCause;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::sync::atomic::AtomicU64;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const KEY_ENV: &str = "ROUTECTL_PLACEHOLDER_LAPSE_TEST_KEY";
 
@@ -46,8 +51,7 @@ impl Rig {
         Self::over(dir, config_text, creds, oauth, Arc::new(composite)).await
     }
 
-    /// The rig over a store whose refreshes `flow` answers, the store
-    /// doubling as the secrets the build probes. The caller has written the
+    /// The rig over a store whose refreshes `flow` answers. The caller has written the
     /// credentials file.
     async fn scripted(dir: &Path, config_text: &str, flow: Arc<ScriptedRefreshFlow>) -> Self {
         let creds = dir.join("routectl").join("credentials.json");
@@ -56,7 +60,10 @@ impl Rig {
                 .await
                 .expect("open the scripted credentials store"),
         );
-        let secrets: Arc<dyn SecretStore> = Arc::new((*oauth).clone());
+        let secrets: Arc<dyn SecretStore> = Arc::new(CompositeStore::with_oauth(
+            MemoryStore::new(),
+            (*oauth).clone(),
+        ));
         Self::over(dir, config_text, creds, oauth, secrets).await
     }
 
@@ -301,4 +308,704 @@ fn expire_seat_a(creds: &Path, now: u64) {
         serde_json::to_vec_pretty(&doc).expect("serialize creds"),
     )
     .expect("write creds");
+}
+
+/// Rewrite one stored login: a new access token, expiring at `expires_at`.
+fn rewrite_login(creds: &Path, seat: &str, token: &str, expires_at: u64) {
+    let mut doc: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(creds).expect("read creds")).expect("parse creds");
+    doc["providers"][seat]["access_token"] = token.into();
+    doc["providers"][seat]["expires_at_unix"] = expires_at.into();
+    std::fs::write(creds, doc.to_string()).expect("write creds");
+}
+
+/// A rig that started while the token endpoint failed: seat `a`'s token has
+/// expired and seat `a` is a placeholder, seat `b` is built.
+struct OfflineStart {
+    rig: Rig,
+    flow: Arc<ScriptedRefreshFlow>,
+    now: u64,
+    /// The refresh-pause clock of [`Self::end_refresh_pauses`].
+    clock: AtomicU64,
+}
+
+impl OfflineStart {
+    async fn new(dir: &Path, config_text: &str, script: ScriptedRefresh) -> Self {
+        Self::with_logins(dir, config_text, script, |_, _| {}).await
+    }
+
+    /// [`Self::new`], after `edit` changed the stored logins. It gets the
+    /// file and the time now.
+    async fn with_logins(
+        dir: &Path,
+        config_text: &str,
+        script: ScriptedRefresh,
+        edit: impl FnOnce(&Path, u64),
+    ) -> Self {
+        let creds = dir.join("routectl").join("credentials.json");
+        let now = routectl_auth::oauth::unix_now();
+        write_pool_credentials_at(&creds, &[("anthropic#b", "tok-b")], now);
+        expire_seat_a(&creds, now);
+        edit(&creds, now);
+        let flow = Arc::new(ScriptedRefreshFlow::new(script));
+        let rig = Rig::scripted(dir, config_text, Arc::clone(&flow)).await;
+        assert_eq!(
+            rig.seat("claude#seat_a"),
+            (Some(UnusableCause::Unreadable), false),
+            "premise: seat a is a placeholder"
+        );
+        let clock = AtomicU64::new(now + 10_000);
+        Self {
+            rig,
+            flow,
+            now,
+            clock,
+        }
+    }
+
+    /// The token endpoint works again and the background refresh renews
+    /// `seat`, writing the credentials file itself.
+    async fn renew(&self, label: &str) {
+        self.flow
+            .set_script(ScriptedRefresh::Mint(format!("tok-{label}-renewed")));
+        self.rig.oauth.set_cooldown_clock_for_tests(self.now + 3600);
+        let outcome = self
+            .rig
+            .oauth
+            .refresh_if_due("anthropic", Some(label))
+            .await;
+        assert_eq!(
+            outcome,
+            routectl_auth::RefreshOutcome::Refreshed,
+            "premise: the login is renewed"
+        );
+    }
+
+    fn end_refresh_pauses(&self) {
+        let now = self.clock.fetch_add(3600, Ordering::SeqCst);
+        self.rig.oauth.set_cooldown_clock_for_tests(now);
+    }
+
+    fn job(&self) -> RefreshJob {
+        RefreshJob::new(self.rig.oauth.clone(), Arc::new(RefreshFailures::default()))
+    }
+
+    /// The background refresh of one login, answered with `script`.
+    async fn refresh_in_background(&self, account: &str, script: ScriptedRefresh) {
+        self.end_refresh_pauses();
+        self.flow.set_script(script);
+        let router = self.rig.swap.load_full();
+        let seat = managed_seats(&router.config)
+            .into_iter()
+            .find(|seat| seat.account == account)
+            .expect("a managed login");
+        let job = self.job();
+        let generation = router.acquire_credential_generation(account);
+        let outcome = job.run(&seat).await;
+        job.apply(&router, &seat, generation, outcome);
+    }
+
+    /// One sweep of the background refresh over every login, then the reload
+    /// its writes ask for.
+    async fn sweep_and_reload(&self) {
+        self.end_refresh_pauses();
+        sweep(&self.job(), &self.rig.swap.load_full()).await;
+        self.rig.reload_credentials().await;
+    }
+
+    /// How long before `at` the seat was marked, if it is.
+    fn marked_before(&self, state_key: &str, at: Instant) -> Option<Duration> {
+        let targets = self.rig.swap.load().status_targets(at);
+        let seat = targets.into_iter().find(|t| t.state_key == state_key);
+        let mark = seat.expect("a status target").gate.credential_unusable;
+        mark.map(|mark| mark.since_elapsed)
+    }
+
+    /// Run a credentials reload, returning how many router builds it tried
+    /// that failed.
+    async fn failed_rebuilds_of_a_reload(&self) -> usize {
+        let ((), events) =
+            routectl_testkit::with_capture(Box::pin(self.rig.reload_credentials())).await;
+        events
+            .iter()
+            .filter(|event| {
+                event
+                    .message
+                    .contains("needed a router rebuild, but it failed")
+            })
+            .count()
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_renewed_placeholder_whose_rebuild_fails_is_tried_once_however_many_reloads_follow() {
+    // The second row's sibling is due again at every reload, like a login
+    // whose tokens never outlive the refresh lead: this rebuild leaves it be.
+    for (case, sibling_is_always_due) in [("sibling not due", false), ("sibling always due", true)]
+    {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", dir.path());
+        let key = ScopedEnv::set(KEY_ENV, "test-key");
+        let start = OfflineStart::new(
+            dir.path(),
+            &oauth_pool_config_text(),
+            ScriptedRefresh::Transient,
+        )
+        .await;
+        drop(key);
+        start.renew("a").await;
+        let posts = start.flow.post_count();
+
+        // Act
+        let mut failed_rebuilds = 0;
+        for reload in 0..4 {
+            if sibling_is_always_due {
+                let token = format!("tok-b-{reload}");
+                rewrite_login(&start.rig.creds, "anthropic#b", &token, start.now + 60);
+            }
+            failed_rebuilds += start.failed_rebuilds_of_a_reload().await;
+        }
+
+        // Assert
+        assert_eq!(failed_rebuilds, 1, "{case}");
+        assert_eq!(start.flow.post_count(), posts, "{case}: no token call");
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_placeholder_tried_in_vain_is_tried_again_once_its_changed_record_is_renewed() {
+    // Arrange: the first try fails, then another process stores an expired
+    // record for seat a, which cannot be refreshed either.
+    let dir = tempfile::tempdir().unwrap();
+    let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", dir.path());
+    let key = ScopedEnv::set(KEY_ENV, "test-key");
+    let start = OfflineStart::new(
+        dir.path(),
+        &oauth_pool_config_text(),
+        ScriptedRefresh::Transient,
+    )
+    .await;
+    drop(key);
+    start.renew("a").await;
+    assert_eq!(start.failed_rebuilds_of_a_reload().await, 1, "premise");
+    start.flow.set_script(ScriptedRefresh::Transient);
+    rewrite_login(
+        &start.rig.creds,
+        "anthropic#a",
+        "tok-a-other",
+        start.now - 60,
+    );
+    assert_eq!(
+        start.failed_rebuilds_of_a_reload().await,
+        1,
+        "premise: a changed record is tried whatever its token"
+    );
+    let _key = ScopedEnv::set(KEY_ENV, "test-key");
+    start
+        .rig
+        .oauth
+        .set_cooldown_clock_for_tests(start.now + 7200);
+    start
+        .flow
+        .set_script(ScriptedRefresh::Mint("tok-a-2".into()));
+    let renewed = start.rig.oauth.refresh_if_due("anthropic", Some("a")).await;
+    assert_eq!(renewed, routectl_auth::RefreshOutcome::Refreshed, "premise");
+
+    // Act
+    start.rig.reload_credentials().await;
+
+    // Assert
+    assert_eq!(start.rig.seat("claude#seat_a"), (None, true));
+}
+
+/// Refuses a build's read of one login, whatever the store holds for it.
+struct RefusesOneLogin {
+    store: Arc<dyn SecretStore>,
+    refused: routectl_auth::SecretRef,
+}
+
+#[async_trait::async_trait]
+impl SecretStore for RefusesOneLogin {
+    async fn get(&self, r: &routectl_auth::SecretRef) -> routectl_core::Result<String> {
+        self.store.get(r).await
+    }
+    async fn set(&self, r: &routectl_auth::SecretRef, v: &str) -> routectl_core::Result<()> {
+        self.store.set(r, v).await
+    }
+    async fn delete(&self, r: &routectl_auth::SecretRef) -> routectl_core::Result<()> {
+        self.store.delete(r).await
+    }
+    async fn probe_credential(
+        &self,
+        r: &routectl_auth::SecretRef,
+    ) -> Result<(), routectl_auth::CredentialProbeFailure> {
+        if *r == self.refused {
+            return Err(routectl_auth::CredentialProbeFailure::Unreadable);
+        }
+        self.store.probe_credential(r).await
+    }
+}
+
+/// The reload and the build it asks for each read the login. The double
+/// stands for a login that changes between the two reads: its token falls due
+/// and cannot be renewed at the build, and is usable again by the next reload.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_login_that_stays_a_placeholder_with_a_usable_token_rebuilds_the_router_once() {
+    // Arrange
+    let dir = tempfile::tempdir().unwrap();
+    let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", dir.path());
+    let mut start = OfflineStart::new(
+        dir.path(),
+        &pool_only_config_text(),
+        ScriptedRefresh::Transient,
+    )
+    .await;
+    start.renew("a").await;
+    start.rig.secrets = Arc::new(RefusesOneLogin {
+        store: start.rig.secrets.clone(),
+        refused: routectl_auth::SecretRef::parse("oauth://anthropic#a").expect("a login ref"),
+    });
+
+    // Act
+    let mut published = Vec::new();
+    let mut live = start.rig.swap.load_full();
+    for _ in 0..4 {
+        start.rig.reload_credentials().await;
+        let next = start.rig.swap.load_full();
+        published.push(!Arc::ptr_eq(&live, &next));
+        live = next;
+    }
+
+    // Assert
+    assert!(live.is_placeholder_account("anthropic#a"));
+    assert!(
+        matches!(
+            start.rig.oauth.peek_access_token("anthropic#a").await,
+            routectl_auth::PeekedAccessToken::Ready(_)
+        ),
+        "premise: the stored token is usable"
+    );
+    assert_eq!(published, [true, false, false, false]);
+}
+
+/// The reload here is the one the renewal of seat `b`, which was built,
+/// triggers.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_routine_renewal_rebuilds_nothing_beside_a_placeholder_without_a_usable_token() {
+    for (case, script, is_stored, cause) in [
+        (
+            "endpoint still failing",
+            ScriptedRefresh::Transient,
+            true,
+            UnusableCause::Unreadable,
+        ),
+        (
+            "refused for good",
+            ScriptedRefresh::RefreshExpired,
+            true,
+            UnusableCause::Unreadable,
+        ),
+        (
+            "not logged in",
+            ScriptedRefresh::Transient,
+            false,
+            UnusableCause::NotLoggedIn,
+        ),
+    ] {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", dir.path());
+        let start = OfflineStart::new(dir.path(), &pool_only_config_text(), script).await;
+        if !is_stored {
+            write_pool_credentials_at(&start.rig.creds, &[("anthropic#b", "tok-b")], start.now);
+            start.rig.reload_credentials().await;
+        }
+        let live = start.rig.swap.load_full();
+        rewrite_login(&start.rig.creds, "anthropic#b", "tok-b-due", start.now + 60);
+        start.rig.reload_credentials().await;
+        start.renew("b").await;
+
+        // Act
+        start.rig.reload_credentials().await;
+
+        // Assert
+        assert!(Arc::ptr_eq(&live, &start.rig.swap.load_full()), "{case}");
+        assert_eq!(
+            start.rig.seat("claude#seat_a"),
+            (Some(cause), false),
+            "{case}"
+        );
+        assert_eq!(start.rig.seat("claude#seat_b"), (None, true), "{case}");
+    }
+}
+
+/// How login b, the renewed login's pool sibling, stood before the reload.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LoginB {
+    /// Expired at the start, so a placeholder.
+    Out,
+    /// In service, with 200 s left on its token.
+    Serving,
+}
+
+type Seat = (Option<UnusableCause>, bool);
+
+/// Login b's seat and token calls right after the reload that readmits login
+/// a, and after three background sweeps more.
+#[tokio::test]
+#[serial_test::serial]
+async fn readmitting_a_renewed_login_leaves_its_sibling_and_its_token_calls_alone() {
+    let refused: Seat = (Some(UnusableCause::Revoked), false);
+    let failing: Seat = (Some(UnusableCause::Expired), false);
+    let in_service: Seat = (None, true);
+    let rows = [
+        (
+            "refused for good before",
+            LoginB::Out,
+            ScriptedRefresh::RefreshExpired,
+            [(refused, 0), (refused, 0)],
+        ),
+        (
+            "still failing",
+            LoginB::Out,
+            ScriptedRefresh::Transient,
+            [(failing, 0), (failing, 3)],
+        ),
+        (
+            "serving, then refused for good",
+            LoginB::Serving,
+            ScriptedRefresh::RefreshExpired,
+            [(in_service, 0), (refused, 1)],
+        ),
+        (
+            "serving, then failing",
+            LoginB::Serving,
+            ScriptedRefresh::TokenEndpoint(503),
+            [(in_service, 0), (in_service, 3)],
+        ),
+    ];
+    let mut mismatches = Vec::new();
+    for (case, login_b, script, expected) in rows {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", dir.path());
+        let start = OfflineStart::with_logins(
+            dir.path(),
+            &pool_only_config_text(),
+            ScriptedRefresh::Transient,
+            |creds, now| {
+                if login_b == LoginB::Out {
+                    rewrite_login(creds, "anthropic#b", "tok-b-expired", now - 60);
+                }
+            },
+        )
+        .await;
+        match login_b {
+            LoginB::Out => {
+                start
+                    .refresh_in_background("anthropic#b", script.clone())
+                    .await;
+            }
+            LoginB::Serving => {
+                let expires_at = start.now + 200;
+                rewrite_login(&start.rig.creds, "anthropic#b", "tok-b-due", expires_at);
+                start.rig.reload_credentials().await;
+            }
+        }
+        let renewed = ScriptedRefresh::Mint("tok-a-renewed".into());
+        start.refresh_in_background("anthropic#a", renewed).await;
+        start.flow.set_script(script);
+        let at = Instant::now();
+        let marked_before = start.marked_before("claude#seat_b", at);
+        let posts = start.flow.post_count();
+        let login_b_now = || {
+            let calls = start.flow.post_count() - posts;
+            (start.rig.seat("claude#seat_b"), calls)
+        };
+
+        // Act
+        start.rig.reload_credentials().await;
+        let after_the_reload = login_b_now();
+        let marked_after = start.marked_before("claude#seat_b", at);
+        for _ in 0..3 {
+            start.sweep_and_reload().await;
+        }
+
+        // Assert
+        let seat_a = start.rig.seat("claude#seat_a");
+        let login_b = [after_the_reload, login_b_now()];
+        let is_mark_kept = marked_after == marked_before;
+        if (seat_a, login_b, is_mark_kept) != (in_service, expected, true) {
+            mismatches.push(format!(
+                "{case}: login a {seat_a:?}, login b {login_b:?}, mark kept {is_mark_kept}"
+            ));
+        }
+    }
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
+/// Each reload below also finds login a renewed. What else changed asks for a
+/// rebuild that reads every login, which brings the expired login b back.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_rebuild_something_else_asked_for_reads_every_login_beside_a_renewed_one() {
+    type Change = fn(&Path, u64);
+    let rows: [(&str, Change); 3] = [
+        ("a login is added", |creds, now| {
+            store_codex_login(creds, "codex#new", now, None);
+        }),
+        ("login b's record changes", |creds, now| {
+            rewrite_login(creds, "anthropic#b", "tok-b-other", now - 30);
+        }),
+        ("a model that failed to load waits on it", |creds, now| {
+            store_codex_login(creds, "codex", now, Some("acct-synthetic"));
+        }),
+    ];
+    let text = pool_only_config_text()
+        + "\n[providers.codex-one]\nformat = \"openai-responses\"\n\
+           base_url = \"https://chatgpt.com/backend-api/codex\"\n\
+           credential = \"oauth://codex\"\nauth = \"bearer\"\n\n\
+           [models.failed]\nprovider = \"codex-one\"\nupstream = \"gpt-5\"\n";
+    for (case, change) in rows {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", dir.path());
+        let options = routectl_router::BuildOptions::new()
+            .with_mint_installation_id(false)
+            .with_persist_cookie_jar(false);
+        let seat_b = Box::pin(test_build_options::OPTIONS.scope(options, async {
+            let start = OfflineStart::with_logins(
+                dir.path(),
+                &text,
+                ScriptedRefresh::Transient,
+                |creds, now| {
+                    rewrite_login(creds, "anthropic#b", "tok-b-expired", now - 60);
+                    store_codex_login(creds, "codex", now, None);
+                },
+            )
+            .await;
+            assert_eq!(start.rig.swap.load().load_failures().len(), 1, "{case}");
+            let minting = ScriptedRefresh::Mint("tok-renewed".into());
+            start.refresh_in_background("anthropic#a", minting).await;
+            change(&start.rig.creds, start.now);
+
+            // Act
+            start.rig.reload_credentials().await;
+            start.rig.seat("claude#seat_b")
+        }))
+        .await;
+
+        // Assert
+        assert_eq!(seat_b, (None, true), "{case}");
+    }
+}
+
+/// Store a login of the codex provider, far from expiry.
+fn store_codex_login(creds: &Path, seat: &str, now: u64, account_id: Option<&str>) {
+    let mut doc: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(creds).expect("read creds")).expect("parse creds");
+    let mut login = doc["providers"]["anthropic#b"].clone();
+    login["expires_at_unix"] = (now + 7200).into();
+    login["account"]["account_id"] = account_id.into();
+    doc["providers"][seat] = login;
+    std::fs::write(creds, doc.to_string()).expect("write creds");
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_revoked_login_stays_out_whatever_its_token_until_a_new_record_or_a_config_reload() {
+    for has_new_record in [true, false] {
+        // Arrange: login a is renewed, then refused before the reload runs.
+        let dir = tempfile::tempdir().unwrap();
+        let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", dir.path());
+        let start = OfflineStart::new(
+            dir.path(),
+            &pool_only_config_text(),
+            ScriptedRefresh::Transient,
+        )
+        .await;
+        start.renew("a").await;
+        let live = start.rig.swap.load_full();
+        live.mark_credential_unusable("anthropic#a", UnusableCause::Revoked, None);
+
+        // Act
+        start.rig.reload_credentials().await;
+        let is_rebuilt = !Arc::ptr_eq(&live, &start.rig.swap.load_full());
+        let refused = start.rig.seat("claude#seat_a");
+        if has_new_record {
+            let expires_at = start.now + 3600;
+            rewrite_login(&start.rig.creds, "anthropic#a", "tok-a-new", expires_at);
+            start.rig.reload_credentials().await;
+        } else {
+            assert_eq!(start.rig.sighup().await, Ok(()));
+        }
+
+        // Assert
+        let case = format!("new record: {has_new_record}");
+        assert!(!is_rebuilt, "{case}");
+        assert_eq!(refused, (Some(UnusableCause::Revoked), false), "{case}");
+        assert_eq!(start.rig.seat("claude#seat_a"), (None, true), "{case}");
+    }
+}
+
+/// [`oauth_pool_config_text`] on two logins of the codex provider, whose
+/// entries cannot be built without a stored account id.
+fn codex_pool_config_text() -> String {
+    oauth_pool_config_text()
+        .replace("anthropic-messages", "openai-responses")
+        .replace(
+            "https://api.anthropic.com",
+            "https://chatgpt.com/backend-api/codex",
+        )
+        .replace("oauth://anthropic#", "oauth://codex#")
+}
+
+/// Edit the stored logins at `creds`.
+fn edit_logins(creds: &Path, edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>)) {
+    let mut doc: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(creds).expect("read creds")).expect("parse creds");
+    edit(doc["providers"].as_object_mut().expect("a providers table"));
+    std::fs::write(creds, doc.to_string()).expect("write creds");
+}
+
+/// The rebuild for the logout fails, so the live router still holds login b as
+/// it was when login a is renewed.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_renewed_login_comes_back_beside_one_logged_out_while_an_earlier_rebuild_failed() {
+    let in_service = (None, true);
+    let rows = [
+        ("built", 3600, in_service),
+        (
+            "a placeholder",
+            -60,
+            (Some(UnusableCause::Unreadable), false),
+        ),
+    ];
+    for (case, seconds_left, login_b_before) in rows {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", dir.path());
+        let options = routectl_router::BuildOptions::new()
+            .with_mint_installation_id(false)
+            .with_persist_cookie_jar(false);
+        let outcome = Box::pin(test_build_options::OPTIONS.scope(options, async {
+            let key = ScopedEnv::set(KEY_ENV, "test-key");
+            let start = OfflineStart::with_logins(
+                dir.path(),
+                &codex_pool_config_text(),
+                ScriptedRefresh::Transient,
+                |creds, now| {
+                    edit_logins(creds, |logins| {
+                        for label in ["a", "b"] {
+                            let mut login = logins
+                                .remove(&format!("anthropic#{label}"))
+                                .expect("a stored login");
+                            login["account"]["account_id"] = "acct-synthetic".into();
+                            logins.insert(format!("codex#{label}"), login);
+                        }
+                        logins["codex#b"]["expires_at_unix"] =
+                            now.saturating_add_signed(seconds_left).into();
+                    });
+                },
+            )
+            .await;
+            drop(key);
+            edit_logins(&start.rig.creds, |logins| {
+                assert!(logins.remove("codex#b").is_some());
+            });
+            assert_eq!(start.failed_rebuilds_of_a_reload().await, 1, "{case}");
+            assert_eq!(start.rig.seat("claude#seat_b"), login_b_before, "{case}");
+            let _key = ScopedEnv::set(KEY_ENV, "test-key");
+            let renewed =
+                ScriptedRefresh::MintWithAccount("tok-a-renewed".into(), "acct-synthetic".into());
+            start.refresh_in_background("codex#a", renewed).await;
+            let posts = start.flow.post_count();
+
+            // Act
+            start.rig.reload_credentials().await;
+
+            (
+                start.rig.seat("claude#seat_a"),
+                start.rig.seat("claude#seat_b"),
+                start.flow.post_count() - posts,
+            )
+        }))
+        .await;
+
+        // Assert
+        let logged_out = (Some(UnusableCause::NotLoggedIn), false);
+        assert_eq!(outcome, (in_service, logged_out, 0), "{case}");
+    }
+}
+
+/// Marks both pool logins of `swap` revoked when a build reads one of them.
+struct RevokesDuringTheBuild {
+    store: Arc<dyn SecretStore>,
+    swap: Arc<ArcSwap<Router>>,
+}
+
+#[async_trait::async_trait]
+impl SecretStore for RevokesDuringTheBuild {
+    async fn get(&self, r: &routectl_auth::SecretRef) -> routectl_core::Result<String> {
+        self.store.get(r).await
+    }
+    async fn set(&self, r: &routectl_auth::SecretRef, v: &str) -> routectl_core::Result<()> {
+        self.store.set(r, v).await
+    }
+    async fn delete(&self, r: &routectl_auth::SecretRef) -> routectl_core::Result<()> {
+        self.store.delete(r).await
+    }
+    async fn probe_credential(
+        &self,
+        r: &routectl_auth::SecretRef,
+    ) -> Result<(), routectl_auth::CredentialProbeFailure> {
+        for account in ["anthropic#a", "anthropic#b"] {
+            self.swap
+                .load()
+                .mark_credential_unusable(account, UnusableCause::Revoked, None);
+        }
+        self.store.probe_credential(r).await
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_revoked_mark_set_while_a_renewed_login_is_rebuilt_survives_the_commit() {
+    // Arrange: both logins are out, and login a is renewed.
+    let dir = tempfile::tempdir().unwrap();
+    let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", dir.path());
+    let mut start = OfflineStart::with_logins(
+        dir.path(),
+        &pool_only_config_text(),
+        ScriptedRefresh::Transient,
+        |creds, now| rewrite_login(creds, "anthropic#b", "tok-b-expired", now - 60),
+    )
+    .await;
+    start.renew("a").await;
+    start.rig.secrets = Arc::new(RevokesDuringTheBuild {
+        store: start.rig.secrets.clone(),
+        swap: start.rig.swap.clone(),
+    });
+
+    // Act
+    start.rig.reload_credentials().await;
+
+    // Assert
+    assert!(
+        !start.rig.swap.load().is_placeholder_account("anthropic#a"),
+        "premise: login a was built"
+    );
+    for (login, seat) in [("renewed", "claude#seat_a"), ("kept", "claude#seat_b")] {
+        assert_eq!(
+            start.rig.seat(seat),
+            (Some(UnusableCause::Revoked), false),
+            "{login}"
+        );
+    }
 }

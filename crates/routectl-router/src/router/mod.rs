@@ -226,6 +226,13 @@ pub struct Router {
     /// takes the list and resets each account this Router builds a target
     /// on, unless it was marked again since.
     carried_placeholder_accounts: Mutex<Vec<credential_park::CarriedPlaceholder>>,
+    /// The placeholder accounts whose stored token could serve at the last
+    /// credentials reload ([`Self::note_ready_placeholders`]), so each asks
+    /// for one rebuild and not one per reload.
+    ready_placeholder_accounts: Mutex<std::collections::BTreeSet<String>>,
+    /// The members this Router was built with unprobed; `None` when its build
+    /// probed every member. See [`Self::commit_carried_state`].
+    known_pool_members: Option<Arc<crate::pool_build::KnownPoolMembers>>,
     /// Every credential account's park and generation (see
     /// `credential_park`). One map for the router rather than a field per
     /// `state` slot, so a park observed through one model refuses every model
@@ -2051,6 +2058,8 @@ impl Router {
             carried_state_keys: Vec::new(),
             carried_models_with_changed_limits: Mutex::new(Vec::new()),
             carried_placeholder_accounts: Mutex::new(Vec::new()),
+            ready_placeholder_accounts: Mutex::default(),
+            known_pool_members: None,
             credential_accounts: Arc::default(),
             resolved_models: BTreeMap::new(),
             alias_glob_index,
@@ -2319,6 +2328,12 @@ impl Router {
     /// phase and bucket at once; a request still in flight on the outgoing
     /// Router settles under the new values too. The request-limit counts of a
     /// model start over when the limits it runs under changed.
+    ///
+    /// A Router built from known members ([`Self::known_pool_members`]) learned
+    /// nothing about them, so their marks stay as they are. It readmits a login
+    /// because its stored token became usable, which is no evidence against a
+    /// `revoked` mark or a park set since: only a login still under another
+    /// mark is reset.
     ///
     /// Separate from the carry-over because both writes reach the outgoing
     /// Router's live state: a reload that can still fail or be abandoned
@@ -3162,12 +3177,21 @@ impl Router {
     }
 
     /// Mark every placeholder seat's account unusable with its build cause,
-    /// unconditionally, logging each account that was not already unusable
-    /// for that cause. Idempotent: a re-mark with the same cause keeps the
+    /// unconditionally unless the build took the seat over as known, logging
+    /// each account that was not already unusable for that cause. Idempotent: a re-mark with the same cause keeps the
     /// original `since` and logs nothing.
     fn mark_placeholder_accounts(&self) {
-        for (account, cause) in self.placeholder_marks() {
-            self.mark_credential_unusable(&account, cause, None);
+        for report in &self.pool_reports {
+            for placeholder in &report.placeholders {
+                let is_known = self.known_pool_members.as_deref().is_some_and(|known| {
+                    known.contains_key(&(report.pool.clone(), placeholder.member.clone()))
+                });
+                if let Some(account) = placeholder.account.as_deref()
+                    && !is_known
+                {
+                    self.mark_credential_unusable(account, placeholder.cause, None);
+                }
+            }
         }
     }
 

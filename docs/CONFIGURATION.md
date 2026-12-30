@@ -8087,7 +8087,21 @@ unchanged; every other seat keeps its breaker, rate and park state
 across that rebuild, and a seat still not logged in keeps its mark.
 routectl's own token refresh writes the rotated record and then updates
 its in-memory copy to match, so the reload that write triggers sees no
-changed seat and does not rebuild.
+changed seat and does not rebuild for a seat that was built.
+
+A seat kept as a placeholder because its token had expired and could not be
+refreshed at startup, for instance on a machine that starts before its
+network is up, comes back on its own: once the
+[background refresh](#background-refresh-of-managed-logins) has renewed the
+token, the reload that write triggers rebuilds the router for it. While the
+token stays usable this is tried once, not at every reload; if that rebuild
+fails, the log says why, and a config reload (`SIGHUP` runs one) or a new
+login tries again. It leaves every other pool login as it is, but reads
+`env://` and `file://` keys again, so a model whose key cannot be read at
+that moment is dropped until the next config reload. A new token that is already within 5
+minutes of its expiry does not trigger it. The reload needs the file watch:
+when the watch could not be set up (a WARN at startup says so), send
+`SIGHUP` or restart.
 
 **Seat selection.** `seat_selection` takes effect only when a pool
 resolves to more than one usable member; with one member there is nothing

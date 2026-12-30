@@ -175,15 +175,15 @@ pub(crate) struct DaemonTestSeams {
     /// The real signal path is covered against the real binary in a child process
     /// (`tests/serve_shutdown.rs`).
     pub(crate) shutdown: Option<tokio::sync::oneshot::Receiver<()>>,
-    /// Opens the routectl-managed credential store at THIS file instead of the
-    /// default location, when no store is injected.
+    /// The routectl-managed credential store the daemon runs on, in place of the
+    /// one at the default location, when no resolver is injected.
     ///
-    /// The store is then the production one in every other respect (its OAuth
-    /// arm drives the credentials watcher and both background drivers), so a test
-    /// can boot the full managed-store lifecycle without pointing the process-wide
-    /// config home anywhere: setting that variable from a running test is visible
-    /// to every other thread, and a lapse would open the real store.
-    pub(crate) credentials_path: Option<PathBuf>,
+    /// Its OAuth arm drives the credentials watcher and both background drivers,
+    /// so a test can boot the full managed-store lifecycle without pointing the
+    /// process-wide config home anywhere: setting that variable from a running
+    /// test is visible to every other thread, and a lapse would open the real
+    /// store.
+    pub(crate) managed_store: Option<CompositeStore>,
     /// The problem list the daemon fills, in place of one of its own.
     pub(crate) problems: Option<Arc<super::problems::ProblemStore>>,
     /// Ends the graceful shutdown with the tests' own drain, for a test that
@@ -282,7 +282,7 @@ async fn serve_inner(
         confirmation_observer,
         status_hooks,
         shutdown,
-        credentials_path,
+        managed_store,
         problems,
         must_drain_usage,
     } = seams;
@@ -298,8 +298,8 @@ async fn serve_inner(
         Some(injected) => (injected, None),
         None => {
             #[cfg(test)]
-            let composite = match credentials_path {
-                Some(path) => CompositeStore::open_at(path).await?,
+            let composite = match managed_store {
+                Some(store) => store,
                 None => CompositeStore::open_default().await?,
             };
             #[cfg(not(test))]

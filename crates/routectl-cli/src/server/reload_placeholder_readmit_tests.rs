@@ -341,6 +341,37 @@ async fn a_relogin_readmits_a_placeholder_seat_by_rebuilding_the_router() {
     }
 }
 
+/// The build that readmits the seat refreshes such a token at once.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_relogin_with_a_token_already_due_for_refresh_readmits_a_placeholder_seat() {
+    for (name, lifetime_secs) in [("200 s token", Some(200)), ("no known lifetime", None)] {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", dir.path());
+        let rig = Rig::new(dir.path(), SeatA::Dead).await;
+        rig.accept_only_the_new_token().await;
+        rig.flow.set_script(ScriptedRefresh::Mint(NEW_TOKEN.into()));
+        let expires_at = lifetime_secs.map_or(0, |secs| rig.stamp + secs);
+        write_records(
+            &rig.creds,
+            Some(record("tok-a-short", expires_at, rig.stamp + 1)),
+            rig.stamp,
+        );
+
+        // Act
+        rig.reload_credentials().await;
+
+        // Assert
+        assert_eq!(rig.mark_of("seat-a"), None, "{name}");
+        assert_eq!(
+            rig.served_by().await,
+            Ok(Some("seat-a".to_string())),
+            "{name}"
+        );
+    }
+}
+
 /// The rebuild line says whether the seat set changed: a dead record
 /// re-logged under the same key readmits a placeholder with equal seat
 /// counts and an unchanged set, so the line must not claim a changed set.

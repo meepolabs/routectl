@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use routectl_auth::SecretStore;
 use routectl_core::{Error, Result, sanitize_for_log_with_cap};
-use routectl_router::{Config, Router};
+use routectl_router::{Config, KnownPoolMembers, Router};
 
 use crate::commands::config::MAX_REPORTED_LINE_CHARS;
 
@@ -73,10 +73,21 @@ pub async fn build_router_from_config(
     config: Arc<Config>,
     secrets: Arc<dyn SecretStore>,
 ) -> Result<Router> {
+    build_router_with_known_members(config, secrets, None).await
+}
+
+/// [`build_router_from_config`], taking the pool members in `known` over from
+/// the live router instead of probing their logins.
+pub async fn build_router_with_known_members(
+    config: Arc<Config>,
+    secrets: Arc<dyn SecretStore>,
+    known: Option<KnownPoolMembers>,
+) -> Result<Router> {
     let opts =
         routectl_router::BuildOptions::new().with_normalize_tools(config.cache.normalize_tools);
     #[cfg(test)]
     let opts = test_build_options::current().unwrap_or(opts);
+    let opts = opts.with_known_pool_members(known.map(Arc::new));
     build_router_with_options(config, secrets, opts).await
 }
 
@@ -87,6 +98,18 @@ pub async fn build_router_from_config(
 pub mod test_build_options {
     tokio::task_local! {
         pub static OPTIONS: routectl_router::BuildOptions;
+    }
+
+    /// `work` with the options installed here, for a task spawned from inside
+    /// the scope: a spawned task does not inherit them.
+    pub fn carried<F: Future>(work: F) -> impl Future<Output = F::Output> {
+        let options = current();
+        async move {
+            match options {
+                Some(options) => OPTIONS.scope(options, work).await,
+                None => work.await,
+            }
+        }
     }
 
     pub(super) fn current() -> Option<routectl_router::BuildOptions> {
@@ -153,6 +176,7 @@ async fn build_router_with_options(
     // non-Bedrock provider entry (cached) and one provider per Bedrock
     // model. Failures are collected and only fatal when an `[aliases]`
     // chain references a model whose provider failed to build.
+    router.install_known_pool_members(opts.known_pool_members.clone());
     let built = routectl_router::build_resolved_models_reported(&config, secrets, opts).await?;
     let (resolved_models, failed) = (built.models, built.failed);
     // Retain what the build observed about each pool BEFORE the resolved table

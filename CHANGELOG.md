@@ -994,6 +994,11 @@ standalone release tags; their changes are folded into the 0.4.0 and
   gets its full name back. A tool sent with `"type": "custom"` is now prefixed like one without a type, and a
   forced tool choice or earlier call that names a builtin such as `bash` keeps that name, as the builtin
   itself does.
+- **A pool login comes back by itself after a start without a network.** When routectl started while a login's token
+  had expired and could not be refreshed, a pool kept that login out as `credential_unusable`. It stayed out after the
+  background refresh had renewed the token, until a `SIGHUP`, a new login or a restart. A model that uses the same
+  login directly stayed out with it, except when an earlier background refresh had failed. Now the login serves again
+  as soon as its token is renewed. See "Live recovery after re-login" in `docs/CONFIGURATION.md`.
 
 ## [0.10.0] - 2026-12-17
 
