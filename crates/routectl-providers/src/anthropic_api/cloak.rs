@@ -14,8 +14,9 @@
 //! client fingerprint reaching the subscription classifier), and a
 //! corpus-shaped metadata `user_id` is minted. A Claude Code request whose
 //! `system` has no identity line gets the interactive one as its first
-//! block and is otherwise left as sent. The billing/attribution block is
-//! always stripped (CC or not) so the client fingerprint never reaches the
+//! block; its own system content stays in place, and its tool names are
+//! normalized as for any client. The billing/attribution block is always
+//! stripped (CC or not) so the client fingerprint never reaches the
 //! upstream.
 //!
 //! Shapes here are fixed from empirical capture against the live endpoint;

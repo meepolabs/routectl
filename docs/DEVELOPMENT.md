@@ -293,7 +293,7 @@ still shows such a hook as `Passed`, so read the line under it.
 | on a branch named `wt-*` (a task branch) | not run | run |
 | only adds or edits `*.md` in the repo root or under `docs/`, on any branch | not run | run |
 | anything else: other branches, code, any other `*.md`, a removed or renamed page | run | run |
-| git gives no clear answer: a detached HEAD, a rebase, nothing staged, an error | run | run |
+| git gives no clear answer: a detached HEAD, a rebase, an error, or nothing staged on a branch not named `wt-*` | run | run |
 
 The script has no flag or variable of its own. pre-commit's own
 `SKIP=<hook-id>` still skips a hook it names, and pre-commit then shows that

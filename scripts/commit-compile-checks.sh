@@ -5,8 +5,8 @@
 # edits documentation: *.md in the repo root or under docs/. Any other *.md
 # can be compiled into the product. A removed page is not skipped, because
 # tests include pages by path. When git gives no clear answer (a detached
-# HEAD, a rebase, nothing staged, an error) the check runs. No flag or
-# variable of its own turns the skip on.
+# HEAD, a rebase, an error, or nothing staged on another branch) the check
+# runs. No flag or variable of its own turns the skip on.
 #
 # Usage: commit-compile-checks.sh COMMAND [ARGS...]
 # Exit codes: the command's own; 0 when skipped; 2 = usage.

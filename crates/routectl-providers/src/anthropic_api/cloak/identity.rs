@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use super::ClaudeCodeIdentity;
 
 /// The identity lines Claude Code sends. A Claude Code request with a
-/// `system` block that starts with one keeps its `system` as sent; the
+/// `system` block that starts with one gets no other line; the
 /// relocation leaves a block that is exactly one out of the reminder. The
 /// first entry is the interactive line, the one we add.
 pub(super) const RECOGNIZED_IDENTITY_LINES: &[&str] = &[
