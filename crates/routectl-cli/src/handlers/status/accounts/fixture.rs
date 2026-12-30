@@ -38,6 +38,7 @@ pub fn populated_accounts() -> Value {
 /// and the cloud entry did not build.
 pub fn populated_accounts_panel() -> Panel<AccountsPanel> {
     let sources = AccountSources {
+        refresh_failures: BTreeMap::new(),
         identities: AccountIdentities::from_config(&fixture_config()),
         readings: readings(),
         poll: Some(poll()),

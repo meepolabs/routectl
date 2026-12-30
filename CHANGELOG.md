@@ -168,6 +168,19 @@ standalone release tags; their changes are folded into the 0.4.0 and
   unchanged. An error from an API key, an environment variable, a key file or AWS signing does not carry the words, and
   neither does a provider's own 401. Breaking for Rust users: `Error` has a new variant `StoredLogin`, and
   `Error::LocallyUnavailable` a new field `stored_login`.
+- **"Needs attention" says at once that a login cannot be renewed, and why.** When the renewal of a stored login fails,
+  for a request or for the background check and for every login provider, the dashboard and `routectl doctor` list it
+  right away with the reason: no answer from the provider's login server, no renewal by it, a refused login, a
+  credentials file another routectl process has locked, one that cannot be written, or a damaged one. Until now doctor
+  could say "All routes healthy" for up to a minute, and for good for providers the background check does not cover.
+  The advice follows the reason, so an outage or a locked file no longer tells you to sign in again. A login whose
+  renewal failed while routectl started is no longer shown as "Credential cannot be read". The item goes when the
+  login is renewed, signed in again or logged out. The same cause and advice are in `/status/accounts`, and the advice
+  in `/status/health` and `/status/doctor`. For scripts: the word in `refresh_failing (...)` of `raw_token` is now
+  `network`, `token_endpoint`, `refresh_expired`, `credentials_locked`, `credentials_file` or `credentials_damaged`,
+  in place of `transient`, `transient_access_expired`, `revoked` and `not_logged_in`. For Rust users:
+  `OAuthStore::renewal_failures` is new, and `RefreshFailures` in `server::seat_driver` is gone. See "Needs-attention
+  list on `/status/attention`" in `docs/CONFIGURATION.md`.
 - **Requests routectl did not send to a provider no longer count as errors.** These are the ones it held back (a rate
   limit, an open circuit, an unusable login), refused, for instance because no format could carry them, or could not
   prepare. They have a count of their own, "not sent", in red under the Requests figure on Now and Traffic, under the

@@ -1,3 +1,4 @@
+use routectl_auth::RenewalFailureReason;
 use routectl_core::UpstreamReason;
 use routectl_core::failure_class::LastOutcome;
 use routectl_router::runtime_state::UnusableCause;
@@ -254,8 +255,9 @@ fn account_parked_is_listed_for_an_account_with_a_parked_credential() {
 #[test]
 fn account_refresh_failing_is_listed_for_a_usable_account_with_a_failure_run() {
     let failing = RefreshFailure {
-        first_failure_ms: NOW - 4 * MIN,
-        token: "transient",
+        since_ms: NOW - 4 * MIN,
+        reason: RenewalFailureReason::Network,
+        is_retried: true,
     };
     let rows = vec![
         (
@@ -682,8 +684,9 @@ fn field_rows() -> Vec<(AttentionKind, AttentionInputs, Expected)> {
             AttentionKind::AccountRefreshFailing,
             with_account(AccountSnapshot {
                 refresh_failure: Some(RefreshFailure {
-                    first_failure_ms: NOW - 4 * MIN,
-                    token: "transient",
+                    since_ms: NOW - 4 * MIN,
+                    reason: RenewalFailureReason::Network,
+                    is_retried: true,
                 }),
                 ..seat_a()
             }),
@@ -692,8 +695,8 @@ fn field_rows() -> Vec<(AttentionKind, AttentionInputs, Expected)> {
                 severity: Severity::Degraded,
                 subject: DISPLAY,
                 account: Some(ACCOUNT),
-                cause: "Token refresh failing, for 4 min",
-                raw_token: "refresh_failing (transient)",
+                cause: "Token refresh failing, for 4 min (no answer from the provider's login server)",
+                raw_token: "refresh_failing (network)",
                 since_ms: Some(NOW - 4 * MIN),
                 until_ms: None,
                 fix: Some(FIX),
@@ -1041,8 +1044,9 @@ fn an_unusable_account_with_a_failing_refresh_is_one_unusable_item_naming_the_re
             since_ms: NOW - 3 * MIN,
         },
         refresh_failure: Some(RefreshFailure {
-            first_failure_ms: NOW - 10 * MIN,
-            token: "transient",
+            since_ms: NOW - 10 * MIN,
+            reason: RenewalFailureReason::Network,
+            is_retried: true,
         }),
         ..seat_a()
     });
@@ -1053,7 +1057,7 @@ fn an_unusable_account_with_a_failing_refresh_is_one_unusable_item_naming_the_re
     assert_eq!(items[0].kind, AttentionKind::AccountUnusable);
     assert_eq!(
         items[0].raw_token,
-        "credential_unusable (expired); refresh_failing (transient)"
+        "credential_unusable (expired); refresh_failing (network)"
     );
 }
 
@@ -1065,8 +1069,9 @@ fn a_parked_account_with_a_failing_refresh_is_one_parked_item_naming_the_refresh
             until_ms: NOW + 5 * MIN,
         },
         refresh_failure: Some(RefreshFailure {
-            first_failure_ms: NOW - 10 * MIN,
-            token: "transient",
+            since_ms: NOW - 10 * MIN,
+            reason: RenewalFailureReason::Network,
+            is_retried: true,
         }),
         ..seat_a()
     });
@@ -1077,7 +1082,7 @@ fn a_parked_account_with_a_failing_refresh_is_one_parked_item_naming_the_refresh
     assert_eq!(items[0].kind, AttentionKind::AccountParked);
     assert_eq!(
         items[0].raw_token,
-        "account_parked (credential-expired); refresh_failing (transient)"
+        "account_parked (credential-expired); refresh_failing (network)"
     );
 }
 
@@ -1213,7 +1218,11 @@ fn credential_cause_words_each_state_with_its_age() {
     ];
 
     for (name, state, expected) in rows {
-        assert_eq!(credential_cause(&state, NOW).as_deref(), expected, "{name}");
+        assert_eq!(
+            credential_cause(&state, None, NOW).as_deref(),
+            expected,
+            "{name}"
+        );
     }
 }
 
@@ -1434,8 +1443,9 @@ fn the_built_list_serializes_every_contract_key_with_closed_tokens() {
 #[test]
 fn an_account_fix_is_a_bare_command_and_a_correction_is_a_remediation() {
     let failing = Some(RefreshFailure {
-        first_failure_ms: NOW - 4 * MIN,
-        token: "transient",
+        since_ms: NOW - 4 * MIN,
+        reason: RenewalFailureReason::Network,
+        is_retried: true,
     });
     let correction = "provide a readable env credential for provider entry `gamma`";
     let corrected = |credential| AccountSnapshot {
@@ -1492,8 +1502,9 @@ fn an_account_fix_is_a_bare_command_and_a_correction_is_a_remediation() {
 #[test]
 fn a_condition_folded_into_a_worse_item_is_reported_as_subsumed() {
     let failing = Some(RefreshFailure {
-        first_failure_ms: NOW - 4 * MIN,
-        token: "transient",
+        since_ms: NOW - 4 * MIN,
+        reason: RenewalFailureReason::Network,
+        is_retried: true,
     });
     let parked = CredentialState::Parked {
         reason: UpstreamReason::CredentialInvalid,

@@ -1315,3 +1315,6 @@ async fn a_caller_without_a_request_finds_the_login_renewed_when_the_file_is_fre
         assert_eq!(rig.flow.post_count(), 1);
     }
 }
+
+#[path = "renewal_failure_tests.rs"]
+mod renewal_failure_tests;

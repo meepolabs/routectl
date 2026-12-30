@@ -226,7 +226,8 @@ impl StatusState {
         let usage_health =
             usage_health::UsageHealthView::new(std::sync::Arc::clone(app.usage.counters()));
         Self {
-            router: StatusRouterHandle::new(app.router.clone()),
+            router: StatusRouterHandle::new(app.router.clone())
+                .with_daemon_meta(Arc::clone(&daemon_meta)),
             activation: app.activation.clone(),
             usage_db_path,
             config_path,

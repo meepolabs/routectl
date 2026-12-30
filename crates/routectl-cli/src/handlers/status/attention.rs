@@ -4,7 +4,7 @@
 //! One read gathers plain snapshots from one pinned router snapshot (pools,
 //! dispatch targets, request limits, models that did not load, credential
 //! marks, account readings), the daemon facts
-//! (both seat drivers' health, the refresh driver's current failures, the
+//! (both seat drivers' health, the logins whose token refresh fails, the
 //! usage poll state), the request-row loss counters and the Fail findings of
 //! a no-network doctor report. The pure builder turns them into items, and
 //! the per-daemon [`AttentionMemory`] adds first-seen ages and recovered
@@ -36,10 +36,10 @@ use super::{Panel, StatusState, guard_panel, utc_rfc3339};
 use crate::commands::doctor::SeatFix;
 use crate::commands::doctor::attention::{
     AccountSnapshot, AttentionInputs, AttentionItem, Counts, CredentialState, DriverSnapshot,
-    LoadFailureSnapshot, PollFailure, PoolSnapshot, RecordLoss, RouteSnapshot, Verdict,
-    WindowSnapshot, cause_key_for_route,
+    LoadFailureSnapshot, PollFailure, PoolSnapshot, RecordLoss, RefreshFailure, Remedy,
+    RouteSnapshot, Verdict, WindowSnapshot, cause_key_for_route, failure_behind,
 };
-use crate::server::seat_driver::{RefreshFailure, SeatDriverHealthSnapshot};
+use crate::server::seat_driver::SeatDriverHealthSnapshot;
 use crate::server::usage_poll::{PollStateSnapshot, UsagePollState};
 
 /// Wire-shape version of the attention panel payload. A removed field, or a
@@ -222,14 +222,18 @@ fn inputs_from(sources: AttentionSources) -> AttentionInputs {
         .iter()
         .map(|(account, identity)| {
             let (windows, billing, billing_fresh) = reading_parts(by_account.remove(account));
-            let fix = fixes.get(account);
+            let credential = credential_state(credentials.get(account));
+            let failure = refresh_failures.get(account);
+            let explaining = failure_behind(&credential, failure);
+            let remedy = fixes.get(account).map(|fix| Remedy::of(fix, explaining));
+            let (fix, remediation) = remedy.map_or((None, None), |r| (r.fix, r.remediation));
             AccountSnapshot {
                 account: account.to_string(),
                 display: display_of(identity),
-                credential: credential_state(credentials.get(account)),
-                fix: fix.and_then(SeatFix::bare_command),
-                remediation: fix.and_then(SeatFix::correction),
-                refresh_failure: refresh_failures.get(account).copied(),
+                credential,
+                fix,
+                remediation,
+                refresh_failure: failure.copied(),
                 poll_failure: poll_failure(poll.as_ref(), account),
                 windows,
                 billing,
@@ -420,7 +424,6 @@ fn duration_ms(duration: Duration) -> i64 {
 /// The daemon facts a read copies.
 struct DaemonReads {
     poll_state: Option<UsagePollState>,
-    refresh_failures: BTreeMap<String, RefreshFailure>,
     refresh_driver: SeatDriverHealthSnapshot,
     poll_driver: SeatDriverHealthSnapshot,
     record_loss: LedgerHealth,
@@ -430,7 +433,6 @@ impl DaemonReads {
     fn of(state: &StatusState) -> Self {
         Self {
             poll_state: state.daemon_meta.usage_poll_state().cloned(),
-            refresh_failures: state.daemon_meta.refresh_failures(),
             refresh_driver: state.daemon_meta.seat_driver(),
             poll_driver: state.daemon_meta.usage_poll_driver(),
             record_loss: state.usage_health.ledger_health(),
@@ -483,7 +485,7 @@ fn sample_sources(
             .poll_state
             .as_ref()
             .map(|state| view.usage_poll_snapshot(state)),
-        refresh_failures: daemon.refresh_failures,
+        refresh_failures: view.refresh_failures().clone(),
         drivers: DriverReads {
             refresh: daemon.refresh_driver,
             poll: daemon.poll_driver,

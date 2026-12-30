@@ -2,6 +2,7 @@
 
 use super::super::vocabulary;
 use super::*;
+use crate::commands::doctor::SeatFix;
 use crate::handlers::status::DaemonMeta;
 use crate::handlers::status::learned_seed;
 use crate::handlers::status::panel_fixtures::present;
@@ -325,7 +326,12 @@ fn only_an_unusable_credential_carries_a_fix_or_remediation() {
         target.gate.reason = Some(reason);
         target.gate.credential_unusable = unusable;
 
-        let wire = serde_json::to_value(map_target(target, 10_000, Some(&correction))).unwrap();
+        let wire = serde_json::to_value(map_target(
+            target,
+            10_000,
+            Some(Remedy::of(&correction, None)),
+        ))
+        .unwrap();
 
         let eligibility = wire["eligibility"].as_object().unwrap();
         assert!(eligibility["fix"].is_null(), "{name}: {wire}");

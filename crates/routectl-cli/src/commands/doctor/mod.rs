@@ -122,7 +122,7 @@ pub(crate) use self::gather::gather_context_no_network;
 pub(crate) use self::matrix::capability_columns;
 pub(crate) use self::served::{
     CREDENTIAL, GatherSources, ParkedSeat, ResidentLearned, SeatFix, ServedInputs, ServedPrices,
-    UnusableSeat, unknown_provider_sentence, unusable_seat_fix,
+    UnusableSeat, unknown_provider_sentence,
 };
 
 /// UNSTABLE report schema version. An added field, section or token does not

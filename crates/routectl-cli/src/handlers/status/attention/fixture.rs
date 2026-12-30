@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
 
+use routectl_auth::RenewalFailureReason;
 use routectl_core::UpstreamReason;
 use routectl_core::failure_class::LastOutcome;
 use routectl_router::router::RouteTargetStatus;
@@ -24,7 +25,8 @@ use super::super::router_view::AccountCredential;
 use super::super::usage_health::LedgerHealth;
 use super::{AttentionPanel, AttentionSources, AttentionState, DriverReads, Panel, SCHEMA_VERSION};
 use crate::commands::doctor::SeatFix;
-use crate::server::seat_driver::{RefreshFailure, SeatDriverHealthSnapshot};
+use crate::commands::doctor::attention::RefreshFailure;
+use crate::server::seat_driver::SeatDriverHealthSnapshot;
 use crate::server::usage_poll::{PollStateSnapshot, SeatPollSnapshot};
 
 /// How long before the fixture instant the first of the two reads ran.
@@ -108,8 +110,9 @@ fn sources(
         refresh_failures: BTreeMap::from([(
             "#anthropic".to_string(),
             RefreshFailure {
-                first_failure_ms: FIXTURE_NOW_MS - 1_800_000,
-                token: "transient",
+                since_ms: FIXTURE_NOW_MS - 1_800_000,
+                reason: RenewalFailureReason::Network,
+                is_retried: true,
             },
         )]),
         drivers: DriverReads {

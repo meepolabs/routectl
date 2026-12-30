@@ -614,13 +614,13 @@ async fn an_unusable_account_with_no_exact_login_command_serves_no_fix() {
     assert!(!json.to_string().contains("routectl login"), "{json}");
 }
 
-/// The refresh driver's current failure on a usable account is listed.
+/// A failing token refresh on a usable account is listed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refresh_failure_on_a_usable_account_is_listed() {
     // Arrange
     let meta = DaemonMeta::for_test();
-    meta.refresh_failures()
-        .record_failure_for_tests("anthropic#work", 0, "transient");
+    meta.install_failing_logins_for_tests(&["anthropic#work"])
+        .await;
     let (state, _app) = state_over(swap_of(seats_router()), meta, None, LONG_UP);
 
     // Act
@@ -631,7 +631,30 @@ async fn a_refresh_failure_on_a_usable_account_is_listed() {
         .iter()
         .find(|item| item["key"] == "account_refresh_failing:anthropic#work")
         .unwrap_or_else(|| panic!("listed: {json}"));
-    assert_eq!(item["raw_token"], "refresh_failing (transient)");
+    assert_eq!(item["raw_token"], "refresh_failing (network)");
+}
+
+/// The store still knows a login that has left the config; the list does not
+/// show it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failing_refresh_of_a_login_no_entry_names_is_not_listed() {
+    // Arrange
+    let meta = DaemonMeta::for_test();
+    meta.install_failing_logins_for_tests(&["anthropic#work", "anthropic#gone"])
+        .await;
+    let known = meta.renewal_failures().len();
+    let (state, _app) = state_over(swap_of(seats_router()), meta, None, LONG_UP);
+
+    // Act
+    let json = read(&state).await;
+
+    // Assert
+    assert_eq!(known, 2, "premise: both fail");
+    let failing: Vec<String> = keys_of(&json)
+        .into_iter()
+        .filter(|key| key.starts_with("account_refresh_failing:"))
+        .collect();
+    assert_eq!(failing, ["account_refresh_failing:anthropic#work"]);
 }
 
 fn poll_seat(account: &str, awaiting: bool, since: Option<i64>) -> SeatPollSnapshot {

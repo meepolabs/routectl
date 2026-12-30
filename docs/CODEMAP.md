@@ -6705,6 +6705,11 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   key strings only), transient-failure cooldown
   bookkeeping, and the transient-vs-terminal error classifier
   (`refresh_failure_error`: `Error::Credential` only for a refused grant)
+- `src/oauth/store/renewal_failure.rs` -- each login's current failed renewal
+  (`RenewalFailure`: since, `RenewalFailureReason`), written by the
+  renewal task and by a caller that takes a refusal without a call, and read
+  by the status surfaces through
+  `OAuthStore::renewal_failures`
 - `src/oauth/store/scripted.rs` -- scripted refresh seam, compiled only under
   `cfg(any(test, feature = "test-utils"))`: `ScriptedRefresh`,
   `ScriptedRefreshFlow` (re-exported from `oauth::testing`),
@@ -10845,6 +10850,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   (`several_failed`: the item's cause and the verdict's), and
   `names_unloaded_login`, which decides whether a failing refresh is folded
   into it
+- `src/commands/doctor/attention/refresh.rs` -- a login whose token refresh
+  fails: `RefreshFailure`, the words and the advice (`Remedy`) of each reason,
+  and `failure_behind`, which decides whether a credential state is explained
+  by it
 - `src/commands/doctor/attention/request_limit.rs` -- the
   `request_limit_reached` item: the rule over the router's
   `RequestLimitStatus` and the item's words

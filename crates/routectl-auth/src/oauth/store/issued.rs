@@ -9,6 +9,7 @@ use std::time::Instant;
 use crate::oauth::types::{CredentialsFile, TokenRecord};
 
 use super::OAuthStore;
+use super::refresh::same_grant;
 
 /// How long a token obtained because of a rejection stays on trial without
 /// serving a request, in seconds.
@@ -227,6 +228,17 @@ impl TokenCache {
     }
 }
 
+#[cfg(test)]
+impl TokenCache {
+    /// Let `seconds` of `seat`'s token pass. The clock does this without a
+    /// write of the cache, so nothing the store remembers changes.
+    pub(super) fn age_for_tests(&mut self, seat: &str, seconds: u64) {
+        let record = self.file.providers.get_mut(seat).expect("a stored login");
+        record.obtained_at_unix -= seconds;
+        record.expires_at_unix -= seconds;
+    }
+}
+
 impl Deref for TokenCache {
     type Target = CredentialsFile;
 
@@ -238,8 +250,15 @@ impl Deref for TokenCache {
 impl OAuthStore {
     /// Every write of the cache goes through here. A login whose access token
     /// `next` replaces or removes has its [`IssuedToken`] marked replaced and
-    /// its refresh cooldown cleared, since that was about the old token.
+    /// its refresh cooldown cleared, since that was about the old token. So is
+    /// the failure of its renewal, for a login changed in any way that a token
+    /// endpoint decides.
     pub(super) fn cache_file(&self, cache: &mut TokenCache, next: CredentialsFile) {
+        for (seat, held) in &cache.file.providers {
+            if !next.get(seat).is_some_and(|new| same_grant(held, new)) {
+                self.forget_renewal_failure(seat);
+            }
+        }
         for seat in cache.replace(next) {
             self.clear_cooldown(&seat);
         }

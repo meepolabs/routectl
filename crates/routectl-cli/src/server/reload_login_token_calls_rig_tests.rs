@@ -720,7 +720,7 @@ impl Rig {
 
     /// One pass of the background check over login a, counted as `number`.
     async fn check_in_background(&self, number: usize) {
-        let job = LoginA(RefreshJob::new(self.oauth.clone(), Arc::default()));
+        let job = LoginA(RefreshJob::new(self.oauth.clone()));
         numbered(number, seat_driver::sweep(&job, &self.swap.load_full())).await;
     }
 

@@ -17,11 +17,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
-use routectl_auth::SecretRef;
 use routectl_auth::oauth::known_provider_ids;
+use routectl_auth::{RenewalFailure, SecretRef};
 use routectl_core::{EligibilityReason, UpstreamReason};
 use routectl_router::prices::{PriceBook, PriceTable};
 use routectl_router::router::RouteTargetStatus;
+#[cfg(test)]
 use routectl_router::runtime_state::UnusableCause;
 use routectl_router::wire_check_state::{WireCheckSnapshot, WireTransitSnapshot};
 use routectl_router::{
@@ -32,12 +33,14 @@ use routectl_router::{
 };
 use routectl_usage::{AggRow, RowCost};
 
+use super::daemon_meta::DaemonMeta;
 use crate::commands::doctor::attention::{
-    CredentialState as CredentialCondition, LoadFailureSnapshot,
+    CredentialState as CredentialCondition, LoadFailureSnapshot, RefreshFailure, Remedy,
+    failure_behind, remedy_sentence,
 };
 use crate::commands::doctor::{
     ParkedSeat, ResidentLearned, SeatFix, ServedInputs, ServedPrices, UnusableSeat,
-    capability_columns, unusable_seat_fix,
+    capability_columns,
 };
 use crate::commands::pricing::{PriceSnapshot, is_subscription};
 use crate::commands::usage::cost_for_row;
@@ -55,18 +58,37 @@ use crate::server::usage_poll::{PollStateSnapshot, UsagePollState};
 /// raw router.
 pub struct StatusRouterHandle {
     inner: Arc<ArcSwap<Router>>,
+    /// Where each view reads the logins whose token refresh fails.
+    meta: Option<Arc<DaemonMeta>>,
 }
 
 impl StatusRouterHandle {
     pub const fn new(inner: Arc<ArcSwap<Router>>) -> Self {
-        Self { inner }
+        Self { inner, meta: None }
+    }
+
+    /// The same handle, whose views know the logins `meta`'s daemon fails to
+    /// refresh.
+    #[must_use]
+    pub fn with_daemon_meta(self, meta: Arc<DaemonMeta>) -> Self {
+        Self {
+            meta: Some(meta),
+            ..self
+        }
     }
 
     /// Snapshot the live router into a read-only view. `load_full` once per
-    /// panel build pins a consistent router for that build.
+    /// panel build pins a consistent router for that build, and with it the
+    /// logins whose token refresh fails.
     pub fn view(&self) -> StatusRouterView {
+        let router = self.inner.load_full();
+        let failures = self
+            .meta
+            .as_ref()
+            .map_or_else(BTreeMap::new, |meta| meta.renewal_failures());
         StatusRouterView {
-            router: self.inner.load_full(),
+            refresh_failures: refresh_failures_on(&router, failures),
+            router,
         }
     }
 
@@ -167,6 +189,34 @@ impl QueryPricer {
 /// the doctor gather can read).
 pub struct StatusRouterView {
     router: Arc<Router>,
+    refresh_failures: BTreeMap<String, RefreshFailure>,
+}
+
+/// `failures` with whether each login is refreshed again by itself. The
+/// background check covers the managed seats, a request every login that is
+/// built. A placeholder seat has nothing to send a request on.
+fn refresh_failures_on(
+    router: &Router,
+    failures: BTreeMap<String, RenewalFailure>,
+) -> BTreeMap<String, RefreshFailure> {
+    if failures.is_empty() {
+        return BTreeMap::new();
+    }
+    let checked: BTreeSet<String> = managed_seats(&router.config)
+        .into_iter()
+        .map(|seat| seat.account)
+        .collect();
+    failures
+        .into_iter()
+        .map(|(account, failure)| {
+            let failure = RefreshFailure {
+                since_ms: failure.since_ms,
+                reason: failure.reason,
+                is_retried: checked.contains(&account) || !router.is_placeholder_account(&account),
+            };
+            (account, failure)
+        })
+        .collect()
 }
 
 impl StatusRouterView {
@@ -258,6 +308,28 @@ impl StatusRouterView {
         SeatFix::of(&self.router.config, entry)
     }
 
+    /// Every stored login whose token refresh fails, by credential account,
+    /// as pinned with this view.
+    pub const fn refresh_failures(&self) -> &BTreeMap<String, RefreshFailure> {
+        &self.refresh_failures
+    }
+
+    /// The failing refresh behind the credential of `account` in `state`.
+    fn failure_behind(
+        &self,
+        state: &CredentialCondition,
+        account: Option<&str>,
+    ) -> Option<&RefreshFailure> {
+        failure_behind(state, self.refresh_failures.get(account?))
+    }
+
+    /// What readmits a `target` marked unusable, `None` for any other.
+    pub fn unusable_remedy(&self, target: &RouteTargetStatus, now_ms: i64) -> Option<Remedy> {
+        let state = unusable_condition(target, now_ms)?;
+        let failure = self.failure_behind(&state, target.account.as_deref());
+        Some(Remedy::of(&self.seat_fix(&target.provider_name), failure))
+    }
+
     /// The `[pools]` keys whose members resolve to each configured account,
     /// sorted. An account several entries name lists every pool any of those
     /// entries belongs to; an account in no pool lists none. A member resolves
@@ -301,7 +373,7 @@ impl StatusRouterView {
         let identities = self.account_identities();
         let mut out = BTreeMap::new();
         for target in self.router.status_targets(now) {
-            let Some(account) = target.account else {
+            let Some(account) = target.account.clone() else {
                 continue;
             };
             if out.contains_key(&account) {
@@ -312,11 +384,14 @@ impl StatusRouterView {
                 .map_or(target.provider_name.as_str(), |identity| {
                     identity.provider_entry.as_str()
                 });
-            let credential = match (target.gate.credential_unusable, target.gate.credential_park) {
-                (Some(mark), _) => AccountCredential::unusable(
-                    mark.cause,
-                    epoch_ms_before(now_ms, mark.since_elapsed),
-                    &self.seat_fix(entry),
+            let unusable = unusable_condition(&target, now_ms);
+            let credential = match (unusable, target.gate.credential_park) {
+                (Some(state), _) => AccountCredential::readmitted_by(
+                    state,
+                    Remedy::of(
+                        &self.seat_fix(entry),
+                        self.failure_behind(&state, Some(&account)),
+                    ),
                 ),
                 (None, Some(park)) if !park.remaining.is_zero() => {
                     AccountCredential::parked(park.reason, epoch_ms_after(now_ms, park.remaining))
@@ -538,14 +613,19 @@ impl StatusRouterView {
                     parked_until_ms: now_ms.saturating_add(remaining_ms),
                 });
             }
-            if let Some(mark) = target.gate.credential_unusable {
-                let elapsed_ms = i64::try_from(mark.since_elapsed.as_millis()).unwrap_or(i64::MAX);
+            if let Some(CredentialCondition::Unusable { cause, since_ms }) =
+                unusable_condition(&target, now_ms)
+            {
+                let state = CredentialCondition::Unusable { cause, since_ms };
                 unusable.push(UnusableSeat {
-                    fix: unusable_seat_fix(&self.router.config, &target.provider_name),
+                    fix: remedy_sentence(
+                        &self.seat_fix(&target.provider_name),
+                        self.failure_behind(&state, target.account.as_deref()),
+                    ),
                     state_key: target.state_key,
                     reason: EligibilityReason::CredentialUnusable,
-                    cause: mark.cause,
-                    since_ms: now_ms.saturating_sub(elapsed_ms),
+                    cause,
+                    since_ms,
                 });
             }
         }
@@ -602,11 +682,17 @@ impl AccountCredential {
 
     /// An account marked unusable for `cause` since `since_ms`, readmitted
     /// by `fix`: its bare command, else its correction.
+    #[cfg(test)]
     pub fn unusable(cause: UnusableCause, since_ms: i64, fix: &SeatFix) -> Self {
+        let state = CredentialCondition::Unusable { cause, since_ms };
+        Self::readmitted_by(state, Remedy::of(fix, None))
+    }
+
+    fn readmitted_by(condition: CredentialCondition, remedy: Remedy) -> Self {
         Self {
-            condition: CredentialCondition::Unusable { cause, since_ms },
-            fix: fix.bare_command(),
-            remediation: fix.correction(),
+            condition,
+            fix: remedy.fix,
+            remediation: remedy.remediation,
         }
     }
 
@@ -645,12 +731,29 @@ impl AccountCredential {
     }
 }
 
+/// The unusable mark of `target`, dated against `now_ms`.
+fn unusable_condition(target: &RouteTargetStatus, now_ms: i64) -> Option<CredentialCondition> {
+    let mark = target.gate.credential_unusable?;
+    Some(CredentialCondition::Unusable {
+        cause: mark.cause,
+        since_ms: epoch_ms_before(now_ms, mark.since_elapsed),
+    })
+}
+
 fn epoch_ms_before(now_ms: i64, elapsed: Duration) -> i64 {
     now_ms.saturating_sub(i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX))
 }
 
 fn epoch_ms_after(now_ms: i64, remaining: Duration) -> i64 {
     now_ms.saturating_add(i64::try_from(remaining.as_millis()).unwrap_or(i64::MAX))
+}
+
+#[cfg(test)]
+impl StatusRouterView {
+    /// The unusable seats of [`Self::served_doctor_inputs`].
+    pub fn unusable_seats_for_tests(&self) -> Vec<UnusableSeat> {
+        self.credential_marked_seats().1
+    }
 }
 
 #[cfg(test)]

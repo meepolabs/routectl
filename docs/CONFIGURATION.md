@@ -6639,7 +6639,7 @@ The battery sections, in render order:
 | Provider activation (`inventory`) | Whether each known provider's credential is present and usable; a configured route that depends on an unusable provider is a WARN. |
 | Config schema version (`version`) | The config's schema version against the binary; a too-old or versionless config FAILs with a move-aside-and-`routectl init` remediation, a too-new one FAILs with an upgrade remediation, a present-but-broken config FAILs rather than reporting all-PASS. |
 | Config validation (`config`) | The static validator suite (the same one `config check` runs) plus a read-only secret-presence scan. Every message names the ref SCHEME, never the secret value, path, or env var name. When the config folder still holds any of `catalog_overlay.json`, `catalog_overlay.json.lock`, `catalog_state.json` or `catalog_import_state.json`, one PASS `leftover catalog files` row names the ones present: routectl no longer reads them, prices come from `routectl prices refresh` and `[models.X.pricing]`, and the files can be removed. The row is informational and never moves the exit code. |
-| OAuth credentials (`auth`) | Stored OAuth seats and their expiry; no seats logged in is a WARN, an expired seat is a WARN, a credential store that will not open is a FAIL. On the daemon's `/status/doctor` only, each dispatch seat whose credential account the upstream rejected (and the router parked) is one WARN `parked seat <state_key>` naming the reason (`credential-expired` / `credential-invalid`) and when the park lapses. A park covers the whole account (an OAuth seat, or one `[providers]` entry for any other credential), so N models on one parked account are N rows; the CLI cannot see daemon state and reports no parks. A park lifts on a success through any model on the account, after its hour lapses, or on a reload that may have changed its credential: a credentials reload lifts each OAuth seat whose stored record changed (routectl's own token refresh writes the rotated record and then updates its in-memory copy to match, so the reload that write triggers sees no change for that seat), and an accepted config reload lifts the non-OAuth account of each `[providers]` entry it added, removed or changed, and no OAuth seat (an unchanged entry keeps its park, so a secret rotated behind an unchanged `env://` or `file://` ref waits for the re-test). Also on `/status/doctor` only, each dispatch seat whose credential the daemon holds as unusable is one WARN `unusable seat <state_key>`: its detail names the reason (`credential_unusable`), the cause (`not_logged_in`, `unreadable`, `expired` or `revoked`) and the UTC time the seat was first marked, and its remediation is the fix: `routectl login <provider> --label <label>` for a labeled OAuth seat, `routectl login <provider>` for an unlabeled one, and for an `env://` or `file://` credential the provider entry and scheme to correct before a restart (`env://`) or a config reload (`file://`), never the variable name, path or value. A label with any character outside `A-Z a-z 0-9 _ . -` is single-quoted so the command pastes into a shell as one word; a label holding a control or invisible character gets no command, only `this seat's label holds a character that cannot be shown, so its login command cannot be printed; in the provider entry's oauth:// reference, delete the label and type it again using only ASCII letters, digits, hyphens and underscores, then log in with that label`; a label that prints but holds a backtick gets `this seat's login command cannot be printed exactly, so none is shown`, which names no cause; and an `oauth://` ref whose provider `routectl login` does not accept gets a correction naming the entry and the setting that holds it instead of a login command. Like a park, the mark covers the whole account, so N models on one unusable account are N rows. The mark lives only in the running daemon's memory, so the CLI `routectl doctor` cannot see it and reports no unusable seats. |
+| OAuth credentials (`auth`) | Stored OAuth seats and their expiry; no seats logged in is a WARN, an expired seat is a WARN, a credential store that will not open is a FAIL. On the daemon's `/status/doctor` only, each dispatch seat whose credential account the upstream rejected (and the router parked) is one WARN `parked seat <state_key>` naming the reason (`credential-expired` / `credential-invalid`) and when the park lapses. A park covers the whole account (an OAuth seat, or one `[providers]` entry for any other credential), so N models on one parked account are N rows; the CLI cannot see daemon state and reports no parks. A park lifts on a success through any model on the account, after its hour lapses, or on a reload that may have changed its credential: a credentials reload lifts each OAuth seat whose stored record changed (routectl's own token refresh writes the rotated record and then updates its in-memory copy to match, so the reload that write triggers sees no change for that seat), and an accepted config reload lifts the non-OAuth account of each `[providers]` entry it added, removed or changed, and no OAuth seat (an unchanged entry keeps its park, so a secret rotated behind an unchanged `env://` or `file://` ref waits for the re-test). Also on `/status/doctor` only, each dispatch seat whose credential the daemon holds as unusable is one WARN `unusable seat <state_key>`: its detail names the reason (`credential_unusable`), the cause (`not_logged_in`, `unreadable`, `expired` or `revoked`) and the UTC time the seat was first marked, and its remediation is the fix, for a seat whose failed token refresh is why it is unusable the advice of its `account_refresh_failing` item, else: `routectl login <provider> --label <label>` for a labeled OAuth seat, `routectl login <provider>` for an unlabeled one, and for an `env://` or `file://` credential the provider entry and scheme to correct before a restart (`env://`) or a config reload (`file://`), never the variable name, path or value. A label with any character outside `A-Z a-z 0-9 _ . -` is single-quoted so the command pastes into a shell as one word; a label holding a control or invisible character gets no command, only `this seat's label holds a character that cannot be shown, so its login command cannot be printed; in the provider entry's oauth:// reference, delete the label and type it again using only ASCII letters, digits, hyphens and underscores, then log in with that label`; a label that prints but holds a backtick gets `this seat's login command cannot be printed exactly, so none is shown`, which names no cause; and an `oauth://` ref whose provider `routectl login` does not accept gets a correction naming the entry and the setting that holds it instead of a login command. Like a park, the mark covers the whole account, so N models on one unusable account are N rows. The mark lives only in the running daemon's memory, so the CLI `routectl doctor` cannot see it and reports no unusable seats. |
 | OAuth seat pools (`pools`) | One row per `[pools.<name>]` block naming its members and the seat each one's ref names, its `seat_selection`, whether it accepts new logins, and any member the credential store holds no seat for; then one purely informational PASS row per `oauth://` reference on a provider entry NO pool claims (a bare ref pins the default seat, a `#label` ref that one seat; neither carries a strategy). A pool missing a member's stored credential is a WARN naming the member, and a pool no member of which has one is a FAIL -- requests to every model naming it are refused locally with `credential_unusable` until a member has a credential. When the credential store will not open, presence reads as unknown and the section claims neither (the `auth` section owns that FAIL). LIMIT: this section builds no router, so it reports CONFIG-and-STORE presence -- a member whose credential is stored but which the daemon could not use is visible only to a surface that has a built router: the daemon's `/status/doctor` names each such seat in the `auth` section as `unusable seat <state_key>`. |
 | OAuth seats (`seats`) | Stored OAuth seats no provider entry's `oauth://` ref reaches surface as a WARN naming the seat. Matching is by full seat identity: every ref names exactly one seat, so a bare `oauth://<provider>` ref vouches for the DEFAULT seat alone and a labeled seat is reached only by a ref naming it -- in a pooled configuration, that pool member's own pinned ref. Read-only -- a stored credential is NEVER auto-deleted or refreshed, and the finding names only the seat key, never token material or a storage path. The fix references the seat from a provider `credential` or runs the exact `routectl logout` command for it; a seat whose label holds a control or invisible character gets no command, only `no provider entry uses this seat, so it is safe to leave; its label holds a character that cannot be shown, so its logout command cannot be printed`, and an expired one gets the matching login sentence in the `auth` section instead of the one that points at a provider entry. When the config does not load, no seat is known to be unused: this section reports nothing, and an expired seat whose label holds such a character reads `this seat's label holds a character that cannot be shown, so its login command cannot be printed; once the config loads, routectl doctor says what to do for this seat` in the `auth` section. |
 | Managed secrets (`secrets`) | Managed secret files not referenced by any provider surface as a WARN. The scan is a read-only directory diff; a stored secret is NEVER auto-deleted. |
@@ -6803,7 +6803,10 @@ One structured panel renders after the sections:
   no single command readmits, a null `fix` and `remediation`, the correction
   in plain words (the provider entry and credential scheme to fix, then a
   restart for an `env://` credential or a config reload for any other;
-  never the variable name, path or value). A login seat
+  never the variable name, path or value). When a failed token refresh is why
+  the seat is unusable, they follow from that failure instead (see
+  `account_refresh_failing` under
+  [Needs-attention list](#needs-attention-list-on-statusattention)). A login seat
   whose label holds a control or invisible character has a null `fix` too,
   and `remediation` reads `this seat's label holds a character that cannot be shown, so its login command cannot be printed; in the provider entry's oauth:// reference, delete the label and type it again using only ASCII letters, digits, hyphens and underscores, then log in with that label`. The label is quoted and an unknown OAuth provider
   handled as in the doctor's `auth` section above. `fix` and `remediation`
@@ -7471,6 +7474,9 @@ always present; times are epoch ms and durations ms.
     `model_not_loaded` item on `/status/attention`). One loaded model is
     enough for the account to carry its own state, and an account no model
     names has no row at all. An unusable mark outranks a park.
+    For a login whose failed token refresh is why it is unusable, `fix` or
+    `remediation` follows from that failure instead, as in its
+    `account_refresh_failing` item.
     `cause` is the plain-words reason with its age ("Not
     logged in, for 2 h", "Credential refused by the provider, retried in 8
     min"), worded by the same function as the
@@ -7645,8 +7651,36 @@ and never joins a `provider_failing` item; open routes a
 and a route with no settled outcome is never folded. When a
 `provider_failing` item drops to one open route, that route is listed as
 `route_circuit_open` and the provider item as `recovered`. A failing token refresh on an account whose credential item is listed
-is named in that item's `raw_token`. Every kind but `pool_empty`
+is named in that item's `raw_token`, and in its cause when it is why the
+login cannot be used. Every kind but `pool_empty`
 is `degraded`.
+
+An `account_refresh_failing` item names a stored login of any provider whose
+token cannot be renewed at present. It is listed as soon as a renewal fails,
+for a request or for the background check, and `since_ms` is the first
+failure of the current run. The reason is in `cause` and, as one word, in
+`raw_token`, e.g. `refresh_failing (network)`:
+
+| Word | Reason | What to do |
+|---|---|---|
+| `network` | The provider's login server gave no answer. | Check the network connection. |
+| `token_endpoint` | The login server answered without renewing the login. | Wait. If it goes on, sign in again. |
+| `refresh_expired` | The provider refused the stored login. | Sign in again. |
+| `credentials_locked` | The renewed login has waited over 5 seconds for `credentials.json`, which another routectl process keeps locked. | End that process; the login is then saved by itself. |
+| `credentials_file` | The renewed login could not be written to `credentials.json`. | Make sure the file can be written, then sign in again. |
+| `credentials_damaged` | The renewed login could not be saved because `credentials.json` is damaged or from another routectl version. | Repair the file, then sign in again. |
+
+`fix` or `remediation` says the same for the login in question. The item
+goes once the login is renewed, replaced or logged out. After a renewal that
+a provider's rejection asked for, it also goes when the provider accepts the
+stored token after all, unless the renewed login was lost: the stored refresh
+token may then be spent, so the item stays until the login is renewed or
+replaced. A login that is out of service for this reason is an
+`account_unusable` item with the same words. A login that is not stored, or a
+credentials file that cannot be read, is no failed renewal. The state is in
+memory, so after a restart an item returns with the next renewal that fails.
+A failure of `routectl refresh`, which runs in its own process, is not
+listed.
 
 A `request_limit_reached` item names one model. It is listed while both hold
 over the last five minutes, counted by the minute with the current one
@@ -8151,8 +8185,8 @@ its in-memory copy to match, so the reload that write triggers sees no
 changed seat and does not rebuild for a seat that was built.
 
 A login whose token is due for a refresh that fails at startup is built as
-usual while that token has at least 10 seconds left. A seat kept as a
-placeholder because its token had expired and could not be
+usual while that token has at least 10 seconds left. An Anthropic or Codex
+seat kept as a placeholder because its token had expired and could not be
 refreshed at startup, for instance on a machine that starts before its
 network is up, comes back on its own: once the
 [background refresh](#background-refresh-of-managed-logins) has renewed the
@@ -8165,6 +8199,13 @@ that moment is dropped until the next config reload. A new token that is already
 due for a refresh does not trigger it. The reload needs the file watch:
 when the watch could not be set up (a WARN at startup says so), send
 `SIGHUP` or restart.
+
+The background refresh covers no other provider, so an xAI or Antigravity
+seat kept as a placeholder for this reason does not come back on its own.
+Once the login server can be reached again, send `SIGHUP`
+(`kill -HUP <routectl-pid>`) or restart routectl; either tries the refresh
+again. `SIGHUP` leaves running requests alone, while a restart may cut them
+off. A new login works too.
 
 **Seat selection.** `seat_selection` takes effect only when a pool
 resolves to more than one usable member; with one member there is nothing

@@ -7,7 +7,7 @@
 
 use super::*;
 use crate::server::router_build::test_build_options;
-use crate::server::seat_driver::{RefreshFailures, RefreshJob, SeatJob as _, managed_seats, sweep};
+use crate::server::seat_driver::{RefreshJob, SeatJob as _, managed_seats, sweep};
 use routectl_auth::oauth::testing::{ScriptedRefresh, ScriptedRefreshFlow};
 use routectl_router::runtime_state::UnusableCause;
 use std::sync::atomic::AtomicU64;
@@ -389,7 +389,7 @@ impl OfflineStart {
     }
 
     fn job(&self) -> RefreshJob {
-        RefreshJob::new(self.rig.oauth.clone(), Arc::new(RefreshFailures::default()))
+        RefreshJob::new(self.rig.oauth.clone())
     }
 
     /// The background refresh of one login, answered with `script`.
@@ -1447,4 +1447,39 @@ async fn a_revoked_mark_set_while_a_renewed_login_is_rebuilt_survives_the_commit
             "{login}"
         );
     }
+}
+
+/// Nothing renews an xAI login that a pool could not take in at the start, so
+/// a config reload is what brings it back once the token endpoint answers.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_config_reload_brings_back_a_login_the_background_check_does_not_cover() {
+    // Arrange
+    let dir = tempfile::tempdir().unwrap();
+    let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", dir.path());
+    let text = pool_only_config_text()
+        .replace("oauth://anthropic#", "oauth://xai#")
+        .replace("anthropic-messages", "openai-chat")
+        .replace("https://api.anthropic.com", "https://api.x.ai/v1");
+    let start =
+        OfflineStart::with_logins(dir.path(), &text, ScriptedRefresh::Transient, |creds, _| {
+            let stored = std::fs::read_to_string(creds).expect("read creds");
+            std::fs::write(creds, stored.replace("anthropic#", "xai#")).expect("write creds");
+        })
+        .await;
+    start
+        .flow
+        .set_script(ScriptedRefresh::Mint("tok-a-renewed".into()));
+    let calls = start.flow.post_count();
+
+    // Act
+    start.sweep_and_reload().await;
+    let after_a_check = (start.rig.seat("claude#seat_a"), start.flow.post_count());
+    let reloaded = start.rig.sighup().await;
+
+    // Assert
+    let out = (Some(UnusableCause::Unreadable), false);
+    assert_eq!(after_a_check, (out, calls), "nothing tried it");
+    assert_eq!(reloaded, Ok(()));
+    assert_eq!(start.rig.seat("claude#seat_a"), (None, true));
 }

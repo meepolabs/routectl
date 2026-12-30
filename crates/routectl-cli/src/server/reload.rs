@@ -95,8 +95,9 @@ pub(super) fn spawn_reload_pipeline(
     // request, and a read before the install would fix the pinned default for
     // the whole process.
     if let Some(store) = oauth_store.as_ref() {
+        daemon_meta.install_login_store(store.clone());
         handles.push(tokio::spawn(run_seat_driver(
-            RefreshJob::new(store.clone(), daemon_meta.refresh_failures()),
+            RefreshJob::new(store.clone()),
             router_swap.clone(),
             shutdown_rx.clone(),
             daemon_meta.seat_driver_health(),

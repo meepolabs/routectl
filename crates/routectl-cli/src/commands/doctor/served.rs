@@ -275,12 +275,6 @@ fn credential_sentence(entry: &str, scheme: Option<&str>) -> String {
     }
 }
 
-/// The doctor remediation for a seat dispatching through `[providers]` entry
-/// `entry` of `config` ([`SeatFix::remediation`]).
-pub fn unusable_seat_fix(config: &Config, entry: &str) -> String {
-    SeatFix::of(config, entry).remediation()
-}
-
 /// The resident learned registry, read once, with the clock anchors the read
 /// was taken against.
 pub struct ResidentLearned {

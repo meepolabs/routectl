@@ -37,4 +37,5 @@ pub use store::{CredentialProbeFailure, SecretStore, StoredLogin};
 pub use oauth::{
     DefinitiveCause, ForcedRefreshError, LocalProbe, LoginOptions, OAuthError, OAuthStore,
     OAuthStoreProjectCache, OpenOutcome, PeekedAccessToken, PeekedCredential, RefreshOutcome,
+    RenewalFailure, RenewalFailureReason,
 };

@@ -40,7 +40,7 @@ pub use project_cache::OAuthStoreProjectCache;
 pub use providers::{is_known_provider, known_provider_ids};
 pub use store::{
     DefinitiveCause, ForcedRefreshError, LocalProbe, OAuthStore, OpenOutcome, PeekedAccessToken,
-    PeekedCredential, RefreshOutcome,
+    PeekedCredential, RefreshOutcome, RenewalFailure, RenewalFailureReason,
 };
 
 /// Where the credentials store lives by default

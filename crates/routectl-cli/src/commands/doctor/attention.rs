@@ -19,11 +19,12 @@ use routectl_router::{Billing, Finding, RequestLimitStatus, Status};
 use serde::{Serialize, Serializer};
 
 use super::sections::POOLS_SECTION;
-pub use crate::server::seat_driver::RefreshFailure;
 
 mod model_load;
+mod refresh;
 mod request_limit;
 pub use model_load::LoadFailureSnapshot;
+pub use refresh::{RefreshFailure, Remedy, failure_behind, remedy_sentence};
 
 #[cfg(test)]
 #[path = "attention_tests.rs"]
@@ -137,7 +138,7 @@ pub struct AccountSnapshot {
     /// What readmits the account's credential in plain words, when no bare
     /// command does.
     pub remediation: Option<String>,
-    /// The refresh driver's current failure run for the account.
+    /// The login's current run of failed token refreshes.
     pub refresh_failure: Option<RefreshFailure>,
     /// The usage poll's current failure run for the account.
     pub poll_failure: Option<PollFailure>,
@@ -789,21 +790,36 @@ fn route_items(inputs: &AttentionInputs, out: &mut ActiveItems) {
 }
 
 /// The plain-words cause of a credential state with its age, or `None` for
-/// a usable credential.
-pub fn credential_cause(state: &CredentialState, now_ms: i64) -> Option<String> {
+/// a usable credential. `failure` is the failing refresh of the account's
+/// login, if it fails: where it is behind the state, it is named, and in
+/// place of a credential that "cannot be read".
+pub fn credential_cause(
+    state: &CredentialState,
+    failure: Option<&RefreshFailure>,
+    now_ms: i64,
+) -> Option<String> {
     match *state {
         CredentialState::Usable => None,
-        CredentialState::Unusable { cause, since_ms } => Some(format!(
-            "{}, for {}",
-            unusable_words(cause),
-            span(now_ms - since_ms)
-        )),
+        CredentialState::Unusable { cause, since_ms } => {
+            let failure = failure_behind(state, failure);
+            let words = match cause {
+                UnusableCause::Unreadable if failure.is_some() => REFRESH_FAILING,
+                cause => unusable_words(cause),
+            };
+            Some(format!(
+                "{words}, for {}{}",
+                span(now_ms - since_ms),
+                failure.map_or_else(String::new, refresh::in_brackets)
+            ))
+        }
         CredentialState::Parked { until_ms, .. } => Some(format!(
             "Credential refused by the provider, retried in {}",
             span(until_ms - now_ms)
         )),
     }
 }
+
+const REFRESH_FAILING: &str = "Token refresh failing";
 
 const fn unusable_words(cause: UnusableCause) -> &'static str {
     match cause {
@@ -1024,7 +1040,7 @@ fn account_items(inputs: &AttentionInputs, account: &AccountSnapshot, out: &mut 
 }
 
 fn credential_item(account: &AccountSnapshot, now: i64) -> Option<AttentionItem> {
-    let cause = credential_cause(&account.credential, now)?;
+    let cause = credential_cause(&account.credential, account.refresh_failure.as_ref(), now)?;
     let draft = match account.credential {
         CredentialState::Usable => return None,
         CredentialState::Unusable {
@@ -1067,7 +1083,7 @@ fn credential_item(account: &AccountSnapshot, now: i64) -> Option<AttentionItem>
 }
 
 /// A credential item's machine form. A failing refresh on an account whose
-/// credential is already listed is the same cause seen from the driver, so it
+/// credential is already listed is the same cause seen from the login, so it
 /// is named here rather than listed again.
 fn with_refresh(mark: String, refresh: Option<&RefreshFailure>) -> String {
     match refresh {
@@ -1077,7 +1093,7 @@ fn with_refresh(mark: String, refresh: Option<&RefreshFailure>) -> String {
 }
 
 fn refresh_token(failure: &RefreshFailure) -> String {
-    format!("refresh_failing ({})", failure.token)
+    format!("refresh_failing ({})", failure.reason.as_str())
 }
 
 fn refresh_item(account: &AccountSnapshot, now: i64) -> Option<AttentionItem> {
@@ -1085,11 +1101,12 @@ fn refresh_item(account: &AccountSnapshot, now: i64) -> Option<AttentionItem> {
     Some(
         Draft {
             cause: format!(
-                "Token refresh failing, for {}",
-                span(now - failure.first_failure_ms)
+                "{REFRESH_FAILING}, for {}{}",
+                span(now - failure.since_ms),
+                refresh::in_brackets(failure)
             ),
             raw_token: refresh_token(failure),
-            since_ms: Some(failure.first_failure_ms),
+            since_ms: Some(failure.since_ms),
             fix: account.fix.clone(),
             remediation: account.remediation.clone(),
             ..Draft::for_account(AttentionKind::AccountRefreshFailing, account)

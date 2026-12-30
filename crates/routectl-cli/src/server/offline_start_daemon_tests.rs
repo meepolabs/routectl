@@ -403,3 +403,6 @@ async fn a_login_expired_at_an_offline_start_serves_again_once_the_background_re
 
 #[path = "offline_start_sibling_tests.rs"]
 mod sibling;
+
+#[path = "failed_refresh_daemon_tests.rs"]
+mod failed_refresh;

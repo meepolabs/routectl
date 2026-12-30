@@ -36,7 +36,7 @@ use super::router_view::{AccountCredential, StatusRouterView};
 use super::usage_health::AccountReadingHistory;
 use super::vocabulary::codes;
 use super::{Panel, StatusState, guard_panel, now_utc_rfc3339};
-use crate::commands::doctor::attention::credential_cause;
+use crate::commands::doctor::attention::{RefreshFailure, credential_cause};
 use crate::server::seat_driver::SeatDriverHealthSnapshot;
 use crate::server::usage_poll::{PollApplicability, PollStateSnapshot, UsagePollState};
 
@@ -224,6 +224,8 @@ pub(super) struct AccountSources {
     pub(super) subscriptions: BTreeMap<String, bool>,
     /// The credential state of each account a built target names.
     pub(super) credentials: BTreeMap<String, AccountCredential>,
+    /// Every login whose token refresh fails.
+    pub(super) refresh_failures: BTreeMap<String, RefreshFailure>,
     /// The epoch-ms instant the credential states were read at.
     pub(super) now_ms: i64,
 }
@@ -240,6 +242,7 @@ pub(super) fn build_from_sources(sources: AccountSources) -> AccountsPanel {
         mut pools,
         subscriptions,
         credentials,
+        refresh_failures,
         now_ms,
     } = sources;
     let mut by_account: BTreeMap<String, AccountReading> = readings
@@ -255,7 +258,11 @@ pub(super) fn build_from_sources(sources: AccountSources) -> AccountsPanel {
                 poll: map_poll(poll.as_ref(), account),
                 pools: pools.remove(account).unwrap_or_default(),
                 subscription: subscriptions.get(account).copied().unwrap_or(false),
-                credential: map_credential(credentials.get(account), now_ms),
+                credential: map_credential(
+                    credentials.get(account),
+                    refresh_failures.get(account),
+                    now_ms,
+                ),
             };
             map_account(account, identity, reading, standing)
         })
@@ -320,7 +327,11 @@ fn map_account(
 
 /// The wire form of an account's credential state; `None` is an account no
 /// built target names.
-fn map_credential(credential: Option<&AccountCredential>, now_ms: i64) -> CredentialRow {
+fn map_credential(
+    credential: Option<&AccountCredential>,
+    failure: Option<&RefreshFailure>,
+    now_ms: i64,
+) -> CredentialRow {
     credential.map_or(
         CredentialRow {
             state: "not_built",
@@ -332,7 +343,7 @@ fn map_credential(credential: Option<&AccountCredential>, now_ms: i64) -> Creden
         },
         |credential| CredentialRow {
             state: credential.state().as_str(),
-            cause: credential_cause(&credential.condition, now_ms),
+            cause: credential_cause(&credential.condition, failure, now_ms),
             since_ms: credential.since_ms(),
             until_ms: credential.until_ms(),
             fix: credential.fix.clone(),
@@ -495,6 +506,7 @@ fn read_sources(
         pools: view.account_pools(),
         subscriptions: view.account_subscriptions(),
         credentials: view.account_credentials((Instant::now(), now_ms)),
+        refresh_failures: view.refresh_failures().clone(),
         now_ms,
     }
 }

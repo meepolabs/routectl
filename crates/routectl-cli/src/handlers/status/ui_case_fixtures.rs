@@ -926,6 +926,7 @@ impl CaseSource {
             })
             .collect();
         AccountSources {
+            refresh_failures: BTreeMap::new(),
             identities,
             readings: readings(state.readings.clone()),
             poll: Some(poll_snapshot(state.poll.clone())),

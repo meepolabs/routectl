@@ -10,11 +10,10 @@ use routectl_router::{LoadFailureCause, ModelLoadFailure};
 
 use super::super::served::SeatFix;
 use super::{
-    ActiveItems, AttentionInputs, AttentionItem, AttentionKind, Draft, ViewTarget,
+    ActiveItems, AttentionInputs, AttentionItem, AttentionKind, Draft, RefreshFailure, ViewTarget,
     fold_subject_key, with_refresh,
 };
 use crate::commands::seat_report::safe;
-use crate::server::seat_driver::RefreshFailure;
 
 #[cfg(test)]
 #[path = "model_load_tests.rs"]

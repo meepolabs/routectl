@@ -15,6 +15,7 @@ use crate::oauth::types::{CredentialsFile, TokenRecord, seat_description, seat_k
 use crate::oauth::{OAuthError, OAuthResult};
 
 use super::issued::{IssuedToken, TokenCache};
+use super::renewal_failure::{RenewalFailureReason, epoch_ms_now};
 use super::{Login, OAuthStore, SeatRefresh, WaitingSave, sanitize_open_error};
 
 /// What one background refresh check did for a seat. Returned by
@@ -426,7 +427,7 @@ impl OAuthStore {
             self.take_newer_login(seat, false).await;
             login = self.read_login(seat).await.map_err(RefreshFailure::Store)?;
             if is_refused_for(seen, &login.1) {
-                return Err(take_refusal(seat, &login.1));
+                return Err(self.take_refusal(seat, &login).await);
             }
         }
         if !login.0.is_due(unix_now()) {
@@ -481,7 +482,7 @@ impl OAuthStore {
         providers::lookup(provider).map_err(RefreshFailure::Store)?;
         let (_, current) = self.read_login(seat).await.map_err(RefreshFailure::Store)?;
         let rejected = token_scope::given(seat).unwrap_or_else(|| SeenToken::now(&current));
-        rejected.token.note_rejection();
+        self.refresh_of(seat).note_rejection(&rejected.token);
         let turn = self.lock_refresh(seat).await;
         if !rejected.token.is_replaced() {
             self.take_newer_login(seat, true).await;
@@ -495,7 +496,7 @@ impl OAuthStore {
             return Ok(AuthRecovery::NotRenewable);
         }
         if is_refused_for(&rejected, token) {
-            return Err(take_refusal(seat, token));
+            return Err(self.take_refusal(seat, &login).await);
         }
         self.renew(turn, provider, seat, login, RenewalCause::Rejected)
             .await
@@ -587,9 +588,12 @@ impl OAuthStore {
         // window (capped at COOLDOWN_CAP_SECS) elapses and the next attempt
         // discovers the terminal state. The operator's refresh is the escape
         // hatch that surfaces the terminal state immediately.
-        if !matches!(cause, RenewalCause::Operator)
-            && let Some(remaining) = self.cooldown_remaining(seat)
-        {
+        let pause = match cause {
+            RenewalCause::Operator => None,
+            RenewalCause::Due | RenewalCause::Rejected => self.cooldown_remaining(seat),
+        };
+        self.refresh_of(seat).note_attempt(pause.is_some());
+        if let Some(remaining) = pause {
             return Err(RefreshFailure::Cooldown { remaining });
         }
         if !token_scope::spend_call(seat) {
@@ -679,7 +683,8 @@ impl OAuthStore {
     /// failure pauses the seat's renewals, and a final refusal is taken by the
     /// callers that already hold `token` as their own. The refusal says
     /// nothing about a login with another refresh token than the one in
-    /// `spent`; see [`is_paused_by`] for the pause.
+    /// `spent`; see [`is_paused_by`] for the pause. A login either one is
+    /// about is noted as failing to renew.
     ///
     /// The cache guard keeps a login stored meanwhile from landing between the
     /// check and its consequence.
@@ -692,17 +697,39 @@ impl OAuthStore {
         err: &OAuthError,
     ) {
         let cache = self.inner.file.read().await;
-        let Some(held) = cache.get(seat) else {
+        let Some(held) = cache.login(seat) else {
             return;
         };
         match classify_refresh_failure(err, false) {
-            RefreshOutcome::Definitive(_) if held.refresh_token == spent.refresh_token => {
+            RefreshOutcome::Definitive(_) if held.0.refresh_token == spent.refresh_token => {
                 token.note_refusal();
             }
-            RefreshOutcome::Definitive(_) => {}
-            _ if is_paused_by(held, spent) => self.record_transient_failure(provider, seat, err),
-            _ => {}
+            RefreshOutcome::Definitive(_) => return,
+            _ if is_paused_by(&held.0, spent) => self.record_transient_failure(provider, seat, err),
+            _ => return,
         }
+        self.refresh_of(seat)
+            .note_failure(&held, RenewalFailureReason::of_call(err));
+    }
+
+    /// The refusal of the renewal of `login`, for a caller that did not make
+    /// the call. A probe leaves it for the next caller, because it never sets a
+    /// login aside. The login fails to renew either way, whatever it did since
+    /// the call, unless other tokens were stored for it meanwhile: the cache
+    /// guard keeps them from landing between the check and the note.
+    async fn take_refusal(&self, seat: &str, login: &Login) -> RefreshFailure {
+        let cache = self.inner.file.read().await;
+        if !token_scope::is_probe() {
+            login.1.take_refusal();
+        }
+        let is_current = |(record, token): &Login| {
+            Arc::ptr_eq(token, &login.1) && record.refresh_token == login.0.refresh_token
+        };
+        if let Some(held) = cache.login(seat).filter(is_current) {
+            self.refresh_of(seat)
+                .note_failure(&held, RenewalFailureReason::Refused);
+        }
+        RefreshFailure::Flow(OAuthError::RefreshExpired(seat.to_string()))
     }
 
     /// Pause the seat's renewals after `err` kept its new token from being
@@ -724,7 +751,14 @@ impl OAuthStore {
             return;
         }
         let cache = self.inner.file.read().await;
-        let held = cache.get(seat).filter(|held| is_paused_by(held, spent));
+        let paused = cache
+            .login(seat)
+            .filter(|(held, _)| is_paused_by(held, spent));
+        if let Some(login) = &paused {
+            self.refresh_of(seat)
+                .note_failure(login, RenewalFailureReason::of_save(err));
+        }
+        let held = paused.as_ref().map(|(held, _)| held);
         let step = held.map(|_| self.extend_cooldown(seat, err));
         if held.is_some_and(|held| held.refresh_token == spent.refresh_token) {
             token.note_lost_successor();
@@ -807,6 +841,7 @@ impl OAuthStore {
             RefreshCommit::Written(merged) => {
                 self.clear_cooldown_on_success(provider, seat);
                 self.cache_login(&mut cache, seat, *merged);
+                self.forget_renewal_failure(seat);
                 if let Some((_, token)) = cache.login(seat) {
                     // The endpoint can return the pair it was asked with.
                     token.forget_renewals();
@@ -865,6 +900,7 @@ impl SaveWait {
             refresh.waiting_save.send_if_modified(|waiting| {
                 let is_new = waiting.is_none();
                 waiting.get_or_insert_with(|| WaitingSave {
+                    since_ms: epoch_ms_now(),
                     replaces: replaces.clone(),
                     is_overdue: false,
                 });
@@ -984,15 +1020,6 @@ fn is_refused_for(seen: &SeenToken, current: &Arc<IssuedToken>) -> bool {
     seen.was_refused_since(current) || current.leaves_refusal_to(token_scope::began())
 }
 
-/// The refusal of `seat`'s renewal, for a caller that did not make the call. A
-/// probe leaves it for the next caller, because it never sets a login aside.
-fn take_refusal(seat: &str, token: &IssuedToken) -> RefreshFailure {
-    if !token_scope::is_probe() {
-        token.take_refusal();
-    }
-    RefreshFailure::Flow(OAuthError::RefreshExpired(seat.to_string()))
-}
-
 fn refresh_unavailable(provider: &str, retry_after_secs: u64) -> Error {
     Error::StoredLogin(format!(
         "oauth refresh temporarily unavailable for {provider}; \
@@ -1094,7 +1121,7 @@ fn cooldown_reason(err: &OAuthError) -> String {
 /// True when `a` and `b` carry the same grant from the token endpoint,
 /// whatever their locally kept fields hold. Destructured field by field so
 /// a new `TokenRecord` field has to be sorted into one side or the other.
-fn same_grant(a: &TokenRecord, b: &TokenRecord) -> bool {
+pub(super) fn same_grant(a: &TokenRecord, b: &TokenRecord) -> bool {
     let TokenRecord {
         access_token,
         refresh_token,

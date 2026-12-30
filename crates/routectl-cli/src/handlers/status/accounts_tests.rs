@@ -206,7 +206,7 @@ pub(in crate::handlers::status) fn state_over(
     Arc::new(StatusState::from_app(&app, None, meta))
 }
 
-async fn get_json(state: &Arc<StatusState>, uri: &str) -> Value {
+pub(in crate::handlers::status) async fn get_json(state: &Arc<StatusState>, uri: &str) -> Value {
     let resp = status_router()
         .with_state(Arc::clone(state))
         .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
@@ -472,6 +472,7 @@ pub(super) fn sources(
     poll: Option<PollStateSnapshot>,
 ) -> AccountSources {
     AccountSources {
+        refresh_failures: BTreeMap::new(),
         identities,
         readings,
         poll,

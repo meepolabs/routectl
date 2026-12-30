@@ -245,6 +245,8 @@ struct SeatRefresh {
     /// The renewed token that waits for the locked credentials file, if one
     /// does. Its renewal holds `lock` meanwhile.
     waiting_save: watch::Sender<Option<WaitingSave>>,
+    /// The latest failure, which [`SeatRefresh::current_failure`] reads.
+    failure: std::sync::Mutex<Option<FailedRenewal>>,
 }
 
 impl SeatRefresh {
@@ -259,6 +261,8 @@ impl SeatRefresh {
 
 #[derive(Clone)]
 struct WaitingSave {
+    /// When the wait began, in epoch milliseconds.
+    since_ms: i64,
     /// The token it replaces.
     replaces: Arc<IssuedToken>,
     /// It has waited for as long as one update of the file does.
@@ -542,6 +546,7 @@ fn sanitize_open_error(err: &OAuthError) -> String {
 mod crud;
 mod issued;
 mod refresh;
+mod renewal_failure;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod scripted;
 mod seat;
@@ -549,6 +554,8 @@ mod seat;
 pub use issued::IssuedToken;
 use issued::TokenCache;
 pub use refresh::{DefinitiveCause, ForcedRefreshError, RefreshOutcome};
+use renewal_failure::FailedRenewal;
+pub use renewal_failure::{RenewalFailure, RenewalFailureReason};
 
 #[cfg(test)]
 #[path = "peek_token_tests.rs"]

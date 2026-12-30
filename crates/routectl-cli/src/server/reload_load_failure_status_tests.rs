@@ -311,21 +311,19 @@ async fn a_failing_refresh_is_listed_beside_the_model_only_when_the_login_serves
     let rows = [
         (
             "no model on the login loaded",
-            one_codex_model("credential = \"oauth://codex#nologin\""),
-            "codex#nologin",
-            vec!["model_not_loaded:codex-one/login_not_stored"],
+            one_codex_model("credential = \"oauth://codex\""),
+            vec!["model_not_loaded:codex-one/no_account_id"],
         ),
         (
             "another model on the login loaded",
             mixed_entries(),
-            "codex",
             vec![
                 "model_not_loaded:codex-one/no_account_id",
                 "account_refresh_failing:codex",
             ],
         ),
     ];
-    for (case, extra, login, expected) in rows {
+    for (case, extra, expected) in rows {
         // Arrange
         let logins = [HEALTHY_LOGIN, ("codex", None), ("codex#good", WITH_ID)];
         let rig = Rig::with_logins(&extra, &logins).await.expect(case);
@@ -335,8 +333,8 @@ async fn a_failing_refresh_is_listed_beside_the_model_only_when_the_login_serves
         // Act
         surface
             .meta
-            .refresh_failures()
-            .record_failure_for_tests(login, 0, "not_logged_in");
+            .install_failing_logins_for_tests(&["codex"])
+            .await;
 
         // Assert
         assert_eq!(keys(&surface.items().await), expected, "{case}");

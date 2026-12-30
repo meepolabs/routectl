@@ -29,7 +29,7 @@ use super::router_view::StatusRouterView;
 use super::vocabulary::codes;
 use super::wire_check_rows::{WireCheckRows, project as project_wire_check};
 use super::{Panel, StatusState, guard_panel, now_utc_rfc3339};
-use crate::commands::doctor::SeatFix;
+use crate::commands::doctor::attention::Remedy;
 use crate::lane_cell::{LearnedCeiling, ResolvedEntry, lapse_deadline_ms};
 use crate::server::seat_driver::SeatDriverHealthSnapshot;
 
@@ -285,30 +285,31 @@ pub(super) fn eligibility_reading(target: &RouteTargetStatus, now_ms: i64) -> El
     }
 }
 
-/// A target's eligibility row from its gate status. `fix` is what readmits
+/// A target's eligibility row from its gate status. `remedy` is what readmits
 /// the seat, kept only when the reason is an unusable credential.
 fn eligibility_of(
     target: &RouteTargetStatus,
     now_ms: i64,
-    fix: Option<&SeatFix>,
+    remedy: Option<Remedy>,
 ) -> TargetEligibility {
     let reading = eligibility_reading(target, now_ms);
-    let fix = reading.cause.and(fix);
+    let remedy = reading.cause.and(remedy);
+    let (fix, remediation) = remedy.map_or((None, None), |r| (r.fix, r.remediation));
     TargetEligibility {
         reason: reading.reason.map(EligibilityReason::as_str),
         cause: reading.cause.map(UnusableCause::as_str),
         since_ms: reading.since_ms,
-        fix: fix.and_then(SeatFix::bare_command),
-        remediation: fix.and_then(SeatFix::correction),
+        fix,
+        remediation,
     }
 }
 
-/// Map one target to its row. `fix` is what readmits the target's seat,
+/// Map one target to its row. `remedy` is what readmits the target's seat,
 /// derived by the caller from the served config; it is shown only when the
 /// target's credential is unusable.
-fn map_target(target: RouteTargetStatus, now_ms: i64, fix: Option<&SeatFix>) -> TargetHealth {
+fn map_target(target: RouteTargetStatus, now_ms: i64, remedy: Option<Remedy>) -> TargetHealth {
     let park = target.gate.credential_park;
-    let eligibility = eligibility_of(&target, now_ms, fix);
+    let eligibility = eligibility_of(&target, now_ms, remedy);
     TargetHealth {
         state_key: target.state_key,
         learned_lane: target
@@ -443,11 +444,8 @@ fn build_from_view(
         .route_targets(now)
         .into_iter()
         .map(|target| {
-            let fix = target
-                .gate
-                .credential_unusable
-                .map(|_| view.seat_fix(&target.provider_name));
-            map_target(target, now_ms, fix.as_ref())
+            let remedy = view.unusable_remedy(&target, now_ms);
+            map_target(target, now_ms, remedy)
         })
         .collect();
     let pools = view

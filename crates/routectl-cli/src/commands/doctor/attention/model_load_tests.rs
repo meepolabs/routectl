@@ -1,6 +1,7 @@
 //! Items for models that could not load: each cause's words and fix, the
 //! fold over several models, and the refresh failure such an item names.
 
+use routectl_auth::RenewalFailureReason;
 use routectl_router::{Billing, Finding, Status};
 use serde_json::json;
 
@@ -78,8 +79,9 @@ fn quiet_account(account: &str) -> AccountSnapshot {
 fn refresh_failing(account: &str) -> AccountSnapshot {
     AccountSnapshot {
         refresh_failure: Some(RefreshFailure {
-            first_failure_ms: NOW - 4 * MIN,
-            token: "not_logged_in",
+            since_ms: NOW - 4 * MIN,
+            reason: RenewalFailureReason::Network,
+            is_retried: true,
         }),
         ..quiet_account(account)
     }
@@ -537,14 +539,14 @@ fn a_failing_refresh_folds_only_into_the_item_that_names_its_login() {
         (
             "login not stored",
             with_refresh_on(LOGIN, not_stored(Some("work")), Vec::new()),
-            "model_not_loaded (login_not_stored); refresh_failing (not_logged_in)",
+            "model_not_loaded (login_not_stored); refresh_failing (network)",
             Vec::new(),
             vec![refresh_key.clone()],
         ),
         (
             "logins unreadable",
             with_refresh_on(LOGIN, LoadFailureCause::LoginsUnreadable, Vec::new()),
-            "model_not_loaded (logins_unreadable); refresh_failing (not_logged_in)",
+            "model_not_loaded (logins_unreadable); refresh_failing (network)",
             Vec::new(),
             vec![refresh_key.clone()],
         ),
@@ -566,7 +568,7 @@ fn a_failing_refresh_folds_only_into_the_item_that_names_its_login() {
                 no_account_id(Some("work")),
                 vec![loaded_route("xai")],
             ),
-            "model_not_loaded (no_account_id); refresh_failing (not_logged_in)",
+            "model_not_loaded (no_account_id); refresh_failing (network)",
             Vec::new(),
             vec![refresh_key.clone()],
         ),

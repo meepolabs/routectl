@@ -5,6 +5,7 @@
 use std::sync::{Arc, Barrier};
 use std::thread;
 
+use routectl_auth::RenewalFailureReason;
 use routectl_core::failure_class::LastOutcome;
 use routectl_router::{Finding, LoadFailureCause, ModelLoadFailure, Status};
 
@@ -309,8 +310,9 @@ pub(super) fn seat(credential: CredentialState, refresh_failing: bool) -> Accoun
         fix: Some("routectl login anthropic --label a".to_string()),
         remediation: None,
         refresh_failure: refresh_failing.then_some(RefreshFailure {
-            first_failure_ms: START - 10 * MIN,
-            token: "transient",
+            since_ms: START - 10 * MIN,
+            reason: RenewalFailureReason::Network,
+            is_retried: true,
         }),
         poll_failure: None,
         windows: Vec::new(),
