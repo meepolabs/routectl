@@ -331,9 +331,14 @@
     });
   }
 
+  // The tab's pane slides in as it opens, and headless Chrome may still hold
+  // it mid-slide after the sleep, so the slide is ended here.
   function settled() {
     return d.waitUntil('the model list', lanesDrawn).then(lanesQueryAnswered)
-      .then(function () { return d.sleep(300); });
+      .then(function () { return d.sleep(300); })
+      .then(function () {
+        document.getElementById(LIST).closest('.pane').getAnimations().forEach(function (a) { a.finish(); });
+      });
   }
 
   function itemButtons() {
