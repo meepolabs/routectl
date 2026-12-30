@@ -7,7 +7,6 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
@@ -22,6 +21,7 @@ use routectl_core::{AuthRecovery, InMemoryProjectCache, TokenSource};
 use routectl_providers::gemini::{GeminiConfig, GeminiProvider};
 use routectl_router::{ResolvedModel, Router};
 use serde_json::{Value, json};
+use tokio::sync::{Mutex, Notify};
 use tower::ServiceExt as _;
 
 use super::AppState;
@@ -32,12 +32,16 @@ const RENEWED: &str = "tok-renewed";
 const LOGIN: &str = "oauth://test-loopback#a";
 const UPSTREAM: &str = "claude-sonnet-4-6";
 
-/// Longer than the time a stream's response waits for its dispatch before
-/// another task takes the dispatch over.
-const PAST_THE_GRACE: Duration = Duration::from_millis(2600);
+/// Longer than a stream's response waits for its dispatch before another task
+/// takes the dispatch over.
+const PAST_THE_GRACE: Duration = Duration::from_secs(10);
 
-/// How long the upstream takes, in milliseconds.
-type Delay = Arc<AtomicU64>;
+/// The upstream's rejection of a token, sent once `hold` is free.
+#[derive(Default)]
+struct Rejection {
+    is_due: Notify,
+    hold: Mutex<()>,
+}
 
 fn sse(events: &[Value]) -> Response {
     let body: String = events
@@ -129,7 +133,7 @@ fn gemini_reply(is_streamed: bool, is_cloud_code: bool) -> Response {
 
 /// Rejects every token but the renewed one, then answers in the dialect of
 /// the path.
-async fn upstream(State(delay): State<Delay>, request: Request) -> Response {
+async fn upstream(State(rejection): State<Arc<Rejection>>, request: Request) -> Response {
     let (head, body) = request.into_parts();
     let path = head.uri.path().to_string();
     let header = |name: &str| {
@@ -138,13 +142,14 @@ async fn upstream(State(delay): State<Delay>, request: Request) -> Response {
     };
     let token = header("authorization").or_else(|| header("x-goog-api-key"));
     if token.as_deref() != Some(RENEWED) {
+        rejection.is_due.notify_one();
+        drop(rejection.hold.lock().await);
         let body = json!({"type": "error",
             "error": {"type": "authentication_error", "message": "unauthorized"}});
         return (StatusCode::UNAUTHORIZED, axum::Json(body)).into_response();
     }
     let body = to_bytes(body, usize::MAX).await.unwrap();
     let body: Value = serde_json::from_slice(&body).unwrap();
-    tokio::time::sleep(Duration::from_millis(delay.load(Ordering::SeqCst))).await;
     let is_streamed = body["stream"] == true || path.contains(":streamGenerateContent");
     match path.as_str() {
         path if path.ends_with("/count_tokens") => {
@@ -233,18 +238,18 @@ fn write_credentials(path: &Path) {
 pub struct Daemon {
     pub app: axum::Router,
     token_endpoint: Arc<ScriptedRefreshFlow>,
-    delay: Delay,
+    rejection: Arc<Rejection>,
     _dir: tempfile::TempDir,
 }
 
 impl Daemon {
     pub async fn start() -> Self {
-        let delay = Delay::default();
+        let rejection = Arc::new(Rejection::default());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let server = format!("http://{}", listener.local_addr().unwrap());
         let answers = axum::Router::new()
             .fallback(upstream)
-            .with_state(delay.clone());
+            .with_state(rejection.clone());
         tokio::spawn(async move { axum::serve(listener, answers).await.unwrap() });
 
         let dir = tempfile::tempdir().unwrap();
@@ -289,13 +294,19 @@ impl Daemon {
         Self {
             app,
             token_endpoint,
-            delay,
+            rejection,
             _dir: dir,
         }
     }
 
     /// The status and body of one request.
     async fn send(&self, path: &str, body: &Value) -> (u16, String) {
+        let answer = self.begin(path, body).await;
+        (answer.status().as_u16(), text(answer).await)
+    }
+
+    /// The response to one request, its body unread.
+    async fn begin(&self, path: &str, body: &Value) -> Response {
         let request = Request::builder()
             .method("POST")
             .uri(path)
@@ -303,15 +314,17 @@ impl Daemon {
             .header("anthropic-version", "2023-06-01")
             .body(Body::from(body.to_string()))
             .unwrap();
-        let answer = self.app.clone().oneshot(request).await.unwrap();
-        let status = answer.status().as_u16();
-        let body = to_bytes(answer.into_body(), usize::MAX).await.unwrap();
-        (status, String::from_utf8_lossy(&body).into_owned())
+        self.app.clone().oneshot(request).await.unwrap()
     }
 
     pub fn token_calls(&self) -> u32 {
         self.token_endpoint.post_count()
     }
+}
+
+async fn text(answer: Response) -> String {
+    let body = to_bytes(answer.into_body(), usize::MAX).await.unwrap();
+    String::from_utf8_lossy(&body).into_owned()
 }
 
 fn cloud_code_model(server: &str, store: &Arc<OAuthStore>) -> Arc<ResolvedModel> {
@@ -330,8 +343,8 @@ fn messages(model: &str, is_streamed: bool) -> Value {
         "messages": [{"role": "user", "content": "hi"}]})
 }
 
-/// `(name, path, body, upstream delay)`.
-fn rows() -> Vec<(String, &'static str, Value, Duration)> {
+/// `(name, path, body)`.
+fn rows() -> Vec<(String, &'static str, Value)> {
     let mut rows = Vec::new();
     for model in [
         "m-anthropic",
@@ -347,49 +360,32 @@ fn rows() -> Vec<(String, &'static str, Value, Duration)> {
                 format!("{model}, streamed {is_streamed}"),
                 "/v1/messages",
                 messages(model, is_streamed),
-                Duration::ZERO,
             ));
         }
     }
     let mut count = messages("m-anthropic", false);
     count.as_object_mut().unwrap().remove("stream");
-    rows.push((
-        "token count".into(),
-        "/v1/messages/count_tokens",
-        count,
-        Duration::ZERO,
-    ));
+    rows.push(("token count".into(), "/v1/messages/count_tokens", count));
     for is_streamed in [false, true] {
         rows.push((
             format!("Chat client, streamed {is_streamed}"),
             "/v1/chat/completions",
             messages("m-anthropic", is_streamed),
-            Duration::ZERO,
         ));
         rows.push((
             format!("Responses client, streamed {is_streamed}"),
             "/v1/responses",
             json!({"model": "m-anthropic", "input": "hi", "stream": is_streamed}),
-            Duration::ZERO,
         ));
     }
-    rows.push((
-        "a dispatch another task takes over".into(),
-        "/v1/messages",
-        messages("m-anthropic", true),
-        PAST_THE_GRACE,
-    ));
     rows
 }
 
 #[tokio::test]
 async fn every_request_path_carries_its_token_record() {
-    for (name, path, body, delay) in rows() {
+    for (name, path, body) in rows() {
         // Arrange
         let daemon = Daemon::start().await;
-        daemon
-            .delay
-            .store(delay.as_millis() as u64, Ordering::SeqCst);
 
         // Act
         let (status, answer) = daemon.send(path, &body).await;
@@ -399,4 +395,40 @@ async fn every_request_path_carries_its_token_record() {
         let is_served = answer.contains("ok") || answer.contains("input_tokens");
         assert!(is_served && !answer.contains("error"), "{name}: {answer}");
     }
+}
+
+#[tokio::test]
+async fn a_dispatch_rejected_after_another_task_took_it_over_renews_its_login_once() {
+    // Arrange
+    let daemon = Daemon::start().await;
+    let hold = daemon.rejection.hold.lock().await;
+    let body = messages("m-anthropic", true);
+
+    // Act: with the upstream's connection idle, the paused clock runs straight
+    // to the end of the grace.
+    let begun = tokio::time::timeout(PAST_THE_GRACE, async {
+        tokio::join!(daemon.begin("/v1/messages", &body), async {
+            daemon.rejection.is_due.notified().await;
+            tokio::time::pause();
+        })
+    })
+    .await;
+    let (answer, ()) = begun.expect("no other task took the dispatch over: no response yet");
+    tokio::time::resume();
+    let calls_at_takeover = daemon.token_calls();
+    drop(hold);
+    let status = answer.status().as_u16();
+    let answer = text(answer).await;
+
+    // Assert
+    assert_eq!(calls_at_takeover, 0, "rejected before the takeover");
+    assert_eq!(
+        (status, daemon.token_calls()),
+        (200, 1),
+        "the dispatch renews once, with its token record: {answer}"
+    );
+    assert!(
+        answer.contains("ok") && !answer.contains("error"),
+        "{answer}"
+    );
 }
