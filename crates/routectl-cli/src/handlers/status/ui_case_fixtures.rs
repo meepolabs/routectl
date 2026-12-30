@@ -958,6 +958,7 @@ impl CaseSource {
             now_ms,
             pools: state.pools,
             targets: state.targets,
+            load_failures: Vec::new(),
             identities,
             credentials: state.credentials,
             fixes,

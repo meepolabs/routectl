@@ -21,6 +21,9 @@ use serde::{Serialize, Serializer};
 use super::sections::POOLS_SECTION;
 pub use crate::server::seat_driver::RefreshFailure;
 
+mod model_load;
+pub use model_load::LoadFailureSnapshot;
+
 #[cfg(test)]
 #[path = "attention_tests.rs"]
 mod tests;
@@ -62,6 +65,8 @@ pub struct AttentionInputs {
     pub pools: Vec<PoolSnapshot>,
     /// Every dispatch target's circuit state.
     pub routes: Vec<RouteSnapshot>,
+    /// Every configured model that could not load.
+    pub load_failures: Vec<LoadFailureSnapshot>,
     /// Every configured credential account.
     pub accounts: Vec<AccountSnapshot>,
     /// Whether each background seat driver is running.
@@ -214,6 +219,9 @@ pub enum AttentionKind {
     ProviderFailing,
     /// A route whose circuit is open.
     RouteCircuitOpen,
+    /// Configured models on one provider entry that could not load, for one
+    /// cause.
+    ModelNotLoaded,
     /// An account whose credential is unusable.
     AccountUnusable,
     /// An account whose credential is parked.
@@ -237,10 +245,11 @@ pub enum AttentionKind {
 impl AttentionKind {
     /// Every kind, in list order: broken kinds before degraded ones, so
     /// list order is worst first.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::PoolEmpty,
         Self::ProviderFailing,
         Self::RouteCircuitOpen,
+        Self::ModelNotLoaded,
         Self::AccountUnusable,
         Self::AccountParked,
         Self::AccountRefreshFailing,
@@ -258,6 +267,7 @@ impl AttentionKind {
             Self::PoolEmpty => "pool_empty",
             Self::ProviderFailing => "provider_failing",
             Self::RouteCircuitOpen => "route_circuit_open",
+            Self::ModelNotLoaded => "model_not_loaded",
             Self::AccountUnusable => "account_unusable",
             Self::AccountParked => "account_parked",
             Self::AccountRefreshFailing => "account_refresh_failing",
@@ -291,6 +301,7 @@ impl AttentionKind {
             Self::RecordsDropped => ViewTarget::Traffic,
             Self::DoctorFailure => ViewTarget::Doctor,
             Self::PoolEmpty
+            | Self::ModelNotLoaded
             | Self::AccountUnusable
             | Self::AccountParked
             | Self::AccountRefreshFailing
@@ -443,8 +454,8 @@ pub struct AttentionItem {
     pub remediation: Option<String>,
     /// The view that shows its detail.
     pub target: Option<ViewTarget>,
-    /// The state keys of the routes the item names, sorted, when it names
-    /// several.
+    /// The state keys of the routes a `provider_failing` item names, or the
+    /// models a `model_not_loaded` item names, sorted.
     pub targets: Option<Vec<String>>,
 }
 
@@ -589,7 +600,8 @@ pub struct ActiveItems {
     pub items: Vec<AttentionItem>,
     /// The keys of conditions that hold but are named by another item in
     /// `items`: a refresh failing on an account whose credential item is
-    /// listed, an open route whose account is unusable or parked, an open
+    /// listed or whose login kept every model on it from loading, an open
+    /// route whose account is unusable or parked, an open
     /// route a `provider_failing` item names, and a pools-section doctor Fail
     /// for a pool a listed `pool_empty` names. None of them has cleared.
     pub subsumed: BTreeSet<String>,
@@ -613,8 +625,9 @@ pub fn active_items_with_subsumed(inputs: &AttentionInputs) -> ActiveItems {
     };
     let pool_empty_keys: BTreeSet<String> = out.items.iter().map(|item| item.key.clone()).collect();
     route_items(inputs, &mut out);
+    model_load::model_items(inputs, &mut out);
     for account in &inputs.accounts {
-        account_items(account, now, &mut out);
+        account_items(inputs, account, &mut out);
     }
     out.items.extend(driver_items(inputs));
     out.items.extend(records_item(&inputs.record_loss, now));
@@ -959,15 +972,17 @@ fn provider_item(entry: &str, token: &str, routes: &[&RouteSnapshot], now: i64) 
     .finish()
 }
 
-fn account_items(account: &AccountSnapshot, now: i64, out: &mut ActiveItems) {
+fn account_items(inputs: &AttentionInputs, account: &AccountSnapshot, out: &mut ActiveItems) {
+    let now = inputs.now_ms;
     let credential = credential_item(account, now);
-    let refresh = refresh_item(account, now);
-    let refresh = match (&credential, refresh) {
-        (Some(_), Some(hidden)) => {
+    let is_refresh_named =
+        credential.is_some() || model_load::names_unloaded_login(inputs, &account.account);
+    let refresh = match refresh_item(account, now) {
+        Some(hidden) if is_refresh_named => {
             out.subsumed.insert(hidden.key);
             None
         }
-        (_, refresh) => refresh,
+        refresh => refresh,
     };
     out.items.extend(
         [

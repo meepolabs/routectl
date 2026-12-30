@@ -254,8 +254,8 @@ async fn each_unusable_seat_names_the_command_that_readmits_it() {
         (UNLABELED.0, "run `routectl login anthropic`"),
         (
             ENV_SEAT.0,
-            "provide a readable env:// credential for provider entry `beta`, then reload the \
-             config",
+            "provide a readable env:// credential for provider entry `beta`, then restart \
+             routectl",
         ),
         (
             UNKNOWN_PROVIDER.0,

@@ -193,11 +193,12 @@
   }
 
   // The item kinds whose subject is a name from the config: a seat, a pool,
-  // a provider entry or a lane (`entry#upstream`). Any other kind's subject
-  // is words (a background job, the usage ledger) or a doctor check's name.
+  // a provider entry, a model or a lane (`entry#upstream`). Any other kind's
+  // subject is words (a background job, the usage ledger) or a doctor
+  // check's name.
   var ATTN_NAMED_KINDS = ['pool_empty', 'provider_failing', 'route_circuit_open',
-    'account_unusable', 'account_parked', 'account_refresh_failing', 'account_near_limit',
-    'account_overage', 'usage_poll_failing'];
+    'model_not_loaded', 'account_unusable', 'account_parked', 'account_refresh_failing',
+    'account_near_limit', 'account_overage', 'usage_poll_failing'];
 
   function attentionSubject(cls, item) {
     return ATTN_NAMED_KINDS.indexOf(item.kind) >= 0

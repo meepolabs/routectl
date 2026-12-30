@@ -30,7 +30,9 @@ use routectl_router::{
 };
 use routectl_usage::{AggRow, RowCost};
 
-use crate::commands::doctor::attention::CredentialState as CredentialCondition;
+use crate::commands::doctor::attention::{
+    CredentialState as CredentialCondition, LoadFailureSnapshot,
+};
 use crate::commands::doctor::{
     ParkedSeat, ResidentLearned, SeatFix, ServedInputs, ServedPrices, UnusableSeat,
     capability_columns, unusable_seat_fix,
@@ -169,6 +171,23 @@ impl StatusRouterView {
     /// Per-dispatch-target health for the health panel.
     pub fn route_targets(&self, now: Instant) -> Vec<RouteTargetStatus> {
         self.router.status_targets(now)
+    }
+
+    /// Every configured model the router was built without and why, each with
+    /// the account and the fix the served config gives its provider entry.
+    pub fn load_failures(&self) -> Vec<LoadFailureSnapshot> {
+        self.router
+            .load_failures()
+            .iter()
+            .map(|failure| LoadFailureSnapshot {
+                failure: failure.clone(),
+                account: AccountIdentities::account_of_entry(
+                    &self.router.config,
+                    &failure.provider_entry,
+                ),
+                entry_fix: self.seat_fix(&failure.provider_entry),
+            })
+            .collect()
     }
 
     /// Every configured account's meter readings at `now`, with the stale

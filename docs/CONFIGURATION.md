@@ -7492,7 +7492,8 @@ should read `panels.attention` from it rather than also polling
   that fixes it, copyable as is, or null), `remediation` (what fixes it in
   plain words when no bare command does, or null), `target` (`accounts`,
   `models`, `traffic` or `doctor`) and `targets` (the sorted state keys of
-  the routes a `provider_failing` item names; null on every other kind).
+  the routes a `provider_failing` item names, or the sorted `[models]` names
+  a `model_not_loaded` item names; null on every other kind).
   A `doctor_failure` item carries the
   finding's remediation there and a null `fix`. Times are epoch ms; a key a
   kind does not use is null. Concurrent reads can finish out of order, and
@@ -7521,7 +7522,9 @@ routes dispatching through one `[providers]` entry with open circuits after
 the same last outcome; its key names the entry and the outcome, e.g.
 `provider_failing:relay/http_5xx`), `route_circuit_open` (a route whose
 circuit has opened and has not closed on a success since),
-`account_unusable`, `account_parked`, `account_refresh_failing`,
+`model_not_loaded` (configured models that could not load; see below),
+`account_unusable`, `account_parked`,
+`account_refresh_failing`,
 `driver_stopped` (the token refresh or usage poll driver not running while
 managed logins exist), `account_near_limit` (a non-stale window more than
 90% used), `account_overage` (the upstream reported billing beyond the
@@ -7538,6 +7541,35 @@ and a route with no settled outcome is never folded. When a
 `route_circuit_open` and the provider item as `recovered`. A failing token refresh on an account whose credential item is listed
 is named in that item's `raw_token`. Every kind but `pool_empty`
 is `degraded`.
+
+A `model_not_loaded` item covers one `[providers]` entry and one cause,
+however many models that entry kept from loading; its key names both, e.g.
+`model_not_loaded:codex-one/login_not_stored`. For one model the subject is
+the model's name; for several it is the provider entry, and the cause counts
+the models and names up to three of them. Entries that fail for the same
+cause stay separate items. Everything else keeps working, so the kind is
+`degraded`. The item clears once the model loads: after a restart, after a
+config reload, or when the login the model waits on changes, which needs no
+config reload. The cause tokens are `login_not_stored`, `logins_unreadable` (the
+file with the stored logins could not be read), `no_account_id` (the login
+has no ChatGPT account id recorded), `env_not_set`,
+`secret_file_unreadable`, `aws_credentials_unavailable` and `other` (the
+reason is in routectl's log). When the login itself is why the models did
+not load and no model on that login loaded, a failing token refresh on it is
+named in this item's `raw_token` rather than listed on its own.
+
+The item is the running daemon's state, while `routectl doctor`'s own
+credential checks read the shell it runs in, so a variable set only in that
+shell reads as resolved there while the item stays.
+
+If the file with the stored logins cannot be repaired, move
+`credentials.json` in the config folder (`$XDG_CONFIG_HOME/routectl`, else
+`~/.config/routectl`) aside and log in again; the models load without a
+restart. While the file is damaged, `routectl login` and `routectl logout`
+refuse and leave it unchanged. This has two costs. Every login stored in the
+old file must be made again. The moved file still holds secrets, so keep its
+private permissions (mode 0600 on Unix) and delete it once the new logins
+work.
 
 A breaker's condition holds from the trip until a request succeeds through
 it. Once its window lapses with no success, the route (or `provider_failing`)

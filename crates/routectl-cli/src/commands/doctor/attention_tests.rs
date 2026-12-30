@@ -1,10 +1,11 @@
 use routectl_core::UpstreamReason;
 use routectl_core::failure_class::LastOutcome;
 use routectl_router::runtime_state::UnusableCause;
-use routectl_router::{Billing, Finding, Status};
+use routectl_router::{Billing, Finding, LoadFailureCause, ModelLoadFailure, Status};
 use serde_json::Value;
 
 use super::*;
+use crate::commands::doctor::SeatFix;
 
 const NOW: i64 = 1_800_000_000_000;
 const SEC: i64 = 1_000;
@@ -546,6 +547,40 @@ fn field_rows() -> Vec<(AttentionKind, AttentionInputs, Expected)> {
                 fix: None,
                 remediation: None,
                 target: ViewTarget::Models,
+            },
+        ),
+        (
+            AttentionKind::ModelNotLoaded,
+            AttentionInputs {
+                load_failures: vec![LoadFailureSnapshot {
+                    failure: ModelLoadFailure {
+                        model: "sonnet".to_string(),
+                        provider_entry: "claude-a".to_string(),
+                        cause: LoadFailureCause::LoginNotStored {
+                            provider: "anthropic".to_string(),
+                            label: Some("seat-a".to_string()),
+                        },
+                    },
+                    account: Some(ACCOUNT.to_string()),
+                    entry_fix: SeatFix::Login {
+                        provider: "anthropic".to_string(),
+                        label: Some("seat-a".to_string()),
+                    },
+                }],
+                ..inputs()
+            },
+            Expected {
+                key: "model_not_loaded:claude-a/login_not_stored",
+                severity: Severity::Degraded,
+                subject: "sonnet",
+                account: Some(ACCOUNT),
+                cause: "Failed to load: this login is not stored",
+                raw_token: "model_not_loaded (login_not_stored)",
+                since_ms: None,
+                until_ms: None,
+                fix: Some(FIX),
+                remediation: None,
+                target: ViewTarget::Accounts,
             },
         ),
         (

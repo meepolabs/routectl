@@ -98,6 +98,7 @@ fn sources(
             pool("api", 1, 1),
         ],
         targets: targets(),
+        load_failures: Vec::new(),
         identities,
         credentials: credentials(),
         fixes,

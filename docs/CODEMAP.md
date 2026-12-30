@@ -8700,6 +8700,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   wraps the router `Arc<ArcSwap<Router>>` with a PRIVATE inner field; `view()`
   loads a snapshot into `StatusRouterView` (also private inner `Arc<Router>`)
   which exposes ONLY read methods -- `route_targets(now)`,
+  `load_failures()` (each configured model the build left out, as a
+  `LoadFailureSnapshot`),
   `pool_eligibility(now)` (live per-pool seat counts), `seat_fix(entry)` (the
   `SeatFix` that readmits a seat, derived from the served config),
   `learned_capabilities(now)` (each resident entry with its cell resolved
@@ -9658,9 +9660,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   Each topic is a `page_browser_<topic>_tests.rs` + `page_browser_<topic>_driver.js`
   pair attached as `page::tests::browser_<topic>` (`views`, `url`, `sort`,
   `epoch`, `locks`, `states`, `verdict`, `motion`, `host`, `layout`, `tiles`,
-  `sources`, `now`, `accounts`, `models`, `traffic`, `cases`, `doctor`,
+  `sources`, `now`, `model_load`, `accounts`, `models`, `traffic`, `cases`, `doctor`,
   `problems`, `config`); among them
-  `now` covers needs attention and accounts at a glance, `accounts` the
+  `now` covers needs attention and accounts at a glance, `model_load` the
+  item for models that could not load on Now and Doctor, `accounts` the
   Accounts view's per-pool tables, `layout` the page at each width and text size (among it the
   tabs row's spacing growing with the width), `models` the Models view's list
   items, picked pane (and its held loading pane), lanes, cause lines, unused section,
@@ -10782,6 +10785,11 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `Attention::from_items` folds any item list
   (active or recovered) into `{verdict, counts}`; `credential_cause` is the
   shared plain-words credential wording. No I/O, clock or state
+- `src/commands/doctor/attention/model_load.rs` -- the `model_not_loaded`
+  item: `LoadFailureSnapshot` (the router's `ModelLoadFailure` with its
+  entry's account and `SeatFix`) -> one item per provider entry and `LoadFailureCause`
+  (`model_items`), each cause's words and fix, and `names_unloaded_login`,
+  which decides whether a failing refresh is folded into it
 - `src/commands/doctor/daemon_attention.rs` -- the running daemon's
   needs-attention list read over the wire: `fetch(&Config)` sends one
   `GET /status/attention` through `daemon_client` (body capped) and returns
@@ -11192,6 +11200,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   config (oauth-backed entries removed) in a cleared env, Bedrock default chain
   included, to a serving `/health` and a clean SIGTERM exit, and pins the
   alias nesting limit at startup
+- `tests/doctor_daemon_env.rs` -- real-binary `doctor` beside a real daemon
+  that lacks a credential variable doctor's own shell has: the needs-attention
+  block shows the daemon's state, the checks below it doctor's shell
 - `tests/usage_clear_start_e2e.rs` -- real-binary starts on a ledger that still
   holds `would_trim_*` values and again once they are cleared, each with and
   without a capability boundary to restate: serves, records every row, warms

@@ -6,14 +6,15 @@ use std::sync::{Arc, Barrier};
 use std::thread;
 
 use routectl_core::failure_class::LastOutcome;
-use routectl_router::{Finding, Status};
+use routectl_router::{Finding, LoadFailureCause, ModelLoadFailure, Status};
 
 use super::*;
 use routectl_router::Billing;
 use routectl_router::runtime_state::UnusableCause;
 
+use crate::commands::doctor::SeatFix;
 use crate::commands::doctor::attention::{
-    AccountSnapshot, AttentionItem, CredentialState, ItemState, PoolSnapshot,
+    AccountSnapshot, AttentionItem, CredentialState, ItemState, LoadFailureSnapshot, PoolSnapshot,
     RECORDS_DROPPED_HOLD_MS, RefreshFailure, RouteSnapshot,
 };
 
@@ -352,6 +353,62 @@ pub(super) fn with_seat(
     }
 }
 
+/// The seat with no built route: a usable credential, its refresh failing or
+/// not, and the one model on it loaded or not.
+fn with_unrouted_seat(
+    now_ms: i64,
+    refresh_failing: bool,
+    is_model_unloaded: bool,
+) -> AttentionInputs {
+    let login = ("anthropic".to_string(), Some("a".to_string()));
+    let failure = LoadFailureSnapshot {
+        failure: ModelLoadFailure {
+            model: "sonnet".to_string(),
+            provider_entry: "claude-a".to_string(),
+            cause: LoadFailureCause::LoginNotStored {
+                provider: login.0.clone(),
+                label: login.1.clone(),
+            },
+        },
+        account: Some(ACCOUNT.to_string()),
+        entry_fix: SeatFix::Login {
+            provider: login.0,
+            label: login.1,
+        },
+    };
+    AttentionInputs {
+        accounts: vec![seat(CredentialState::Usable, refresh_failing)],
+        load_failures: is_model_unloaded.then_some(failure).into_iter().collect(),
+        ..at(now_ms)
+    }
+}
+
+/// A model that loads after a reload leaves its item recovered, with the
+/// cause it was listed with, and the verdict clears with it.
+#[test]
+fn a_model_that_loads_again_is_listed_as_recovered() {
+    let memory = AttentionMemory::new();
+    let key = "model_not_loaded:claude-a/login_not_stored";
+    let listed = memory.build(
+        with_unrouted_seat(START, false, true),
+        DoctorCoverage::Current,
+    );
+
+    let after = memory.build(
+        with_unrouted_seat(START + READ_EVERY, false, false),
+        DoctorCoverage::Current,
+    );
+
+    let before = expect_item(&listed.items, key);
+    assert_eq!(before.state, ItemState::Active);
+    assert_eq!(before.since_ms, Some(START));
+    let item = expect_item(&after.items, key);
+    assert_eq!(item.state, ItemState::Recovered);
+    assert_eq!(item.recovered_at_ms, Some(START + READ_EVERY));
+    assert_eq!(item.cause, before.cause);
+    assert_eq!(after.verdict.text, "All routes healthy");
+}
+
 pub(super) fn with_pool_failure(now_ms: i64, pool_counted: bool) -> AttentionInputs {
     AttentionInputs {
         pools: if pool_counted {
@@ -415,6 +472,13 @@ fn an_item_folded_into_a_worse_one_is_never_stamped_recovered() {
             |t| with_seat(t, seat(CredentialState::Usable, false), true),
             |t| with_seat(t, seat(parked(), false), true),
             |t| with_seat(t, seat(CredentialState::Usable, false), false),
+        ),
+        (
+            "refresh under a login whose model did not load",
+            format!("account_refresh_failing:{ACCOUNT}"),
+            |t| with_unrouted_seat(t, true, false),
+            |t| with_unrouted_seat(t, true, true),
+            |t| with_unrouted_seat(t, false, false),
         ),
         (
             "pools Fail under pool_empty",

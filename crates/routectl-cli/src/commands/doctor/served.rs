@@ -12,8 +12,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use routectl_auth::SecretRef;
 use routectl_auth::oauth::known_provider_ids;
+use routectl_auth::{SecretRef, SecretScheme};
 use routectl_core::{EligibilityReason, UpstreamReason};
 use routectl_router::runtime_state::UnusableCause;
 use routectl_router::{
@@ -132,7 +132,8 @@ pub enum SeatFix {
         /// The ref's provider token.
         provider: String,
     },
-    /// Provide a readable credential for the entry and reload the config.
+    /// Provide a readable credential for the entry, then restart routectl for
+    /// an environment variable or reload the config for any other source.
     Credential {
         /// The `[providers]` entry.
         entry: String,
@@ -235,10 +236,19 @@ pub fn unknown_provider_sentence(entry: &str, provider: &str) -> String {
 fn credential_sentence(entry: &str, scheme: Option<&str>) -> String {
     let shown = safe(entry);
     match scheme {
-        Some(scheme) => format!(
-            "provide a readable {scheme} credential for provider entry `{shown}`, then reload the \
-             config",
-        ),
+        Some(scheme) => {
+            // A running process never sees a variable set after it started,
+            // so a reload cannot pick one up.
+            let apply = if scheme == SecretScheme::Env.as_prefix() {
+                "restart routectl"
+            } else {
+                "reload the config"
+            };
+            format!(
+                "provide a readable {scheme} credential for provider entry `{shown}`, then \
+                 {apply}"
+            )
+        }
         None => format!("fix the credential of provider entry `{shown}`, then reload the config"),
     }
 }

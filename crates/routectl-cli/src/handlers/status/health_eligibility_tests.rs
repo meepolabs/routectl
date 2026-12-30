@@ -272,8 +272,8 @@ async fn each_unusable_seat_row_names_its_reason_cause_since_and_fix_or_remediat
             "#gamma",
             None,
             Some(
-                "provide a readable env:// credential for provider entry `gamma`, then reload \
-                 the config",
+                "provide a readable env:// credential for provider entry `gamma`, then restart \
+                 routectl",
             ),
         ),
         (

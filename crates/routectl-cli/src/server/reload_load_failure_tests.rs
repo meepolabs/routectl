@@ -928,3 +928,6 @@ async fn an_alias_to_a_failed_model_refuses_the_start_with_the_reason() {
         );
     }
 }
+
+#[path = "reload_load_failure_status_tests.rs"]
+mod status;

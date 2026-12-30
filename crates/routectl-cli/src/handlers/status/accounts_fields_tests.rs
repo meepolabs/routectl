@@ -200,7 +200,7 @@ async fn an_unusable_account_carries_a_bare_fix_or_a_remediation_never_both() {
     }
     assert_eq!(
         row(&json, "#gamma")["credential"]["remediation"],
-        "provide a readable env:// credential for provider entry `gamma`, then reload the config"
+        "provide a readable env:// credential for provider entry `gamma`, then restart routectl"
     );
 }
 

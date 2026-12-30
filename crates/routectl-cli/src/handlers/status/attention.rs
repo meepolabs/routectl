@@ -2,7 +2,8 @@
 //! counts and how complete its doctor input was.
 //!
 //! One read gathers plain snapshots from one pinned router snapshot (pools,
-//! dispatch targets, credential marks, account readings), the daemon facts
+//! dispatch targets, models that did not load, credential marks, account
+//! readings), the daemon facts
 //! (both seat drivers' health, the refresh driver's current failures, the
 //! usage poll state), the request-row loss counters and the Fail findings of
 //! a no-network doctor report. The pure builder turns them into items, and
@@ -35,8 +36,8 @@ use super::{Panel, StatusState, guard_panel, utc_rfc3339};
 use crate::commands::doctor::SeatFix;
 use crate::commands::doctor::attention::{
     AccountSnapshot, AttentionInputs, AttentionItem, Counts, CredentialState, DriverSnapshot,
-    PollFailure, PoolSnapshot, RecordLoss, RouteSnapshot, Verdict, WindowSnapshot,
-    cause_key_for_route,
+    LoadFailureSnapshot, PollFailure, PoolSnapshot, RecordLoss, RouteSnapshot, Verdict,
+    WindowSnapshot, cause_key_for_route,
 };
 use crate::server::seat_driver::{RefreshFailure, SeatDriverHealthSnapshot};
 use crate::server::usage_poll::{PollStateSnapshot, UsagePollState};
@@ -163,6 +164,8 @@ pub(super) struct AttentionSources {
     pub(super) now_ms: i64,
     pub(super) pools: Vec<PoolEligibility>,
     pub(super) targets: Vec<RouteTargetStatus>,
+    /// Every configured model the served router was built without.
+    pub(super) load_failures: Vec<LoadFailureSnapshot>,
     /// Every configured account with its display identity.
     pub(super) identities: AccountIdentities,
     /// The credential state of each account a built target names.
@@ -195,6 +198,7 @@ fn inputs_from(sources: AttentionSources) -> AttentionInputs {
         now_ms,
         pools,
         targets,
+        load_failures,
         identities,
         credentials,
         fixes,
@@ -237,6 +241,7 @@ fn inputs_from(sources: AttentionSources) -> AttentionInputs {
             .into_iter()
             .map(|target| route_snapshot(target, now_ms))
             .collect(),
+        load_failures,
         accounts,
         drivers: driver_snapshot(drivers),
         managed_accounts,
@@ -463,6 +468,7 @@ fn sample_sources(
         now_ms,
         pools: view.pool_eligibility(now),
         targets: view.route_targets(now),
+        load_failures: view.load_failures(),
         credentials: view.account_credentials((now, now_ms)),
         identities,
         fixes,

@@ -612,6 +612,7 @@ fn the_closed_token_sets_are_welded_to_their_enums() {
             "pool_empty",
             "provider_failing",
             "route_circuit_open",
+            "model_not_loaded",
             "account_unusable",
             "account_parked",
             "account_refresh_failing",
