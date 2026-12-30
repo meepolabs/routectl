@@ -95,8 +95,8 @@ def usage_body() -> dict:
             "window": "all",
             "totals": {
                 "requests": 2, "ok": 2, "errors": 0, "errors_by_class": {}, "client_disconnect_total": 0,
-                "cancelled_total": 0, "input_tokens": 17, "output_tokens": 5, "server_tool_calls": 0,
-                "cache_read_present": 0, "cache_write_present": 0,
+                "cancelled_total": 0, "not_sent_total": 0, "input_tokens": 17, "output_tokens": 5,
+                "server_tool_calls": 0, "cache_read_present": 0, "cache_write_present": 0,
             },
             "groups": [{"provider": "p", "model": "m", "ok": 2, "errors": 0}],
             "observation": {

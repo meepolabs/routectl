@@ -99,7 +99,8 @@ source: a finding's own record source; `routectl refused locally
 (<reason>)` for a local-refusal marker; `harness failed` for FAILED(driver)
 and FAILED(ingress); for a request-error marker, `the reply was cut off or
 never arrived` when its class is network-error, else `a request failed at the
-client (<class>)`; `a wire check had no whole reply to compare` and `a wire
+client (<class>)`; `a request was not sent to a provider` for
+`request-not-sent`; `a wire check had no whole reply to compare` and `a wire
 check stopped at its size limit` for the two unfinished-check markers; `no
 request of the session was answered` for `no-request-answered`. A
 FINDING with exit 0 that does not cover takes the source of the first
@@ -156,7 +157,7 @@ from typing import Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional,
 
 from cells_record import UNRECORDED_LEARNED, FindingRecord, Record
 from classify import (COVERING, MARKER_CHECK_BUDGET, MARKER_CHECK_INCOMPLETE, MARKER_LOCAL_REFUSAL,
-                      MARKER_NETWORK_ERROR, MARKER_REQUEST_ERROR, MARKER_UNANSWERED, REJECTION_CLASS,
+                      MARKER_NETWORK_ERROR, MARKER_NOT_SENT, MARKER_REQUEST_ERROR, MARKER_UNANSWERED, REJECTION_CLASS,
                       UNCOVERING_MARKERS, LearnedVerdict, completed, covers, learned_order)
 from harness_summary import HARNESS_LABELS, PRESENTED_CLIENTS
 from ledger import CONNECTION_MODES, CompiledClients, HarnessPins, ModelRow, Outcome, RunInputs
@@ -283,6 +284,7 @@ SOURCE_CHECK = "a wire check had no whole reply to compare"
 SOURCE_BUDGET = "a wire check stopped at its size limit"
 SOURCE_CUT = "the reply was cut off or never arrived"
 SOURCE_REQUEST_ERROR = "a request failed at the client ({})"
+SOURCE_NOT_SENT = "a request was not sent to a provider"
 SOURCE_UNANSWERED = "no request of the session was answered"
 SOURCE_RIG = "rig"
 SOURCE_UNKNOWN = "unknown"
@@ -295,6 +297,7 @@ MARKER_SOURCES: Mapping[str, str] = {
     MARKER_NETWORK_ERROR: SOURCE_CUT,
     MARKER_CHECK_INCOMPLETE: SOURCE_CHECK,
     MARKER_CHECK_BUDGET: SOURCE_BUDGET,
+    MARKER_NOT_SENT: SOURCE_NOT_SENT,
     MARKER_UNANSWERED: SOURCE_UNANSWERED,
 }
 

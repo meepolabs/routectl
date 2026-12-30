@@ -426,8 +426,9 @@ CREATE INDEX IF NOT EXISTS idx_requests_agg ON requests (
 /// decides no credential source, which it covers. The reads that do decide one
 /// are answered by [`CREATE_AGG_COVERING_INDEX`].
 /// SQLite uses a partial index only when the query's WHERE implies the
-/// index's, so the predicate is the class statement's error predicate
-/// verbatim.
+/// index's, so the class statements hold this predicate verbatim. They add a
+/// condition of their own: requests never sent have rows here and are not
+/// errors.
 pub const CREATE_ERROR_ROWS_INDEX: &str = "\
 CREATE INDEX IF NOT EXISTS idx_requests_errors ON requests (
     ts_start, operation,

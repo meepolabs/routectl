@@ -194,10 +194,10 @@ fn digest(text: &str) -> u64 {
 /// A mismatch means their SQL text changed: re-run the read-budget benchmark
 /// before recording the new value.
 const BASE_STATEMENT_DIGESTS: [(&str, u64); 14] = [
-    ("Base aggregate bucketed", 0xadb7_b387_f896_6b77),
-    ("Base aggregate", 0x7450_5f7a_817a_a27b),
-    ("Base error classes bucketed", 0x1e72_bb3a_242e_4838),
-    ("Base error classes", 0x61b9_7e2b_f4af_80b2),
+    ("Base aggregate bucketed", 0x6e98_1f93_3eb1_f17c),
+    ("Base aggregate", 0x45d2_8121_d7fd_4316),
+    ("Base error classes bucketed", 0x6585_0774_da10_a5d3),
+    ("Base error classes", 0x67b7_b8c8_b51d_054d),
     ("Base cache lifetimes bucketed", 0x56c6_e9d0_2c0b_26c3),
     ("Base cache lifetimes", 0x6261_df32_4b90_5a67),
     ("Model timings bucketed", 0x5561_bed2_d286_eb0e),
@@ -239,8 +239,8 @@ fn open_db() -> (TempDir, UsageDb) {
 
 /// Rows over two aliases, two providers and two models, with error rows of
 /// several classes (one unclassified), a success, outcomes a breakdown must
-/// not count, and an error never dispatched (no served model or provider,
-/// requested as `m2`), spread over two buckets of 1000 ms.
+/// not count, and an error with no served model or provider recorded
+/// (requested as `m2`), spread over two buckets of 1000 ms.
 fn seed(db: &UsageDb) {
     let rows = [
         (
@@ -295,7 +295,7 @@ fn seed(db: &UsageDb) {
             "bl",
             None,
             None,
-            "gate_blocked",
+            "upstream_error",
             Some("rate-limited"),
         ),
         (
@@ -372,9 +372,9 @@ fn error_classes_sum_to_errors_on_every_fine_row_under_each_filter() {
     // (case, alias filter, provider filter, model filter, total errors the
     // filter keeps)
     let cases = [
-        ("unfiltered", None, None, None, 6),
+        ("unfiltered", None, None, None, 5),
         ("alias filter", Some("al"), None, None, 3),
-        ("provider filter", None, Some("pa"), None, 3),
+        ("provider filter", None, Some("pa"), None, 2),
         ("model filter", None, None, Some("m2"), 3),
     ];
 
@@ -593,7 +593,7 @@ fn the_model_filter_keeps_only_that_models_rows_in_every_read() {
     // as m1 but served by m2 is m2's.
     let cases: [(&str, ReadSeen, i64, i64); 4] = [
         ("aggregate requests", aggregate_seen, 3, 5),
-        ("error classes", error_classes_seen, 2, 3),
+        ("error classes", error_classes_seen, 1, 2),
         ("cache lifetimes", cache_lifetimes_seen, 30, 60),
         ("timing latency p99", timings_seen, 200, 900),
     ];

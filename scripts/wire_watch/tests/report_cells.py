@@ -82,27 +82,27 @@ def _group(provider: Optional[str], model: Optional[str], ok: int, errors: int) 
         "alias": "a", "provider": provider, "model": model, "upstream": "u", "requests": ok + errors, "ok": ok,
         "errors": errors, "input_tokens": 3, "output_tokens": 1, "reasoning_tokens": 0, "cache_read_peak": 0,
         "cache_read_billed": 0, "cache_write_5m": 0, "cache_write_1h": 0, "server_tool_calls": 0, "stream_count": 0,
-        "client_disconnect_total": 0, "cancelled_total": 0, "errors_by_class": {}, "cache_read_present": 0,
-        "cache_write_tokens": 0, "cache_write_present": 0,
+        "client_disconnect_total": 0, "cancelled_total": 0, "not_sent_total": 0, "errors_by_class": {},
+        "cache_read_present": 0, "cache_write_tokens": 0, "cache_write_present": 0,
     }
 
 
 def usage_text(ok: int = 1, request_errors: Optional[Dict[str, int]] = None, disconnected: int = 0,
                cancelled: int = 0, targets: Optional[Sequence["Target"]] = None,
-               counts: Optional[Dict[str, int]] = None) -> str:
+               counts: Optional[Dict[str, int]] = None, not_sent: int = 0) -> str:
     """A /status/usage body in the daemon's current shape, for `ok` answered
     requests, the given error requests per class and the requests whose
-    client left or that were cancelled; its key sets are welded to the
+    client left, that were cancelled or that were never sent; its key sets are welded to the
     daemon's DTOs in test_report. `targets` splits the answered and error
     requests over its groups (default: one target); `counts` sets further
     totals or observation counts."""
     by_class = dict(request_errors or {})
     errors = sum(by_class.values())
     totals = {
-        "requests": ok + errors + disconnected + cancelled, "ok": ok, "errors": errors, "input_tokens": 3,
+        "requests": ok + errors + disconnected + cancelled + not_sent, "ok": ok, "errors": errors, "input_tokens": 3,
         "output_tokens": 1, "reasoning_tokens": 0, "cache_read_billed": 0, "server_tool_calls": 0,
         "errors_by_class": by_class, "client_disconnect_total": disconnected, "cancelled_total": cancelled,
-        "cache_read_present": 0, "cache_write_tokens": 0, "cache_write_present": 0,
+        "not_sent_total": not_sent, "cache_read_present": 0, "cache_write_tokens": 0, "cache_write_present": 0,
     }
     observation = {
         "from_ms": 0, "to_ms": 1, "wire_losses": 0, "translation_drops": 0, "local_refusals": 0,
@@ -152,6 +152,7 @@ class CellPlan:
     request_errors: Dict[str, int] = field(default_factory=dict)
     disconnected: int = 0
     cancelled: int = 0
+    not_sent: int = 0
     targets: Optional[Tuple[Target, ...]] = None
     counts: Dict[str, int] = field(default_factory=dict)
     learned: int = 0
@@ -193,7 +194,8 @@ def _row(plan: CellPlan) -> matrix.CellRow:
 def request_finished_lines(plan: CellPlan) -> str:
     """One line per request row the cell's usage.json counts."""
     outcomes = (["ok"] * plan.ok + ["upstream_error"] * sum(plan.request_errors.values())
-                + ["client_disconnect"] * plan.disconnected + ["cancelled"] * plan.cancelled)
+                + ["client_disconnect"] * plan.disconnected + ["cancelled"] * plan.cancelled
+                + ["gate_blocked"] * plan.not_sent)
     return "".join(
         "2026-10-12T17:52:46.400000Z  INFO request{method=POST path=/v1/x}: "
         + styled("routectl_cli::handlers::request_finished_log")
@@ -217,7 +219,7 @@ def write_evidence(cell_dir: str, plan: CellPlan) -> None:
             handle.write(plan.health or recorded("clean-control"))
     with open(os.path.join(ev, "usage.json"), "w", encoding="utf-8") as handle:
         handle.write(usage_text(plan.ok, plan.request_errors, plan.disconnected, plan.cancelled, plan.targets,
-                                plan.counts))
+                                plan.counts, plan.not_sent))
     trace = os.path.join(cell_dir, "trace.log")
     with open(trace, "w", encoding="utf-8") as handle:
         handle.write(_trace(plan))

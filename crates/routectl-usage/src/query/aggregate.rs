@@ -49,6 +49,44 @@ pub struct QuotaSnapshot {
     pub extras: Option<Value>,
 }
 
+/// The outcome of a request routectl never sent to a provider: a gate held it
+/// back, or every model tried refused it before sending. The error rows leave
+/// it out and `not_sent_total` counts it, both through this one token.
+macro_rules! never_sent_outcome {
+    () => {
+        "'gate_blocked'"
+    };
+}
+
+/// The rows the partial index `idx_requests_errors` holds, word for word its
+/// stored predicate: SQLite uses the index only for a statement whose WHERE
+/// implies that text.
+macro_rules! error_index_rows {
+    () => {
+        "outcome NOT IN ('ok', 'client_disconnect', 'cancelled')"
+    };
+}
+
+/// The rows that count as an error: every outcome but a success, a client
+/// hangup, a cancellation and a request never sent. Shared by the aggregate's
+/// `errors` column and the error-class reads, so the class counts of a fine
+/// row always sum to its `errors`.
+macro_rules! error_rows {
+    () => {
+        concat!(
+            error_index_rows!(),
+            " AND outcome <> ",
+            never_sent_outcome!()
+        )
+    };
+}
+
+#[cfg(test)]
+pub const ERROR_INDEX_PREDICATE: &str = error_index_rows!();
+
+#[cfg(test)]
+pub const ERROR_ROWS_PREDICATE: &str = error_rows!();
+
 /// The group-key + base aggregate columns, shared VERBATIM by [`AGG_SQL`] and
 /// [`QUERY_AGG_SQL`].
 ///
@@ -65,19 +103,6 @@ pub struct QuotaSnapshot {
 /// what it actually was. `seat` is in the grain so a seat grouping reads the
 /// persisted column. Callers that report at a coarser external grain coalesce
 /// these partitions back together after pricing.
-/// The outcomes that count as an error: every outcome but a success, a client
-/// hangup and a cancellation. Shared by the aggregate's `errors` column and the
-/// error-class read, so the class counts of a fine row always sum to its
-/// `errors`.
-macro_rules! error_rows {
-    () => {
-        "outcome NOT IN ('ok', 'client_disconnect', 'cancelled')"
-    };
-}
-
-#[cfg(test)]
-pub const ERROR_ROWS_PREDICATE: &str = error_rows!();
-
 macro_rules! agg_base_columns {
     ($source:expr) => {
         concat!(
@@ -124,6 +149,9 @@ macro_rules! agg_base_columns {
     SUM(CASE WHEN outcome = 'client_disconnect' AND r.model IS NULL
         THEN 1 ELSE 0 END)                              AS client_disconnect_pre_dispatch,
     SUM(CASE WHEN outcome = 'cancelled' THEN 1 ELSE 0 END) AS cancelled_total,
+    SUM(CASE WHEN outcome = ",
+            never_sent_outcome!(),
+            " THEN 1 ELSE 0 END)                                AS not_sent_total,
     COALESCE(SUM(",
             cache_write_total_expr!(),
             "), 0)                                  AS cache_write_tokens,
@@ -409,16 +437,16 @@ pub fn aggregate(db: &UsageDb, from_ms: i64, to_ms: i64) -> Result<Vec<AggRow>, 
 pub(super) fn map_fine_row(row: &Row, grain: Grain) -> rusqlite::Result<FineRow> {
     Ok(FineRow {
         agg: map_agg_row(row, grain)?,
-        ttfb_max: row.get(34)?,
-        ttft_sum: row.get(35)?,
-        ttft_count: row.get(36)?,
-        latency_sum: row.get(37)?,
-        latency_max: row.get(38)?,
-        ctx_max: row.get(39)?,
-        ctx_sum: row.get(40)?,
-        ctx_count: row.get(41)?,
-        fallback_served: row.get(42)?,
-        cache_hit_base: row.get(43)?,
+        ttfb_max: row.get(35)?,
+        ttft_sum: row.get(36)?,
+        ttft_count: row.get(37)?,
+        latency_sum: row.get(38)?,
+        latency_max: row.get(39)?,
+        ctx_max: row.get(40)?,
+        ctx_sum: row.get(41)?,
+        ctx_count: row.get(42)?,
+        fallback_served: row.get(43)?,
+        cache_hit_base: row.get(44)?,
     })
 }
 
@@ -428,7 +456,7 @@ pub(super) fn map_fine_row(row: &Row, grain: Grain) -> rusqlite::Result<FineRow>
 /// the bucket index is read here.
 pub(super) fn map_fine_row_bucketed(row: &Row, grain: Grain) -> rusqlite::Result<(FineRow, i64)> {
     let fine = map_fine_row(row, grain)?;
-    let bucket = row.get(44)?;
+    let bucket = row.get(45)?;
     Ok((fine, bucket))
 }
 
@@ -520,8 +548,9 @@ fn map_agg_row(row: &Row, grain: Grain) -> rusqlite::Result<AggRow> {
         client_disconnect_total: row.get(29)?,
         client_disconnect_pre_dispatch: row.get(30)?,
         cancelled_total: row.get(31)?,
-        cache_write_tokens: row.get(32)?,
-        cache_write_present: row.get(33)?,
+        not_sent_total: row.get(32)?,
+        cache_write_tokens: row.get(33)?,
+        cache_write_present: row.get(34)?,
         cache_write_lifetimes: None,
     })
 }

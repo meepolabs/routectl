@@ -78,7 +78,7 @@ fn errors_by_class_sums_to_errors_per_group_and_at_totals() {
         "upstream_error",
         Some("http-5xx"),
     );
-    insert_class_row(&db, "a-e3", 130, "pa", "ua", "al", "gate_blocked", None);
+    insert_class_row(&db, "a-e3", 130, "pa", "ua", "al", "upstream_error", None);
     insert_class_row(
         &db,
         "a-e4",
@@ -208,9 +208,10 @@ fn errors_by_class_searches_the_error_rows_index() {
 }
 
 #[test]
-fn cancelled_rows_stay_out_of_errors_and_the_class_breakdown() {
-    // Arrange: one group holding every outcome class; the cancelled row
-    // carries a resolved class so a breakdown that admitted it would show it.
+fn cancelled_and_never_sent_rows_stay_out_of_errors_and_the_class_breakdown() {
+    // Arrange: one group holding every outcome class; the cancelled row and
+    // the one never sent carry a resolved class so a breakdown that admitted
+    // them would show it.
     let (_dir, path) = temp_db_path();
     let db = open(&path).expect("open");
     insert_class_row(&db, "ok", 100, "p", "u", "a", "ok", None);
@@ -226,12 +227,22 @@ fn cancelled_rows_stay_out_of_errors_and_the_class_breakdown() {
     );
     insert_class_row(&db, "cd", 120, "p", "u", "a", "client_disconnect", None);
     insert_class_row(&db, "cx", 130, "p", "u", "a", "cancelled", Some("timeout"));
+    insert_class_row(
+        &db,
+        "ns",
+        140,
+        "p",
+        "u",
+        "a",
+        "gate_blocked",
+        Some("rate-limited"),
+    );
 
     // Act
     let agg = aggregate(&db, 0, 1000).expect("aggregate");
     let breakdown = errors_by_class(&db, 0, 1000).expect("errors_by_class");
 
-    // Assert: 4 = 1 ok + 1 error + 1 client_disconnect + 1 cancelled, and the
+    // Assert: one of each outcome, and the
     // breakdown is exactly the one upstream_error.
     assert_eq!(agg.len(), 1);
     let row = &agg[0];
@@ -242,8 +253,9 @@ fn cancelled_rows_stay_out_of_errors_and_the_class_breakdown() {
             row.errors,
             row.client_disconnect_total,
             row.cancelled_total,
+            row.not_sent_total,
         ),
-        (4, 1, 1, 1, 1)
+        (5, 1, 1, 1, 1, 1)
     );
     let classes: Vec<(&str, i64)> = breakdown
         .iter()

@@ -4035,7 +4035,7 @@ row carries the request's `request_id` (the `x-request-id` the client
 received), the identity of the target that served the count (or, on
 failure, the last target tried), and the outcome: `ok`, or the
 dispatch-error outcome: `upstream_error` when a provider call was sent or
-tried and failed, `gate_blocked` when nothing was sent, because a local gate
+tried and failed, `gate_blocked` when the count was not sent, because a local gate
 held the request back or the target refused it before sending. The token
 columns (`input_tokens`, `output_tokens`, `reasoning_tokens`,
 `cache_read`, `cache_write_5m`, `cache_write_1h`) stay NULL: a count
@@ -4047,7 +4047,7 @@ the per-window observation totals include them. A body that fails to
 parse writes no row.
 
 **Walk counts on the status surface.** The `observation` block on
-`/status/usage` (usage panel schema 8, for the requested window) and on
+`/status/usage` (usage panel schema 9, for the requested window) and on
 `/status/doctor` (doctor schema 34, for today) sums five walk counts over
 every `requests` row in the window, token-count rows included:
 `request_caused_failures` (failed attempts the request itself caused,
@@ -5744,7 +5744,8 @@ and leaves the rest of the total with an unknown lifetime.
 
 A footer reports the window's cache-hit rate, `cache_read / (cache_read +
 input)` over the requests that reported a cache read, then the client
-disconnects and the cancelled requests, then one `walk:` line with the
+disconnects, the cancelled requests and the requests not sent to a provider,
+then one `walk:` line with the
 window's dispatch walk counts summed over its request rows:
 `request-caused failures` (failed attempts the request itself caused) and
 the targets passed over by an `excluded endpoint`, `model`, `target` or
@@ -6248,7 +6249,7 @@ it to a terminal.
 
 The running server's `/status/query` endpoint answers a grouped, windowed
 aggregate over the local usage ledger. Like `--json` above, its payload
-carries a `schema_version` (currently `7`) and its shape is UNSTABLE before
+carries a `schema_version` (currently `8`) and its shape is UNSTABLE before
 1.0 -- metric names may be added and the envelope may be restructured. The
 `schema_version` bumps on any semantic change or removal; purely additive
 changes (a new metric, a new grouping or window token) do not bump it.
@@ -6306,8 +6307,8 @@ model nickname and `alias` for an entry naming another alias, whose
 `requests` count every model that alias expands to. A model the chain names
 twice counts at its first position. `off_chain` counts requests served by a
 model the chain does not name (the config changed since, for example), and
-`not_dispatched` the requests no model served, so `steps`, `off_chain` and
-`not_dispatched` always sum to the group's `requests`. A label that resolves
+`not_dispatched` the requests with no provider recorded, so `steps`,
+`off_chain` and `not_dispatched` always sum to the group's `requests`. A label that resolves
 to no chain carries `steps: []`. All three count the requested `window` only.
 Groups of the other groupings carry none of these fields.
 
@@ -6421,9 +6422,20 @@ the count of requests that reported a cache-write value (an observed zero
 counts, a request reporting nothing does not). `cache_write_5m` and
 `cache_write_1h` sum only rows written before usage schema 21; newer rows
 leave those columns empty, so read `cache_write_tokens` for the write
-volume. The `/status/usage` panel (schema 8) carries the same two fields,
+volume. The `/status/usage` panel (schema 9) carries the same two fields,
 with the same meaning, on its `totals` and on every group, and the
 dashboard's cache-write figures read `cache_write_tokens`.
+
+Every request of a metric set is in exactly one of five counts: `ok`,
+`errors`, `client_disconnect_total`, `cancelled_total` and `not_sent_total`,
+which sum to `requests`. `errors` counts the requests that failed after
+routectl sent them to a provider or tried to. `not_sent_total` counts the
+ones it held back, refused or could not prepare (the ledger's `gate_blocked`
+outcome). Before schema 8 those were in `errors` and `errors_by_class`. The `/status/usage` panel has
+the same counts since schema 9. `not_sent_total` is not the `not_dispatched` of
+an `alias` group: that one counts the requests with no provider recorded,
+whatever their outcome, and a request that was not sent usually names the
+provider that was tried last.
 
 Every metric set also carries `errors_by_class`, an object mapping each
 failure class to its count of error requests. Its counts sum exactly to

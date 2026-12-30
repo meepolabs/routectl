@@ -1050,20 +1050,23 @@ fn outcomes_series(outcomes: &[&str]) -> Value {
 }
 
 /// The Requests tile counts every arrival. Under it, one line each: the
-/// failures, in the failure color, or "no errors" once something succeeded;
-/// then the disconnects and the cancellations, each only when there were any,
-/// in the plain color of a note, a disconnect counted once whether or not a
-/// model had been picked. A window whose requests all ended early has only
-/// those lines. The windows follow one another by refresh.
+/// failures, in the failure color, or "no errors" once something succeeded and
+/// every request was sent;
+/// then the disconnects, the cancellations and the requests never sent, each
+/// only when there were any, the last in the failure color and the others in the
+/// plain color of a note, a disconnect counted once whether or not a model had
+/// been picked. A window in which nothing
+/// succeeded or failed has only those lines, never "no errors". The windows follow one another by refresh.
 ///
 /// Mutation checks: requestsNote testing `t.requests` for `t.ok` -> red (the
-/// last windows read "no errors"); drop `phrase` -> red ("1 errors");
+/// last windows read "no errors"); requestsNote leaving out `not_sent_total` ->
+/// red ("no errors" beside "1 not sent"); drop `phrase` -> red ("1 errors");
 /// requestsLines leaving out earlyEndingLines -> red; earlyEndings adding
 /// `client_disconnect_pre_dispatch` -> red (3 for 2).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_tiles_requests_count_failures_and_early_endings_apart() {
-    let cases: [(&[&str], &[&str]); 7] = [
+    let cases: [(&[&str], &[&str]); 10] = [
         (&["ok", "ok"], &["no errors"]),
         (
             &["upstream_error", "cancelled", "cancelled"],
@@ -1079,6 +1082,17 @@ fn page_browser_tiles_requests_count_failures_and_early_endings_apart() {
             &["1 disconnected", "2 cancelled"],
         ),
         (&["cancelled"], &["1 cancelled"]),
+        (&["gate_blocked", "gate_blocked"], &["2 not sent"]),
+        (&["ok", "gate_blocked"], &["1 not sent"]),
+        (
+            &[
+                "upstream_error",
+                "client_disconnect",
+                "cancelled",
+                "gate_blocked",
+            ],
+            &["1 error", "1 disconnected", "1 cancelled", "1 not sent"],
+        ),
         (&["ok"], &["no errors"]),
     ];
     let answers: Vec<Value> = cases.iter().map(|c| outcomes_series(c.0)).collect();
@@ -1109,7 +1123,8 @@ fn page_browser_tiles_requests_count_failures_and_early_endings_apart() {
             "one per line: {outcomes:?}: {seen:#}"
         );
         for (line, text) in lines.iter().zip(&texts) {
-            let failing = text.contains("error") && *text != "no errors";
+            let failing =
+                (text.contains("error") && *text != "no errors") || text.ends_with("not sent");
             assert_eq!(line["failing"], failing, "{outcomes:?}: {seen:#}");
             assert_eq!(
                 line["color"] == seen["note_color"],
@@ -1117,6 +1132,57 @@ fn page_browser_tiles_requests_count_failures_and_early_endings_apart() {
                 "{outcomes:?}: {seen:#}"
             );
         }
+    }
+}
+
+/// With long counts, every line under the Requests figure stays whole inside
+/// its tile at every supported size, and the page never scrolls sideways.
+///
+/// Mutation check: append NOT_SENT_MEANING to the word in earlyEndings -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_tiles_long_left_out_counts_stay_inside_the_requests_tile() {
+    let mut answer = outcomes_series(&["ok"]);
+    let totals = &mut answer["data"]["totals"];
+    for count in [
+        "requests",
+        "errors",
+        "client_disconnect_total",
+        "cancelled_total",
+        "not_sent_total",
+    ] {
+        totals[count] = json!(888_888_888);
+    }
+    let set = format!("window.routectlRequestAnswers = {};", json!([answer]));
+    let snippets: &'static [&'static str] =
+        Box::leak(vec![&*Box::leak(set.into_boxed_str()), TILES_DRIVER].into_boxed_slice());
+    for (width, font_px) in [(720_u32, 16_u32), (1024, 16), (1440, 16), (1440, 32)] {
+        let scenario = browser::Scenario {
+            name: "tiles-requests-line",
+            hash: "now",
+            snippets,
+            budget_ms: TILES_BUDGET_MS,
+        };
+        let window = format!("--window-size={width},900");
+        let preferences = json!({ "webkit": { "webprefs": { "default_font_size": font_px } } });
+
+        let out = browser::run_scenario_in_profile(&scenario, &[&window], &preferences).result;
+
+        let at = format!("{width} px at {font_px} px text");
+        let seen = &out[0];
+        assert_eq!(seen["inner_width"], width, "{at}: {seen:#}");
+        assert_eq!(
+            seen["root_font_px"].as_f64(),
+            Some(f64::from(font_px)),
+            "{at}: {seen:#}"
+        );
+        assert_eq!(seen["page_scrolls_sideways"], false, "{at}: {seen:#}");
+        let lines = seen["lines"].as_array().expect("lines");
+        assert_eq!(lines.len(), 4, "{at}: {seen:#}");
+        for line in lines {
+            assert_eq!(line["in_tile"], true, "{at}: {seen:#}");
+        }
+        assert_eq!(lines[3]["text"], "888.9M not sent", "{at}: {seen:#}");
     }
 }
 

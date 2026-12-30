@@ -38,7 +38,7 @@ pub fn populated_usage_panel() -> Panel<UsagePanel> {
     let rows = vec![
         agg_row(sonnet.clone(), 40, 2, 0),
         agg_row(sonnet_old_era, 10, 0, 1),
-        agg_row(aborted.clone(), 3, 2, 0),
+        agg_row(aborted.clone(), 4, 2, 0),
     ];
     let breakdown = vec![
         (sonnet, "rate-limited".to_string(), 2),
@@ -68,13 +68,14 @@ fn key(
 }
 
 /// One aggregate row of `requests`, `errors` of them failed and
-/// `cancelled` of them abandoned, the rest ok. Every token dimension and
+/// `cancelled` of them abandoned, one disconnected, one never sent, the rest
+/// ok. Every token dimension and
 /// every reporting denominator is populated.
 fn agg_row(key: GroupKey, requests: i64, errors: i64, cancelled: i64) -> AggRow {
     AggRow {
         key,
         requests,
-        ok: requests - errors - cancelled - 1,
+        ok: requests - errors - cancelled - 2,
         errors,
         input_tokens: requests * 1_200,
         output_tokens: requests * 300,
@@ -98,6 +99,7 @@ fn agg_row(key: GroupKey, requests: i64, errors: i64, cancelled: i64) -> AggRow 
         client_disconnect_total: 1,
         client_disconnect_pre_dispatch: 1,
         cancelled_total: cancelled,
+        not_sent_total: 1,
         cache_write_tokens: requests * 120,
         cache_write_present: requests - 1,
         cache_write_lifetimes: None,

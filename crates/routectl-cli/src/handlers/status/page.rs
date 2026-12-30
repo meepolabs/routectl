@@ -909,17 +909,21 @@ mod tests {
         assert!(!rate.contains("m.requests"), "{rate}");
     }
 
-    /// What the error rate leaves out is shown beside it, from the two counts
+    /// What the error rate leaves out is shown beside it, from the three counts
     /// that do not overlap: the pre-dispatch count is part of the disconnect
     /// count, so it is not read.
     ///
-    /// Mutation check: drop `cancelled_total` from `QUERY_METRICS` -> red.
+    /// Mutation check: drop `not_sent_total` from `QUERY_METRICS` -> red.
     #[test]
-    fn every_requests_figure_reads_the_same_two_ended_early_counts() {
+    fn every_requests_figure_reads_the_same_three_left_out_counts() {
         let metrics = string_array("QUERY_METRICS");
         let kinds = function_body("earlyEndings");
 
-        for count in ["client_disconnect_total", "cancelled_total"] {
+        for count in [
+            "client_disconnect_total",
+            "cancelled_total",
+            "not_sent_total",
+        ] {
             assert!(metrics.contains(&count.to_string()), "{count}: {metrics:?}");
             assert!(kinds.contains(&format!("m.{count}")), "{count}: {kinds}");
         }
@@ -994,15 +998,18 @@ mod tests {
         );
     }
 
-    /// "no errors" is said only after a success; a window with neither a
-    /// success nor a failure has no such note.
+    /// "no errors" is said only after a success and when every request was
+    /// sent; a window with neither a success nor a failure has no such note.
     ///
-    /// Mutation check: drop the `t.ok` test -> red.
+    /// Mutation check: drop the `t.ok` or the `t.not_sent_total` test -> red.
     #[test]
-    fn the_requests_tile_says_no_errors_only_after_a_success() {
+    fn the_requests_tile_says_no_errors_only_after_a_success_with_nothing_unsent() {
         let note = compact(&function_body("requestsNote"));
 
-        assert!(note.contains("num0(t.ok)>0?'noerrors':null"), "{note}");
+        assert!(
+            note.contains("num0(t.ok)>0&&num0(t.not_sent_total)===0?'noerrors':null"),
+            "{note}"
+        );
     }
 
     /// The billed cache-read sum is 0 both when a provider reported zero and

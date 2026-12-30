@@ -118,7 +118,10 @@ use super::{Panel, StatusState, now_utc_rfc3339, run_blocking_panel};
 /// used to follow the served config. `cost_status` describes `cost_usd` alone.
 /// Added within 7: per metric set `credential_sources`, a map from credential source
 /// to its `requests` and `estimated_cost_usd`; and the `client` grouping.
-pub const SCHEMA_VERSION: u32 = 7;
+///
+/// At 8 `errors` and `errors_by_class` leave out the requests never sent to a
+/// provider, which every metric set counts in `not_sent_total`.
+pub const SCHEMA_VERSION: u32 = 8;
 
 /// The one method this route answers. Not expressible as an axum
 /// `MethodFilter`, hence the manual guard.

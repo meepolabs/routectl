@@ -155,6 +155,7 @@ fn detail_prints_every_other_block_in_order_over_a_dense_ledger() {
             "cache hit 2%",
             "client disconnects: 0 (0 pre-dispatch)",
             "cancelled: 0",
+            "not sent: 0",
             "walk: request-caused failures=0  |  excluded endpoint=0 model=0 target=0 probe-run=0",
             "cache-ignore: last 6h, 2026-06-11 08:30 .. 2026-06-11 14:30 (fixed window; window \
              flags and --since do not apply)",

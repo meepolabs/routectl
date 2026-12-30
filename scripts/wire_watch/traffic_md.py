@@ -139,7 +139,8 @@ def _targets(traffic: Traffic) -> Md:
 
 
 def _all_answered(requests: Requests) -> bool:
-    return requests.ok > 0 and not (requests.errors or requests.disconnected or requests.cancelled)
+    return requests.ok > 0 and not (requests.errors or requests.disconnected or requests.cancelled
+                                    or requests.not_sent)
 
 
 def _answered(requests: Requests) -> Md:
@@ -148,7 +149,8 @@ def _answered(requests: Requests) -> Md:
     ended = [cat(num(requests.ok), lit(" answered")),
              cat(num(sum(n for _, n in requests.errors)), lit(" ended in an error"))]
     ended += [cat(num(n), lit(what)) for n, what in ((requests.disconnected, " ended when the client disconnected"),
-                                                     (requests.cancelled, " cancelled")) if n]
+                                                     (requests.cancelled, " cancelled"),
+                                                     (requests.not_sent, " not sent to a provider")) if n]
     return cat(lit("no: "), join(ended), lit("; " + NOT_LINKED))
 
 

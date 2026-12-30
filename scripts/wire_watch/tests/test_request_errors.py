@@ -1,5 +1,5 @@
-"""Requests that ended in an error at the client, and sessions in which no
-request was answered: the markers, the outcome, coverage, the comparison with
+"""Requests that ended in an error at the client or were never sent to a
+provider, and sessions in which no request was answered: the markers, the outcome, coverage, the comparison with
 a baseline of each record schema, and the report.
 
 Every cell comes from report_cells: the real ledger writer and evidence
@@ -47,6 +47,8 @@ CUT_MARKER = "request-error:network-error"
 LIMIT_MARKER = "request-error:rate-limited"
 CUT_SOURCE = "the reply was cut off or never arrived"
 CUT_DETAIL = CUT_SOURCE + ", so the cell is not covered"
+NOT_SENT = "request-not-sent"
+NOT_SENT_SOURCE = "a request was not sent to a provider"
 CHECK_MARKER = "check-incomplete"
 UNANSWERED = "no-request-answered"
 UNANSWERED_SOURCE = "no request of the session was answered"
@@ -123,6 +125,11 @@ PLANS = (
     translated("none-loss-no-check", (), loss="/input", disconnected=1, ok=0),
     same("none-no-check", (), request_errors={"server-error": 2}, ok=0),
     same("none-no-check-failed", (), request_errors={"server-error": 2}, ok=0, driver_rc=1),
+    translated("held", not_sent=1), translated("held-failed", not_sent=1, driver_rc=1),
+    same("held-refusal", refused=True, not_sent=1),
+    translated("held-cut", not_sent=2, request_errors=CUT), translated("none-held", not_sent=2, ok=0),
+    same("held-no-check", (), not_sent=1), same("held-no-check-failed", (), not_sent=1, driver_rc=1),
+    same("held-stopped", not_sent=1, state=CellState.TIMEOUT, stopped_evidence=True, driver_rc=None),
     same("none-stopped", disconnected=1, ok=0, state=CellState.TIMEOUT, stopped_evidence=True, driver_rc=None),
 )
 
@@ -202,6 +209,19 @@ class OutcomeTests(unittest.TestCase):
             ("limited-failed", Outcome.FINDING, None, (LIMIT_MARKER,)),
             ("mixed", Outcome.FINDING, None, (CUT_MARKER, "request-error:unclassified")),
         ])
+
+    def test_a_request_never_sent_beside_an_answered_one_is_a_finding_when_a_check_ran(self) -> None:
+        self.assert_outcomes([
+            ("held", Outcome.FINDING, None, (NOT_SENT,)), ("held-failed", Outcome.FINDING, None, (NOT_SENT,)),
+            ("held-refusal", Outcome.FINDING, None, ("local-refusal:tool-pairing", NOT_SENT)),
+            ("held-cut", Outcome.FINDING, None, (CUT_MARKER, NOT_SENT)),
+            ("none-held", Outcome.FINDING, None, (UNANSWERED, NOT_SENT)),
+            ("held-no-check", Outcome.INCOMPLETE, "wire-check", ()),
+            ("held-no-check-failed", Outcome.FAILED, "driver", ()), ("held-stopped", Outcome.TIMEOUT, None, ()),
+        ])
+        kept = result("held-stopped").uncounted
+        assert kept is not None
+        self.assertEqual(kept.markers, (NOT_SENT,))
 
     def test_no_error_at_the_client_is_no_finding(self) -> None:
         self.assert_outcomes([
@@ -285,7 +305,8 @@ class CoverageTests(unittest.TestCase):
         rows = [("same-ok", 1), ("xlat-ok", 1), ("same-cut", 0), ("xlat-cut", 0), ("mixed", 0), ("loss", 1),
                 ("loss-cut", 0), ("limited", 1), ("loss-limited", 1), ("limited-failed", 0),
                 ("none-400", 0), ("none-400-failed", 0), ("none-overloaded", 0), ("none-cut", 0), ("none-left", 0),
-                ("none-loss", 0), ("left-later", 1)]
+                ("none-loss", 0), ("left-later", 1), ("held", 1), ("held-failed", 0),
+                ("held-cut", 0), ("none-held", 0)]
         for name, count in rows:
             with self.subTest(name):
                 self.assertEqual(covered(name), count)
@@ -297,6 +318,10 @@ class DetailTests(unittest.TestCase):
                                                 "(network-error 2, unclassified 1); " + CUT_DETAIL)
         self.assertEqual(shown_detail("limited"), "requests: 1 answered (ok), 2 ended in an error at the client "
                                                   "(rate-limited 2)")
+        self.assertEqual(shown_detail("held"), "requests: 1 answered (ok), 1 not sent to a provider")
+        self.assertEqual(shown_detail("held-cut"), "requests: 1 answered (ok), 1 ended in an error at the client "
+                                                   "(network-error 1), 2 not sent to a provider; " + CUT_DETAIL)
+        self.assertIn("1 not sent to a provider", shown_detail("held-no-check"))
         self.assertEqual(shown_detail("same-cut").count("so the cell is not covered"), 2)
         self.assertEqual(shown_detail("same-ok"), "-")
         self.assertEqual(shown_detail("none-left"), UNANSWERED_DETAIL)
@@ -327,6 +352,7 @@ UNREADABLE: Tuple[Tuple[str, Callable[[dict], None]], ...] = (
     ("errors a boolean", _put("errors", True)), ("errors a float", _put("errors", 2.0)),
     ("errors over the count limit", _put("errors", 2**32 + 1)),
     ("ok missing", lambda t: t.pop("ok")), ("cancelled negative", _put("cancelled_total", -1)),
+    ("not sent missing", lambda t: t.pop("not_sent_total")), ("not sent a boolean", _put("not_sent_total", True)),
     ("disconnects a string", _put("client_disconnect_total", "0")),
     ("classes missing", lambda t: t.pop("errors_by_class")),
     ("classes a list", _put("errors_by_class", ["network-error", "rate-limited"])),
@@ -439,6 +465,7 @@ class ComparisonTests(unittest.TestCase):
                 ("xlat-ok", [], (None, None)),
                 ("xlat-cut", [(CUT_MARKER, label)], cut),
                 ("limited", [(LIMIT_MARKER, label)], (None, None)),
+                ("held", [(NOT_SENT, label)], (None, None)),
                 ("loss-cut", [("/input", "regression"), (CUT_MARKER, label)], cut),
                 ("loss-limited", [("/input", "regression"), (LIMIT_MARKER, label)], (None, None)),
                 ("loss", [("/input", "regression")], (None, None)),
@@ -500,6 +527,15 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(d.newly_broken, ())
         self.assertEqual([i.marker for i in d.cells[0].standing], [CUT_MARKER])
 
+    def test_a_baseline_that_held_a_request_never_sent_as_an_error_reads_as_not_fixed(self) -> None:
+        d = compare.compare_cells([record("held")], [record("limited")], frozenset())
+
+        self.assertEqual(d.newly_fixed, ())
+        self.assertEqual([(i.marker, i.change, i.source) for b in d.newly_broken for i in b.new],
+                         [(NOT_SENT, compare.Change.REGRESSION, NOT_SENT_SOURCE)])
+        control = compare.compare_cells([record("xlat-ok")], [record("limited")], frozenset())
+        self.assertEqual([f.cell for f in control.newly_fixed], [CELL])
+
     def test_a_cell_with_no_baseline_says_so(self) -> None:
         now = [record("loss-cut")]
         alone = compare.compare_cells(now, None, frozenset()).newly_broken
@@ -524,7 +560,7 @@ class RenderedTests(BaselineCase):
     def test_each_row_carries_its_own_label_and_the_header_says_what_is_missing(self) -> None:
         loss = rc.recorded("request-leg-plant")
         now = front_proxy(c3={"request_errors": CUT}, c4={"request_errors": {"rate-limited": 1}},
-                          c5={"request_errors": CUT, "health": loss})
+                          c5={"request_errors": CUT, "health": loss}, c7={"not_sent": 1})
         run_dir = self.current(full_run(now))
         ids = [mdtext.esc(p.cell_id) for p in now]
         for schema in (2, 3):
@@ -535,7 +571,7 @@ class RenderedTests(BaselineCase):
                 older = schema == 2
                 label = NOT_RECORDED if older else "regression"
                 self.assertEqual(table_rows(text, "Lane verdict")[FP],
-                                 ["partial", "16 of 18", "PASS 15, FINDING 3", "4", "0", "0"])
+                                 ["partial", "16 of 18", "PASS 14, FINDING 4", "5", "0", "0"])
                 self.assertEqual({(row[0], row[6], row[7], row[-1]) for row in section_rows(text, "## New findings")}, {
                     (ids[3], "-", CUT_SOURCE, label),
                     (ids[3], "marker request-error network-error", CUT_SOURCE, label),
@@ -545,6 +581,7 @@ class RenderedTests(BaselineCase):
                     (ids[5], "marker request-error network-error", CUT_SOURCE, label),
                     (ids[5], "responses->openai-responses / request / changed / /input",
                      "routectl: undeclared change", "regression"),
+                    (ids[7], "marker request-not-sent", NOT_SENT_SOURCE, label),
                 })
                 broken = section(text, "### Newly broken cells").splitlines()
                 gone = "not covered now" if older else "lost coverage"

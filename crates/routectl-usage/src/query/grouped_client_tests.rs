@@ -28,6 +28,7 @@ fn seed_dense_clients(db: &UsageDb) {
         ("error", Some("claude_code")),
         ("tail", Some("codex_cli")),
         ("cancel", Some("other")),
+        ("held", Some("other")),
     ] {
         assert_eq!(set_client(db, &format!("%-{kind}"), token), 16, "{kind}");
     }
@@ -76,6 +77,9 @@ fn client_totals_and_series_are_those_of_every_other_grouping() {
                 let at = format!("{} / {bucket:?} / {slices} slices", dim.as_str());
                 assert_eq!(by_client.totals, other.totals, "{at}: totals");
                 assert_eq!(by_client.series, other.series, "{at}: series");
+                for g in &other.groups {
+                    assert_outcomes_add_up(&at, &g.metrics);
+                }
             }
         }
     }
@@ -120,15 +124,7 @@ fn each_client_group_holds_its_own_rows_figures() {
         assert_eq!(codex.latency_p99_ms, Some(203));
 
         let other = &group(&result, "other").metrics;
-        assert_eq!(
-            (
-                other.requests,
-                other.ok,
-                other.client_disconnect_total,
-                other.cancelled_total
-            ),
-            (48, 16, 16, 16)
-        );
+        assert_eq!(outcome_counts(other), (64, 16, 0, 16, 16, 16));
     }
 }
 

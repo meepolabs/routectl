@@ -681,8 +681,8 @@ async fn walk_counts_match_across_usage_cli_status_usage_and_status_doctor() {
         "one walk line per window block: {cli}"
     );
     for (surface, panel, schema) in [
-        ("/status/usage?window=today", &usage_today, 8),
-        ("/status/usage?window=all", &usage_all, 8),
+        ("/status/usage?window=today", &usage_today, 9),
+        ("/status/usage?window=all", &usage_all, 9),
         ("/status/doctor", &doctor, 34),
     ] {
         assert_eq!(panel["schema_version"], schema, "{surface}: {panel}");

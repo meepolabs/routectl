@@ -44,8 +44,10 @@ use super::{Panel, StatusState, guard_panel, now_utc_rfc3339};
 /// panel no longer pays for that windowed ledger read.
 /// At 8 the panel dropped its per-seat `quota` list: `/status/accounts` reports
 /// every account's usage windows, so the panel no longer reads the ledger's
-/// latest snapshot per seat.
-pub const SCHEMA_VERSION: u32 = 8;
+/// latest snapshot per seat. At 9 `errors` and `errors_by_class` leave out the
+/// requests never sent to a provider, which the totals and every group count
+/// in `not_sent_total`.
+pub const SCHEMA_VERSION: u32 = 9;
 
 /// The `window` query parameter for `GET /status/usage`.
 #[derive(Debug, Deserialize)]
@@ -89,13 +91,16 @@ struct UsageTotals {
     /// appears as its own key rather than folding into `unclassified`.
     errors_by_class: BTreeMap<String, i64>,
     /// Window-wide count of client-disconnect rows. Surfaced so
-    /// `requests == ok + errors + client_disconnect_total + cancelled_total`
-    /// reconciles at totals (it already reconciles per group).
+    /// `requests == ok + errors + client_disconnect_total + cancelled_total +
+    /// not_sent_total` reconciles at totals (it already reconciles per group).
     client_disconnect_total: i64,
     /// Window-wide count of rows whose outcome is `cancelled`: the request
     /// ended without an upstream failure or an observed client hangup. Kept
     /// out of `errors` like `client_disconnect_total`.
     cancelled_total: i64,
+    /// Window-wide count of requests never sent to a provider. Kept out of
+    /// `errors` too.
+    not_sent_total: i64,
     /// Window-wide count of rows that REPORTED a `cache_read` value
     /// (`COUNT(cache_read)`, NULLs excluded) -- a reporting-only denominator,
     /// not a request count. Hit-rate figures MUST divide by this, NOT by raw
@@ -131,6 +136,7 @@ struct UsageGroup {
     stream_count: i64,
     client_disconnect_total: i64,
     cancelled_total: i64,
+    not_sent_total: i64,
     /// Per-group error breakdown by resolved failure class. Sums to `errors`
     /// by construction (same predicate). Empty (`{}`) when the group has zero
     /// errors. NULL-class rows bucket under `unclassified`; forward-compat
@@ -169,6 +175,7 @@ impl UsageGroup {
         self.stream_count += other.stream_count;
         self.client_disconnect_total += other.client_disconnect_total;
         self.cancelled_total += other.cancelled_total;
+        self.not_sent_total += other.not_sent_total;
         self.cache_read_present += other.cache_read_present;
         self.cache_write_tokens += other.cache_write_tokens;
         self.cache_write_present += other.cache_write_present;
@@ -316,6 +323,7 @@ fn assemble(
         totals.server_tool_calls += row.server_tool_calls;
         totals.client_disconnect_total += row.client_disconnect_total;
         totals.cancelled_total += row.cancelled_total;
+        totals.not_sent_total += row.not_sent_total;
         totals.cache_read_present += row.cache_read_present;
         totals.cache_write_tokens += row.cache_write_tokens;
         totals.cache_write_present += row.cache_write_present;
@@ -368,6 +376,7 @@ fn map_group(row: AggRow, errors_by_class: BTreeMap<String, i64>) -> UsageGroup 
         stream_count: row.stream_count,
         client_disconnect_total: row.client_disconnect_total,
         cancelled_total: row.cancelled_total,
+        not_sent_total: row.not_sent_total,
         errors_by_class,
         cache_read_present: row.cache_read_present,
         cache_write_tokens: row.cache_write_tokens,
@@ -771,6 +780,7 @@ mod tests {
                 client_disconnect_total: 0,
                 client_disconnect_pre_dispatch: 0,
                 cancelled_total: 0,
+                not_sent_total: 0,
                 cache_write_tokens: 0,
                 cache_write_present: 0,
                 cache_write_lifetimes: None,
@@ -857,7 +867,7 @@ mod tests {
                 ("client_disconnect", None),
                 ("upstream_error", Some("http-5xx")),
                 ("upstream_error", Some("http-5xx")),
-                ("gate_blocked", None),
+                ("upstream_error", None),
                 ("upstream_error", Some("timeout")),
             ],
         );
@@ -966,7 +976,7 @@ mod tests {
                 (Some("gemini"), "upstream_error", Some("http-5xx")),
                 (Some("openai-compat"), "upstream_error", Some("http-5xx")),
                 (Some("openai-compat"), "upstream_error", Some("timeout")),
-                (None, "gate_blocked", None),
+                (None, "upstream_error", None),
                 (Some("gemini"), "ok", None),
             ],
         );
@@ -1029,7 +1039,7 @@ mod tests {
             &[
                 (Some("p#one"), "upstream_error", Some("http-5xx")),
                 (Some("p#two"), "upstream_error", Some("http-5xx")),
-                (Some("p#two"), "gate_blocked", None),
+                (Some("p#two"), "upstream_error", None),
                 (Some("p#one"), "ok", None),
             ],
         );
@@ -1069,9 +1079,9 @@ mod tests {
         assert_eq!(json["data"]["totals"]["errors"], 3);
     }
 
-    /// The four outcome buckets of one metric set: `(ok, errors,
-    /// client_disconnect_total, cancelled_total)`.
-    fn outcome_buckets(set: &Value) -> (i64, i64, i64, i64) {
+    /// The five outcome buckets of one metric set: `(ok, errors,
+    /// client_disconnect_total, cancelled_total, not_sent_total)`.
+    fn outcome_buckets(set: &Value) -> (i64, i64, i64, i64, i64) {
         let n = |k: &str| {
             set[k]
                 .as_i64()
@@ -1082,15 +1092,15 @@ mod tests {
             n("errors"),
             n("client_disconnect_total"),
             n("cancelled_total"),
+            n("not_sent_total"),
         )
     }
 
-    /// Mutation check: drop `cancelled_total` from the totals accumulation in
+    /// Mutation check: drop `not_sent_total` from the totals accumulation in
     /// `assemble` -> red on the totals identity.
     #[tokio::test]
-    async fn requests_reconcile_ok_errors_disconnect_cancelled_at_totals() {
-        // REQ = OK + ERR + DISC + CANC at totals, with client_disconnect_total,
-        // cancelled_total and cache_read_present surfaced.
+    async fn requests_reconcile_with_every_outcome_count_at_totals() {
+        // REQ = OK + ERR + DISC + CANC + UNSENT at totals.
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("usage.db");
         seed_class_ledger(
@@ -1101,6 +1111,7 @@ mod tests {
                 ("upstream_error", Some("http-5xx")),
                 ("client_disconnect", None),
                 ("cancelled", None),
+                ("gate_blocked", Some("rate-limited")),
             ],
         );
 
@@ -1110,26 +1121,31 @@ mod tests {
 
         let totals = &json["data"]["totals"];
         let requests = totals["requests"].as_i64().unwrap();
-        let (ok, errors, disc, cancelled) = outcome_buckets(totals);
-        assert_eq!(requests, 5);
+        let (ok, errors, disc, cancelled, not_sent) = outcome_buckets(totals);
+        assert_eq!(requests, 6);
         assert_eq!(ok, 2);
         assert_eq!(errors, 1, "a cancelled row is not an upstream error");
         assert_eq!(disc, 1);
         assert_eq!(cancelled, 1);
-        assert_eq!(requests, ok + errors + disc + cancelled);
+        assert_eq!(not_sent, 1);
+        assert_eq!(
+            totals["errors_by_class"],
+            serde_json::json!({"http-5xx": 1})
+        );
+        assert_eq!(requests, ok + errors + disc + cancelled + not_sent);
         // Every seeded row reported a cache_read, so the reporting-only
         // denominator equals the request count here.
-        assert_eq!(totals["cache_read_present"], 5);
+        assert_eq!(totals["cache_read_present"], 6);
     }
 
     /// The identity holds per reported group too, including a group whose
-    /// cancelled rows span two kind eras and so reach the panel through
-    /// `UsageGroup::merge`.
+    /// cancelled and unsent rows span two kind eras and so reach the panel
+    /// through `UsageGroup::merge`.
     ///
-    /// Mutation check: drop the `cancelled_total` line from
+    /// Mutation check: drop the `not_sent_total` line from
     /// `UsageGroup::merge` -> red here.
     #[tokio::test]
-    async fn requests_reconcile_per_group_across_kind_eras_with_cancelled_rows() {
+    async fn requests_reconcile_per_group_across_kind_eras() {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("usage.db");
         seed_two_kind_eras(
@@ -1138,6 +1154,9 @@ mod tests {
                 (Some("gemini"), "ok", None),
                 (Some("gemini"), "cancelled", None),
                 (Some("openai-compat"), "cancelled", None),
+                (Some("gemini"), "gate_blocked", None),
+                (Some("openai-compat"), "gate_blocked", None),
+                (None, "gate_blocked", None),
                 (Some("openai-compat"), "upstream_error", Some("timeout")),
                 (None, "client_disconnect", None),
             ],
@@ -1150,9 +1169,9 @@ mod tests {
         let groups = json["data"]["groups"].as_array().unwrap();
         assert_eq!(groups.len(), 1, "one reported group across the eras");
         let group = &groups[0];
-        let (ok, errors, disc, cancelled) = outcome_buckets(group);
-        assert_eq!((ok, errors, disc, cancelled), (1, 1, 1, 2));
-        assert_eq!(group["requests"], ok + errors + disc + cancelled);
+        let (ok, errors, disc, cancelled, not_sent) = outcome_buckets(group);
+        assert_eq!((ok, errors, disc, cancelled, not_sent), (1, 1, 1, 2, 3));
+        assert_eq!(group["requests"], ok + errors + disc + cancelled + not_sent);
     }
 
     /// The migration race at the panel boundary: a pre-migration v11 snapshot
@@ -1210,7 +1229,7 @@ mod tests {
             json["unavailable"].is_null(),
             "a migrated v12 DB must read as available: {json}"
         );
-        assert_eq!(json["schema_version"], 8);
+        assert_eq!(json["schema_version"], 9);
         assert_eq!(json["data"]["totals"]["requests"], 2);
     }
 
@@ -1252,7 +1271,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn usage_panel_reports_schema_version_eight_without_would_trim_or_quota() {
+    async fn usage_panel_reports_schema_version_nine_without_would_trim_or_quota() {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("usage.db");
         seed_ledger(
@@ -1262,7 +1281,7 @@ mod tests {
         for uri in ["/status/usage", "/status/usage?window=all"] {
             let (status, json) = get_usage(state_with_ledger(path.clone()), uri).await;
             assert_eq!(status, StatusCode::OK, "{uri}");
-            assert_eq!(json["schema_version"], 8, "{uri}");
+            assert_eq!(json["schema_version"], 9, "{uri}");
             let data = json["data"]
                 .as_object()
                 .unwrap_or_else(|| panic!("{uri} must carry a data object: {json}"));

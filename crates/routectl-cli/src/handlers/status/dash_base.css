@@ -126,8 +126,8 @@
   /* The key column of every detail panel: wide enough for the longest
      short key on one line, so values share one left edge. */
   --col-detail-key: 9rem;
-  /* A chain step's label ("Step 3", "not dispatched") inside its block. */
-  --col-chain-step: 6.5rem;
+  /* A chain step's label ("Step 3", "no provider recorded") inside its block. */
+  --col-chain-step: 8.5rem;
   /* The list column beside a detail pane. */
   --col-list: minmax(18.75rem, 23.75rem);
   /* The least height of a list row at the default text size (44px). */

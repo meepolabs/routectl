@@ -197,8 +197,8 @@ async fn a_model_filtered_query_describes_that_models_rows_alone() {
         ("totals", json!(3), json!(5)),
         (
             "error classes",
-            json!({"rate-limited": 1, "timeout": 1}),
-            json!({"http-5xx": 1, "rate-limited": 1, "timeout": 1}),
+            json!({"timeout": 1}),
+            json!({"http-5xx": 1, "timeout": 1}),
         ),
         (
             "cache lifetimes",
@@ -237,7 +237,11 @@ async fn errors_by_class_sums_to_errors_under_a_model_filter() {
             .sum();
         assert_eq!(Some(class_sum), metrics["errors"].as_i64(), "{metrics}");
     }
-    assert_eq!(data["totals"]["errors"], 2, "the filter kept m1's errors");
+    assert_eq!(
+        (&data["totals"]["errors"], &data["totals"]["not_sent_total"]),
+        (&serde_json::json!(1), &serde_json::json!(1)),
+        "the filter kept m1's error and m1's request never sent"
+    );
 }
 
 #[tokio::test]

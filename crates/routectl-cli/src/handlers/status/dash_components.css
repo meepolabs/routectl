@@ -373,7 +373,7 @@ td.num .unit, th.num .unit {
    that keeps that text inside a table that scrolls in its card. */
 .cost-fig { position: relative; }
 /* A note on its own line under a figure, neutral and never a state color:
-   what a cost leaves out, or how many requests ended early. */
+   what a cost leaves out, or how many requests an error rate leaves out. */
 .cost-missing, .ended-line {
   font-family: var(--font-ui);
   font-size: var(--fs-small);
@@ -383,6 +383,7 @@ td.num .unit, th.num .unit {
 }
 .cost-missing { white-space: normal; }
 .ended-line { display: block; white-space: nowrap; }
+.ended-line.neg { color: var(--neg); }
 /* In a table the line reaches under the row's one-line name, so a long count
    does not widen the column and push the table into a sideways scroll. */
 td.num > .ended-line { margin-left: calc(-1 * var(--sp-5)); }

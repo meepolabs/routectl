@@ -22,7 +22,7 @@ fn series(result: &QueryResult) -> &QuerySeries {
 /// error counts are additive too and are compared beside this tuple. Costs,
 /// means, maxima, percentiles and ratios are derived over each bucket's own rows
 /// and are deliberately left out: they need not sum.
-fn additive(m: &QueryMetrics) -> [i64; 20] {
+fn additive(m: &QueryMetrics) -> [i64; 21] {
     [
         m.requests,
         m.ok,
@@ -37,6 +37,7 @@ fn additive(m: &QueryMetrics) -> [i64; 20] {
         m.stream_count,
         m.client_disconnect_total,
         m.cancelled_total,
+        m.not_sent_total,
         m.fallback_served,
         m.cache_write_tokens,
         m.cache_write_present,
@@ -309,6 +310,12 @@ fn mixed_era_rows() -> Vec<Fixture> {
             cache_write_tokens: Some(80),
             ..m2("b3", 3200)
         },
+        // Never sent, so its class is not counted.
+        Fixture {
+            outcome: "gate_blocked",
+            resolved_class: Some("timeout"),
+            ..m2("b4", 2300)
+        },
         // Hangups before dispatch: no served model.
         Fixture {
             request_id: "p1",
@@ -329,7 +336,7 @@ struct AdditiveCase {
     name: &'static str,
     rows: Vec<Fixture>,
     buckets: usize,
-    expected: [i64; 20],
+    expected: [i64; 21],
     classes: &'static [(&'static str, i64)],
 }
 
@@ -353,6 +360,7 @@ fn additive_cases() -> [AdditiveCase; 2] {
                 5,    // stream_count
                 1,    // client_disconnect_total
                 0,    // cancelled_total
+                0,    // not_sent_total
                 2,    // fallback_served: r1 r2
                 1618, // cache_write_tokens: 495 + 1123 over the legacy tiers
                 6,    // cache_write_present
@@ -368,7 +376,7 @@ fn additive_cases() -> [AdditiveCase; 2] {
             rows: mixed_era_rows(),
             buckets: 4,
             expected: [
-                9,    // requests
+                10,   // requests
                 1,    // ok: a1
                 4,    // errors: a2 a3 b1 b3
                 1110, // input_tokens
@@ -381,6 +389,7 @@ fn additive_cases() -> [AdditiveCase; 2] {
                 4,    // stream_count: a1 a3 a4 b2
                 3,    // client_disconnect_total: a4 p1 p2
                 1,    // cancelled_total: b2
+                1,    // not_sent_total: b4
                 1,    // fallback_served: a1
                 680,  // cache_write_tokens: 500 + (40 + 60) + 0 + 80
                 4,    // cache_write_present: a1 a2 a3 b3, a3's zero included
@@ -436,8 +445,8 @@ fn every_additive_bucket_metric_sums_to_the_window_totals() {
 /// The additive tuple and the per-class error counts summed over `metrics`.
 fn sum_metrics<'a>(
     metrics: impl Iterator<Item = &'a QueryMetrics>,
-) -> ([i64; 20], BTreeMap<String, i64>) {
-    let mut sums = [0_i64; 20];
+) -> ([i64; 21], BTreeMap<String, i64>) {
+    let mut sums = [0_i64; 21];
     let mut classes = BTreeMap::new();
     for m in metrics {
         for (slot, value) in sums.iter_mut().zip(additive(m)) {

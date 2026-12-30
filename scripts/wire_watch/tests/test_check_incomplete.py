@@ -93,7 +93,7 @@ def _plans() -> List[CellPlan]:
         plan("loss-shape-skipped", loss, rig_rc=None, rig_skipped=SKIPPED),
         plan("loss-check-loss", with_check(loss, "loss")), plan("none-check-loss", with_check(CLEAN, "loss")),
         plan("none-check-unknown", with_check(CLEAN, "skipped")),
-        plan("none-counts", with_check(CLEAN, "incomplete"), disconnected=2, cancelled=1),
+        plan("none-counts", with_check(CLEAN, "incomplete"), disconnected=2, cancelled=1, not_sent=1),
         plan("none-refused", with_check(CLEAN, "incomplete"), errors=REFUSED),
         plan("none-stopped", with_check(CLEAN, "incomplete"), state=CellState.TIMEOUT, stopped_evidence=True,
              driver_rc=None),
@@ -341,7 +341,8 @@ class RenderedTests(BaselineCase):
         details = {name: shown[mdtext.esc(plan(name, None).cell_id)][-1].replace("\\", "")
                    for name in ("none-counts", "none-budget", "none-finished")}
         self.assertEqual(details, {
-            "none-counts": "requests: 1 answered (ok), 2 ended when the client disconnected, 1 cancelled; " + DETAIL,
+            "none-counts": "requests: 1 answered (ok), 2 ended when the client disconnected, 1 cancelled, "
+                           "1 not sent to a provider; " + DETAIL,
             "none-budget": "requests: 1 answered (ok), 0 ended when the client disconnected, 0 cancelled; "
                            + BUDGET_SOURCE + ", so the cell is not covered",
             "none-finished": "-",

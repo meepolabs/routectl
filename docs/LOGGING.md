@@ -1700,15 +1700,15 @@ Every client request routectl records a usage row for (inference and
 finished`, target `routectl_cli::handlers::request_finished_log`. It is
 rendered from the finished row just before the row is handed to the usage
 writer, so it is written even when the writer's queue refuses the row, and
-on every exit: success, upstream error, an observed client hangup
-(`client_disconnect`) and a dropped handler (`cancelled`). Every key below is
-always present, in this order; a column the row leaves unset renders as `-`.
+on every exit: success, upstream error, a request that was not sent to a
+provider (`gate_blocked`), an observed client hangup (`client_disconnect`) and
+a dropped handler (`cancelled`). Every key below is always present, in this order; a column the row leaves unset renders as `-`.
 
 | Field | Meaning |
 |---|---|
 | `request_id` | The request correlation id (also the row's id), quoted. |
 | `operation` | `inference` or `count_tokens`. |
-| `outcome` | `ok`, `upstream_error`, `client_disconnect`, `timeout`, `cancelled` or `gate_blocked`. `gate_blocked` means that the request failed and nothing was sent to a provider: a rate limit, an open circuit or an unusable login held it back, a login could not be renewed before the request was sent, or every model tried refused it before sending, for instance because its format cannot carry a tool or an image of the request. `routectl usage` and the dashboard still count such a request as an error. |
+| `outcome` | `ok`, `upstream_error`, `client_disconnect`, `timeout`, `cancelled` or `gate_blocked`. No request is recorded as `timeout`: one that ran past a deadline is `upstream_error`. `gate_blocked` means that the request failed and was not sent to a provider: a rate limit, an open circuit or an unusable login held it back, a login could not be renewed before the request was sent, or every model tried refused it before sending, for instance because its format cannot carry a tool or an image of the request. `routectl usage`, the dashboard and the `/status` answers count such a request as not sent (`not_sent_total`), never as an error. |
 | `http_status` | The transport status the client received. |
 | `harness` | `claude_code`, `codex_cli` or `other` (the user-agent itself is never logged). |
 | `probe` | `true` for routectl's own probe traffic. |
@@ -1804,7 +1804,8 @@ A `cancelled` row still names the last target the request reached (alias,
 model, upstream, provider, provider kind, seat) and carries the per-request
 counts gathered before the drop, with `missing_terminals` 0. Neither outcome
 counts in `errors` on `/status/usage`, `/status/query` or `routectl usage`;
-each has its own total (`client_disconnect_total`, `cancelled_total`).
+each has its own total (`client_disconnect_total`, `cancelled_total`), as has
+`gate_blocked` (`not_sent_total`).
 
 The usage ledger's `http_status` column records the transport status the
 client received: 200 for a delivered non-streaming body and once the SSE

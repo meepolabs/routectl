@@ -444,10 +444,10 @@ def _recorded_inputs(inputs: Optional[RunInputs]) -> List[Md]:
 
 BASELINE_V1_LINE = ("The baseline does not record whether a wire check ended incomplete, so whether it covered a "
                     "FINDING cell with driver exit 0 is not known")
-BASELINE_EARLIER_LINE = ("The baseline did not record request errors, a session in which no request was answered, "
-                         "a wire check beside a finding that stopped at its size limit, or which verdict was "
-                         "learned; a finding of these kinds that it could not hold is marked so, never as a "
-                         "regression")
+BASELINE_EARLIER_LINE = ("The baseline did not record request errors, requests never sent to a provider, a session in "
+                         "which no request was answered, a wire check beside a finding that stopped at its size "
+                         "limit, or which verdict was learned; a finding of these kinds that it could not hold is "
+                         "marked so, never as a regression")
 
 
 def _baseline_line(kept: Optional[baseline_mod.Baseline]) -> List[Md]:

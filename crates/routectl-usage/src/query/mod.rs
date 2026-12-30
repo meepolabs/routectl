@@ -297,13 +297,13 @@ pub struct GroupKey {
 /// (`stream=1 AND outcome='ok' AND ttfb_ms IS NOT NULL AND latency_ms >
 /// ttfb_ms`); they feed a robust generation-throughput estimate.
 ///
-/// `errors` counts `outcome NOT IN ('ok', 'client_disconnect', 'cancelled')`
-/// -- a client hangup, or a request abandoned before it finalized, is not a
-/// routing failure, so both are excluded and reported separately via
-/// `client_disconnect_total` / `client_disconnect_pre_dispatch` and
-/// `cancelled_total` instead. `gate_blocked` and `upstream_error` remain inside
-/// `errors`, so `requests == ok + errors + client_disconnect_total +
-/// cancelled_total` per group.
+/// `errors` counts the requests that were sent to a provider, or tried, and
+/// failed. A client hangup, a request abandoned before it finalized and a
+/// request never sent (`gate_blocked`) are not a provider's failure, so they
+/// are excluded and reported separately via `client_disconnect_total` /
+/// `client_disconnect_pre_dispatch`, `cancelled_total` and `not_sent_total`:
+/// `requests == ok + errors + client_disconnect_total + cancelled_total +
+/// not_sent_total` per group.
 #[derive(Debug, Clone)]
 pub struct AggRow {
     /// The group's `(model, provider, upstream, alias, provider_kind, seat,
@@ -384,6 +384,9 @@ pub struct AggRow {
     /// drop to a client hangup. Excluded from `errors` -- see that field's
     /// note.
     pub cancelled_total: i64,
+    /// Rows in the group whose terminal outcome is `gate_blocked`: nothing was
+    /// sent to a provider. Excluded from `errors` -- see that field's note.
+    pub not_sent_total: i64,
     /// Summed cache-write tokens over the group, across both ledger eras: a
     /// row's write total, or for a row written before that column existed its
     /// 5-minute plus 1-hour columns. Rows reporting no write add 0.
@@ -401,9 +404,9 @@ pub struct AggRow {
 use crate::db::UsageDb;
 #[cfg(test)]
 pub use aggregate::{
-    AGG_SQL, ERROR_ROWS_PREDICATE, ERRORS_BY_CLASS_BUCKETED_SQL, ERRORS_BY_CLASS_SQL,
-    LATEST_QUOTA_BY_SEAT_SQL, PANEL_ERRORS_BY_CLASS_SQL, QUERY_AGG_SQL, QUOTA_ROWS_PREDICATE,
-    SERIES_AGG_SQL,
+    AGG_SQL, ERROR_INDEX_PREDICATE, ERROR_ROWS_PREDICATE, ERRORS_BY_CLASS_BUCKETED_SQL,
+    ERRORS_BY_CLASS_SQL, LATEST_QUOTA_BY_SEAT_SQL, PANEL_ERRORS_BY_CLASS_SQL, QUERY_AGG_SQL,
+    QUOTA_ROWS_PREDICATE, SERIES_AGG_SQL,
 };
 
 #[cfg(test)]

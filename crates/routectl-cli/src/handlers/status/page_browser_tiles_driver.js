@@ -191,10 +191,15 @@
             text: line.textContent,
             failing: line.classList.contains('neg'),
             top: line.getBoundingClientRect().top,
+            in_tile: line.getBoundingClientRect().right <= tile.getBoundingClientRect().right &&
+              line.scrollWidth <= Math.ceil(line.getBoundingClientRect().width),
             color: getComputedStyle(line).color
           };
         }),
-        note_color: getComputedStyle(sub).color
+        note_color: getComputedStyle(sub).color,
+        inner_width: window.innerWidth,
+        root_font_px: parseFloat(getComputedStyle(document.documentElement).fontSize),
+        page_scrolls_sideways: document.documentElement.scrollWidth > window.innerWidth
       };
     });
   });

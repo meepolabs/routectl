@@ -60,23 +60,35 @@ fn fallback_served_counts_only_successes_past_the_first_position() {
 }
 
 /// `(label, outcome, model recorded, (ok, errors, client_disconnect_total,
-/// cancelled_total), client_disconnect_pre_dispatch)`.
-type OutcomeRow = (&'static str, &'static str, bool, (i64, i64, i64, i64), i64);
+/// cancelled_total, not_sent_total), client_disconnect_pre_dispatch)`.
+type OutcomeRow = (
+    &'static str,
+    &'static str,
+    bool,
+    (i64, i64, i64, i64, i64),
+    i64,
+);
 
-/// Every persisted outcome lands in exactly one of the four counts, and the
-/// pre-dispatch count is a part of the disconnect count, never a fifth bucket.
+/// Every persisted outcome lands in exactly one of the five counts, and the
+/// pre-dispatch count is a part of the disconnect count, never a sixth bucket.
 #[test]
-fn every_outcome_lands_in_exactly_one_of_the_four_counts() {
+fn every_outcome_lands_in_exactly_one_of_the_five_counts() {
     // Arrange
     let rows: [OutcomeRow; 8] = [
-        ("ok", "ok", true, (1, 0, 0, 0), 0),
-        ("upstream error", "upstream_error", true, (0, 1, 0, 0), 0),
-        ("timeout", "timeout", true, (0, 1, 0, 0), 0),
-        ("gate blocked", "gate_blocked", true, (0, 1, 0, 0), 0),
-        ("hangup", "client_disconnect", true, (0, 0, 1, 0), 0),
-        ("early hangup", "client_disconnect", false, (0, 0, 1, 0), 1),
-        ("cancelled", "cancelled", true, (0, 0, 0, 1), 0),
-        ("early cancel", "cancelled", false, (0, 0, 0, 1), 0),
+        ("ok", "ok", true, (1, 0, 0, 0, 0), 0),
+        ("upstream error", "upstream_error", true, (0, 1, 0, 0, 0), 0),
+        ("timeout", "timeout", true, (0, 1, 0, 0, 0), 0),
+        ("gate blocked", "gate_blocked", true, (0, 0, 0, 0, 1), 0),
+        ("hangup", "client_disconnect", true, (0, 0, 1, 0, 0), 0),
+        (
+            "early hangup",
+            "client_disconnect",
+            false,
+            (0, 0, 1, 0, 0),
+            1,
+        ),
+        ("cancelled", "cancelled", true, (0, 0, 0, 1, 0), 0),
+        ("early cancel", "cancelled", false, (0, 0, 0, 1, 0), 0),
     ];
     let (_dir, mut db) = open_db();
     for (i, (label, outcome, has_model, _, _)) in rows.into_iter().enumerate() {
@@ -98,11 +110,11 @@ fn every_outcome_lands_in_exactly_one_of_the_four_counts() {
         let result = read(&mut db, &sliced_spec(GroupDim::Provider), &forced(slices));
 
         // Assert
-        for (label, _, _, (ok, errors, disconnects, cancelled), pre_dispatch) in rows {
+        for (label, _, _, (ok, errors, disconnects, cancelled, not_sent), pre_dispatch) in rows {
             let m = &group(&result, label).metrics;
             assert_eq!(
                 outcome_counts(m),
-                (1, ok, errors, disconnects, cancelled),
+                (1, ok, errors, disconnects, cancelled, not_sent),
                 "{label}, {slices} slices"
             );
             assert_eq!(
@@ -110,7 +122,7 @@ fn every_outcome_lands_in_exactly_one_of_the_four_counts() {
                 "{label}, {slices} slices"
             );
         }
-        assert_eq!(outcome_counts(&result.totals), (8, 1, 3, 2, 2));
+        assert_eq!(outcome_counts(&result.totals), (8, 1, 2, 2, 2, 1));
         assert_eq!(result.totals.client_disconnect_pre_dispatch, 1);
     }
 }

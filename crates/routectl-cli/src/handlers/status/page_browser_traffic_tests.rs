@@ -464,7 +464,13 @@ fn page_browser_traffic_alias_chain_reads_in_order_and_adds_up() {
         .collect();
     assert_eq!(
         labels,
-        ["Step 1", "Step 2", "Step 3", "off chain", "not dispatched"],
+        [
+            "Step 1",
+            "Step 2",
+            "Step 3",
+            "off chain",
+            "no provider recorded"
+        ],
         "{out:#}"
     );
     let names: Vec<&str> = lines[..3]
@@ -498,6 +504,59 @@ fn page_browser_traffic_alias_chain_reads_in_order_and_adds_up() {
             .all(|p| !p["term"].as_str().unwrap_or("").starts_with("step")),
         "no chain step is left in the label:value grid: {out:#}"
     );
+}
+
+/// Every label of an alias chain, the longest remainder included, stays on one
+/// line and clear of its value, and every value starts at one x, at every
+/// supported size.
+///
+/// Mutation check: `--col-chain-step` back at 6.5rem -> red (the last label
+/// wraps).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_traffic_alias_chain_labels_keep_one_line_and_one_column() {
+    let answer = nested_alias_answer();
+    for setup in &WIDTH_SETUPS {
+        let preferences =
+            json!({ "webkit": { "webprefs": { "default_font_size": setup.font_px } } });
+        let out = browser::run_scenario_in_profile(
+            &traffic_scenario(
+                "traffic-observe",
+                "traffic?group=alias",
+                &[
+                    ("routectlTrafficAnswers", json!({ "alias": answer })),
+                    ("routectlTrafficOpen", json!([id_key("top")])),
+                ],
+            ),
+            &[setup.window],
+            &preferences,
+        )
+        .result;
+
+        let lines = out["details"][id_key("top")]["chain"]["lines"]
+            .as_array()
+            .expect("chain lines");
+        assert_eq!(lines.len(), 5, "{}: {out:#}", setup.name);
+        let height =
+            |l: &Value| box_edge(&l["label_box"], "bottom") - box_edge(&l["label_box"], "top");
+        for line in lines {
+            let at = format!("{} at {}", line["label"], setup.name);
+            assert!(
+                (height(line) - height(&lines[0])).abs() < 1.0,
+                "{at}: {line:#}"
+            );
+            assert!(
+                box_edge(&line["value_box"], "left") >= box_edge(&line["label_box"], "right"),
+                "{at}: {line:#}"
+            );
+            assert!(
+                (box_edge(&line["value_box"], "left") - box_edge(&lines[0]["value_box"], "left"))
+                    .abs()
+                    < 1.0,
+                "{at}: {line:#}"
+            );
+        }
+    }
 }
 
 /// The shared fixture config plus `wide`, a chain whose first step is the
@@ -1250,7 +1309,7 @@ fn page_browser_traffic_a_head_with_a_hint_shows_it_on_keyboard_focus() {
         (
             "errors",
             "Error rate",
-            "errors over successes plus errors; disconnects and cancellations are left out",
+            "errors over successes plus errors; disconnected, cancelled and not sent requests are left out",
         ),
         ("cost", COST_LABEL, COST_METHOD),
         (
@@ -1614,12 +1673,13 @@ struct OutcomeGroup {
     disconnected: usize,
     undispatched: usize,
     cancelled: usize,
+    not_sent: usize,
     rate: &'static str,
 }
 
 impl OutcomeGroup {
     fn requests(&self) -> usize {
-        self.ok + self.errors + self.disconnected + self.cancelled
+        self.ok + self.errors + self.disconnected + self.cancelled + self.not_sent
     }
 
     /// The lines a closed row draws under its Requests figure.
@@ -1627,6 +1687,7 @@ impl OutcomeGroup {
         [
             (self.disconnected, "disconnected"),
             (self.cancelled, "cancelled"),
+            (self.not_sent, "not sent"),
         ]
         .into_iter()
         .filter(|(n, _)| *n > 0)
@@ -1635,11 +1696,12 @@ impl OutcomeGroup {
     }
 }
 
-/// `busy` is `steady` with cancellations and disconnects added, some of them
-/// before a model was picked. `lone` has one failure and nothing else that
-/// settled. The last two groups hold no success and no failure; the last
-/// one's requests all left before a model was picked.
-const OUTCOME_GROUPS: [OutcomeGroup; 7] = [
+/// `busy` is `steady` with cancellations, disconnects, some of them before a
+/// model was picked, and requests never sent added. `lone` has one failure and
+/// nothing else that settled. The last three groups hold no success and no
+/// failure: all of `abandoned` left before a model was picked, and none of
+/// `held` was sent.
+const OUTCOME_GROUPS: [OutcomeGroup; 8] = [
     OutcomeGroup {
         label: "clean",
         ok: 8,
@@ -1647,6 +1709,7 @@ const OUTCOME_GROUPS: [OutcomeGroup; 7] = [
         disconnected: 0,
         undispatched: 0,
         cancelled: 0,
+        not_sent: 0,
         rate: "0%",
     },
     OutcomeGroup {
@@ -1656,6 +1719,7 @@ const OUTCOME_GROUPS: [OutcomeGroup; 7] = [
         disconnected: 0,
         undispatched: 0,
         cancelled: 0,
+        not_sent: 0,
         rate: "10.0%",
     },
     OutcomeGroup {
@@ -1665,6 +1729,7 @@ const OUTCOME_GROUPS: [OutcomeGroup; 7] = [
         disconnected: 11,
         undispatched: 4,
         cancelled: 10,
+        not_sent: 13,
         rate: "10.0%",
     },
     OutcomeGroup {
@@ -1674,6 +1739,7 @@ const OUTCOME_GROUPS: [OutcomeGroup; 7] = [
         disconnected: 0,
         undispatched: 0,
         cancelled: 1,
+        not_sent: 2,
         rate: "75.0%",
     },
     OutcomeGroup {
@@ -1683,6 +1749,7 @@ const OUTCOME_GROUPS: [OutcomeGroup; 7] = [
         disconnected: 0,
         undispatched: 0,
         cancelled: 2,
+        not_sent: 0,
         rate: "100.0%",
     },
     OutcomeGroup {
@@ -1692,6 +1759,7 @@ const OUTCOME_GROUPS: [OutcomeGroup; 7] = [
         disconnected: 0,
         undispatched: 0,
         cancelled: 3,
+        not_sent: 0,
         rate: "-",
     },
     OutcomeGroup {
@@ -1701,9 +1769,23 @@ const OUTCOME_GROUPS: [OutcomeGroup; 7] = [
         disconnected: 2,
         undispatched: 2,
         cancelled: 0,
+        not_sent: 0,
+        rate: "-",
+    },
+    OutcomeGroup {
+        label: "held",
+        ok: 0,
+        errors: 0,
+        disconnected: 0,
+        undispatched: 0,
+        cancelled: 0,
+        not_sent: 4,
         rate: "-",
     },
 ];
+
+/// What the page says "Not sent" means.
+const NOT_SENT_MEANING: &str = "the request was not sent to a provider: routectl held it back, refused it or could not prepare it";
 
 /// Hours each group's rows are spread over: long enough that the all-time
 /// read is cut into slices.
@@ -1723,6 +1805,7 @@ fn outcomes_answer() -> Value {
                 ("client_disconnect", false, g.undispatched),
                 ("client_disconnect", true, g.disconnected - g.undispatched),
                 ("cancelled", true, g.cancelled),
+                ("gate_blocked", true, g.not_sent),
             ];
             outcomes
                 .into_iter()
@@ -1747,7 +1830,7 @@ fn outcomes_answer() -> Value {
                 has_model.then_some("anthropic"),
                 None,
                 *outcome,
-                (*outcome == "upstream_error").then_some("rate-limited"),
+                matches!(*outcome, "upstream_error" | "gate_blocked").then_some("rate-limited"),
             )
         })
         .collect();
@@ -1758,19 +1841,20 @@ fn outcomes_answer() -> Value {
     )
 }
 
-/// The error rate is failures over successes plus failures: cancellations and
-/// disconnects added to a group leave its rate where it was, and a group of
-/// nothing else has no rate (a faint `-`), while Requests counts every
-/// arrival. The opened row lists each non-zero count on its own line under
-/// "Ended early", a request that left before a model was picked counted once,
-/// and has no such block when both are zero. The column's hint says what the
+/// The error rate is failures over successes plus failures: cancellations,
+/// disconnects and requests never sent added to a group leave its rate where it
+/// was, and a group of nothing else has no rate (a faint `-`), while Requests
+/// counts every arrival. The opened row lists each non-zero count on its own
+/// line under "Not in error rate", a request that left before a model was picked
+/// counted once, and has no such block when all are zero. "Not sent" says what
+/// it means on hover and to a screen reader. The column's hint says what the
 /// rate leaves out. Read through the route from a ledger long enough to be
 /// read in slices.
 ///
 /// Mutation checks: errorRate dividing by `m.requests` -> red (`busy` reads
-/// 3.2%); endedEarlyBlock left out of trafficRow -> red; its disconnect line
+/// 2.3%); endedEarlyBlock left out of trafficRow -> red; its disconnect line
 /// adding `client_disconnect_pre_dispatch` -> red (4 for 2); the column's
-/// title dropped -> red.
+/// title dropped -> red; `hint` left out of the Not sent entry -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_traffic_error_rate_leaves_out_requests_that_ended_early() {
@@ -1812,6 +1896,7 @@ fn page_browser_traffic_error_rate_leaves_out_requests_that_ended_early() {
         let want: Vec<(String, String)> = [
             ("Client disconnected", g.disconnected),
             ("Cancelled", g.cancelled),
+            ("Not sent", g.not_sent),
         ]
         .into_iter()
         .filter(|(_, n)| *n > 0)
@@ -1821,8 +1906,18 @@ fn page_browser_traffic_error_rate_leaves_out_requests_that_ended_early() {
         if want.is_empty() {
             assert_eq!(*ended, Value::Null, "`{label}`: {ended:#}");
         } else {
-            assert_eq!(ended["head"], "Ended early", "`{label}`: {ended:#}");
+            assert_eq!(ended["head"], "Not in error rate", "`{label}`: {ended:#}");
             assert_eq!(tally_rows(ended), want, "`{label}`: {ended:#}");
+            for r in ended["rows"].as_array().expect("rows") {
+                let (title, read) = if r["name"] == "Not sent" {
+                    let read = format!("Not sent ({NOT_SENT_MEANING})");
+                    (json!(NOT_SENT_MEANING), json!(read))
+                } else {
+                    (Value::Null, r["name"].clone())
+                };
+                assert_eq!(r["name_title"], title, "`{label}`: {r:#}");
+                assert_eq!(r["name_read"], read, "`{label}`: {r:#}");
+            }
         }
     }
     let hint = out["titles"]
@@ -1834,16 +1929,16 @@ fn page_browser_traffic_error_rate_leaves_out_requests_that_ended_early() {
         .as_str()
         .unwrap_or_else(|| panic!("the `Error rate` column has a hint: {out:#}"));
     assert!(
-        hint.contains("disconnects and cancellations are left out"),
+        hint.contains("disconnected, cancelled and not sent requests are left out"),
         "{hint}"
     );
 }
 
-/// A closed row counts the requests that ended early under its Requests
+/// A closed row counts the requests its error rate leaves out under its Requests
 /// figure: one line per kind with any, in the opened row's order, each
 /// disconnect once whether or not a model had been picked, in the faint color
-/// of a note and right-aligned under the figure and the column's head. A row
-/// with neither draws its figure alone. At every supported size the page
+/// of a note (requests not sent in the failure color) and right-aligned under the figure and the column's head. A row
+/// with none draws its figure alone. At every supported size the page
 /// never scrolls sideways, the lines add no scroll inside the card where the
 /// table fits, and the row opens from its focused toggle to the
 /// same counts under their full names, its lines staying.
@@ -1852,7 +1947,8 @@ fn page_browser_traffic_error_rate_leaves_out_requests_that_ended_early() {
 /// lines drawn for a zero count -> red (`steady`); earlyEndings reading
 /// `client_disconnect_pre_dispatch` -> red (`busy`); `.ended-line` losing
 /// `display: block` -> red (two kinds on one line); its negative margin
-/// dropped -> red at 1024 px (the table scrolls in its card).
+/// dropped -> red at 1024 px (the table scrolls in its card); the
+/// `.ended-line.neg` rule dropped -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_traffic_a_closed_row_counts_the_requests_that_ended_early() {
@@ -1902,12 +1998,16 @@ fn page_browser_traffic_a_closed_row_counts_the_requests_that_ended_early() {
         assert_eq!(opened["expanded"], "true", "{at}: {opened:#}");
         assert_eq!(
             tally_rows(&opened["ended"]),
-            rows_of(&[("Client disconnected", "11"), ("Cancelled", "10")]),
+            rows_of(&[
+                ("Client disconnected", "11"),
+                ("Cancelled", "10"),
+                ("Not sent", "13")
+            ]),
             "{at}: {opened:#}"
         );
         assert_eq!(
             opened["lines"],
-            json!(["11 disconnected", "10 cancelled"]),
+            json!(["11 disconnected", "10 cancelled", "13 not sent"]),
             "{at}: {opened:#}"
         );
     }
@@ -1956,7 +2056,11 @@ fn assert_ended_lines(r: &Value, g: &OutcomeGroup, out: &Value, at: &str) {
             "{at}: the line is clear of the row's name: {r:#}"
         );
         above = box_edge(&line["box"], "bottom");
-        assert_eq!(line["color"], out["faint"], "{at}: {r:#}");
+        let is_unsent = line["text"]
+            .as_str()
+            .is_some_and(|t| t.ends_with("not sent"));
+        let color = if is_unsent { "neg" } else { "faint" };
+        assert_eq!(line["color"], out[color], "{at}: {r:#}");
     }
 }
 
@@ -1968,12 +2072,12 @@ fn box_edge_of(edge: &Value) -> f64 {
 /// descending alike, never among the zero rates.
 ///
 /// Mutation check: errorRate returning 0 with no success and no failure ->
-/// red (the two groups sort first ascending).
+/// red (the three groups sort first ascending).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_traffic_a_group_with_no_error_rate_sorts_last_both_ways() {
     let answer = outcomes_answer();
-    let unrated = ["abandoned", "withdrawn"];
+    let unrated = ["abandoned", "held", "withdrawn"];
 
     for (dir, rated) in [
         ("asc", ["clean", "busy", "steady", "failing", "lone"]),
@@ -3398,7 +3502,7 @@ const GROUPED_ROWS: [(Option<&str>, Option<&str>, Option<&str>); 6] = [
 ];
 
 /// The route's answer by `group_by` over `GROUPED_ROWS`, every group given
-/// `ended` disconnected requests.
+/// `ended` requests of each kind its error rate leaves out.
 fn grouped_answer(group_by: &str, ended: i64) -> Value {
     let ids: Vec<String> = (0..GROUPED_ROWS.len())
         .map(|i| format!("row-{i}"))
@@ -3417,7 +3521,13 @@ fn grouped_answer(group_by: &str, ended: i64) -> Value {
         &json!({"window": "today", "group_by": group_by}),
     );
     for g in answer["data"]["groups"].as_array_mut().expect("groups") {
-        g["metrics"]["client_disconnect_total"] = json!(ended);
+        for count in [
+            "client_disconnect_total",
+            "cancelled_total",
+            "not_sent_total",
+        ] {
+            g["metrics"][count] = json!(ended);
+        }
     }
     answer
 }
@@ -3451,7 +3561,7 @@ fn page_browser_traffic_every_grouping_fits_its_card() {
                 )
                 .result;
 
-                let at = format!("by {by}, {ended} ended early, {}", setup.name);
+                let at = format!("by {by}, {ended} of each kind left out, {}", setup.name);
                 let table = out["table_width"].as_f64().expect("a table width");
                 let wrap = out["wrap_width"].as_f64().expect("a scroller width");
                 let lines = out["cost_head_lines"].as_u64().expect("lines");

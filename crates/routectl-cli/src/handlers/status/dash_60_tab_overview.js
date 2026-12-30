@@ -629,12 +629,12 @@
     return lines;
   }
 
-  // Null when nothing succeeded or failed: the early endings are then every
-  // request the figure counts.
+  // Null when nothing succeeded or failed, or when nothing failed but some
+  // requests were not sent: earlyEndingLines then says what happened.
   function requestsNote(t) {
     var errs = num0(t.errors);
     if (errs > 0) { return humanCount(errs) + phrase(errs, ' error', ' errors'); }
-    return num0(t.ok) > 0 ? 'no errors' : null;
+    return num0(t.ok) > 0 && num0(t.not_sent_total) === 0 ? 'no errors' : null;
   }
 
   // Time to first token at p50 over streamed successes, each bucket's own p50

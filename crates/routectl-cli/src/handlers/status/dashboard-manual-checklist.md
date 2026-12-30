@@ -338,17 +338,18 @@ banner, no retry signal -- silently mislabeled data.
   the other leaves its `Errors` block out and its `Latency p99` value starts
   at the same x; the one with errors lists one class per row (`Rate limited`
   with its count, then the next), most frequent first, the counts
-  right-aligned in one column. A row with requests whose client disconnected
-  or that were cancelled lists each count on its own line under `Ended early`
-  (`Client disconnected`, then `Cancelled`); a row with neither leaves the
+  right-aligned in one column. A row with requests whose client disconnected,
+  that were cancelled or that were never sent to a provider lists each count on
+  its own line under `Not in error rate` (`Client disconnected`, `Cancelled`,
+  then `Not sent`, which says on hover what it means); a row with none leaves the
   block out. The closed row has the same counts under its Requests figure, one
-  muted line per kind (`1 disconnected`, then `2 cancelled`), and only the
-  figure when both are zero; Now's Requests tile has the same lines under its
-  error line. Those requests count in Requests and not in Error rate, whose
-  header says so on hover; a group with no success and no error reads a faint
+  line per kind (`1 disconnected`, `2 cancelled`, then `3 not sent`, the last in
+  the failure color and the others muted), and only the figure when all are
+  zero; Now's Requests tile has the same lines under its error line. Those
+  requests count in Requests and not in Error rate, whose header says so on hover; a group with no success and no error reads a faint
   `-` there and sorts last both ways. On Now, the line under Requests says
-  `no errors` only when something succeeded, and is left out when nothing
-  succeeded or failed. An opened Traffic row lists `TTFT p50`, `TTFT p90`,
+  `no errors` only when something succeeded and every request was sent, and is
+  left out when nothing succeeded or failed. An opened Traffic row lists `TTFT p50`, `TTFT p90`,
   `TTFT p99`, `Latency p50`, `Latency p90` and `Latency p99`, one per line,
   leaving out a percentile never observed, each value with a spaced unit
   (`350 ms`, `1.2 s`); hovering a `TTFT` key shows `over streamed successes`

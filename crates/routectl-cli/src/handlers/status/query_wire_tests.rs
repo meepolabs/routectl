@@ -55,6 +55,7 @@ fn wire_shape_pins_every_metric_token() {
             client_disconnect_total: 1 + offset,
             client_disconnect_pre_dispatch: offset,
             cancelled_total: 3 + offset,
+            not_sent_total: 8 + offset,
             fallback_served: 5 + offset,
             errors_by_class: std::collections::BTreeMap::from([
                 ("http-5xx".to_string(), 5 + offset),
@@ -177,6 +178,7 @@ fn wire_shape_pins_every_metric_token() {
         "missing_prices": [],
         "cache_write_unknown_tokens": 25,
     });
+    group_metrics["not_sent_total"] = serde_json::json!(8);
     group_metrics["credential_sources"] = serde_json::json!({
         "managed_login": {"requests": 20, "estimated_cost_usd": null},
         "configured_credential": {"requests": 80, "estimated_cost_usd": 1.25},
@@ -231,12 +233,13 @@ fn wire_shape_pins_every_metric_token() {
         "missing_prices": missing_30m,
         "cache_write_unknown_tokens": 26,
     });
+    totals["not_sent_total"] = serde_json::json!(9);
     totals["credential_sources"] = serde_json::json!({
         "managed_login": {"requests": 21, "estimated_cost_usd": 3.5},
         "configured_credential": {"requests": 81, "estimated_cost_usd": 1.25},
     });
     let expected = serde_json::json!({
-        "schema_version": 7,
+        "schema_version": 8,
         "as_of": "2026-08-02T00:00:00Z",
         "unavailable": null,
         "data": {
@@ -287,6 +290,7 @@ fn bucketed_wire_shape_pins_the_series_tokens() {
             client_disconnect_total: 2 + offset,
             client_disconnect_pre_dispatch: offset,
             cancelled_total: 4 + offset,
+            not_sent_total: 7 + offset,
             fallback_served: 3 + offset,
             errors_by_class: std::collections::BTreeMap::from([
                 ("timeout".to_string(), 6 + offset),
@@ -425,6 +429,7 @@ fn bucketed_wire_shape_pins_the_series_tokens() {
         "missing_prices": [],
         "cache_write_unknown_tokens": 27,
     });
+    first_bucket_metrics["not_sent_total"] = serde_json::json!(9);
     first_bucket_metrics["credential_sources"] = serde_json::json!({
         "managed_login": {"requests": 22, "estimated_cost_usd": null},
         "configured_credential": {"requests": 82, "estimated_cost_usd": 0.75},
@@ -476,6 +481,7 @@ fn bucketed_wire_shape_pins_the_series_tokens() {
         "missing_prices": [],
         "cache_write_unknown_tokens": 0,
     });
+    empty_bucket_metrics["not_sent_total"] = serde_json::json!(0);
     empty_bucket_metrics["credential_sources"] = serde_json::json!({});
     let empty_bucket = serde_json::json!({
         "start_ms": 4600000,
@@ -525,6 +531,7 @@ fn bucketed_wire_shape_pins_the_series_tokens() {
         "missing_prices": [],
         "cache_write_unknown_tokens": 25,
     });
+    group_metrics["not_sent_total"] = serde_json::json!(7);
     group_metrics["credential_sources"] = serde_json::json!({
         "managed_login": {"requests": 20, "estimated_cost_usd": null},
         "configured_credential": {"requests": 80, "estimated_cost_usd": 2.5},
@@ -579,12 +586,13 @@ fn bucketed_wire_shape_pins_the_series_tokens() {
         "missing_prices": missing_30m,
         "cache_write_unknown_tokens": 26,
     });
+    totals["not_sent_total"] = serde_json::json!(8);
     totals["credential_sources"] = serde_json::json!({
         "managed_login": {"requests": 21, "estimated_cost_usd": 4.25},
         "configured_credential": {"requests": 81, "estimated_cost_usd": 2.5},
     });
     let expected = serde_json::json!({
-        "schema_version": 7,
+        "schema_version": 8,
         "as_of": "2026-08-02T00:00:00Z",
         "unavailable": null,
         "data": {
@@ -818,7 +826,7 @@ async fn missing_prices_carry_their_config_key_on_groups_totals_and_buckets() {
 
     // Assert
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(json["schema_version"], 7, "{json}");
+    assert_eq!(json["schema_version"], 8, "{json}");
     let key_30m = Value::from("models.lifetime-model.pricing.cache_write_per_mtok.30m");
     let entry =
         |model: &str, dimension: &str, key: Value| (model.to_string(), dimension.to_string(), key);

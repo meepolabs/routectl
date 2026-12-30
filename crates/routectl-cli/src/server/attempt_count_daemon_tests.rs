@@ -15,7 +15,7 @@ use routectl_providers::anthropic_api::{AnthropicApiConfig, AnthropicApiProvider
 use routectl_providers::openai_compat::{OpenAiCompatConfig, OpenAiCompatProvider};
 use routectl_router::{CURRENT_CONFIG_VERSION, ResolvedModel, Router, parse_config};
 use routectl_testkit::with_capture;
-use routectl_usage::{GroupDim, QuerySpec, RowCost};
+use routectl_usage::{GroupDim, QueryMetrics, QuerySpec, RowCost};
 use serde_json::{Value, json};
 use wiremock::matchers::{header, method};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -194,9 +194,10 @@ struct Seen {
     error_class: Option<String>,
     resolved_class: Option<String>,
     fallbacks: i64,
-    /// Errors and requests with a known credential, as the usage reports sum
-    /// them.
-    errors: i64,
+    /// What the usage reports count the request as; `None` when they leave it
+    /// out.
+    counts_as: Option<&'static str>,
+    /// Requests with a known credential, as the usage reports sum them.
     with_credential: usize,
 }
 
@@ -343,9 +344,28 @@ fn read_row(usage_db: &std::path::Path, status: u16, contacts: Vec<usize>) -> Se
         error_class,
         resolved_class,
         fallbacks,
-        errors: figures.errors,
+        counts_as: counted_as(&figures),
         with_credential: figures.credential_sources.len(),
     }
+}
+
+/// The one count of `figures` that holds their single request.
+fn counted_as(figures: &QueryMetrics) -> Option<&'static str> {
+    let counts = [
+        ("success", figures.ok),
+        ("error", figures.errors),
+        ("not sent", figures.not_sent_total),
+        ("disconnected", figures.client_disconnect_total),
+        ("cancelled", figures.cancelled_total),
+    ];
+    let held: Vec<_> = counts.into_iter().filter(|(_, n)| *n > 0).collect();
+    assert!(held.len() <= 1, "one request, one count: {held:?}");
+    assert_eq!(
+        figures.errors_by_class.values().sum::<i64>(),
+        figures.errors,
+        "the classes are the errors"
+    );
+    held.first().map(|(name, _)| *name)
 }
 
 /// A conversation in which the assistant called a freeform tool. Only the Chat
@@ -410,10 +430,10 @@ async fn a_request_its_only_target_refuses_was_sent_nowhere_in_every_provider_fo
     assert_eq!(got_rows, expected_rows, "refused, then a sendable control");
 }
 
-/// The row still names what refused the request, and the usage reports still
-/// count it as an error; no credential was used for it.
+/// The row still names what refused the request, and the usage reports count it
+/// as not sent, not as an error; no credential was used for it.
 #[tokio::test]
-async fn a_request_every_target_refuses_keeps_its_cause_and_stays_an_error_in_the_figures() {
+async fn a_request_every_target_refuses_keeps_its_cause_and_counts_as_not_sent() {
     for surface in [Surface::Whole, Surface::Streamed] {
         let body = freeform_history(surface == Surface::Streamed);
 
@@ -430,7 +450,11 @@ async fn a_request_every_target_refuses_keeps_its_cause_and_stays_an_error_in_th
             "{surface:?}"
         );
         assert_eq!(got.fallbacks, 1, "{surface:?}");
-        assert_eq!((got.errors, got.with_credential), (1, 0), "{surface:?}");
+        assert_eq!(
+            (got.counts_as, got.with_credential),
+            (Some("not sent"), 0),
+            "{surface:?}"
+        );
         assert_eq!(got.status, 400, "{surface:?}");
     }
 }
@@ -460,6 +484,8 @@ impl Row {
     }
 }
 
+/// The usage reports follow the row: a request that was sent or tried and then
+/// failed is an error, also when a target before or after it was not dialed.
 #[tokio::test]
 async fn a_row_counts_the_calls_that_were_sent_or_tried() {
     let rows = [
@@ -529,8 +555,17 @@ async fn a_row_counts_the_calls_that_were_sent_or_tried() {
             let got = send(row.chain, row.max_attempts, surface, (CHAT, &body)).await;
 
             let case = format!("{}, {surface:?}", row.name);
-            expected_rows.push((case.clone(), counted(attempts, outcome, contacts)));
-            got_rows.push((case, got.counted));
+            let counts_as = match outcome {
+                "ok" => "success",
+                GATE_BLOCKED => "not sent",
+                _ => "error",
+            };
+            expected_rows.push((
+                case.clone(),
+                counted(attempts, outcome, contacts),
+                Some(counts_as),
+            ));
+            got_rows.push((case, got.counted, got.counts_as));
         }
     }
     assert_eq!(got_rows, expected_rows);

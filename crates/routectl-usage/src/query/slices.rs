@@ -621,6 +621,7 @@ fn merge_agg(into: &mut AggRow, from: AggRow) {
         client_disconnect_total,
         client_disconnect_pre_dispatch,
         cancelled_total,
+        not_sent_total,
         cache_write_tokens,
         cache_write_present,
         cache_write_lifetimes: _,
@@ -649,6 +650,7 @@ fn merge_agg(into: &mut AggRow, from: AggRow) {
     into.client_disconnect_total += client_disconnect_total;
     into.client_disconnect_pre_dispatch += client_disconnect_pre_dispatch;
     into.cancelled_total += cancelled_total;
+    into.not_sent_total += not_sent_total;
     into.cache_write_tokens += cache_write_tokens;
     into.cache_write_present += cache_write_present;
 }

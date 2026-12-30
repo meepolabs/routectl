@@ -295,6 +295,16 @@ fn the_legend_names_every_detail_column() {
 }
 
 #[test]
+fn the_legend_says_which_requests_err_leaves_out() {
+    let entry = concat!(
+        "  err         = requests that failed after routectl sent them to a provider or tried to; those that\n",
+        "                disconnected, were cancelled or were not sent are in reqs only, counted under the table\n",
+        "  not sent    = the request was not sent to a provider: routectl held it back, refused it or could not prepare it\n",
+    );
+    assert!(LEGEND.contains(entry), "{LEGEND}");
+}
+
+#[test]
 fn the_legend_says_which_requests_the_hit_rate_covers() {
     let entry = concat!(
         "  hit%        = token-weighted cache-hit rate: cache_read / cache-inclusive prompt tokens,\n",
@@ -834,9 +844,9 @@ fn outcome_row(db: &UsageDb, request_id: &str, outcome: &str) {
 }
 
 #[test]
-fn report_counts_cancelled_apart_from_errors_and_disconnects() {
-    // Arrange: one row per outcome class, plus a second cancelled row so the
-    // cancelled count is distinguishable from every other count.
+fn report_counts_cancelled_and_not_sent_apart_from_errors_and_disconnects() {
+    // Arrange: one row per outcome class, plus a second cancelled row and two
+    // more never sent, so each of those counts differs from every other.
     let (_dir, _path, mut db) = temp_db();
     for (request_id, outcome) in [
         ("ok1", "ok"),
@@ -844,6 +854,9 @@ fn report_counts_cancelled_apart_from_errors_and_disconnects() {
         ("cd1", "client_disconnect"),
         ("cx1", "cancelled"),
         ("cx2", "cancelled"),
+        ("ns1", "gate_blocked"),
+        ("ns2", "gate_blocked"),
+        ("ns3", "gate_blocked"),
     ] {
         outcome_row(&db, request_id, outcome);
     }
@@ -852,22 +865,23 @@ fn report_counts_cancelled_apart_from_errors_and_disconnects() {
     // Act
     let out = render_report(&report, &zone());
 
-    // Assert: the footer reports the cancelled count on its own line, and the
+    // Assert: the footer reports each count on its own line, and the
     // model row's err cell counts only the upstream_error (header order is
     // key|reqs|err|...).
     assert_eq!(report.total.metrics.errors, 1);
     assert_eq!(report.total.metrics.client_disconnect_total, 1);
     assert_eq!(report.total.metrics.cancelled_total, 2);
+    assert_eq!(report.total.metrics.not_sent_total, 3);
     assert!(
-        out.contains("client disconnects: 1 (0 pre-dispatch)\ncancelled: 2\n"),
-        "footer must report the cancelled count: {out:?}"
+        out.contains("client disconnects: 1 (0 pre-dispatch)\ncancelled: 2\nnot sent: 3\n"),
+        "footer must report both counts: {out:?}"
     );
     let row_line = out
         .lines()
         .find(|l| l.trim_start().starts_with("m "))
         .expect("model row present");
     let cells: Vec<&str> = row_line.split_whitespace().collect();
-    assert_eq!(cells.get(1).copied(), Some("5"), "reqs cell: {row_line:?}");
+    assert_eq!(cells.get(1).copied(), Some("8"), "reqs cell: {row_line:?}");
     assert_eq!(cells.get(2).copied(), Some("1"), "err cell: {row_line:?}");
 }
 

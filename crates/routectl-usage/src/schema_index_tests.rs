@@ -11,9 +11,10 @@ use tempfile::TempDir;
 use super::*;
 use crate::db::{UsageDb, open};
 use crate::query::{
-    AGG_SQL, CACHE_LIFETIMES_BUCKETED_SQL, CACHE_LIFETIMES_SQL, ERROR_ROWS_PREDICATE,
-    ERRORS_BY_CLASS_BUCKETED_SQL, ERRORS_BY_CLASS_SQL, LATEST_QUOTA_BY_SEAT_SQL,
-    PANEL_ERRORS_BY_CLASS_SQL, QUERY_AGG_SQL, QUOTA_ROWS_PREDICATE, SERIES_AGG_SQL,
+    AGG_SQL, CACHE_LIFETIMES_BUCKETED_SQL, CACHE_LIFETIMES_SQL, ERROR_INDEX_PREDICATE,
+    ERROR_ROWS_PREDICATE, ERRORS_BY_CLASS_BUCKETED_SQL, ERRORS_BY_CLASS_SQL,
+    LATEST_QUOTA_BY_SEAT_SQL, PANEL_ERRORS_BY_CLASS_SQL, QUERY_AGG_SQL, QUOTA_ROWS_PREDICATE,
+    SERIES_AGG_SQL,
 };
 
 const AGG_INDEX: &str = "idx_requests_agg";
@@ -190,15 +191,21 @@ fn partial_predicate(ddl: &str) -> &str {
 }
 
 #[test]
-fn the_error_index_is_over_exactly_the_error_class_statements_predicate() {
+fn every_error_class_statement_holds_the_error_indexs_predicate_and_drops_the_requests_never_sent()
+{
     // Arrange
     let guarded = format!("AND {ERROR_ROWS_PREDICATE}\n");
 
     // Act
     let predicate = partial_predicate(CREATE_ERROR_ROWS_INDEX);
 
-    // Assert: every class statement counts exactly the rows the index holds.
-    assert_eq!(predicate, ERROR_ROWS_PREDICATE);
+    // Assert: the statements imply the index's stored text, so the planner may
+    // use it, and leave out one outcome of the rows it holds.
+    assert_eq!(predicate, ERROR_INDEX_PREDICATE);
+    assert_eq!(
+        ERROR_ROWS_PREDICATE,
+        format!("{predicate} AND outcome <> 'gate_blocked'")
+    );
     for (name, sql) in [
         ("PANEL_ERRORS_BY_CLASS_SQL", PANEL_ERRORS_BY_CLASS_SQL),
         ("ERRORS_BY_CLASS_SQL", ERRORS_BY_CLASS_SQL),

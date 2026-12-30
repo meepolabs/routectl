@@ -22,7 +22,7 @@ pub(super) struct AliasShares {
     steps: Vec<StepShare>,
     /// Requests served by a model the chain does not name.
     off_chain: i64,
-    /// Requests no model served.
+    /// Requests with no provider recorded, whatever their outcome.
     not_dispatched: i64,
 }
 

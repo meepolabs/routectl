@@ -368,7 +368,8 @@ class MarkerVocabularyTests(unittest.TestCase):
         texts = {"1": _testdata("cells-schema1.jsonl"), "2": _testdata("cells-schema2.jsonl"), "3": writer_text()}
         rows = [("local-refusal:tool-pairing", "123"), ("check-loss", "12"), ("learned-negative", "12"),
                 ("request-error:network-error", "3"), ("request-error:unclassified", "3"), ("request-error:cut", ""),
-                ("check-incomplete", "3"), ("check-budget", "3"), ("no-request-answered", "3")]
+                ("check-incomplete", "3"), ("check-budget", "3"), ("no-request-answered", "3"),
+                ("request-not-sent", "3")]
         for marker, accepted in rows:
             for schema, text in texts.items():
                 with self.subTest(marker, schema=schema):
@@ -434,9 +435,9 @@ def _testdata(name: str) -> str:
 
 def _facts(loaded: cells_record.Cells) -> Dict[str, Tuple[object, ...]]:
     """Per model of an earlier record: outcome, driver exit, markers, and
-    what it could not say beside the request errors and that no request was
-    answered, which none could."""
-    requests = cells_record.REQUEST_ERROR_MARKERS | {"no-request-answered"}
+    what it could not say beside the request errors, the requests never sent
+    and that no request was answered, which none could."""
+    requests = cells_record.REQUEST_ERROR_MARKERS | {"no-request-answered", "request-not-sent"}
     for r in loaded.records:
         if not requests <= r.unrecorded:
             raise AssertionError(f"{r.id} does not say that {sorted(requests - r.unrecorded)} are missing")

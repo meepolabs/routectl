@@ -45,7 +45,7 @@ SHOWN = tuple(name for name, _ in traffic.TOTALS_COUNTS + traffic.OBSERVATION_CO
 # Every field of the two usage structs that is not shown as a count.
 NOT_SHOWN: Dict[str, Dict[str, Tuple[str, ...]]] = {
     "UsageTotals": {
-        "decides a result": ("requests", "ok", "errors", "errors_by_class"),
+        "decides a result": ("requests", "ok", "errors", "errors_by_class", "not_sent_total"),
         "token column": ("input_tokens", "output_tokens", "reasoning_tokens", "cache_read_billed",
                          "cache_write_tokens"),
     },
@@ -249,6 +249,7 @@ class FailedAttemptsTests(unittest.TestCase):
             ("left", {"disconnected": 1}, "no: 1 answered, 0 ended in an error, 1 ended when the client "
                                           "disconnected; " + NOT_LINKED),
             ("cancelled", {"cancelled": 2}, "no: 1 answered, 0 ended in an error, 2 cancelled; " + NOT_LINKED),
+            ("held", {"not_sent": 2}, "no: 1 answered, 0 ended in an error, 2 not sent to a provider; " + NOT_LINKED),
             ("nothing", {"ok": 0, "request_errors": limited}, "no: 0 answered, 1 ended in an error; " + NOT_LINKED),
         ]
         got = Built([translated(name, errors=ONE_FAILED, **kw) for name, kw, _ in rows])

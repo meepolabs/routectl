@@ -25,6 +25,7 @@
     'client_disconnect_total',
     'client_disconnect_pre_dispatch',
     'cancelled_total',
+    'not_sent_total',
     'fallback_served',
     'cache_write_unknown_tokens',
     'ttft_avg_ms',

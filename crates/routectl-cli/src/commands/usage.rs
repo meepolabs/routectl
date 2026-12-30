@@ -1441,10 +1441,11 @@ fn render_footer(report: &WindowReport) -> String {
         None => "cache hit n/a".to_string(),
     };
     format!(
-        "{hit}\nclient disconnects: {} ({} pre-dispatch)\ncancelled: {}\n{}",
+        "{hit}\nclient disconnects: {} ({} pre-dispatch)\ncancelled: {}\nnot sent: {}\n{}",
         totals.client_disconnect_total,
         totals.client_disconnect_pre_dispatch,
         totals.cancelled_total,
+        totals.not_sent_total,
         render_walk_line(&report.observation),
     )
 }
@@ -1477,6 +1478,9 @@ fn render_walk_line(o: &ObservationTotals) -> String {
 /// after the final window block (see `build_blocks`).
 const LEGEND: &str = concat!(
     "legend:\n",
+    "  err         = requests that failed after routectl sent them to a provider or tried to; those that\n",
+    "                disconnected, were cancelled or were not sent are in reqs only, counted under the table\n",
+    "  not sent    = the request was not sent to a provider: routectl held it back, refused it or could not prepare it\n",
     "  input       = prompt tokens not served from cache (fresh + cache-write); excludes cache_read\n",
     "  cache_read  = prompt tokens served from cache (billed volume)\n",
     "  hit%        = token-weighted cache-hit rate: cache_read / cache-inclusive prompt tokens,\n",

@@ -40,10 +40,11 @@ Order, first that applies:
      check that started and did not finish (`incomplete` or `budget` with
      a positive count)
                                                    FINDING
-     A request that ended in an error at the client, or no request
-     answered at all (`ok` is 0), when at least one wire check ran (a
-     positive count)                               FINDING
-     A FINDING carries both of these too, whatever its cause
+     A request that ended in an error at the client, a request that was
+     never sent to a provider, or no request answered at all (`ok` is 0),
+     when at least one wire check ran (a positive count)
+                                                   FINDING
+     A FINDING carries all of these too, whatever its cause
  10. The driver exited nonzero or never ran        FAILED(driver)
  11. No clean check with a positive count, or a check with a positive
      count that did not end clean                  INCOMPLETE(wire-check)
@@ -54,8 +55,10 @@ requests that ended in an error, not attempts. One that routectl's own retry
 or fallback served is not among them. One the client sent again is, as its
 own row, and nothing links the two rows, so a cell says how many requests
 ended in an error and how many were answered, never that one was recovered.
-Where no check ran, neither the errors nor the lack of an answer make a
-FINDING: the cell keeps the outcome of step 10 or 11 and `requests` still
+`errors` leaves out the requests routectl never sent to a provider: usage.json
+counts them in `not_sent_total`, without a class.
+Where no check ran, neither the errors, a request never sent nor the lack of an
+answer make a FINDING: the cell keeps the outcome of step 10 or 11 and `requests` still
 counts them. `ok` counts inference requests whose outcome is ok: a token count
 is left out, and a client's own one-token availability check that was answered
 is counted, because the totals do not tell it apart.
@@ -108,8 +111,9 @@ What a result keeps besides its outcome:
               `parser-unlocalized`, `verdicts-learned`,
               `check-incomplete` and `check-budget` for a check that did
               not finish, `request-error:<class>` per class of request
-              error (REQUEST_ERROR_CLASSES), `no-request-answered` when
-              `requests.ok` is 0; the overflow
+              error (REQUEST_ERROR_CLASSES), `request-not-sent` when a
+              request was never sent to a provider, `no-request-answered`
+              when `requests.ok` is 0; the overflow
               FINDING of step 8 carries them too. A check that ended
               `loss` is no marker: the daemon counts each of its losses
               in rc_wire_loss_total before it counts the check, with the
@@ -225,6 +229,7 @@ MARKER_REQUEST_ERROR = "request-error:"
 # The class of every reply cut off upstream, and of a connection that never
 # opened: the evidence does not tell the two apart.
 MARKER_NETWORK_ERROR = MARKER_REQUEST_ERROR + "network-error"
+MARKER_NOT_SENT = "request-not-sent"
 MARKER_CHECK_INCOMPLETE = "check-incomplete"
 MARKER_CHECK_BUDGET = "check-budget"
 MARKER_UNANSWERED = "no-request-answered"
@@ -275,6 +280,7 @@ class Requests:
     errors: Tuple[Tuple[str, int], ...]
     disconnected: int
     cancelled: int
+    not_sent: int
 
 
 @dataclass(frozen=True)
@@ -457,6 +463,7 @@ def _requests(totals: Mapping[str, object]) -> Requests:
         errors=tuple((name, count) for name, count in counts if count > 0),
         disconnected=_count_field(totals, "client_disconnect_total"),
         cancelled=_count_field(totals, "cancelled_total"),
+        not_sent=_count_field(totals, "not_sent_total"),
     )
 
 
@@ -570,8 +577,12 @@ def _markers(rows: _Rows, counters: Mapping[str, int]) -> Tuple[str, ...]:
 def _request_markers(requests: Requests) -> Tuple[str, ...]:
     """The markers of how the cell's requests ended. By themselves they make
     a FINDING only when a wire check ran."""
-    errors = tuple(MARKER_REQUEST_ERROR + name for name, _ in requests.errors)
-    return errors if requests.ok > 0 else (*errors, MARKER_UNANSWERED)
+    markers = [MARKER_REQUEST_ERROR + name for name, _ in requests.errors]
+    if requests.not_sent > 0:
+        markers.append(MARKER_NOT_SENT)
+    if requests.ok == 0:
+        markers.append(MARKER_UNANSWERED)
+    return tuple(markers)
 
 
 def _retained_losses(rows: _Rows) -> int:

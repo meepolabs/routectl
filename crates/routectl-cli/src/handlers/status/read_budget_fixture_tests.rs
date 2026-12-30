@@ -32,8 +32,9 @@ const NEW_ERA_SHARE: usize = 210;
 /// request operation (`operation`, `harness`); older rows leave both NULL.
 const OPERATION_ERA_SHARE: usize = 1_350;
 
-/// Error rows among routed lanes. Unrouted lanes are all errors, which brings
-/// the ledger-wide error share to the live 1.6%.
+/// Rows among routed lanes that failed or were never sent. Every row of an
+/// unrouted lane was never sent, which brings the ledger-wide share of the two
+/// to the live 1.6%.
 const ROUTED_ERROR_SHARE: u64 = 145;
 
 /// `client_disconnect` and `cancelled` rows among routed lanes, after errors.
@@ -588,6 +589,7 @@ struct FixtureStats {
     null_writes: i64,
     legacy_writes: i64,
     error_rows: i64,
+    not_sent: i64,
     null_seat: i64,
     quota_bearing: i64,
     table_bytes: i64,
@@ -601,7 +603,8 @@ const FIXTURE_STATS_SQL: &str = "SELECT COUNT(*), \
     SUM(cache_write_tokens > 0), SUM(cache_write_tokens = 0), \
     SUM(cache_write_tokens IS NULL), \
     SUM(cache_write_5m IS NOT NULL OR cache_write_1h IS NOT NULL), \
-    SUM(outcome NOT IN ('ok', 'client_disconnect', 'cancelled')), \
+    SUM(outcome NOT IN ('ok', 'client_disconnect', 'cancelled', 'gate_blocked')), \
+    SUM(outcome = 'gate_blocked'), \
     SUM(seat IS NULL), \
     SUM(quota_status IS NOT NULL OR quota_utilization IS NOT NULL) \
     FROM requests";
@@ -643,8 +646,9 @@ impl FixtureStats {
                 null_writes: r.get(6)?,
                 legacy_writes: r.get(7)?,
                 error_rows: r.get(8)?,
-                null_seat: r.get(9)?,
-                quota_bearing: r.get(10)?,
+                not_sent: r.get(9)?,
+                null_seat: r.get(10)?,
+                quota_bearing: r.get(11)?,
                 table_bytes,
                 fine_groups,
                 distinct_ttfb,
@@ -675,12 +679,13 @@ impl FixtureStats {
         );
         println!(
             "ledger mix: cache_write positive={:.2}% zero={:.2}% null={:.2}% legacy_split={:.2}% \
-             errors={:.2}% null_seat={:.2}% quota_bearing={:.2}%",
+             errors={:.2}% not_sent={:.2}% null_seat={:.2}% quota_bearing={:.2}%",
             self.pct(self.positive_writes),
             self.pct(self.zero_writes),
             self.pct(self.null_writes),
             self.pct(self.legacy_writes),
             self.pct(self.error_rows),
+            self.pct(self.not_sent),
             self.pct(self.null_seat),
             self.pct(self.quota_bearing)
         );
@@ -717,7 +722,8 @@ impl FixtureStats {
         );
         in_band("zero cache-write %", self.pct(self.zero_writes), 0.4, 0.9);
         in_band("NULL cache-write %", self.pct(self.null_writes), 97.5, 98.4);
-        in_band("error-row %", self.pct(self.error_rows), 1.4, 1.8);
+        in_band("error-row %", self.pct(self.error_rows), 1.0, 1.2);
+        in_band("never-sent %", self.pct(self.not_sent), 0.4, 0.7);
         in_band("NULL-seat %", self.pct(self.null_seat), 48.0, 54.0);
         in_band("quota-bearing %", self.pct(self.quota_bearing), 45.0, 51.0);
         let earliest = now_ms - LIVE_MIX_SPAN_DAYS * 86_400_000;

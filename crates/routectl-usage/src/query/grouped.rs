@@ -360,8 +360,9 @@ pub struct QueryMetrics {
     pub requests: i64,
     /// Requests whose outcome was `ok`.
     pub ok: i64,
-    /// Requests whose outcome was an error, excluding `client_disconnect`
-    /// and `cancelled`.
+    /// Requests that failed after they were sent to a provider or tried.
+    /// Client hangups, cancellations and requests never sent are counted in
+    /// `client_disconnect_total`, `cancelled_total` and `not_sent_total`.
     pub errors: i64,
     /// Summed input tokens.
     pub input_tokens: i64,
@@ -397,6 +398,8 @@ pub struct QueryMetrics {
     pub client_disconnect_pre_dispatch: i64,
     /// Count of rows whose terminal outcome was `cancelled`.
     pub cancelled_total: i64,
+    /// Count of requests never sent to a provider (outcome `gate_blocked`).
+    pub not_sent_total: i64,
     /// Count of requests that succeeded at a later chain position
     /// (`outcome = 'ok'` and `fallback_count > 0`).
     pub fallback_served: i64,
@@ -518,7 +521,7 @@ pub struct QueryGroup {
     /// Requests per served fine model (the model label the model grouping
     /// reads), over the rows that recorded a served provider. `Some` only
     /// under the alias grouping, where `requests` minus the map's sum is the
-    /// group's requests that were never dispatched. Not part of the wire
+    /// group's requests with no provider recorded. Not part of the wire
     /// shape.
     #[serde(skip)]
     pub requests_by_model: Option<BTreeMap<String, i64>>,
@@ -864,6 +867,7 @@ struct GroupAcc {
     client_disconnect_total: i64,
     client_disconnect_pre_dispatch: i64,
     cancelled_total: i64,
+    not_sent_total: i64,
     fallback_served: i64,
     errors_by_class: BTreeMap<String, i64>,
     ttft_sum: i64,
@@ -967,6 +971,7 @@ impl GroupAcc {
         self.client_disconnect_total += agg.client_disconnect_total;
         self.client_disconnect_pre_dispatch += agg.client_disconnect_pre_dispatch;
         self.cancelled_total += agg.cancelled_total;
+        self.not_sent_total += agg.not_sent_total;
         self.fallback_served += fine.fallback_served;
         if let Some(lifetimes) = &agg.cache_write_lifetimes {
             self.cache_write_unknown_tokens = self
@@ -1068,6 +1073,7 @@ impl GroupAcc {
         self.client_disconnect_total += other.client_disconnect_total;
         self.client_disconnect_pre_dispatch += other.client_disconnect_pre_dispatch;
         self.cancelled_total += other.cancelled_total;
+        self.not_sent_total += other.not_sent_total;
         self.fallback_served += other.fallback_served;
         add_classes(&mut self.errors_by_class, &other.errors_by_class);
         self.ttft_sum += other.ttft_sum;
@@ -1126,6 +1132,7 @@ impl GroupAcc {
             client_disconnect_total: self.client_disconnect_total,
             client_disconnect_pre_dispatch: self.client_disconnect_pre_dispatch,
             cancelled_total: self.cancelled_total,
+            not_sent_total: self.not_sent_total,
             fallback_served: self.fallback_served,
             errors_by_class: self.errors_by_class,
             ttft_avg_ms: mean_i64(self.ttft_sum, self.ttft_count),

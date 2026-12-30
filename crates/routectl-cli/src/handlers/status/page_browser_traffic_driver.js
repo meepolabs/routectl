@@ -137,7 +137,8 @@
     return Array.prototype.map.call(root.querySelectorAll('.traffic-tally-row'), function (row) {
       var name = row.children[0], value = row.children[1];
       return {
-        name: name.textContent, value: value.textContent,
+        name: d.shownText(name), value: value.textContent,
+        name_title: name.title || null, name_read: name.textContent,
         name_box: box(name), value_box: box(value)
       };
     });
@@ -606,6 +607,7 @@
         page_scrolls_sideways: document.documentElement.scrollWidth > window.innerWidth,
         overflows: byId(TABLE + '-wrap').scrollWidth > byId(TABLE + '-wrap').clientWidth,
         faint: colorOf('--faint'),
+        neg: colorOf('--neg'),
         head_right: contentRight(document.querySelector('#' + TABLE + ' thead th.num')),
         rows: rows().map(function (tr) {
           return {

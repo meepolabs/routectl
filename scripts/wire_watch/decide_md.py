@@ -288,7 +288,7 @@ MODEL_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+-]*")
 FILE_NAME_RE = re.compile(r"[a-z0-9][a-z0-9.-]*")
 SOURCES: FrozenSet[str] = frozenset(
     {SOURCE_LOSS, compare.SOURCE_HARNESS, compare.SOURCE_SESSION, compare.SOURCE_CHECK, compare.SOURCE_BUDGET,
-     compare.SOURCE_CUT, compare.SOURCE_UNANSWERED, compare.SOURCE_RIG, compare.SOURCE_UNKNOWN}
+     compare.SOURCE_CUT, compare.SOURCE_NOT_SENT, compare.SOURCE_UNANSWERED, compare.SOURCE_RIG, compare.SOURCE_UNKNOWN}
     | {SOURCE_REJECTED.format(p) for p in PROVENANCES}
     | {compare.SOURCE_LOCAL_REFUSAL.format(r) for r in REFUSAL_REASONS}
     | {compare.SOURCE_REQUEST_ERROR.format(c) for c in REQUEST_ERROR_CLASSES}
@@ -566,12 +566,13 @@ def standing_findings_section(cells: CellsDiff, results: Sequence[CellResult],
 
 
 def requests_detail(requests: Optional[Requests], markers: Sequence[str]) -> List[Md]:
-    """The request counts a cell's detail states: with a request error, or
-    with a check that did not finish, which adds the clients that left."""
+    """The request counts a cell's detail states: with a request error or a
+    request never sent, or with a check that did not finish, which adds the
+    clients that left."""
     if requests is None:
         return []
     unfinished = any(marker in UNFINISHED_CHECKS.values() for marker in markers)
-    if not requests.errors and not unfinished:
+    if not requests.errors and not requests.not_sent and not unfinished:
         return []
     parts = [cat(num(requests.ok), lit(" answered (ok)"))]
     if requests.errors:
@@ -581,6 +582,8 @@ def requests_detail(requests: Optional[Requests], markers: Sequence[str]) -> Lis
     if unfinished:
         parts += [cat(num(requests.disconnected), lit(" ended when the client disconnected")),
                   cat(num(requests.cancelled), lit(" cancelled"))]
+    if requests.not_sent:
+        parts.append(cat(num(requests.not_sent), lit(" not sent to a provider")))
     return [cat(lit("requests: "), join(parts))]
 
 

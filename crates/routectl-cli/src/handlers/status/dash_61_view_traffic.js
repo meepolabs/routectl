@@ -35,7 +35,9 @@
   // group's latency can sit under its time to first token.
   var LATENCY_POPULATION = 'over every request, failures included';
 
-  var ERROR_RATE_METHOD = 'errors over successes plus errors; disconnects and cancellations are left out';
+  var ERROR_RATE_METHOD = 'errors over successes plus errors; disconnected, cancelled and not sent requests are left out';
+
+  var NOT_SENT_MEANING = 'the request was not sent to a provider: routectl held it back, refused it or could not prepare it';
 
   // What was served in the selected range: the scope strip and the grouping
   // picker, then one sortable table with a row per group.
@@ -171,8 +173,7 @@
 
   // ---- traffic: row figures --------------------------------------------
 
-  // Every request, then the ones that ended early, which the error rate
-  // leaves out.
+  // Every request, then the ones the error rate leaves out.
   function requestsFigure(m) {
     var cell = document.createDocumentFragment();
     cell.appendChild(magSpan(m.requests));
@@ -256,12 +257,16 @@
   }
 
   // The requests the error rate leaves out, one entry per kind with any: its
-  // name in an opened row, its word after a count, its count. Disconnects
-  // before a model was picked are already part of the disconnect count.
+  // name in an opened row, its word after a count, its count, what the name
+  // means where it needs saying, and whether its line under a Requests figure
+  // is in the failure color: a request that was not sent got no answer, and
+  // may have no other sign on the page. Disconnects before a model was picked
+  // are already part of the disconnect count.
   function earlyEndings(m) {
     return [
       { name: 'Client disconnected', word: 'disconnected', count: num0(m.client_disconnect_total) },
-      { name: 'Cancelled', word: 'cancelled', count: num0(m.cancelled_total) }
+      { name: 'Cancelled', word: 'cancelled', count: num0(m.cancelled_total) },
+      { name: 'Not sent', word: 'not sent', count: num0(m.not_sent_total), hint: NOT_SENT_MEANING, neg: true }
     ].filter(function (kind) { return kind.count > 0; });
   }
 
@@ -270,7 +275,7 @@
     var lines = document.createDocumentFragment();
     earlyEndings(m).forEach(function (kind) {
       var line = document.createElement('span');
-      line.className = 'ended-line';
+      line.className = 'ended-line' + (kind.neg ? ' neg' : '');
       line.textContent = humanCount(kind.count) + ' ' + kind.word;
       lines.appendChild(line);
     });
@@ -282,9 +287,9 @@
     if (!kinds.length) { return null; }
     var tally = tallyList();
     kinds.forEach(function (kind) {
-      tally.appendChild(tallyRow(kind.name, countCell(humanCount(kind.count))));
+      tally.appendChild(tallyRow(kind.name, countCell(humanCount(kind.count)), kind.hint));
     });
-    return { label: 'Ended early', node: tally, cls: 'traffic-ended' };
+    return { label: 'Not in error rate', node: tally, cls: 'traffic-ended' };
   }
 
   // The cost's dollars by the credential each request was served with, one row
@@ -319,19 +324,23 @@
 
   // Rows of a name and its value, the names in one column and the values
   // in the next, so every value of the list starts (or, for a count, ends)
-  // at one x.
+  // at one x. A hint is the name's tooltip, also read by a screen reader.
   function tallyList() {
     var list = document.createElement('div');
     list.className = 'traffic-tally';
     return list;
   }
 
-  function tallyRow(name, value) {
+  function tallyRow(name, value, hint) {
     var row = document.createElement('div');
     row.className = 'traffic-tally-row';
     var nameEl = document.createElement('span');
     nameEl.className = 'traffic-tally-name';
     nameEl.textContent = name;
+    if (hint) {
+      nameEl.title = hint;
+      nameEl.appendChild(srOnlyText(' (' + hint + ')'));
+    }
     row.appendChild(nameEl);
     row.appendChild(value || document.createElement('span'));
     return row;
@@ -465,7 +474,7 @@
 
   // An alias group's chain in order, one line per top-level step with its
   // share of the group, then the requests served off the chain and the ones
-  // never dispatched, each only when there were any: together they are the
+  // with no provider recorded, each only when there were any: together they are the
   // group's requests. A step that names another alias reads as that alias.
   function aliasChainBlock(g) {
     if (!g.steps) { return null; }
@@ -489,7 +498,7 @@
     });
     if (num0(g.off_chain) > 0) { block.appendChild(chainLine('off chain', null, g.off_chain, total)); }
     if (num0(g.not_dispatched) > 0) {
-      block.appendChild(chainLine('not dispatched', null, g.not_dispatched, total));
+      block.appendChild(chainLine('no provider recorded', null, g.not_dispatched, total));
     }
     return { label: 'Alias chain', node: block, cls: 'traffic-chain' };
   }
