@@ -452,7 +452,7 @@ pub struct AttentionItem {
     pub fix: Option<String>,
     /// What fixes it in plain words, when no bare command does.
     pub remediation: Option<String>,
-    /// The view that shows its detail.
+    /// The view that shows its detail, when one does.
     pub target: Option<ViewTarget>,
     /// The state keys of the routes a `provider_failing` item names, or the
     /// models a `model_not_loaded` item names, sorted.
@@ -488,8 +488,8 @@ pub struct Verdict {
     pub severity: VerdictSeverity,
     /// One sentence.
     pub text: String,
-    /// The view the worst routing or account item points at; `None` when
-    /// no such item is active.
+    /// The view the worst routing or account item points at; `None` when it
+    /// points at none or no such item is active.
     pub target: Option<ViewTarget>,
 }
 
@@ -567,7 +567,11 @@ fn verdict_of(items: &[AttentionItem]) -> Verdict {
                     Severity::Broken => VerdictSeverity::Broken,
                     Severity::Degraded => VerdictSeverity::Degraded,
                 },
-                text: format!("{}: {}{more}{others}", worst.subject, worst.cause),
+                text: format!(
+                    "{}: {}{more}{others}",
+                    worst.subject,
+                    model_load::verdict_cause(worst)
+                ),
                 target: worst.target,
             }
         }

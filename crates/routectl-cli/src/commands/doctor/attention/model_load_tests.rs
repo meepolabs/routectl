@@ -58,22 +58,40 @@ fn with_failures(load_failures: Vec<LoadFailureSnapshot>) -> AttentionInputs {
     }
 }
 
-/// A usable account whose token refresh has failed for four minutes.
-fn refresh_failing(account: &str) -> AccountSnapshot {
+/// An account with nothing listed against it.
+fn quiet_account(account: &str) -> AccountSnapshot {
     AccountSnapshot {
         account: account.to_string(),
         display: format!("display of {account}"),
         credential: CredentialState::Usable,
         fix: Some(LOGIN_COMMAND.to_string()),
         remediation: None,
-        refresh_failure: Some(RefreshFailure {
-            first_failure_ms: NOW - 4 * MIN,
-            token: "not_logged_in",
-        }),
+        refresh_failure: None,
         poll_failure: None,
         windows: Vec::new(),
         billing: Billing::Unknown,
         billing_fresh: false,
+    }
+}
+
+/// A usable account whose token refresh has failed for four minutes.
+fn refresh_failing(account: &str) -> AccountSnapshot {
+    AccountSnapshot {
+        refresh_failure: Some(RefreshFailure {
+            first_failure_ms: NOW - 4 * MIN,
+            token: "not_logged_in",
+        }),
+        ..quiet_account(account)
+    }
+}
+
+fn doctor_failure() -> Finding {
+    Finding {
+        section: "auth",
+        name: "oauth credentials".to_string(),
+        status: Status::Fail,
+        detail: "credential store could not be opened".to_string(),
+        remediation: None,
     }
 }
 
@@ -225,14 +243,17 @@ fn a_cause_on_another_login_is_fixed_by_that_login() {
 /// behind an empty pool and ahead of every account item.
 #[test]
 fn an_unloaded_model_moves_the_verdict_and_ranks_with_the_broken_routes() {
-    let alone = with_failures(vec![failed("m-codex", not_stored(Some("work")))]);
+    let alone = AttentionInputs {
+        accounts: vec![quiet_account(LOGIN)],
+        ..with_failures(vec![failed("m-codex", not_stored(Some("work")))])
+    };
     let among = AttentionInputs {
         pools: vec![PoolSnapshot {
             pool: "seats".to_string(),
             configured: 1,
             eligible: 0,
         }],
-        accounts: vec![refresh_failing("anthropic#a")],
+        accounts: vec![quiet_account(LOGIN), refresh_failing("anthropic#a")],
         ..alone.clone()
     };
 
@@ -295,6 +316,141 @@ fn several_models_on_one_entry_are_one_item_naming_at_most_three() {
     }
 }
 
+/// An item links to Accounts only while Accounts shows its account as failed
+/// to load: the account is configured and no model on it loaded.
+#[test]
+fn an_item_links_to_accounts_only_while_no_model_on_its_account_loaded() {
+    let on = |entry: &str, account: Option<&str>| LoadFailureSnapshot {
+        account: account.map(str::to_string),
+        ..failed_on(entry, "m-codex", not_stored(Some("work")))
+    };
+    let accounts = Some(ViewTarget::Accounts);
+    let rows = [
+        (
+            "no model on the login loaded",
+            vec![on(ENTRY, Some(LOGIN))],
+            vec![LOGIN],
+            vec![],
+            vec![accounts],
+        ),
+        (
+            "a model on another login loaded",
+            vec![on(ENTRY, Some(LOGIN))],
+            vec![LOGIN, "xai"],
+            vec![loaded_route("xai")],
+            vec![accounts],
+        ),
+        (
+            "another model on the login loaded",
+            vec![on(ENTRY, Some(LOGIN))],
+            vec![LOGIN],
+            vec![loaded_route(LOGIN)],
+            vec![None],
+        ),
+        (
+            "Accounts lists no such account",
+            vec![on(ENTRY, Some(LOGIN))],
+            vec!["xai"],
+            vec![],
+            vec![None],
+        ),
+        (
+            "the item is about no account",
+            vec![on(ENTRY, None)],
+            vec![LOGIN],
+            vec![],
+            vec![None],
+        ),
+        (
+            "two entries, a model on the first one's login loaded",
+            vec![on(ENTRY, Some(LOGIN)), on("grok", Some("xai"))],
+            vec![LOGIN, "xai"],
+            vec![loaded_route(LOGIN)],
+            vec![None, accounts],
+        ),
+    ];
+
+    for (name, failures, configured, routes, expected) in rows {
+        let attention = build(&AttentionInputs {
+            accounts: configured.into_iter().map(quiet_account).collect(),
+            routes,
+            ..with_failures(failures)
+        });
+
+        let targets: Vec<Option<ViewTarget>> =
+            attention.items.iter().map(|item| item.target).collect();
+        assert_eq!(targets, expected, "{name}");
+        assert_eq!(attention.verdict.target, expected[0], "{name}");
+    }
+}
+
+/// The top line counts several failed models without their names, which the
+/// item's own cause lists; one failed model is the subject.
+#[test]
+fn the_verdict_counts_several_failed_models_without_naming_them() {
+    let rows: [(&[&str], &str, &str); 4] = [
+        (
+            &["a"],
+            "a: Failed to load: this login is not stored",
+            "Failed to load: this login is not stored",
+        ),
+        (
+            &["a", "b"],
+            "codex-one: 2 models failed to load: this login is not stored",
+            "2 models failed to load: this login is not stored (a, b)",
+        ),
+        (
+            &["a", "b", "c"],
+            "codex-one: 3 models failed to load: this login is not stored",
+            "3 models failed to load: this login is not stored (a, b, c)",
+        ),
+        (
+            &["a", "b", "c", "d"],
+            "codex-one: 4 models failed to load: this login is not stored",
+            "4 models failed to load: this login is not stored (a, b, c and 1 more)",
+        ),
+    ];
+    let others = [
+        ("alone", vec![], vec![], ""),
+        (
+            "beside another item",
+            vec![refresh_failing("anthropic#a")],
+            vec![],
+            ", and 1 more",
+        ),
+        (
+            "beside a doctor failure",
+            vec![],
+            vec![doctor_failure()],
+            "; 1 other item needs attention",
+        ),
+        (
+            "beside both",
+            vec![refresh_failing("anthropic#a")],
+            vec![doctor_failure()],
+            ", and 1 more; 1 other item needs attention",
+        ),
+    ];
+
+    for (models, line, cause) in rows {
+        for (name, accounts, doctor_findings, rest) in others.clone() {
+            let failures = models
+                .iter()
+                .map(|model| failed(model, not_stored(Some("work"))))
+                .collect();
+
+            let attention = build(&AttentionInputs {
+                accounts,
+                doctor_findings,
+                ..with_failures(failures)
+            });
+
+            assert_eq!(attention.verdict.text, format!("{line}{rest}"), "{name}");
+            assert_eq!(attention.items[0].cause, cause, "{name}");
+        }
+    }
+}
+
 /// A login file that cannot be read keeps two entries on two logins from
 /// loading: one item each, beside the doctor's own item about the file.
 #[test]
@@ -304,13 +460,7 @@ fn two_entries_with_one_cause_stay_two_items_beside_the_doctor_failure() {
         ..failed_on(entry, model, LoadFailureCause::LoginsUnreadable)
     };
     let inputs = AttentionInputs {
-        doctor_findings: vec![Finding {
-            section: "auth",
-            name: "oauth credentials".to_string(),
-            status: Status::Fail,
-            detail: "credential store could not be opened".to_string(),
-            remediation: None,
-        }],
+        doctor_findings: vec![doctor_failure()],
         ..with_failures(vec![
             unreadable("codex-one", "m-codex", "codex#work"),
             unreadable("grok", "m-grok", "xai"),

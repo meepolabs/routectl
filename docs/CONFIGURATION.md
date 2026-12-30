@@ -7502,10 +7502,12 @@ should read `panels.attention` from it rather than also polling
 `/status/attention`, which runs a gather of its own.
 
 - `verdict`: `severity` (`ok`, `degraded` or `broken`), `text` (one
-  sentence) and `target` (the view that shows the worst item, or null when
-  the severity is `ok`). Only the routing and account kinds move it:
-  `doctor_failure` and `records_dropped` are listed and counted but leave
-  the verdict alone, and its text then adds "N other items need attention".
+  sentence) and `target` (the worst item's own `target`, or null when the
+  severity is `ok`). For a `model_not_loaded` item over several models `text`
+  counts them and leaves their names to the item's `cause`. Only the routing
+  and account kinds move it: `doctor_failure` and `records_dropped` are
+  listed and counted but leave the verdict alone, and its text then adds "N
+  other items need attention".
 - `counts`: `broken` and `degraded` (active items of each severity),
   `recovered`, and `doctor_fail` (active `doctor_failure` items).
 - `coverage`: `doctor` is `current` when a doctor report was built for this
@@ -7521,7 +7523,8 @@ should read `panels.attention` from it rather than also polling
   copy), `since_ms`, `until_ms`, `recovered_at_ms`, `fix` (the bare command
   that fixes it, copyable as is, or null), `remediation` (what fixes it in
   plain words when no bare command does, or null), `target` (`accounts`,
-  `models`, `traffic` or `doctor`) and `targets` (the sorted state keys of
+  `models`, `traffic` or `doctor`; null when no view shows it, see
+  `model_not_loaded` below) and `targets` (the sorted state keys of
   the routes a `provider_failing` item names, or the sorted `[models]` names
   a `model_not_loaded` item names; null on every other kind).
   A `doctor_failure` item carries the
@@ -7576,8 +7579,10 @@ A `model_not_loaded` item covers one `[providers]` entry and one cause,
 however many models that entry kept from loading; its key names both, e.g.
 `model_not_loaded:codex-one/login_not_stored`. For one model the subject is
 the model's name; for several it is the provider entry, and the cause counts
-the models and names up to three of them. Entries that fail for the same cause
-stay separate items. Everything else keeps working, so the kind is `degraded`.
+the models and names up to three of them. Its `target` is `accounts` while
+`/status/accounts` lists the item's `account` as `not_built`, and null while
+another model on that account is loaded or when the item has no `account`.
+Entries that fail for the same cause stay separate items. Everything else keeps working, so the kind is `degraded`.
 The item clears once the model loads: after a restart, after a config reload,
 or when the login the model waits on changes, which needs no config reload.
 When a model it names still fails to load under another item, because its

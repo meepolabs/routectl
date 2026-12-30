@@ -15,7 +15,7 @@ use routectl_router::runtime_state::UnusableCause;
 use crate::commands::doctor::SeatFix;
 use crate::commands::doctor::attention::{
     AccountSnapshot, AttentionItem, CredentialState, ItemState, LoadFailureSnapshot, PoolSnapshot,
-    RECORDS_DROPPED_HOLD_MS, RefreshFailure, RouteSnapshot,
+    RECORDS_DROPPED_HOLD_MS, RefreshFailure, RouteSnapshot, ViewTarget,
 };
 
 pub(super) const START: i64 = 1_800_000_000_000;
@@ -406,6 +406,8 @@ fn a_model_that_loads_again_is_listed_as_recovered() {
     assert_eq!(item.state, ItemState::Recovered);
     assert_eq!(item.recovered_at_ms, Some(START + READ_EVERY));
     assert_eq!(item.cause, before.cause);
+    assert_eq!(before.target, Some(ViewTarget::Accounts));
+    assert_eq!(item.target, before.target);
     assert_eq!(after.verdict.text, "All routes healthy");
 }
 

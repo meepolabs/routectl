@@ -10,8 +10,8 @@ use routectl_router::{LoadFailureCause, ModelLoadFailure};
 
 use super::super::served::SeatFix;
 use super::{
-    ActiveItems, AttentionInputs, AttentionItem, AttentionKind, Draft, fold_subject_key,
-    with_refresh,
+    ActiveItems, AttentionInputs, AttentionItem, AttentionKind, Draft, ViewTarget,
+    fold_subject_key, with_refresh,
 };
 use crate::commands::seat_report::safe;
 use crate::server::seat_driver::RefreshFailure;
@@ -121,15 +121,41 @@ const fn cause_token(cause: &LoadFailureCause) -> &'static str {
 /// on it is then the same problem; with a model loaded, that model is
 /// affected too and the refresh is a problem of its own.
 pub(super) fn names_unloaded_login(inputs: &AttentionInputs, account: &str) -> bool {
-    let is_loaded = inputs
-        .routes
-        .iter()
-        .any(|route| route.account.as_deref() == Some(account));
-    !is_loaded
+    !has_loaded_model(inputs, account)
         && inputs
             .load_failures
             .iter()
             .any(|snapshot| snapshot.faulty_login().as_deref() == Some(account))
+}
+
+fn has_loaded_model(inputs: &AttentionInputs, account: &str) -> bool {
+    inputs
+        .routes
+        .iter()
+        .any(|route| route.account.as_deref() == Some(account))
+}
+
+/// The Accounts view while it shows `account` as failed to load: the account
+/// is configured and no model on it loaded. Otherwise nothing there tells of
+/// the failure.
+fn view_of(inputs: &AttentionInputs, account: Option<&str>) -> Option<ViewTarget> {
+    let account = account?;
+    let is_configured = inputs
+        .accounts
+        .iter()
+        .any(|snapshot| snapshot.account == account);
+    (is_configured && !has_loaded_model(inputs, account))
+        .then_some(AttentionKind::ModelNotLoaded.target())
+}
+
+/// The cause of `item` as the verdict words it: without the model names a
+/// folded item's cause ends in.
+pub(super) fn verdict_cause(item: &AttentionItem) -> &str {
+    item.targets
+        .as_deref()
+        .filter(|_| item.kind == AttentionKind::ModelNotLoaded)
+        .and_then(|models| item.cause.strip_suffix(&names_suffix(models)))
+        .unwrap_or(&item.cause)
 }
 
 /// One item per provider entry and cause, naming every model it kept from
@@ -169,9 +195,9 @@ fn model_item(
         several => (
             entry.to_string(),
             format!(
-                "{} models failed to load: {reason} ({})",
+                "{} models failed to load: {reason}{}",
                 several.len(),
-                named_models(several)
+                names_suffix(several)
             ),
         ),
     };
@@ -180,7 +206,7 @@ fn model_item(
         .as_deref()
         .and_then(|account| folded_refresh(inputs, account));
     let (fix, remediation) = first.fix();
-    Draft {
+    let item = Draft {
         account: first.account.clone(),
         cause,
         raw_token: with_refresh(format!("{} ({token})", kind.as_str()), refresh),
@@ -189,7 +215,11 @@ fn model_item(
         targets: Some(models),
         ..Draft::for_subject(kind, &fold_subject_key(entry, token), &subject)
     }
-    .finish()
+    .finish();
+    AttentionItem {
+        target: view_of(inputs, first.account.as_deref()),
+        ..item
+    }
 }
 
 fn folded_refresh<'a>(inputs: &'a AttentionInputs, account: &str) -> Option<&'a RefreshFailure> {
@@ -202,11 +232,12 @@ fn folded_refresh<'a>(inputs: &'a AttentionInputs, account: &str) -> Option<&'a 
         .as_ref()
 }
 
-fn named_models(models: &[String]) -> String {
-    match models.split_at_checked(MAX_NAMED_MODELS) {
+fn names_suffix(models: &[String]) -> String {
+    let named = match models.split_at_checked(MAX_NAMED_MODELS) {
         Some((named, rest)) if !rest.is_empty() => {
             format!("{} and {} more", named.join(", "), rest.len())
         }
         _ => models.join(", "),
-    }
+    };
+    format!(" ({named})")
 }

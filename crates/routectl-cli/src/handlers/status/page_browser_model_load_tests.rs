@@ -9,9 +9,11 @@ use serde_json::{Value, json};
 
 use super::browser_layout::{DEFAULT_TEXT, FLOOR, Setup, TEXT_200};
 use crate::commands::doctor::SeatFix;
-use crate::commands::doctor::attention::{AttentionInputs, LoadFailureSnapshot, build};
+use crate::commands::doctor::attention::{
+    AccountSnapshot, AttentionInputs, CredentialState, LoadFailureSnapshot, RouteSnapshot, build,
+};
 use crate::handlers::status::panel_fixtures::FIXTURE_NOW_MS;
-use routectl_router::{LoadFailureCause, ModelLoadFailure};
+use routectl_router::{Billing, LoadFailureCause, ModelLoadFailure};
 
 const MODEL_LOAD_DRIVER: &str = include_str!("page_browser_model_load_driver.js");
 
@@ -19,19 +21,27 @@ const MODEL_LOAD_BUDGET_MS: u64 = 40_000;
 
 const LONG_NAME_LEN: usize = 60;
 
+/// The accounts the two items of [`served_list`] are about.
+const ACCOUNTS: [&str; 2] = ["codex#work", "#relay"];
+
 /// A model name of [`LONG_NAME_LEN`] characters with nowhere to break.
 fn long_name(n: usize) -> String {
     format!("{}{n}", "m".repeat(LONG_NAME_LEN - 1))
 }
 
-fn failure(model: String, entry: &str, cause: LoadFailureCause) -> LoadFailureSnapshot {
+fn failure(
+    model: String,
+    entry: &str,
+    account: &str,
+    cause: LoadFailureCause,
+) -> LoadFailureSnapshot {
     LoadFailureSnapshot {
         failure: ModelLoadFailure {
             model,
             provider_entry: entry.to_string(),
             cause,
         },
-        account: None,
+        account: Some(account.to_string()),
         entry_fix: SeatFix::Credential {
             entry: entry.to_string(),
             scheme: None,
@@ -39,21 +49,50 @@ fn failure(model: String, entry: &str, cause: LoadFailureCause) -> LoadFailureSn
     }
 }
 
+fn configured(account: &str) -> AccountSnapshot {
+    AccountSnapshot {
+        account: account.to_string(),
+        display: account.to_string(),
+        credential: CredentialState::Usable,
+        fix: None,
+        remediation: None,
+        refresh_failure: None,
+        poll_failure: None,
+        windows: Vec::new(),
+        billing: Billing::Unknown,
+        billing_fresh: false,
+    }
+}
+
+fn loaded_route(account: &str) -> RouteSnapshot {
+    RouteSnapshot {
+        state_key: format!("loaded on {account}"),
+        provider_entry: "loaded".to_string(),
+        account: Some(account.to_string()),
+        last_outcome: None,
+        circuit_open: false,
+        retrying: false,
+        open_since_ms: None,
+    }
+}
+
 /// The attention data for four long-named models on one login that is not
-/// stored, and one long-named model whose variable is not set.
-fn served_list() -> Value {
+/// stored, and one long-named model whose variable is not set, while another
+/// model on each account in `loaded` did load.
+fn served_list(loaded: &[&str]) -> Value {
     let mut load_failures: Vec<LoadFailureSnapshot> = (1..=4)
         .map(|n| {
             let cause = LoadFailureCause::LoginNotStored {
                 provider: "codex".to_string(),
                 label: Some("work".to_string()),
             };
-            failure(long_name(n), "codex-one", cause)
+            failure(long_name(n), "codex-one", ACCOUNTS[0], cause)
         })
         .collect();
     load_failures.push(failure(
         long_name(5),
         "relay",
+        ACCOUNTS[1],
         LoadFailureCause::EnvNotSet {
             name: Some("RELAY_KEY".to_string()),
         },
@@ -61,6 +100,8 @@ fn served_list() -> Value {
     let list = build(&AttentionInputs {
         now_ms: FIXTURE_NOW_MS,
         load_failures,
+        accounts: ACCOUNTS.map(configured).to_vec(),
+        routes: loaded.iter().copied().map(loaded_route).collect(),
         ..AttentionInputs::default()
     });
     let mut data = serde_json::to_value(list).expect("the list serializes");
@@ -91,7 +132,7 @@ fn run(setup: &Setup, name: &'static str, hash: &'static str, served: &Value) ->
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_models_that_did_not_load_read_in_full_on_now_and_doctor() {
-    let served = served_list();
+    let served = served_list(&[]);
     let items = served["items"].as_array().expect("served items");
     assert_eq!(items.len(), 2, "premise: {served:#}");
     assert_eq!(items[1]["subject"], long_name(5), "premise: {served:#}");
@@ -134,9 +175,31 @@ fn page_browser_models_that_did_not_load_read_in_full_on_now_and_doctor() {
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_a_model_that_did_not_load_links_to_accounts() {
-    let served = served_list();
+    let served = served_list(&[]);
 
     let out = run(&DEFAULT_TEXT, "model-load-link", "now", &served);
 
     assert_eq!(out["hash"], "#accounts", "{out:#}");
+}
+
+/// While another model on each account loaded, Accounts shows neither as
+/// failed to load, so no item and no top line on Now or Doctor links there.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_a_model_on_a_login_that_serves_another_has_no_link() {
+    let served = served_list(&ACCOUNTS);
+    let items = served["items"].as_array().expect("served items");
+    for view in ["now", "doctor"] {
+        let out = run(&DEFAULT_TEXT, "model-load-items", view, &served);
+
+        assert_eq!(out["view"], view, "{out:#}");
+        let drawn = out["items"].as_array().expect("drawn items");
+        assert_eq!(drawn.len(), items.len(), "{view}: {out:#}");
+        for (item, row) in items.iter().zip(drawn) {
+            assert_eq!(row["cause"], item["cause"], "{view}: {row:#}");
+            assert_eq!(row["href"], Value::Null, "{view}: {row:#}");
+        }
+        assert_eq!(out["verdict"]["text"], served["verdict"]["text"], "{view}");
+        assert_eq!(out["verdict"]["href"], Value::Null, "{view}: {out:#}");
+    }
 }

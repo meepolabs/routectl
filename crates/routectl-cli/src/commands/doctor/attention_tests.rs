@@ -567,7 +567,7 @@ fn field_rows() -> Vec<(AttentionKind, AttentionInputs, Expected)> {
                         label: Some("seat-a".to_string()),
                     },
                 }],
-                ..inputs()
+                ..with_account(seat_a())
             },
             Expected {
                 key: "model_not_loaded:claude-a/login_not_stored",

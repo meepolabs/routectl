@@ -83,9 +83,10 @@ has not verified the failure that matters most.
   a shared sentence shown once).
 - **Models that could not load** (`dash_55_attention.js`):
   `page_browser_model_load_tests.rs` (on Now and Doctor, each item's words,
-  fix and link to Accounts as the daemon's builder writes them, the amber
-  verdict, and long names and a four-model item read in full at 720 px, at
-  1440 px and at 200% text).
+  fix and link to Accounts as the daemon's builder writes them, no link on
+  the item or at the top while another model on its account is loaded, the
+  amber verdict, and long names and a four-model item read in full at 720 px,
+  at 1440 px and at 200% text).
 - **The problem list and its report** (`dash_74_problems.js`,
   `dash_85_report.js`): `page_browser_problems_tests.rs` (both groups with
   words for every kind, read from the sources, and an unknown kind shown by
@@ -802,7 +803,11 @@ banner, no retry signal -- silently mislabeled data.
   on the Codex host, with one model on it and no alias, and reload: Now and
   Accounts read `failed to load` for it, in the color an `unusable` login has
   there, and Accounts says under it `not loaded at the last start or reload;
-  routectl's log says why`. A login no model names is not listed.
+  routectl's log says why`. A login no model names is not listed. On Now and
+  Doctor the model's item and the line at the top have a `See Accounts` link.
+  With another model loaded on the same login, neither has one. With several
+  models failed on that entry, the line at the top counts them without their
+  names, which the item lists.
 - The top bar (the status line, then the six tabs) stays at the top of the
   window as a view scrolls, at 720, 1024 and 1440 px and at 1440 px with
   200% text; Tab through a long view and no focused element hides under it.
