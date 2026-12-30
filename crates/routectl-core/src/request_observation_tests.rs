@@ -1,8 +1,7 @@
 use std::collections::BTreeSet;
 
 use super::{
-    ObservationSnapshot, ReplyReadFailure, RequestObservation, ServedIdentity, SkipCounts,
-    TriedModel, WalkCounts,
+    ObservationSnapshot, RequestObservation, ServedIdentity, SkipCounts, TriedModel, WalkCounts,
 };
 use crate::EligibilityReason;
 use crate::wire_check::{EgressKind, Finding, IngressDialect, Lane, Leg, PathClass, WirePath};
@@ -226,7 +225,7 @@ fn add_wire_losses_accumulates() {
 }
 
 #[test]
-fn the_last_read_failure_wins_and_the_next_attempt_forgets_only_that() {
+fn the_next_attempt_keeps_what_the_one_before_lost() {
     let slot = RequestObservation::new();
     slot.begin_attempt(None, "m1");
     slot.add_wire_losses(1);
@@ -237,24 +236,12 @@ fn the_last_read_failure_wins_and_the_next_attempt_forgets_only_that() {
         &[finding(&["top_p"], PathClass::Missing)],
     );
 
-    slot.note_reply_read_failure(ReplyReadFailure::Unreadable);
-    slot.note_reply_read_failure(ReplyReadFailure::Interrupted);
-    let failed = slot.snapshot();
+    let before = slot.snapshot();
     slot.begin_attempt(None, "m1");
-    let cleared = slot.snapshot();
+    let after = slot.snapshot();
 
-    assert_eq!(
-        failed.reply_read_failure,
-        Some(ReplyReadFailure::Interrupted)
-    );
-    assert_eq!(
-        cleared,
-        ObservationSnapshot {
-            reply_read_failure: None,
-            ..failed
-        }
-    );
-    assert_eq!(cleared.wire_changes.len(), 1);
+    assert_eq!(after, before);
+    assert_eq!(after.wire_changes.len(), 1);
 }
 
 #[test]

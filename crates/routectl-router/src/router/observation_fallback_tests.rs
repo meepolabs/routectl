@@ -7,8 +7,8 @@ use async_trait::async_trait;
 use futures::stream::BoxStream;
 use parking_lot::Mutex;
 use routectl_core::{
-    ChatChunk, ChatResponse, Choice, Error, Message, MessageContent, Provider, ReplyReadFailure,
-    RequestObservation, ResponsesCacheBreakpoint, Result, Role, ServedIdentity,
+    ChatChunk, ChatResponse, Choice, Error, Message, MessageContent, Provider, RequestObservation,
+    ResponsesCacheBreakpoint, Result, Role, ServedIdentity,
 };
 use serde_json::json;
 
@@ -468,7 +468,7 @@ enum Answer {
     Refused,
 }
 
-/// Gives `answers` in turn; one that cannot be read is noted on the slot.
+/// Gives `answers` in turn, each after one wire loss.
 struct ReadFailing {
     answers: Mutex<Vec<Answer>>,
 }
@@ -487,12 +487,9 @@ impl Provider for ReadFailing {
     async fn complete(&self, req: ChatRequest) -> Result<ChatResponse> {
         let answer = self.answers.lock().remove(0);
         let slot = req.routectl_internal.observation.expect("a slot");
-        slot.note_translation_drop("lane-a", "class-a");
+        slot.add_wire_losses(1);
         match answer {
-            Answer::Unreadable => {
-                slot.note_reply_read_failure(ReplyReadFailure::Unreadable);
-                Err(Error::Streaming("cannot read".into()))
-            }
+            Answer::Unreadable => Err(Error::Streaming("cannot read".into())),
             Answer::Refused => Err(Error::upstream("read-failing", 503, "down")),
         }
     }
@@ -501,17 +498,16 @@ impl Provider for ReadFailing {
     }
 }
 
-/// Each attempt starts without the read failure of the one before it, on the
-/// next target and on a retry of the same one, and keeps what that attempt
-/// lost.
+/// What an attempt lost stays on the slot after the next one, on the next
+/// target and on a retry of the same one.
 #[tokio::test]
-async fn an_attempt_starts_without_the_read_failure_of_the_one_before() {
+async fn an_attempt_keeps_what_the_one_before_lost() {
     use Answer::{Refused, Unreadable};
     let rows = [
-        ("last attempt unreadable", Refused, Unreadable, true),
-        ("first attempt unreadable", Unreadable, Refused, false),
+        ("last attempt unreadable", Refused, Unreadable),
+        ("first attempt unreadable", Unreadable, Refused),
     ];
-    for (name, first, second, noted) in rows {
+    for (name, first, second) in rows {
         for same_target in [true, false] {
             let chain: Vec<Vec<_>> = if same_target {
                 vec![vec![first, second]]
@@ -548,13 +544,11 @@ async fn an_attempt_starts_without_the_read_failure_of_the_one_before() {
 
             assert!(dispatched.result.is_err(), "{name}, {same_target}");
             assert_eq!(dispatched.meta.attempt_count, 2, "{name}, {same_target}");
-            let snapshot = kept.snapshot();
             assert_eq!(
-                snapshot.reply_read_failure.is_some(),
-                noted,
+                kept.snapshot().wire_losses,
+                2,
                 "{name}, same target: {same_target}"
             );
-            assert_eq!(snapshot.translation_drops, 1, "{name}: the loss stays");
         }
     }
 }

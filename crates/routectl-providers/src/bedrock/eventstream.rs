@@ -33,7 +33,7 @@ use serde_json::Value;
 
 use routectl_core::wire_check::{SseFrame, WireTap};
 use routectl_core::{
-    ChatChunk, Error, OpeningUsageOrigin, ReplyDefect, ReplyReadFailure, RequestObservation, Result,
+    ChatChunk, Error, OpeningUsageOrigin, ReplyDefect, RequestObservation, Result,
 };
 
 use super::BedrockApiShape;
@@ -83,7 +83,6 @@ impl FrameHandler for InvokeFrameHandler {
                 "bedrock invoke stream: upstream closed before message_stop"
             );
             if self.last_frame_unparsed {
-                self.on_read_failure(ReplyReadFailure::Unreadable);
                 return Err(crate::stream_completion::unread_terminal(
                     PROVIDER_KIND,
                     provider_id,
@@ -93,10 +92,6 @@ impl FrameHandler for InvokeFrameHandler {
             return Err(e);
         }
         Ok(Vec::new())
-    }
-
-    fn on_read_failure(&mut self, failure: ReplyReadFailure) {
-        self.completion.note_read_failure(failure);
     }
 }
 
@@ -297,7 +292,6 @@ fn handle_invoke_frame(
                 return Ok(None);
             };
             let decoded = B64_STANDARD.decode(b64).map_err(|e| {
-                completion.note_read_failure(ReplyReadFailure::Unreadable);
                 Error::stream_rejected(
                     format!("bedrock chunk bytes not valid base64: {e}"),
                     ReplyDefect::at("bytes", "not valid base64"),
@@ -343,10 +337,7 @@ fn handle_invoke_frame(
                     format!("{err_type}: {err_msg}"),
                 ));
             }
-            let decoded = sse::decode_event(inner).inspect_err(|_| {
-                completion.note_read_failure(ReplyReadFailure::Unreadable);
-            });
-            decoded.and_then(|ev| {
+            sse::decode_event(inner).and_then(|ev| {
                 completion.observe(&ev);
                 sse_state.apply_event(provider_id, ev)
             })

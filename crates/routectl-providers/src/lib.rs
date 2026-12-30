@@ -255,11 +255,10 @@ pub(crate) mod stream_completion;
 ))]
 pub(crate) mod event_stream;
 
-// Why a reply could not be read to its end, on the request's slot.
+// The error a broken event stream ends in, and the log of tolerated defects.
 #[cfg(any(
     feature = "openai-compat",
     feature = "anthropic-api",
-    feature = "bedrock",
     feature = "openai-responses",
     feature = "gemini"
 ))]
@@ -607,8 +606,8 @@ mod translation_drop_observation_tests;
 ))]
 mod stream_terminal_observation_tests;
 
-// Every lane notes on the request's slot when it could not read what the
-// provider sent, and nothing for a cut, a stop of its own or a provider error.
+// Every lane tells a reply it could not read from a cut, a stop of its own and
+// a provider error by the error the reply ends in.
 #[cfg(all(
     test,
     feature = "openai-compat",

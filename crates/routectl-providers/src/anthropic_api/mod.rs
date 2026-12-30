@@ -20,7 +20,7 @@ use routectl_core::identity::anthropic::is_anthropic_api_host;
 use routectl_core::wire_check::{EditKind, EditSite, EgressKind, captures_stream_unknowns};
 use routectl_core::{
     AuthRecovery, ChatChunk, ChatRequest, ChatResponse, Error, ParsedErrorBody, Provider,
-    ReplyFault, ReplyReadFailure, Result, TokenCount, debug_upstream_error_body, sanitize_for_log,
+    ReplyFault, Result, TokenCount, debug_upstream_error_body, sanitize_for_log,
     trace_outgoing_body, trace_upstream_success_body, upstream_text_for_log,
 };
 
@@ -461,8 +461,6 @@ impl Provider for AnthropicApiProvider {
             crate::http_client::read_body_capped(resp, crate::http_client::MAX_RESPONSE_BODY_BYTES)
                 .await
                 .map_err(|e| {
-                    let slot = req.routectl_internal.observation.as_ref();
-                    crate::reply_read::note(slot, ReplyReadFailure::Interrupted);
                     Error::normalize_response(&self.cfg.id, ReplyFault::cut(e.to_string()))
                 })?;
         if hit_cap {
@@ -763,7 +761,6 @@ impl Provider for AnthropicApiProvider {
                             pending_cache_writes_count = state.pending_cache_writes.len(),
                             "anthropic-api stream: SSE event error; aborting before post-stream cache drain"
                         );
-                        crate::reply_read::note_event_error(observation.as_ref(), &e);
                         yield Err(crate::reply_read::event_stream_error(e.to_string(), &e));
                         return;
                     }
@@ -795,13 +792,7 @@ impl Provider for AnthropicApiProvider {
                         if trimmed.is_empty() {
                             continue;
                         }
-                        let decoded = sse::decode_event(&event.data).inspect_err(|_| {
-                            crate::reply_read::note(
-                                observation.as_ref(),
-                                ReplyReadFailure::Unreadable,
-                            );
-                        });
-                        let parsed = decoded.and_then(|ev| {
+                        let parsed = sse::decode_event(&event.data).and_then(|ev| {
                             completion.observe(&ev);
                             state.apply_event(&provider_id, ev)
                         });

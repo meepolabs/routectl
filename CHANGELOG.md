@@ -88,7 +88,7 @@ standalone release tags; their changes are folded into the 0.4.0 and
   listed itself" in `docs/TROUBLESHOOTING.md`.
 - **The usage database tells a reply routectl could not write from a stream the provider broke off.** Such a row now
   has `render` as `extra.stream_stage`; until now it had none. For Rust users, `ObservationSnapshot` gains
-  `wire_changes`, `last_egress`, `reply_read_failure`, `unreadable_replies` and `tried_model` (a `TriedModel`),
+  `wire_changes`, `last_egress`, `unreadable_replies` and `tried_model` (a `TriedModel`),
   `Error` gains `is_unreadable_reply`, and `routectl_core::wire_check` gains `WireChange` and `WirePattern`.
 - **A warning when a Responses provider streams something routectl cannot place.** A tool call or text that arrives only
   at the end of a stream, text that belongs to no open message, and a finished call that names a different call

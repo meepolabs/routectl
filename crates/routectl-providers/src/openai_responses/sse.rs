@@ -41,8 +41,8 @@ use uuid::Uuid;
 
 use routectl_core::{
     ChatChunk, Error, MessageItemKey, MessageItemKeys, OpaqueSseEvent, ReasoningDetail,
-    ReasoningDetailKind, ReplyDefect, ReplyReadFailure, RequestObservation, RequestProvenance,
-    ResponsesEnvelope, ResponsesItemMembers, Result, Role, ToolDef, UpstreamMeta, UsageInputSource,
+    ReasoningDetailKind, ReplyDefect, RequestObservation, RequestProvenance, ResponsesEnvelope,
+    ResponsesItemMembers, Result, Role, ToolDef, UpstreamMeta, UsageInputSource,
     schema::{ChunkChoice, ChunkDelta, UsageDelta},
     wire_check::{IngressDialect, WireTap},
 };
@@ -1048,7 +1048,6 @@ impl ResponsesStreamState {
         let resp_value = match event.response.clone() {
             Some(v) => v,
             None => {
-                crate::reply_read::note(self.observation.as_ref(), ReplyReadFailure::Unreadable);
                 return Err(Error::upstream_rejected(
                     provider_id,
                     "openai-responses: response.completed without response payload",
@@ -1920,11 +1919,6 @@ impl HeldErrorEvent {
         self.error = serde_json::from_str(data)
             .ok()
             .and_then(|event| coded_error(&event));
-        self.error.is_some()
-    }
-
-    /// Whether the provider's own error decides how a broken stream ends.
-    pub const fn is_held(&self) -> bool {
         self.error.is_some()
     }
 

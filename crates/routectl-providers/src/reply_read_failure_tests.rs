@@ -1,14 +1,13 @@
-//! What each lane notes on the request's slot about reading a streamed reply,
-//! through the real `stream()` against a mock upstream: an event routectl
-//! cannot parse is noted, and a cut stream, a stop of routectl's own, an error
-//! the provider reports and a healthy stream are not.
+//! The error a reply ends in when a lane could not read it whole, through the
+//! real provider against a mock upstream: an event routectl cannot accept is
+//! an unreadable reply, and a cut, a stop of routectl's own and an error the
+//! provider reports are told apart from it.
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use futures::stream::BoxStream;
 use routectl_core::{
-    ChatChunk, ChatRequest, Error, Provider, ReplyReadFailure, RequestObservation, Result,
-    StreamFailureKind,
+    ChatChunk, ChatRequest, Error, Provider, RequestObservation, Result, StreamFailureKind,
 };
 use serde_json::{Value, json};
 
@@ -96,114 +95,84 @@ struct Row {
     lane: Lane,
     /// What follows the opening.
     then: Vec<u8>,
-    noted: Option<ReplyReadFailure>,
 }
 
-const fn row(
-    name: &'static str,
-    lane: Lane,
-    then: Vec<u8>,
-    noted: Option<ReplyReadFailure>,
-) -> Row {
-    Row {
-        name,
-        lane,
-        then,
-        noted,
-    }
+const fn row(name: &'static str, lane: Lane, then: Vec<u8>) -> Row {
+    Row { name, lane, then }
 }
 
 fn unreadable_rows() -> Vec<Row> {
-    let unreadable = Some(ReplyReadFailure::Unreadable);
     let invoke = |payload: &str| frame("chunk", payload);
     vec![
-        row("messages", Lane::Anthropic, BAD_LINE.to_vec(), unreadable),
-        row("responses", Lane::Responses, BAD_LINE.to_vec(), unreadable),
+        row("messages", Lane::Anthropic, BAD_LINE.to_vec()),
+        row("responses", Lane::Responses, BAD_LINE.to_vec()),
         row(
             "responses end without a reply",
             Lane::Responses,
             sse(&[json!({"type": "response.completed"})]),
-            unreadable,
         ),
-        row("chat", Lane::Compat, BAD_LINE.to_vec(), unreadable),
+        row("chat", Lane::Compat, BAD_LINE.to_vec()),
         row(
             "chat chunk of another shape",
             Lane::Compat,
             sse(&[json!({"id": "c", "model": "m", "choices": "none"})]),
-            unreadable,
         ),
-        row("gemini", Lane::Gemini, BAD_LINE.to_vec(), unreadable),
+        row(
+            "chat call without an index",
+            Lane::Compat,
+            sse(&[compat_chunk(
+                &json!({"tool_calls": [{"function": {"name": "f", "arguments": ""}}]}),
+                None,
+            )]),
+        ),
+        row("gemini", Lane::Gemini, BAD_LINE.to_vec()),
         row(
             "gemini event of another shape",
             Lane::Gemini,
             sse(&[json!({"candidates": "none"})]),
-            unreadable,
         ),
         row(
             "anthropic bytes that are not UTF-8",
             Lane::Anthropic,
             BAD_BYTES.to_vec(),
-            unreadable,
         ),
         row(
             "responses bytes that are not UTF-8",
             Lane::Responses,
             BAD_BYTES.to_vec(),
-            unreadable,
         ),
         row(
             "compat bytes that are not UTF-8",
             Lane::Compat,
             BAD_BYTES.to_vec(),
-            unreadable,
         ),
         row(
             "gemini bytes that are not UTF-8",
             Lane::Gemini,
             BAD_BYTES.to_vec(),
-            unreadable,
         ),
         row(
             "invoke frame",
             Lane::Invoke,
             corrupted(chunk(&json!({"type": "ping"}))),
-            unreadable,
         ),
-        row(
-            "invoke payload",
-            Lane::Invoke,
-            invoke("{\"bytes\":"),
-            unreadable,
-        ),
-        row(
-            "invoke payload without bytes",
-            Lane::Invoke,
-            invoke("{}"),
-            unreadable,
-        ),
-        row(
-            "invoke base64",
-            Lane::Invoke,
-            invoke(r#"{"bytes":"%%%"}"#),
-            unreadable,
-        ),
+        row("invoke payload", Lane::Invoke, invoke("{\"bytes\":")),
+        row("invoke payload without bytes", Lane::Invoke, invoke("{}")),
+        row("invoke base64", Lane::Invoke, invoke(r#"{"bytes":"%%%"}"#)),
         row(
             "invoke event",
             Lane::Invoke,
             invoke(&json!({"bytes": B64.encode("{\"type\":")}).to_string()),
-            unreadable,
         ),
         row(
             "converse payload",
             Lane::Converse,
             frame("contentBlockDelta", "{\"contentBlockIndex\":"),
-            unreadable,
         ),
         row(
             "converse frame",
             Lane::Converse,
             corrupted(frame("messageStop", r#"{"stopReason":"end_turn"}"#)),
-            unreadable,
         ),
     ]
 }
@@ -211,23 +180,21 @@ fn unreadable_rows() -> Vec<Row> {
 fn other_rows() -> Vec<Row> {
     let too_long = "x".repeat(2 * 1024 * 1024);
     vec![
-        row("messages cut", Lane::Anthropic, Vec::new(), None),
-        row("responses cut", Lane::Responses, Vec::new(), None),
-        row("chat cut", Lane::Compat, Vec::new(), None),
-        row("gemini cut", Lane::Gemini, Vec::new(), None),
-        row("invoke cut", Lane::Invoke, Vec::new(), None),
-        row("converse cut", Lane::Converse, Vec::new(), None),
+        row("messages cut", Lane::Anthropic, Vec::new()),
+        row("responses cut", Lane::Responses, Vec::new()),
+        row("chat cut", Lane::Compat, Vec::new()),
+        row("gemini cut", Lane::Gemini, Vec::new()),
+        row("invoke cut", Lane::Invoke, Vec::new()),
+        row("converse cut", Lane::Converse, Vec::new()),
         row(
             "cut inside a character",
             Lane::Anthropic,
             b"data: \xe2\x82".to_vec(),
-            Some(ReplyReadFailure::Interrupted),
         ),
         row(
             "cut inside a frame",
             Lane::Invoke,
             chunk(&json!({"type": "ping"}))[..20].to_vec(),
-            Some(ReplyReadFailure::Interrupted),
         ),
         row(
             "cut inside a frame after one that did not parse",
@@ -237,34 +204,17 @@ fn other_rows() -> Vec<Row> {
                 chunk(&json!({"type": "ping"}))[..20].to_vec(),
             ]
             .concat(),
-            Some(ReplyReadFailure::Interrupted),
         ),
-        row(
-            "frame over the cap",
-            Lane::Invoke,
-            oversized_prelude(),
-            None,
-        ),
-        row(
-            "chat call without an index",
-            Lane::Compat,
-            sse(&[compat_chunk(
-                &json!({"tool_calls": [{"function": {"name": "f", "arguments": ""}}]}),
-                None,
-            )]),
-            None,
-        ),
+        row("frame over the cap", Lane::Invoke, oversized_prelude()),
         row(
             "chat error event",
             Lane::Compat,
             sse(&[json!({"error": {"message": "busy", "code": 503}})]),
-            None,
         ),
         row(
             "gemini error event",
             Lane::Gemini,
             sse(&[json!({"error": {"message": "busy", "code": 503, "status": "UNAVAILABLE"}})]),
-            None,
         ),
         row(
             "a line that does not parse after the provider's own error",
@@ -274,13 +224,11 @@ fn other_rows() -> Vec<Row> {
                 BAD_LINE.to_vec(),
             ]
             .concat(),
-            None,
         ),
         row(
             "carried event over the cap",
             Lane::Anthropic,
             sse(&[json!({"type": "new_event", "text": too_long})]),
-            None,
         ),
     ]
 }
@@ -301,7 +249,7 @@ fn assert_failed_as(error: &Error, kind: StreamFailureKind, case: &str) {
     assert_eq!(error.is_unreadable_reply(), is_unreadable, "{case}");
 }
 
-async fn noted_after(row: Row) -> (Option<ReplyReadFailure>, Vec<Result<ChatChunk>>) {
+async fn items_of(row: Row) -> Vec<Result<ChatChunk>> {
     let slot = RequestObservation::new();
     let mut req = request(&slot);
     // A client of the lane's own dialect, whose unknown events are carried.
@@ -310,18 +258,16 @@ async fn noted_after(row: Row) -> (Option<ReplyReadFailure>, Vec<Result<ChatChun
         _ => routectl_core::RequestProvenance::Library,
     };
     let body = [row.lane.opening(), row.then].concat();
-    let items = drain(row.lane.open(req, body).await).await;
-    (slot.snapshot().reply_read_failure, items)
+    drain(row.lane.open(req, body).await).await
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn an_event_that_does_not_parse_is_noted_on_every_lane() {
+async fn an_event_routectl_cannot_accept_is_an_unreadable_reply_on_every_lane() {
     for row in unreadable_rows() {
-        let (name, expected) = (row.name, row.noted);
+        let name = row.name;
 
-        let (noted, items) = noted_after(row).await;
+        let items = items_of(row).await;
 
-        assert_eq!(noted, expected, "{name}");
         assert_failed_as(end_of(&items), StreamFailureKind::RejectedChunk, name);
     }
 }
@@ -329,17 +275,14 @@ async fn an_event_that_does_not_parse_is_noted_on_every_lane() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_cut_a_stop_and_a_provider_error_are_not_unreadable() {
     for row in other_rows() {
-        let (name, expected) = (row.name, row.noted);
+        let name = row.name;
 
-        let (noted, items) = noted_after(row).await;
+        let items = items_of(row).await;
 
-        assert_eq!(noted, expected, "{name}");
         let kind = if name.contains("cut") {
             StreamFailureKind::ConnectionCut
         } else if name.contains("error") {
             StreamFailureKind::ProviderError
-        } else if name.contains("without an index") {
-            StreamFailureKind::RejectedChunk
         } else {
             StreamFailureKind::Other
         };
@@ -348,19 +291,18 @@ async fn a_cut_a_stop_and_a_provider_error_are_not_unreadable() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_whole_answer_read_from_a_responses_stream_notes_what_does_not_parse() {
-    let unreadable = Some(ReplyReadFailure::Unreadable);
+async fn a_whole_answer_read_from_a_responses_stream_is_unreadable_only_for_what_does_not_parse() {
     let rows = [
-        ("line", BAD_LINE.to_vec(), unreadable),
-        ("bytes", BAD_BYTES.to_vec(), unreadable),
+        ("line", BAD_LINE.to_vec(), true),
+        ("bytes", BAD_BYTES.to_vec(), true),
         (
             "end without a reply",
             sse(&[json!({"type": "response.completed"})]),
-            unreadable,
+            true,
         ),
-        ("cut", Vec::new(), None),
+        ("cut", Vec::new(), false),
     ];
-    for (name, then, expected) in rows {
+    for (name, then, is_unreadable) in rows {
         let slot = RequestObservation::new();
         let body = [sse(&responses_events(false)), then].concat();
         let (_server, provider) = responses_provider(body).await;
@@ -374,9 +316,8 @@ async fn a_whole_answer_read_from_a_responses_stream_notes_what_does_not_parse()
             ),
             "{name}: {answer:?}"
         );
-        assert_eq!(slot.snapshot().reply_read_failure, expected, "{name}");
         let error = answer.expect_err("matched above");
-        assert_eq!(error.is_unreadable_reply(), expected.is_some(), "{name}");
+        assert_eq!(error.is_unreadable_reply(), is_unreadable, "{name}");
     }
 }
 
@@ -418,11 +359,11 @@ fn reply(declared: usize, body: &str) -> Vec<u8> {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_whole_reply_notes_a_connection_lost_and_a_body_that_is_not_json_apart() {
+async fn a_whole_reply_tells_a_connection_lost_from_a_body_that_is_not_json() {
     let half = "{\"id\":";
     let rows = [
-        ("reset", half.len() + 100, ReplyReadFailure::Interrupted),
-        ("not JSON", half.len(), ReplyReadFailure::Unreadable),
+        ("reset", half.len() + 100, StreamFailureKind::ConnectionCut),
+        ("not JSON", half.len(), StreamFailureKind::RejectedChunk),
     ];
     for lane in WHOLE_LANES {
         for (name, declared, expected) in rows {
@@ -434,29 +375,14 @@ async fn a_whole_reply_notes_a_connection_lost_and_a_body_that_is_not_json_apart
 
             let answer = provider_at(lane, &server.uri()).await.complete(req).await;
 
-            let is_unreadable = answer.as_ref().is_err_and(Error::is_unreadable_reply);
-            assert!(answer.is_err(), "{lane:?} {name}");
-            assert_eq!(
-                is_unreadable,
-                expected == ReplyReadFailure::Unreadable,
-                "{lane:?} {name}"
-            );
-            // A body the class already names needs no note of its own.
-            let noted = slot.snapshot().reply_read_failure;
-            let named_by_class = matches!(answer, Err(Error::NormalizeResponse(..)));
-            match expected {
-                ReplyReadFailure::Interrupted => assert_eq!(noted, Some(expected), "{lane:?}"),
-                ReplyReadFailure::Unreadable => assert!(
-                    noted == Some(expected) || (noted.is_none() && named_by_class),
-                    "{lane:?} {name}: {noted:?} {answer:?}"
-                ),
-            }
+            let case = format!("{lane:?} {name}");
+            assert_failed_as(&answer.expect_err(&case), expected, &case);
         }
     }
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_stream_whose_connection_is_lost_is_noted_as_interrupted() {
+async fn a_stream_whose_connection_is_lost_is_cut() {
     for lane in [Lane::Anthropic, Lane::Invoke, Lane::Converse] {
         // One chunk of a chunked body, and then no end.
         let mut wire = format!(
@@ -473,12 +399,8 @@ async fn a_stream_whose_connection_is_lost_is_noted_as_interrupted() {
 
         let items = drain(provider.stream(request(&slot)).await.expect("a stream")).await;
 
-        assert!(items.last().is_some_and(Result::is_err), "{lane:?}");
-        assert_eq!(
-            slot.snapshot().reply_read_failure,
-            Some(ReplyReadFailure::Interrupted),
-            "{lane:?}"
-        );
+        let case = format!("{lane:?}");
+        assert_failed_as(end_of(&items), StreamFailureKind::ConnectionCut, &case);
     }
 }
 

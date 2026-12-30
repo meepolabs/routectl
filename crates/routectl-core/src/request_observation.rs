@@ -26,15 +26,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use crate::EligibilityReason;
 use crate::wire_check::{EgressKind, Finding, Lane, Leg, WireChange, merge_findings};
 
-/// Why the reply of the current attempt could not be read to its end.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReplyReadFailure {
-    /// The provider sent something routectl could not parse.
-    Unreadable,
-    /// The reply's bytes stopped arriving.
-    Interrupted,
-}
-
 /// The model a request was handed to providers for, over all its provider
 /// calls. A target that was only skipped does not count. The id can be the
 /// client's requested model id, like [`ServedIdentity::upstream`].
@@ -218,9 +209,6 @@ pub struct ObservationSnapshot {
     /// The wire surface of the last provider call, if one was made and its
     /// surface is known.
     pub last_egress: Option<EgressKind>,
-    /// Why the reply of the last provider call could not be read to its end,
-    /// if it could not. Says nothing about how the request ended.
-    pub reply_read_failure: Option<ReplyReadFailure>,
     /// How many replies routectl could not accept, by the wire surface that
     /// sent them, over all provider calls of the request.
     pub unreadable_replies: Vec<(Option<EgressKind>, u64)>,
@@ -243,7 +231,6 @@ struct State {
     last_target: Option<ServedIdentity>,
     tried_model: TriedModel,
     last_egress: Option<EgressKind>,
-    reply_read_failure: Option<ReplyReadFailure>,
     unreadable_replies: Vec<(Option<EgressKind>, u64)>,
     probe: bool,
 }
@@ -280,21 +267,13 @@ impl RequestObservation {
         }
     }
 
-    /// Note why the current attempt's reply could not be read to its end; the
-    /// last call wins.
-    pub fn note_reply_read_failure(&self, failure: ReplyReadFailure) {
-        self.with_state(|s| s.reply_read_failure = Some(failure));
-    }
-
     /// Note that the request is about to be handed to a provider, over
-    /// `egress` and for the model id `upstream`. Forgets the
-    /// [`ReplyReadFailure`] of the call before it and keeps everything that
-    /// call lost.
+    /// `egress` and for the model id `upstream`. Keeps everything the call
+    /// before it lost.
     pub fn begin_attempt(&self, egress: Option<EgressKind>, upstream: &str) {
         self.with_state(|s| {
             s.tried_model.try_next(upstream);
             s.last_egress = egress;
-            s.reply_read_failure = None;
         });
     }
 
@@ -395,7 +374,6 @@ impl RequestObservation {
             last_target: s.last_target.clone(),
             tried_model: s.tried_model.clone(),
             last_egress: s.last_egress,
-            reply_read_failure: s.reply_read_failure,
             unreadable_replies: s.unreadable_replies.clone(),
             probe: s.probe,
         })

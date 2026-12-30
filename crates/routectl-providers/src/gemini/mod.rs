@@ -18,9 +18,8 @@ use serde_json::Value;
 use routectl_core::identity::antigravity::antigravity_user_agent;
 use routectl_core::{
     AuthRecovery, ChatChunk, ChatRequest, ChatResponse, CloudProjectCache, Error, Provider,
-    ReplyDefect, ReplyReadFailure, RequestObservation, Result, StaticToken, TokenSource,
-    debug_upstream_error_body, sanitize_for_log, trace_outgoing_body, trace_upstream_success_body,
-    upstream_message_or_excerpt,
+    ReplyDefect, Result, StaticToken, TokenSource, debug_upstream_error_body, sanitize_for_log,
+    trace_outgoing_body, trace_upstream_success_body, upstream_message_or_excerpt,
 };
 
 use crate::stream_completion::StreamCompletion;
@@ -397,20 +396,12 @@ impl GeminiProvider {
     /// 502-class `Error::upstream` (classifies as a ServerError: debits the
     /// breaker, retries/fallbacks like any other upstream protocol failure).
     /// The caller runs the upstream header trace BEFORE this consumes `resp`.
-    async fn read_success_json(
-        &self,
-        resp: reqwest::Response,
-        status: u16,
-        slot: Option<&RequestObservation>,
-    ) -> Result<Value> {
+    async fn read_success_json(&self, resp: reqwest::Response, status: u16) -> Result<Value> {
         let content_length = resp.content_length();
         let (body_bytes, hit_cap) =
             crate::http_client::read_body_capped(resp, crate::http_client::MAX_RESPONSE_BODY_BYTES)
                 .await
-                .map_err(|e| {
-                    crate::reply_read::note(slot, ReplyReadFailure::Interrupted);
-                    Error::upstream_cut(&self.cfg.id, e.to_string())
-                })?;
+                .map_err(|e| Error::upstream_cut(&self.cfg.id, e.to_string()))?;
         if hit_cap {
             crate::http_client::warn_body_cap(
                 &self.cfg.id,
@@ -425,7 +416,6 @@ impl GeminiProvider {
             ));
         }
         serde_json::from_slice(&body_bytes).map_err(|e| {
-            crate::reply_read::note(slot, ReplyReadFailure::Unreadable);
             let defect = ReplyDefect::in_json::<Value>(&body_bytes, &e);
             Error::upstream_rejected(&self.cfg.id, e.to_string(), defect)
         })
@@ -476,8 +466,7 @@ impl GeminiProvider {
             return Err(self.map_error_response(&req, resp).await);
         }
 
-        let slot = req.routectl_internal.observation.as_ref();
-        let raw_body: Value = self.read_success_json(resp, status, slot).await?;
+        let raw_body: Value = self.read_success_json(resp, status).await?;
 
         trace_upstream_success_body(PROVIDER_KIND, &self.cfg.id, &raw_body);
 
@@ -532,8 +521,7 @@ impl GeminiProvider {
             return Err(err);
         }
 
-        let slot = req.routectl_internal.observation.as_ref();
-        let raw_body: Value = self.read_success_json(resp, status, slot).await?;
+        let raw_body: Value = self.read_success_json(resp, status).await?;
 
         trace_upstream_success_body(PROVIDER_KIND, &self.cfg.id, &raw_body);
 
@@ -646,12 +634,11 @@ impl GeminiProvider {
         let stream = async_stream::stream! {
             let mut state = sse::GeminiStreamState::default();
             let mut completion = StreamCompletion::new(PROVIDER_KIND, sse::is_terminal_event)
-                .with_observation(observation.clone());
+                .with_observation(observation);
             futures::pin_mut!(event_stream);
             while let Some(result) = event_stream.next().await {
                 match result {
                     Err(e) => {
-                        crate::reply_read::note_event_error(observation.as_ref(), &e);
                         yield Err(crate::reply_read::event_stream_error(e.to_string(), &e));
                         return;
                     }
@@ -668,13 +655,6 @@ impl GeminiProvider {
                         let parsed = match sse::parse_data_line(&provider_id, &data) {
                             Ok(p) => p,
                             Err(e) => {
-                                // An `Upstream` error here is one the provider sent.
-                                if !matches!(e, Error::Upstream { .. }) {
-                                    crate::reply_read::note(
-                                        observation.as_ref(),
-                                        ReplyReadFailure::Unreadable,
-                                    );
-                                }
                                 yield Err(e);
                                 return;
                             }

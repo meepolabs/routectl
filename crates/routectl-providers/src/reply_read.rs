@@ -1,35 +1,15 @@
-//! Notes on the request's observation slot why a reply could not be read to
-//! its end: an event routectl cannot parse, or bytes that stopped arriving.
+//! What a reader does about a reply it cannot read as sent.
 //!
-//! Only the reason is noted, never what was read. A stop of routectl's own (a
-//! size cap, tool calls it cannot pair) and an error the provider reports are
-//! not read failures and are noted by nobody.
-//!
-//! A wrong shape a reader tolerates is no failure either: the reply goes on,
-//! and [`ToleratedDefects`] logs what was wrong.
+//! [`event_stream_error`] is the error a stream ends in when the event stream
+//! itself failed. A wrong shape a reader tolerates is no failure: the reply
+//! goes on, and [`ToleratedDefects`] logs what was wrong.
 
 #[cfg(any(feature = "anthropic-api", feature = "openai-responses"))]
 use std::collections::BTreeSet;
 
-use routectl_core::{Error, ReplyDefect, ReplyReadFailure, RequestObservation};
+use routectl_core::{Error, ReplyDefect};
 
 use crate::event_stream::ReadError;
-
-/// Note `failure` on `slot`, when the request carries one.
-pub fn note(slot: Option<&RequestObservation>, failure: ReplyReadFailure) {
-    if let Some(slot) = slot {
-        slot.note_reply_read_failure(failure);
-    }
-}
-
-/// Note why the event stream itself failed with `error`.
-pub fn note_event_error(slot: Option<&RequestObservation>, error: &ReadError) {
-    let failure = match error {
-        ReadError::Stopped(_) => ReplyReadFailure::Interrupted,
-        ReadError::Unreadable(_) => ReplyReadFailure::Unreadable,
-    };
-    note(slot, failure);
-}
 
 /// The error a stream ends in when the event stream itself failed with
 /// `error`. A client may read `text`.

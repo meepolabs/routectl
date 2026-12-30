@@ -51,10 +51,9 @@ use tracing::debug;
 
 use routectl_core::wire_check::{EgressKind, captures_stream_unknowns};
 use routectl_core::{
-    AuthRecovery, ChatChunk, ChatRequest, ChatResponse, Error, Provider, ReplyFault,
-    ReplyReadFailure, Result, StaticToken, TokenSource, UpstreamBody, debug_upstream_error_body,
-    sanitize_for_log, trace_outgoing_body, trace_upstream_success_body,
-    upstream_message_or_excerpt,
+    AuthRecovery, ChatChunk, ChatRequest, ChatResponse, Error, Provider, ReplyFault, Result,
+    StaticToken, TokenSource, UpstreamBody, debug_upstream_error_body, sanitize_for_log,
+    trace_outgoing_body, trace_upstream_success_body, upstream_message_or_excerpt,
 };
 
 use sse::ThinkTagAccumulator;
@@ -599,8 +598,6 @@ impl Provider for OpenAiCompatProvider {
             crate::http_client::read_body_capped(resp, crate::http_client::MAX_RESPONSE_BODY_BYTES)
                 .await
                 .map_err(|e| {
-                    let slot = req.routectl_internal.observation.as_ref();
-                    crate::reply_read::note(slot, ReplyReadFailure::Interrupted);
                     Error::normalize_response(&self.cfg.id, ReplyFault::cut(e.to_string()))
                 })?;
         if hit_cap {
@@ -776,7 +773,6 @@ impl Provider for OpenAiCompatProvider {
                         if let Some(flushed) = take_think_flush(dialect, &mut think_acc) {
                             yield Ok(flushed);
                         }
-                        crate::reply_read::note_event_error(observation.as_ref(), &e);
                         yield Err(crate::reply_read::event_stream_error(
                             format!("provider `{provider_id}`: SSE error: {e}"),
                             &e,
@@ -910,13 +906,6 @@ impl Provider for OpenAiCompatProvider {
                         yield Ok(chunk);
                     }
                     Err(e) => {
-                        // An `Upstream` error here is one the provider sent.
-                        if !matches!(e, Error::Upstream { .. }) {
-                            crate::reply_read::note(
-                                observation.as_ref(),
-                                ReplyReadFailure::Unreadable,
-                            );
-                        }
                         if let Some(flushed) = take_think_flush(dialect, &mut think_acc) {
                             yield Ok(flushed);
                         }
