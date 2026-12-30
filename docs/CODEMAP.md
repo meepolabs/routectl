@@ -251,7 +251,8 @@ license.
   `from_token`, `is_request_only` (the last two), and an explicit `priority`
   (credential unusable highest, context window lowest)
 - `src/finish_reason.rs` -- `nearest_openai_finish_reason`: the OpenAI finish
-  reason nearest to a Claude or Bedrock stop reason the parsers pass through;
+  reason nearest to a Claude or Bedrock stop reason the parsers pass through,
+  shared by the Chat and Responses renders;
   `finish_reason_word`, its fixed word for a log line, and `is_refused_or_cut`,
   whether it ends a reply that needs no content
 - `src/refusal_reason.rs` -- `#[non_exhaustive] RefusalReason`: the closed
@@ -5037,7 +5038,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   errors append `precontent::precontent_summary` of the buffered kinds; with
   the caller's `AttemptOpening` slot installed, its per-attempt `AttemptGuard`
   is offered each Ok pre-content chunk's `opening_usage` and committed at
-  first content, without releasing any buffered chunk) and
+  first content, without releasing any buffered chunk; a stream that closes
+  before content is the answer when `precontent::ends_refused_or_cut`: it
+  commits and yields the buffered chunks; pinned in
+  `src/router/empty_ending_tests.rs`) and
   `wrap_with_breaker_accounting` over a `BreakerSlot` (settles a post-content
   error frame once through the shared `classify` + `breaker_outcome` rule, logging
   any `breaker_transition`; also the STREAMING quota seam, offering each Ok
@@ -5131,8 +5135,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   empty_text > empty_reasoning > finish > usage > upstream_meta >
   empty_choices > other) and `precontent_summary` (ordered run-length
   list, e.g. `role, empty_reasoning, usage x2, finish`) appended to the guard's
-  errors; pinned in `src/router/precontent_guard_tests.rs`. Classification
-  ignores the refusal mark
+  errors; `ends_refused_or_cut` (every finished choice was refused, blocked or
+  cut at the output limit) and `finish_reason_words` (the fixed words the
+  closed-before-content error and log line name); pinned in
+  `src/router/precontent_guard_tests.rs`. Classification ignores the refusal mark
 - `src/router/prefix_rewrite.rs` -- the pure prefix-rewrite detector:
   `fingerprint_prefix` (FNV-1a over system + tools + `messages[0..len-1]`,
   newest turn EXCLUDED because it grows every turn by construction, cache
@@ -8056,6 +8062,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   blocks, stop sequences, interleaved items, incomplete and in-band error endings
 - `src/handlers/reply_ending_e2e_tests.rs` -- how a reply that was cut, filtered
   or refused ends for each client, whole and streamed, from every provider format
+- `src/handlers/empty_ending_e2e_tests.rs` -- a streamed reply without content
+  from every provider format, for each client and with one and two targets: the
+  ending, the targets asked, the breaker, the usage row and the log line
 - `src/handlers/reply_message_items_e2e_tests.rs` -- the message items, content
   parts and `annotations` of a Responses upstream's reply as each client gets
   them, whole and streamed, and the reply sent back as history
@@ -9662,9 +9671,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   header-sourced beta goes through on the Anthropic and OpenAI ingresses:
   comma-split, trim, visible-ASCII only, dedup in source order, a 64-flag cap
   that fails with a 400 validation error, and one aggregated WARN per call
-  for dropped flags; `nearest_openai_finish_reason` (a Claude or Bedrock stop
-  reason in OpenAI's terms, shared by the Chat and Responses renders);
-  `MITM_PROXIED_HEADER`
+  for dropped flags; `MITM_PROXIED_HEADER`
   (`x-routectl-mitm-proxied`) -- the seam header the MITM front-proxy stamps
   on the re-injected `api.anthropic.com` inference leg, shared between the
   proxy set site and the `handlers::ingress_handle` forwarded-mode

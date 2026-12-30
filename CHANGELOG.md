@@ -633,6 +633,13 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Fixed
 
+- **A streamed reply that was refused, blocked or cut before any content reaches the client with that ending.** The
+  model refused, a filter or guardrail blocked the reply, or the output token limit was reached: the client now gets
+  the ending a whole reply gives. It got an HTTP 502 before, or the answer of the next target where the alias had one:
+  such a reply no longer moves to another model. The provider's circuit breaker counts no failure for it, and the usage
+  row holds its finish reason and tokens. A stream without content that ends in the ordinary way, with a full context
+  window or with no reason still moves to the next target. The log names the finish reason of a stream without content.
+  See [A stream that ends without content](docs/CONFIGURATION.md#a-stream-that-ends-without-content).
 - **A cut, filtered or refused reply reaches a Responses client as unfinished.** From every provider format, with one
   exception, the reply has the status `incomplete` with its reason, and a stream ends with `response.incomplete`. The
   exception is a Gemini reply that holds a tool call: it still reads as completed, however it ended. The reason is
@@ -640,8 +647,7 @@ standalone release tags; their changes are folded into the 0.4.0 and
   `refusal` for one Claude refused. Streams used to end with `response.completed`, and a refusal, an exceeded context
   window or a Bedrock filter read as completed. `refusal` is routectl's own reason, not one of OpenAI's: by its source
   code, Codex sends a turn that ends with `content_filter` again, and a refused one would be refused again. This was
-  read in the source, not run. A streamed reply that ends with a reason but without any content is still an error for
-  every client. Chat and Messages clients see no change.
+  read in the source, not run. Chat and Messages clients see no change.
 - **A Responses client of a Responses provider gets the reply's sources and message items back.** `annotations` arrived
   as an empty list, whole and in a stream's closing events, and several message items of a whole reply were joined into
   one. Each item now keeps its id, its parts and their `annotations`, whole and streamed. Text parts of one item are no
