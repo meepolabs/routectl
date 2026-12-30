@@ -759,7 +759,7 @@ async fn from_chain(
 async fn a_chat_stream_of_only_choices_without_a_delta_does_not_count_as_an_answer() {
     let rows = [
         ("annotations", vec![annotated(Value::Null); 2]),
-        ("filtered", vec![annotated(json!("content_filter"))]),
+        ("finished", vec![annotated(json!("stop"))]),
     ];
     for (name, frames) in rows {
         for client in CLIENTS {
@@ -781,6 +781,36 @@ async fn a_chat_stream_of_only_choices_without_a_delta_does_not_count_as_an_answ
             let message = string(&error["error"]["message"]);
             assert!(message.contains("before any content"), "{row}: {message}");
         }
+    }
+}
+
+/// One of them that says the reply was filtered is the answer, without
+/// content: the next target is not asked.
+#[tokio::test]
+async fn a_chat_stream_of_only_a_filtered_choice_without_a_delta_is_the_answer() {
+    for client in CLIENTS {
+        // Arrange
+        let filtered = sse_response(sse(&[annotated(json!("content_filter"))], true));
+
+        // Act
+        let (status, body, calls) = from_chain(client, [filtered, chat_answer(true)]).await;
+
+        // Assert
+        assert_eq!((status, calls), (StatusCode::OK, [1, 0]), "{client:?}");
+        let events = event_payloads(&body);
+        let told = events.iter().find_map(|event| {
+            let reason = match client {
+                Ingress::Anthropic => &event["delta"]["stop_reason"],
+                Ingress::Chat => &event["choices"][0]["finish_reason"],
+                Ingress::Responses => &event["response"]["incomplete_details"]["reason"],
+            };
+            reason.as_str()
+        });
+        let expected = match client {
+            Ingress::Anthropic => "refusal",
+            Ingress::Chat | Ingress::Responses => "content_filter",
+        };
+        assert_eq!(told, Some(expected), "{client:?}");
     }
 }
 

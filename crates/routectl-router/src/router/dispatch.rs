@@ -677,6 +677,10 @@ mod content_commit_boundary_tests;
 mod precontent_guard_tests;
 
 #[cfg(test)]
+#[path = "empty_ending_tests.rs"]
+mod empty_ending_tests;
+
+#[cfg(test)]
 #[path = "context_reduction_dispatch_tests.rs"]
 mod context_reduction_dispatch_tests;
 

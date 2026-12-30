@@ -3035,6 +3035,25 @@ see [Why a reply was refused](LOGGING.md#why-a-reply-was-refused). The usage
 database has `refused-reply` in `resolved_class` when the request failed with it,
 and `/status/usage` counts it under that name in `errors_by_class`.
 
+#### A stream that ends without content
+
+When a streamed reply ends before any text, reasoning or tool call, its finish
+reason decides:
+
+| How the stream ended | What happens |
+|---|---|
+| The model refused, or a filter or guardrail blocked the reply | The client gets that ending, as it does for a whole reply. No other target is asked and the breaker counts nothing |
+| The output token limit was reached | The same |
+| An ordinary end, a full context window, or a reason routectl does not know | The next target is asked, and the breaker of the first counts a `network-error` |
+| No reason, or a cut connection | The same |
+
+With no next target the last two rows give the client HTTP 502, or an error event
+in a stream that has started. A reply with several choices is the answer when
+every choice that finished was refused, blocked or cut at the limit. The usage
+database records an answered one as `ok`, with its finish reason and tokens. A
+whole reply without content is always the answer. For the log, see
+[An empty stream in the log](LOGGING.md#an-empty-stream-in-the-log).
+
 ### Honoring upstream resets (`max_honored_retry_after_ms`)
 
 When an upstream rate-limits or overloads (429/503/529) and tells

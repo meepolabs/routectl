@@ -284,7 +284,7 @@ async fn closed_before_content_error_summarizes_buffered_kinds() {
 
     assert_eq!(
         msg,
-        "p1 stream closed before any content arrived \
+        "p1 stream closed before any content arrived, finish reason: other \
          (buffered: role, empty_reasoning, finish)",
     );
 }

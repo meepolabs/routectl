@@ -59,6 +59,9 @@ mod default_dialect_reasoning_e2e_tests;
 #[path = "emptied_turn_e2e_tests.rs"]
 mod emptied_turn_e2e_tests;
 #[cfg(test)]
+#[path = "empty_ending_e2e_tests.rs"]
+mod empty_ending_e2e_tests;
+#[cfg(test)]
 #[path = "freeform_cross_format_tests.rs"]
 mod freeform_cross_format_tests;
 #[cfg(test)]

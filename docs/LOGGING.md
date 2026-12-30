@@ -979,6 +979,34 @@ WARN routectl_router::router::dispatch_loop
   "fallback to next"
 ```
 
+### An empty stream in the log
+
+A stream that ended without content and was not an answer (see
+[A stream that ends without content](CONFIGURATION.md#a-stream-that-ends-without-content))
+names its finish reason in the `error` of the router's WARN `fallback to next` or
+`chain exhausted`, and in the client's error:
+
+```
+WARN routectl_router::router::dispatch_loop
+  provider=claude model=sonnet state_key=sonnet
+  error=Streaming("claude stream closed before any content arrived, finish reason: stop (buffered: role, finish)")
+  "fallback to next"
+```
+
+One that was the answer logs one DEBUG line instead:
+
+```
+DEBUG routectl_router::router::stream_commit
+  provider=claude upstream=claude-sonnet-4-5 finish_reason=content_filter
+  "stream ended without content; delivering its finish reason"
+```
+
+The reason is one of these words, never the provider's own text:
+`content_filter` (a refusal or a block), `length` (the output token limit),
+`context_window` (the context window was full), `stop`, `tool_calls`, or `other`
+for any reason routectl has no word for. Several choices that ended differently
+give several words. With no reason, the error names none.
+
 ### Why part of a reply was lost
 
 Two readers do not refuse a reply for a wrong member and go on without what it

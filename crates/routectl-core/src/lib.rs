@@ -92,7 +92,7 @@ pub use eligibility::EligibilityReason;
 pub use error::{Error, Result};
 pub use failure_class::ReplayAttempt;
 pub use failure_scope::{FailureScope, ScopeRow};
-pub use finish_reason::nearest_openai_finish_reason;
+pub use finish_reason::{finish_reason_word, is_refused_or_cut, nearest_openai_finish_reason};
 pub use log_safe::{
     DEFAULT_REDACT_PROMPTS, DEFAULT_TRACE_HEADERS, HDR_MSG_EGRESS, HDR_MSG_INGRESS,
     HDR_MSG_OUTGOING, HDR_MSG_UPSTREAM, LogKnob, LogKnobSource, MAX_PROVIDER_NAME_BYTES,

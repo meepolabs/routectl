@@ -2,14 +2,16 @@
 //! guard buffers before first content.
 //!
 //! When the guard gives up (buffer overflow, or the upstream closes before
-//! any content), its error names the ordered kinds of what it held, so the
-//! fallback WARN shows the stream's opening shape without carrying any
-//! text, ids, model names or token counts.
+//! any content), its error names the ordered kinds of what it held, and a
+//! closed stream's finish reasons in fixed words, so the fallback WARN shows
+//! the stream's shape without carrying any text, ids, model names or token
+//! counts.
 
 use std::borrow::Cow;
 
 use routectl_core::{
     ChatChunk, OpaqueSseEvent, OpenAiChatEnvelope, ResponsesEnvelope, UpstreamMeta,
+    finish_reason_word, is_refused_or_cut,
 };
 
 /// Stable label for a chunk that is NOT content-bearing. First match wins:
@@ -167,4 +169,31 @@ pub(super) fn precontent_summary<'a>(chunks: impl IntoIterator<Item = &'a ChatCh
         })
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// The finish reasons `chunks` carry, in the order sent.
+fn finish_reasons(chunks: &[ChatChunk]) -> impl Iterator<Item = &str> {
+    chunks
+        .iter()
+        .flat_map(|chunk| &chunk.choices)
+        .filter_map(|choice| choice.finish_reason.as_deref())
+}
+
+/// True when at least one choice of `chunks` finished and every one that did
+/// was refused, blocked or cut at the length limit.
+pub(super) fn ends_refused_or_cut(chunks: &[ChatChunk]) -> bool {
+    let mut reasons = finish_reasons(chunks).peekable();
+    reasons.peek().is_some() && reasons.all(is_refused_or_cut)
+}
+
+/// The fixed words of the finish reasons `chunks` carry, each once in the
+/// order sent, e.g. `length, stop`; empty when no choice finished.
+pub(super) fn finish_reason_words(chunks: &[ChatChunk]) -> String {
+    let mut words: Vec<&'static str> = Vec::new();
+    for word in finish_reasons(chunks).map(finish_reason_word) {
+        if !words.contains(&word) {
+            words.push(word);
+        }
+    }
+    words.join(", ")
 }

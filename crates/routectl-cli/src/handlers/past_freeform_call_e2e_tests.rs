@@ -97,7 +97,7 @@ impl Target {
         }
     }
 
-    fn provider_toml(self, base: &str) -> String {
+    pub(super) fn provider_toml(self, base: &str) -> String {
         let (format, auth) = match self {
             Self::Compat => ("openai-chat", "bearer"),
             Self::Anthropic => ("anthropic-messages", "x-api-key"),

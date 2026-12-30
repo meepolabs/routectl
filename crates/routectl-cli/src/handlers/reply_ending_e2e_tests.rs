@@ -258,8 +258,7 @@ async fn a_cut_reply_keeps_its_calls_and_its_usage() {
     }
 }
 
-/// A prompt that was blocked has no items, and is not a finished reply. Whole
-/// only: a stream that closes with no content is an error for every client.
+/// A prompt that was blocked has no items, and is not a finished reply.
 #[tokio::test]
 async fn a_whole_reply_without_content_reads_as_filtered() {
     // Arrange
