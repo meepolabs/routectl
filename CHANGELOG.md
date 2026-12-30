@@ -745,8 +745,9 @@ standalone release tags; their changes are folded into the 0.4.0 and
   rejects a stored login's token, routectl first retries with the current token if the rejected one was replaced
   meanwhile, then with a newer login from the credentials file, and only then renews. Requests rejected together share
   one renewal, or its final refusal, and a late rejection of an old token no longer renews the new login again or sets
-  it aside. A renewed token that is rejected before it has served any request is not renewed again for a minute.
-  Breaking for Rust users: `on_auth_failure` of `Provider`, `TokenSource` and `SecretStore` returns an `AuthRecovery`.
+  it aside. A token renewed because of a rejection that is rejected as well, before it has served any request, is not
+  renewed again for a minute. Breaking for Rust users: `on_auth_failure` of `Provider`, `TokenSource` and `SecretStore`
+  returns an `AuthRecovery`.
 - **A login that cannot be renewed right now no longer ends the request.** When a provider rejected a stored login's
   token and the renewal then failed for a passing reason (no connection, a timeout, an error status, an answer without a
   token, a login that could not be saved), the client got the login error at once. The pool's next login now answers,
@@ -764,8 +765,8 @@ standalone release tags; their changes are folded into the 0.4.0 and
   stored token still worked. They now go out with it while it has at least 10 seconds left, and a routectl that starts
   or reloads in such a moment keeps the login in service. Every such failure now starts the pause of 5 to 60 seconds
   before the next try; some started none, so each request asked the provider again. After a renewed login could not be
-  written, the stored token is used until it runs out before routectl asks again, since a refresh token may work only
-  once. A final refusal and an expired token are handled as before.
+  written, the stored token is used until it runs out or is rejected before routectl asks again, since a refresh token
+  may work only once. A final refusal and an expired token are handled as before.
 - **A locked credentials file no longer holds up other logins.** While another routectl process kept `credentials.json`
   locked, requests on every login waited with the one being written, the background check stopped at it, and a start or
   reload waited without end. Requests on other logins now go on at once, one whose own token still works does too, and

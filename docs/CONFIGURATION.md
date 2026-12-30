@@ -7241,10 +7241,10 @@ refreshes the `oauth://anthropic` token itself (see
 and retries after an upstream 401. The retry uses the current token when
 the rejected one was replaced meanwhile, or a newer login from the
 credentials file; only when there is neither does routectl refresh, once
-per login and request. A refreshed token that is rejected before it has
-served any request is not refreshed again for a minute: the rejection
-stands. So it does for a newer login from the credentials file, until
-routectl has reloaded that file. A refresh that has begun is finished and
+per login and request. A token refreshed because of a rejection that is
+rejected as well, before it has served any request, is not refreshed again
+for a minute: the rejection stands. So it does for a newer login from the
+credentials file, until routectl has reloaded that file. A refresh that has begun is finished and
 stored even when the client disconnects or the request's own timeout ends
 first. Other requests on that login wait for it, and its call to the
 provider ends after 30 seconds at most.
@@ -7259,11 +7259,11 @@ failed refresh does not have to wait: if the provider rejects it as well, or it
 comes due, it gets one refresh of its own. Requests also go out with the stored
 token while a refreshed login waits for a locked `credentials.json`, unless the
 provider rejected that token and it has served no request since; then they wait
-for the new one, up to the time limit of an attempt. After a refreshed login could not be written at all, routectl
-refreshes again only once the stored token has less than 10 seconds left or is
-rejected, because the refresh token may work only once. A token with less time
-left is not sent. When its refresh fails, or a rejected token cannot be
-refreshed, the request goes on to the next login or model, and the client gets
+for the new one, up to the time limit of an attempt. After a refreshed login
+could not be written at all, routectl refreshes again only once the stored
+token has less than 10 seconds left or is rejected, because the refresh token
+may work only once. A token with less time left is not sent. When its refresh
+fails, or a rejected token cannot be refreshed, the request goes on to the next login or model, and the client gets
 an error only when none of them serves it (see
 [Same-target retry counts](#same-target-retry-counts-retryclasses)).
 

@@ -697,14 +697,14 @@ fn log_lifted_parks(resets: &[routectl_router::runtime_state::AccountReset], sou
 }
 
 /// Rebuild the live Router from the unchanged config after a seat-set
-/// change, a changed or newly usable placeholder seat or a changed login a failed model waits
-/// on (whose key set can be unchanged, so
-/// the lines say which with `seat_set_changed`), preserving per-seat runtime
-/// state and honoring the disk-first-keep-old invariant on a build failure. The config is not
-/// re-read (it is unchanged); re-running the startup validators on it is
-/// harmless. Split out of `handle_credentials_reload` to keep that function
-/// under the size ceiling. The pool members in `known` are taken over from
-/// the live Router without reading their logins. Returns whether the rebuilt router was published.
+/// change, a changed or newly usable placeholder seat or a changed login a
+/// failed model waits on (whose key set can be unchanged, so the lines say
+/// which with `seat_set_changed`), preserving per-seat runtime state and
+/// honoring the disk-first-keep-old invariant on a build failure. The config
+/// is not re-read (it is unchanged); re-running the startup validators on it
+/// is harmless. The pool members in `known` are taken over from the live
+/// Router without reading their logins. Returns whether the rebuilt router
+/// was published.
 async fn rebuild_router_for_seat_change(
     current_config: &Arc<Config>,
     secrets: Arc<dyn SecretStore>,

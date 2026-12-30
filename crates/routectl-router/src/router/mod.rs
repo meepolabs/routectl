@@ -3178,8 +3178,9 @@ impl Router {
 
     /// Mark every placeholder seat's account unusable with its build cause,
     /// unconditionally unless the build took the seat over as known, logging
-    /// each account that was not already unusable for that cause. Idempotent: a re-mark with the same cause keeps the
-    /// original `since` and logs nothing.
+    /// each account that was not already unusable for that cause. Idempotent:
+    /// a re-mark with the same cause keeps the original `since` and logs
+    /// nothing.
     fn mark_placeholder_accounts(&self) {
         for report in &self.pool_reports {
             for placeholder in &report.placeholders {
