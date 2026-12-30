@@ -591,8 +591,10 @@ license.
   `ide_version`/`ide_name` metadata) and seeded into
   `GeminiConfig.user_agent` by `new_cloud_code`
 - `src/error.rs` -- `Error` enum
-  (Upstream/NormalizeRequest/Validation/LocalRefusal/Streaming/Auth/Credential/LocallyUnavailable/Config/NotImplemented/CapabilityUnsupportedEverywhere/...)
-  and `Result` alias; `Error::Credential{detail, reason, parked_until_ms}` is a local
+  (Upstream/NormalizeRequest/Validation/LocalRefusal/Streaming/UnknownAlias/ModelNotLoaded/Auth/Credential/LocallyUnavailable/Config/NotImplemented/CapabilityUnsupportedEverywhere/...)
+  and `Result` alias; `Error::ModelNotLoaded` (the requested name only) is a
+  configured model whose provider could not be built;
+  `Error::Credential{detail, reason, parked_until_ms}` is a local
   credential-unusable error (a terminal OAuth refresh);
   `Error::LocallyUnavailable{reason, retry_after}` is the local no-eligible-target
   refusal carrying an `EligibilityReason`; `Error::LocalRefusal{provider, detail, reason}`,
@@ -2657,8 +2659,11 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   a logged-out member is an unusable placeholder seat; a member the plan
   refuses refuses the build, naming pool, member and rule), computed once per
   pool and shared by Arc; `build_resolved_models_reported` returns the
-  sanitized `PoolReport` set and `pool_member_refusals` runs the member walk
-  alone for `config check`. A bare `oauth://<vendor>` resolves to that
+  sanitized `PoolReport` set and one `ModelLoadFailure` per model left out
+  (`load_failures`; the cause is set where the build fails,
+  `no_account_id_failure` choosing it for a login without an account id, an
+  unknown login provider included), and `pool_member_refusals` runs the member
+  walk alone for `config check`. A bare `oauth://<vendor>` resolves to that
   account's default seat only. Installs the resolved codex identity and the
   client-identity verdict from the plan
 - `src/factory/login_identity.rs` -- resolves the managed Responses token and session together and applies account reference precedence
@@ -3049,8 +3054,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   per credential account, shared whole by `carry_over_runtime_state_from`, so
   a park or unusable mark outlives any one model slot), the build's
   `pool_reports` (read by `pool_reports()`; `log_placeholder_seats` logs one
-  `seat_unusable` per placeholder once a boot router is final), resolved-model
-  map, learned-capability
+  `seat_unusable` per placeholder once a boot router is final) and
+  `load_failures` (the configured models it left out, read by
+  `load_failures()`; `load_failure_may_end_with` says whether a reload of
+  the stored logins may let one load), resolved-model map, learned-capability
   + override registries) and the `RouterOptions` / `DispatchMeta` / `Dispatched`
   / `DispatchedStream` / `RouterMetrics` / `DispatchTarget` types with their
   non-dispatch impls (the metric counters,
@@ -3982,7 +3989,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `resolve_route(wire, include_default)` (each `alias_match::ROUTE_PRECEDENCE`
   step through `route_match` + `expand_value` over the INSTALLED model table,
   the first non-empty chain winning; `resolve_v6_alias` is its `cfg(test)`
-  alias-key step alone), `dispatch_chain`/`dispatch_chain_for_request`,
+  alias-key step alone), `dispatch_chain`/`dispatch_chain_for_request` (no
+  chain is `Error::ModelNotLoaded` for a model in `load_failures`, else
+  `Error::UnknownAlias`),
   `expand_chain_to_targets` (+ its only-when-None post-loop provider_kind
   fill) and `push_seat_targets`, plus the
   `into_one_dispatch_target`/`dispatch_target_for_seat`
@@ -5443,9 +5452,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   same names from the same inputs
 - `src/load_failure.rs` -- why a configured model has no provider after a
   build: `ModelLoadFailure` {model, provider_entry, cause} and the closed
-  `LoadFailureCause` (root re-exports; kept on `Router::load_failures`), plus
-  the crate-private `BuildFailure` that carries the cause beside a provider
-  build's error. No error text, path or credential value
+  `LoadFailureCause` (root re-exports; kept on `Router::load_failures`; no
+  error text, path or credential value), plus the crate-private
+  `BuildFailure` that carries the cause beside a provider build's error
 - `src/pool_build.rs` -- the typed outcome of compiling a `[pools.<name>]`
   block: crate-private `PoolOutcome` {seats (built or placeholder, shared by
   Arc), placeholders}, `PoolPlaceholder` (member key, kind token,
@@ -6563,13 +6572,14 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `oauth` (incl. the `RefreshOutcome` / `DefinitiveCause` refresh-check
   vocabulary, the `ForcedRefreshError` that `force_refresh` returns, and the
   `PeekedAccessToken` / `PeekedCredential` peek outcomes),
-  and the unconditional `CredentialProbeFailure`. Carries
+  and the unconditional `CredentialProbeFailure` and `StoredLogin`. Carries
   `#![warn(missing_docs)]`
 - `src/store.rs` -- `SecretStore` async trait (get/set/delete, and
   `credential` for a token read with its stored login identity, and the
   `on_auth_failure` / `on_credential_rejected` hooks) for credential
   providers, plus `probe_credential` returning a text-free
-  `CredentialProbeFailure` {NotLoggedIn, Unreadable}
+  `CredentialProbeFailure` {NotLoggedIn, Unreadable} and `stored_login`
+  returning `StoredLogin` {Present, Missing, Unreadable} without a refresh
 - `src/secret_ref.rs` -- `SecretRef` enum (`env://`, `file://`, `oauth://`,
   `literal:`) plus URI parser; public `SecretScheme` (root re-export), the
   scheme allowlist (`ALL`, `classify`, `as_prefix`, `as_token`, `From<&SecretRef>`)
@@ -6698,8 +6708,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   preserves an existing `session_id` across token rotation (the codex provider
   flow mints the fresh `session_id` on first OAuth exchange);
   `seat_ref_from_key` inverse of `seat_key`; `probe_credential` tells a missing
-  login apart from an unreadable one; `resolve_error` adds the `routectl login`
-  hint to a missing default seat only (a labeled seat gets no command)
+  login apart from an unreadable one; `stored_login` answers from the loaded
+  record, expired or not, without a refresh; `resolve_error` adds the
+  `routectl login` hint to a missing default seat only (a labeled seat gets no command)
 - `src/oauth/providers/mod.rs` -- `OAuthFlow` trait + `lookup` registry +
   `known_provider_ids` (anthropic, codex, xai, antigravity); `AuthParams`,
   `token_parse_error`, and `token_status_error`/`safe_token_error_code`
@@ -7512,9 +7523,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `build_router_from_config` (the shared build path reused by boot and every
   hot-reload -- runs the whole shared `collect_config_validation` suite and
   returns its first error BEFORE any construction, then runs the
-  build-path-only `[mitm]` validator, installs the resolved models and
-  refuses a chain entry whose model failed to build, an entry that is also an
-  alias key meaning that alias) and
+  build-path-only `[mitm]` validator, installs the resolved models with the
+  build's pool reports and load failures, and refuses a chain entry whose
+  model failed to build, an entry that is also an alias key meaning that
+  alias) and
   `log_advisory_warnings` (one WARN per advisory config finding, named by
   category; called at serve startup and per accepted config reload, never from
   the build, which also runs on seat-set changes). Split out of `serve`
@@ -7556,9 +7568,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `Router::begin_moved_addresses` there and hands the answer to the usage
   writer before publication; `log_lifted_parks` logs the lifted parks and cleared
   unusable marks from the `AccountReset`s; a changed record for a placeholder
-  seat's account (`is_placeholder_account`) forces the seat-set rebuild, since
-  a lift alone cannot readmit an unbuilt seat. Bounded interval drivers ride
-  the same pipeline and the same `shutdown_rx`, each reading the live router
+  seat's account (`is_placeholder_account`), or a reload that may end a
+  model's load failure (`load_failure_may_end_with`), forces the seat-set
+  rebuild, since a lift alone cannot readmit what was never built. Bounded
+  interval drivers ride the same pipeline and the same `shutdown_rx`, each reading the live router
   PER TICK so a publication switches them onto the replacement cleanly:
   `run_router_metrics_snapshot_driver` (in `metrics_driver.rs`),
   `run_probe_driver` (in `probe_driver.rs`), `run_cache_ignore_driver` (in
@@ -7584,7 +7597,11 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `reload_model_access_tests.rs` (a learned model restriction across
   credentials and config reloads and a restart),
   `reload_login_state_tests.rs` (the `/status/accounts` credential state of an
-  account whose models did or did not load) and
+  account whose models did or did not load),
+  `reload_load_failure_tests.rs` (the recorded cause of a model that did not
+  load, its client error, and which credentials reloads rebuild) with its
+  child `reload_load_failure_status_tests.rs` (the needs-attention items over
+  the same builds) and
   `reload_tests.rs` (reload-pipeline +
   coordinator tests, incl. the structural
   guards that BOTH carry-over blocks carry the per-seat quota readings and the
@@ -8505,7 +8522,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   concurrent reads per source family: `sample_with` issues the `SampleTicket`,
   `doctor_gather_began` / `doctor_gather_ended` the `DoctorGather` marks, and
   `build_sampled` reconciles what `Reach` allows, rendering the rest through
-  `Store::unchanged_view`. Ordering rules live in the module doc.
+  `Store::unchanged_view`. A `model_not_loaded` item is dropped, not shown
+  recovered, while a model it names still fails under another item
+  (`attention_superseded_tests.rs`). Ordering rules live in the module doc.
 - `src/handlers/status/builder_probe.rs` -- test-only observation seam inside
   `guard_panel`, letting a test count and park blocking
   panel builders (the concurrency invariant is invisible from the wire, since
