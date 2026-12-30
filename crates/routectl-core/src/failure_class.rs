@@ -598,7 +598,9 @@ pub fn classify_with_attempt(
         Error::Streaming(_) | Error::NormalizeResponse(..) => {
             by_variant(FailureClass::NetworkError)
         }
-        Error::Auth(_) | Error::Credential { .. } => by_variant(FailureClass::Auth),
+        Error::Auth(_) | Error::StoredLogin(_) | Error::Credential { .. } => {
+            by_variant(FailureClass::Auth)
+        }
         _ => by_variant(
             err.refusal_reason()
                 .map_or(FailureClass::Unknown, RefusalReason::failure_class),

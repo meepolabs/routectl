@@ -143,6 +143,7 @@ async fn a_typed_rejection_parks_every_model_on_the_account_and_no_other() {
                 Some(Error::LocallyUnavailable {
                     reason: EligibilityReason::AccountParked,
                     retry_after: Some(_),
+                    ..
                 })
             ),
             "{label}: the sibling must be refused by the park, got {sibling:?}",
@@ -219,6 +220,7 @@ async fn a_lapsed_account_park_admits_one_retest_per_model_slot() {
                 Error::LocallyUnavailable {
                     reason: EligibilityReason::AccountParked,
                     retry_after: None,
+                    ..
                 }
             ))
         ),
@@ -254,6 +256,7 @@ async fn a_model_added_on_a_parked_account_is_refused_after_carry_over() {
                 Some(Error::LocallyUnavailable {
                     reason: EligibilityReason::AccountParked,
                     retry_after: Some(_),
+                    ..
                 })
             ),
             "{label}: the new model is refused while the park is live, got {err:?}",

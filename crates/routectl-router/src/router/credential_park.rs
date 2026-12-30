@@ -13,6 +13,7 @@
 //! half-open release paths never touch the map. Nothing takes the map while
 //! holding a slot.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Instant;
@@ -26,6 +27,7 @@ use crate::runtime_state::{
     AccountCredential, AccountReset, MarkOutcome, RefreshSettlement, SuccessSettlement, Unusable,
     UnusableCause,
 };
+use crate::seat_pool::is_login_account;
 
 /// Every credential account's park and generation, keyed by
 /// [`crate::seat_pool::credential_account`]. Shared whole across a hot-reload,
@@ -73,23 +75,25 @@ fn run_within_success_settle_hook() {
     }
 }
 
-/// The refusal a credential-parked account answers with, its wait read against
-/// `now`, the admission's own instant. A park that has already lapsed refuses
-/// only because its single re-test is in flight, whose outcome decides the
-/// recovery, so its wait is unknown.
-pub(super) fn parked_seat_error(until: Instant, now: Instant) -> Error {
+/// The refusal the credential-parked `account` answers with, its wait read
+/// against `now`, the admission's own instant. A park that has already lapsed
+/// refuses only because its single re-test is in flight, whose outcome
+/// decides the recovery, so its wait is unknown.
+pub(super) fn parked_seat_error(account: Option<&str>, until: Instant, now: Instant) -> Error {
     Error::LocallyUnavailable {
         reason: EligibilityReason::AccountParked,
         retry_after: (until > now).then(|| until.saturating_duration_since(now)),
+        stored_login: is_login_account(account),
     }
 }
 
-/// The refusal an account with an unusable credential answers with. No wait
-/// is known: only a credential change readmits the account.
-pub(super) const fn unusable_seat_error() -> Error {
+/// The refusal `account` answers with while its credential is unusable. No
+/// wait is known: only a credential change readmits the account.
+pub(super) fn unusable_seat_error(account: Option<&str>) -> Error {
     Error::LocallyUnavailable {
         reason: EligibilityReason::CredentialUnusable,
         retry_after: None,
+        stored_login: is_login_account(account),
     }
 }
 
@@ -97,8 +101,13 @@ pub(super) const fn unusable_seat_error() -> Error {
 /// account record says, so it answers the unusable refusal, logged here and
 /// returned for the walk to fold like any other gate refusal.
 #[must_use]
-pub(super) fn refuse_placeholder_seat(provider: &str, model: &str, message: &'static str) -> Error {
-    let refusal = unusable_seat_error();
+pub(super) fn refuse_placeholder_seat(
+    provider: &str,
+    model: &str,
+    account: Option<&str>,
+    message: &'static str,
+) -> Error {
+    let refusal = unusable_seat_error(account);
     log_gate_refusal(
         provider,
         model,
@@ -114,7 +123,8 @@ pub(super) fn refuse_placeholder_seat(provider: &str, model: &str, message: &'st
 /// refusals the reason and the wait fold independently: the reason with the
 /// higher [`EligibilityReason::priority`] names the refusal, and the wait is
 /// the earliest known one, so a refusal with an unknown wait never erases a
-/// known one.
+/// known one. The fold is about a stored login when a refusal with the kept
+/// reason is.
 pub(super) fn merge_gate_refusal(last_err: &mut Option<Error>, refusal: Error) {
     match (last_err.as_ref(), refusal) {
         (None, refusal) => *last_err = Some(refusal),
@@ -122,16 +132,18 @@ pub(super) fn merge_gate_refusal(last_err: &mut Option<Error>, refusal: Error) {
             Some(Error::LocallyUnavailable {
                 reason: held_reason,
                 retry_after: held_wait,
+                stored_login: held_login,
             }),
             Error::LocallyUnavailable {
                 reason,
                 retry_after,
+                stored_login,
             },
         ) => {
-            let reason = if reason.priority() > held_reason.priority() {
-                reason
-            } else {
-                *held_reason
+            let (reason, stored_login) = match reason.priority().cmp(&held_reason.priority()) {
+                Ordering::Greater => (reason, stored_login),
+                Ordering::Equal => (reason, *held_login || stored_login),
+                Ordering::Less => (*held_reason, *held_login),
             };
             let retry_after = match (*held_wait, retry_after) {
                 (Some(held), Some(new)) => Some(held.min(new)),
@@ -140,6 +152,7 @@ pub(super) fn merge_gate_refusal(last_err: &mut Option<Error>, refusal: Error) {
             *last_err = Some(Error::LocallyUnavailable {
                 reason,
                 retry_after,
+                stored_login,
             });
         }
         _ => {}

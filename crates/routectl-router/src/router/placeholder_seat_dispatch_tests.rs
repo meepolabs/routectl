@@ -158,6 +158,7 @@ fn local_refusal(err: Option<&Error>) -> Option<(EligibilityReason, Option<Durat
         Some(Error::LocallyUnavailable {
             reason,
             retry_after,
+            ..
         }) => Some((*reason, *retry_after)),
         _ => None,
     }
@@ -185,6 +186,10 @@ async fn an_all_placeholder_pool_refuses_every_surface_credential_unusable_witho
             Some((EligibilityReason::CredentialUnusable, None)),
             "{surface:?}: {err:?}"
         );
+        assert!(
+            err.as_ref().is_some_and(Error::is_stored_login_failure),
+            "{surface:?}: {err:?}"
+        );
         assert_eq!(meta.attempt_count, 0, "{surface:?}: nothing was attempted");
         assert_eq!(
             meta.served_provider.as_deref(),
@@ -194,6 +199,19 @@ async fn an_all_placeholder_pool_refuses_every_surface_credential_unusable_witho
         assert_eq!(meta.served_model.as_deref(), Some("pooled"), "{surface:?}");
         assert_eq!(meta.fallback_count, 1, "{surface:?}");
         assert_eq!(fx.built.calls.load(Ordering::SeqCst), 0, "{surface:?}");
+    }
+}
+
+#[test]
+fn a_placeholder_refusal_is_about_a_login_only_for_a_login_seat() {
+    for (account, expected) in [
+        (Some("anthropic#seat-a"), true),
+        (Some("#key-entry"), false),
+        (None, false),
+    ] {
+        let refusal = super::refuse_placeholder_seat("p", "m", account, "gate blocked");
+
+        assert_eq!(refusal.is_stored_login_failure(), expected, "{account:?}");
     }
 }
 

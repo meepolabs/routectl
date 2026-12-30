@@ -437,6 +437,7 @@ impl Router {
                     chain_err.merge_refusal(super::credential_park::refuse_placeholder_seat(
                         provider_name,
                         target.nickname.as_deref().unwrap_or(""),
+                        target.account.as_deref(),
                         A::SURFACE.gate_blocked_message(),
                     ));
                     if opts.disable_fallbacks {
@@ -855,7 +856,9 @@ impl Router {
                                 if !marked {
                                     return Err(refresh_err);
                                 }
-                                chain_err.merge_dialed_login(unusable_seat_error());
+                                chain_err.merge_dialed_login(unusable_seat_error(
+                                    target.account.as_deref(),
+                                ));
                                 if opts.disable_fallbacks {
                                     break 'chain;
                                 }
@@ -1207,8 +1210,8 @@ impl Router {
 /// The variants read as not sent are raised while a provider builds the
 /// request, reads its credential or signs. One exception: when a Cloud Code
 /// login's project setup gets an answer it cannot use, or cannot save the
-/// project id it found, it returns `Internal` or `Auth` too. The client's
-/// request was not sent then either, so it is not counted.
+/// project id it found, it returns `Internal` or `StoredLogin` too. The
+/// client's request was not sent then either, so it is not counted.
 ///
 /// Apart from that deadline, `Upstream`, `NormalizeResponse` and `Streaming`
 /// are raised only after a call to the provider was sent or tried, a login's
@@ -1222,6 +1225,7 @@ const fn was_sent(err: &Error) -> bool {
         | Error::UnknownAlias(_)
         | Error::ModelNotLoaded(_)
         | Error::Auth(_)
+        | Error::StoredLogin(_)
         | Error::Credential { .. }
         | Error::Config(_)
         | Error::Internal(_)

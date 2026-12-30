@@ -341,7 +341,7 @@ pub(crate) const fn error_class_of(e: &Error) -> &'static str {
         Error::Validation(..) => "validation",
         Error::LocalRefusal { .. } => "local_refusal",
         Error::LocallyUnavailable { .. } => "locally_unavailable",
-        Error::Auth(_) | Error::Credential { .. } => "auth",
+        Error::Auth(_) | Error::StoredLogin(_) | Error::Credential { .. } => "auth",
         Error::Config(_) => "config",
         Error::Internal(_) => "internal",
         Error::NotImplemented(_, _) => "not_implemented",

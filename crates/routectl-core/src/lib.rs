@@ -89,7 +89,7 @@ pub use context_reduction::{
 };
 pub use converse_errors::strip_converse_errors_prefix;
 pub use eligibility::EligibilityReason;
-pub use error::{Error, Result};
+pub use error::{DOCTOR_HINT, Error, Result};
 pub use failure_class::ReplayAttempt;
 pub use failure_scope::{FailureScope, ScopeRow};
 pub use finish_reason::{finish_reason_word, is_refused_or_cut, nearest_openai_finish_reason};

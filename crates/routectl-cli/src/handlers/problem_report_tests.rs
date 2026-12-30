@@ -30,6 +30,7 @@ const fn variant_of(error: &Error) -> &'static str {
         Error::UnknownAlias(_) => "UnknownAlias",
         Error::ModelNotLoaded(_) => "ModelNotLoaded",
         Error::Auth(_) => "Auth",
+        Error::StoredLogin(_) => "StoredLogin",
         Error::Credential { .. } => "Credential",
         Error::Config(_) => "Config",
         Error::Internal(_) => "Internal",
@@ -65,6 +66,7 @@ fn endings() -> Vec<(&'static str, Error, &'static str, &'static [ProblemKind])>
     let unavailable = Error::LocallyUnavailable {
         reason: EligibilityReason::BreakerOpen,
         retry_after: None,
+        stored_login: false,
     };
     let unsupported = Error::capability_unsupported_everywhere("c", ["lane"]);
     let request = Error::normalize_request("p", "m", reason);
@@ -96,6 +98,7 @@ fn endings() -> Vec<(&'static str, Error, &'static str, &'static [ProblemKind])>
             NEVER,
         ),
         ("Auth", Error::Auth(m()), "auth", NEVER),
+        ("StoredLogin", Error::StoredLogin(m()), "auth", NEVER),
         ("Credential", credential, "auth", NEVER),
         ("Config", Error::Config(m()), "config", NEVER),
         ("Internal", Error::Internal(m()), "internal", ALWAYS),

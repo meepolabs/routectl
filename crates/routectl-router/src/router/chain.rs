@@ -536,6 +536,7 @@ pub(super) const fn empty_pool_error() -> Error {
     Error::LocallyUnavailable {
         reason: EligibilityReason::CredentialUnusable,
         retry_after: None,
+        stored_login: false,
     }
 }
 

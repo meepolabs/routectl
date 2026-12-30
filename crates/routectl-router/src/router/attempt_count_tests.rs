@@ -45,7 +45,7 @@ fn request() -> ChatRequest {
 #[test]
 fn a_call_counts_by_what_its_error_says_about_the_send() {
     type Row = (&'static str, u32, fn() -> Error);
-    let rows: [Row; 22] = [
+    let rows: [Row; 23] = [
         ("an error status", 1, || Error::upstream("p", 500, "down")),
         ("a failed connection", 1, || {
             Error::unreachable("p", "refused")
@@ -73,6 +73,9 @@ fn a_call_counts_by_what_its_error_says_about_the_send() {
         ("a credential that cannot be read", 0, || {
             Error::Auth("gone".into())
         }),
+        ("a stored login that cannot be used", 0, || {
+            Error::StoredLogin("gone".into())
+        }),
         ("a refused refresh token", 0, || Error::Credential {
             detail: "gone".into(),
             reason: UpstreamReason::CredentialInvalid,
@@ -88,6 +91,7 @@ fn a_call_counts_by_what_its_error_says_about_the_send() {
         ("no usable credential", 0, || Error::LocallyUnavailable {
             reason: EligibilityReason::CredentialUnusable,
             retry_after: None,
+            stored_login: true,
         }),
         ("no lane with the capability", 0, || {
             Error::capability_unsupported_everywhere("web_search", Vec::<String>::new())

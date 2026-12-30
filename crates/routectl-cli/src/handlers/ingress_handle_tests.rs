@@ -2683,6 +2683,7 @@ async fn an_all_parked_request_is_never_dialed_and_still_writes_one_row() {
             Error::LocallyUnavailable {
                 reason: routectl_core::EligibilityReason::AccountParked,
                 retry_after: Some(_),
+                ..
             }
         ),
         "{err:?}"

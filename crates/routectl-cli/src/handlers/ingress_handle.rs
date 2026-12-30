@@ -1332,13 +1332,15 @@ fn sanitize_stream_error_for_client(e: &Error) -> String {
         Error::LocallyUnavailable {
             reason,
             retry_after,
+            ..
         } => super::local_unavailable::locally_unavailable_message(
             *reason,
             retry_after.map(super::local_unavailable::retry_after_secs),
         ),
         _ => "upstream stream error".to_string(),
     };
-    super::reason_detail::with_reason_suffix(message, e.upstream_reason())
+    let message = super::reason_detail::with_reason_suffix(message, e.upstream_reason());
+    super::credential_message::with_doctor_hint(message, e)
 }
 
 /// The `error.type` a local refusal carries on both envelopes: the one the
@@ -1432,7 +1434,7 @@ pub(crate) fn map_error(shape: ErrorEnvelopeShape, e: Error) -> Response {
     // HTTP body. Other classes (Upstream, Validation, ...) carry
     // user-actionable detail and stay verbose.
     let public_message: String = match &e {
-        Error::Auth(_) => {
+        Error::Auth(_) | Error::StoredLogin(_) => {
             tracing::error!(error = %e, "auth error suppressed in HTTP response");
             "auth error: server-side credential resolution failed".to_string()
         }
@@ -1591,6 +1593,7 @@ pub(crate) fn map_error(shape: ErrorEnvelopeShape, e: Error) -> Response {
         Error::LocallyUnavailable {
             reason,
             retry_after,
+            ..
         } => {
             let wait_secs = retry_after.map(super::local_unavailable::retry_after_secs);
             tracing::debug!(
@@ -1663,6 +1666,7 @@ pub(crate) fn map_error(shape: ErrorEnvelopeShape, e: Error) -> Response {
     let upstream_param = upstream_error_param(e.parsed_body());
     let public_message =
         super::reason_detail::with_reason_suffix(public_message, e.upstream_reason());
+    let public_message = super::credential_message::with_doctor_hint(public_message, &e);
     error_response(
         shape,
         status,
@@ -1793,7 +1797,7 @@ pub(crate) fn error_status_and_type(e: &Error) -> (StatusCode, &'static str) {
         Error::LocalRefusal { .. } | Error::CapabilityUnsupportedEverywhere { .. } => {
             (StatusCode::BAD_REQUEST, "bad_request")
         }
-        Error::Auth(_) | Error::Credential { .. } => {
+        Error::Auth(_) | Error::StoredLogin(_) | Error::Credential { .. } => {
             (StatusCode::SERVICE_UNAVAILABLE, "auth_error")
         }
         Error::LocallyUnavailable { reason, .. } => {
@@ -2123,6 +2127,10 @@ mod cut_tool_call_e2e_tests;
 #[cfg(test)]
 #[path = "ingress_observation_tests.rs"]
 mod ingress_observation_tests;
+
+#[cfg(test)]
+#[path = "stored_login_error_tests.rs"]
+mod stored_login_error_tests;
 
 #[cfg(test)]
 #[path = "locally_unavailable_envelope_tests.rs"]

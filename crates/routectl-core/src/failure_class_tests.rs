@@ -617,6 +617,7 @@ fn local_credential_variants_are_auth_matched_by_variant() {
     // Arrange: local credential failures with no HTTP status.
     let rows = [
         ("auth", Error::Auth("bad token".into())),
+        ("stored login", Error::StoredLogin("bad token".into())),
         (
             "credential",
             Error::Credential {

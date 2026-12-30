@@ -125,13 +125,13 @@ impl CompositeStore {
     }
 }
 
-/// Build the `Error::Auth` returned when an `oauth://` ref is resolved
+/// Build the `Error::StoredLogin` returned when an `oauth://` ref is resolved
 /// against a CompositeStore whose OAuth arm was dropped at construction
 /// (neither XDG_CONFIG_HOME nor the home folder is an absolute path).
 /// Centralized so the error message stays consistent across `get` / `set` /
 /// `delete` / `on_auth_failure`.
 fn oauth_unavailable_err() -> routectl_core::Error {
-    routectl_core::Error::Auth(
+    routectl_core::Error::StoredLogin(
         "OAuth store unavailable: neither XDG_CONFIG_HOME nor the home folder (HOME, or \
          USERPROFILE on Windows) is an absolute path, so routectl cannot locate \
          `credentials.json`. Use env:// / file:// / literal: refs, or set \
@@ -667,7 +667,7 @@ mod tests {
     /// errored when neither env var was set, which propagated through
     /// `CompositeStore::open_default` and broke binary startup. After the
     /// fix, the OAuth arm is dropped (with a tracing warn) and resolving
-    /// an `oauth://` ref returns a clear `Error::Auth` instead.
+    /// an `oauth://` ref returns a clear `Error::StoredLogin` instead.
     #[tokio::test]
     #[serial_test::serial]
     async fn open_default_succeeds_when_xdg_and_home_unset() {
@@ -689,7 +689,7 @@ mod tests {
         // TODO: Audit that the environment access only happens in single-threaded code.
         unsafe { std::env::remove_var("ROUTECTL_TEST_COMPOSITE_NO_HOME") };
 
-        // oauth:// refs return a clear Error::Auth, not a panic.
+        // oauth:// refs return a clear Error::StoredLogin, not a panic.
         let err = store
             .get(&SecretRef::OAuth {
                 provider: "anthropic".into(),
@@ -702,6 +702,7 @@ mod tests {
             msg.contains("OAuth store unavailable"),
             "expected unavailable-OAuth message, got: {msg}"
         );
+        assert!(err.is_stored_login_failure(), "{err:?}");
     }
 
     /// `list_seats` for an oauth:// ref must route through the OAuth arm

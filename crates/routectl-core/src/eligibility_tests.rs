@@ -75,6 +75,7 @@ fn a_locally_unavailable_error_displays_only_its_token() {
         let err = crate::Error::LocallyUnavailable {
             reason,
             retry_after: Some(std::time::Duration::from_secs(30)),
+            stored_login: false,
         };
 
         assert_eq!(err.to_string(), format!("locally unavailable: {token}"));

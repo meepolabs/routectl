@@ -594,6 +594,7 @@ fn upstream_authored_text_renders_scrubbed_in_every_error_rendering() {
     let upstream_json = Error::upstream("prov", 400, json_body.as_str());
     let streaming = Error::streaming(text.clone());
     let auth = Error::Auth(text.clone());
+    let login = Error::StoredLogin(text.clone());
     let normalize = Error::normalize_response("prov", text.as_str());
 
     let rows = [
@@ -605,6 +606,8 @@ fn upstream_authored_text_renders_scrubbed_in_every_error_rendering() {
         ("streaming debug", format!("{streaming:?}")),
         ("auth display", auth.to_string()),
         ("auth debug", format!("{auth:?}")),
+        ("stored login display", login.to_string()),
+        ("stored login debug", format!("{login:?}")),
         ("normalize response display", normalize.to_string()),
         ("normalize response debug", format!("{normalize:?}")),
         (

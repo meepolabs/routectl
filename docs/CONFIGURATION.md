@@ -2754,6 +2754,11 @@ It is omitted when no recovery time is known (an empty pool, a zero
 A stream whose SSE head already went out ends with one terminal error
 event carrying the same token.
 
+When the refused credential is a stored login, the message ends with
+``run `routectl doctor` to see why``. It does not for an API key, or when
+the token names another reason. When several targets are refused for the
+reason the token names, one stored login among them is enough.
+
 If a target was dialed and failed, its own error is returned instead. An
 upstream 429 is passed through with the upstream's status and error type,
 and its `Retry-After` rounded up to whole seconds and capped at 3600 s. A

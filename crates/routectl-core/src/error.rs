@@ -14,6 +14,10 @@ use crate::{
     StreamFailureKind, UpstreamBody, UpstreamReason, scrub_upstream_text, scrub_upstream_value,
 };
 
+/// What a client-facing message ends with when `routectl doctor` shows the
+/// cause the message itself leaves out.
+pub const DOCTOR_HINT: &str = "run `routectl doctor` to see why";
+
 /// Convenience alias defaulting the error type to [`enum@Error`].
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -31,12 +35,13 @@ const _: () = assert!(std::mem::size_of::<Error>() <= 128);
 /// body; operator detail stays in logs.
 ///
 /// Upstream-authored text (the [`Error::Upstream`] body and the free text
-/// of [`Error::Streaming`], [`Error::Auth`] and [`Error::NormalizeResponse`])
-/// renders through [`crate::scrub_upstream_text`] in both Display and Debug;
-/// the carried fields stay raw for the classifiers that read them. An
-/// `Upstream` body that already ends in `... [truncated]` (a lane's carried
-/// excerpt) is scrubbed through the marker's dots with its ` [truncated]`
-/// set aside, and ends in exactly one marker.
+/// of [`Error::Streaming`], [`Error::Auth`], [`Error::StoredLogin`] and
+/// [`Error::NormalizeResponse`]) renders through
+/// [`crate::scrub_upstream_text`] in both Display and Debug; the carried
+/// fields stay raw for the classifiers that read them. An `Upstream` body
+/// that already ends in `... [truncated]` (a lane's carried excerpt) is
+/// scrubbed through the marker's dots with its ` [truncated]` set aside, and
+/// ends in exactly one marker.
 ///
 /// `Debug` is hand-written (not derived) so the [`Error::Upstream`] `body`
 /// -- which can now carry a request-fault envelope up to
@@ -115,14 +120,21 @@ pub enum Error {
     /// The named model is configured, but its provider could not be built.
     /// Holds the requested name only, never the entry or the reason.
     #[error(
-        "model `{}` is configured but failed to load; run `routectl doctor` to see why",
-        crate::sanitize_for_log(.0)
+        "model `{}` is configured but failed to load; {}",
+        crate::sanitize_for_log(.0),
+        DOCTOR_HINT
     )]
     ModelNotLoaded(String),
 
     /// Authentication failed or credentials were missing.
     #[error("auth: {}", scrub_upstream_text(.0))]
     Auth(String),
+
+    /// A stored login could not be used: it is missing, cannot be read, or
+    /// could not be renewed. Displays and classifies like [`Error::Auth`],
+    /// which carries every credential failure that is not a stored login.
+    #[error("auth: {}", scrub_upstream_text(.0))]
+    StoredLogin(String),
 
     /// A credential is known to be unusable with exact evidence of why, and
     /// no upstream error is left to carry the reason: a terminal OAuth
@@ -241,6 +253,9 @@ pub enum Error {
         reason: EligibilityReason,
         /// Earliest known recovery; `None` when it is unknown.
         retry_after: Option<std::time::Duration>,
+        /// Whether `reason` is about a stored login. `false` for any other
+        /// credential and for a reason that is not about a credential.
+        stored_login: bool,
     },
 
     /// A bare `std::io::Error` carried verbatim.
@@ -257,10 +272,10 @@ pub enum Error {
 /// Hand-written `Debug` for [`enum@Error`]. Identical to the derived form
 /// for every variant and every field EXCEPT [`Error::LocalRefusal`]'s
 /// `detail`, which renders through [`crate::sanitize_detail_for_log`], the
-/// upstream-authored text of [`Error::Streaming`], [`Error::Auth`] and
-/// [`Error::NormalizeResponse`], which renders through
-/// [`crate::scrub_upstream_text`] (as their Display does) or, where the error
-/// carries a [`ReplyDefect`], as that defect instead, and
+/// upstream-authored text of [`Error::Streaming`], [`Error::Auth`],
+/// [`Error::StoredLogin`] and [`Error::NormalizeResponse`], which renders
+/// through [`crate::scrub_upstream_text`] (as their Display does) or, where
+/// the error carries a [`ReplyDefect`], as that defect instead, and
 /// [`Error::Upstream`]'s `body`:
 /// that renders as a `body_excerpt` (capped at [`crate::MAX_LOG_BODY_EXCERPT`]
 /// chars) plus a `body_len` total-byte marker, so a request-fault envelope
@@ -325,6 +340,10 @@ impl fmt::Debug for Error {
                 .debug_tuple("Auth")
                 .field(&scrub_upstream_text(s))
                 .finish(),
+            Self::StoredLogin(s) => f
+                .debug_tuple("StoredLogin")
+                .field(&scrub_upstream_text(s))
+                .finish(),
             Self::Credential {
                 detail,
                 reason,
@@ -364,10 +383,12 @@ impl fmt::Debug for Error {
             Self::LocallyUnavailable {
                 reason,
                 retry_after,
+                stored_login,
             } => f
                 .debug_struct("LocallyUnavailable")
                 .field("reason", &reason.as_str())
                 .field("retry_after", retry_after)
+                .field("stored_login", stored_login)
                 .finish(),
             Self::Io(e) => f.debug_tuple("Io").field(e).finish(),
             Self::Json(e) => f.debug_tuple("Json").field(e).finish(),
@@ -845,6 +866,20 @@ impl Error {
             Self::Upstream { extras, .. } => extras.parsed(),
             _ => None,
         }
+    }
+
+    /// Whether a stored login is the cause of this error, so that
+    /// `routectl doctor` is where to look.
+    pub const fn is_stored_login_failure(&self) -> bool {
+        matches!(
+            self,
+            Self::StoredLogin(_)
+                | Self::Credential { .. }
+                | Self::LocallyUnavailable {
+                    stored_login: true,
+                    ..
+                }
+        )
     }
 
     /// Why routectl refused the request locally: the reason an

@@ -226,7 +226,7 @@ That account is not signed in. The pool keeps working with the others. Run
 **A request fails with status 503 and this message:**
 
 ```
-no eligible target for this request (reason: credential_unusable)
+no eligible target for this request (reason: credential_unusable); run `routectl doctor` to see why
 ```
 
 No account in the pool has a usable login. Run `routectl doctor` and sign in to at least one.

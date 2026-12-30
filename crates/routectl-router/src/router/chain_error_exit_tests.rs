@@ -366,6 +366,7 @@ fn identity(err: &Error) -> String {
         Error::LocallyUnavailable {
             reason,
             retry_after,
+            ..
         } => {
             let wait = if retry_after.is_some() {
                 " with wait"

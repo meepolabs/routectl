@@ -76,7 +76,7 @@ pub mod testing {
 use thiserror::Error;
 
 /// Errors specific to the OAuth subsystem. Bubbles up through
-/// `routectl_core::Error::Auth` at API boundaries, but exposed here
+/// `routectl_core::Error::StoredLogin` at API boundaries, but exposed here
 /// for callers that need to dispatch on cause (e.g. login command
 /// distinguishing "browser failed to open" from "user closed tab").
 #[derive(Debug, Error)]
@@ -166,7 +166,7 @@ pub enum OAuthError {
 
 impl From<OAuthError> for routectl_core::Error {
     fn from(e: OAuthError) -> Self {
-        Self::Auth(e.to_string())
+        Self::StoredLogin(e.to_string())
     }
 }
 

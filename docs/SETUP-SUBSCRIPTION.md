@@ -283,7 +283,7 @@ ran where it could not ask. The login is stored. Add the printed entry to the co
 **A request fails with status 503 and this message:**
 
 ```
-no eligible target for this request (reason: credential_unusable)
+no eligible target for this request (reason: credential_unusable); run `routectl doctor` to see why
 ```
 
 No account in the pool has a usable login. `routectl doctor` says which:

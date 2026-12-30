@@ -74,7 +74,7 @@ fn refresh_error(
             reason,
             parked_until_ms,
         },
-        Error::Auth(detail) => Error::Auth(format!("{detail}; {rerun}")),
+        Error::StoredLogin(detail) => Error::StoredLogin(format!("{detail}; {rerun}")),
         other => other,
     }
 }

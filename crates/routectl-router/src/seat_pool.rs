@@ -251,6 +251,12 @@ pub fn is_entry_account(account: &str) -> bool {
     account.starts_with(SEAT_KEY_SEPARATOR)
 }
 
+/// Whether `account`, a [`credential_account`] result, is a stored login. A
+/// target with no account forwards the client's credential.
+pub fn is_login_account(account: Option<&str>) -> bool {
+    account.is_some_and(|account| !is_entry_account(account))
+}
+
 /// Pinned-seat record for one inbound conversation: which pool MEMBER
 /// (account) the session is pinned to.
 #[derive(Debug, Clone, PartialEq, Eq)]

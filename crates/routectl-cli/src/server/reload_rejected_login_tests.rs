@@ -326,7 +326,9 @@ impl Rig {
                 _ => Answer::Other,
             },
             Err(Error::Upstream { status: 401, .. }) => Answer::UpstreamRejection,
-            Err(Error::Auth(text)) if text.starts_with("oauth refresh") => Answer::RefreshFailure,
+            Err(Error::StoredLogin(text)) if text.starts_with("oauth refresh") => {
+                Answer::RefreshFailure
+            }
             Err(Error::LocallyUnavailable {
                 reason: EligibilityReason::AccountParked,
                 ..

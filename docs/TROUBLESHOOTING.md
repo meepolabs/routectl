@@ -164,12 +164,14 @@ Fix the cause, then wait for the time in the message.
 **No usable credential.**
 
 ```
-auth error: server-side credential resolution failed (reason: credential-invalid)
+auth error: server-side credential resolution failed; run `routectl doctor` to see why
 ```
 
 The status is 503. routectl could not get a working credential for the provider, for example because a
-subscription login has expired. Run `routectl doctor`, then sign in again with `routectl login <provider>`
-if it says so.
+subscription login has expired. The message ends with the words about `routectl doctor` when a stored login is
+the cause: run it, then sign in again with `routectl login <provider>` if it says so. Without those words the
+cause is another credential, such as an environment variable, a key file or AWS signing. A login that fails
+after the reply has started to stream reads `upstream stream error` with the same ending.
 
 **No route for the model name.**
 

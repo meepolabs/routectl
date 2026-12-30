@@ -468,7 +468,7 @@ impl OAuthStore {
         }
 
         // Step 3: actually refresh. Inspect the `OAuthError` variant
-        // BEFORE the blanket `Error::Auth` wrap so a transient failure
+        // BEFORE the blanket `Error::StoredLogin` wrap so a transient failure
         // (network / 5xx / malformed body) arms the per-seat cooldown,
         // while a terminal `RefreshExpired` stays entirely outside the
         // cooldown mechanism (never enters it, never suppressed by it --
@@ -587,7 +587,7 @@ impl RefreshFailure {
         match self {
             Self::Store(err) => Error::from(err),
             Self::Flow(err) => refresh_failure_error(seat, err),
-            Self::Cooldown { remaining } => Error::Auth(format!(
+            Self::Cooldown { remaining } => Error::StoredLogin(format!(
                 "oauth refresh temporarily unavailable for {provider}; \
                  retry after ~{remaining}s"
             )),
@@ -661,7 +661,7 @@ fn is_transient_refresh_error(err: &OAuthError) -> bool {
 /// The error a failed refresh of `seat` surfaces. Only `RefreshExpired` (the
 /// identity provider refused the grant itself) is exact evidence the
 /// credential is dead, so only it carries a reason; every other failure
-/// stays a plain `Error::Auth`, which never parks the seat. The text names
+/// stays an `Error::StoredLogin`, which never parks the seat. The text names
 /// the seat and no rerun: the store cannot know the command that would log
 /// that seat in again.
 fn refresh_failure_error(seat: &str, err: OAuthError) -> Error {
@@ -674,7 +674,7 @@ fn refresh_failure_error(seat: &str, err: OAuthError) -> Error {
             reason: routectl_core::UpstreamReason::CredentialInvalid,
             parked_until_ms: None,
         },
-        err => Error::Auth(format!(
+        err => Error::StoredLogin(format!(
             "oauth refresh failed for {}: {err}",
             seat_description(seat)
         )),

@@ -1095,7 +1095,7 @@ async fn refresh_codex_without_record_reports_not_logged_in() {
         .await
         .expect_err("refresh codex with no record must error");
     match err {
-        routectl_core::Error::Auth(msg) => {
+        routectl_core::Error::StoredLogin(msg) => {
             assert!(
                 !msg.contains("unknown oauth provider"),
                 "codex must be a known provider, not rejected: {msg}"

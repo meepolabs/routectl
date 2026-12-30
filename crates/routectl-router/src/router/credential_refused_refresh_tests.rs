@@ -12,7 +12,7 @@ use routectl_core::{EligibilityReason, Error, UpstreamReason};
 
 use super::super::credential_park_dispatch_tests::{
     Hold, INVALID, RefreshErr, ScriptedProvider, Step, Surface, chain_router, chain_router_with,
-    dispatch, dispatch_err, park_reason, request,
+    dispatch, dispatch_err, oauth_chain_router, park_reason, request,
 };
 use super::super::{AliasValue, Router, RouterOptions};
 use crate::runtime_state::UnusableCause;
@@ -39,6 +39,7 @@ fn is_unusable_refusal(err: Option<&Error>) -> bool {
         Some(Error::LocallyUnavailable {
             reason: EligibilityReason::CredentialUnusable,
             retry_after: None,
+            ..
         })
     )
 }
@@ -108,6 +109,36 @@ async fn a_refused_refresh_on_the_only_seat_answers_credential_unusable() {
 }
 
 #[tokio::test]
+async fn a_refused_refresh_is_about_a_login_only_on_a_login_seat() {
+    for surface in SURFACES {
+        for (is_login, build) in [
+            (true, oauth_chain_router as fn(_, _) -> Router),
+            (false, |primary, sibling| {
+                chain_router(primary, sibling, false)
+            }),
+        ] {
+            // Arrange
+            let primary = refused_seat("p-a", REFUSED);
+            let sibling = ScriptedProvider::new("p-b", &[Step::Ok]);
+            let router = build(primary, sibling);
+            let mut only_primary = request(None, false);
+            only_primary.model = "m-a".into();
+
+            // Act
+            let err = dispatch_err(&router, surface, only_primary).await;
+
+            // Assert
+            assert!(is_unusable_refusal(err.as_ref()), "{surface:?}: {err:?}");
+            assert_eq!(
+                err.is_some_and(|err| err.is_stored_login_failure()),
+                is_login,
+                "{surface:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_refused_refresh_with_fallbacks_disabled_stops_the_walk() {
     // Arrange
     let primary = refused_seat("p-a", REFUSED);
@@ -164,7 +195,7 @@ async fn a_refresh_failure_that_must_not_judge_the_seat_keeps_its_error_and_mark
                         ..
                     })
                 ),
-                _ => matches!(err, Some(Error::Auth(_))),
+                _ => matches!(err, Some(Error::StoredLogin(_))),
             };
             assert!(kept, "{label}: the refresh error is surfaced, got {err:?}");
             assert_eq!(unusable_cause(&router, "m-a"), None, "{label}");

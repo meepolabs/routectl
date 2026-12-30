@@ -382,7 +382,7 @@ fn seat_ref_from_key(provider: &str, seat_key: &str) -> SecretRef {
 fn resolve_error(err: OAuthError, provider: &str, is_default_seat: bool) -> Error {
     match err {
         OAuthError::NotLoggedIn(_) if is_default_seat => {
-            Error::Auth(format!("{err}; run `routectl login {provider}` first"))
+            Error::StoredLogin(format!("{err}; run `routectl login {provider}` first"))
         }
         err => Error::from(err),
     }

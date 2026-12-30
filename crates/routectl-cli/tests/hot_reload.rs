@@ -1465,9 +1465,10 @@ async fn post_message(
 /// capture cannot see -- so the client body is the reliable observable.
 fn is_credential_resolution_failure(status: reqwest::StatusCode, body: &Value) -> bool {
     status == reqwest::StatusCode::SERVICE_UNAVAILABLE
-        && body["error"]["message"]
-            .as_str()
-            .is_some_and(|m| m.contains("server-side credential resolution failed"))
+        && body["error"]["message"].as_str().is_some_and(|m| {
+            m == "auth error: server-side credential resolution failed; \
+                      run `routectl doctor` to see why"
+        })
 }
 
 /// Poll the `oauth://`-backed alias until it is OBSERVABLY degraded

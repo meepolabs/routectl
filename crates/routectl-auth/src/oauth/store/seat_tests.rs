@@ -805,3 +805,57 @@ async fn stored_login_tells_stored_missing_and_unreadable_apart_without_refreshi
     }
     assert_eq!(flow.post_count(), 0, "no token was refreshed");
 }
+
+// ---- failures of a stored login ----
+
+/// Every way a stored login fails a request is typed as one: the login is
+/// missing, its file cannot be read, its renewal failed, or the renewal is
+/// held back after a failure. A refused login keeps its own reason.
+#[tokio::test]
+async fn every_failure_of_a_stored_login_is_typed_as_one() {
+    // Arrange
+    let dir = tempfile::tempdir().unwrap();
+    let empty = OAuthStore::open(dir.path().join("empty.json"))
+        .await
+        .unwrap();
+    let broken_path = dir.path().join("broken.json");
+    write_creds_0600(&broken_path, b"{ not json");
+    let broken = OAuthStore::open_or_degraded(&broken_path).await.unwrap();
+    let expired_store = |name: &str, answer: ScriptedRefresh| {
+        let path = dir.path().join(name);
+        async move {
+            let seed = OAuthStore::open(&path).await.unwrap();
+            seed.write_record("anthropic", rec_at(unix_now() + 10))
+                .await
+                .unwrap();
+            open_with_flow(&path, Arc::new(ScriptedRefreshFlow::new(answer))).await
+        }
+    };
+    let unreachable = expired_store("unreachable.json", ScriptedRefresh::Transient).await;
+    let refused = expired_store("refused.json", ScriptedRefresh::RefreshExpired).await;
+    let rows = [
+        ("missing", &empty),
+        ("unreadable", &broken),
+        ("renewal failed", &unreachable),
+        ("renewal held back", &unreachable),
+        ("refused", &refused),
+    ];
+
+    for (row, store) in rows {
+        let login = oauth_ref("anthropic", None);
+
+        // Act
+        let read = store.get(&login).await.unwrap_err();
+        let renewed = store.on_auth_failure(&login).await.unwrap_err();
+
+        // Assert
+        for err in [read, renewed] {
+            let is_typed = match row {
+                "refused" => matches!(err, routectl_core::Error::Credential { .. }),
+                _ => matches!(err, routectl_core::Error::StoredLogin(_)),
+            };
+            assert!(is_typed, "{row}: {err:?}");
+            assert!(err.is_stored_login_failure(), "{row}: {err:?}");
+        }
+    }
+}

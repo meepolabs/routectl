@@ -15,6 +15,7 @@ const fn refusal(reason: EligibilityReason, secs: Option<u64>) -> Error {
             Some(secs) => Some(Duration::from_secs(secs)),
             None => None,
         },
+        stored_login: false,
     }
 }
 
@@ -24,6 +25,7 @@ fn folded(err: Option<&Error>) -> Option<(EligibilityReason, Option<u64>)> {
         Error::LocallyUnavailable {
             reason,
             retry_after,
+            ..
         } => Some((*reason, retry_after.map(|wait| wait.as_secs()))),
         _ => None,
     }
@@ -86,6 +88,62 @@ fn local_refusals_fold_to_the_top_reason_and_the_earliest_known_wait() {
 
         // Assert
         assert_eq!(folded(last_err.as_ref()), Some((reason, wait)), "{row}");
+    }
+}
+
+/// Whether the folded local refusal is about a stored login.
+fn folded_login(held: Error, new: Error) -> bool {
+    let mut last_err = Some(held);
+    merge_gate_refusal(&mut last_err, new);
+    match last_err {
+        Some(Error::LocallyUnavailable { stored_login, .. }) => stored_login,
+        other => panic!("a local refusal is held, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_fold_is_about_a_login_when_a_refusal_with_the_kept_reason_is() {
+    use EligibilityReason::{AccountParked, BreakerOpen, CredentialUnusable};
+    let of = |reason, stored_login| Error::LocallyUnavailable {
+        reason,
+        retry_after: None,
+        stored_login,
+    };
+    // (row, one refusal, the other, expected), folded in both orders
+    let rows = [
+        (
+            "the kept reason is a login's",
+            (CredentialUnusable, true),
+            (AccountParked, false),
+            true,
+        ),
+        (
+            "the dropped reason is a login's",
+            (CredentialUnusable, false),
+            (AccountParked, true),
+            false,
+        ),
+        (
+            "one of two with the same reason is a login",
+            (AccountParked, true),
+            (AccountParked, false),
+            true,
+        ),
+        (
+            "neither is a login",
+            (AccountParked, false),
+            (BreakerOpen, false),
+            false,
+        ),
+    ];
+    for (row, one, other, expected) in rows {
+        for (order, held, new) in [("in order", one, other), ("reversed", other, one)] {
+            assert_eq!(
+                folded_login(of(held.0, held.1), of(new.0, new.1)),
+                expected,
+                "{row}, {order}"
+            );
+        }
     }
 }
 

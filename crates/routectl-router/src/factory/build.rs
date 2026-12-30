@@ -907,15 +907,16 @@ fn member_secret_ref(plan: &ProviderPlan) -> std::result::Result<SecretRef, Memb
 
 /// Classify a member build failure by the error VARIANT, never its text.
 ///
-/// `Error::Auth` is the credential lane: the store could not produce a usable
-/// credential for the ref after its probe passed. Everything else is a
-/// provider-construction fault (a rejected base URL, an incoherent provider
-/// block, a Codex login with no stored account id).
+/// `Error::Auth`, `Error::StoredLogin` and `Error::Credential` are the
+/// credential lane: the store could not produce a usable credential for the
+/// ref after its probe passed. Everything else is a provider-construction
+/// fault (a rejected base URL, an incoherent provider block, a Codex login
+/// with no stored account id).
 const fn refusal_for_build_error(e: &routectl_core::Error) -> MemberRefusal {
     match e {
-        routectl_core::Error::Auth(_) | routectl_core::Error::Credential { .. } => {
-            MemberRefusal::CredentialUnresolvedAtBuild
-        }
+        routectl_core::Error::Auth(_)
+        | routectl_core::Error::StoredLogin(_)
+        | routectl_core::Error::Credential { .. } => MemberRefusal::CredentialUnresolvedAtBuild,
         _ => MemberRefusal::ProviderBuildFailed,
     }
 }
@@ -1650,7 +1651,13 @@ fn resolved_pool_model(
     let built = seats.iter().find(|seat| !seat.is_placeholder());
     let provider = built
         .and_then(|seat| seat.provider.clone())
-        .unwrap_or_else(super::inert_provider::inert_provider);
+        .unwrap_or_else(|| {
+            super::inert_provider::inert_provider(
+                seats
+                    .iter()
+                    .any(|seat| crate::seat_pool::is_login_account(seat.account())),
+            )
+        });
     let mut resolved = ResolvedModel::new(
         nickname,
         entry.provider.clone(),

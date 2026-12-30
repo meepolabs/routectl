@@ -20,6 +20,7 @@ fn refusal() -> Error {
     Error::LocallyUnavailable {
         reason: EligibilityReason::BreakerOpen,
         retry_after: None,
+        stored_login: false,
     }
 }
 

@@ -23,6 +23,8 @@ use super::reload_failure::ReloadFailure;
 use super::test_support::{drain_usage_writer_strict, isolate_usage_db, never_shutdown};
 
 const WAIT: Duration = Duration::from_secs(10);
+const LOGIN_UNUSABLE: &str = "no eligible target for this request (reason: credential_unusable); \
+                              run `routectl doctor` to see why";
 
 /// Alias `a` -> model `grok` on pool `compat-pool` of two `oauth://test-loopback` seats
 /// whose entries point at `upstream`; alias `c` -> model `claude` on pool
@@ -135,7 +137,7 @@ fn ingresses() -> [(&'static str, Value); 3] {
     ]
 }
 
-/// The status, `Retry-After` and error type of a refusal.
+/// The status, `Retry-After` and error object of a refusal.
 async fn refusal_of(resp: reqwest::Response) -> (u16, Option<String>, Value) {
     let status = resp.status().as_u16();
     let retry_after = resp
@@ -144,7 +146,7 @@ async fn refusal_of(resp: reqwest::Response) -> (u16, Option<String>, Value) {
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
     let body: Value = resp.json().await.unwrap_or(Value::Null);
-    (status, retry_after, body["error"]["type"].clone())
+    (status, retry_after, body["error"].clone())
 }
 
 /// The persisted columns of one request row this suite asserts on.
@@ -212,9 +214,10 @@ async fn an_all_placeholder_daemon_starts_and_refuses_every_ingress_without_dial
         let resp = daemon.post(route, &request_id, &body).await;
 
         // Assert
-        let (status, retry_after, error_type) = refusal_of(resp).await;
-        assert_eq!(status, 503, "{route}: {error_type}");
-        assert_eq!(error_type, "credential_unusable", "{route}");
+        let (status, retry_after, error) = refusal_of(resp).await;
+        assert_eq!(status, 503, "{route}: {error}");
+        assert_eq!(error["type"], "credential_unusable", "{route}");
+        assert_eq!(error["message"], LOGIN_UNUSABLE, "{route}");
         assert_eq!(retry_after, None, "{route}: no recovery time is known");
         let row = usage_row(&usage_db, &request_id).await;
         assert_eq!(row.attempt_count, 0, "{route}");
@@ -236,9 +239,10 @@ async fn an_all_placeholder_daemon_starts_and_refuses_every_ingress_without_dial
     let resp = daemon
         .post("/v1/messages/count_tokens", "placeholder-count", &count)
         .await;
-    let (status, retry_after, error_type) = refusal_of(resp).await;
-    assert_eq!(status, 503, "count_tokens: {error_type}");
-    assert_eq!(error_type, "credential_unusable");
+    let (status, retry_after, error) = refusal_of(resp).await;
+    assert_eq!(status, 503, "count_tokens: {error}");
+    assert_eq!(error["type"], "credential_unusable");
+    assert_eq!(error["message"], LOGIN_UNUSABLE);
     assert_eq!(retry_after, None);
     assert!(
         daemon

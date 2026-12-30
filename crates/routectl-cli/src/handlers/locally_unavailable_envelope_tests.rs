@@ -38,6 +38,7 @@ fn unavailable(reason: EligibilityReason, retry_after: Option<Duration>) -> Erro
     Error::LocallyUnavailable {
         reason,
         retry_after,
+        stored_login: false,
     }
 }
 

@@ -19,12 +19,18 @@ use serde_json::Value;
 /// The `id()` of the inert provider.
 const INERT_PROVIDER_ID: &str = "unusable-pool";
 
-struct InertProvider;
+struct InertProvider {
+    /// Whether a seat this stands in for is a stored login.
+    stored_login: bool,
+}
 
-const fn unusable() -> Error {
-    Error::LocallyUnavailable {
-        reason: EligibilityReason::CredentialUnusable,
-        retry_after: None,
+impl InertProvider {
+    const fn unusable(&self) -> Error {
+        Error::LocallyUnavailable {
+            reason: EligibilityReason::CredentialUnusable,
+            retry_after: None,
+            stored_login: self.stored_login,
+        }
     }
 }
 
@@ -35,23 +41,23 @@ impl Provider for InertProvider {
     }
 
     fn normalize_request(&self, _req: &ChatRequest) -> Result<Value> {
-        Err(unusable())
+        Err(self.unusable())
     }
 
     fn normalize_response(&self, _raw: Value) -> Result<ChatResponse> {
-        Err(unusable())
+        Err(self.unusable())
     }
 
     async fn complete(&self, _req: ChatRequest) -> Result<ChatResponse> {
-        Err(unusable())
+        Err(self.unusable())
     }
 
     async fn stream(&self, _req: ChatRequest) -> Result<BoxStream<'static, Result<ChatChunk>>> {
-        Err(unusable())
+        Err(self.unusable())
     }
 
     async fn count_tokens(&self, _req: ChatRequest) -> Result<TokenCount> {
-        Err(unusable())
+        Err(self.unusable())
     }
 
     async fn probe(&self) -> ProbeOutcome {
@@ -60,8 +66,9 @@ impl Provider for InertProvider {
 }
 
 /// A provider that refuses every call with a local `credential_unusable`.
-pub(super) fn inert_provider() -> Arc<dyn Provider> {
-    Arc::new(InertProvider)
+/// `stored_login` is whether a seat it stands in for is a stored login.
+pub(super) fn inert_provider(stored_login: bool) -> Arc<dyn Provider> {
+    Arc::new(InertProvider { stored_login })
 }
 
 #[cfg(test)]
@@ -70,35 +77,31 @@ mod tests {
 
     #[tokio::test]
     async fn every_dispatch_method_refuses_credential_unusable_without_a_wait() {
-        // Arrange
-        let provider = inert_provider();
-        let is_unusable = |err: Error| {
-            matches!(
-                err,
-                Error::LocallyUnavailable {
+        for is_login in [true, false] {
+            // Arrange
+            let provider = inert_provider(is_login);
+            let req = ChatRequest::default;
+
+            // Act
+            let refusals = [
+                provider.complete(req()).await.unwrap_err(),
+                provider.stream(req()).await.err().unwrap(),
+                provider.count_tokens(req()).await.unwrap_err(),
+                provider.normalize_request(&req()).unwrap_err(),
+            ];
+
+            // Assert
+            for err in refusals {
+                let Error::LocallyUnavailable {
                     reason: EligibilityReason::CredentialUnusable,
                     retry_after: None,
-                }
-            )
-        };
-
-        // Act / Assert
-        assert!(is_unusable(
-            provider.complete(ChatRequest::default()).await.unwrap_err()
-        ));
-        assert!(is_unusable(
-            provider.stream(ChatRequest::default()).await.err().unwrap()
-        ));
-        assert!(is_unusable(
-            provider
-                .count_tokens(ChatRequest::default())
-                .await
-                .unwrap_err()
-        ));
-        assert!(is_unusable(
-            provider
-                .normalize_request(&ChatRequest::default())
-                .unwrap_err()
-        ));
+                    stored_login,
+                } = err
+                else {
+                    panic!("{err:?}");
+                };
+                assert_eq!(stored_login, is_login);
+            }
+        }
     }
 }

@@ -833,13 +833,13 @@ where
 }
 
 /// Map a `bedrock::auth::resolve` failure to a probe outcome. A credential
-/// error (`Error::Auth` or `Error::Credential`) is an auth problem; any other
-/// error is treated as the chain being unreachable. Reason strings are fixed literals so no
-/// profile name, ARN, or SDK detail leaks into an operator-facing
-/// message.
+/// error (`Error::Auth`, `Error::StoredLogin` or `Error::Credential`) is an
+/// auth problem; any other error is treated as the chain being unreachable.
+/// Reason strings are fixed literals so no profile name, ARN, or SDK detail
+/// leaks into an operator-facing message.
 fn probe_outcome_for_resolve_error(err: &Error) -> routectl_core::ProbeOutcome {
     match err {
-        Error::Auth(_) | Error::Credential { .. } => {
+        Error::Auth(_) | Error::StoredLogin(_) | Error::Credential { .. } => {
             routectl_core::ProbeOutcome::AuthFailed("credential resolution failed".into())
         }
         _ => routectl_core::ProbeOutcome::Unreachable("credential chain unavailable".into()),
@@ -1307,10 +1307,10 @@ mod tests {
         );
     }
 
-    /// The resolve-error mapping: a credential error (`Error::Auth` or
-    /// `Error::Credential`) is `AuthFailed`; any other error is
-    /// `Unreachable`. Reason strings carry no profile name, ARN, or SDK
-    /// detail.
+    /// The resolve-error mapping: a credential error (`Error::Auth`,
+    /// `Error::StoredLogin` or `Error::Credential`) is `AuthFailed`; any
+    /// other error is `Unreachable`. Reason strings carry no profile name,
+    /// ARN, or SDK detail.
     #[test]
     fn probe_outcome_maps_resolve_errors() {
         let rows = [
@@ -1319,6 +1319,7 @@ mod tests {
                 Error::Auth("bedrock: failed to load AWS profile `x`: boom".into()),
                 true,
             ),
+            ("stored login", Error::StoredLogin("gone".into()), true),
             (
                 "credential",
                 Error::Credential {

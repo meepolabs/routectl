@@ -48,10 +48,10 @@ fn run_after_admission_hook() {
 }
 
 /// The gate kind and error a credential-unusable refusal answers with.
-const fn unusable_refusal() -> (&'static str, Error) {
+fn unusable_refusal(account: Option<&str>) -> (&'static str, Error) {
     (
         super::credential_park::CREDENTIAL_UNUSABLE_GATE_KIND,
-        super::credential_park::unusable_seat_error(),
+        super::credential_park::unusable_seat_error(account),
     )
 }
 
@@ -199,6 +199,7 @@ impl Router {
                 Error::LocallyUnavailable {
                     reason: EligibilityReason::RateLimited,
                     retry_after: retry_in,
+                    stored_login: false,
                 },
             )),
             GateDecision::CircuitOpen { retry_in } => Some((
@@ -206,13 +207,14 @@ impl Router {
                 Error::LocallyUnavailable {
                     reason: EligibilityReason::BreakerOpen,
                     retry_after: retry_in,
+                    stored_login: false,
                 },
             )),
             GateDecision::CredentialParked { until, .. } => Some((
                 super::credential_park::CREDENTIAL_PARKED_GATE_KIND,
-                super::credential_park::parked_seat_error(until, now),
+                super::credential_park::parked_seat_error(account, until, now),
             )),
-            GateDecision::CredentialUnusable { .. } => Some(unusable_refusal()),
+            GateDecision::CredentialUnusable { .. } => Some(unusable_refusal(account)),
         };
         (refusal, guard)
     }
@@ -238,7 +240,7 @@ impl Router {
             .entry(account.to_string())
             .or_default();
         if record.unusable().is_some() {
-            return (Some(unusable_refusal()), record.generation());
+            return (Some(unusable_refusal(Some(account))), record.generation());
         }
         let refusal = record
             .park()
@@ -246,7 +248,7 @@ impl Router {
             .map(|park| {
                 (
                     super::credential_park::CREDENTIAL_PARKED_GATE_KIND,
-                    super::credential_park::parked_seat_error(park.until, now),
+                    super::credential_park::parked_seat_error(Some(account), park.until, now),
                 )
             });
         (refusal, record.generation())

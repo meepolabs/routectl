@@ -420,6 +420,7 @@ async fn an_open_breaker_on_the_first_seat_ends_the_count_as_breaker_open_withou
     let Error::LocallyUnavailable {
         reason: routectl_core::EligibilityReason::BreakerOpen,
         retry_after: Some(wait),
+        ..
     } = err
     else {
         panic!("an open first-seat breaker must end the count as breaker_open; got {err:?}");

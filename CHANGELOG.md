@@ -162,6 +162,12 @@ standalone release tags; their changes are folded into the 0.4.0 and
   (still schema 1). When several models of one provider entry failed, the line at the top gives their number with the
   reason in brackets, as in `codex-one: 4 models failed to load (this login is not stored)`, and leaves their names to
   the item.
+- **An error caused by a stored login says where to look.** When a login is missing, cannot be read or renewed, was
+  refused, or is set aside, the error your harness shows now ends with ``run `routectl doctor` to see why``, whole and
+  streamed, for Chat, Messages and Responses clients and for token counts. The status, the error type and the code are
+  unchanged. An error from an API key, an environment variable, a key file or AWS signing does not carry the words, and
+  neither does a provider's own 401. Breaking for Rust users: `Error` has a new variant `StoredLogin`, and
+  `Error::LocallyUnavailable` a new field `stored_login`.
 - **Requests routectl did not send to a provider no longer count as errors.** These are the ones it held back (a rate
   limit, an open circuit, an unusable login), refused, for instance because no format could carry them, or could not
   prepare. They have a count of their own, "not sent", in red under the Requests figure on Now and Traffic, under the

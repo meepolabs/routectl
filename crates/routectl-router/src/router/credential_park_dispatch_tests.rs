@@ -31,7 +31,7 @@ pub(super) enum Step {
 }
 
 /// The reason an auth refresh fails with: `Some` is a terminal refresh
-/// (`Error::Credential`), `None` any other refresh failure (`Error::Auth`).
+/// (`Error::Credential`), `None` any other refresh failure (`Error::StoredLogin`).
 pub(super) type RefreshErr = Option<UpstreamReason>;
 
 #[derive(Clone, Copy, Debug)]
@@ -195,7 +195,10 @@ impl Provider for ScriptedProvider {
                 reason,
                 parked_until_ms: None,
             }),
-            Some(None) => Err(Error::Auth(format!("oauth refresh failed for {}", self.id))),
+            Some(None) => Err(Error::StoredLogin(format!(
+                "oauth refresh failed for {}",
+                self.id
+            ))),
             None => Ok(()),
         }
     }
@@ -695,6 +698,7 @@ async fn every_seat_parked_fails_fast_as_account_parked_with_the_earliest_wait()
             let Some(Error::LocallyUnavailable {
                 reason: EligibilityReason::AccountParked,
                 retry_after: Some(wait),
+                ..
             }) = err
             else {
                 panic!("{label}: expected an all-parked local refusal, got {err:?}");
@@ -838,6 +842,7 @@ async fn local_gate_refusals_fold_to_the_top_reason_and_earliest_known_wait() {
             let Some(Error::LocallyUnavailable {
                 reason,
                 retry_after,
+                ..
             }) = err
             else {
                 panic!("{label}: expected a local refusal, got {err:?}");
@@ -866,7 +871,8 @@ fn a_held_credential_error_without_a_park_deadline_outranks_a_parked_seat() {
     };
     let mut last_err = Some(dialed);
     let now = Instant::now();
-    let parked = super::credential_park::parked_seat_error(now + CREDENTIAL_PARK_BACKSTOP, now);
+    let parked =
+        super::credential_park::parked_seat_error(None, now + CREDENTIAL_PARK_BACKSTOP, now);
 
     // Act
     super::credential_park::merge_gate_refusal(&mut last_err, parked);

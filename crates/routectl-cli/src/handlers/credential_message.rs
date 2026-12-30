@@ -1,11 +1,22 @@
 //! The client-facing message for a local credential error
-//! ([`routectl_core::Error::Credential`]). Fixed text plus the reason token
-//! and, when every seat is parked, the remaining wait: never the provider id
-//! or the OAuth detail, which name routing topology and operator guidance.
+//! ([`routectl_core::Error::Credential`]), and the ending every message about
+//! a stored login gets. Fixed text plus the reason token and, when every seat
+//! is parked, the remaining wait: never the provider id or the OAuth detail,
+//! which name routing topology and operator guidance.
 
-use routectl_core::UpstreamReason;
+use routectl_core::{DOCTOR_HINT, Error, UpstreamReason};
 
 const LEAD: &str = "auth error: server-side credential resolution failed";
+
+/// The client `message` for `err`, ending with [`DOCTOR_HINT`] when a stored
+/// login is the cause.
+pub fn with_doctor_hint(message: String, err: &Error) -> String {
+    if err.is_stored_login_failure() {
+        format!("{message}; {DOCTOR_HINT}")
+    } else {
+        message
+    }
+}
 
 /// The message for a credential error carrying `reason`, parked until
 /// `parked_until_ms` (epoch ms) when every reachable seat is parked.

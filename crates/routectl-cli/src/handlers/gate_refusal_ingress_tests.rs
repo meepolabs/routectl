@@ -197,6 +197,7 @@ fn rendering_a_local_refusal_logs_debug_never_warn() {
     let refusal = || Error::LocallyUnavailable {
         reason: EligibilityReason::BreakerOpen,
         retry_after: Some(Duration::from_secs(30)),
+        stored_login: false,
     };
 
     // Act

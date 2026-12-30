@@ -2290,6 +2290,11 @@ mod member_refusal_tests {
                 MemberRefusal::CredentialUnresolvedAtBuild,
             ),
             (
+                "stored login",
+                Error::StoredLogin("not logged in".into()),
+                MemberRefusal::CredentialUnresolvedAtBuild,
+            ),
+            (
                 "credential",
                 Error::Credential {
                     detail: "refresh token expired".into(),
