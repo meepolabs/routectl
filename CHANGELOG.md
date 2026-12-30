@@ -145,12 +145,13 @@ standalone release tags; their changes are folded into the 0.4.0 and
   limit, an open circuit, an unusable login), refused, for instance because no format could carry them, or could not
   prepare. They have a count of their own, "not sent", in red under the Requests figure on Now and Traffic, under the
   table of `routectl usage`, and as `not_sent_total` in `/status/usage` (schema 9) and `/status/query` (schema 8). A
-  request that was sent and then failed is still an error. **Error rates of past days can drop**, because they are read
-  from the same recorded requests; a request that an older version refused itself and recorded as failed stays an error.
-  Now says "no errors" only when every request was sent. An opened Traffic row lists the disconnected, cancelled and
-  not sent requests under "Not in error rate", and no longer shows an error class for a request that was not sent. In
-  the Alias chain, "not dispatched" now reads "no provider recorded"; the field `not_dispatched` keeps its name. Wire
-  Watch marks such requests `request-not-sent`. For Rust users: `AggRow` and `QueryMetrics` gain `not_sent_total`.
+  request that was sent and then failed is still an error. **Error rates of past days can drop**, because they are
+  read from the same recorded requests; a request that an older version refused itself and recorded as failed stays an
+  error. Now says "no errors" only when every request was sent. An opened Traffic row lists the disconnected,
+  cancelled and not sent requests under "Not in error rate", and no longer shows an error class for a request that was
+  not sent. On Now and in an opened row, "not sent" explains itself on hover and on keyboard focus. In the Alias
+  chain, "not dispatched" now reads "no provider recorded"; the field `not_dispatched` keeps its name. Wire Watch
+  marks such requests `request-not-sent`. For Rust users: `AggRow` and `QueryMetrics` gain `not_sent_total`.
 - **Commit checks that compile run only where they count.** The clippy, lean-build and rustdoc commit hooks are skipped
   on a `wt-*` branch and for a commit that only adds or edits `*.md` in the repo root or under `docs/`, and each prints
   a line saying so. The pre-push gate now also tests the reduced-feature lanes, as CI does. See "When the compiling
