@@ -74,7 +74,7 @@ pub(super) fn alias_shares(
 
 /// `requests` split over `steps`: each served model counts toward the first
 /// step whose expansion names it, a served model no step names counts off
-/// the chain, and the requests no model served are the remainder.
+/// the chain, and the requests with no provider recorded are the remainder.
 fn split(steps: &[AliasStep], requests: i64, by_model: &BTreeMap<String, i64>) -> AliasShares {
     let mut claimed: BTreeSet<&str> = BTreeSet::new();
     let shares: Vec<StepShare> = steps

@@ -8660,8 +8660,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   provenance tokens `override`/`learned`, signal-tier
   tokens) plus the `unavailable` reason codes
   (`no_data`/`schema_mismatch`/`db_busy`/`db_unavailable`/`config_unavailable`/`doctor_unavailable`/`no_config_path`/`query_timeout`)
-- `src/handlers/status/query.rs` -- `QUERY /status/query` (schema_version 7;
-  at 7 `fallback_served` counts only requests that succeeded at a later chain
+- `src/handlers/status/query.rs` -- `QUERY /status/query` (schema_version 8;
+  at 8 `errors` and `errors_by_class` leave out the requests never sent to a
+  provider, counted in `not_sent_total`; at 7 `fallback_served` counts only requests that succeeded at a later chain
   position, a `seat` group's label follows the credential evidence recorded with
   each request, `cache_hit_pct` is over the requests that reported a cache read,
   and `cost_usd` is the estimate for configured-credential requests alone;
@@ -8807,13 +8808,14 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `guard_panel`'s blocking worker, runs
   `aggregate`/`errors_by_class`/`window_observation` over the
   `window_bounds` window, and maps to the aggregates-only `UsagePanel` DTO
-  (schema_version 8: 7 dropped the `would_trim` block, 8 the per-seat `quota`
-  list, which `/status/accounts` now covers; per-`(alias,provider,model,upstream)` rollups, each with
+  (schema_version 9: 7 dropped the `would_trim` block, 8 the per-seat `quota`
+  list, which `/status/accounts` now covers, 9 moved the requests never sent
+  out of `errors` into `not_sent_total`; per-`(alias,provider,model,upstream)` rollups, each with
   the both-era `cache_write_tokens` / `cache_write_present`, + windowed
   totals + the window's `observation`
   block with its walk counts; per-group and totals
   `errors_by_class` failure-class breakdown, `client_disconnect_total` +
-  `cancelled_total` +
+  `cancelled_total` + `not_sent_total` +
   reporting-only `cache_read_present` denominator; NEVER request
   rows/ids/bodies/prompts). The ledger reads group at a FINER grain than the
   panel reports (they carry each row's persisted `provider_kind` so cost is
@@ -9428,7 +9430,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   only repaints the scope strip). Renders the scope strip and the group-by
   picker outside the section boundary, then one sortable expandable table
   (`traffic-groups`) with a row per group with requests in the range
-  (`groupName`, a client in words): requests over the ones that ended early
+  (`groupName`, a client in words): requests over the ones the error rate leaves out
   (`requestsFigure`), estimated cost (the one figure, its sort key the shown
   figure), error rate (`errorRate`: errors over successes plus errors, null
   with neither), input, output, cache read (`cacheReadTokens`: the
@@ -9437,8 +9439,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   An opened row is the shared detail panel: `trafficPairs` (`timingPairs`:
   one pair per observed p50 / p90 / p99 of TTFT and of latency, latency over
   every request per `LATENCY_POPULATION`; the cache write's
-  unknown-lifetime share when any), then the errors by class, the "Ended early"
-  block (`endedEarlyBlock`: disconnected and cancelled counts from
+  unknown-lifetime share when any), then the errors by class, the "Not in error
+  rate" block (`endedEarlyBlock`: disconnected, cancelled and not sent counts from
   `earlyEndings`, which the lines under Requests here and on Now
   read too, through `earlyEndingLines`), the alias chain
   block, the "Cost by credential" block (`costSourcesBlock`: dollars per

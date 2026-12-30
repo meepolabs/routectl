@@ -141,6 +141,16 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Changed
 
+- **Requests routectl did not send to a provider no longer count as errors.** These are the ones it held back (a rate
+  limit, an open circuit, an unusable login), refused, for instance because no format could carry them, or could not
+  prepare. They have a count of their own, "not sent", in red under the Requests figure on Now and Traffic, under the
+  table of `routectl usage`, and as `not_sent_total` in `/status/usage` (schema 9) and `/status/query` (schema 8). A
+  request that was sent and then failed is still an error. **Error rates of past days can drop**, because they are read
+  from the same recorded requests; a request that an older version refused itself and recorded as failed stays an error.
+  Now says "no errors" only when every request was sent. An opened Traffic row lists the disconnected, cancelled and
+  not sent requests under "Not in error rate", and no longer shows an error class for a request that was not sent. In
+  the Alias chain, "not dispatched" now reads "no provider recorded"; the field `not_dispatched` keeps its name. Wire
+  Watch marks such requests `request-not-sent`. For Rust users: `AggRow` and `QueryMetrics` gain `not_sent_total`.
 - **Commit checks that compile run only where they count.** The clippy, lean-build and rustdoc commit hooks are skipped
   on a `wt-*` branch and for a commit that only adds or edits `*.md` in the repo root or under `docs/`, and each prints
   a line saying so. The pre-push gate now also tests the reduced-feature lanes, as CI does. See "When the compiling
@@ -183,7 +193,7 @@ standalone release tags; their changes are folded into the 0.4.0 and
   to `attempt_count` in the usage database and in the `request finished` log line, or to `attempts` in the `walk summary`
   line. A failed connection and a timeout still count. A request for which nothing was sent to any provider is now
   recorded as `gate_blocked` with 0 attempts, not as `upstream_error`; `error_class` and `resolved_class` still name the
-  cause. `routectl usage` and the dashboard still count it as an error, but no longer say which credential it was
+  cause. `routectl usage` and the dashboard count it as not sent (see above) and no longer say which credential it was
   served with: a request on an API key then shows under `(unattributed)` when grouped by seat, and no longer on that
   key's account in the Accounts tab. Requests already recorded stay as they are. For Rust users,
   `DispatchMeta::attempt_count` follows the same rule.
@@ -488,7 +498,7 @@ standalone release tags; their changes are folded into the 0.4.0 and
 - **The dashboard's error rate leaves out cancelled and disconnected requests.** Traffic's Error rate is now
   errors divided by successes plus errors, where it used to divide by every request, so cancellations and
   client disconnects no longer lower it. A group with neither a success nor an error reads `-` instead of
-  `0%` and sorts last. An opened row lists the two counts under "Ended early", and Requests still counts
+  `0%` and sorts last. An opened row lists the two counts, and Requests still counts
   every request. On the Now tab, the line under Requests says "no errors" only when something succeeded, and is
   left out when nothing succeeded or failed.
 - **The dashboard's Now tab tells an unreported cache read from a zero.** When no request in the range reported
