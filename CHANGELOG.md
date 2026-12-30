@@ -126,6 +126,14 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Changed
 
+- **Anthropic's own tools from a Chat or Responses client no longer reach Claude.** A tool such as `bash_20250124` that
+  such a client declares is left out on `anthropic-messages` targets, Bedrock Mantle included, and on Bedrock Invoke, as
+  Bedrock Converse already did. It used to be sent as written. Requests from Messages clients are unchanged, and a web
+  search that routectl converts for Claude is still sent.
+- **For Rust users: a whole Responses reply lists its message items.** `ResponsesEnvelope::message_items` names each
+  item with its id and parts, and `message_part` is no longer set on such a reply. In `ResponsesItemMembers`, the
+  members of a message item without an id, with a repeated one, or with one over 256 bytes are in `message_by_ordinal`;
+  `message_members` reads both.
 - **Breaking: a key that does not exist in `[retry]` is refused.** Such a key used to load and leave the default in
   effect; every other table with a fixed set of keys already refused one. The refusal names the table and, when the key
   is made of lower-case letters and `_` (at most 40 characters), the key, never the value. It applies at startup and to
@@ -625,6 +633,39 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Fixed
 
+- **A cut, filtered or refused reply reaches a Responses client as unfinished.** From every provider format, the reply
+  has the status `incomplete` with its reason, and a stream ends with `response.incomplete`. The reason is
+  `max_output_tokens` for a reply cut at the token limit or the context window, `content_filter` for a filtered one, and
+  `refusal` for one Claude refused. Streams used to end with `response.completed`, and a refusal, an exceeded context
+  window or a Bedrock filter read as completed. `refusal` is routectl's own reason, not one of OpenAI's: by its source
+  code, Codex sends a turn that ends with `content_filter` again, and a refused one would be refused again. This was
+  read in the source, not run. A streamed reply that ends with a reason but without any content is still an error for
+  every client. Chat and Messages clients see no change.
+- **A Responses client of a Responses provider gets the reply's sources and message items back.** `annotations` arrived
+  as an empty list, whole and in a stream's closing events, and several message items of a whole reply were joined into
+  one. Each item now keeps its id, its parts and their `annotations`, whole and streamed. Text parts of one item are no
+  longer joined, and live annotation events name the part the client has. Empty text parts are left out of an answer
+  that is text alone. The next request sends the items and parts back as separate turns or text blocks. Messages and
+  Chat clients see no change.
+- **A refused member of a Responses client's past replies no longer fails every later turn.** When a provider refuses a
+  member of a message or of its text, such as `annotations`, routectl leaves it out, asks again once, and remembers the
+  refusal. The item keeps its place, role and text. A refused value inside a member, and a member of a function call or
+  a reasoning item, still reach the client as an error.
+- **`Unknown parameter: '<name>'.` is read like `Unsupported parameter`,** on `openai-chat` and `openai-responses`. The
+  refused field or `payload_extras` setting is left out, the request is sent again once, and later requests go out
+  without it. A client's unknown field used to fail every turn, and a refused `none` for thinking cost an extra call on
+  every one. A one-call-at-a-time choice sent to `openai-chat` is dropped the same way and reported as lost on each
+  request. A refused effort level on `openai-chat` still reaches the client.
+- **A refused member the client added no longer costs its web search.** A refused member of the search tool itself, or
+  the search limit routectl writes for it, leads to a retry without the search instead of an error. A refused field of
+  another tool can cost one more call before the same error.
+- **Tools only another vendor defines are not sent to Claude.** A Chat or Responses client's `file_search`,
+  `local_shell` or other tool that is not a function is left out on `anthropic-messages` targets, Bedrock Mantle
+  included, and on Bedrock Invoke. A `tool_choice` that needs such a tool becomes `auto`, or is not sent when no tool is
+  left. Each request counts once as `builtin_tool_unrepresentable` and logs one warning, which says where such a tool
+  can be sent.
+- **A computer tool that was not sent no longer changes what routectl remembers about it.** A success without the tool
+  could lift a remembered refusal of `computer_use`.
 - **An assistant turn with nothing left for Claude is left out.** A turn that held only reasoning a Claude provider is
   not sent, such as a Responses client's own reasoning item, went out as one empty text block, which Claude refuses.
   This covers the Claude API with a key or a login, Bedrock Mantle and Bedrock Invoke. Two cases still go out as before:
