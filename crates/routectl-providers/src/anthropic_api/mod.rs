@@ -306,7 +306,8 @@ impl Provider for AnthropicApiProvider {
         // Cloak the outgoing body on the OAuth anthropic-api surface:
         // always strip the billing block; for a non-CC client also reduce
         // `system` to the identity line only (relocating the client system
-        // into the first user message) and mint the metadata user_id. Also
+        // into the first user message) and mint the metadata user_id, and for
+        // a CC client whose `system` has no identity line add it. Also
         // normalize the client's tool names to the `mcp__` prefix. Runs
         // after normalize_request and before serialize/resign. The returned
         // reverse map restores the client's original tool names on the
@@ -594,7 +595,7 @@ impl Provider for AnthropicApiProvider {
 
         // See complete(): cloak the OAuth anthropic-api body before
         // serialize/resign (billing strip always; identity + metadata for
-        // a non-CC client; mcp_ tool-name normalization). The reverse map
+        // a non-CC client; a missing identity line for a CC one; mcp_ tool-name normalization). The reverse map
         // is threaded into SseState so streamed tool_use names are
         // restored to the client's originals.
         let cloak_result = self.cloak_body(&mut body, &req, Some(&origins))?;
@@ -1403,6 +1404,11 @@ mod cloak_refusal_tests;
 #[cfg(test)]
 #[path = "mod_wire_tap_tests.rs"]
 mod wire_tap_tests;
+
+// The identity line in `system` on the login lane, as the upstream gets it.
+#[cfg(test)]
+#[path = "mod_identity_line_tests.rs"]
+mod identity_line_tests;
 
 // A called tool reaches the client under the name the client declared.
 #[cfg(test)]

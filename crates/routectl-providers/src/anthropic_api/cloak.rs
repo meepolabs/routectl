@@ -12,9 +12,11 @@
 //! a `<system-reminder>` block (a synthetic leading user message when the
 //! history holds none) (so client behavior is preserved without the
 //! client fingerprint reaching the subscription classifier), and a
-//! corpus-shaped metadata `user_id` is minted. The billing/attribution
-//! block is always stripped (CC or not) so the client fingerprint never
-//! reaches the upstream.
+//! corpus-shaped metadata `user_id` is minted. A Claude Code request whose
+//! `system` has no identity line gets the interactive one as its first
+//! block and is otherwise left as sent. The billing/attribution block is
+//! always stripped (CC or not) so the client fingerprint never reaches the
+//! upstream.
 //!
 //! Shapes here are fixed from empirical capture against the live endpoint;
 //! do not redesign them.
@@ -36,14 +38,14 @@ mod tool_sort;
 use billing::strip_billing_block;
 pub use identity::RelocationRefusal;
 pub(super) use identity::{Landed, LandedChange};
-use identity::{mint_metadata_user_id, relocate_client_system};
+use identity::{add_missing_identity_line, mint_metadata_user_id, relocate_client_system};
 use tool_rename::normalize_tool_names_to_mcp;
 use tool_sort::sort_custom_tools_by_name;
 
 #[cfg(test)]
 use billing::BILLING_PREFIX;
 #[cfg(test)]
-use identity::INTERACTIVE_IDENTITY_LINE;
+use identity::{INTERACTIVE_IDENTITY_LINE, RECOGNIZED_IDENTITY_LINES};
 pub(super) use identity::{SYSTEM_REMINDER_CLOSE, SYSTEM_REMINDER_OPEN};
 
 /// Operator-facing cloak mode. Selects how aggressively the OAuth-egress
@@ -273,7 +275,9 @@ impl CloakPolicyTally {
 /// is removed from the array -- is relocated as a `<system-reminder>` block
 /// followed by any carried image/document blocks (unless `strict_mode` drops
 /// it): the system prompt into the first user message, and each later turn
-/// into the user message beside it. A metadata `user_id` is minted.
+/// into the user message beside it. A metadata `user_id` is minted. A genuine
+/// CC client's `system` gets the interactive identity line as its first block
+/// when none of its blocks starts with a recognized line.
 ///
 /// Errors with [`CloakRefusal::Relocation`] when the relocation has nowhere
 /// legal to land (see `relocate_client_system`). The refusal is returned
@@ -328,6 +332,8 @@ pub fn cloak_oauth_egress(
         );
         mint_metadata_user_id(body, identity);
         wire_edits::declare_cloak_user_id(tap, before.as_ref(), body);
+    } else if add_missing_identity_line(body) {
+        wire_edits::declare_cloak_identity_line(tap, before.as_ref(), body);
     }
     let names_before = wire_edits::ToolNames::capture(tap, body);
     let tool_reverse = normalize_tool_names_to_mcp(body);

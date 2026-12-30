@@ -66,7 +66,10 @@ pub struct DiffOutcome {
 /// shift without findings. A Remove explains `missing`, an Add `added`, a
 /// Rewrite `changed`; a Relocate explains `moved`, and the `missing` or
 /// `added` at its path together with the equal value at the other end of a
-/// move across parents.
+/// move across parents. An array sent where the input holds nothing (no
+/// value, null or a blank string) is one difference at its own path, unless
+/// an Add names one of its elements by index: then it is walked as an array
+/// that started empty, and each element no edit names is reported.
 ///
 /// TRANSLATION: `input` is the canonical top-level `provider_extras`
 /// object; each of its keys present neither at the top level of `output`
@@ -190,6 +193,8 @@ struct Register<'e> {
     concrete: HashMap<&'e str, Kinds>,
     wildcards: [Vec<&'e DeclaredEdit>; MAX_WIRE_PATH_DEPTH + 1],
     scalar_concrete: HashSet<&'e str>,
+    /// The arrays an Add names an element of by index, wildcards excluded.
+    extended_arrays: HashSet<&'e str>,
     scalar_wildcards: [Vec<&'e DeclaredEdit>; MAX_WIRE_PATH_DEPTH + 1],
 }
 
@@ -203,6 +208,11 @@ impl<'e> Register<'e> {
             } else if is_concrete_pattern(pattern) {
                 let kinds = register.concrete.entry(pattern).or_default();
                 *kinds = kinds.with(edit.kind());
+                if edit.kind() == EditKind::Add
+                    && let Some(array) = array_of_element(pattern)
+                {
+                    register.extended_arrays.insert(array);
+                }
             } else if let Some(bucket) = register.wildcards.get_mut(pattern_depth(pattern)) {
                 bucket.push(edit);
             }
@@ -225,6 +235,23 @@ impl<'e> Register<'e> {
 
     fn is_empty(&self) -> bool {
         self.concrete.is_empty() && self.wildcards.iter().all(Vec::is_empty)
+    }
+}
+
+/// The array a concrete pattern names an element of. No key renders as
+/// digits, so a last segment of digits is an index.
+fn array_of_element(pattern: &str) -> Option<&str> {
+    let (array, element) = pattern.rsplit_once('/')?;
+    let is_index = !element.is_empty() && element.bytes().all(|b| b.is_ascii_digit());
+    is_index.then_some(array)
+}
+
+/// True for an input value that holds nothing: null or a blank string.
+fn holds_nothing(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::String(text) => text.trim().is_empty(),
+        _ => false,
     }
 }
 
@@ -403,6 +430,20 @@ impl<'v, 'e> Walker<'v, 'e> {
         })
     }
 
+    /// True when `output`, found at `path` where the input holds nothing, is
+    /// to be walked element by element: an Add names one of its elements and
+    /// no edit accounts for the array itself.
+    fn is_extended(&mut self, output: &[Value], path: &WirePath, class: PathClass) -> bool {
+        if self.register.extended_arrays.is_empty()
+            || output.is_empty()
+            || path.is_coarsened()
+            || !self.register.extended_arrays.contains(path.as_str())
+        {
+            return false;
+        }
+        matches!(self.explanation(path, class), Some(Explanation::Undeclared))
+    }
+
     fn record(&mut self, path: WirePath, class: PathClass, value: Option<&'v Value>) {
         if !self.charge() {
             return;
@@ -435,6 +476,13 @@ impl<'v, 'e> Walker<'v, 'e> {
                 if scalar_input && self.scalar_rewrite_declared(path) != Some(false) {
                     return;
                 }
+                if let Value::Array(added) = output
+                    && holds_nothing(input)
+                    && self.is_extended(added, path, PathClass::Changed)
+                {
+                    self.compare_arrays(&[], added, path, depth);
+                    return;
+                }
                 self.record(path.clone(), PathClass::Changed, None);
             }
         }
@@ -461,9 +509,19 @@ impl<'v, 'e> Walker<'v, 'e> {
             if self.truncated {
                 return;
             }
-            if !input.contains_key(key) {
-                self.record(path.child(key), PathClass::Added, Some(value));
+            if input.contains_key(key) {
+                continue;
             }
+            let child = path.child(key);
+            if let Value::Array(added) = value
+                && self.is_extended(added, &child, PathClass::Added)
+            {
+                if self.enter(depth + 1) {
+                    self.compare_arrays(&[], added, &child, depth + 1);
+                }
+                continue;
+            }
+            self.record(child, PathClass::Added, Some(value));
         }
     }
 

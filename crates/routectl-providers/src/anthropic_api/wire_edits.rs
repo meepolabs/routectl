@@ -400,6 +400,27 @@ pub(super) fn declare_cloak_billing_strip(tap: Option<&WireTap>, before: Option<
     }
 }
 
+/// Declare the identity line added ahead of the client's `system`: a block
+/// added at the head of the array, or, for a client string, the string
+/// replaced by an array. The string's replacement is declared only when its
+/// text is the block after the line.
+pub(super) fn declare_cloak_identity_line(
+    tap: Option<&WireTap>,
+    before: Option<&CloakView>,
+    body: &Value,
+) {
+    let Some(before) = before else {
+        return;
+    };
+    let Some(text) = before.system_text.as_deref() else {
+        declare(tap, EditSite::Cloak, "/system/0", EditKind::Add);
+        return;
+    };
+    if body.pointer("/system/1/text").and_then(Value::as_str) == Some(text) {
+        declare_scalar_rewrite(tap, EditSite::Cloak, "/system");
+    }
+}
+
 /// Declare the client-system relocation: the `system` array replaced by the
 /// identity line, the `role: "system"` turns removed, and the relocated
 /// blocks in each user message they `landed` in, or in a synthetic leading

@@ -7055,6 +7055,13 @@ Any other credential (an `env://` or `file://` bearer included) or any
 other host gets none of it, and only what you set explicitly in
 `header_extras` or `user_agent` is sent.
 
+Unless `cloak_mode = "never"` is set, every request on such an entry goes
+out with a Claude Code identity line in `system`. A request from Claude Code
+that already has one, at the start of any `system` block, keeps its `system`
+as sent. One without it gets "You are Claude Code, Anthropic's official CLI
+for Claude." as its first `system` block, with no cache marker, and its own
+content follows unchanged. A token count includes the added line.
+
 The offered entry needs nothing more for that identity. Do not add a
 `user_agent` or a `header_extras` table to get it: those two keys are
 overrides, and each replaces the built-in value it names. The one optional

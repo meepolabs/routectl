@@ -1847,10 +1847,11 @@ fn cloak_body_non_cc_stamps_identity_and_metadata_and_strips_billing() {
 }
 
 /// (b) OauthBearer + api.anthropic.com + GENUINE-CC req (captured
-/// `x-claude-code-session-id`): the billing block is stripped, but NO
-/// identity stamp and NO metadata mint.
+/// `x-claude-code-session-id`): the billing block is stripped and the
+/// missing identity line added, but the client system stays in `system` and
+/// NO metadata is minted.
 #[test]
-fn cloak_body_genuine_cc_strips_billing_only() {
+fn cloak_body_genuine_cc_strips_billing_and_adds_the_missing_line() {
     let provider = AnthropicApiProvider::new(oauth_cfg_with_session(
         "https://api.anthropic.com",
         Some("session-stable-123".into()),
@@ -1865,15 +1866,15 @@ fn cloak_body_genuine_cc_strips_billing_only() {
         .cloak_body(&mut body, &req, None)
         .expect("cloak applies");
 
-    // Billing block stripped, leaving only the client system block.
+    // Billing block stripped, leaving the line and the client system block.
     let arr = body["system"].as_array().expect("system is array");
-    assert_eq!(arr.len(), 1, "only the client system block must remain");
-    assert_eq!(arr[0]["text"], "client system prompt");
+    assert_eq!(arr.len(), 2, "the line and the client system block: {body}");
+    assert_eq!(arr[1]["text"], "client system prompt");
     assert!(
         !body_has_billing(&body),
         "billing block must be stripped on the genuine-CC path"
     );
-    // No identity stamp, no metadata mint.
+    // No metadata mint.
     assert!(
         body.get("metadata").is_none(),
         "genuine-CC path must not mint metadata"
@@ -2069,8 +2070,8 @@ fn cloak_mode_always_stamps_identity_even_with_session_header() {
 }
 
 /// `mode = auto` (the default) keeps the original heuristic: a request
-/// WITH a session-id capture is treated as genuine CC (no identity stamp,
-/// no metadata), billing still stripped.
+/// WITH a session-id capture is treated as genuine CC (client system kept in
+/// `system`, no metadata), billing still stripped.
 #[test]
 fn cloak_mode_auto_matches_baseline_for_genuine_cc() {
     let provider = oauth_provider_with_cloak(CloakConfig::default());
@@ -2081,10 +2082,11 @@ fn cloak_mode_auto_matches_baseline_for_genuine_cc() {
         .cloak_body(&mut body, &req, None)
         .expect("cloak applies");
 
-    // Genuine CC under Auto: only the client block remains, no metadata.
+    // Genuine CC under Auto: the client block stays after the line, no
+    // metadata.
     let arr = body["system"].as_array().expect("system is array");
-    assert_eq!(arr.len(), 1);
-    assert_eq!(arr[0]["text"], "client system prompt");
+    assert_eq!(arr.len(), 2);
+    assert_eq!(arr[1]["text"], "client system prompt");
     assert!(body.get("metadata").is_none());
     assert!(!body_has_billing(&body));
 }

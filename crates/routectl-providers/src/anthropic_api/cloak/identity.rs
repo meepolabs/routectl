@@ -1,4 +1,5 @@
-//! Relocates a non-CC client system prompt and mints the metadata user_id.
+//! Relocates a non-CC client system prompt, adds the identity line to a
+//! Claude Code request without one, and mints the metadata user_id.
 
 use routectl_core::cache_control::{
     self, BreakpointPosition, CacheBreakpointSource, CacheControl, OwnedBreakpoint,
@@ -7,18 +8,17 @@ use serde_json::{Value, json};
 
 use super::ClaudeCodeIdentity;
 
-/// Canonical Claude Code first-block identity strings. When the inbound
-/// body's first system block already matches one of these verbatim, the
-/// client is presenting a real Claude Code identity block and we leave it
-/// untouched. The first entry is the interactive shape we inject for a
-/// non-CC client.
-const RECOGNIZED_IDENTITY_LINES: &[&str] = &[
+/// The identity lines Claude Code sends. A Claude Code request with a
+/// `system` block that starts with one keeps its `system` as sent; the
+/// relocation leaves a block that is exactly one out of the reminder. The
+/// first entry is the interactive line, the one we add.
+pub(super) const RECOGNIZED_IDENTITY_LINES: &[&str] = &[
     "You are Claude Code, Anthropic's official CLI for Claude.",
     "You are a Claude agent, built on Anthropic's Claude Agent SDK.",
+    "You are Claude Code, Anthropic's official CLI for Claude, running within the Claude Agent SDK.",
 ];
 
-/// The identity line injected for a non-CC client: the interactive
-/// (first) recognized line.
+/// The identity line we add: the interactive (first) recognized line.
 pub(super) const INTERACTIVE_IDENTITY_LINE: &str = RECOGNIZED_IDENTITY_LINES[0];
 
 /// Opening tag wrapping the relocated client system content in the first
@@ -749,6 +749,48 @@ fn neutralize_close_tag(text: &str) -> String {
 
 fn identity_block() -> Value {
     json!({"type": "text", "text": INTERACTIVE_IDENTITY_LINE})
+}
+
+/// Add the interactive identity line as the first `system` block when no
+/// block of `system` starts with a recognized line. Returns whether it was
+/// added. The client's string becomes the text block after it, and the
+/// client's blocks follow it unchanged. The added block has no
+/// `cache_control`: the client may already use every marker Claude accepts.
+/// A `system` of any other shape is left alone.
+pub(super) fn add_missing_identity_line(body: &mut Value) -> bool {
+    let Some(obj) = body.as_object_mut() else {
+        return false;
+    };
+    let client_blocks = match obj.get_mut("system") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::String(text)) if text.trim().is_empty() => Vec::new(),
+        Some(Value::String(text)) if !starts_with_identity_line(text) => {
+            vec![json!({"type": "text", "text": std::mem::take(text)})]
+        }
+        Some(Value::Array(blocks)) if !blocks.iter().any(block_carries_identity_line) => {
+            std::mem::take(blocks)
+        }
+        Some(_) => return false,
+    };
+    let system = std::iter::once(identity_block())
+        .chain(client_blocks)
+        .collect();
+    obj.insert("system".into(), Value::Array(system));
+    true
+}
+
+fn block_carries_identity_line(block: &Value) -> bool {
+    block
+        .get("text")
+        .and_then(Value::as_str)
+        .is_some_and(starts_with_identity_line)
+}
+
+fn starts_with_identity_line(text: &str) -> bool {
+    let text = text.trim_start();
+    RECOGNIZED_IDENTITY_LINES
+        .iter()
+        .any(|line| text.starts_with(line))
 }
 
 /// Mint `body["metadata"]["user_id"]` to a corpus-shaped JSON-encoded

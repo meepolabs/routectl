@@ -1142,7 +1142,8 @@ impl AnthropicApiProvider {
     /// inbound request did NOT carry an `x-claude-code-session-id` capture
     /// (a genuine Claude Code client always does), so a non-CC client
     /// gets the identity block + minted metadata while a genuine CC client
-    /// only has its billing block stripped.
+    /// has its billing block stripped and gets the identity line only when
+    /// its `system` has none.
     ///
     /// `origins` is as on [`cloak::cloak_oauth_egress`]: the assembly's map
     /// from each message of `body` to the client message it started from.

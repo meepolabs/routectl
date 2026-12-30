@@ -569,7 +569,7 @@ fn a_genuine_cc_request_counts_no_cloak_policy_action() {
         assert_not_logged(&events, needle);
     }
     assert_eq!(
-        body["system"], "client system prompt",
+        body["system"][1]["text"], "client system prompt",
         "the genuine-CC branch must leave the client system in place: {body}"
     );
 }

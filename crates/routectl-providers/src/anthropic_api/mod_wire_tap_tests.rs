@@ -97,7 +97,10 @@ pub(super) fn cloak_lane_provider(server: &MockServer) -> AnthropicApiProvider {
 
 /// An OAuth bearer on the exact Anthropic host, resolved to the mock, with
 /// the identity verdict `client_identity`.
-fn bearer_on_anthropic_host(server: &MockServer, client_identity: bool) -> AnthropicApiProvider {
+pub(super) fn bearer_on_anthropic_host(
+    server: &MockServer,
+    client_identity: bool,
+) -> AnthropicApiProvider {
     let addr = *server.address();
     let mut provider = AnthropicApiProvider::new(AnthropicApiConfig {
         id: PROVIDER_ID.into(),
@@ -983,7 +986,7 @@ async fn an_unplaceable_later_system_turn_leaves_the_cloaked_prefix_byte_identic
 
 /// A send path that cloaks the body it assembled.
 #[derive(Clone, Copy, Debug)]
-enum SendPath {
+pub(super) enum SendPath {
     Complete,
     Stream,
     CountTokens,
@@ -992,12 +995,23 @@ enum SendPath {
 /// The body the upstream received for `req` on the non-CC cloak lane, sent
 /// through `path`.
 async fn cloaked_wire_on(req: ChatRequest, path: SendPath) -> serde_json::Value {
+    let sent = sent_bytes_on(cloak_lane_provider, req, path).await;
+    serde_json::from_slice(&sent).expect("the wire body parses")
+}
+
+/// The bytes the upstream received for `req`, sent through `path` by the
+/// provider `provider_for` builds on the mock.
+pub(super) async fn sent_bytes_on(
+    provider_for: impl FnOnce(&MockServer) -> AnthropicApiProvider,
+    req: ChatRequest,
+    path: SendPath,
+) -> Vec<u8> {
     let (server, bodies) = match path {
         SendPath::Complete => upstream(false).await,
         SendPath::Stream => upstream(true).await,
         SendPath::CountTokens => count_upstream().await,
     };
-    let provider = cloak_lane_provider(&server);
+    let provider = provider_for(&server);
     match path {
         SendPath::Complete => {
             provider.complete(req).await.expect("completes");
@@ -1010,7 +1024,7 @@ async fn cloaked_wire_on(req: ChatRequest, path: SendPath) -> serde_json::Value 
             provider.count_tokens(req).await.expect("counts");
         }
     }
-    serde_json::from_slice(&received(&bodies)).expect("the wire body parses")
+    received(&bodies)
 }
 
 /// The cloak's concrete edits on `messages[]`, in path order.

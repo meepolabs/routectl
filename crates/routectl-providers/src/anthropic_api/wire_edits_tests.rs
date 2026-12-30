@@ -432,6 +432,12 @@ fn cloak_edits(mut body: Value, is_non_cc: bool, config: &CloakConfig) -> Vec<(E
     edits_of(tap.take_request().edits(Leg::Request), EditSite::Cloak)
 }
 
+/// A `system` block holding an identity line, so a genuine client's body
+/// gets none added.
+fn line_block() -> Value {
+    json!({"type": "text", "text": "You are Claude Code, Anthropic's official CLI for Claude."})
+}
+
 fn owned(rows: &[(EditKind, &str)]) -> Vec<(EditKind, String)> {
     rows.iter()
         .map(|(kind, path)| (*kind, (*path).to_string()))
@@ -441,10 +447,10 @@ fn owned(rows: &[(EditKind, &str)]) -> Vec<(EditKind, String)> {
 #[test]
 fn the_cloak_billing_strip_declares_the_concrete_block() {
     let firing = json!({
-        "system": [{"type": "text", "text": "x-anthropic-billing-header: v=1;"}, {"type": "text", "text": "r"}],
+        "system": [{"type": "text", "text": "x-anthropic-billing-header: v=1;"}, line_block()],
         "messages": [user_turn()],
     });
-    let idle = json!({"system": [{"type": "text", "text": "r"}], "messages": [user_turn()]});
+    let idle = json!({"system": [line_block()], "messages": [user_turn()]});
 
     let fired = cloak_edits(firing, false, &CloakConfig::default());
     let quiet = cloak_edits(idle, false, &CloakConfig::default());
@@ -476,7 +482,7 @@ fn the_cloak_relocation_declares_the_system_swap_and_the_landing() {
 #[test]
 fn the_cloak_relocation_is_silent_for_a_genuine_client() {
     let body = json!({
-        "system": [{"type": "text", "text": "rules"}],
+        "system": [line_block(), {"type": "text", "text": "rules"}],
         "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}],
     });
 
@@ -500,9 +506,14 @@ fn the_cloak_tool_rename_declares_each_renamed_name() {
     let firing = json!({
         "tools": [{"name": "mcp__kept"}, {"name": "renamed"}, {"name": "mcp_renamed"}],
         "tool_choice": {"type": "tool", "name": "renamed"},
+        "system": [line_block()],
         "messages": [user_turn()],
     });
-    let idle = json!({"tools": [{"name": "mcp__kept"}], "messages": [user_turn()]});
+    let idle = json!({
+        "tools": [{"name": "mcp__kept"}],
+        "system": [line_block()],
+        "messages": [user_turn()],
+    });
 
     let fired = cloak_edits(firing, false, &CloakConfig::default());
     let quiet = cloak_edits(idle, false, &CloakConfig::default());
@@ -949,8 +960,8 @@ fn a_string_system_that_does_not_land_verbatim_gets_no_scalar_rewrite() {
             },
         ),
         (
-            "a genuine client keeps the string",
-            string_system_client(json!([user_turn()])),
+            "a genuine client's string with a line stays",
+            json!({"system": line_block()["text"], "messages": [user_turn()]}),
             false,
             CloakConfig::default(),
         ),
@@ -971,7 +982,7 @@ fn a_string_system_that_does_not_land_verbatim_gets_no_scalar_rewrite() {
 
 #[test]
 fn an_undeclared_string_rewrite_outside_the_cloak_still_reports() {
-    let client = string_system_client(json!([user_turn()]));
+    let client = json!({"system": line_block()["text"], "messages": [user_turn()]});
     let (mut body, edits) = cloaked(&client, false, &CloakConfig::default());
 
     body["system"] = json!(format!("prefix {CLIENT_RULES}"));
