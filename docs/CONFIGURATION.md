@@ -7582,7 +7582,8 @@ however many models that entry kept from loading; its key names both, e.g.
 the model's name; for several it is the provider entry, and the cause counts
 the models and names up to three of them. Its `target` is `accounts` while
 `/status/accounts` lists the item's `account` as `not_built`, and null while
-another model on that account is loaded or when the item has no `account`.
+another model on that account is loaded or when the item has no `account`. A
+`recovered` item keeps the `target` it last had.
 Entries that fail for the same cause stay separate items. Everything else keeps working, so the kind is `degraded`.
 The item clears once the model loads: after a restart, after a config reload,
 or when the login the model waits on changes, which needs no config reload.
