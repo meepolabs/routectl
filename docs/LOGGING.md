@@ -1702,7 +1702,8 @@ rendered from the finished row just before the row is handed to the usage
 writer, so it is written even when the writer's queue refuses the row, and
 on every exit: success, upstream error, a request that was not sent to a
 provider (`gate_blocked`), an observed client hangup (`client_disconnect`) and
-a dropped handler (`cancelled`). Every key below is always present, in this order; a column the row leaves unset renders as `-`.
+a dropped handler (`cancelled`). Every key below is always present, in this
+order; a column the row leaves unset renders as `-`.
 
 | Field | Meaning |
 |---|---|

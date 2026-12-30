@@ -372,8 +372,9 @@ td.num .unit, th.num .unit {
 /* The figure holds its visually hidden reason, so it is the positioned box
    that keeps that text inside a table that scrolls in its card. */
 .cost-fig { position: relative; }
-/* A note on its own line under a figure, neutral and never a state color:
-   what a cost leaves out, or how many requests an error rate leaves out. */
+/* A note on its own line under a figure: what a cost leaves out, or how many
+   requests an error rate leaves out. Neutral, except the line that counts
+   requests that were not sent, which is in the failure color (`.neg`). */
 .cost-missing, .ended-line {
   font-family: var(--font-ui);
   font-size: var(--fs-small);

@@ -6960,7 +6960,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `bucketed_params`) is the one bind set `read_fine_rows`,
   `read_error_classes`, the lifetime read and the timings read share, each checking the
   `ReadLimit` per row; `error_rows!` is the one error predicate behind
-  `AggRow::errors`, the class read and the v22 error-rows index
+  `AggRow::errors` and the class reads; it is `error_index_rows!`, the predicate
+  of the v22 error-rows index, without the requests never sent
+  (`never_sent_outcome!`, which `not_sent_total` counts)
 - `src/query/credential_source.rs` -- `CredentialSource` (`managed_login`,
   `configured_credential`, `client_provided`, `unknown`) and
   `credential_source_expr!`, the one SQL expression that decides it per row
@@ -7211,7 +7213,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   indexes: `CREATE_AGG_COVERING_INDEX` (v24; `ts_start` then everything the
   aggregate, cache-write, timing and source-split error-class statements read
   at the base grain, `extra` only as `forwarded_marker_expr!`), `CREATE_ERROR_ROWS_INDEX` (v22;
-  partial over the error predicate, for the `/status/usage` class read) and
+  partial over the errors and the requests never sent, for the `/status/usage`
+  class read, which leaves the latter out) and
   `CREATE_QUOTA_SEAT_INDEX` (v22; partial `(seat, ts_start)`
   over quota-bearing rows); their column sets and predicates are welded to the
   statements by `schema_index_tests.rs`
@@ -8681,7 +8684,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   alias/provider/model filters -- or over `MAX_BODY_BYTES` (8 KiB), or still arriving
   at the `BODY_READ_TIMEOUT` (1s) read deadline that stops a stalled send from
   parking a concurrency permit; all refused with the FIXED envelope
-  `{"schema_version":7,"error":{"code":"invalid_query",...}}` that never echoes
+  `{"schema_version":8,"error":{"code":"invalid_query",...}}` that never echoes
   serde text or body bytes and never opens the ledger), and 200 for everything
   else including every data-source failure. Runs `routectl_usage::query` under
   `run_blocking_panel` (blocking worker + `catch_unwind`, per-request

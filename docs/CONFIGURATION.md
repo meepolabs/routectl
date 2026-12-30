@@ -6431,11 +6431,11 @@ Every request of a metric set is in exactly one of five counts: `ok`,
 which sum to `requests`. `errors` counts the requests that failed after
 routectl sent them to a provider or tried to. `not_sent_total` counts the
 ones it held back, refused or could not prepare (the ledger's `gate_blocked`
-outcome). Before schema 8 those were in `errors` and `errors_by_class`. The `/status/usage` panel has
-the same counts since schema 9. `not_sent_total` is not the `not_dispatched` of
-an `alias` group: that one counts the requests with no provider recorded,
-whatever their outcome, and a request that was not sent usually names the
-provider that was tried last.
+outcome). Before schema 8 those were in `errors` and `errors_by_class`. The
+`/status/usage` panel has the same counts since schema 9. `not_sent_total` is
+not the `not_dispatched` of an `alias` group: that one counts the requests with
+no provider recorded, whatever their outcome, and a request that was not sent
+usually names the provider that was tried last.
 
 Every metric set also carries `errors_by_class`, an object mapping each
 failure class to its count of error requests. Its counts sum exactly to
