@@ -159,6 +159,7 @@ async fn build_router_with_options(
     // is installed: a degraded pool is invisible to config alone, so the read
     // side has to be handed the build's own observation.
     router.install_pool_reports(built.pool_reports);
+    router.install_load_failures(built.load_failures);
     router.install_resolved_models(resolved_models);
 
     // Provider build failures are normally non-fatal (an operator
@@ -166,7 +167,7 @@ async fn build_router_with_options(
     // aren't set in the current environment). But a failed model
     // that an `[aliases.*]` entry actually references is a real
     // misconfiguration -- without this guard, the server starts
-    // "healthy" and the first real request hits `Error::UnknownAlias`
+    // "healthy" and the first real request hits `Error::ModelNotLoaded`
     // at dispatch time, with no configuration-error breadcrumb to
     // follow. Fail loudly here so operators see the issue at startup,
     // not at first traffic. An entry that is itself an alias key

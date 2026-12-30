@@ -513,6 +513,9 @@ pub struct Router {
     /// for a config with no pools, and for any caller that built the resolved
     /// table through the report-discarding entry point.
     pool_reports: Vec<crate::pool_build::PoolReport>,
+    /// Every configured model the build left out, sorted by model. Empty for
+    /// a caller that installed only the resolved table.
+    load_failures: Vec<crate::load_failure::ModelLoadFailure>,
 }
 
 /// Lock-free router-side observability counters.
@@ -2070,6 +2073,7 @@ impl Router {
             override_registry,
             beta_seed: crate::beta_seed::BEDROCK_BETA_SEED,
             pool_reports: Vec::new(),
+            load_failures: Vec::new(),
             metrics: Arc::new(RouterMetrics::default()),
             wire_check: Arc::default(),
             wire_check_params: crate::wire_check_state::WireCheckParams::default(),
@@ -3165,6 +3169,38 @@ impl Router {
     #[must_use]
     pub fn pool_reports(&self) -> &[crate::pool_build::PoolReport] {
         &self.pool_reports
+    }
+
+    /// Retain why the build left each configured model out. Like
+    /// [`Self::install_pool_reports`], retention rather than re-derivation:
+    /// the config cannot show it.
+    pub fn install_load_failures(
+        &mut self,
+        mut failures: Vec<crate::load_failure::ModelLoadFailure>,
+    ) {
+        failures.sort_by(|a, b| a.model.cmp(&b.model));
+        self.load_failures = failures;
+    }
+
+    /// Every configured model this Router was built without, and why, sorted
+    /// by model.
+    #[must_use]
+    pub fn load_failures(&self) -> &[crate::load_failure::ModelLoadFailure] {
+        &self.load_failures
+    }
+
+    /// Whether a completed reload of the stored logins, which changed the
+    /// records of `changed_seats` (credential account keys such as
+    /// `provider#label`), may let a model that failed to load be built. Only
+    /// a rebuild can load it.
+    #[must_use]
+    pub fn load_failure_may_end_with(
+        &self,
+        changed_seats: &std::collections::BTreeSet<String>,
+    ) -> bool {
+        self.load_failures
+            .iter()
+            .any(|failure| failure.cause.may_end_with(changed_seats))
     }
 
     /// Record that a sticky pin was re-picked onto a surviving member because

@@ -346,7 +346,7 @@ pub(crate) const fn error_class_of(e: &Error) -> &'static str {
         Error::Internal(_) => "internal",
         Error::NotImplemented(_, _) => "not_implemented",
         Error::CapabilityUnsupportedEverywhere { .. } => "capability_unsupported",
-        Error::UnknownAlias(_) => "unknown_alias",
+        Error::UnknownAlias(_) | Error::ModelNotLoaded(_) => "unknown_alias",
         Error::UnknownProvider(_) => "unknown_provider",
         Error::NormalizeRequest(..) => "normalize_request",
         Error::NormalizeResponse(_, _) => "normalize_response",

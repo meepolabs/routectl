@@ -7,12 +7,15 @@ use super::validate::{ModelProviderTarget, resolve_model_provider, validate_base
 use super::warnings::warn_context_management_needs_preserve;
 use crate::config::provider_descriptor::{Auth, Format};
 use crate::config::{Config, PoolEntry, ProviderEntry};
+use crate::load_failure::{BuildFailure, BuildResult, LoadFailureCause, ModelLoadFailure};
 use crate::pool_build::{PoolOutcome, PoolPlaceholder, PoolReport};
 use crate::resolved::ResolvedModel;
 use crate::runtime_state::UnusableCause;
 use crate::seat_pool::SeatTarget;
 #[cfg(feature = "gemini")]
 use routectl_auth::OAuthStoreProjectCache;
+#[cfg(feature = "openai-responses")]
+use routectl_auth::StoredLogin;
 use routectl_auth::{CredentialProbeFailure, CredentialRef, SecretRef, SecretScheme, SecretStore};
 #[cfg(feature = "gemini")]
 use routectl_core::CloudProjectCache;
@@ -179,7 +182,7 @@ pub async fn build_provider_with_options(
     opts: BuildOptions,
 ) -> Result<Arc<dyn Provider>> {
     let plan = plan_provider(name, entry)?;
-    build_planned_provider(name, entry, &plan, secrets, opts).await
+    Ok(build_planned_provider(name, entry, &plan, secrets, opts).await?)
 }
 
 /// Build one provider whose plan the caller already computed. The codex
@@ -191,7 +194,7 @@ async fn build_planned_provider(
     plan: &ProviderPlan,
     secrets: Arc<dyn SecretStore>,
     opts: BuildOptions,
-) -> Result<Arc<dyn Provider>> {
+) -> BuildResult<Arc<dyn Provider>> {
     // Defensive: a caller building a single provider directly (e.g.
     // `provider probe`) bypasses `build_resolved_models`, which is where the
     // codex identity is normally installed. Resolve it from THIS entry's
@@ -298,7 +301,7 @@ impl BuildContext<'_> {
     }
 
     /// The store-backed token source for the planned credential.
-    async fn token_source(&self) -> Result<Arc<dyn routectl_core::TokenSource>> {
+    async fn token_source(&self) -> BuildResult<Arc<dyn routectl_core::TokenSource>> {
         let secret_ref = self.plan.secret_ref().ok_or_else(|| {
             routectl_core::Error::Config(format!(
                 "provider `{}`: this lane needs an env://, file:// or oauth:// credential",
@@ -327,7 +330,7 @@ async fn build_provider_with_bedrock_model_override(
     opts: BuildOptions,
     bedrock_model_id: Option<String>,
     cached_auth: Option<CachedBedrockAuth>,
-) -> Result<Arc<dyn Provider>> {
+) -> BuildResult<Arc<dyn Provider>> {
     let ctx = BuildContext {
         name,
         entry,
@@ -343,7 +346,7 @@ async fn build_provider_inner(
     ctx: BuildContext<'_>,
     #[cfg(feature = "bedrock")] bedrock_model_id: Option<String>,
     #[cfg(feature = "bedrock")] cached_auth: Option<CachedBedrockAuth>,
-) -> Result<Arc<dyn Provider>> {
+) -> BuildResult<Arc<dyn Provider>> {
     match ctx.entry.format() {
         Format::AnthropicMessages => {
             let cfg = anthropic_api_config(&ctx).await?;
@@ -363,7 +366,8 @@ async fn build_provider_inner(
             "provider `{}`: format = \"{}\" is not available in this build",
             ctx.name,
             format.as_str()
-        ))),
+        ))
+        .into()),
     }
 }
 
@@ -372,17 +376,38 @@ async fn build_provider_inner(
 /// sent as a bearer becomes a Bedrock API key. The plan already refused any
 /// other pairing.
 #[cfg(feature = "bedrock")]
-async fn bedrock_creds_for(plan: &ProviderPlan, secrets: &dyn SecretStore) -> Result<BedrockCreds> {
+async fn bedrock_creds_for(
+    plan: &ProviderPlan,
+    secrets: &dyn SecretStore,
+) -> BuildResult<BedrockCreds> {
     match &plan.credential {
         CredentialRef::AwsProfile(name) => Ok(BedrockCreds::Profile { name: name.clone() }),
         CredentialRef::AwsChain => Ok(BedrockCreds::DefaultChain),
         CredentialRef::Secret(secret_ref) => Ok(BedrockCreds::BearerKey {
-            key: secrets.get(secret_ref).await?,
+            key: read_once(secrets, secret_ref).await?,
         }),
         _ => Err(routectl_core::Error::Config(
             "an AWS cloud entry needs an aws:// credential or a bearer key reference".into(),
-        )),
+        )
+        .into()),
     }
+}
+
+/// Resolve `creds` for `region`. Its only `Error::Auth` is a profile or
+/// credential chain that gave no credentials.
+#[cfg(feature = "bedrock")]
+async fn resolve_aws_credentials(
+    creds: &BedrockCreds,
+    region: &str,
+) -> BuildResult<routectl_providers::bedrock::auth::ResolvedCreds> {
+    routectl_providers::bedrock::auth::resolve(creds, region)
+        .await
+        .map_err(|error| match error {
+            routectl_core::Error::Auth(_) => {
+                BuildFailure::new(error, LoadFailureCause::AwsCredentialsUnavailable)
+            }
+            _ => error.into(),
+        })
 }
 
 /// Resolve a cloud-carrier entry's AWS credential and auth handle once.
@@ -392,14 +417,15 @@ async fn bedrock_creds_for(plan: &ProviderPlan, secrets: &dyn SecretStore) -> Re
 async fn resolve_bedrock_auth_for_entry(
     plan: &ProviderPlan,
     secrets: &dyn SecretStore,
-) -> Result<CachedBedrockAuth> {
+) -> BuildResult<CachedBedrockAuth> {
     let Destination::Aws { region } = &plan.destination else {
         return Err(routectl_core::Error::Config(
             "resolve_bedrock_auth_for_entry called on a base_url provider entry".into(),
-        ));
+        )
+        .into());
     };
     let bedrock_creds = bedrock_creds_for(plan, secrets).await?;
-    let resolved = routectl_providers::bedrock::auth::resolve(&bedrock_creds, region).await?;
+    let resolved = resolve_aws_credentials(&bedrock_creds, region).await?;
     Ok(CachedBedrockAuth {
         creds: bedrock_creds,
         resolved,
@@ -408,9 +434,9 @@ async fn resolve_bedrock_auth_for_entry(
 
 /// The managed-surface signing material for a cloud-carrier entry.
 #[cfg(feature = "bedrock")]
-async fn mantle_auth(ctx: &BuildContext<'_>, region: &str) -> Result<MantleAuth> {
+async fn mantle_auth(ctx: &BuildContext<'_>, region: &str) -> BuildResult<MantleAuth> {
     let creds = bedrock_creds_for(ctx.plan, &*ctx.secrets).await?;
-    let resolved = routectl_providers::bedrock::auth::resolve(&creds, region).await?;
+    let resolved = resolve_aws_credentials(&creds, region).await?;
     Ok(MantleAuth {
         region: region.to_string(),
         creds: resolved,
@@ -420,7 +446,7 @@ async fn mantle_auth(ctx: &BuildContext<'_>, region: &str) -> Result<MantleAuth>
 /// An `openai-chat` provider: the configured base URL with the credential
 /// as a bearer, or Bedrock's managed surface derived from `cloud.region`
 /// with the AWS credential signing the request.
-async fn openai_compat_provider(ctx: &BuildContext<'_>) -> Result<Arc<dyn Provider>> {
+async fn openai_compat_provider(ctx: &BuildContext<'_>) -> BuildResult<Arc<dyn Provider>> {
     let mut cfg = OpenAiCompatConfig {
         id: format!("openai-compat:{}", ctx.name),
         base_url: String::new(),
@@ -444,7 +470,7 @@ async fn openai_compat_provider(ctx: &BuildContext<'_>) -> Result<Arc<dyn Provid
         cfg.mantle = Some(mantle_auth(ctx, region).await?);
         return Ok(Arc::new(OpenAiCompatProvider::new(cfg)));
     }
-    Err(cloud_unavailable(ctx.name))
+    Err(cloud_unavailable(ctx.name).into())
 }
 
 fn cloud_unavailable(name: &str) -> routectl_core::Error {
@@ -466,7 +492,7 @@ fn responses_dialect(ctx: &BuildContext<'_>) -> OpenaiResponsesAuthKind {
 
 /// An `openai-responses` provider.
 #[cfg(feature = "openai-responses")]
-async fn openai_responses_provider(ctx: &BuildContext<'_>) -> Result<Arc<dyn Provider>> {
+async fn openai_responses_provider(ctx: &BuildContext<'_>) -> BuildResult<Arc<dyn Provider>> {
     let Some(base) = ctx.checked_base_url()? else {
         return openai_responses_cloud_provider(ctx).await;
     };
@@ -506,7 +532,7 @@ fn new_openai_responses(
 async fn openai_responses_config(
     ctx: &BuildContext<'_>,
     base: &str,
-) -> Result<OpenAiResponsesConfig> {
+) -> BuildResult<OpenAiResponsesConfig> {
     let dialect = responses_dialect(ctx);
     let bearer_is_oauth = matches!(ctx.plan.secret_ref(), Some(SecretRef::OAuth { .. }));
     validate_openai_responses_account_id(
@@ -571,7 +597,7 @@ pub(super) async fn openai_responses_config_for(
     let base = ctx
         .checked_base_url()?
         .ok_or_else(|| cloud_unavailable(name))?;
-    openai_responses_config(&ctx, base).await
+    Ok(openai_responses_config(&ctx, base).await?)
 }
 
 /// An `openai-responses` provider on Bedrock's managed surface: the endpoint
@@ -579,7 +605,7 @@ pub(super) async fn openai_responses_config_for(
 /// first-party bearer is presented.
 #[cfg(feature = "openai-responses")]
 #[cfg_attr(not(feature = "bedrock"), allow(clippy::unused_async))]
-async fn openai_responses_cloud_provider(ctx: &BuildContext<'_>) -> Result<Arc<dyn Provider>> {
+async fn openai_responses_cloud_provider(ctx: &BuildContext<'_>) -> BuildResult<Arc<dyn Provider>> {
     #[cfg(feature = "bedrock")]
     if let Some(region) = ctx.aws_region() {
         let mut cfg = OpenAiResponsesConfig::new_with_auth(
@@ -593,7 +619,7 @@ async fn openai_responses_cloud_provider(ctx: &BuildContext<'_>) -> Result<Arc<d
         cfg.mantle = Some(mantle_auth(ctx, region).await?);
         return Ok(Arc::new(new_openai_responses(cfg, &ctx.opts)));
     }
-    Err(cloud_unavailable(ctx.name))
+    Err(cloud_unavailable(ctx.name).into())
 }
 
 /// A native Bedrock provider (`bedrock-invoke` / `bedrock-converse`), which
@@ -604,7 +630,7 @@ async fn bedrock_provider(
     ctx: &BuildContext<'_>,
     bedrock_model_id: Option<String>,
     cached_auth: Option<CachedBedrockAuth>,
-) -> Result<Arc<dyn Provider>> {
+) -> BuildResult<Arc<dyn Provider>> {
     let region = ctx.aws_region().ok_or_else(|| {
         routectl_core::Error::Config(format!(
             "provider `{}`: the bedrock formats need `cloud`",
@@ -634,7 +660,7 @@ async fn bedrock_provider(
 /// A Gemini provider: the public REST surface with an API key, or the Cloud
 /// Code surface with the managed Antigravity login the plan required.
 #[cfg(feature = "gemini")]
-async fn gemini_provider(ctx: &BuildContext<'_>) -> Result<Arc<dyn Provider>> {
+async fn gemini_provider(ctx: &BuildContext<'_>) -> BuildResult<Arc<dyn Provider>> {
     let base = ctx
         .checked_base_url()?
         .ok_or_else(|| cloud_unavailable(ctx.name))?
@@ -772,7 +798,7 @@ async fn compile_pool(
             // it can inline a credential path, an account id, or upstream
             // response bytes, and the refusal reaches operator stdout and
             // the reload WARN. Only the variant SHAPE classifies.
-            Err(e) => refusals.push((member, refusal_for_build_error(&e))),
+            Err(e) => refusals.push((member, refusal_for_build_error(e.error()))),
         }
     }
 
@@ -929,6 +955,15 @@ fn routed_pools(config: &Config) -> BTreeMap<&str, &PoolEntry> {
         .collect()
 }
 
+/// The value of a reference resolved once at build, a failure carrying the
+/// cause its scheme gives.
+async fn read_once(secrets: &dyn SecretStore, secret_ref: &SecretRef) -> BuildResult<String> {
+    secrets
+        .get(secret_ref)
+        .await
+        .map_err(|error| BuildFailure::new(error, LoadFailureCause::unresolved(secret_ref)))
+}
+
 /// Build a `TokenSource` for a provider that needs per-request token
 /// resolution. For `oauth://<provider>` refs this returns a
 /// `ManagedToken` that re-enters `SecretStore::get` per request -- so
@@ -939,7 +974,7 @@ fn routed_pools(config: &Config) -> BTreeMap<&str, &PoolEntry> {
 async fn resolve_token_source(
     secrets: &Arc<dyn SecretStore>,
     secret_ref: SecretRef,
-) -> Result<Arc<dyn routectl_core::TokenSource>> {
+) -> BuildResult<Arc<dyn routectl_core::TokenSource>> {
     tracing::debug!(
         secret_scheme = SecretScheme::from(&secret_ref).as_prefix(),
         "resolving token source"
@@ -955,7 +990,7 @@ async fn resolve_token_source(
         // Static refs: resolve once and cache. Same hot-path cost as
         // the pre-v0.7 baked-in `api_key: String`.
         _ => {
-            let v = secrets.get(&secret_ref).await?;
+            let v = read_once(&**secrets, &secret_ref).await?;
             let st: Arc<dyn routectl_core::TokenSource> =
                 Arc::new(routectl_core::StaticToken::new(v));
             Ok(st)
@@ -1026,7 +1061,7 @@ impl routectl_core::TokenSource for ManagedToken {
 /// pointing the operator at `routectl login <provider>`; no other value
 /// stands in for it.
 #[cfg(feature = "openai-responses")]
-async fn resolve_responses_account_id(ctx: &BuildContext<'_>) -> Result<Option<String>> {
+async fn resolve_responses_account_id(ctx: &BuildContext<'_>) -> BuildResult<Option<String>> {
     if let Some(uri) = &ctx.entry.account_id_ref {
         tracing::debug!(secret_scheme = scheme_of(uri), "resolving account id ref");
         let secret_ref = SecretRef::parse(uri)?;
@@ -1035,7 +1070,7 @@ async fn resolve_responses_account_id(ctx: &BuildContext<'_>) -> Result<Option<S
                 .await
                 .map(Some);
         }
-        return Ok(Some(ctx.secrets.get(&secret_ref).await?));
+        return Ok(Some(read_once(&*ctx.secrets, &secret_ref).await?));
     }
     match ctx.plan.secret_ref() {
         Some(parsed @ SecretRef::OAuth { provider, label }) => {
@@ -1057,11 +1092,67 @@ async fn login_account_id(
     provider: &str,
     label: Option<&str>,
     is_explicit: bool,
-) -> Result<String> {
+) -> BuildResult<String> {
     if let Some(id) = ctx.secrets.account_id(secret_ref).await? {
         return Ok(id);
     }
-    Err(missing_account_id(ctx.name, provider, label, is_explicit))
+    Err(no_account_id_failure(ctx, secret_ref, provider, label, is_explicit).await)
+}
+
+/// Why the store has no account id for the login `secret_ref` names. Every
+/// error is an `Error::Config`, so a pool member keeps one refusal rule.
+#[cfg(feature = "openai-responses")]
+async fn no_account_id_failure(
+    ctx: &BuildContext<'_>,
+    secret_ref: &SecretRef,
+    provider: &str,
+    label: Option<&str>,
+    is_explicit: bool,
+) -> BuildFailure {
+    let name = ctx.name;
+    // Text that names no provider of this build is not repeated in the cause.
+    if !routectl_auth::oauth::known_provider_ids().contains(&provider) {
+        return missing_account_id(name, provider, label, is_explicit).into();
+    }
+    let (provider_id, seat) = (provider.to_string(), label.map(str::to_string));
+    match ctx.secrets.stored_login(secret_ref).await {
+        Ok(StoredLogin::Present) => BuildFailure::new(
+            missing_account_id(name, provider, label, is_explicit),
+            LoadFailureCause::NoAccountId {
+                provider: provider_id,
+                label: seat,
+            },
+        ),
+        Ok(StoredLogin::Missing) => {
+            let alternative = if is_explicit {
+                ", or change `account_id_ref` to a login that is"
+            } else {
+                ""
+            };
+            BuildFailure::new(
+                routectl_core::Error::Config(format!(
+                    "openai-responses provider `{name}`: this login of `oauth://{provider}` is \
+                     not stored. Run {} first{alternative}.",
+                    seat_login_hint(provider, label)
+                )),
+                LoadFailureCause::LoginNotStored {
+                    provider: provider_id,
+                    label: seat,
+                },
+            )
+        }
+        Ok(StoredLogin::Unreadable) => BuildFailure::new(
+            routectl_core::Error::Config(format!(
+                "openai-responses provider `{name}`: the file with the stored logins could not \
+                 be read. Repair that file, then restart routectl."
+            )),
+            LoadFailureCause::LoginsUnreadable,
+        ),
+        Err(error) => {
+            routectl_core::Error::Config(format!("openai-responses provider `{name}`: {error}"))
+                .into()
+        }
+    }
 }
 
 /// The configuration error for a seat of `oauth://<provider>` that records
@@ -1197,8 +1288,36 @@ pub struct ResolvedModelBuild {
     pub models: BTreeMap<String, Arc<ResolvedModel>>,
     /// `(nickname, error)` for each model whose provider failed to build.
     pub failed: Vec<(String, String)>,
+    /// The typed cause of each model in `failed`, in the same order (by
+    /// nickname), with no error text.
+    pub load_failures: Vec<ModelLoadFailure>,
     /// One sanitized report per pool that at least one model named, in pool-name order.
     pub pool_reports: Vec<PoolReport>,
+}
+
+/// The models one build left out: the error text and the typed cause of each,
+/// recorded together so neither list can miss a model the other has.
+#[derive(Default)]
+struct FailedModels {
+    texts: Vec<(String, String)>,
+    causes: Vec<ModelLoadFailure>,
+}
+
+impl FailedModels {
+    fn push(
+        &mut self,
+        nickname: &str,
+        provider_entry: &str,
+        text: String,
+        cause: LoadFailureCause,
+    ) {
+        self.texts.push((nickname.to_string(), text));
+        self.causes.push(ModelLoadFailure {
+            model: nickname.to_string(),
+            provider_entry: provider_entry.to_string(),
+            cause,
+        });
+    }
 }
 
 /// [`build_resolved_models`] with the per-pool build reports retained.
@@ -1215,7 +1334,7 @@ pub async fn build_resolved_models_reported(
     opts: BuildOptions,
 ) -> Result<ResolvedModelBuild> {
     let mut models: BTreeMap<String, Arc<ResolvedModel>> = BTreeMap::new();
-    let mut failed: Vec<(String, String)> = Vec::new();
+    let mut failed = FailedModels::default();
 
     // Install the process-global codex identity ONCE, before constructing
     // any provider (the openai-responses egress and the OAuth refresh
@@ -1232,7 +1351,7 @@ pub async fn build_resolved_models_reported(
     let mut provider_cache: BTreeMap<String, Arc<dyn Provider>> = BTreeMap::new();
     // Per-provider failed flag so we don't try to rebuild on every
     // model that references it.
-    let mut provider_failed: BTreeMap<String, String> = BTreeMap::new();
+    let mut provider_failed: BTreeMap<String, (String, LoadFailureCause)> = BTreeMap::new();
     // Cache resolved Bedrock creds per provider name. The first model
     // referencing a Bedrock provider triggers `auth::resolve` (which
     // probes the credential chain / SSO); subsequent models on the
@@ -1256,7 +1375,7 @@ pub async fn build_resolved_models_reported(
         // already refuses it; this keeps an unvalidated config from building
         // one, dropping the model with the reason.
         if let Err(reason) = crate::seat_pool::check_state_key_name("model nickname", nickname) {
-            failed.push((nickname.clone(), reason));
+            failed.push(nickname, &entry.provider, reason, LoadFailureCause::Other);
             continue;
         }
         let provider_entry = match resolve_model_provider(config, &entry.provider) {
@@ -1285,22 +1404,24 @@ pub async fn build_resolved_models_reported(
             }
             Some(ModelProviderTarget::Provider(provider_entry)) => provider_entry,
             None => {
-                failed.push((
-                    nickname.clone(),
+                failed.push(
+                    nickname,
+                    &entry.provider,
                     format!(
                         "model `{nickname}` references unknown provider or pool `{}`",
                         entry.provider
                     ),
-                ));
+                    LoadFailureCause::Other,
+                );
                 continue;
             }
         };
 
-        if let Some(prior_err) = provider_failed.get(&entry.provider) {
+        if let Some((prior_err, cause)) = provider_failed.get(&entry.provider) {
             // Provider already failed on a sibling model; reuse the error
             // and keep walking, so neither the plan nor any credential
             // resolution runs twice for one [providers.X] entry.
-            failed.push((nickname.clone(), prior_err.clone()));
+            failed.push(nickname, &entry.provider, prior_err.clone(), cause.clone());
             continue;
         }
         // Every store read and AWS credential resolution below sits behind
@@ -1315,8 +1436,9 @@ pub async fn build_resolved_models_reported(
                     error = %msg,
                     "skipping provider (refused by its plan)",
                 );
-                provider_failed.insert(entry.provider.clone(), msg.clone());
-                failed.push((nickname.clone(), msg));
+                let cause = LoadFailureCause::Other;
+                provider_failed.insert(entry.provider.clone(), (msg.clone(), cause.clone()));
+                failed.push(nickname, &entry.provider, msg, cause);
                 continue;
             }
         };
@@ -1343,15 +1465,16 @@ pub async fn build_resolved_models_reported(
                             c
                         }
                         Err(e) => {
-                            let msg = e.to_string();
+                            let msg = e.error().to_string();
                             tracing::warn!(
                                 provider = %routectl_core::sanitize_for_log(&entry.provider),
                                 model = %routectl_core::sanitize_for_log(nickname),
                                 error = %msg,
                                 "skipping Bedrock model (creds resolution failed)",
                             );
-                            provider_failed.insert(entry.provider.clone(), msg.clone());
-                            failed.push((nickname.clone(), msg));
+                            provider_failed
+                                .insert(entry.provider.clone(), (msg.clone(), e.cause().clone()));
+                            failed.push(nickname, &entry.provider, msg, e.cause().clone());
                             continue;
                         }
                     },
@@ -1370,14 +1493,14 @@ pub async fn build_resolved_models_reported(
                 {
                     Ok(p) => p,
                     Err(e) => {
-                        let msg = e.to_string();
+                        let msg = e.error().to_string();
                         tracing::warn!(
                             provider = %routectl_core::sanitize_for_log(&entry.provider),
                             model = %routectl_core::sanitize_for_log(nickname),
                             error = %msg,
                             "skipping Bedrock model (build failed)",
                         );
-                        failed.push((nickname.clone(), msg));
+                        failed.push(nickname, &entry.provider, msg, e.cause().clone());
                         continue;
                     }
                 }
@@ -1403,15 +1526,16 @@ pub async fn build_resolved_models_reported(
                     p
                 }
                 Err(e) => {
-                    let msg = e.to_string();
+                    let msg = e.error().to_string();
                     tracing::warn!(
                         provider = %routectl_core::sanitize_for_log(&entry.provider),
                         model = %routectl_core::sanitize_for_log(nickname),
                         error = %msg,
                         "skipping provider (build failed)",
                     );
-                    provider_failed.insert(entry.provider.clone(), msg.clone());
-                    failed.push((nickname.clone(), msg));
+                    provider_failed
+                        .insert(entry.provider.clone(), (msg.clone(), e.cause().clone()));
+                    failed.push(nickname, &entry.provider, msg, e.cause().clone());
                     continue;
                 }
             }
@@ -1440,7 +1564,8 @@ pub async fn build_resolved_models_reported(
 
     Ok(ResolvedModelBuild {
         models,
-        failed,
+        failed: failed.texts,
+        load_failures: failed.causes,
         pool_reports: reports,
     })
 }
@@ -1553,7 +1678,7 @@ fn pool_reports(
 /// The provider config for an `anthropic-messages` entry. The plan's
 /// client-identity verdict is passed through unchanged, and the login
 /// session id is read only when that verdict holds.
-async fn anthropic_api_config(ctx: &BuildContext<'_>) -> Result<AnthropicApiConfig> {
+async fn anthropic_api_config(ctx: &BuildContext<'_>) -> BuildResult<AnthropicApiConfig> {
     let entry = ctx.entry;
     let mut cfg = AnthropicApiConfig {
         id: format!("anthropic-api:{}", ctx.name),
@@ -1579,7 +1704,7 @@ async fn anthropic_api_config(ctx: &BuildContext<'_>) -> Result<AnthropicApiConf
         #[cfg(feature = "bedrock")]
         return anthropic_cloud_config(ctx, cfg).await;
         #[cfg(not(feature = "bedrock"))]
-        return Err(cloud_unavailable(ctx.name));
+        return Err(cloud_unavailable(ctx.name).into());
     };
     cfg.base_url = base.to_string();
     cfg.auth_kind = match entry.auth {
@@ -1627,6 +1752,7 @@ pub(super) async fn anthropic_api_config_for(
         opts,
     })
     .await
+    .map_err(Into::into)
 }
 
 /// An `anthropic-messages` config on Bedrock's managed surface: the endpoint
@@ -1636,7 +1762,7 @@ pub(super) async fn anthropic_api_config_for(
 async fn anthropic_cloud_config(
     ctx: &BuildContext<'_>,
     mut cfg: AnthropicApiConfig,
-) -> Result<AnthropicApiConfig> {
+) -> BuildResult<AnthropicApiConfig> {
     let region = ctx
         .aws_region()
         .ok_or_else(|| cloud_unavailable(ctx.name))?;

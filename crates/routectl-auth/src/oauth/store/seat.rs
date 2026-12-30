@@ -6,7 +6,7 @@ use routectl_core::{AuthRecovery, Error, Result};
 
 use crate::oauth::types::{seat_key, unix_now};
 use crate::oauth::{OAuthError, file_io, providers};
-use crate::{CredentialProbeFailure, SecretRef, SecretStore};
+use crate::{CredentialProbeFailure, SecretRef, SecretStore, StoredLogin};
 
 use super::{OAuthStore, REFRESH_LEAD_SECS, sanitize_open_error};
 
@@ -166,6 +166,22 @@ impl SecretStore for OAuthStore {
         {
             Err(OAuthError::NotLoggedIn(_)) => Err(CredentialProbeFailure::NotLoggedIn),
             _ => Err(CredentialProbeFailure::Unreadable),
+        }
+    }
+
+    async fn stored_login(&self, secret_ref: &SecretRef) -> Result<StoredLogin> {
+        let SecretRef::OAuth { provider, label } = secret_ref else {
+            return Err(Error::Auth(format!(
+                "OAuthStore only handles oauth:// refs, got {secret_ref}",
+            )));
+        };
+        match self
+            .read_record(&seat_key(provider, label.as_deref()))
+            .await
+        {
+            Ok(_) => Ok(StoredLogin::Present),
+            Err(OAuthError::NotLoggedIn(_)) => Ok(StoredLogin::Missing),
+            Err(_) => Ok(StoredLogin::Unreadable),
         }
     }
 

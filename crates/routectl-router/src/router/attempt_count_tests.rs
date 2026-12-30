@@ -45,7 +45,7 @@ fn request() -> ChatRequest {
 #[test]
 fn a_call_counts_by_what_its_error_says_about_the_send() {
     type Row = (&'static str, u32, fn() -> Error);
-    let rows: [Row; 21] = [
+    let rows: [Row; 22] = [
         ("an error status", 1, || Error::upstream("p", 500, "down")),
         ("a failed connection", 1, || {
             Error::unreachable("p", "refused")
@@ -96,6 +96,9 @@ fn a_call_counts_by_what_its_error_says_about_the_send() {
             Error::UnknownProvider("p".into())
         }),
         ("an unknown alias", 0, || Error::UnknownAlias("a".into())),
+        ("a model that failed to load", 0, || {
+            Error::ModelNotLoaded("m".into())
+        }),
         ("a local file error", 0, || {
             Error::Io(std::io::Error::other("odd"))
         }),

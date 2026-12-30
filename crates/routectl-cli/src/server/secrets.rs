@@ -16,6 +16,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use routectl_auth::{
     CredentialProbeFailure, MemoryStore, OAuthStore, OpenOutcome, SecretRef, SecretStore,
+    StoredLogin,
 };
 use routectl_core::{AuthRecovery, Result};
 
@@ -204,6 +205,16 @@ impl SecretStore for CompositeStore {
                 None => Err(CredentialProbeFailure::Unreadable),
             },
             _ => self.fallback.probe_credential(secret_ref).await,
+        }
+    }
+
+    async fn stored_login(&self, secret_ref: &SecretRef) -> Result<StoredLogin> {
+        match secret_ref {
+            SecretRef::OAuth { .. } => match &self.oauth {
+                Some(oauth) => oauth.stored_login(secret_ref).await,
+                None => Err(oauth_unavailable_err()),
+            },
+            _ => self.fallback.stored_login(secret_ref).await,
         }
     }
 

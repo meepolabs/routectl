@@ -47,6 +47,7 @@ pub(crate) mod glob;
 pub(crate) mod key_literal_scan;
 pub(crate) mod learned_capability;
 pub(crate) mod learned_replay;
+pub(crate) mod load_failure;
 pub(crate) mod log_hash;
 pub(crate) mod override_registry;
 pub mod pool_build;
@@ -152,6 +153,7 @@ pub use learned_capability::{
     LearnedCapabilityRegistry, LearnedRegistryEntry, NegativeEvidence, NegativeState,
     RECHECK_BACKSTOP, RecordedLearnedEntry, SeedClearMarker, negative_lapsed,
 };
+pub use load_failure::{LoadFailureCause, ModelLoadFailure};
 pub use override_registry::{
     OverrideRegistry, OverrideRow, OverrideVerdict, validate_capability_overrides,
 };

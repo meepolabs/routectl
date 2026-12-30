@@ -1604,7 +1604,7 @@ pub(crate) fn map_error(shape: ErrorEnvelopeShape, e: Error) -> Response {
         // caller-derived input, so the verbose message stays. Kept as
         // explicit arms (no wildcard) so a new core Error variant fails
         // to compile here and forces a client-exposure decision.
-        Error::UnknownAlias(_) | Error::Validation(..) => e.to_string(),
+        Error::UnknownAlias(_) | Error::ModelNotLoaded(_) | Error::Validation(..) => e.to_string(),
         // A stream framing failure quotes upstream bytes (a serde error
         // over an SSE frame, an in-stream error message).
         Error::Streaming(_) => {
@@ -1775,7 +1775,7 @@ fn bound_upstream_detail(detail: &str) -> String {
 
 pub(crate) fn error_status_and_type(e: &Error) -> (StatusCode, &'static str) {
     match e {
-        Error::UnknownAlias(_) | Error::UnknownProvider(_) => {
+        Error::UnknownAlias(_) | Error::ModelNotLoaded(_) | Error::UnknownProvider(_) => {
             (StatusCode::NOT_FOUND, "unknown_alias")
         }
         Error::Upstream { status, .. } => {

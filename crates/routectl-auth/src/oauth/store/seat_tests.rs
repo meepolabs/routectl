@@ -1,4 +1,6 @@
+use crate::StoredLogin;
 use crate::oauth::store::PeekedAccessToken;
+use crate::oauth::store::scripted::{ScriptedRefresh, ScriptedRefreshFlow};
 use crate::oauth::store::test_support::*;
 use crate::oauth::types::SecretToken;
 use routectl_core::AuthRecovery;
@@ -768,4 +770,38 @@ async fn a_reload_after_the_hold_still_reports_the_adopted_seat() {
 
     // Assert
     assert!(reported.contains("anthropic"));
+}
+
+#[tokio::test]
+async fn stored_login_tells_stored_missing_and_unreadable_apart_without_refreshing() {
+    // Arrange: an expired login a resolving read would refresh.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("creds.json");
+    OAuthStore::open(&path)
+        .await
+        .unwrap()
+        .write_record("codex", rec_at(1))
+        .await
+        .unwrap();
+    let flow = Arc::new(ScriptedRefreshFlow::new(ScriptedRefresh::RefreshExpired));
+    let store = OAuthStore::open_with_scripted_refresh_for_tests(&path, Arc::clone(&flow))
+        .await
+        .unwrap();
+    let broken_path = dir.path().join("broken.json");
+    std::fs::write(&broken_path, "{").unwrap();
+    let broken = OAuthStore::open_or_degraded(&broken_path).await.unwrap();
+    let rows = [
+        (&store, "oauth://codex", StoredLogin::Present),
+        (&store, "oauth://codex#other", StoredLogin::Missing),
+        (&broken, "oauth://codex", StoredLogin::Unreadable),
+    ];
+
+    for (store, login, expected) in rows {
+        // Act
+        let found = store.stored_login(&SecretRef::parse(login).unwrap()).await;
+
+        // Assert
+        assert_eq!(found.unwrap(), expected, "{login}");
+    }
+    assert_eq!(flow.post_count(), 0, "no token was refreshed");
 }

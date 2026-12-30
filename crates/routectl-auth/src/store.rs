@@ -15,6 +15,17 @@ pub enum CredentialProbeFailure {
     Unreadable,
 }
 
+/// What [`SecretStore::stored_login`] finds under a login reference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoredLogin {
+    /// A record is stored, whatever its expiry.
+    Present,
+    /// No record is stored for the reference's seat.
+    Missing,
+    /// The store was opened over a file it could not read.
+    Unreadable,
+}
+
 /// Resolves [`SecretRef`] values to their current secret and mediates
 /// rotation. Implementations back the individual reference schemes.
 #[async_trait]
@@ -39,6 +50,15 @@ pub trait SecretStore: Send + Sync {
             .await
             .map(|_| ())
             .map_err(|_| CredentialProbeFailure::Unreadable)
+    }
+
+    /// Whether a login record is stored for `secret_ref`, read without
+    /// refreshing a token or dialing anything: unlike
+    /// [`Self::probe_credential`], an expired login is `Present`. Default:
+    /// `Present`, since a store that keeps no login records can report none
+    /// missing. `Err` when there is no login store to read at all.
+    async fn stored_login(&self, _secret_ref: &SecretRef) -> Result<StoredLogin> {
+        Ok(StoredLogin::Present)
     }
 
     /// Hook invoked by the router when an upstream returns 401 against

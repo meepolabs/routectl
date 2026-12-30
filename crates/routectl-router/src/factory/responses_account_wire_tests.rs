@@ -17,7 +17,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use routectl_auth::{MemoryStore, OAuthStore, SecretRef, SecretStore};
+use routectl_auth::{MemoryStore, OAuthStore, SecretRef, SecretStore, StoredLogin};
 use routectl_core::{AuthRecovery, ChatRequest, Error, Message, MessageContent, Provider, Role};
 use routectl_providers::openai_responses::OpenAiResponsesConfig;
 use routectl_testkit::tls_front::TlsFront;
@@ -100,6 +100,12 @@ impl SecretStore for SeatStore {
         match sr {
             SecretRef::OAuth { .. } => self.oauth.account_id(sr).await,
             _ => self.fallback.account_id(sr).await,
+        }
+    }
+    async fn stored_login(&self, sr: &SecretRef) -> routectl_core::Result<StoredLogin> {
+        match sr {
+            SecretRef::OAuth { .. } => self.oauth.stored_login(sr).await,
+            _ => self.fallback.stored_login(sr).await,
         }
     }
     async fn peek_session_id(&self, sr: &SecretRef) -> Option<String> {

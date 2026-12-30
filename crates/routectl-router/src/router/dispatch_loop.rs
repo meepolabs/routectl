@@ -1203,6 +1203,7 @@ const fn was_sent(err: &Error) -> bool {
         Error::NormalizeRequest(..)
         | Error::UnknownProvider(_)
         | Error::UnknownAlias(_)
+        | Error::ModelNotLoaded(_)
         | Error::Auth(_)
         | Error::Credential { .. }
         | Error::Config(_)

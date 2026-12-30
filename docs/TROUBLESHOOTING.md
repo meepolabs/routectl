@@ -14,6 +14,8 @@ screen.
      no HTTP failure status from the provider was recorded (see below).
    - `no eligible target for this request` means routectl refused before calling a provider.
    - `alias ... not configured` means routectl has no route for that model name.
+   - `model ... is configured but failed to load` means the model is in your config, but routectl could not
+     build its provider.
    - A connection error means routectl was not reached at all.
 2. **Run `routectl doctor`.** It checks the config, the credentials and whether each provider can be used.
 3. **Open the dashboard** at `http://127.0.0.1:8787/`.
@@ -183,6 +185,16 @@ routectl config set aliases.default <model-name>
 ```
 
 `curl http://127.0.0.1:8787/v1/models` lists the model names routectl knows.
+
+**The model is configured but failed to load.**
+
+```
+model `gpt-5` is configured but failed to load; run `routectl doctor` to see why
+```
+
+The status is 404. The model is in your config, but routectl could not build its provider, for example because
+its login is not stored or the variable that holds its key is not set. Run `routectl doctor` for the reason. With
+a `default` alias you do not see this message: the request goes to the default model instead.
 
 **A 404 with an empty body.** The harness called an address routectl does not serve, usually `/v1` in the
 wrong place. See [Connect a harness](CONNECT-A-HARNESS.md).

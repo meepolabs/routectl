@@ -5441,6 +5441,11 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   a lossy normalization, because login reconciles against existing config by
   `oauth://` ref, which is only correct while every login of a seat derives the
   same names from the same inputs
+- `src/load_failure.rs` -- why a configured model has no provider after a
+  build: `ModelLoadFailure` {model, provider_entry, cause} and the closed
+  `LoadFailureCause` (root re-exports; kept on `Router::load_failures`), plus
+  the crate-private `BuildFailure` that carries the cause beside a provider
+  build's error. No error text, path or credential value
 - `src/pool_build.rs` -- the typed outcome of compiling a `[pools.<name>]`
   block: crate-private `PoolOutcome` {seats (built or placeholder, shared by
   Arc), placeholders}, `PoolPlaceholder` (member key, kind token,

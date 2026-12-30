@@ -1026,6 +1026,7 @@ mod openai_responses_account_id_tests {
             opts: BuildOptions::default(),
         })
         .await
+        .map_err(Into::into)
     }
 
     #[tokio::test]
@@ -1454,6 +1455,7 @@ mod gemini_cloud_code_factory_tests {
             opts: BuildOptions::default(),
         })
         .await
+        .map_err(Into::into)
     }
 
     fn gemini_ok_response() -> serde_json::Value {

@@ -31,7 +31,7 @@ pub use secret_ref::{
     CredentialRef, NOT_AN_ENV_NAME, NOT_AN_ENV_NAME_SHOWN, SecretRef, SecretScheme,
     env_name_for_display, secret_uri_for_display,
 };
-pub use store::{CredentialProbeFailure, SecretStore};
+pub use store::{CredentialProbeFailure, SecretStore, StoredLogin};
 
 #[cfg(feature = "oauth")]
 pub use oauth::{

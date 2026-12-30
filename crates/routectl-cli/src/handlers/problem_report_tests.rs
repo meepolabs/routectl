@@ -27,6 +27,7 @@ const fn variant_of(error: &Error) -> &'static str {
         Error::NormalizeResponse(..) => "NormalizeResponse",
         Error::UnknownProvider(_) => "UnknownProvider",
         Error::UnknownAlias(_) => "UnknownAlias",
+        Error::ModelNotLoaded(_) => "ModelNotLoaded",
         Error::Auth(_) => "Auth",
         Error::Credential { .. } => "Credential",
         Error::Config(_) => "Config",
@@ -84,6 +85,12 @@ fn endings() -> Vec<(&'static str, Error, &'static str, &'static [ProblemKind])>
         (
             "UnknownAlias",
             Error::UnknownAlias(m()),
+            "unknown_alias",
+            NEVER,
+        ),
+        (
+            "ModelNotLoaded",
+            Error::ModelNotLoaded(m()),
             "unknown_alias",
             NEVER,
         ),

@@ -448,9 +448,10 @@ async fn apply_config_reload(
 /// (unchanged) config so a bare-pool `oauth://provider` re-expands to
 /// the new per-seat target set without a daemon restart. A changed record
 /// for a seat the live Router holds as a placeholder rebuilds too, since a
-/// placeholder has no provider for the in-place lift to readmit. The common
-/// case -- routectl's own hourly-ish token auto-refresh, which rewrites
-/// credentials.json with the same keys but new token values -- leaves
+/// placeholder has no provider for the in-place lift to readmit, and so does
+/// a changed record for a login that a model which failed to load waits on.
+/// The common case -- routectl's own hourly-ish token auto-refresh, which
+/// rewrites credentials.json with the same keys but new token values -- leaves
 /// the seat set identical and skips the rebuild, so a routine refresh
 /// costs only the cache reload it already performed. For a managed Codex
 /// seat, each Responses request reads the bearer and session from one
@@ -498,10 +499,11 @@ pub(super) async fn handle_credentials_reload(
     // A model one login may not use says nothing about the login replacing it.
     live.forget_model_access_of_seats(changed_seats.iter().map(String::as_str));
 
-    // Gate the Router rebuild on a real seat-set change or a changed
-    // placeholder seat. A token-value-only refresh of built seats (same keys)
-    // must not rebuild, or every routine auto-refresh would needlessly re-run
-    // the startup validators and re-expand the pool. A placeholder seat was
+    // Gate the Router rebuild on a real seat-set change, a changed
+    // placeholder seat or a changed login a failed model waits on. A
+    // token-value-only refresh of built seats (same keys) must not rebuild,
+    // or every routine auto-refresh would needlessly re-run the startup
+    // validators and re-expand the pool. A placeholder seat was
     // never built, so a lift alone cannot readmit it: a changed record for one
     // forces the rebuild even when the key set is unchanged (a dead record
     // re-logged under the same seat).
@@ -509,7 +511,10 @@ pub(super) async fn handle_credentials_reload(
     let readmits_placeholder = changed_seats
         .iter()
         .any(|seat| router_swap.load().is_placeholder_account(seat));
-    let rebuilds = before != after || readmits_placeholder;
+    // A model that failed to load has no target to lift either: a login it
+    // waits on reaches it only through a rebuild.
+    let may_load_a_model = router_swap.load().load_failure_may_end_with(&changed_seats);
+    let rebuilds = before != after || readmits_placeholder || may_load_a_model;
 
     // Without a rebuild the reload commits here: the live router already
     // dials with the reloaded tokens (the OAuth store is shared), so a seat
@@ -585,7 +590,8 @@ fn log_lifted_parks(resets: &[routectl_router::runtime_state::AccountReset], sou
 }
 
 /// Rebuild the live Router from the unchanged config after a seat-set
-/// change or a changed placeholder seat (whose key set can be unchanged, so
+/// change, a changed placeholder seat or a changed login a failed model waits
+/// on (whose key set can be unchanged, so
 /// the lines say which with `seat_set_changed`), preserving per-seat runtime
 /// state and honoring the disk-first-keep-old invariant on a build failure. The config is not
 /// re-read (it is unchanged); re-running the startup validators on it is

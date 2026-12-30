@@ -173,7 +173,8 @@ impl Router {
 
     /// Resolve the wire `model` value into a chain of `DispatchTarget`s
     /// the dispatch loop can walk, by [`ROUTE_PRECEDENCE`]; no step
-    /// yielding a chain is `Error::UnknownAlias`.
+    /// yielding a chain is `Error::ModelNotLoaded` for a configured model
+    /// the build left out, and `Error::UnknownAlias` for any other name.
     ///
     /// Shadowing rule: when the same string is both an `[aliases]` key
     /// AND a `[models.X]` nickname, the alias wins. This is intentional
@@ -190,6 +191,9 @@ impl Router {
     ) -> Result<Vec<DispatchTarget>> {
         match self.resolve_route(model, true)? {
             Some(chain) => self.expand_resolved_chain(chain, session_key),
+            None if self.load_failures.iter().any(|f| f.model == model) => {
+                Err(Error::ModelNotLoaded(model.to_string()))
+            }
             None => Err(Error::UnknownAlias(model.to_string())),
         }
     }

@@ -2046,3 +2046,6 @@ mod login_state;
 
 #[path = "reload_rejected_login_tests.rs"]
 mod rejected_login;
+
+#[path = "reload_load_failure_tests.rs"]
+mod load_failure;

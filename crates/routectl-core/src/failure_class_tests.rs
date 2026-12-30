@@ -386,6 +386,7 @@ fn non_upstream_variants_are_unknown_matched_by_variant() {
     // by variant and covered by their own tests.
     let errs = [
         Error::UnknownAlias("a".into()),
+        Error::ModelNotLoaded("m".into()),
         Error::Config("bad config".into()),
         Error::Internal("boom".into()),
         Error::Validation("bad body".into(), crate::RefusalReason::FieldType),

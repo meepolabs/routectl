@@ -112,6 +112,14 @@ pub enum Error {
     #[error("alias `{0}` not configured")]
     UnknownAlias(String),
 
+    /// The named model is configured, but its provider could not be built.
+    /// Holds the requested name only, never the entry or the reason.
+    #[error(
+        "model `{}` is configured but failed to load; run `routectl doctor` to see why",
+        crate::sanitize_for_log(.0)
+    )]
+    ModelNotLoaded(String),
+
     /// Authentication failed or credentials were missing.
     #[error("auth: {}", scrub_upstream_text(.0))]
     Auth(String),
@@ -309,6 +317,10 @@ impl fmt::Debug for Error {
                 .finish(),
             Self::UnknownProvider(s) => f.debug_tuple("UnknownProvider").field(s).finish(),
             Self::UnknownAlias(s) => f.debug_tuple("UnknownAlias").field(s).finish(),
+            Self::ModelNotLoaded(s) => f
+                .debug_tuple("ModelNotLoaded")
+                .field(&crate::sanitize_for_log(s))
+                .finish(),
             Self::Auth(s) => f
                 .debug_tuple("Auth")
                 .field(&scrub_upstream_text(s))

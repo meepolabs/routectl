@@ -135,7 +135,7 @@ fn the_anthropic_pass_through_is_keyed_on_the_local_type_not_the_upstream_one() 
 
 #[test]
 fn error_class_of_names_each_variant_family() {
-    let rows: [(Error, &str); 15] = [
+    let rows: [(Error, &str); 16] = [
         (
             unavailable(EligibilityReason::BreakerOpen, None),
             "locally_unavailable",
@@ -174,6 +174,7 @@ fn error_class_of_names_each_variant_family() {
             "capability_unsupported",
         ),
         (Error::UnknownAlias("a".into()), "unknown_alias"),
+        (Error::ModelNotLoaded("m".into()), "unknown_alias"),
         (Error::UnknownProvider("p".into()), "unknown_provider"),
         (
             Error::normalize_request("p", "m", routectl_core::RefusalReason::Unparseable),

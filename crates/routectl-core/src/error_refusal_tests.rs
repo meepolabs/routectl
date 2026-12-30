@@ -11,7 +11,7 @@ fn json_error() -> Error {
 
 #[test]
 fn refusal_reason_is_carried_by_local_refusals_only() {
-    let rows: [(&str, Error, Option<RefusalReason>); 15] = [
+    let rows: [(&str, Error, Option<RefusalReason>); 16] = [
         (
             "validation",
             Error::Validation("bad".into(), RefusalReason::FieldType),
@@ -40,6 +40,7 @@ fn refusal_reason_is_carried_by_local_refusals_only() {
         ("upstream", Error::upstream("p", 400, "bad"), None),
         ("unknown provider", Error::UnknownProvider("p".into()), None),
         ("unknown alias", Error::UnknownAlias("a".into()), None),
+        ("model not loaded", Error::ModelNotLoaded("m".into()), None),
         ("auth", Error::Auth("denied".into()), None),
         (
             "credential",
