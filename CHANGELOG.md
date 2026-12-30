@@ -126,6 +126,17 @@ standalone release tags; their changes are folded into the 0.4.0 and
   answered with an error, the client gets that error rather than this answer, so a 503 that is worth a retry
   stays visible. It is kept in memory only. `routectl doctor` lists the current ones under `[Model access]`,
   and `doctor --json` gains a `model_access` member. See "A model one Codex account may not use" in `docs/CONFIGURATION.md`.
+- **A configured model that could not load is listed under "Needs attention".** When a model's login is not stored, its
+  key's variable is not set, or its provider cannot be built for another reason, routectl starts without that model.
+  Until now the dashboard still said "All routes healthy", and a request for the model said it was not configured. Now,
+  Doctor and `routectl doctor` list the model with the reason and the fix, and the verdict is degraded. The request gets
+  the same status, error type and code as before, and says "model `...` is configured but failed to load; run `routectl
+  doctor` to see why". When the login such a model waits on changes, the model loads without a restart. The log and a
+  refused start now tell a login that is not stored from one without an account id, and name `credentials.json` when
+  that file cannot be read. The advice for an `env://` credential that cannot be read now says to restart routectl, since
+  a reload does not see a variable set later. `/status/attention` gains the kind `model_not_loaded` (still schema 1). See
+  "Needs-attention list on `/status/attention`" in `docs/CONFIGURATION.md`. Breaking for Rust users:
+  `routectl_core::Error` gains `ModelNotLoaded`.
 
 ### Changed
 
