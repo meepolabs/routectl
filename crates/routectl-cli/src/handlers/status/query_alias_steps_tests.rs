@@ -160,8 +160,8 @@ fn assert_every_request_counted_once(group: &Value) {
 
 /// The steps and both remainders count the requests that were sent: one never
 /// sent leaves its step, the off-chain count or the no-provider count, and is
-/// in `not_sent_total` alone. A failed, cancelled or abandoned request was
-/// sent, so it stays.
+/// in `not_sent_total` alone. A failed, cancelled or abandoned request is
+/// not counted there, so it stays.
 #[tokio::test]
 async fn alias_step_shares_leave_out_the_requests_never_sent() {
     // Arrange: no `default`, so `nowhere` resolves to no chain.
