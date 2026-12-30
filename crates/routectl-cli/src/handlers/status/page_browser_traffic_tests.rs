@@ -434,7 +434,8 @@ fn assert_pending_until_answered(click: &str, out: &Value) {
 /// labelled "Step <n>", a step that is another alias reading "via alias
 /// mid", then the off-chain and never-dispatched lines, which carry
 /// requests here. The step counts plus
-/// the two remainders equal the row's requests, all read off the screen.
+/// the two remainders equal the row's requests, all of them sent, all read off
+/// the screen.
 ///
 /// Mutation check: drop the `via alias ` prefix in aliasChainBlock -> red.
 #[test]
@@ -504,6 +505,111 @@ fn page_browser_traffic_alias_chain_reads_in_order_and_adds_up() {
             .all(|p| !p["term"].as_str().unwrap_or("").starts_with("step")),
         "no chain step is left in the label:value grid: {out:#}"
     );
+}
+
+/// `top` with sent and never-sent requests on one step, off its chain and with
+/// no provider recorded; `mid` with nothing sent.
+fn never_sent_alias_answer() -> Value {
+    let rows = [
+        ("top-1", "top", Some(("sonnet", "anthropic")), "ok"),
+        ("top-2", "top", Some(("sonnet", "anthropic")), "ok"),
+        (
+            "top-3",
+            "top",
+            Some(("sonnet", "anthropic")),
+            "gate_blocked",
+        ),
+        (
+            "top-4",
+            "top",
+            Some(("sonnet", "anthropic")),
+            "gate_blocked",
+        ),
+        ("top-5", "top", Some(("glm", "compat")), "upstream_error"),
+        ("top-6", "top", Some(("codex-mini", "codex")), "ok"),
+        (
+            "top-7",
+            "top",
+            Some(("codex-mini", "codex")),
+            "gate_blocked",
+        ),
+        ("top-8", "top", None, "client_disconnect"),
+        ("top-9", "top", None, "gate_blocked"),
+        ("top-10", "top", None, "gate_blocked"),
+        ("mid-1", "mid", Some(("glm", "compat")), "gate_blocked"),
+        ("mid-2", "mid", None, "gate_blocked"),
+    ];
+    let seeds = rows.map(|(id, alias, served, outcome)| {
+        (
+            id,
+            1,
+            alias,
+            served.map(|(model, _)| model),
+            served.map(|(_, provider)| provider),
+            None,
+            outcome,
+            None,
+        )
+    });
+    served_answer(
+        nested_alias_config(),
+        &seeds,
+        &json!({"window": "today", "group_by": "alias"}),
+    )
+}
+
+/// The alias chain of an opened row counts the requests that were sent, and
+/// its shares are of those; the ones never sent are in the row's Requests and
+/// under "Not in error rate". With none sent, each step reads `0 req` and no
+/// share.
+///
+/// Mutation check: total the shares over `g.metrics.requests` in
+/// aliasChainBlock -> red (20% for 40%).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_traffic_the_alias_chain_counts_sent_requests_only() {
+    type Line = (&'static str, i64, Option<&'static str>);
+    let answer = never_sent_alias_answer();
+    let cases: [(&str, i64, &str, &[Line]); 2] = [
+        (
+            "top",
+            10,
+            "5",
+            &[
+                ("Step 1", 2, Some("40%")),
+                ("Step 2", 1, Some("20%")),
+                ("Step 3", 0, Some("0%")),
+                ("off chain", 1, Some("20%")),
+                ("no provider recorded", 1, Some("20%")),
+            ],
+        ),
+        ("mid", 2, "2", &[("Step 1", 0, None), ("Step 2", 0, None)]),
+    ];
+    for (label, requests, not_sent, want) in cases {
+        let out = detail_run("traffic?group=alias", "alias", answer.clone(), label);
+
+        let lines: Vec<(&str, i64, Option<&str>)> = block_lines(&out, "chain")
+            .iter()
+            .map(|l| {
+                (
+                    l["label"].as_str().expect("a line label"),
+                    l["req"].as_i64().expect("a count"),
+                    l["share"].as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(lines, want, "{label}: {out:#}");
+        assert_eq!(out["requests"], requests, "{label}: {out:#}");
+        let ended = tally_rows(&out["detail"]["ended"]);
+        assert_eq!(
+            ended[0],
+            ("Not sent".to_owned(), not_sent.to_owned()),
+            "{label}: {out:#}"
+        );
+        let sent: i64 = lines.iter().map(|(_, n, _)| n).sum();
+        let not_sent: i64 = not_sent.parse().expect("a count");
+        assert_eq!(sent + not_sent, requests, "{label}: {out:#}");
+    }
 }
 
 /// Every label of an alias chain, the longest remainder included, stays on one
@@ -1686,13 +1792,26 @@ impl OutcomeGroup {
     /// The lines a closed row draws under its Requests figure.
     fn ended_lines(&self) -> Vec<String> {
         [
+            (self.not_sent, "not sent"),
             (self.disconnected, "disconnected"),
             (self.cancelled, "cancelled"),
-            (self.not_sent, "not sent"),
         ]
         .into_iter()
         .filter(|(n, _)| *n > 0)
         .map(|(n, word)| format!("{n} {word}"))
+        .collect()
+    }
+
+    /// The rows an opened row lists under "Not in error rate".
+    fn ended_rows(&self) -> Vec<(String, String)> {
+        [
+            ("Not sent", self.not_sent),
+            ("Client disconnected", self.disconnected),
+            ("Cancelled", self.cancelled),
+        ]
+        .into_iter()
+        .filter(|(_, n)| *n > 0)
+        .map(|(name, n)| (name.to_owned(), n.to_string()))
         .collect()
     }
 }
@@ -1794,7 +1913,12 @@ const SLICED_SPAN_MS: i64 = 7 * 86_400_000;
 
 /// The all-time answer by model over a ledger holding `OUTCOME_GROUPS`.
 fn outcomes_answer() -> Value {
-    let rows: Vec<(String, i64, &OutcomeGroup, &str, bool)> = OUTCOME_GROUPS
+    outcomes_answer_of(&OUTCOME_GROUPS)
+}
+
+/// The all-time answer by model over a ledger holding `groups`.
+fn outcomes_answer_of(groups: &[OutcomeGroup]) -> Value {
+    let rows: Vec<(String, i64, &OutcomeGroup, &str, bool)> = groups
         .iter()
         .flat_map(|g| {
             let outcomes = [
@@ -1891,15 +2015,7 @@ fn page_browser_traffic_error_rate_leaves_out_requests_that_ended_early() {
             "`{label}`: {r:#}"
         );
         assert_eq!(r["requests"], g.requests().to_string(), "`{label}`: {r:#}");
-        let want: Vec<(String, String)> = [
-            ("Client disconnected", g.disconnected),
-            ("Cancelled", g.cancelled),
-            ("Not sent", g.not_sent),
-        ]
-        .into_iter()
-        .filter(|(_, n)| *n > 0)
-        .map(|(name, n)| (name.to_owned(), n.to_string()))
-        .collect();
+        let want = g.ended_rows();
         let ended = &out["details"][id_key(label)]["ended"];
         if want.is_empty() {
             assert_eq!(*ended, Value::Null, "`{label}`: {ended:#}");
@@ -1997,17 +2113,68 @@ fn page_browser_traffic_a_closed_row_counts_the_requests_that_ended_early() {
         assert_eq!(
             tally_rows(&opened["ended"]),
             rows_of(&[
+                ("Not sent", "13"),
                 ("Client disconnected", "11"),
-                ("Cancelled", "10"),
-                ("Not sent", "13")
+                ("Cancelled", "10")
             ]),
             "{at}: {opened:#}"
         );
         assert_eq!(
             opened["lines"],
-            json!(["11 disconnected", "10 cancelled", "13 not sent"]),
+            json!(["13 not sent", "11 disconnected", "10 cancelled"]),
             "{at}: {opened:#}"
         );
+    }
+}
+
+/// A closed row's lines and an opened row's list name the requests not sent
+/// first, then the disconnected, then the cancelled, with any one kind missing
+/// and with the errors missing.
+///
+/// Mutation check: move the Not sent entry of earlyEndings last -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_traffic_not_sent_leads_the_left_out_requests_with_any_kind_missing() {
+    let group = |label, [errors, not_sent, disconnected, cancelled]: [usize; 4]| OutcomeGroup {
+        label,
+        ok: 1,
+        errors,
+        disconnected,
+        undispatched: 0,
+        cancelled,
+        not_sent,
+        rate: "",
+    };
+    let groups = [
+        group("all-kinds", [1, 2, 3, 4]),
+        group("no-errors", [0, 2, 3, 4]),
+        group("no-not-sent", [1, 0, 3, 4]),
+        group("no-disconnected", [1, 2, 0, 4]),
+        group("no-cancelled", [1, 2, 3, 0]),
+    ];
+    let answer = outcomes_answer_of(&groups);
+    for g in &groups {
+        let out = browser::run_scenario(&traffic_scenario(
+            "traffic-ended-lines",
+            "traffic?range=all",
+            &[
+                ("routectlTrafficAnswers", json!({ "model": answer })),
+                ("routectlTrafficOpen", json!([id_key(g.label)])),
+            ],
+        ))
+        .result;
+
+        let at = g.label;
+        let closed: Vec<&str> = row(&out, at)["lines"]
+            .as_array()
+            .expect("lines")
+            .iter()
+            .map(|l| l["text"].as_str().expect("a line's text"))
+            .collect();
+        assert_eq!(closed, g.ended_lines(), "{at}: {out:#}");
+        let opened = &out["opened"];
+        assert_eq!(tally_rows(&opened["ended"]), g.ended_rows(), "{at}");
+        assert_eq!(opened["lines"], json!(g.ended_lines()), "{at}");
     }
 }
 

@@ -342,11 +342,11 @@ banner, no retry signal -- silently mislabeled data.
   with its count, then the next), most frequent first, the counts
   right-aligned in one column. A row with requests whose client disconnected,
   that were cancelled or that were never sent to a provider lists each count on
-  its own line under `Not in error rate` (`Client disconnected`, `Cancelled`,
-  then `Not sent`, which says on hover and on keyboard focus what it means); a
+  its own line under `Not in error rate` (`Not sent`, which says on hover and on
+  keyboard focus what it means, then `Client disconnected` and `Cancelled`); a
   row with none leaves the block out. The closed row has the same counts under its Requests figure, one
-  line per kind (`1 disconnected`, `2 cancelled`, then `3 not sent`, the last in
-  the failure color and the others muted), and only the figure when all are
+  line per kind (`3 not sent`, then `1 disconnected` and `2 cancelled`, the first
+  in the failure color and the others muted), and only the figure when all are
   zero; Now's Requests tile has the same lines under its error line. Those
   requests count in Requests and not in Error rate, whose header says so on hover; a group with no success and no error reads a faint
   `-` there and sorts last both ways. On Now, the line under Requests says
@@ -372,7 +372,10 @@ banner, no retry signal -- silently mislabeled data.
   every count ends at one x; on Traffic
   by alias a glob step such as `via alias claude-sonnet*` adds a faint
   `(matches any model name starting with claude-sonnet)` and a plain step
-  adds nothing. On Now, hovering the TIME TO FIRST TOKEN (P50) and CACHE HIT
+  adds nothing. The counts and shares of the `Alias chain` block cover only the
+  requests that were sent: they and the row's `Not sent` count add up to its
+  Requests, and with none sent each step reads `0 req` and no share. On Now,
+  hovering the TIME TO FIRST TOKEN (P50) and CACHE HIT
   labels shows how each is computed; the line under TTFT is its p90, under
   SERVED BY FALLBACK its count and total (`0 of 100 req` at 0%), and
   under CACHE HIT nothing while there are hits, `no cache hits yet` at a

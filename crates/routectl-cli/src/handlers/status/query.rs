@@ -121,7 +121,11 @@ use super::{Panel, StatusState, now_utc_rfc3339, run_blocking_panel};
 ///
 /// At 8 `errors` and `errors_by_class` leave out the requests never sent to a
 /// provider, which every metric set counts in `not_sent_total`.
-pub const SCHEMA_VERSION: u32 = 8;
+///
+/// At 9 the `steps`, `off_chain` and `not_dispatched` of an `alias` group leave
+/// those requests out too, so with the group's `not_sent_total` they sum to its
+/// `requests`.
+pub const SCHEMA_VERSION: u32 = 9;
 
 /// The one method this route answers. Not expressible as an axum
 /// `MethodFilter`, hence the manual guard.
@@ -373,7 +377,8 @@ fn name_groups(
             seat: (group_by == GroupDim::Seat).then(|| seat_identity(&group.label, identities)),
             alias: (group_by == GroupDim::Alias).then(|| {
                 let by_model = group.requests_by_model.unwrap_or_default();
-                alias_shares(&group.label, group.metrics.requests, &by_model, pricer)
+                let sent = group.metrics.requests - group.metrics.not_sent_total;
+                alias_shares(&group.label, sent, &by_model, pricer)
             }),
             label: group.label,
             metrics: group.metrics,

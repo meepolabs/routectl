@@ -6254,7 +6254,7 @@ it to a terminal.
 
 The running server's `/status/query` endpoint answers a grouped, windowed
 aggregate over the local usage ledger. Like `--json` above, its payload
-carries a `schema_version` (currently `8`) and its shape is UNSTABLE before
+carries a `schema_version` (currently `9`) and its shape is UNSTABLE before
 1.0 -- metric names may be added and the envelope may be restructured. The
 `schema_version` bumps on any semantic change or removal; purely additive
 changes (a new metric, a new grouping or window token) do not bump it.
@@ -6302,7 +6302,7 @@ seat or entry the config no longer names keeps its `account` with null
 other groupings carry no identity fields. Do not build a durable
 integration on the response shape before 1.0.
 
-An `alias` group also carries how its requests spread over the chain its
+An `alias` group also carries how its sent requests spread over the chain its
 label resolves to. The label is the model name the client sent, so the chain
 is the one the router would pick for that name today (an exact `[aliases]`
 key, the longest matching glob, a model nickname, then `default`), read from
@@ -6312,8 +6312,12 @@ model nickname and `alias` for an entry naming another alias, whose
 `requests` count every model that alias expands to. A model the chain names
 twice counts at its first position. `off_chain` counts requests served by a
 model the chain does not name (the config changed since, for example), and
-`not_dispatched` the requests with no provider recorded, so `steps`,
-`off_chain` and `not_dispatched` always sum to the group's `requests`. A label that resolves
+`not_dispatched` the ones with no provider recorded. None of the three counts
+a request that was not sent to a provider, even when it names the model it was
+held back for: the group's `not_sent_total` counts those, so `steps`,
+`off_chain`, `not_dispatched` and `not_sent_total` always sum to the group's
+`requests`. Before schema 9 the first three counted those requests too and
+summed to `requests` on their own. A label that resolves
 to no chain carries `steps: []`. All three count the requested `window` only.
 Groups of the other groupings carry none of these fields.
 
@@ -6438,9 +6442,9 @@ routectl sent them to a provider or tried to. `not_sent_total` counts the
 ones it held back, refused or could not prepare (the ledger's `gate_blocked`
 outcome). Before schema 8 those were in `errors` and `errors_by_class`. The
 `/status/usage` panel has the same counts since schema 9. `not_sent_total` is
-not the `not_dispatched` of an `alias` group: that one counts the requests with
-no provider recorded, whatever their outcome, and a request that was not sent
-usually names the provider that was tried last.
+not the `not_dispatched` of an `alias` group: that one counts the other requests
+with no provider recorded, such as one whose client left before a provider was
+picked. No request is in both.
 
 Every metric set also carries `errors_by_class`, an object mapping each
 failure class to its count of error requests. Its counts sum exactly to

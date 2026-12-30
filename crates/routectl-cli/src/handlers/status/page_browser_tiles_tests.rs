@@ -1058,8 +1058,8 @@ fn outcomes_series(outcomes: &[&str]) -> Value {
 /// The Requests tile counts every arrival. Under it, one line each: the
 /// failures, in the failure color, or "no errors" once something succeeded and
 /// every request was sent;
-/// then the disconnects, the cancellations and the requests never sent, each
-/// only when there were any, the last in the failure color and the others in the
+/// then the requests never sent, the disconnects and the cancellations, each
+/// only when there were any, the first in the failure color and the others in the
 /// plain color of a note, a disconnect counted once whether or not a model had
 /// been picked. A window in which nothing
 /// succeeded or failed has only those lines, never "no errors". The windows follow one another by refresh.
@@ -1068,11 +1068,12 @@ fn outcomes_series(outcomes: &[&str]) -> Value {
 /// last windows read "no errors"); requestsNote leaving out `not_sent_total` ->
 /// red ("no errors" beside "1 not sent"); drop `phrase` -> red ("1 errors");
 /// requestsLines leaving out earlyEndingLines -> red; earlyEndings adding
-/// `client_disconnect_pre_dispatch` -> red (3 for 2).
+/// `client_disconnect_pre_dispatch` -> red (3 for 2); its Not sent entry moved
+/// last -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_tiles_requests_count_failures_and_early_endings_apart() {
-    let cases: [(&[&str], &[&str]); 10] = [
+    let cases: [(&[&str], &[&str]); 14] = [
         (&["ok", "ok"], &["no errors"]),
         (
             &["upstream_error", "cancelled", "cancelled"],
@@ -1097,7 +1098,23 @@ fn page_browser_tiles_requests_count_failures_and_early_endings_apart() {
                 "cancelled",
                 "gate_blocked",
             ],
-            &["1 error", "1 disconnected", "1 cancelled", "1 not sent"],
+            &["1 error", "1 not sent", "1 disconnected", "1 cancelled"],
+        ),
+        (
+            &["ok", "client_disconnect", "cancelled", "gate_blocked"],
+            &["1 not sent", "1 disconnected", "1 cancelled"],
+        ),
+        (
+            &["upstream_error", "client_disconnect", "cancelled"],
+            &["1 error", "1 disconnected", "1 cancelled"],
+        ),
+        (
+            &["upstream_error", "cancelled", "gate_blocked"],
+            &["1 error", "1 not sent", "1 cancelled"],
+        ),
+        (
+            &["upstream_error", "client_disconnect", "gate_blocked"],
+            &["1 error", "1 not sent", "1 disconnected"],
         ),
         (&["ok"], &["no errors"]),
     ];
@@ -1188,7 +1205,7 @@ fn page_browser_tiles_long_left_out_counts_stay_inside_the_requests_tile() {
         for line in lines {
             assert_eq!(line["in_tile"], true, "{at}: {seen:#}");
         }
-        assert_eq!(lines[3]["text"], "888.9M not sent", "{at}: {seen:#}");
+        assert_eq!(lines[1]["text"], "888.9M not sent", "{at}: {seen:#}");
     }
 }
 
@@ -1273,7 +1290,7 @@ fn page_browser_tiles_the_not_sent_line_shows_its_hint_at_every_size() {
 }
 
 /// Focus on the "not sent" line and its open hint stay through refreshes that
-/// change its count, add lines above it and take them away.
+/// change its count, add lines around it and take them away.
 ///
 /// Mutation check: a random part in the id given to hintLabel -> red.
 #[test]

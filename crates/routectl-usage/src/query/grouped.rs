@@ -518,11 +518,12 @@ pub struct QueryGroup {
     pub label: String,
     /// The group's display figures.
     pub metrics: QueryMetrics,
-    /// Requests per served fine model (the model label the model grouping
-    /// reads), over the rows that recorded a served provider. `Some` only
-    /// under the alias grouping, where `requests` minus the map's sum is the
-    /// group's requests with no provider recorded. Not part of the wire
-    /// shape.
+    /// Sent requests per fine model (the model label the model grouping
+    /// reads), over the rows that recorded a provider; a model whose every
+    /// request was never sent has no entry. `Some` only under the alias
+    /// grouping, where `requests` minus `not_sent_total` minus the map's sum is
+    /// the group's sent requests with no provider recorded. Not part of the
+    /// wire shape.
     #[serde(skip)]
     pub requests_by_model: Option<BTreeMap<String, i64>>,
 }
@@ -897,7 +898,7 @@ struct GroupAcc {
     missing_prices: BTreeSet<(String, String)>,
     cache_write_unknown_tokens: i64,
     sources: BTreeMap<CredentialSource, SourceAcc>,
-    /// Requests per served fine model; `Some` only on a coarse group under
+    /// Sent requests per fine model; `Some` only on a coarse group under
     /// the alias grouping, so bucket and totals accumulators never carry it.
     requests_by_model: Option<BTreeMap<String, i64>>,
 }
@@ -978,10 +979,12 @@ impl GroupAcc {
                 .cache_write_unknown_tokens
                 .saturating_add(lifetimes.unknown_tokens);
         }
+        let sent = agg.requests - agg.not_sent_total;
         if let Some(by_model) = &mut self.requests_by_model
             && agg.key.provider.is_some()
+            && sent > 0
         {
-            *by_model.entry(GroupDim::Model.label(&agg.key)).or_default() += agg.requests;
+            *by_model.entry(GroupDim::Model.label(&agg.key)).or_default() += sent;
         }
         add_classes(&mut self.errors_by_class, classes);
         self.ttft_sum += fine.ttft_sum;

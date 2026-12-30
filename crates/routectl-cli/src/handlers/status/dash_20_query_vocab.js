@@ -119,7 +119,7 @@
   var CONFIGURED_SOURCE = 'configured_credential';
 
   // What an alias group carries beside its label and metrics: its chain steps
-  // and the two remainders, which together count every request of the group.
+  // and the two remainders, which together count every sent request of the group.
   // A group of any other grouping carries none of them; a group carries all
   // or none. Each step is a name and a kind as text and a request count. A
   // step of kind ALIAS_STEP_KIND names another alias, not a model.

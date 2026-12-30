@@ -162,7 +162,7 @@ async fn one_provider_name_reports_each_sources_dollars_on_every_metric_set() {
 
             // Assert
             assert_eq!(status, StatusCode::OK);
-            assert_eq!(json["schema_version"], 8, "{json}");
+            assert_eq!(json["schema_version"], 9, "{json}");
             let data = &json["data"];
             let at = format!("{credential} by {group_by}: {json}");
             assert_eq!(data["totals"]["cost_usd"], 8.0, "{at}");

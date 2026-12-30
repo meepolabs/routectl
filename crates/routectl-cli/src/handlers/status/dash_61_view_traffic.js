@@ -260,13 +260,14 @@
   // name in an opened row, its word after a count, its count, what the name
   // means where it needs saying, and whether its line under a Requests figure
   // is in the failure color: a request that was not sent got no answer, and
-  // may have no other sign on the page. Disconnects before a model was picked
-  // are already part of the disconnect count.
+  // may have no other sign on the page, so it comes first, next to the errors.
+  // Disconnects before a model was picked are already part of the disconnect
+  // count.
   function earlyEndings(m) {
     return [
+      { name: 'Not sent', word: 'not sent', count: num0(m.not_sent_total), hint: NOT_SENT_MEANING, neg: true },
       { name: 'Client disconnected', word: 'disconnected', count: num0(m.client_disconnect_total) },
-      { name: 'Cancelled', word: 'cancelled', count: num0(m.cancelled_total) },
-      { name: 'Not sent', word: 'not sent', count: num0(m.not_sent_total), hint: NOT_SENT_MEANING, neg: true }
+      { name: 'Cancelled', word: 'cancelled', count: num0(m.cancelled_total) }
     ].filter(function (kind) { return kind.count > 0; });
   }
 
@@ -479,12 +480,13 @@
   }
 
   // An alias group's chain in order, one line per top-level step with its
-  // share of the group, then the requests served off the chain and the ones
-  // with no provider recorded, each only when there were any: together they are the
-  // group's requests. A step that names another alias reads as that alias.
+  // share of the group's sent requests, then the ones served off the chain and
+  // the ones with no provider recorded, each only when there were any: together
+  // they are the sent requests, and endedEarlyBlock lists the others. A step
+  // that names another alias reads as that alias.
   function aliasChainBlock(g) {
     if (!g.steps) { return null; }
-    var total = num0(g.metrics.requests);
+    var total = num0(g.metrics.requests) - num0(g.metrics.not_sent_total);
     var block = blockLines();
     if (!g.steps.length) {
       block.appendChild(chainLine(null, 'this name resolves to no configured chain', null, total));
@@ -545,8 +547,8 @@
     return line;
   }
 
-  // An exact count, so the step lines add up to the group on screen, and its
-  // whole-percent share of the group.
+  // An exact count, so the step lines add up on screen, and its whole-percent
+  // share of `total`; no share when that is zero.
   function countShare(n, total) {
     var span = document.createElement('span');
     span.className = 'traffic-count';
