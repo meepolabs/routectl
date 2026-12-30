@@ -215,6 +215,7 @@ impl OAuthFlow for CountingFlow {
                 rec.account.account_id = Some(account);
                 Ok(rec)
             }
+            minted @ ScriptedRefresh::MintPair { .. } => minted.to_result(),
             ScriptedRefresh::RefreshExpired => Err(OAuthError::RefreshExpired("anthropic".into())),
             ScriptedRefresh::Transient => {
                 Err(OAuthError::Network("simulated upstream outage".into()))

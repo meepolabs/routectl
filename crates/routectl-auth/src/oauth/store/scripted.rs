@@ -29,6 +29,17 @@ pub enum ScriptedRefresh {
     /// As [`Self::Mint`], with this account id recorded the way a Codex
     /// refresh records the token's account claim, and no session id.
     MintWithAccount(String, String),
+    /// The refresh succeeds and mints this access token, this refresh token
+    /// and this lifetime in seconds; without one the new token is stored as
+    /// already expired, as the provider flows store it.
+    MintPair {
+        /// The new access token.
+        access: String,
+        /// The refresh token that replaces the spent one.
+        refresh: String,
+        /// The lifetime the endpoint names, if any.
+        expires_in: Option<u64>,
+    },
     /// The identity provider refuses the refresh token itself.
     RefreshExpired,
     /// The POST fails at the transport layer (connection reset, DNS).
@@ -46,6 +57,16 @@ impl ScriptedRefresh {
             Self::MintWithAccount(access, account) => {
                 let mut record = token_record(access, unix_now() + 3600);
                 record.account.account_id = Some(account.clone());
+                Ok(record)
+            }
+            Self::MintPair {
+                access,
+                refresh,
+                expires_in,
+            } => {
+                let mut record = token_record(access, unix_now() + expires_in.unwrap_or(0));
+                record.refresh_token = SecretToken::new(refresh);
+                record.obtained_at_unix = unix_now();
                 Ok(record)
             }
             Self::RefreshExpired => Err(OAuthError::RefreshExpired("scripted".into())),
@@ -72,12 +93,21 @@ pub(super) fn token_record(access: &str, expires_at_unix: u64) -> TokenRecord {
     }
 }
 
+/// A token endpoint in process, for a test whose answer depends on the
+/// refresh token spent or takes time to arrive.
+#[async_trait]
+pub trait TokenEndpoint: std::fmt::Debug + Send + Sync {
+    /// Answer one refresh POST that spends `refresh_token`.
+    async fn answer(&self, refresh_token: &str) -> ScriptedRefresh;
+}
+
 /// Token-endpoint stand-in that answers every refresh POST from a mutable
 /// script and counts the POSTs it received. Shared by every provider on
 /// the store it is installed in.
 #[derive(Debug)]
 pub struct ScriptedRefreshFlow {
     script: Mutex<ScriptedRefresh>,
+    endpoint: Option<Arc<dyn TokenEndpoint>>,
     posts: AtomicU32,
 }
 
@@ -87,7 +117,17 @@ impl ScriptedRefreshFlow {
     pub const fn new(script: ScriptedRefresh) -> Self {
         Self {
             script: Mutex::new(script),
+            endpoint: None,
             posts: AtomicU32::new(0),
+        }
+    }
+
+    /// A flow that has `endpoint` answer every refresh POST. The script is
+    /// not used.
+    pub fn answered_by(endpoint: Arc<dyn TokenEndpoint>) -> Self {
+        Self {
+            endpoint: Some(endpoint),
+            ..Self::new(ScriptedRefresh::Transient)
         }
     }
 
@@ -129,9 +169,12 @@ impl OAuthFlow for ScriptedRefreshFlow {
     async fn refresh_token(
         &self,
         _http: &reqwest::Client,
-        _refresh_token: &str,
+        refresh_token: &str,
     ) -> OAuthResult<TokenRecord> {
         self.posts.fetch_add(1, Ordering::SeqCst);
+        if let Some(endpoint) = &self.endpoint {
+            return endpoint.answer(refresh_token).await.to_result();
+        }
         let script = self.script.lock().expect("script mutex poisoned").clone();
         script.to_result()
     }

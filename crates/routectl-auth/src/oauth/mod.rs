@@ -70,7 +70,7 @@ pub use types::{
 pub mod testing {
     pub use super::providers::testing::*;
     #[cfg(any(test, feature = "test-utils"))]
-    pub use super::store::scripted::{ScriptedRefresh, ScriptedRefreshFlow};
+    pub use super::store::scripted::{ScriptedRefresh, ScriptedRefreshFlow, TokenEndpoint};
 }
 
 use thiserror::Error;
