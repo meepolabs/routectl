@@ -546,10 +546,12 @@ license.
   rows read
 - `src/jwt.rs` -- `decode_payload`: unverified JWT payload decode, hints only
 - `src/identity/codex.rs` -- shared codex CLI HTTP fingerprint (UA,
-  originator, residency) + `default_identity_headers()`
-  (originator/residency/version trio); consumed by both the openai-responses
-  egress client and the routectl-auth OAuth refresh client so token-endpoint
-  round-trips do not drift from real codex traffic. The version is threaded
+  originator) + `default_identity_headers()` (originator and version);
+  consumed by the openai-responses egress client, the routectl-auth OAuth
+  refresh client and the usage poll, so their requests do not drift from real
+  codex traffic. `login_residency` is the region header's one value: the region
+  the login's access token names, or none, and then the header is not sent. The
+  version is threaded
   through one typed `CodexIdentity` (`version` + derived `user_agent()` +
   `identity_headers()`; `Default` = `PINNED_CODEX_VERSION`), resolved
   PROCESS-GLOBALLY once by the factory (`set_resolved` / `resolved_identity`,
@@ -6655,7 +6657,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   the secret-capture primitive). FORCE-sets `0o600` (unlike routectl-router's
   mode-PRESERVING `config.toml` writer -- a secrets file has one correct mode
   a routectl writer always asserts); `ensure_dir_0700` self-heals a widened
-  parent-dir mode on every call; on any error nothing is persisted at `path`
+  parent-dir mode on every call; after an error `path` holds the old content,
+  or the new one when only the flush of the parent directory failed
 - `src/secret_capture.rs` -- crate-internal (surfaced via the lib.rs facade),
   unconditional "value/env -> ref" secret-capture primitive.
   `ManagedSecretStore` (owner-only `0700` secrets dir; `open` is fail-closed
@@ -6740,8 +6743,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `doctor` and the server reload read)
 - `src/oauth/store/issued.rs` -- `IssuedToken` (per held token: on trial,
   replaced, rejected, how often its renewal was finally refused, a refusal
-  whose requester had left, and whether its successor was lost; no token
-  value) and the `TokenCache` that keeps it beside the record; `cache_file` is
+  whose requester had left; no token value) and the `TokenCache` that keeps it
+  beside the record, with `LastChange` {Others, Own, OthersUnreported}: who
+  changed the file last, which tells a reload of this store's own save from any
+  other; `cache_file` is
   the one function that writes the cache, and it ends the cooldown and the
   noted failure of a login it changes
 - `src/oauth/store/refresh.rs` -- per-seat single-flight refresh:
@@ -6757,14 +6762,19 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   its own (`call_and_commit`), so it is finished and saved when its requester
   leaves. A final refusal is shared by the requests that held the token, and
   one nobody heard is left for the next caller (`take_refusal`); every other
-  failed call or save starts the cooldown. `commit_refresh`
+  failed call starts the cooldown. A failed save starts none: the renewed login
+  is held in memory (`hold_unsaved`), and outside `serve` the caller gets the
+  error. `commit_refresh`
   drops the rotation only when the seat's disk record holds another grant
   or is gone, via `same_grant`, and keeps the seat's locally kept fields
   via `with_local_fields`. `reload_from_disk` takes the cache write
   guard before the disk read and returns the seat keys whose
   stored record the reload added, removed or changed, via `changed_seats`,
   plus those `adopt` took from the file since the last reload
-  (key strings only). Also the cooldown
+  (key strings only), and ends every cooldown. `reload_after_file_event` ends
+  none when the file holds what this store wrote last, unless the read before
+  it had failed; `reload_from_disk_keeping_pauses` ends only those of replaced
+  tokens and returns `ChangedLogins` {records, grants}. Also the cooldown
   bookkeeping, and the transient-vs-terminal error classifier
   (`refresh_failure_error`: `Error::Credential` only for a refused grant)
 - `src/oauth/store/renewal_failure.rs` -- each login's current failed renewal
@@ -6774,7 +6784,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `OAuthStore::renewal_failures`
 - `src/oauth/store/unsaved.rs` -- the renewed logins the file does not hold yet:
   `OAuthStore::keep_running` (set by `serve` alone), `meet` (the one rule for
-  who wins where the file meets the cache), and the later save
+  who wins where the file meets the cache), the later save, `save_before_exit`
+  (the last try of a stop), and `renewed_unsaved`, which tells the reload
+  coordinator of such a login. Tests in `unsaved_login_tests.rs`, and in
+  `own_save_tests.rs` for which reload ends a cooldown
 - `src/oauth/store/scripted.rs` -- scripted refresh seam, compiled only under
   `cfg(any(test, feature = "test-utils"))`: `ScriptedRefresh`,
   `ScriptedRefreshFlow` (re-exported from `oauth::testing`),
@@ -7649,10 +7662,14 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   the success line stamps a before/after pair when the `[reduction] enabled`
   kill switch FLIPPED, single-sourcing the
   message text through a local macro so both arms are byte-identical)
-  or `handle_credentials_reload` -> `apply_stored_logins` ->
-  `rebuild_router_for_seat_change` (seat-set-gated rebuild off the unchanged
-  config); the coordinator also runs `apply_stored_logins` once when its
-  file watch starts, for a login renewed since the boot build;
+  or `handle_credentials_reload` -> `reload_stored_logins` ->
+  `apply_stored_logins` -> `rebuild_router_for_seat_change` (seat-set-gated
+  rebuild off the unchanged config). `ReadCause` says why: `WatchStart` (the
+  coordinator reads the file once when its watch starts, for a change made
+  during the start), `FileEvent`, `Signal` (SIGHUP) and `UnsavedRenewal` (a
+  login renewed but not saved; the file is not read). It decides which refresh
+  cooldowns end and which pool logins a rebuild takes over unread
+  (`known_pool_members`);
   a credentials reload lifts only the OAuth seat parks whose stored record
   `reload_from_disk` reports changed (`lift_oauth_credential_parks`, so a
   routine self-refresh lifts nothing), and an accepted config reload lifts
@@ -7698,6 +7715,11 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   load, its client error, and which credentials reloads rebuild) with its
   child `reload_load_failure_status_tests.rs` (the needs-attention items over
   the same builds) and
+  `reload_unstored_login_tests.rs` (the account of a login that is missing or
+  cannot be read), `offline_start_daemon_tests.rs` with its
+  `offline_start_*_tests.rs` children (a daemon started offline: a file changed
+  during the start, an own save beside another login, an unsaved renewal),
+  `reload_login_token_calls_tests.rs` with its siblings (token calls per login) and
   `reload_tests.rs` (reload-pipeline +
   coordinator tests, incl. the structural
   guards that BOTH carry-over blocks carry the per-seat quota readings and the
