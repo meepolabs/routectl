@@ -645,7 +645,7 @@ mod unsaved;
 
 pub use issued::IssuedToken;
 use issued::TokenCache;
-pub use refresh::{DefinitiveCause, ForcedRefreshError, RefreshOutcome};
+pub use refresh::{ChangedLogins, DefinitiveCause, ForcedRefreshError, RefreshOutcome};
 use renewal_failure::FailedRenewal;
 pub use renewal_failure::{RenewalFailure, RenewalFailureReason};
 use unsaved::UnsavedLogins;

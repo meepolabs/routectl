@@ -294,7 +294,11 @@ where
                     let (fresh, report) = rewrite_locked(&path, |file| mutate(&guard, file))?;
                     return Ok((guard, fresh, report));
                 }
-                Err(e) if e.kind() == ErrorKind::WouldBlock => on_locked(),
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                    #[cfg(test)]
+                    held_lock::note(&path);
+                    on_locked();
+                }
                 Err(e) => {
                     return Err(OAuthError::Io(format!(
                         "acquire credentials write lock: {e}"
@@ -402,6 +406,26 @@ fn open_lock_file(lock_path: &Path) -> std::io::Result<std::fs::File> {
         .create(true)
         .truncate(false)
         .open(lock_path)
+}
+
+/// Test seam: the attempts at the lock of one file that found it held.
+#[cfg(test)]
+pub mod held_lock {
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Mutex, PoisonError};
+
+    static ATTEMPTS: Mutex<BTreeMap<PathBuf, u32>> = Mutex::new(BTreeMap::new());
+
+    pub(super) fn note(path: &Path) {
+        let mut attempts = ATTEMPTS.lock().unwrap_or_else(PoisonError::into_inner);
+        *attempts.entry(path.to_path_buf()).or_default() += 1;
+    }
+
+    pub fn attempts(path: &Path) -> u32 {
+        let attempts = ATTEMPTS.lock().unwrap_or_else(PoisonError::into_inner);
+        attempts.get(path).copied().unwrap_or_default()
+    }
 }
 
 /// Test seam: writes of one file that fail as a disk makes them fail.

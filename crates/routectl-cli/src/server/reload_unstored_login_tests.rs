@@ -352,6 +352,53 @@ async fn a_request_goes_past_a_missing_login_to_the_target_that_can_serve() {
     assert_eq!(refusal["error"]["type"], "credential_unusable", "{refusal}");
 }
 
+/// An expired login that can be renewed is stored: nothing is wrong with it
+/// before a renewal fails.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn an_expired_login_is_not_listed_before_anything_renews_it() {
+    let missing = (
+        unusable(NOT_LOGGED_IN),
+        format!("login-x: {NOT_LOGGED_IN}"),
+        1,
+    );
+    let rows: [(&str, &[Login], _); 2] = [
+        (
+            "expired",
+            &[HEALTHY_LOGIN, (XAI, None)],
+            (usable(), HEALTHY_VERDICT.to_string(), 0),
+        ),
+        ("missing", &[HEALTHY_LOGIN], missing),
+    ];
+    for (case, logins, expected) in rows {
+        // Arrange
+        let mut doc: Value =
+            serde_json::from_str(&credentials_text(logins, "tok-1")).expect("JSON");
+        if let Some(login) = doc["providers"].get_mut(XAI) {
+            let now = routectl_auth::oauth::unix_now();
+            login["expires_at_unix"] = (now - 60).into();
+            login["obtained_at_unix"] = (now - 7260).into();
+        }
+        let stored = doc.to_string();
+        let rig = Rig::start(&xai_models(&["m-x"]), |path| write_private(path, &stored))
+            .await
+            .expect("starts");
+        let surface = Surface::over(&rig);
+
+        // Act
+        let shown = (
+            surface.login(XAI).await,
+            surface.verdict().await,
+            surface.items().await.len(),
+        );
+
+        // Assert
+        assert_eq!(shown, expected, "{case}");
+        let file = std::fs::read_to_string(rig.credentials()).expect("read");
+        assert_eq!(file, stored, "{case}: premise, not renewed");
+    }
+}
+
 /// Seconds the stored login has left, `None` when it is not stored.
 type Left = Option<i64>;
 

@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, OwnedRwLockWriteGuard};
+use tokio::sync::{Mutex as AsyncMutex, Notify, OwnedMutexGuard, OwnedRwLockWriteGuard};
 
 use crate::oauth::file_io::{self, Mutation, WriteDirective};
 use crate::oauth::types::{CredentialsFile, TokenRecord};
@@ -48,6 +48,8 @@ pub(super) struct UnsavedLogins {
     /// Held by the one save that runs.
     turn: Arc<AsyncMutex<()>>,
     is_kept_running: AtomicBool,
+    /// Told of each login that begins to wait or is renewed while it does.
+    held: Notify,
 }
 
 impl UnsavedLogins {
@@ -65,6 +67,12 @@ impl UnsavedLogins {
             .iter()
             .map(|(seat, unsaved)| (seat.clone(), unsaved.failure))
             .collect()
+    }
+
+    /// The cache holds a renewed login that is not saved, and is not locked by
+    /// the caller.
+    pub(super) fn tell_held(&self) {
+        self.held.notify_one();
     }
 
     /// The login of `seat` no longer waits. Returns whether it did.
@@ -157,6 +165,13 @@ impl OAuthStore {
     pub fn keep_running(&self) {
         let is_kept_running = &self.inner.unsaved.is_kept_running;
         is_kept_running.store(true, Ordering::Relaxed);
+    }
+
+    /// Wait until a renewed login is in use from memory because it could not be
+    /// saved: no change of the file tells of it. One since the last call that
+    /// returned counts, and several count as one. For one caller.
+    pub async fn renewed_unsaved(&self) {
+        self.inner.unsaved.held.notified().await;
     }
 
     pub(super) fn is_kept_running(&self) -> bool {

@@ -8222,7 +8222,9 @@ seat kept as a placeholder because its token had expired and could not be
 refreshed at startup, for instance on a machine that starts before its
 network is up, comes back on its own: once the
 [background refresh](#background-refresh-of-managed-logins) has renewed the
-token, the reload that write triggers rebuilds the router for it. While the
+token, the reload that write triggers rebuilds the router for it. When the
+renewed login could not be saved, routectl rebuilds the router for it at once,
+without that reload. While the
 token stays usable this is tried once, not at every reload; if that rebuild
 fails, the log says why, and a config reload (`SIGHUP` runs one) or a new
 login tries again. It leaves every other pool login as it is, but reads
@@ -8230,10 +8232,12 @@ login tries again. It leaves every other pool login as it is, but reads
 that moment is dropped until the next config reload. A new token that is already
 due for a refresh does not trigger it. The reload needs the file watch:
 when the watch could not be set up (a WARN at startup says so), send
-`SIGHUP` or restart.
+`SIGHUP` or restart. Do not restart while "Needs attention" lists a renewed
+login that is not saved: a restart can lose it.
 
 The background refresh covers no other provider, so an xAI or Antigravity
-seat kept as a placeholder for this reason does not come back on its own.
+seat kept as a placeholder for this reason does not come back on its own,
+unless a request that was already running renews its token.
 Once the login server can be reached again, send `SIGHUP`
 (`kill -HUP <routectl-pid>`) or restart routectl; either tries the refresh
 again. `SIGHUP` leaves running requests alone, while a restart may cut them

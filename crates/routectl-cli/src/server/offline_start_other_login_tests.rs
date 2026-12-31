@@ -233,6 +233,23 @@ fn rows() -> Vec<Row> {
             ..row.clone()
         },
         Row {
+            case: "refused, only its session id changed",
+            at_open: File::Holds(&[A_EXPIRED, B]),
+            file: File::HoldsWithLocal(&[A_EXPIRED, B], "session_id"),
+            ..row.clone()
+        },
+        Row {
+            case: "refused, only its project id changed",
+            at_open: File::Holds(&[A_EXPIRED, B]),
+            file: File::HoldsWithLocal(&[A_EXPIRED, B], "cloud_project_id"),
+            ..row.clone()
+        },
+        Row {
+            case: "refused, its project id changed beside login b that is saved",
+            file: File::HoldsWithLocal(&[A_EXPIRED, B], "cloud_project_id"),
+            ..row.clone()
+        },
+        Row {
             case: "refused, beside a model that did not load",
             at_open: File::Holds(&[A_EXPIRED, C]),
             file: File::Holds(&[A_EXPIRED, B, C]),
@@ -656,3 +673,6 @@ async fn a_login_renewed_during_the_start_leaves_the_pause_of_another_one_that_f
 #[cfg(unix)]
 #[path = "offline_start_own_save_tests.rs"]
 mod own_save;
+
+#[path = "offline_start_unsaved_login_tests.rs"]
+mod unsaved_login;

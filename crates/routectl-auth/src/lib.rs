@@ -35,7 +35,7 @@ pub use store::{CredentialProbeFailure, SecretStore, StoredLogin, UnreadableLogi
 
 #[cfg(feature = "oauth")]
 pub use oauth::{
-    DefinitiveCause, ForcedRefreshError, LocalProbe, LoginOptions, OAuthError, OAuthStore,
-    OAuthStoreProjectCache, OpenOutcome, PeekedAccessToken, PeekedCredential, RefreshOutcome,
-    RenewalFailure, RenewalFailureReason,
+    ChangedLogins, DefinitiveCause, ForcedRefreshError, LocalProbe, LoginOptions, OAuthError,
+    OAuthStore, OAuthStoreProjectCache, OpenOutcome, PeekedAccessToken, PeekedCredential,
+    RefreshOutcome, RenewalFailure, RenewalFailureReason,
 };

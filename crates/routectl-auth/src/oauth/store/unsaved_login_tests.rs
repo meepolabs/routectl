@@ -6,6 +6,7 @@ use super::*;
 use crate::RenewalFailureReason::{
     self, CredentialsDamaged, CredentialsLocked, CredentialsUnreadable, NotSaved, Refused,
 };
+use crate::oauth::file_io::held_lock;
 use crate::oauth::file_io::write_fault::{self, WriteFault};
 
 /// Renews a login for its unspent refresh token only, to `acc-1` and `rt-1`,
@@ -49,13 +50,16 @@ enum Obstacle {
     Folder,
     /// The file is refused before it is parsed, as one of another owner is.
     Unreadable,
+    /// The system refuses to open the file.
+    Denied,
     Damaged,
 }
 
-const OBSTACLES: [(Obstacle, RenewalFailureReason); 4] = [
+const OBSTACLES: [(Obstacle, RenewalFailureReason); 5] = [
     (Obstacle::DiskFull, NotSaved),
     (Obstacle::Folder, NotSaved),
     (Obstacle::Unreadable, CredentialsUnreadable),
+    (Obstacle::Denied, CredentialsUnreadable),
     (Obstacle::Damaged, CredentialsDamaged),
 ];
 
@@ -77,6 +81,12 @@ impl Rig {
             Obstacle::DiskFull => write_fault::set(&self.path, Some(WriteFault::DiskFull)),
             Obstacle::Folder => self.break_saves(),
             Obstacle::Unreadable => set_mode(&self.path, 0o644),
+            Obstacle::Denied => {
+                set_mode(&self.path, 0o000);
+                let refused = std::fs::File::open(&self.path).map_err(|err| err.kind());
+                let denied = std::io::ErrorKind::PermissionDenied;
+                assert_eq!(refused.err(), Some(denied), "premise: not run as root");
+            }
             Obstacle::Damaged => std::fs::write(&self.path, "not json").unwrap(),
         }
         before
@@ -86,7 +96,7 @@ impl Rig {
         match obstacle {
             Obstacle::DiskFull => write_fault::set(&self.path, None),
             Obstacle::Folder => self.repair_saves(),
-            Obstacle::Unreadable => set_mode(&self.path, 0o600),
+            Obstacle::Unreadable | Obstacle::Denied => set_mode(&self.path, 0o600),
             Obstacle::Damaged => std::fs::write(&self.path, before).unwrap(),
         }
     }
@@ -389,7 +399,10 @@ async fn a_change_that_lands_while_a_save_runs_wins() {
 
         // Act
         let (_, ()) = tokio::join!(rig.check(), async {
-            tokio::time::sleep(Duration::from_millis(60)).await;
+            until("the save finds the lock held", || {
+                held_lock::attempts(&rig.path) > 0
+            })
+            .await;
             let mut file = file_io::load(&rig.path).await.unwrap();
             match expected {
                 Some(access) => file.upsert(SEAT, login(access, 3600)),
@@ -577,7 +590,7 @@ async fn the_read_at_the_start_keeps_an_unsaved_login_unless_the_file_holds_anot
         rig.after_the_save().await;
 
         // Assert
-        assert_eq!(read, changed, "{event:?}");
+        assert_eq!(read.records, changed, "{event:?}");
         assert_eq!(rig.in_memory().await.as_deref(), held, "{event:?}");
         assert_eq!(rig.reason(), reason, "{event:?}");
         let after = write_fault::attempts(&rig.path);
@@ -999,4 +1012,35 @@ async fn a_command_that_cannot_save_a_renewed_login_fails_at_every_use_of_it() {
         let fields = [Some(SEAT), Some(SEAT), Some("credentials_file")];
         assert_eq!(warnings, [(dropped, fields)], "{case}");
     }
+}
+
+/// The one who waits is told once, whenever it begins to wait, and it finds the
+/// login in use and not locked.
+#[tokio::test]
+async fn renewals_that_are_not_saved_are_told_as_one_until_somebody_waits() {
+    // Arrange
+    let rig = Rig::unsaved(3600).await;
+    rig.rejected().await;
+    let is_told = async || {
+        let told = tokio::time::timeout(Duration::from_millis(50), rig.store.renewed_unsaved());
+        told.await.is_ok()
+    };
+
+    // Act
+    let first = is_told().await;
+    let held = rig.in_memory().await;
+    let second = is_told().await;
+    rig.served().await;
+    rig.rejected().await;
+    let after_another = is_told().await;
+    rig.fail_writes(None);
+    rig.served().await;
+    rig.rejected().await;
+    let after_a_saved_one = is_told().await;
+
+    // Assert
+    assert_eq!(held.as_deref(), Some("acc-2"));
+    assert_eq!(rig.in_file().await.as_deref(), Some("acc-4"), "premise");
+    let told = [first, second, after_another, after_a_saved_one];
+    assert_eq!(told, [true, false, true, false]);
 }

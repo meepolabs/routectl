@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
-use routectl_auth::{LocalProbe, OAuthStore, PeekedAccessToken, SecretStore};
+use routectl_auth::{ChangedLogins, LocalProbe, OAuthStore, PeekedAccessToken, SecretStore};
 use routectl_router::{
     ActivationDelta, ActivationState, Config, KnownPoolMembers, Router, compute_activation,
     diff_activation, unresolved_alias_referenced_entries,
@@ -406,7 +406,17 @@ async fn run_reload_coordinator(
                     }
                 }
             }
+            () = renewed_unsaved(ctx.oauth_store.as_ref()) => {
+                reload_credentials(&ctx, &current_config, ReadCause::UnsavedRenewal).await;
+            }
         }
+    }
+}
+
+async fn renewed_unsaved(store: Option<&Arc<routectl_auth::OAuthStore>>) {
+    match store {
+        Some(store) => store.renewed_unsaved().await,
+        None => std::future::pending().await,
     }
 }
 
@@ -505,20 +515,24 @@ pub(super) async fn handle_credentials_reload(
     .await;
 }
 
-/// Why the credentials file is read again.
+/// Why the live router is brought in line with the stored logins.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ReadCause {
     /// The watch of the file starts. Nothing says that the file changed, so
     /// the read ends no refresh pause and logs success only with a change, and
-    /// a rebuild after it reads no pool login that stayed the same.
+    /// a rebuild after it reads no pool login whose grant stayed the same.
     WatchStart,
     /// The file changed.
     FileEvent,
     /// A `SIGHUP`.
     Signal,
+    /// A login was renewed and could not be saved. The file is not read: it
+    /// does not hold the new token.
+    UnsavedRenewal,
 }
 
-/// Read the credentials file into `store` and bring the live router in line.
+/// Read the credentials file into `store`, where `cause` asks for it, and bring
+/// the live router in line.
 async fn reload_stored_logins(
     store: &Arc<routectl_auth::OAuthStore>,
     current_config: &Arc<Config>,
@@ -529,12 +543,18 @@ async fn reload_stored_logins(
 ) {
     let was_unreadable = !store.has_read_its_file();
     let before = store.credential_keys().await;
+    // Only the read at the start of the watch asks for the grants.
+    let records = |records| ChangedLogins {
+        records,
+        ..ChangedLogins::default()
+    };
     let read = match cause {
         ReadCause::WatchStart => store.reload_from_disk_keeping_pauses().await,
-        ReadCause::FileEvent => store.reload_after_file_event().await,
-        ReadCause::Signal => store.reload_from_disk().await,
+        ReadCause::FileEvent => store.reload_after_file_event().await.map(records),
+        ReadCause::Signal => store.reload_from_disk().await.map(records),
+        ReadCause::UnsavedRenewal => Ok(ChangedLogins::default()),
     };
-    let changed_seats = match read {
+    let changed = match read {
         Ok(changed) => changed,
         Err(e) => {
             tracing::warn!(
@@ -546,7 +566,7 @@ async fn reload_stored_logins(
                 return;
             }
             // A login renewed since the build still has to be brought back.
-            std::collections::BTreeSet::new()
+            ChangedLogins::default()
         }
     };
     // Only the read at the start of the watch gets here: the file it could not
@@ -554,7 +574,8 @@ async fn reload_stored_logins(
     if !store.has_read_its_file() {
         return;
     }
-    if cause != ReadCause::WatchStart || !changed_seats.is_empty() {
+    let is_asked_for = matches!(cause, ReadCause::FileEvent | ReadCause::Signal);
+    if is_asked_for || !changed.records.is_empty() {
         tracing::info!(
             path = %store.path().display(),
             "credentials reloaded from disk",
@@ -569,7 +590,7 @@ async fn reload_stored_logins(
         StoredSeats {
             before,
             after: store.credential_keys().await,
-            changed: changed_seats,
+            changed,
             was_unreadable,
         },
         cause,
@@ -582,7 +603,8 @@ async fn reload_stored_logins(
 struct StoredSeats {
     before: std::collections::BTreeSet<String>,
     after: std::collections::BTreeSet<String>,
-    changed: std::collections::BTreeSet<String>,
+    /// Its grants are filled by the read at the start of the watch alone.
+    changed: ChangedLogins,
     /// The reload read a credentials file the store could not read before.
     was_unreadable: bool,
 }
@@ -600,7 +622,11 @@ async fn apply_stored_logins(
     let StoredSeats {
         before,
         after,
-        changed: changed_seats,
+        changed:
+            ChangedLogins {
+                records: changed_seats,
+                grants: changed_grants,
+            },
         was_unreadable,
     } = seats;
 
@@ -639,7 +665,8 @@ async fn apply_stored_logins(
         .any(|seat| live.is_placeholder_account(seat));
     // A model that failed to load has no target to lift either: a login it
     // waits on reaches it only through a rebuild.
-    let may_load_a_model = router_swap.load().load_failure_may_end_with(&changed_seats);
+    let may_load_a_model = cause != ReadCause::UnsavedRenewal
+        && router_swap.load().load_failure_may_end_with(&changed_seats);
     // A repaired file without a placeholder's login changes no record, but why
     // that seat is out.
     let rebuilds_for_changed =
@@ -672,7 +699,9 @@ async fn apply_stored_logins(
     // A rebuild that fails publishes nothing, and the lift that waits for it
     // is not made: the live router keeps every park and mark it has by now.
     let known = match cause {
-        ReadCause::WatchStart => Some(live.known_pool_members(&(&after - &changed_seats))),
+        ReadCause::WatchStart | ReadCause::UnsavedRenewal => {
+            Some(live.known_pool_members(&(&after - &changed_grants)))
+        }
         ReadCause::FileEvent | ReadCause::Signal => {
             (!rebuilds_for_changed).then(|| live.known_pool_members(&after))
         }

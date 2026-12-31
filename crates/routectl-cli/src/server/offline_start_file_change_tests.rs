@@ -8,6 +8,7 @@ use routectl_testkit::{CapturedEvent, with_capture};
 
 const STORED: &str = "tok-synthetic-stored";
 const HOUR: i64 = 3600;
+const LOCAL: &str = "local-synthetic";
 /// Due for renewal, with four minutes left.
 const DUE: i64 = 240;
 const EXPIRED: i64 = -60;
@@ -59,6 +60,9 @@ enum File {
     #[cfg(unix)]
     Open(&'static [Login]),
     Holds(&'static [Login]),
+    /// The logins, with this field of login a set, which no token endpoint
+    /// decides.
+    HoldsWithLocal(&'static [Login], &'static str),
 }
 
 impl File {
@@ -78,6 +82,13 @@ impl File {
                 std::fs::set_permissions(creds, mode).expect("chmod");
             }
             Self::Holds(logins) => write_logins(creds, logins, now),
+            Self::HoldsWithLocal(logins, field) => {
+                write_logins(creds, logins, now);
+                let text = std::fs::read(creds).expect("read the credentials file");
+                let mut doc: Value = serde_json::from_slice(&text).expect("JSON");
+                doc["providers"]["codex#a"][field] = LOCAL.into();
+                write_file(creds, &doc.to_string());
+            }
         }
     }
 }
@@ -127,8 +138,12 @@ fn renews() -> ScriptedRefresh {
 
 /// Wait until the store has taken over a file since it was opened.
 async fn await_reload(store: &OAuthStore) {
+    await_reloads(store, 1).await;
+}
+
+async fn await_reloads(store: &OAuthStore, count: u64) {
     let deadline = tokio::time::Instant::now() + WAIT;
-    while store.reload_generation() == 0 {
+    while store.reload_generation() < count {
         assert!(tokio::time::Instant::now() < deadline, "no reload came");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }

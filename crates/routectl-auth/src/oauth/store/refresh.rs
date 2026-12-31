@@ -61,11 +61,20 @@ pub struct ForcedRefreshError {
     pub relogin: Option<DefinitiveCause>,
 }
 
+/// The seats whose stored login a reload added, removed or changed.
+#[derive(Debug, Default)]
+pub struct ChangedLogins {
+    /// Any change of the record.
+    pub records: BTreeSet<String>,
+    /// Those of them whose grant is another one. The others differ only in what
+    /// is kept locally beside it, which no renewal depends on.
+    pub grants: BTreeSet<String>,
+}
+
 /// What a reload found in the credentials file.
 #[derive(Default)]
 struct FileRead {
-    /// The seats whose record it added, removed or changed.
-    changed: BTreeSet<String>,
+    changed: ChangedLogins,
     /// The read before it, at the open or at a reload, had failed.
     is_repaired: bool,
     /// The file holds what this store itself wrote last.
@@ -204,7 +213,7 @@ impl OAuthStore {
         let (_cache, read) = self.load_from_disk(no_logins).await?;
         self.end_refresh_pauses();
         self.inner.unsaved.end_pause();
-        Ok(read.changed)
+        Ok(read.changed.records)
     }
 
     /// [`Self::reload_from_disk`] for a change of the file, which can be this
@@ -220,7 +229,7 @@ impl OAuthStore {
             self.end_refresh_pauses();
         }
         self.inner.unsaved.end_pause();
-        Ok(read.changed)
+        Ok(read.changed.records)
     }
 
     fn end_refresh_pauses(&self) {
@@ -235,7 +244,7 @@ impl OAuthStore {
     /// for: only a login whose access token it replaces or removes leaves its
     /// refresh pause, and a missing file changes nothing. A logout leaves a file
     /// without the login, so a missing one was deleted or is being replaced.
-    pub async fn reload_from_disk_keeping_pauses(&self) -> OAuthResult<BTreeSet<String>> {
+    pub async fn reload_from_disk_keeping_pauses(&self) -> OAuthResult<ChangedLogins> {
         let (_cache, read) = self.load_from_disk(None).await?;
         Ok(read.changed)
     }
@@ -258,7 +267,7 @@ impl OAuthStore {
             return Ok((guard, FileRead::default()));
         };
         let mut changed = changed_seats(&guard, &cf);
-        let is_own_write = guard.note_read(changed.is_empty());
+        let is_own_write = guard.note_read(changed.records.is_empty());
         let adopted = std::mem::take(
             &mut *self
                 .inner
@@ -272,7 +281,8 @@ impl OAuthStore {
                 token.note_reload();
             }
         }
-        changed.extend(adopted);
+        changed.grants.extend(adopted.iter().cloned());
+        changed.records.extend(adopted);
         // A successful load clears any degrade marker: the file is
         // readable again, so the next request resolves normally instead of
         // surfacing the stale cause. This is the ENTIRE recovery mechanism
@@ -842,7 +852,8 @@ impl OAuthStore {
         let mut cache = self.inner.file.clone().write_owned().await;
         let absent = || RefreshFailure::Store(OAuthError::NotLoggedIn(seat.to_string()));
         let held = cache.get(seat).ok_or_else(absent)?;
-        if same_grant(held, spent) {
+        let is_held_now = same_grant(held, spent);
+        if is_held_now {
             let merged = with_local_fields(refreshed, held);
             self.note_unsaved(seat, spent, &merged, &err);
             self.cache_renewed(&mut cache, provider, seat, merged, starts_trial);
@@ -850,7 +861,12 @@ impl OAuthStore {
                 return Err(RefreshFailure::Store(err));
             }
         }
-        cache.login(seat).ok_or_else(absent)
+        let login = cache.login(seat).ok_or_else(absent);
+        drop(cache);
+        if is_held_now {
+            self.inner.unsaved.tell_held();
+        }
+        login
     }
 
     /// Cache `record`, which the token endpoint just gave for `seat`, on trial
@@ -1241,14 +1257,23 @@ fn with_local_fields(refreshed: TokenRecord, stored: &TokenRecord) -> TokenRecor
 
 /// The seat keys whose record differs between `before` and `after`: present
 /// in only one of them, or present in both with different values.
-fn changed_seats(before: &CredentialsFile, after: &CredentialsFile) -> BTreeSet<String> {
-    before
+fn changed_seats(before: &CredentialsFile, after: &CredentialsFile) -> ChangedLogins {
+    let records: BTreeSet<String> = before
         .providers
         .keys()
         .chain(after.providers.keys())
         .filter(|seat| before.providers.get(*seat) != after.providers.get(*seat))
         .cloned()
-        .collect()
+        .collect();
+    let is_same_grant = |seat: &String| match (before.get(seat), after.get(seat)) {
+        (Some(before), Some(after)) => same_grant(before, after),
+        _ => false,
+    };
+    let grants = records.iter().filter(|seat| !is_same_grant(seat));
+    ChangedLogins {
+        grants: grants.cloned().collect(),
+        records,
+    }
 }
 
 #[cfg(test)]

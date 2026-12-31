@@ -1331,7 +1331,7 @@ async fn a_reload_that_keeps_pauses_ends_only_that_of_a_login_with_another_token
     let changed = store.reload_from_disk_keeping_pauses().await.unwrap();
 
     // Assert
-    let changed: Vec<_> = changed.iter().map(String::as_str).collect();
+    let changed: Vec<_> = changed.records.iter().map(String::as_str).collect();
     assert_eq!(changed, ["anthropic#gone", "anthropic#new"]);
     let is_paused = |seat| store.cooldown_snapshot(seat).is_some();
     assert!(is_paused("anthropic#kept"));
