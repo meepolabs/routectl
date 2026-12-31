@@ -396,7 +396,7 @@ fn a_writer_restarted_inside_a_slot_carries_on_with_the_stored_row() {
             reading(START + 60_000, used, Some(RESET)),
         ] {
             let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
-            handle.try_send_account_readings(vec![row]);
+            handle.try_send_account_readings(vec![row]).expect("queued");
             drop(handle);
             drain_writer(writer);
         }
@@ -425,7 +425,9 @@ fn readings_sent_from_many_threads_at_once_leave_the_highest() {
                 for i in 0..EACH {
                     let n = i * THREADS + thread;
                     let used = n as f64 / 10_000.0;
-                    handle.try_send_account_readings(vec![reading(START + n, used, Some(RESET))]);
+                    handle
+                        .try_send_account_readings(vec![reading(START + n, used, Some(RESET))])
+                        .expect("queued");
                 }
             })
         })

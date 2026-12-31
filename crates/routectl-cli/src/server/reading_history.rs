@@ -9,8 +9,10 @@
 //! The writer decides what the table holds: one row per account, window and
 //! 5-minute slot, the highest reading. The recorder only keeps readings that
 //! cannot change that off the writer's queue, which request rows share, by
-//! remembering what it last sent. It remembers a reading only once it was
-//! queued, so one the queue refused is sent again with the next reading.
+//! remembering what it last sent. One lock covers the look, the send and the
+//! remembering, so identical readings reported at once are queued once. A
+//! reading is remembered only once it was queued, so one the queue refused is
+//! sent again with the next reading.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -21,15 +23,17 @@ use routectl_router::{
     AcceptedReading, LengthClass, ReadingRecorder, ReadingSource, ReadingWindow, Router, Started,
 };
 use routectl_usage::{
-    AccountReadingRow, AccountReadingSource, AccountReadingWindow, UsageHandle, WindowLengthClass,
-    WindowStarted,
+    AccountReadingRow, AccountReadingSource, AccountReadingWindow, RefusedAccountReadings,
+    UsageHandle, WindowLengthClass, WindowStarted,
 };
 
 /// Sends accepted readings to the usage writer, skipping those a reading it
 /// already sent covers.
 struct UsageReadingRecorder {
     usage: UsageHandle,
-    /// Per account, the last row sent for each window, all of one slot.
+    /// Per account, the last row sent for each window, all of one slot. Every
+    /// request that reports a reading takes this lock, so nothing that can
+    /// wait, logging included, runs under it.
     sent: Mutex<HashMap<String, Vec<AccountReadingRow>>>,
 }
 
@@ -40,25 +44,35 @@ impl UsageReadingRecorder {
             sent: Mutex::new(HashMap::new()),
         }
     }
+
+    /// Queue the rows of `news` that no row already sent covers, and remember
+    /// them if the queue took them.
+    fn queue_uncovered(
+        &self,
+        account: &str,
+        mut news: Vec<AccountReadingRow>,
+    ) -> Result<(), RefusedAccountReadings> {
+        let mut sent = self.sent.lock();
+        if let Some(held) = sent.get(account) {
+            news.retain(|row| !held.iter().any(|earlier| earlier.covers(row)));
+        }
+        if news.is_empty() {
+            return Ok(());
+        }
+        self.usage.try_send_account_readings(news.clone())?;
+        let held = sent.entry(account.to_owned()).or_default();
+        for row in news {
+            held.retain(|earlier| earlier.is_in_slot_of(&row) && !earlier.is_same_window(&row));
+            held.push(row);
+        }
+        Ok(())
+    }
 }
 
 impl ReadingRecorder for UsageReadingRecorder {
     fn record(&self, account: &str, reading: &AcceptedReading) {
-        let mut news = rows(account, reading);
-        if let Some(sent) = self.sent.lock().get(account) {
-            news.retain(|row| !sent.iter().any(|earlier| earlier.covers(row)));
-        }
-        if news.is_empty() || !self.usage.try_send_account_readings(news.clone()) {
-            return;
-        }
-        let mut sent = self.sent.lock();
-        let held = sent.entry(account.to_owned()).or_default();
-        for row in news {
-            if held.iter().any(|earlier| earlier.covers(&row)) {
-                continue;
-            }
-            held.retain(|earlier| earlier.is_in_slot_of(&row) && !earlier.is_same_window(&row));
-            held.push(row);
+        if let Err(refused) = self.queue_uncovered(account, rows(account, reading)) {
+            refused.warn();
         }
     }
 

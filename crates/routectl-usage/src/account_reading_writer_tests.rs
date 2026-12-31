@@ -162,8 +162,10 @@ fn writer_round_trips_every_column_and_a_no_windows_row() {
     let no_windows = vec![no_windows_row(1_700_000_000_006, "acct-none")];
 
     // Act
-    handle.try_send_account_readings(windows);
-    handle.try_send_account_readings(no_windows);
+    handle.try_send_account_readings(windows).expect("queued");
+    handle
+        .try_send_account_readings(no_windows)
+        .expect("queued");
     let counters = Arc::clone(handle.counters());
     assert!(
         wait_until(|| counters.account_readings_persisted() == 2),
@@ -253,8 +255,8 @@ fn a_failing_row_rolls_back_its_observation_and_the_writer_keeps_draining() {
     let later = vec![window_row(20, "acct-later", short_window(0.5))];
 
     // Act
-    handle.try_send_account_readings(broken);
-    handle.try_send_account_readings(later);
+    handle.try_send_account_readings(broken).expect("queued");
+    handle.try_send_account_readings(later).expect("queued");
     let counters = Arc::clone(handle.counters());
     assert!(
         wait_until(|| counters.account_readings_persisted() == 1),
@@ -286,7 +288,9 @@ fn a_writer_without_a_database_counts_the_observation_as_a_write_error() {
     let (handle, writer) = UsageWriter::start(blocker.join("usage.db"), CHANNEL_CAPACITY, 0);
 
     // Act
-    handle.try_send_account_readings(vec![no_windows_row(1, "acct")]);
+    handle
+        .try_send_account_readings(vec![no_windows_row(1, "acct")])
+        .expect("queued");
     let counters = Arc::clone(handle.counters());
     let counted = wait_until(|| counters.account_readings_write_errors() == 1);
     assert_eq!(
@@ -313,7 +317,7 @@ fn send_within_bound(handle: &UsageHandle, n: usize) {
     std::thread::spawn(move || {
         let _ = running_tx.send(());
         for i in 0..n {
-            handle.try_send_account_readings(vec![no_windows_row(1, &format!("acct-{i}"))]);
+            let _ = handle.try_send_account_readings(vec![no_windows_row(1, &format!("acct-{i}"))]);
         }
         let _ = done_tx.send(());
     });

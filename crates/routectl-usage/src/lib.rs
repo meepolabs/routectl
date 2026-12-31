@@ -65,7 +65,7 @@ pub use capability_event::{
 };
 pub use cost::{CostBreakdown, Rates, estimate_cost, estimate_cost_tokens};
 pub use db::{OpenError, UsageDb, open, open_readonly, open_readonly_fastfail};
-pub use handle::{UsageCounters, UsageHandle};
+pub use handle::{RefusedAccountReadings, UsageCounters, UsageHandle};
 pub use migrate::MigrateError;
 pub use query::{
     AggRow, BucketSpec, CacheDecisionSummary, CacheWriteLifetimes, CalibrationSampleRow,

@@ -188,7 +188,7 @@ fn fill_writer_channel(rig: &Rig) {
     };
     let usage = rig.usage_handle();
     for _ in 0..WRITER_CAPACITY {
-        usage.try_send_account_readings(vec![filler.clone()]);
+        let _ = usage.try_send_account_readings(vec![filler.clone()]);
     }
 }
 

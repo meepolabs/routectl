@@ -377,28 +377,35 @@ impl UsageHandle {
     /// Hand one account-meter observation's history rows to the writer
     /// without ever blocking, awaiting, or panicking.
     ///
-    /// Best effort: a full or closed channel drops the observation with its
-    /// own counter and rate-limited WARN, and the caller's in-memory reading
-    /// stands either way. The writer handles the rows in one transaction, so
-    /// history never holds part of an observation. Returns whether the
-    /// observation was queued.
-    pub fn try_send_account_readings(&self, rows: Vec<AccountReadingRow>) -> bool {
-        match self.sender.try_send(WriterMessage::account_readings(rows)) {
-            Ok(()) => {
-                self.counters.incr_account_readings_enqueued();
-                true
-            }
-            Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
-                let prior = self.counters.incr_account_readings_dropped_full();
-                warn_account_readings_drop(prior, "full");
-                false
-            }
-            Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
-                let prior = self.counters.incr_account_readings_dropped_closed();
-                warn_account_readings_drop(prior, "closed");
-                false
-            }
-        }
+    /// Best effort: a full or closed channel drops the observation and counts
+    /// it on its own counter, and the caller's in-memory reading stands either
+    /// way. The writer handles the rows in one transaction, so history never
+    /// holds part of an observation.
+    ///
+    /// Nothing is logged here, because the log sink can wait: the caller calls
+    /// [`RefusedAccountReadings::warn`] once it holds no lock.
+    pub fn try_send_account_readings(
+        &self,
+        rows: Vec<AccountReadingRow>,
+    ) -> Result<(), RefusedAccountReadings> {
+        let (prior, channel_state) =
+            match self.sender.try_send(WriterMessage::account_readings(rows)) {
+                Ok(()) => {
+                    self.counters.incr_account_readings_enqueued();
+                    return Ok(());
+                }
+                Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+                    (self.counters.incr_account_readings_dropped_full(), "full")
+                }
+                Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => (
+                    self.counters.incr_account_readings_dropped_closed(),
+                    "closed",
+                ),
+            };
+        Err(RefusedAccountReadings {
+            prior,
+            channel_state,
+        })
     }
 
     /// The producer end of the writer channel. Crate-internal so the
@@ -494,15 +501,27 @@ impl UsageHandle {
     }
 }
 
-/// Rate-limited WARN for a dropped account-reading observation; `prior` is the
-/// cause's counter before this drop.
-fn warn_account_readings_drop(prior: u64, channel_state: &'static str) {
-    if prior == 0 || (prior + 1).is_multiple_of(DROP_WARN_INTERVAL) {
-        tracing::warn!(
-            target: "routectl_usage::handle",
-            channel_state,
-            dropped_total = prior + 1,
-            "usage channel refused account reading history -- dropping observation"
-        );
+/// An account-reading observation the writer's channel refused: dropped and
+/// counted, not yet logged.
+#[derive(Debug)]
+#[must_use = "a refused observation is logged only by calling `warn`"]
+pub struct RefusedAccountReadings {
+    /// The cause's counter before this drop.
+    prior: u64,
+    channel_state: &'static str,
+}
+
+impl RefusedAccountReadings {
+    /// Log the drop: the first of its cause, then every
+    /// `DROP_WARN_INTERVAL`-th.
+    pub fn warn(&self) {
+        if self.prior == 0 || (self.prior + 1).is_multiple_of(DROP_WARN_INTERVAL) {
+            tracing::warn!(
+                target: "routectl_usage::handle",
+                channel_state = self.channel_state,
+                dropped_total = self.prior + 1,
+                "usage channel refused account reading history -- dropping observation"
+            );
+        }
     }
 }

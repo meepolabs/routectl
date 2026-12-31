@@ -150,7 +150,8 @@ standalone release tags; their changes are folded into the 0.4.0 and
   that is in use, so the busiest accounts had none. Readings from response headers are now kept too: for each account
   and window, the highest reading of every 5 minutes, and a second one when the window reset within them. The database
   format is unchanged. In `/status/accounts`, the `history` counts now cover both kinds. Breaking for Rust users:
-  `AcceptedReading` has a `source`, and `UsageHandle::try_send_account_readings` returns whether the reading was queued.
+  `AcceptedReading` has a `source`, and `UsageHandle::try_send_account_readings` returns a `Result`: the error is a
+  reading that was not queued, and its `warn` writes the log line.
 
 ### Changed
 

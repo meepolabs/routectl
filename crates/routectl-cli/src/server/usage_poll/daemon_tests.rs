@@ -58,20 +58,22 @@ async fn seed_history(usage_db: &Path) {
             reset_ms: Some(now_ms + 3_600_000),
             started: WindowStarted::Yes,
         };
-        handle.try_send_account_readings(vec![
-            AccountReadingRow {
-                ts_ms: now_ms,
-                account: SEAT.into(),
-                source: AccountReadingSource::Poll,
-                window: Some(window(18_000, WindowLengthClass::Short)),
-            },
-            AccountReadingRow {
-                ts_ms: now_ms,
-                account: SEAT.into(),
-                source: AccountReadingSource::Poll,
-                window: Some(window(604_800, WindowLengthClass::Long)),
-            },
-        ]);
+        handle
+            .try_send_account_readings(vec![
+                AccountReadingRow {
+                    ts_ms: now_ms,
+                    account: SEAT.into(),
+                    source: AccountReadingSource::Poll,
+                    window: Some(window(18_000, WindowLengthClass::Short)),
+                },
+                AccountReadingRow {
+                    ts_ms: now_ms,
+                    account: SEAT.into(),
+                    source: AccountReadingSource::Poll,
+                    window: Some(window(604_800, WindowLengthClass::Long)),
+                },
+            ])
+            .expect("queued");
         drop(handle);
         drain_writer(writer);
     })

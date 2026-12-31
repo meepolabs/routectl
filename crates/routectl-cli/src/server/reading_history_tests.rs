@@ -2,7 +2,9 @@
 //! holds back, and what the ledger holds after both rules.
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Barrier};
+use std::task::{Context, Wake, Waker};
 use std::time::Duration;
 
 use routectl_usage::test_support::{drain_writer, start_writer};
@@ -351,6 +353,141 @@ fn readings_recorded_from_many_threads_at_once_leave_the_highest() {
     // Assert
     let top = THREADS * EACH - 1;
     assert_eq!(stored(&path), [(START + top, top as f64 / 10_000.0)]);
+}
+
+/// Woken by the first send, on the sending thread and before that send
+/// returns: lets the other threads go while the sender is still inside it.
+struct MidSend {
+    recorder: Arc<UsageReadingRecorder>,
+    others: Barrier,
+    finished: AtomicUsize,
+}
+
+impl MidSend {
+    const OTHERS: usize = 31;
+}
+
+impl Wake for MidSend {
+    fn wake(self: Arc<Self>) {
+        // The others have not started, so only the sender can hold the lock.
+        // If it does, they wait for it, and waiting for them would never end.
+        let sender_holds_lock = self.recorder.sent.is_locked();
+        self.others.wait();
+        while !sender_holds_lock && self.finished.load(Ordering::Acquire) < Self::OTHERS {
+            std::thread::yield_now();
+        }
+    }
+}
+
+#[test]
+fn identical_readings_reported_at_once_are_queued_once() {
+    // Arrange: a queue with room for every thread's message, never drained.
+    let Rig {
+        recorder,
+        counters,
+        mut queue,
+    } = rig(MidSend::OTHERS + 2);
+    let recorder = Arc::new(recorder);
+    let mid_send = Arc::new(MidSend {
+        recorder: Arc::clone(&recorder),
+        others: Barrier::new(MidSend::OTHERS + 1),
+        finished: AtomicUsize::new(0),
+    });
+    let waker = Waker::from(Arc::clone(&mid_send));
+    assert!(
+        queue
+            .poll_recv(&mut Context::from_waker(&waker))
+            .is_pending(),
+        "premise: the queue starts empty"
+    );
+
+    // Act
+    std::thread::scope(|scope| {
+        for _ in 0..MidSend::OTHERS {
+            scope.spawn(|| {
+                mid_send.others.wait();
+                recorder.record(ACCOUNT, &five_hour(START, 0.5, RESET));
+                mid_send.finished.fetch_add(1, Ordering::Release);
+            });
+        }
+        recorder.record(ACCOUNT, &five_hour(START, 0.5, RESET));
+    });
+    let identical = counters.account_readings_enqueued();
+    recorder.record(ACCOUNT, &five_hour(START + 1, 0.6, RESET));
+
+    // Assert
+    assert_eq!(mid_send.finished.load(Ordering::Acquire), MidSend::OTHERS);
+    assert_eq!(identical, 1);
+    assert_eq!(counters.account_readings_enqueued(), 2, "a higher reading");
+}
+
+/// What the production log sink was handed, and whether the recorder's lock
+/// was held at that moment.
+#[derive(Clone, Default)]
+struct LockProbe(Arc<Mutex<Vec<(bool, String)>>>);
+
+struct ProbeLine {
+    lines: LockProbe,
+    is_locked: bool,
+}
+
+impl std::io::Write for ProbeLine {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let line = String::from_utf8_lossy(bytes).trim().to_owned();
+        self.lines.0.lock().push((self.is_locked, line));
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_refused_reading_is_logged_with_the_recorders_lock_free() {
+    // Arrange: a full queue, and a log sink that looks at the lock.
+    const REFUSED: u64 = 1_024;
+    let Rig {
+        recorder, queue, ..
+    } = rig(1);
+    let recorder = Arc::new(recorder);
+    recorder.record("filler", &five_hour(START, 0.1, RESET));
+    let lines = LockProbe::default();
+    let sink = (lines.clone(), Arc::clone(&recorder));
+    let subscriber = crate::log_sink::subscriber(
+        tracing_subscriber::EnvFilter::new("info"),
+        move || ProbeLine {
+            lines: sink.0.clone(),
+            is_locked: sink.1.sent.is_locked(),
+        },
+        false,
+        crate::log_sink::Clock::Off,
+    );
+    // A second live dispatch keeps callsite registration off the
+    // single-dispatch shortcut, which can cache a sibling thread's "never".
+    let _keepalive = tracing::Dispatch::new(tracing_subscriber::registry());
+
+    // Act: refused by the full queue, then by the closed one.
+    tracing::subscriber::with_default(subscriber, || {
+        for _ in 0..REFUSED {
+            recorder.record(ACCOUNT, &five_hour(START, 0.5, RESET));
+        }
+        drop(queue);
+        recorder.record(ACCOUNT, &five_hour(START, 0.5, RESET));
+    });
+
+    // Assert
+    let line = |state: &str, total: u64| {
+        let text = format!(
+            "WARN routectl_usage::handle: usage channel refused account reading history \
+             -- dropping observation channel_state=\"{state}\" dropped_total={total}"
+        );
+        (false, text)
+    };
+    assert_eq!(
+        *lines.0.lock(),
+        [line("full", 1), line("full", REFUSED), line("closed", 1)]
+    );
 }
 
 /// Times the request path's share of the history: one accepted two-window
