@@ -105,13 +105,16 @@ fn adaptive_client(limit: u32, effort: Option<&str>) -> ChatRequest {
 /// Each lane with a model that names the thinking first, and one that names
 /// the limit first, both capped at [`CAP`].
 fn capped_lanes() -> Vec<(Lane, Respond, Respond)> {
-    let mut lanes = lanes();
-    let mantle = Lane {
-        name: "mantle",
-        toml: MANTLE_TOML,
-        ..lanes[0]
+    let lanes = lanes();
+    #[cfg(feature = "bedrock")]
+    let lanes = {
+        let mantle = Lane {
+            name: "mantle",
+            toml: MANTLE_TOML,
+            ..lanes[0]
+        };
+        [lanes, vec![mantle]].concat()
     };
-    lanes.push(mantle);
     lanes
         .into_iter()
         .map(|lane| {
