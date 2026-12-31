@@ -206,8 +206,6 @@ struct Walk {
 
 impl Walk {
     async fn origin(&mut self, name: &str, script: &'static [Step]) -> String {
-        // Building and dropping many mock servers without waiting on IO
-        // blocks their pool.
         tokio::task::yield_now().await;
         let server = MockServer::start().await;
         Mock::given(method("POST"))
