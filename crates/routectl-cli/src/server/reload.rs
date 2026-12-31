@@ -368,8 +368,10 @@ fn emit_activation_delta(
 /// a Router swap and a credentials reload do not interleave.
 ///
 /// Runs once the file watch is set up. The watch reports only what is written
-/// from then on, so the credentials file is read once before the first request,
-/// for what changed since the store was opened.
+/// from then on, so the credentials file is read once before the first
+/// `ReloadRequest`, for what changed since the store was opened. The listener
+/// does not wait for it: a client's first requests can still meet the router as
+/// it was built.
 async fn run_reload_coordinator(
     mut current_config: Arc<Config>,
     ctx: ReloadContext,

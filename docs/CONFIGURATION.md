@@ -7251,19 +7251,19 @@ first. Other requests on that login wait for it, and its call to the
 provider ends after 30 seconds at most.
 
 A refresh ahead of expiry can fail without the provider refusing the login:
-no connection, a timeout, an error status, an answer without a token, or a
-`credentials.json` that cannot be written. The request then goes out with the
-stored token while that has at least 10 seconds left. After each such failure
+no connection, a timeout, an error status or an answer without a token. The
+request then goes out with the stored token while that has at least 10
+seconds left. After each such failure
 routectl waits before it tries again, 5 seconds at first and up to a minute;
 requests go out with the stored token meanwhile. A new login stored during a
 failed refresh does not have to wait: if the provider rejects it as well, or it
 comes due, it gets one refresh of its own. Requests also go out with the stored
 token while a refreshed login waits for a locked `credentials.json`, unless the
 provider rejected that token and it has served no request since; then they wait
-for the new one, up to the time limit of an attempt. After a refreshed login
-could not be written at all, routectl refreshes again only once the stored
-token has less than 10 seconds left or is rejected, because the refresh token
-may work only once. A token with less time left is not sent. When its refresh
+for the new one, up to the time limit of an attempt. A refreshed login that
+could not be written for another reason is used from memory at once and saved
+later; see [Background refresh of managed logins](#background-refresh-of-managed-logins).
+A token with less than 10 seconds left is not sent. When its refresh
 fails, or a rejected token cannot be refreshed, the request goes on to the next login or model, and the client gets
 an error only when none of them serves it (see
 [Same-target retry counts](#same-target-retry-counts-retryclasses)).

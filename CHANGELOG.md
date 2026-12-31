@@ -833,8 +833,8 @@ standalone release tags; their changes are folded into the 0.4.0 and
 - **A login that cannot be renewed right now no longer ends the request.** When a provider rejected a stored login's
   token and the renewal then failed for a passing reason (no connection, a timeout, an error status, an answer without a
   token), the client got the login error at once. The pool's next login now answers, then the next model: whole, streamed and on token counts, which now also move on when the token had to be renewed
-  before sending. The same holds for a login that is missing or cannot be read. The login stays in service and later
-  requests try it again. When every target fails, the client gets the error that says the most about the request, for
+  before sending. The login stays in service and later requests try it again. A login that is missing or cannot be read
+  is passed over as well; see "A login that is not stored is shown as such from the start". When every target fails, the client gets the error that says the most about the request, for
   example the next model's 429, and the log names the login's failure. A request waits for a renewal as long as an
   attempt may take, then moves on while the renewal is finished; with several rejected logins it waits for each in turn,
   so it can take longer to fail than before. A final refusal is handled as before. For Rust users, the error of
