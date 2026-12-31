@@ -681,6 +681,9 @@ async fn output_and_logs_carry_counts_and_the_date_never_an_id() {
         ids.iter().any(|id| id == "opencode-go"),
         "control: ids collected"
     );
+    // The source's own path is logged, and a folder in it may be named like an id.
+    let source = sanitize_for_log(SOURCE_SLICE);
+    let lines: Vec<String> = lines.iter().map(|l| l.replace(&source, "")).collect();
     for id in &ids {
         assert!(!printed.contains(id.as_str()), "{id} printed");
         for line in &lines {

@@ -118,7 +118,9 @@ fn openai_first_frame_is_unchanged_by_the_opening_carrier() {
     let first = json_of(&with[0][0]);
     assert_eq!(first["choices"][0]["delta"]["role"], "assistant");
     assert!(first.get("usage").is_none(), "no early usage: {first}");
-    assert!(!with[0][0].data.contains(&INPUT.to_string()));
+    let (_, unstamped) = &comparable(&with)[0][0];
+    assert!(!unstamped.to_string().contains(&INPUT.to_string()));
+    assert_ne!(first["created"], INPUT);
 }
 
 #[test]

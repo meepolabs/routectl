@@ -135,7 +135,7 @@ impl World {
 }
 
 /// A moment of real time, also while tokio's clock is paused.
-async fn pause() {
+pub(super) async fn pause() {
     let moment = || std::thread::sleep(Duration::from_millis(2));
     tokio::task::spawn_blocking(moment).await.unwrap();
 }
@@ -145,7 +145,7 @@ async fn pause() {
 /// clock to the next timer, past an answer already on its way; it never does
 /// while a blocking task runs. A test that hangs gets its clock back after
 /// [`WAIT`], and the timeout of its request then ends it.
-fn hold_clock() -> mpsc::Sender<()> {
+pub(super) fn hold_clock() -> mpsc::Sender<()> {
     let (hold, released) = mpsc::channel::<()>();
     tokio::task::spawn_blocking(move || released.recv_timeout(WAIT));
     hold

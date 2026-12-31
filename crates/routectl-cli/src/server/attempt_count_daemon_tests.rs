@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use wiremock::matchers::{header, method};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+use super::login_walk_on_tests::{hold_clock, pause};
 use super::malformed_success_reply_daemon_tests::Lane;
 use super::observation_reconcile_daemon_tests::Daemon;
 use super::test_support::isolate_usage_db;
@@ -32,6 +33,8 @@ const CLOSED_PORT: &str = "http://127.0.0.1:9";
 const OLD_TOKEN: &str = "synthetic-old";
 const NEW_TOKEN: &str = "synthetic-new";
 const LONG: Duration = Duration::from_mins(1);
+/// The attempt deadline of a target that lets it pass, see [`outwait`].
+const DEADLINE: Duration = Duration::from_millis(300);
 
 /// What happens once the walk reaches a target whose format can carry the
 /// request.
@@ -79,12 +82,15 @@ impl TokenSource for UnrenewableLogin {
     }
 }
 
-#[derive(Debug)]
-struct LateCredential;
+#[derive(Debug, Default)]
+struct LateCredential {
+    is_asked: AtomicBool,
+}
 
 #[async_trait::async_trait]
 impl TokenSource for LateCredential {
     async fn token(&self) -> Result<String> {
+        self.is_asked.store(true, Ordering::SeqCst);
         tokio::time::sleep(LONG).await;
         Ok(NEW_TOKEN.into())
     }
@@ -222,6 +228,57 @@ struct Seen {
     with_credential: usize,
 }
 
+/// The status of the daemon's answer to `body`, once it is read whole.
+async fn post(daemon: &Daemon, route: &str, body: &Value) -> u16 {
+    let answer = async {
+        let resp = reqwest::Client::new()
+            .post(format!("{}{route}", daemon.base_url))
+            .header("anthropic-version", "2023-06-01")
+            .header("x-request-id", REQUEST_ID)
+            .json(body)
+            .send()
+            .await
+            .expect("the daemon answers");
+        let status = resp.status().as_u16();
+        resp.bytes().await.expect("a whole answer");
+        status
+    };
+    tokio::time::timeout(LONG, answer)
+        .await
+        .expect("the request ends")
+}
+
+/// The answer to `request`, which waits for `stub` or for `credential` until
+/// its deadline. Tokio's clock stands still until the request waits there, so
+/// a slow machine does not use the deadline up on the way.
+async fn outwait<T>(
+    request: impl Future<Output = T>,
+    stub: &MockServer,
+    credential: &LateCredential,
+) -> T {
+    tokio::time::pause();
+    let held = hold_clock();
+    let deadline = async {
+        let end = Instant::now() + LONG;
+        while !credential.is_asked.load(Ordering::SeqCst) && contacts(stub).await == 0 {
+            assert!(Instant::now() < end, "the request never got to its target");
+            pause().await;
+        }
+        // Tokio's timers fire on whole milliseconds, rounded up.
+        tokio::time::advance(DEADLINE + Duration::from_millis(1)).await;
+    };
+    let (answer, ()) = tokio::join!(request, deadline);
+    tokio::time::resume();
+    drop(held);
+    answer
+}
+
+/// How many requests `stub` received.
+async fn contacts(stub: &MockServer) -> usize {
+    let received = stub.received_requests().await;
+    received.expect("recording is on").len()
+}
+
 /// Send `body` to `route` of a daemon whose alias walks `chain`, with
 /// `max_attempts` calls allowed on one target.
 async fn send(
@@ -238,6 +295,8 @@ async fn send(
          initial_backoff_ms = 0\njitter_ms = 0\n\n"
     );
     let (mut names, mut stubs, mut models) = (Vec::new(), Vec::new(), BTreeMap::new());
+    let late = Arc::new(LateCredential::default());
+    let mut waits_at = None;
     for (i, target) in chain.iter().enumerate() {
         let (lane, does) = *target;
         let server = stub(*target, surface).await;
@@ -250,7 +309,7 @@ async fn send(
         let auth: Option<Arc<dyn TokenSource>> = match does {
             Does::HasNoCredential => Some(Arc::new(NoCredential)),
             Does::RejectsLogin => Some(Arc::new(UnrenewableLogin)),
-            Does::WaitsForCredential => Some(Arc::new(LateCredential)),
+            Does::WaitsForCredential => Some(late.clone()),
             Does::ServesAfterRefresh => Some(Arc::new(RefreshingCredential::default())),
             _ => None,
         };
@@ -259,9 +318,11 @@ async fn send(
             None => lane.provider(&name, &origin).await,
         };
         let deadline = if matches!(does, Does::Hangs | Does::WaitsForCredential) {
-            "request_timeout_ms = 300\nstream_first_byte_timeout_ms = 300\n"
+            waits_at = Some(i);
+            let ms = DEADLINE.as_millis();
+            format!("request_timeout_ms = {ms}\nstream_first_byte_timeout_ms = {ms}\n")
         } else {
-            ""
+            String::new()
         };
         text.push_str(&format!(
             "[providers.{name}]\n{}{deadline}\n[models.{name}]\nprovider = \"{name}\"\n\
@@ -282,27 +343,21 @@ async fn send(
 
     let ((status, usage_db, daemon), events) = with_capture(async {
         let daemon = Daemon::spawn(config, router).await;
-        let resp = reqwest::Client::new()
-            .post(format!("{}{route}", daemon.base_url))
-            .header("anthropic-version", "2023-06-01")
-            .header("x-request-id", REQUEST_ID)
-            .json(body)
-            .send()
-            .await
-            .expect("the daemon answers");
-        let status = resp.status().as_u16();
-        resp.bytes().await.expect("a whole answer");
+        let request = post(&daemon, route, body);
+        let status = match waits_at {
+            Some(i) => outwait(request, &stubs[i], &late).await,
+            None => request.await,
+        };
         daemon.await_row(REQUEST_ID).await;
         (status, daemon.usage_db.clone(), daemon)
     })
     .await;
 
-    let mut contacts = Vec::new();
+    let mut received = Vec::new();
     for server in &stubs {
-        let received = server.received_requests().await.expect("recording is on");
-        contacts.push(received.len());
+        received.push(contacts(server).await);
     }
-    let seen = read_row(&usage_db, status, contacts);
+    let seen = read_row(&usage_db, status, received);
     let lines: Vec<_> = events
         .iter()
         .filter(|e| e.message == REQUEST_FINISHED)

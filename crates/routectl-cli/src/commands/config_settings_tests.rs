@@ -194,12 +194,15 @@ auth = "x-api-key"
         "sk-ant-FAKE-KEY",
         "svc:",
         "?key=",
-        "/v1",
     ] {
         assert!(
             !block.contains(secret),
             "`{secret}` must not reach the settings block; block:\n{block}"
         );
+    }
+    // Another line prints a folder, whose name may hold the same text.
+    for line in lines.iter().filter(|l| l.contains("base_url")) {
+        assert!(!line.contains("/v1"), "the path must not be shown: {line}");
     }
 }
 

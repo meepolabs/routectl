@@ -111,6 +111,21 @@ async fn read(turn: &mut Turn, frames: usize) -> Vec<u8> {
     read
 }
 
+/// The second the first event of `stream` says it was made in.
+fn created(stream: &str) -> &str {
+    let (_, rest) = stream.split_once("\"created\":").expect("a stamp");
+    rest.split_once(',').expect("more members").0
+}
+
+/// `stream` stamped as made when `other` was. An event whose stamp differs
+/// from that of its stream's first event keeps it.
+fn made_with(stream: &[u8], other: &[u8]) -> String {
+    let stream = String::from_utf8_lossy(stream);
+    let other = String::from_utf8_lossy(other);
+    let stamp = |second: &str| format!("\"created\":{second},");
+    stream.replace(&stamp(created(&stream)), &stamp(created(&other)))
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_client_that_stops_reading_holds_the_body_no_longer_than_the_limit() {
     let rows = [
@@ -149,7 +164,7 @@ async fn a_client_that_stops_reading_holds_the_body_no_longer_than_the_limit() {
         assert!(stalled.request.is_unique(), "{name}: the body is let go");
         got.extend(read(&mut stalled, usize::MAX).await);
         assert_eq!(
-            String::from_utf8_lossy(&got),
+            made_with(&got, &whole),
             String::from_utf8_lossy(&whole),
             "{name}: a client that reads later"
         );
