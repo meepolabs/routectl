@@ -481,11 +481,14 @@ impl OAuthStore {
         .await
     }
 
+    #[cfg(any(test, feature = "test-utils"))]
     fn lock_wait(&self) -> std::time::Duration {
-        #[cfg(any(test, feature = "test-utils"))]
-        if let Some(wait) = self.lock_wait_for_tests() {
-            return wait;
-        }
+        self.lock_wait_for_tests()
+            .unwrap_or(file_io::LOCK_WAIT_LIMIT)
+    }
+
+    #[cfg(not(any(test, feature = "test-utils")))]
+    const fn lock_wait(&self) -> std::time::Duration {
         file_io::LOCK_WAIT_LIMIT
     }
 
