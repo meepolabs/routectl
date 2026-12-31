@@ -676,3 +676,6 @@ mod own_save;
 
 #[path = "offline_start_unsaved_login_tests.rs"]
 mod unsaved_login;
+
+#[path = "offline_start_same_calls_tests.rs"]
+mod same_calls;
