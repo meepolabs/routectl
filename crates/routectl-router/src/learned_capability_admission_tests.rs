@@ -319,14 +319,10 @@ fn closing_the_lifetime_waits_for_a_stamped_mutation_in_progress() {
     // Arrange: pause inside the guarded op and start a close on a sibling.
     let reg = Arc::new(registry());
     let stamp = reg.current_admission_for_tests();
-    let closer: Arc<std::sync::Mutex<Option<std::thread::JoinHandle<u64>>>> = Arc::default();
-    let closed_during_pause = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (paused_tx, paused_rx) = std::sync::mpsc::channel();
     {
-        let (reg_for_hook, closer, closed) = (
-            Arc::clone(&reg),
-            Arc::clone(&closer),
-            Arc::clone(&closed_during_pause),
-        );
+        let reg_for_hook = Arc::clone(&reg);
+        let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
         reg.set_generation_pause_hook(Box::new(move || {
             let (sibling_reg, sibling_closed) = (Arc::clone(&reg_for_hook), Arc::clone(&closed));
             let (started_tx, started_rx) = std::sync::mpsc::channel();
@@ -338,18 +334,17 @@ fn closing_the_lifetime_waits_for_a_stamped_mutation_in_progress() {
             });
             started_rx.recv().expect("sibling started");
             std::thread::sleep(Duration::from_millis(100));
-            *closer.lock().expect("closer slot") = Some(handle);
+            // Read before the hook returns: the guard is released soon after.
+            let closed_while_held = closed.load(std::sync::atomic::Ordering::SeqCst);
+            paused_tx
+                .send((handle, closed_while_held))
+                .expect("report the pause");
         }));
     }
 
     // Act
     let first = reg.observe_admitted(stamp, learn_key("web_search"), f1(), Instant::now());
-    let closed_while_held = closed_during_pause.load(std::sync::atomic::Ordering::SeqCst);
-    let handle = closer
-        .lock()
-        .expect("closer slot")
-        .take()
-        .expect("sibling spawned");
+    let (handle, closed_while_held) = paused_rx.try_recv().expect("the hook ran");
     handle.join().expect("closer joins");
     *reg.pause_hook.lock() = None;
     let second = reg.observe_admitted(stamp, learn_key("web_search"), f1(), Instant::now());
