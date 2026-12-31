@@ -128,7 +128,9 @@ license.
   `EditKind`) with the blanket-container refusal, RFC 6901 segment
   validation and one-segment `*` matching (index or masked key only, never
   a coarsened path); `DeclaredEdit::scalar_rewrite` (a Rewrite that explains
-  only a changed scalar, so it may name a container); closed `EditSite`
+  only a changed scalar, so it may name a container);
+  `DeclaredEdit::relocate_element` (a Relocate that names the index its array
+  element is sent at); closed `EditSite`
   (request- and response-side sites, incl. `ResponsesNamespaceStamp`),
   `PathClass`,
   `RejectionProvenance` label sets
@@ -143,9 +145,12 @@ license.
   `PathClass`); FIDELITY order-aware array alignment with declared-edit
   suppression (scalar-only rewrites matched against changed scalars only; an
   array sent where the client sent nothing is walked element by element when
-  an Add names one of its elements by index) and Relocate pairing, TRANSLATION top-level unconsumed
+  an Add names one of its elements by index; an array whose Relocates name
+  destinations that together reorder it is put in that order first, tests in
+  `diff_moves_tests.rs`) and Relocate pairing, TRANSLATION top-level unconsumed
   extras (a key carried in the Converse field bag, `CONVERSE_FIELD_BAG`,
   counts as consumed); depth 64 / 200k-node budget sets `DiffOutcome.truncated`
+  and keeps the differences already found
 - `src/wire_check/outline.rs` -- `outline`: a client body and its
   `IngressDialect` to an opaque `RequestOutline` (versioned text of at most
   4 KB) or a closed `OutlineError`; size, depth and node limits checked before
@@ -1270,6 +1275,7 @@ license.
   `translate_tool_choice` (OpenAI/Anthropic shape mapping;
   `translate_tool_choice_withholding_tools` turns a choice that needs a withheld
   tool into `auto`, or leaves it out when no tool is sent) +
+  `client_places_of_sent` (the client's index of each tool the body carries) +
   `forced_tool_choice_type` (the forcing type, `any` or `tool`, of the
   shipped choice); `is_hosted_search_type` (re-exported from
   `routectl_core::tool_def`), `carries_tool` and `withholds_choice` (whether an Anthropic-shaped
@@ -1423,7 +1429,9 @@ license.
 - `src/anthropic_api/wire_edits.rs` -- content-free declarations of the
   request-body edits the anthropic-api and Bedrock Invoke egresses make,
   onto the attempt's `WireTap` (`declare`, `declare_scalar_rewrite` for the
-  `/system` rewrites of the system-turn lift and the cloak, the cloak
+  `/system` rewrites of the system-turn lift and the cloak,
+  `declare_cloak_tool_sort` for each tool the sort moved and the index it is
+  sent at, the cloak
   `CloakView` / `ToolNames` snapshots taken only when a tap is present)
 
 ### openai_compat
@@ -2301,8 +2309,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `ConfigCreateError`; plus the account-reading read surface (`ObservationStamp`,
   the `quota::view` types and `STALE_AFTER`, `ReportState`, `LengthClass`,
   `ReadingSource`, `Started`, `RejectionReason`, `RejectionTotals`,
-  `UsageVendor`, `BodyError`, `MAX_USAGE_BODY_BYTES`) and `AccountIdentities` /
-  `AccountIdentity` / `PolledUsageRejection`
+  `UsageVendor`, `BodyError`, `MAX_USAGE_BODY_BYTES`), the `ReadingRecorder`
+  contract, and `AccountIdentities` / `AccountIdentity` / `PolledUsageRejection`
 - `src/activation.rs` -- PURE auto-activation inventory (imports
   only `config`, `alias_walk::walk_value` and `routectl_auth::LocalProbe` --
   no `router`/`factory` dep, so activation
@@ -2324,8 +2332,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `referenced_by_aliases` is true iff a configured provider's `credential`
   (read through `api_key_ref()`) names `oauth://<id>` (bare or
   `#seat-label`) AND that provider is reachable
-  through the alias->nickname->model->provider walk
-  (`reachable_model_nicknames` unions `reach_into` over every alias value,
+  through the alias->nickname->model->provider walk, directly or as a member of
+  the pool the model names (`alias_reached_provider_entries`, shared with
+  `unresolved_alias_referenced_entries`;
+  `reachable_model_nicknames` unions `reach_into` over every alias value,
   glob keys included; `reach_into` adapts `alias_walk` and skips only a
   branch past the shared depth bound). `diff(prev,
   next) -> ActivationDelta` is pure and emits NO tracing (the server maps
@@ -2354,11 +2364,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `Pass`/`Warn`/`Fail` triad), `Finding`
   (`section`/`name`/`status`/`detail`/`remediation` -- messages are
   operator-facing, never a token/path/env value), `DoctorPanels` (extensible
-  `Option`-field panel bag),
-  `CacheMarkersPanel` (the cache section's `cache markers` lane counts,
-  tagged `state`: `Evaluated { window_hours, lanes_evaluated, ignoring,
-  clear, insufficient, truncated }` or `Unavailable { code }`, carried as
-  `DoctorPanels.cache_markers`), and the capability truth-matrix panel types
+  `Option`-field panel bag), and the capability truth-matrix panel types
   `CapabilityMatrixPanel`/`MatrixLane`/`MatrixCell`/`MatrixAvailability`/
   `MatrixReplaySummary` (rows = learned lanes `provider_entry#upstream` with
   their mapped nicknames and provider kind; cells = verdict + source + layer +
@@ -2805,9 +2811,6 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `effective_tests.rs`
 - `src/prices/prices_test_support.rs` -- shared table builders for the price-table
   tests
-- `src/cache_rules.rs` -- `cache_rules(kind)` -> `CacheRules`: the fixed cache
-  lifetime and minimum cacheable prefix of `anthropic-api` and `bedrock`,
-  `None` for every other provider kind; read by the CLI's cache-ignore report
 - `src/token_estimate.rs` -- the whole-request token estimates, bytes / 4
   (`BYTES_PER_TOKEN_ESTIMATE`): `estimate_total_tokens` (persisted floor),
   `estimate_meter_tokens` (client display wrapper over the same bytes), and
@@ -2870,7 +2873,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `src/quota/mod.rs` -- provider-agnostic normalized subscription-quota
   vocabulary, `pub(crate)`; the crate root re-exports only the account-reading
   read surface (`view` types, reading token enums, `UsageVendor` /
-  `BodyError`). No facade re-export here: consumers name the submodule
+  `BodyError`) and the `ReadingRecorder` contract. No facade re-export here:
+  consumers name the submodule
 - `src/quota/window.rs` -- the per-window value. `QuotaWindow` is an algebraic
   `Unknown | Known { utilization, reset_at }`, so unknown is UNREPRESENTABLE as
   a number and a reported `0.0` stays structurally distinct from no reading.
@@ -2972,7 +2976,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   behind one mutex (the merge rule lives in `meter.rs`), bounded by
   `admit_seats` (which also prunes) and shared across hot reload by `Arc`.
   Writes: `observe` (Anthropic header snapshot), `observe_account` /
-  `observe_account_uncounted` (a validated observation), `forget`; reads:
+  `observe_account_uncounted` (a validated observation), `forget`;
+  `install_recorder` / `record_accepted` (the reading history); reads:
   `readings` (the `view`, plus the confirmed-correction count), `account`,
   `report_for`; per-reason `record_rejection` / `RejectionTotals`,
   `record_body_refusal` (a refused usage body's `body_*` WARN fields),
@@ -4215,7 +4220,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   gate read (state key + account park and unusable mark). Also the account
   meter's router surface: `observe_polled_usage` (lands one polled usage body
   under a credential generation -> `AcceptedReading` or `PolledUsageRejection`),
-  `account_readings`, `forget_account_readings`, and the `AccountIdentities`
+  `account_readings`, `forget_account_readings`, `with_reading_recorder`, and
+  the `AccountIdentities`
   resolver (`from_config`: each configured credential account's
   `AccountIdentity` provider entry + login label; targets carry `login_label`;
   `account_of_entry(config, entry)` applies the same rule to one entry,
@@ -6950,7 +6956,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   returns the crate-internal `HandlingMessage` guard that clears it on drop, unwind included,
   and the shutdown drain reads it through `is_handling_message`), which also
   carry the mutex-guarded `AddressBook` (see `src/capability_address.rs`); `try_send_account_readings`
-  hands one observation's history rows to the writer, best effort
+  hands one observation's history rows to the writer, best effort; it
+  logs nothing itself, returning a refused one as `RefusedAccountReadings`, which
+  the caller logs through `warn`
 - `src/ledger_gap.rs` -- `GapTracker`: the writer thread's record of lost
   request rows not yet in `ledger_gaps`: queue-full drops (`QUEUE_FULL_CAUSE`)
   and failed inserts (`WRITE_ERROR_CAUSE`, one row per distinct request start);
@@ -7019,7 +7027,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `ReadLimit` per row; `error_rows!` is the one error predicate behind
   `AggRow::errors` and the class reads; it is `error_index_rows!`, the predicate
   of the v22 error-rows index, without the requests never sent
-  (`never_sent_outcome!`, which `not_sent_total` counts)
+  (`never_sent_outcome!`, which `not_sent_total` counts); `sent_latency!` is
+  the one latency expression, NULL for those requests, behind every latency
+  figure
 - `src/query/credential_source.rs` -- `CredentialSource` (`managed_login`,
   `configured_credential`, `client_provided`, `unknown`) and
   `credential_source_expr!`, the one SQL expression that decides it per row
@@ -7055,7 +7065,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `cache_read_present` / `server_tool_present` / `cache_write_present`
   presence counts, `client_disconnect_pre_dispatch`, `ttft_avg_ms` /
   `ttft_max_ms` / `latency_avg_ms` / `latency_max_ms` (a request-weighted
-  mean and an observed maximum), the exact nearest-rank `ttft_p50_ms` /
+  mean and an observed maximum; latency over the requests sent to a provider,
+  absent when there are none), the exact nearest-rank `ttft_p50_ms` /
   `ttft_p90_ms` / `ttft_p99_ms` / `latency_p50_ms` / `latency_p90_ms` /
   `latency_p99_ms` (from `timings.rs`, same populations as the means),
   `throughput_tok_s` as summed
@@ -7125,8 +7136,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `grouped.rs` to price and fold; `MergedRead::across_clients` merges a
   client-grain read back to the base grain
 - `src/query/timings.rs` -- exact nearest-rank p50 / p90 / p99 of TTFT and
-  latency per display group, series bucket and window: one per-row statement
-  per slice beside the aggregate (same transaction, window, filters and
+  sent-request latency per display group, series bucket and window: one
+  per-row statement per slice beside the aggregate (same transaction, window, filters and
   watermark), values concatenated across slices, then selected; `grouped.rs`
   stores the figures on each `QueryMetrics`
 - `src/query/cache_lifetimes.rs` -- per-lifetime cache-write sums for pricing:
@@ -7156,22 +7167,6 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   windows the usage channel dropped nothing in (service-side `dropped_full` /
   `dropped_closed` / `write_errors` flat); a nonzero `strings_rejected`
   signals a minifier defect, not traffic headroom
-- `src/query/cache_ignore.rs` -- per-lane cache-ignore evidence over a window;
-  exports `cache_ignore_lanes` + `CacheIgnoreRule` / `CacheIgnoreLane` /
-  `CacheIgnoreLanes` / `CACHE_IGNORE_LANE_CAP`. Config-agnostic: the caller passes
-  one rule per eligible provider (minimum prompt, cache lifetime), bound as one
-  JSON parameter read through `json_each`. Pairs each inference, non-probe,
-  session-keyed row with its previous same-lane row (`LAG` over session,
-  provider, seat, model) BEFORE applying outcome and the other predicates, so a
-  failed turn breaks a pair. A turn qualifies on ok/ok, `caller_supplied`, an
-  anthropic-api or bedrock kind, gap within the lifetime, a stable prefix epoch,
-  prompt at the minimum, and non-NULL read and write totals (`cache_write_total_expr!`,
-  so absent stays apart from zero); zero/zero is evidence, else active. Returns
-  per-lane counts with distinct sessions and no session id, at most
-  `CACHE_IGNORE_LANE_CAP` (256) lanes with a `truncated` flag; lanes with no
-  active turn sort first, so the cap drops lanes that already showed cache
-  activity before any that might be ignoring. The `caller_supplied` and kind tokens are leaf-preserving
-  mirrors of core, welded by a routectl-cli round-trip test
 - `src/query/cache_decision.rs` -- cache-breakpoint decision read query over the
   v16 columns; exports `cache_decision_summary` + `CacheDecisionSummary`
   (per-region decided/emitted pair plus the `prefix_epoch_event` breakdown).
@@ -7483,6 +7478,13 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   writes on the ledger row (complete and streamed, anthropic-api and
   openai-responses), over a seeded schema-20 file migrated at boot and read
   back after a restart; declared from `server/mod.rs`
+- `src/server/reading_history_daemon_tests.rs` -- assembled-daemon reading
+  history: the quota headers of an answered request, whole and streamed, leave
+  their `account_readings` rows; declared from `server/mod.rs`
+- `src/server/managed_login_wire_daemon_tests.rs` -- assembled-daemon wire
+  check of requests on a managed Anthropic login (tools renamed, sorted or left
+  out, the identity line), findings read from the health panel; declared from
+  `server/mod.rs`
 - `src/server/responses_store_daemon_tests.rs` -- assembled-daemon `store` and
   `include` members in the body an openai-responses upstream receives, per
   ingress, auth surface and config layer; declared from `server/mod.rs`
@@ -7580,7 +7582,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   that must tell a failed read from an empty one (the doctor gather, the boot
   survivor restatement) replays only rows it actually read.
   `open_error_class` maps a usage-DB `OpenError` to a fixed path-free class
-  token (a new variant is a compile error; reused by `src/cache_ignore.rs`; see
+  token (a new variant is a compile error; see
   the function's own doc comment for the `version_too_old` / `expected` split).
   Lane-key contract: the persisted `lane_key` IS the registry `state_key` and
   the persisted `capability` is already normalized; the persisted
@@ -7647,14 +7649,11 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   interval drivers ride the same pipeline and the same `shutdown_rx`, each reading the live router
   PER TICK so a publication switches them onto the replacement cleanly:
   `run_router_metrics_snapshot_driver` (in `metrics_driver.rs`),
-  `run_probe_driver` (in `probe_driver.rs`), `run_cache_ignore_driver` (in
-  `cache_ignore_driver.rs`) and, when a credential store exists,
+  `run_probe_driver` (in `probe_driver.rs`) and, when a credential store exists,
   `run_seat_driver` (in `seat_driver.rs`) plus the usage poll
   (`spawn_usage_poll_driver`, in `usage_poll/mod.rs`); a credentials reload
   and its park lift both call `forget_account_readings` for every changed
-  seat; the cache-ignore driver takes the
-  boot config's `usage.db_path` (restart-required, like the writer's) and
-  reads only eligibility from the live config. All three
+  seat. All three
   publication sites go through `router_publish::publish_router`, never a direct
   store. `apply_activation` (+ `gather_probes` /
   `emit_activation_delta`, `ActivationTrigger`) recomputes the auto-activation
@@ -7680,22 +7679,6 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   guards that BOTH carry-over blocks carry the per-seat quota readings and the
   per-session prefix-epoch baselines -- a one-site-only carry silently empties
   that store on the missed path, and an empty store reads exactly as health)
-- `src/server/cache_ignore_driver.rs` -- `run_cache_ignore_driver(router_swap,
-  db_path, shutdown)`: every `CACHE_IGNORE_DRIVER_INTERVAL` (15 min, missed
-  ticks skipped) evaluates `cache_ignore::read_cache_ignore_report` on the
-  boot-time ledger path under the live router's config (`spawn_blocking`, 2 s
-  deadline; a panicked read reads as `db_unavailable`) and logs only changes,
-  computed by the pure `transitions(prev, next)`: WARN
-  `cache_markers_without_cache_activity` per lane entering `ignoring`, INFO
-  `..._cleared` on leaving it (with the verdict it now reads, or
-  `not_evaluated` when its provider left the evaluated set), WARN / INFO on the
-  report turning unavailable (INFO for `no_data`) and INFO when it returns; a
-  lane an unavailable or truncated report cannot speak for keeps its previous
-  state. Boot evaluates once against an empty state, logs one INFO
-  `cache_ignore_baseline`, and WARNs once per lane ignoring now (a lane still
-  ignoring across a restart is re-announced); there is no comparison with an
-  earlier window. State is task-local; nothing is persisted. Tests in
-  `cache_ignore_driver_tests.rs`
 - `src/server/probe_driver.rs` -- `run_probe_driver` and
   `PROBE_DRIVER_INTERVAL`: the daemon task that ticks the router's probe pass.
 - `src/server/seat_driver.rs` -- the background seat driver: `run_seat_driver`
@@ -7923,9 +7906,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   AGGREGATE_RESERVE_MS`, the aggregate's whole budgeted stretch (the sum of
   its terms, which a panel with its own deadline would join), and
   `MODELS_PANEL_ALLOWANCE_MS = 100`, the models panel's named share of the
-  reserve beside the doctor panel's cache-ignore ledger read (under
-  `SERVED_CACHE_READ_BUDGET`, at most half the reserve) (`the_models_share_leaves_room_inside_the_aggregate_reserve` holds the two
-  shares under the reserve; `the_documented_aggregate_sum_matches_its_terms`
+  reserve (`the_models_share_leaves_room_inside_the_aggregate_reserve` holds it
+  under the reserve; `the_documented_aggregate_sum_matches_its_terms`
   holds the documented sum line to `AGGREGATE_BUDGET_MS`). The MODULE doc
   block carries the coupled timing numbers once -- these, `STATUS_MAX_INFLIGHT`,
   the ledger-read gate, `handlers/status/query.rs`'s `BODY_READ_TIMEOUT`, and
@@ -8559,7 +8541,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `status_requires_auth` holds (tokens configured OR a non-loopback bind),
   beneath the same listener auth layer as `/v1/*` (the auth layer sits UNDER
   the host guard); token-less loopback keeps the zero-auth dev path
-- `src/handlers/status/accounts.rs` -- `/status/accounts` (schema_version 1):
+- `src/handlers/status/accounts.rs` -- `/status/accounts` (schema_version 2):
   each configured credential account with its account, provider entry and
   login label, its account-meter windows under the stale rule (kept windows
   flagged), its usage poll state (`off` when the poll is switched off), its
@@ -8726,9 +8708,11 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   provenance tokens `override`/`learned`, signal-tier
   tokens) plus the `unavailable` reason codes
   (`no_data`/`schema_mismatch`/`db_busy`/`db_unavailable`/`config_unavailable`/`doctor_unavailable`/`no_config_path`/`query_timeout`)
-- `src/handlers/status/query.rs` -- `QUERY /status/query` (schema_version 9;
-  at 9 the `steps`, `off_chain` and `not_dispatched` of an `alias` group leave
-  out the requests never sent; at 8 `errors` and `errors_by_class` leave out the requests never sent to a
+- `src/handlers/status/query.rs` -- `QUERY /status/query` (schema_version 10;
+  at 10 the latency average, maximum and percentiles leave out the requests
+  never sent; at 9 the `steps`, `off_chain` and `not_dispatched` of an `alias`
+  group leave out the requests never sent; at 8 `errors` and `errors_by_class`
+  leave out the requests never sent to a
   provider, counted in `not_sent_total`; at 7 `fallback_served` counts only requests that succeeded at a later chain
   position, a `seat` group's label follows the credential evidence recorded with
   each request, `cache_hit_pct` is over the requests that reported a cache read,
@@ -8748,7 +8732,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   alias/provider/model filters -- or over `MAX_BODY_BYTES` (8 KiB), or still arriving
   at the `BODY_READ_TIMEOUT` (1s) read deadline that stops a stalled send from
   parking a concurrency permit; all refused with the FIXED envelope
-  `{"schema_version":9,"error":{"code":"invalid_query",...}}` that never echoes
+  `{"schema_version":10,"error":{"code":"invalid_query",...}}` that never echoes
   serde text or body bytes and never opens the ledger), and 200 for everything
   else including every data-source failure. Runs `routectl_usage::query` under
   `run_blocking_panel` (blocking worker + `catch_unwind`, per-request
@@ -9050,7 +9034,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `view.effective_view(refreshed, shipped) -> EffectiveView` against the
   shared price book's current table and the shipped table, read on the
   blocking worker. Maps to a purpose-built `ConfigPanel` DTO
-  (`SCHEMA_VERSION` 6; model cells carrying the model facts -- context
+  (`SCHEMA_VERSION` 7; model cells carrying the model facts -- context
   window, fill and per-field prices with sources, each field named by its
   `PriceDimension::config_key` so an extra priced write lifetime reads
   `cache_write_per_mtok.<duration>`; class-policy cells with
@@ -9508,7 +9492,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   cache hit (`cacheHitText`).
   An opened row is the shared detail panel: `trafficPairs` (`timingPairs`:
   one pair per observed p50 / p90 / p99 of TTFT and of latency, latency over
-  every request per `LATENCY_POPULATION`; the cache write's
+  every request sent to a provider per `LATENCY_POPULATION`; the cache write's
   unknown-lifetime share when any), then the errors by class, the "Not in error
   rate" block (`endedEarlyBlock`: not sent, disconnected and cancelled counts from
   `earlyEndings`, which the lines under Requests here and on Now
@@ -9660,17 +9644,13 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   counting the models checked with a link to Config, `doctorPricesLine`);
   each check name goes through `docCheckName`, set in monospace by the
   `DOC_NAMED_SECTIONS` / `DOC_WORD_NAMES` / `DOC_NAME_LEADS` lists (welded
-  to the Rust producers by `page::tests::name_lists`); the `cache markers`
-  check draws its counts as a list
-  (`doctorCacheMarkersEntry`, rows `CACHE_MARKER_ROWS`) from the report's
-  `cache_markers` panel only when `cacheMarkerCounts` finds it evaluated with
-  whole counts that sum to the lanes, else keeps its sentence; a report with
+  to the Rust producers by `page::tests::name_lists`); a report with
   findings but none needing attention reads as
   a welcoming all-clear, shrunk to the one quiet `doctorChecksLine` while
   `attentionAllClear` says the needs-attention list is active, and a report
   with no check at all says so rather than
   claiming health. Below the checks: a capability-writes card (the three
-  counters, never summed). The other structured panel (the capability
+  counters, never summed). The report's structured panel (the capability
   matrix) rides the payload for the CLI and draws nothing here; what each lane has learned is the Models view's subject
 - `src/handlers/status/dash_74_problems.js` -- dashboard SCRIPT part 17 of 20:
   the Doctor view's problem list (source `problems`): `problemsSection` draws the
@@ -9769,8 +9749,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   opened rows, pending height, alias steps and missing-price keys, `tiles`
   the KPI tiles' gaps, cost figure and empty ledger, `sources` the attention and
   accounts records applied and refused one at a time, `doctor` the Doctor
-  view's attention head, grouped passed checks, prices line and cache-marker
-  counts, `problems` the problem list and its report (the shown text against the
+  view's attention head, grouped passed checks and prices line, `problems` the
+  problem list and its report (the shown text against the
   link, which no test opens), `config` the Config tab's price-table note, and `cases` each review
   case's signature read back from the drawn page
 - `src/ingress/mod.rs` -- `IngressAdapter` trait (incl. `early_frame`:
@@ -10382,9 +10362,6 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   already match byte-for-byte; a partial match writes the missing pieces while
   leaving matching ones untouched. A stale snapshot or a gate failure writes
   nothing
-- `src/cache_ignore.rs` -- `cache_ignore_report`, `read_cache_ignore_report`,
-  `CacheIgnoreReport`, `LaneVerdict`, `LaneIdentifiers`: the shared cache-ignore
-  report the daemon driver, `usage --detail` and doctor render
 - `src/config_classify.rs` -- pure config-diff classifiers shared by
   hot-reload logging and `config set/unset`:
   `collect_restart_required_changes(prev, next)`
@@ -10747,7 +10724,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   of every lifetime), `ttft_p50`/`ttft_p90`/`ttft_p99`, `tok/s` and `srv_tools`
   columns (`DETAIL_HEADERS`) and two summary lines (window TTFT p50/p90/p99,
   throughput, streaming share; end-to-end latency p50/p90/p99 over every
-  request); cache hit renders through `cache_hit_text` (exact 100 reads
+  request sent); cache hit renders through `cache_hit_text` (exact 100 reads
   `100%`, above 99 one decimal rounded down, else a whole percent), plus
   `render_reduction`: the lossless-minifier outcome
   block (per-decision histogram, summed raw counters, read-time-derived
@@ -10771,9 +10748,6 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   the cap, so the grid always covers the window and never exceeds it. The
   footer carries the window's `walk:` line (`render_walk_line` over
   `observation_totals`, marked a lower bound when the ledger recorded a gap)
-- `src/commands/usage_cache_ignore.rs` -- `cache_ignore_block`,
-  `render_cache_ignore`, `CACHE_IGNORE_READ_BUDGET`: the `routectl usage
-  --detail` cache-ignore block
 - `src/commands/opening_accuracy/mod.rs` -- `routectl usage
   --opening-accuracy`, the read-only context meter release-gate report over an
   explicit window: builds `OpeningAccuracyReport` from
@@ -10841,8 +10815,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   exit code. The aggregator is a
   FIXED ordered `SECTIONS` sequence of pure `fn(&DoctorContext) ->
   Vec<Finding>` producers (`inventory`, `version`, `config`, `auth`, `pools`,
-  `seats`, `secrets`, `probe`, `capability`, `pricing`, `knobs`, `tuning`,
-  `cache`) -- one
+  `seats`, `secrets`, `probe`, `capability`, `pricing`, `knobs`, `tuning`) -- one
   extension point per
   new section (producer + `section_title`); `NO_NETWORK_SECTIONS` is that list
   MINUS `probe` for the offline status surface. `DoctorContext` (plus the
@@ -10982,10 +10955,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `SeatFix::correction` the sentence for a fix no command makes, including
   `rerun::no_exact_login_sentence` on the `Configured` surface for such a
   login seat), rendered by `unusable_seat_finding` as one
-  `unusable seat <state_key>` Warn each. `ServedInputs` also carries the
-  daemon's boot-time `usage_db_path` (the cache section reads that ledger,
-  never a reloaded config's path) and the budget of its one ledger
-  read (`with_cache_read_budget`). `served_layers` folds them into the shared
+  `unusable seat <state_key>` Warn each. `served_layers` folds them into the shared
   gather's layers with
   `MatrixOrigin::Resident` (panel `source: resident`, `warm` set with an
   `unreadable` warm's class, no replay tally) and the accepted config's
@@ -11119,22 +11089,6 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   folder that still holds files or could not be listed, naming it only by its
   home-free display.
   NEVER auto-fixes: every WARN/FAIL names the fix
-- `src/commands/doctor/cache_section.rs` -- the `cache` section producer
-  (`section_cache`) and its gather (`gather_cache_ignore`, over
-  `cache_ignore::read_cache_ignore_report`): the `CacheIgnoreReport` over the
-  ledger's last window, read under `DISK_CACHE_READ_BUDGET` (2000 ms) from the
-  config's ledger on disk, or on the served path from the daemon's boot ledger
-  under `SERVED_CACHE_READ_BUDGET` (250 ms, asserted at compile time to
-  take at most half of `status_gate::AGGREGATE_RESERVE_MS`).
-  `read_budget(&GatherSources)` picks between the two. One Warn per
-  `ignoring` lane ("markers sent, no cache activity", remediation naming the
-  `cache_capability` table), one Pass `cache markers` summary or
-  `unavailable: <class>`, one Pass per not-evaluated reason
-  (`unobservable providers`, `converse providers`); never Fails. The summary
-  sentence and `cache_markers_panel` (the report's `panels.cache_markers`,
-  set by `build_report_over`) read one `CacheMarkerCounts::fold` of the lanes,
-  so the two cannot disagree. Tests in the
-  `#[path]`-included `cache_section_tests.rs`
 - `src/commands/doctor/report_json.rs` -- the `doctor --json` document:
   the `DoctorReport` flattened beside the top-level `attention` and
   `model_access` members (each `source`, `reason`, `address`,
@@ -12033,9 +11987,8 @@ new section or a second doc.
   `older_lines`: the planned cells `run.json` has no record of and no `--only`
   glob left out, and the header lines for a `run.json` too old to tell
 - `wire_watch/set_apart.py` -- `classifier`: the findings `report.md` shows
-  apart instead of as new keys (tool rows the cloak's rename and sort move on
-  lanes whose config sorts tools, and an overflow row beside detailed rows of
-  the same lane and class)
+  apart instead of as new keys (an overflow row beside detailed rows of the
+  same lane and class)
 - `wire_watch/baseline.py` -- `load` / `check`: loads a named kept report
   dir (`run.json` schema 2 or later) as the baseline and refuses an
   ineligible one by token; `--check DIR [--root REPO]` checks it before a run
