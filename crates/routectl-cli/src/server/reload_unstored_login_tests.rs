@@ -352,6 +352,46 @@ async fn a_request_goes_past_a_missing_login_to_the_target_that_can_serve() {
     assert_eq!(refusal["error"]["type"], "credential_unusable", "{refusal}");
 }
 
+/// The rebuild after the repair failed, so the model still waits for one. A
+/// change of the file asks for it again, the renewal of a login does not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn an_unsaved_renewal_asks_for_no_rebuild_for_a_model_that_did_not_load() {
+    for (cause, expected) in [(ReadCause::UnsavedRenewal, 0), (ReadCause::FileEvent, 1)] {
+        // Arrange
+        let key = ScopedEnv::set(KEY_ENV, "test-key");
+        let extra = one_codex_model("credential = \"oauth://codex\"") + &needs_the_key();
+        let rig = Rig::start(&extra, |path| write_private(path, DAMAGED))
+            .await
+            .expect("starts");
+        drop(key);
+        save(&rig, &[HEALTHY_LOGIN, ("codex", WITH_ID)]);
+        rig.reload_credentials().await;
+        let failures = rig.failures();
+        assert_eq!(failures.len(), 1, "premise: {failures:?}");
+        assert_eq!(failures[0].cause, LoadFailureCause::LoginsUnreadable);
+
+        // Act
+        let ((), events) = routectl_testkit::with_capture(quiet(handle_credentials_reload(
+            &rig.store.oauth_store(),
+            &rig.config,
+            Arc::new(rig.store.clone()),
+            &rig.swap,
+            &Arc::new(ArcSwap::from_pointee(ActivationState::default())),
+            cause,
+        )))
+        .await;
+
+        // Assert
+        let is_failed_rebuild = "needed a router rebuild, but it failed";
+        let rebuilds = events
+            .iter()
+            .filter(|event| event.message.contains(is_failed_rebuild))
+            .count();
+        assert_eq!(rebuilds, expected, "{cause:?}");
+    }
+}
+
 /// An expired login that can be renewed is stored: nothing is wrong with it
 /// before a renewal fails.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

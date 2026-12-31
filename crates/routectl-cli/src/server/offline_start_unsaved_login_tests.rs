@@ -172,45 +172,60 @@ async fn a_login_out_since_the_start_comes_back_once_renewed_although_it_cannot_
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }
 
-/// Login b is due and its renewal fails, beside login a that comes back.
+/// Login b is due and its renewal fails, beside login a that comes back. While
+/// the pause of login b runs, requests on it make no call either.
 #[tokio::test]
 async fn a_login_that_comes_back_unsaved_costs_another_one_that_fails_no_token_call() {
-    // Arrange
-    let dir = tempfile::tempdir().expect("tempdir");
-    let creds = dir.path().join("credentials.json");
-    File::Holds(&[A_EXPIRED, B_DUE]).put(&creds, unix_now());
-    let endpoint = Arc::new(WorksOnce {
-        unspent: Mutex::default(),
-        calls: Mutex::default(),
-    });
-    let flow = Arc::new(ScriptedRefreshFlow::answered_by(endpoint.clone()));
-    let store = OAuthStore::open_with_scripted_refresh_for_tests(&creds, flow.clone())
-        .await
-        .expect("open the store");
-    let daemon = Daemon::start_on(&config_text(false, true), dir, store, flow, |_| {}).await;
-    await_reloads(&daemon.store, 1).await;
-    let calls_for_b = || {
-        let calls = endpoint.calls.lock().unwrap();
-        calls.iter().filter(|call| *call == "rt-codex#b").count()
-    };
-    let after_the_start = calls_for_b();
-    std::fs::create_dir(creds.with_file_name("credentials.json.lock")).expect("block saves");
-    endpoint.recover();
-    daemon.end_refresh_pause();
-    assert_eq!(daemon.send("b-direct", false).await, Answer::Served);
-    let paused = calls_for_b();
+    for is_pause_over in [false, true] {
+        // Arrange
+        let dir = tempfile::tempdir().expect("tempdir");
+        let creds = dir.path().join("credentials.json");
+        File::Holds(&[A_EXPIRED, B_DUE]).put(&creds, unix_now());
+        let endpoint = Arc::new(WorksOnce {
+            unspent: Mutex::default(),
+            calls: Mutex::default(),
+        });
+        let flow = Arc::new(ScriptedRefreshFlow::answered_by(endpoint.clone()));
+        let store = OAuthStore::open_with_scripted_refresh_for_tests(&creds, flow.clone())
+            .await
+            .expect("open the store");
+        let daemon = Daemon::start_on(&config_text(false, true), dir, store, flow, |_| {}).await;
+        await_reloads(&daemon.store, 1).await;
+        let calls_for_b = || {
+            let calls = endpoint.calls.lock().unwrap();
+            calls.iter().filter(|call| *call == "rt-codex#b").count()
+        };
+        let after_the_start = calls_for_b();
+        std::fs::create_dir(creds.with_file_name("credentials.json.lock")).expect("block saves");
+        endpoint.recover();
+        daemon.end_refresh_pause();
+        assert_eq!(daemon.send("b-direct", false).await, Answer::Served);
+        let paused = calls_for_b();
+        if is_pause_over {
+            daemon.end_refresh_pause();
+        }
 
-    // Act
-    let login = SecretRef::parse("oauth://codex#a").expect("a reference");
-    let renewed = daemon.store.get(&login).await;
-    renewed.expect("login a is renewed");
-    let answer = daemon.settled_answer("pooled", false).await;
-    for model in ["b", "b-direct"] {
-        assert_eq!(daemon.send(model, false).await, Answer::Served, "{model}");
+        // Act
+        let login = SecretRef::parse("oauth://codex#a").expect("a reference");
+        let renewed = daemon.store.get(&login).await;
+        renewed.expect("login a is renewed");
+        // Login b is in the same pool, so an answer does not tell.
+        let is_back = async {
+            while daemon.router.load().is_placeholder_account("codex#a") {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        let is_back = tokio::time::timeout(WAIT, is_back).await.is_ok();
+        if !is_pause_over {
+            for model in ["b", "b-direct"] {
+                assert_eq!(daemon.send(model, false).await, Answer::Served, "{model}");
+            }
+        }
+
+        // Assert
+        assert!(is_back, "pause over: {is_pause_over}");
+        let calls = [after_the_start, paused, calls_for_b()];
+        assert_eq!(calls, [1, 2, 2], "pause over: {is_pause_over}");
+        daemon.stop().await;
     }
-
-    // Assert
-    assert_eq!(answer, Answer::Served);
-    assert_eq!([after_the_start, paused, calls_for_b()], [1, 2, 2]);
-    daemon.stop().await;
 }
