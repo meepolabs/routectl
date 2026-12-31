@@ -926,12 +926,12 @@ standalone release tags; their changes are folded into the 0.4.0 and
   and a sign-in that could not be stored says that the login was not saved. A renewed token is not given up: it is
   saved as soon as the file is free, requests on other logins go on meanwhile, and the log names the wait. Stopping
   routectl waits for such a renewal within the 20 seconds of a stop, and after them for the file for 5 seconds at most.
-- **The systemd unit in the guide gives a stop 45 seconds.** A stop can take up to 20 seconds for the requests in
-  progress and a login that is being renewed, 12 for saving what routectl has learned about models, 5 for the usage
-  records, 5 for a locked credentials file and 1 for a last try to save a renewed login, 43 together; a background
-  task that hangs can add to it.
+- **The systemd unit in the guide gives a stop 60 seconds.** A stop can take up to 20 seconds for the requests in
+  progress and a login that is being renewed, 2 for a reload that is still running, 12 for saving what routectl has
+  learned about models, 5 for the usage records, 5 for a locked credentials file and 1 for a last try to save a
+  renewed login, 45 together.
   A unit with `TimeoutStopSec=30` can be killed before the usage records are written, which was already so. To change
-  yours, set 45 and run `systemctl --user daemon-reload`. See `docs/RUN-IN-BACKGROUND.md`.
+  yours, set 60 and run `systemctl --user daemon-reload`. See `docs/RUN-IN-BACKGROUND.md`.
 - **A streamed reply that was refused, blocked or cut before any content reaches the client with that ending.** The
   model refused, a filter or guardrail blocked the reply, or the output token limit was reached: the client now gets
   the ending a whole reply gives. It got an HTTP 502 before, or the answer of the next target where the alias had one:
