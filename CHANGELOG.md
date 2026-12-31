@@ -716,6 +716,11 @@ standalone release tags; their changes are folded into the 0.4.0 and
   previous config serving. After you update, run the new version's `routectl config check` before you restart the daemon,
   because it does not start with such a config. `routectl doctor` also names the setting to correct;
   `routectl provider probe` does so for `credential` only. See [`credential`](docs/CONFIGURATION.md#credential).
+- **Breaking: two reasons for a refused config reload are gone from the status answer.** The `reload` finding of
+  `/status/doctor` no longer has the reasons `boundary_not_admitted` and `boundary_not_durable`. routectl had already
+  stopped sending them, because a config reload no longer does the step they were about. A script that looks for
+  either name can drop it. The reasons `config_load_failed`, `loader_panicked` and `router_build_failed` are
+  unchanged.
 
 ### Fixed
 

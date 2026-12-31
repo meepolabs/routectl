@@ -328,7 +328,7 @@ mod tests {
         let meta = Arc::new(DaemonMeta::new("127.0.0.1:9000".to_string()));
         let handle = DaemonMetaHandle::new(meta.clone());
         meta.stamp_config_loaded();
-        meta.record_reload_failure(ReloadFailure::BoundaryNotDurable);
+        meta.record_reload_failure(ReloadFailure::RouterBuildFailed);
         let recorded_at = meta
             .last_reload_failure
             .lock()
@@ -340,7 +340,7 @@ mod tests {
         assert_eq!(
             snapshot,
             Some(ReloadFailureSnapshot {
-                class: ReloadFailure::BoundaryNotDurable,
+                class: ReloadFailure::RouterBuildFailed,
                 age_ms: 7_000,
             })
         );

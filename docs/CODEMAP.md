@@ -7797,9 +7797,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   shutdown so a session shorter than one interval still surfaces its totals
 - `src/server/reload_failure.rs` -- `ReloadFailure`, the closed path-free
   class a rejected config reload returns and the daemon records
-  (`config_load_failed`, `loader_panicked`,
-  `router_build_failed`, `boundary_not_admitted`, `boundary_not_durable`; the two
-  boundary classes are retained tokens with no current producer), and
+  (`config_load_failed`, `loader_panicked`, `router_build_failed`), and
   `ReloadFailureSnapshot` (class + age) the served doctor renders. Never the
   loader's error text
 - `src/server/reload_shutdown.rs` -- `await_reload_tasks` and

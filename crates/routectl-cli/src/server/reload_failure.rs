@@ -15,16 +15,6 @@ pub enum ReloadFailure {
     LoaderPanicked,
     /// The candidate router could not be built from the loaded config.
     RouterBuildFailed,
-    /// The capability replay boundary was refused before it was queued.
-    ///
-    /// A retained class and token with no current producer, kept for
-    /// compatibility: a config reload no longer moves the replay boundary.
-    BoundaryNotAdmitted,
-    /// The capability replay boundary was queued but did not commit.
-    ///
-    /// A retained class and token with no current producer, kept for
-    /// compatibility: a config reload no longer moves the replay boundary.
-    BoundaryNotDurable,
 }
 
 impl ReloadFailure {
@@ -34,8 +24,6 @@ impl ReloadFailure {
             Self::ConfigLoadFailed => "config_load_failed",
             Self::LoaderPanicked => "loader_panicked",
             Self::RouterBuildFailed => "router_build_failed",
-            Self::BoundaryNotAdmitted => "boundary_not_admitted",
-            Self::BoundaryNotDurable => "boundary_not_durable",
         }
     }
 }
@@ -58,8 +46,6 @@ mod tests {
             (ReloadFailure::ConfigLoadFailed, "config_load_failed"),
             (ReloadFailure::LoaderPanicked, "loader_panicked"),
             (ReloadFailure::RouterBuildFailed, "router_build_failed"),
-            (ReloadFailure::BoundaryNotAdmitted, "boundary_not_admitted"),
-            (ReloadFailure::BoundaryNotDurable, "boundary_not_durable"),
         ];
 
         for (class, token) in rows {

@@ -1073,8 +1073,8 @@ fn reload_findings(findings: &[Value]) -> Vec<&Value> {
         .collect()
 }
 
-/// A rejected reload the daemon recorded renders as exactly one Warn finding
-/// naming its class, and the finding carries no path or loader text. The
+/// Each class of rejected reload the daemon recorded renders as exactly one Warn
+/// finding naming that class, and the finding carries no path or loader text. The
 /// positive control -- the same daemon with no recorded failure -- renders
 /// none.
 ///
@@ -1083,23 +1083,30 @@ fn reload_findings(findings: &[Value]) -> Vec<&Value> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
 async fn a_recorded_reload_failure_renders_one_warn_finding_on_the_served_report() {
-    let failed = DaemonMeta::for_test();
-    failed.record_reload_failure(ReloadFailure::ConfigLoadFailed);
+    for (class, token) in [
+        (ReloadFailure::ConfigLoadFailed, "config_load_failed"),
+        (ReloadFailure::LoaderPanicked, "loader_panicked"),
+        (ReloadFailure::RouterBuildFailed, "router_build_failed"),
+    ] {
+        let failed = DaemonMeta::for_test();
+        failed.record_reload_failure(class);
 
-    let with_failure = served_findings(failed).await;
-    let without_failure = served_findings(DaemonMeta::for_test()).await;
+        let with_failure = served_findings(failed).await;
 
-    let reload = reload_findings(&with_failure);
-    assert_eq!(reload.len(), 1, "{with_failure:?}");
-    assert_eq!(reload[0]["status"], "Warn");
-    let rendered = reload[0].to_string();
-    assert!(rendered.contains("config_load_failed"), "{rendered}");
-    for leak in ["/", "catalog_overlay.json", "config.toml", "error:"] {
-        assert!(
-            !rendered.contains(leak),
-            "the reload finding must carry no path or loader text ({leak}): {rendered}"
-        );
+        let reload = reload_findings(&with_failure);
+        assert_eq!(reload.len(), 1, "{token}: {with_failure:?}");
+        assert_eq!(reload[0]["status"], "Warn", "{token}");
+        let rendered = reload[0].to_string();
+        assert!(rendered.contains(token), "{token}: {rendered}");
+        for leak in ["/", "catalog_overlay.json", "config.toml", "error:"] {
+            assert!(
+                !rendered.contains(leak),
+                "{token}: the reload finding must carry no path or loader text ({leak}): {rendered}"
+            );
+        }
     }
+
+    let without_failure = served_findings(DaemonMeta::for_test()).await;
     assert!(
         reload_findings(&without_failure).is_empty(),
         "{without_failure:?}"
