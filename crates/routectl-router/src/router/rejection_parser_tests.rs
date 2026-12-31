@@ -287,6 +287,10 @@ fn every_committed_rejection_fixture_resolves_to_a_row_or_is_reported_unresolved
             Outcome::Row(THINKING_DISABLED_PATH, SelfIdentifying, UnsupportedField),
         ),
         (
+            "anthropic-api/inference-geo-unsupported-organization",
+            unresolved("inference_geo", SelfIdentifying, UnsupportedField),
+        ),
+        (
             "anthropic-api/max-tokens-above-model-limit-mantle",
             Outcome::Row(MAX_TOKENS_PATH, SelfIdentifying, InvalidValue),
         ),

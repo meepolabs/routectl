@@ -2200,8 +2200,8 @@ use field_repair_step::FieldEdit;
 pub(super) use field_repair_step::FieldRepairPlan;
 use field_repair_step::{FieldRepairCandidate, GuardAdmission};
 pub(super) use field_repair_step::{
-    MemberOwner, carried_member_paths, carries_member, member_drop_loses_choice,
-    states_client_choice, without_carried_member,
+    INFERENCE_GEO_KEY, MemberOwner, carried_member_paths, carries_member, is_chosen_region,
+    member_drop_loses_choice, states_client_choice, without_carried_member,
 };
 
 impl Router {

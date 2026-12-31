@@ -36,7 +36,12 @@ async fn learn_and_acknowledge(router: &Router) {
     let first = Box::pin(router.complete_with_options(caller_req(), RouterOptions::new())).await;
     assert!(first.result.is_ok(), "premise: {:?}", first.result.err());
     assert_eq!(learned_keys(&first.meta), vec![caller_key()], "premise");
-    let event = &first.meta.learned_capabilities[0];
+    acknowledge(router, &first.meta);
+}
+
+/// Acknowledge the one verdict `meta` learned as durably written.
+pub(super) fn acknowledge(router: &Router, meta: &crate::router::DispatchMeta) {
+    let event = &meta.learned_capabilities[0];
     assert!(
         router.acknowledge_durable_field_confirmation(
             &event.state_key,

@@ -25,7 +25,8 @@ impl Router {
     ///
     /// The client's only on a fidelity lane: a carried member reaches the wire
     /// only where the client's dialect is the egress's, which is the only lane
-    /// its verdict can have been learned on. A member whose verdict is absent or not acting
+    /// its verdict can have been learned on. Neither's is a chosen region
+    /// ([`is_chosen_region`](super::field_repair::is_chosen_region)). A member whose verdict is absent or not acting
     /// produces no decision, so a request's other unknowns add no records.
     fn acting_member_verdicts(
         &self,
@@ -52,6 +53,10 @@ impl Router {
         }
         paths
             .into_iter()
+            .filter(|path| {
+                let keys: Vec<&str> = path.split('.').collect();
+                !super::field_repair::is_chosen_region(req, &keys)
+            })
             .filter_map(|path| {
                 let key = FieldVerdictKey::new(learned_lane, &path, provider_kind)?;
                 if table.names_row(key.capability_key()).is_some() {

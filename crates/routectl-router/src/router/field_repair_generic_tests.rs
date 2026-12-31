@@ -137,6 +137,8 @@ const CALLER_POINTER: &str = "/messages/1/content/0/caller";
 struct MemberSeat {
     message: &'static str,
     pointer: &'static str,
+    /// Whether a body without the member is answered 503 rather than served.
+    is_unavailable: bool,
     bodies: Mutex<Vec<Value>>,
     edits: Mutex<Vec<Vec<routectl_core::wire_check::DeclaredEdit>>>,
 }
@@ -147,9 +149,19 @@ impl MemberSeat {
     }
 
     fn refusing_at(message: &'static str, pointer: &'static str) -> Arc<Self> {
+        Self::answering(message, pointer, false)
+    }
+
+    /// A seat refusing at `pointer` that cannot serve any other body either.
+    fn refusing_then_unavailable(message: &'static str, pointer: &'static str) -> Arc<Self> {
+        Self::answering(message, pointer, true)
+    }
+
+    fn answering(message: &'static str, pointer: &'static str, is_unavailable: bool) -> Arc<Self> {
         Arc::new(Self {
             message,
             pointer,
+            is_unavailable,
             bodies: Mutex::new(Vec::new()),
             edits: Mutex::new(Vec::new()),
         })
@@ -182,6 +194,9 @@ impl MemberSeat {
             .push(req.routectl_internal.declared_edits.clone());
         if refused {
             return Err(rejection(self.message));
+        }
+        if self.is_unavailable {
+            return Err(Error::upstream("member-seat", 503, "unavailable"));
         }
         Ok(())
     }
@@ -849,5 +864,8 @@ impl Provider for NoopSeat {
 
 #[path = "field_preflight_member_tests.rs"]
 mod preflight;
+
+#[path = "field_repair_region_tests.rs"]
+mod region;
 
 include!("field_repair_generic_learning_off_tests.rs");

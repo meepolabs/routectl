@@ -38,6 +38,26 @@ use super::super::super::repair_budget::RepairBudget;
 use super::super::{FIELD_ACTION_DROP_REPAIR, FIELD_ACTION_LOSSY_DROP_REPAIR, FieldRepairHandle};
 use super::{FieldRepairPlan, PastValue, SettledStep};
 
+/// The top-level member a Messages request names its region in.
+pub(in crate::router) const INFERENCE_GEO_KEY: &str = "inference_geo";
+
+/// The region the provider documents as its default: leaving it out asks for
+/// the same.
+const DEFAULT_REGION: &str = "global";
+
+/// Whether the member at `path` is, or lies in, a region `req` asks for that is
+/// not exactly [`DEFAULT_REGION`]. Leaving that out would move the request to
+/// another place without telling the client.
+pub(in crate::router) fn is_chosen_region<S: AsRef<str>>(req: &ChatRequest, path: &[S]) -> bool {
+    path.first()
+        .is_some_and(|root| root.as_ref() == INFERENCE_GEO_KEY)
+        && req
+            .provider_extras
+            .as_ref()
+            .and_then(|extras| extras.get(INFERENCE_GEO_KEY))
+            .is_some_and(|region| region.as_str() != Some(DEFAULT_REGION))
+}
+
 /// Where a node carrier sits in a canonical request. [`Carrier::position`] is
 /// the index-free segments of the wire path its members are emitted under.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -455,7 +475,8 @@ impl<'a> FieldRepairPlan<'a> {
     ///
     /// `Some(status)`: the member was removed, one repair was charged, the
     /// removal was declared, and a step awaits settlement. `None`: nothing
-    /// changed and nothing was charged -- the owner holds no such member, this
+    /// changed and nothing was charged -- the owner holds no such member, it is
+    /// a chosen region ([`is_chosen_region`]), this
     /// target already repaired it, the allowance is spent, or the verdict cannot
     /// be keyed or acts.
     pub(in crate::router) fn apply_member(
@@ -479,6 +500,9 @@ impl<'a> FieldRepairPlan<'a> {
                 MemberPlace::Carried(carried_member(attempt_req, &segments, wire)?, wire)
             }
         };
+        if is_chosen_region(attempt_req, &segments) {
+            return None;
+        }
         let dotted = segments.join(".");
         if !budget.check_or_mark_refusal() {
             return None;

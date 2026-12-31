@@ -44,7 +44,9 @@ use routectl_core::wire_check::{EgressKind, WirePath};
 use routectl_core::{ParsedErrorBody, is_safe_token, strip_converse_errors_prefix};
 use routectl_providers::openai_compat::PARALLEL_TOOL_CALLS_KEY;
 
-use super::field_repair::{FieldRepairRow, FieldRepairTable, FieldTransform, RAISED_FIELDS};
+use super::field_repair::{
+    FieldRepairRow, FieldRepairTable, FieldTransform, INFERENCE_GEO_KEY, RAISED_FIELDS,
+};
 use super::learn_engine::{EffortRank, SentEffort};
 use crate::field_verdict_value::canonical_ceiling;
 
@@ -211,6 +213,11 @@ const THINKING_BUDGET_MINIMUM_REASON: &str = ": Input should be greater than or 
 /// The location-prefix reason that refuses the field itself; every other
 /// reason refuses the value.
 const LOCATION_UNSUPPORTED_FIELD_REASON: &str = "Extra inputs are not permitted";
+
+/// The Messages refusal of the region field for an account whatever its value,
+/// as captured. A refusal of one value is worded otherwise and is not known.
+const INFERENCE_GEO_UNSUPPORTED: &str =
+    "inference_geo is not supported for this organization type.";
 
 /// What the upstream refused at the named path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -669,7 +676,8 @@ pub(super) fn level_the_model_refuses(
 /// The canonical path of a member a rejection refuses outright, whatever the
 /// member, or `None` unless every condition holds: a grounded template that
 /// refuses the member itself (the location-prefix `Extra inputs are not
-/// permitted`, the openai unsupported-parameter code or template), a
+/// permitted`, the exact refusal of the region field, the openai
+/// unsupported-parameter code or template), a
 /// self-identifying attribution, and a path naming a member rather than an
 /// array element. Inferred prose and a refused value name nothing here.
 ///
@@ -830,8 +838,8 @@ struct Attribution<'a> {
     limit: Option<RejectionValue>,
     echoed: Option<&'a str>,
     /// The reason is a grounded template refusing the member at `path`
-    /// itself, whatever the member is: `Extra inputs are not permitted`, or
-    /// the openai unsupported-parameter code or template.
+    /// itself: `Extra inputs are not permitted`, the exact refusal of the
+    /// region field, or the openai unsupported-parameter code or template.
     extra_member: bool,
 }
 
@@ -848,7 +856,9 @@ fn localize<'a>(
     let attribution = match dialect {
         Dialect::AnthropicApi => {
             let message = anthropic_message(parsed)?;
-            thinking_budget_minimum(egress, message).or_else(|| localize_message(message))
+            thinking_budget_minimum(egress, message)
+                .or_else(|| unsupported_region(message))
+                .or_else(|| localize_message(message))
         }
         Dialect::Bedrock => {
             let message = strip_converse_errors_prefix(bedrock_message(parsed)?);
@@ -898,6 +908,20 @@ fn anthropic_message(parsed: &ParsedErrorBody) -> Option<&str> {
     (parsed.error_type()? == ANTHROPIC_INVALID_REQUEST)
         .then(|| parsed.error_message())
         .flatten()
+}
+
+/// [`INFERENCE_GEO_UNSUPPORTED`], verbatim.
+fn unsupported_region(message: &str) -> Option<Attribution<'static>> {
+    (message == INFERENCE_GEO_UNSUPPORTED).then(|| Attribution {
+        path: INFERENCE_GEO_KEY,
+        tier: SignalTier::SelfIdentifying,
+        kind: RejectionKind::UnsupportedField,
+        presupposes_presence: true,
+        replacements: Vec::new(),
+        limit: None,
+        echoed: None,
+        extra_member: true,
+    })
 }
 
 /// bedrock-runtime returns the flat `{"message": ...}` shape, not the

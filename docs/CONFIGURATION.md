@@ -1188,7 +1188,9 @@ format but `bedrock-converse` and `gemini`:
 This also holds for a setting you use as a restriction, such as a limit on data
 retention or on where a request may be routed: when the provider refuses it, it
 is left out and the request is served without it. `force_supported` does not
-prevent that.
+prevent that. There is one exception to this rule for refused `payload_extras`
+values: an `inference_geo` other than `"global"` is never removed, and the client
+gets the provider's error.
 
 A remembered refusal shows on the Models tab, in `routectl doctor` and in the
 log. On the Models tab a removed field reads "Refused" and "Normally removed
@@ -5104,7 +5106,7 @@ it does to a chain depends on what was refused:
 
 | Refused | Later requests that carry it |
 |---|---|
-| A setting routectl removes: `temperature`, `top_p`, `presence_penalty`, `frequency_penalty`, `thinking.display`, `parallel_tool_calls`, or a field from [`payload_extras`](#payload_extras-merge) | stay on the target and go out without it |
+| A setting routectl removes: `temperature`, `top_p`, `presence_penalty`, `frequency_penalty`, `thinking.display`, `parallel_tool_calls`, `inference_geo` when it is `global`, or a field from [`payload_extras`](#payload_extras-merge) | stay on the target and go out without it |
 | A setting routectl changes: an output limit above the learned limit, an effort level, a thinking type | stay on the target and go out with the learned value |
 | A web search offered beside other tools, unless `web_search` is listed in `essential` | stay on the target and go out without it |
 | Something the request depends on: a web search it requires or offers alone, computer use, structured output, a forced tool choice, or a capability listed in `essential` | try the target after the others |
@@ -5136,7 +5138,9 @@ accepts it. `parallel_tool_calls` is tested this way only by a completion that
 asks for one tool call at a time and offers tools, and on `openai-responses` and
 Bedrock Mantle only after `decay_hours`. Streams and token counts neither run this test nor count towards
 it, so with streamed traffic only, a removed setting is tested again after
-`decay_hours`, as a changed setting is. `thinking.display` on
+`decay_hours`, as a changed setting is. `inference_geo` and a field from
+`payload_extras` that routectl does not know are always tested only after
+`decay_hours`. `thinking.display` on
 `anthropic-messages` is tested with a free token count instead.
 
 ### A model one Codex account may not use (`model_access`)

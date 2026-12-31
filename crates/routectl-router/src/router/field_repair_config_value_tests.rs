@@ -1659,6 +1659,7 @@ mod config_value {
         assert!(done.learned().is_empty() && done.lines().is_empty());
     }
 
+    include!("field_repair_config_region_tests.rs");
     include!("field_repair_config_place_tests.rs");
     include!("field_repair_unknown_parameter_tests.rs");
     include!("field_repair_input_member_tests.rs");

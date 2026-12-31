@@ -791,6 +791,12 @@ standalone release tags; their changes are folded into the 0.4.0 and
   the machine's last start was read as learned just now, so a restriction got a full new `decay_hours` at each start of
   routectl, and one refused again on a recheck lost its longer wait. A restriction still in force now keeps its
   deadline, and one that expired before the machine started counts as expired. Linux and macOS were not affected.
+- **`inference_geo` set to `global` no longer fails every request on a Claude subscription login.** The login refuses the
+  field whatever its value. routectl now asks again once without it, remembers the refusal for that provider entry and
+  model, and leaves `global` out of later requests there. **Any other value, such as `us`, is never removed**,
+  whether a client or `payload_extras` set it, in whatever words it is refused: the client gets the provider's error.
+  Before, `us` was left out when a provider answered `inference_geo: Extra inputs are not permitted`. See
+  "`inference_geo` refused for a subscription login" in `docs/PROVIDER-QUIRKS.md`.
 - **Every Claude Code request on a Claude login begins with an identity line.** Claude accepts the line only as a block
   of its own at the start of `system`. Unless the first `system` block, or the whole `system` string, is exactly one of
   the three lines Claude Code uses, routectl adds "You are Claude Code, Anthropic's official CLI for Claude." as the

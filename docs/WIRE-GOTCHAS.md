@@ -557,6 +557,15 @@ Surfaces: [openai-compat](#openai-compat-surface) -
     `top_k` request starts failing on the OAuth lane, this is the first
     place to look.
 
+- **A subscription login refuses `inference_geo`, whatever its value.** The
+  400 reads `inference_geo is not supported for this organization type.`,
+  with no path prefix, so `rejection_parser.rs` matches that whole message
+  (`INFERENCE_GEO_UNSUPPORTED`) and nothing near it. The carried-member
+  repair then removes the field only when it holds exactly `global`
+  (`is_chosen_region`), before and after the refusal is learned: any other
+  value is a data-residency choice. See
+  [PROVIDER-QUIRKS.md](PROVIDER-QUIRKS.md#inference_geo-refused-for-a-subscription-login).
+
 - **`max_tokens` is required, so routectl fills it, and the fill can be
   refused.** The Messages API 400s a body without `max_tokens`, so the
   `anthropic-api` egress (Mantle included) and Bedrock Invoke send the

@@ -27,6 +27,7 @@ use routectl_core::wire_check::{
 use routectl_core::{CacheControl, ChatRequest, SystemContent, ToolDef, sanitize_for_log};
 use serde_json::Value;
 
+use super::field_repair::is_chosen_region;
 use super::learn_engine::RejectionSite;
 use super::repair_budget::RepairBudget;
 use super::wire_rejection::locate;
@@ -230,7 +231,8 @@ pub(super) fn revert(
 }
 
 /// `attempt_req` with the config setting at `path` replaced by what the client
-/// set there, or removed, or `None` when that changes nothing. On a fidelity
+/// set there, or removed, or `None` when that changes nothing or the setting is
+/// a chosen region ([`is_chosen_region`]). On a fidelity
 /// lane, where the client's body and the egress's share their paths, the
 /// client's body must hold exactly the value put back.
 fn undo_setting(
@@ -238,6 +240,9 @@ fn undo_setting(
     client_req: &ChatRequest,
     attempt_req: &ChatRequest,
 ) -> Option<ChatRequest> {
+    if is_chosen_region(attempt_req, path) {
+        return None;
+    }
     let client_value = extras_slot(client_req, path)?;
     let internal = &attempt_req.routectl_internal;
     let is_fidelity = internal

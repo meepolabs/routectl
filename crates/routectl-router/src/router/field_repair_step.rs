@@ -826,8 +826,9 @@ use apply::MutatedCandidate;
 #[path = "field_repair_step_member.rs"]
 mod member;
 pub(in crate::router) use member::{
-    MemberOwner, carried_member_paths, carries_member, carries_unmodeled_members,
-    is_carried_member_path, member_drop_loses_choice, states_client_choice, without_carried_member,
+    INFERENCE_GEO_KEY, MemberOwner, carried_member_paths, carries_member,
+    carries_unmodeled_members, is_carried_member_path, is_chosen_region, member_drop_loses_choice,
+    states_client_choice, without_carried_member,
 };
 
 #[cfg(test)]

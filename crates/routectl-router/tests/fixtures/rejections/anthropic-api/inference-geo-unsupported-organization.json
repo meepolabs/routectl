@@ -1,0 +1,6 @@
+{
+  "note": "Tier 1, captured on anthropic-api (2026-12-30, Claude Haiku 5.5, OAuth seat): inference_geo sent on a subscription login, refused alike for global and us. error.message and error.type are verbatim; the envelope around them is the Messages API error shape, with request_id dropped.",
+  "status": 400,
+  "lifted_type": "invalid_request_error",
+  "body": "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"inference_geo is not supported for this organization type.\"}}"
+}

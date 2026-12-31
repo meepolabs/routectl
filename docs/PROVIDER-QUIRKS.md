@@ -209,6 +209,17 @@ Anthropic's OAuth seat 400s a `/v1/messages` body carrying either `temperature` 
 
 The gate is the credential LANE (`auth = "bearer"` + exact `api.anthropic.com` host + not the forwarded leg), NOT the Claude Code identity or the cloak setting. An env-held OAuth bearer, or `cloak_mode = "never"` on an OAuth provider, therefore STILL drops these params -- the 400 is a property of the credential, not of the disguise. Point the request at an `auth = "x-api-key"` provider (or any non-Anthropic host) if you need `temperature` honoured. The `count_tokens` path is unaffected: its body allowlist already excludes sampling.
 
+### `inference_geo` refused for a subscription login
+
+A Claude subscription login refuses the field whatever its value: HTTP 400 `inference_geo is not supported for this organization type.` (captured for `global` and `us`).
+
+| Value sent, from a Messages client or `payload_extras` | What routectl does after that refusal |
+| --- | --- |
+| `"global"` | retries once on the same target without the field, remembers the refusal for that provider entry and model, and leaves `"global"` out of later requests there |
+| anything else, such as `"us"` | never removes it: the field goes out as sent, also while the refusal is remembered, and the client gets the provider's error |
+
+`global` is the default Anthropic documents, so leaving it out asks for the same. Any other value asks for a place, at another price for `us`. The table holds for every refusal of the field itself, `inference_geo: Extra inputs are not permitted` included. A refusal in other words, for example of a value a workspace does not allow, is returned unchanged: without the field the workspace's own default would apply. The remembered refusal expires and is tried again like that of any other unknown field ([CONFIGURATION.md](CONFIGURATION.md#learned-capability-tempo-capability)), and a target that accepts the field still receives it.
+
 ### claude-code attribution headers (`X-Claude-Code-*`)
 
 Anthropic's gateway compatibility guide
