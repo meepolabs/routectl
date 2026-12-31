@@ -143,16 +143,17 @@ impl Daemon {
             ..
         } = rig;
         let router = Arc::into_inner(swap).expect("one owner").into_inner();
-        let (serving_config, secrets) = (config.clone(), oauth.clone());
+        let serving_config = config.clone();
+        let store = CompositeStore::with_oauth(MemoryStore::new(), (*oauth).clone());
         let (stop, stopped) = oneshot::channel();
         let seams = DaemonTestSeams {
             injected_router: Arc::into_inner(router),
             shutdown: Some(stopped),
+            managed_store: Some(store),
             ..DaemonTestSeams::default()
         };
         let serving = tokio::spawn(async move {
-            let secrets: Option<Arc<dyn SecretStore>> = Some(secrets);
-            serve_on_listener_with_injected_router(serving_config, listener, None, secrets, seams)
+            serve_on_listener_with_injected_router(serving_config, listener, None, None, seams)
                 .await
                 .expect("the daemon serves");
         });
@@ -505,7 +506,9 @@ struct Stop {
     recorded: i64,
 }
 
-fn stop_during_the_call(client_left: bool) -> Stop {
+/// The endpoint answers this long after the word to stop, or never. A daemon
+/// that has ended by then takes its runtime, and so the call, with it.
+fn stop_during_the_call(client_left: bool, answers_after: Option<Duration>) -> Stop {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -523,12 +526,19 @@ fn stop_during_the_call(client_left: bool) -> Stop {
         let started = Instant::now();
         let stop = daemon.stop.take().expect("not stopped");
         stop.send(()).expect("the daemon runs");
-        if !client_left {
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            assert!(!daemon.serving.is_finished(), "the stop waits for a client");
-            daemon.endpoint.let_go();
+        let answer = async {
+            match answers_after {
+                Some(after) => tokio::time::sleep(after).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            ended = &mut daemon.serving => ended.expect("the daemon ends"),
+            () = answer => {
+                daemon.endpoint.let_go();
+                (&mut daemon.serving).await.expect("the daemon ends");
+            }
         }
-        (&mut daemon.serving).await.expect("the daemon ends");
         (daemon, started)
     });
     drop(runtime);
@@ -539,25 +549,30 @@ fn stop_during_the_call(client_left: bool) -> Stop {
     }
 }
 
-/// The endpoint has the call and never answers: the stop drops it, and what
-/// the answer would have brought is not stored. The usage writer gives up on
-/// a producer that is still there after 5 s, so a stop within 3 s shows that
-/// the call holds none.
+/// The endpoint has the call and never answers: the stop gives it up at the
+/// deadline of the drain, and what the answer would have brought is not stored.
+/// The usage writer gives up on a producer that is still there after 5 s more,
+/// so a stop that is over before shows that the call holds none.
 #[test]
 #[serial_test::serial]
-fn a_stop_does_not_wait_for_a_token_call_whose_client_left() {
-    let stop = stop_during_the_call(true);
+fn a_stop_gives_up_a_token_call_whose_client_left_at_its_deadline() {
+    let stop = stop_during_the_call(true, None);
 
-    assert!(stop.took < Duration::from_secs(3), "{:?}", stop.took);
+    let deadline = crate::server::serve::DRAIN_DEADLINE;
+    assert!(stop.took >= deadline, "{:?}", stop.took);
+    let writer_gives_up = deadline + Duration::from_secs(5);
+    assert!(stop.took < writer_gives_up, "{:?}", stop.took);
     assert_eq!(stop.stored_token, REJECTED);
     assert_eq!(stop.recorded, 1);
 }
 
 #[test]
 #[serial_test::serial]
-fn a_stop_that_waits_for_a_client_stores_the_token_renewed_for_it() {
-    let stop = stop_during_the_call(false);
+fn a_stop_stores_the_token_renewed_for_a_client_that_waits_or_has_left() {
+    for client_left in [false, true] {
+        let stop = stop_during_the_call(client_left, Some(Duration::from_millis(300)));
 
-    assert_eq!(stop.stored_token, MINTED);
-    assert_eq!(stop.recorded, 1);
+        assert_eq!(stop.stored_token, MINTED, "client left: {client_left}");
+        assert_eq!(stop.recorded, 1, "client left: {client_left}");
+    }
 }

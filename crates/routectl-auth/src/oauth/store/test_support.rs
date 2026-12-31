@@ -268,6 +268,7 @@ pub(super) async fn open_with_flow_and_reload_gate<P: Into<PathBuf>>(
             refresh_cooldowns: std::sync::Mutex::new(BTreeMap::new()),
             adopted_seats: std::sync::Mutex::default(),
             unsaved: super::unsaved::UnsavedLogins::default(),
+            under_way: super::under_way::UnderWay::default(),
             refresh_flow: Some(flow),
             now_override: std::sync::atomic::AtomicU64::new(0),
             lock_wait_override_ms: std::sync::atomic::AtomicU64::new(0),

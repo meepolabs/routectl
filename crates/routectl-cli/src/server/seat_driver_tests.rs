@@ -569,6 +569,43 @@ async fn a_failing_token_endpoint_keeps_a_valid_seat_and_marks_an_expired_one_un
     assert_eq!(rig.seat_a_admits(), [true, true]);
 }
 
+/// The token has expired and the endpoint would fail, so a check that is not
+/// held back shows everything a held-back one must leave out.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_check_held_back_by_a_stop_counts_as_a_good_sweep_and_marks_nothing() {
+    for (stops, posts, transient, is_good, mark) in [
+        (false, 1, 1, false, Some(UnusableCause::Expired)),
+        (true, 0, 0, true, None),
+    ] {
+        // Arrange
+        let rig = Rig::new(
+            &[(SEAT_A, "tok-old", expired())],
+            ScriptedRefresh::Transient,
+        )
+        .await;
+        if stops {
+            rig.store.begin_stop();
+        }
+
+        // Act
+        rig.sweep().await;
+
+        // Assert
+        let health = rig.health.snapshot();
+        assert_eq!(rig.flow.post_count(), posts, "stops: {stops}");
+        assert_eq!(health.sweeps, 1, "stops: {stops}");
+        assert_eq!(health.transient, transient, "stops: {stops}");
+        assert_eq!(health.definitive, 0, "stops: {stops}");
+        assert_eq!(
+            health.last_good_sweep_ms.is_some(),
+            is_good,
+            "stops: {stops}"
+        );
+        assert_eq!(rig.seat_a_marks(), [mark, mark], "stops: {stops}");
+    }
+}
+
 /// Resets the seat's account and re-marks it expired while the wrapped
 /// job's refresh is in flight: a newer credential generation, then an
 /// expired mark the in-flight refresh knows nothing about.

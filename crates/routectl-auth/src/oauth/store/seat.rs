@@ -9,7 +9,7 @@ use crate::oauth::types::{TokenRecord, seat_key, unix_now};
 use crate::oauth::{OAuthError, providers, token_scope};
 use crate::{CredentialProbeFailure, SecretRef, SecretStore, StoredLogin, UnreadableLogins};
 
-use super::refresh::RefreshFailure;
+use super::refresh::{RefreshFailure, RefreshOutcome};
 use super::{Login, OAuthStore};
 
 impl OAuthStore {
@@ -130,10 +130,17 @@ impl SecretStore for OAuthStore {
         if providers::lookup(provider).is_err() {
             return Err(CredentialProbeFailure::Unreadable);
         }
-        match self
-            .read_record(&seat_key(provider, label.as_deref()))
-            .await
+        let seat = seat_key(provider, label.as_deref());
+        // A renewal that is held back is no news about the login: it stays
+        // unusable only if its renewal failed before. The check makes no token
+        // call once the stop has begun.
+        if self.is_stopping()
+            && !self.renewal_failures().contains_key(&seat)
+            && self.refresh_if_due(provider, label.as_deref()).await == RefreshOutcome::HeldBack
         {
+            return Ok(());
+        }
+        match self.read_record(&seat).await {
             Err(OAuthError::NotLoggedIn(_)) => Err(CredentialProbeFailure::NotLoggedIn),
             _ => Err(CredentialProbeFailure::Unreadable),
         }

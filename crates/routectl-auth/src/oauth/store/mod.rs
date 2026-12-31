@@ -220,6 +220,8 @@ struct Inner {
     adopted_seats: std::sync::Mutex<BTreeSet<String>>,
     /// The cached logins that are not in the file yet.
     unsaved: UnsavedLogins,
+    /// The renewals that run now.
+    under_way: under_way::UnderWay,
     /// Test seam: when set, `renew` uses this flow instead
     /// of `providers::lookup`. Lets the unit tests inject a counting
     /// fake without standing up the real token endpoint. Compiled only
@@ -339,6 +341,7 @@ impl OAuthStore {
                 refresh_cooldowns: std::sync::Mutex::new(BTreeMap::new()),
                 adopted_seats: std::sync::Mutex::default(),
                 unsaved: UnsavedLogins::default(),
+                under_way: under_way::UnderWay::default(),
                 #[cfg(any(test, feature = "test-utils"))]
                 refresh_flow: None,
                 #[cfg(any(test, feature = "test-utils"))]
@@ -380,6 +383,7 @@ impl OAuthStore {
                 refresh_cooldowns: std::sync::Mutex::new(BTreeMap::new()),
                 adopted_seats: std::sync::Mutex::default(),
                 unsaved: UnsavedLogins::default(),
+                under_way: under_way::UnderWay::default(),
                 #[cfg(any(test, feature = "test-utils"))]
                 refresh_flow: None,
                 #[cfg(any(test, feature = "test-utils"))]
@@ -642,6 +646,7 @@ mod renewal_failure;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod scripted;
 mod seat;
+mod under_way;
 mod unsaved;
 
 pub use issued::IssuedToken;

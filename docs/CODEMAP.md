@@ -6859,6 +6859,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   by `lookup` but absent from `known_provider_ids`; lets dependent crates'
   tests dispatch a seeded managed token to a loopback mock; both token legs
   return an error with no network call
+- `src/oauth/store/under_way.rs` -- the renewals that run now: what a stop waits
+  for (`renewals_ended`) and holds back (`begin_stop`)
 - `src/oauth/token_scope.rs` -- task-local record of one client request: per
   login the token it was given and whether its one token call is spent, when
   the request began, and whether it is an availability probe

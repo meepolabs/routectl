@@ -40,6 +40,9 @@ pub enum RefreshOutcome {
     },
     /// The seat cannot be used again without a fresh login.
     Definitive(DefinitiveCause),
+    /// The token is due, and its renewal was not started because the process
+    /// is stopping. It says nothing about the seat.
+    HeldBack,
 }
 
 /// Why a seat is definitively unusable.
@@ -676,6 +679,12 @@ impl OAuthStore {
         login: Login,
         cause: RenewalCause,
     ) -> Result<Login, RefreshFailure> {
+        // Ahead of the pause and the notes about it: a renewal that is held
+        // back leaves no trace.
+        let is_for_request = token_scope::is_entered();
+        let Some(running) = self.inner.under_way.begin(seat, is_for_request) else {
+            return Err(RefreshFailure::HeldBack);
+        };
         // Cooldown gate: sits after every caller's re-read under the lock, so
         // a concurrent successful refresh (which cleared the seat's cooldown)
         // wins over a stale cooldown. During a transient IdP outage this
@@ -702,6 +711,7 @@ impl OAuthStore {
         let spent_token = login.1.clone();
         let (store, provider, seat) = (self.clone(), provider.to_string(), seat.to_string());
         let call = async move {
+            let _running = running;
             let outcome = store.call_and_commit(&provider, &seat, login, cause).await;
             (outcome, turn)
         };
@@ -1054,6 +1064,8 @@ pub(super) enum RefreshFailure {
     /// The login was renewed, and its new token waits for the locked
     /// credentials file.
     WaitsToBeSaved,
+    /// No request needs the renewal, and the process is stopping.
+    HeldBack,
 }
 
 impl RefreshFailure {
@@ -1077,7 +1089,9 @@ impl RefreshFailure {
             Self::Store(err) => Error::from(err),
             Self::Flow(err) => refresh_failure_error(seat, err),
             Self::Cooldown { remaining } => refresh_unavailable(provider, remaining),
-            Self::CallSpent | Self::WaitsToBeSaved => refresh_unavailable(provider, 1),
+            Self::CallSpent | Self::WaitsToBeSaved | Self::HeldBack => {
+                refresh_unavailable(provider, 1)
+            }
         }
     }
 
@@ -1087,6 +1101,7 @@ impl RefreshFailure {
             Self::Cooldown { .. } | Self::CallSpent | Self::WaitsToBeSaved => {
                 RefreshOutcome::Transient { access_expired }
             }
+            Self::HeldBack => RefreshOutcome::HeldBack,
         }
     }
 

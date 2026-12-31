@@ -163,6 +163,7 @@ impl SeatJob for RefreshJob {
         outcome: RefreshOutcome,
     ) -> SeatVerdict {
         match outcome {
+            RefreshOutcome::HeldBack => SeatVerdict::Quiet,
             RefreshOutcome::NotDue => {
                 router.credential_valid_in_generation(&seat.account, generation);
                 SeatVerdict::Quiet

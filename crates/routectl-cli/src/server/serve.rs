@@ -12,7 +12,7 @@ use std::sync::Arc;
 use arc_swap::ArcSwap;
 use axum::Router as AxumRouter;
 use routectl_auth::{MemoryStore, OAuthStore, SecretRef, SecretRefProblem, SecretStore};
-use routectl_core::{Error, Result};
+use routectl_core::{Error, Result, sanitize_for_log};
 use routectl_router::{ActivationState, Config, Router};
 use routectl_usage::{
     CHANNEL_CAPACITY, OpenError, QueueAtDeadline, ShutdownOutcome, UsageDb, UsageHandle,
@@ -700,7 +700,8 @@ async fn serve_inner(
     let shutdown = injected_shutdown_or_signal(shutdown);
     #[cfg(not(test))]
     let shutdown = shutdown_signal();
-    let serve_result = serve_with_bounded_drain(listener, app, shutdown).await;
+    let logins = saved_at_the_end.as_deref();
+    let serve_result = serve_with_bounded_drain(listener, app, logins, shutdown).await;
 
     // Graceful-shutdown ordering matters for a clean usage drain. The
     // writer thread exits only when its mpsc channel closes, i.e. when
@@ -910,6 +911,8 @@ pub(super) const DRAIN_DEADLINE: std::time::Duration = std::time::Duration::from
 /// `DRAIN_DEADLINE`. We `select!` the graceful `serve` future against
 /// the deadline watcher, so whichever finishes first wins -- a clean
 /// drain (serve returns) or the deadline elapsing (drain abandoned).
+/// A renewal of a stored login that is under way when the last request ends is
+/// waited for within the same deadline.
 /// `watch` (level-triggered) is used over `Notify` (edge-triggered) so
 /// the deadline watcher cannot miss the edge by subscribing late.
 ///
@@ -918,6 +921,7 @@ pub(super) const DRAIN_DEADLINE: std::time::Duration = std::time::Duration::from
 async fn serve_with_bounded_drain(
     listener: TcpListener,
     app: AxumRouter,
+    logins: Option<&OAuthStore>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<()> {
     let (signal_tx, mut signal_rx) = watch::channel(false);
@@ -926,11 +930,15 @@ async fn serve_with_bounded_drain(
     // SIGTERM/SIGINT, then exits; the watch value stays `true` for any
     // late subscriber (the deadline watcher).
     let mut shutdown_rx = signal_tx.subscribe();
+    let stopping = logins.cloned();
     let signal_task = tokio::spawn(async move {
         #[cfg(feature = "test-utils")]
         test_shutdown_wait_delay().await;
         shutdown.await;
         tracing::info!("shutdown signal received (SIGTERM/SIGINT); draining in-flight requests");
+        if let Some(logins) = stopping {
+            logins.begin_stop();
+        }
         let _ = signal_tx.send(true);
     });
 
@@ -949,8 +957,17 @@ async fn serve_with_bounded_drain(
         let _ = shutdown_rx.changed().await;
     });
 
+    // A renewal that its request has left would lose the new token with the
+    // process, so it is waited for after the last request, and not longer.
+    let drained = async {
+        let result = graceful.await;
+        if let (Ok(()), Some(logins)) = (&result, logins) {
+            logins.renewals_ended().await;
+        }
+        result
+    };
     let serve_result = tokio::select! {
-        result = graceful => {
+        result = drained => {
             tracing::info!("graceful drain completed; server stopped");
             result.map_err(|e| Error::Internal(format!("serve: {e}")))
         }
@@ -959,6 +976,14 @@ async fn serve_with_bounded_drain(
                 drain_deadline_secs = DRAIN_DEADLINE.as_secs(),
                 "graceful drain deadline elapsed; abandoning in-flight requests and stopping",
             );
+            let under_way = logins.map(OAuthStore::renewals_under_way).unwrap_or_default();
+            if !under_way.is_empty() {
+                tracing::warn!(
+                    logins = %sanitize_for_log(&under_way.join(", ")),
+                    "stopping while a stored login is still being renewed; if its new token is \
+                     not saved, the login may need a new sign-in",
+                );
+            }
             Ok(())
         }
     };
@@ -1556,6 +1581,10 @@ mod listener_token_parity_tests;
 #[cfg(test)]
 #[path = "serve_drain_tests.rs"]
 mod serve_drain_tests;
+
+#[cfg(test)]
+#[path = "serve_renewal_drain_tests.rs"]
+mod serve_renewal_drain_tests;
 
 /// ASSEMBLED-DAEMON verification of the pre-flight pipeline.
 ///

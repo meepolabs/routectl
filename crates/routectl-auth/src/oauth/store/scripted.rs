@@ -224,6 +224,7 @@ impl OAuthStore {
                 refresh_cooldowns: std::sync::Mutex::new(BTreeMap::new()),
                 adopted_seats: std::sync::Mutex::default(),
                 unsaved: super::unsaved::UnsavedLogins::default(),
+                under_way: super::under_way::UnderWay::default(),
                 refresh_flow: Some(flow),
                 now_override: AtomicU64::new(0),
                 lock_wait_override_ms: AtomicU64::new(0),

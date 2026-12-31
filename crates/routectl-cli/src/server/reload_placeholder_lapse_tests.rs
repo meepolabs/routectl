@@ -1915,3 +1915,73 @@ async fn a_login_renewed_unsaved_while_the_router_is_rebuilt_comes_back_after_it
     assert!(is_back);
     assert_eq!(endpoint.calls.load(Ordering::SeqCst), 4, "a, a, b, a");
 }
+
+/// A reload rebuilds the router during a stop, while login a is due. Its
+/// renewal is held back, which says nothing about the login: it is in service
+/// or out of it as before. The reload ends, so the next one takes in what
+/// another process stored meanwhile, and a request still open uses that. The
+/// next start renews login a.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_reload_during_a_stop_leaves_a_due_login_as_it_was_and_the_next_one_is_handled() {
+    for failed_before in [false, true] {
+        // Arrange
+        let case = format!("failed before: {failed_before}");
+        let dir = tempfile::tempdir().unwrap();
+        let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", dir.path());
+        let creds = dir.path().join("routectl").join("credentials.json");
+        let now = routectl_auth::oauth::unix_now();
+        write_pool_credentials_at(
+            &creds,
+            &[("anthropic#a", "tok-a"), ("anthropic#b", "tok-b")],
+            now,
+        );
+        if failed_before {
+            expire_seat_a(&creds, now);
+        }
+        let flow = Arc::new(ScriptedRefreshFlow::new(ScriptedRefresh::Transient));
+        let rig = Rig::scripted(dir.path(), &pool_only_config_text(), flow.clone()).await;
+        let before = rig.seat("claude#seat_a");
+        assert_eq!(before.1, !failed_before, "{case}: premise");
+        let calls = flow.post_count();
+        rig.oauth.begin_stop();
+
+        // Act
+        expire_seat_a(&creds, now);
+        edit_logins(&creds, |logins| {
+            logins["anthropic#b"]["expires_at_unix"] = (now + 60).into();
+            logins["anthropic#b"]["obtained_at_unix"] = (now - 3540).into();
+            let added = logins["anthropic#b"].clone();
+            logins.insert("anthropic#c".into(), added);
+        });
+        let live = rig.swap.load_full();
+        rig.reload_credentials().await;
+        let after = rig.seat("claude#seat_a");
+        let has_rebuilt = !Arc::ptr_eq(&live, &rig.swap.load_full());
+        rewrite_login(
+            &creds,
+            "anthropic#b",
+            "tok-b-of-another-process",
+            now + 3600,
+        );
+        rig.reload_credentials().await;
+        let login_b = routectl_auth::SecretRef::parse("oauth://anthropic#b").unwrap();
+        let sent = routectl_auth::oauth::token_scope::per_request(rig.oauth.get(&login_b)).await;
+
+        // Assert
+        assert!(has_rebuilt, "{case}: premise");
+        assert_eq!(after.1, before.1, "{case}");
+        assert_eq!(after.0, before.0, "{case}");
+        assert_eq!(sent.unwrap(), "tok-b-of-another-process", "{case}");
+        assert_eq!(flow.post_count(), calls, "{case}");
+
+        // Act: the next start.
+        let minted = ScriptedRefresh::Mint("tok-a-renewed".into());
+        let next = Arc::new(ScriptedRefreshFlow::new(minted));
+        let started = Rig::scripted(dir.path(), &pool_only_config_text(), next.clone()).await;
+
+        // Assert
+        assert_eq!(started.seat("claude#seat_a"), (None, true), "{case}");
+        assert_eq!(next.post_count(), 1, "{case}");
+    }
+}
