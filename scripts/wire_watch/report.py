@@ -383,17 +383,6 @@ def compare_run(led: Optional[RunLedger], kept: Optional[baseline_mod.Baseline],
     return Comparison(None if inputs is None else kept, inputs, cells, findings)
 
 
-def set_apart_rule(paths: matrix.Paths) -> compare.Apart:
-    """The findings the report shows apart (set_apart), with the tool-sort
-    lanes read from the checkout's cells.tsv and lane configs; none when
-    cells.tsv does not load (that problem is already listed)."""
-    try:
-        lanes = matrix.tool_sort_lanes(paths)
-    except (matrix.MatrixError, OSError, UnicodeDecodeError):
-        lanes = frozenset()
-    return set_apart.classifier(lanes)
-
-
 # --- report.md -------------------------------------------------------------
 
 def _row(cells: Sequence[Md]) -> Md:
@@ -776,7 +765,7 @@ def build(run_dir: str, paths: matrix.Paths, ctx: Context, generated: str,
     kept = None if baseline_dir is None else load_baseline(run, baseline_dir)
     results = classify_run(run.led, run_dir, ctx) if run.led is not None else ()
     why = run_problems(run, results)
-    cmp = compare_run(run.led, kept, results, set_apart_rule(paths))
+    cmp = compare_run(run.led, kept, results, set_apart.classifier)
     text = render(not why, why, generated, run, cmp, results)
     files = published_files(run, not why, results, text)
     raw = container_texts(results) + recorded_texts(run.led)

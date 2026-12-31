@@ -47,7 +47,7 @@ another. A finding's count is never part of it. `compare_cells` lists:
                 and one item per raw finding, marker or learned verdict
                 behind them
   set apart     per cell, the raw findings the caller's `apart` predicate
-                labels (a rig-side class the report shows on its own):
+                labels (the report shows them on their own):
                 never a key, so never new, standing or newly broken; a
                 cell whose every other key is standing, or that has none,
                 reads as carrying no new key. `apart_unheld` holds those

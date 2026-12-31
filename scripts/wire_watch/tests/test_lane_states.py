@@ -24,7 +24,7 @@ from test_lane_verdict import ANTHROPIC, CLEAN, FRONT_PROXY, harness_table  # no
 from test_report import ring_health  # noqa: E402
 from test_report_baseline import BaselineCase, front_proxy, full_run, section  # noqa: E402
 from test_report_use import table_rows  # noqa: E402
-from test_set_apart import health_with, tool_rows  # noqa: E402
+from test_set_apart import health_with, loss_row  # noqa: E402
 
 import mdtext  # noqa: E402
 
@@ -89,27 +89,28 @@ class StateTests(StateCase):
                     self.assertEqual(self.harness_row(text, "claude", FRONT_PROXY), expected)
 
 
-class SetApartOnlyTests(StateCase):
+class SetApartCountTests(StateCase):
     def pi_run(self, health: str) -> List[rc.CellPlan]:
         plans = planned("pi-anthropic.sh", ANTHROPIC, health=CLEAN)
         others = [p for driver in ("pi-chat.sh", "pi-responses.sh") for p in planned(driver, ANTHROPIC, health=CLEAN)]
         return full_run([replace(plans[0], health=health)] + plans[1:] + others)
 
-    def test_a_cell_with_only_set_apart_findings_is_not_clean(self) -> None:
-        apart = health_with(tool_rows())
-        number = str(len(tool_rows()))
+    def test_a_set_apart_finding_counts_in_its_own_column_only(self) -> None:
+        apart = health_with([loss_row("request", "missing", "/metadata/user_id")], dropped=3)
         now = self.current(self.pi_run(apart))
-        # (row name, the baseline cell or None for no baseline, set apart not in the baseline)
-        rows: List[tuple[str, Optional[str], str]] = [
-            ("held", apart, "0"), ("never seen", CLEAN, number), ("no baseline", None, number)]
-        for name, then, unheld in rows:
+        # (row name, the baseline cell or None for no baseline, state with every row covered,
+        #  [new, standing, set apart not in the baseline])
+        rows: List[tuple[str, Optional[str], str, List[str]]] = [
+            ("held", apart, "no-new-findings", ["0", "1", "0"]),
+            ("never seen", CLEAN, "new-findings", ["1", "0", "1"]),
+            ("no baseline", None, "new-findings", ["1", "0", "1"])]
+        for name, then, state, counts in rows:
             with self.subTest(name):
                 self.fresh()
                 text = self.report_md(now, None if then is None else self.kept(self.pi_run(then)))
 
-                self.assertEqual(self.harness_row(text, "pi", ANTHROPIC),
-                                 ["no-new-findings", "27 of 27", "0", "0", unheld])
-                self.assertEqual(self.lane_row(text, ANTHROPIC), ["partial", "27 of 81", "0", "0", unheld])
+                self.assertEqual(self.harness_row(text, "pi", ANTHROPIC), [state, "27 of 27", *counts])
+                self.assertEqual(self.lane_row(text, ANTHROPIC), ["partial", "27 of 81", *counts])
 
 
 class LegendTests(StateCase):

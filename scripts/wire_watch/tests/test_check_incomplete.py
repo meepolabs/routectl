@@ -29,7 +29,7 @@ from test_report import GENERATED, PERMISSION_403  # noqa: E402
 from test_report_baseline import FINDING, FP, BaselineCase, front_proxy, full_run, ids_in, section  # noqa: E402
 from test_report_rig_refused import SKIPPED  # noqa: E402
 from test_report_use import table_rows  # noqa: E402
-from test_set_apart import health_with, recorded_rows, tool_rows  # noqa: E402
+from test_set_apart import health_with, loss_row  # noqa: E402
 
 import cells_record  # noqa: E402
 import classify  # noqa: E402
@@ -37,13 +37,15 @@ import compare  # noqa: E402
 import lane_verdict  # noqa: E402
 import mdtext  # noqa: E402
 import report  # noqa: E402
+import set_apart  # noqa: E402
 from cells_record import Record  # noqa: E402
 from classify import CellResult  # noqa: E402
 from compare import BrokenCell, CellsDiff, Change  # noqa: E402
 from ledger import CellState, Outcome  # noqa: E402
 
 CLEAN = rc.recorded("clean-control")
-RESPONSE_ROWS = [r for r in recorded_rows() if r["leg"] == "response"]
+LOSS_ROW = loss_row("response", "changed", "/content/1/name")
+OTHER_ROW = loss_row("response", "missing", "/usage/inference_geo")
 INCOMPLETE_SOURCE = "a wire check had no whole reply to compare"
 BUDGET_SOURCE = "a wire check stopped at its size limit"
 DETAIL = INCOMPLETE_SOURCE + ", so the cell is not covered"
@@ -64,12 +66,13 @@ def with_check(health: str, outcome: str, count: int = 1) -> str:
     return json.dumps(doc)
 
 
-# finding kind -> health; `loss` and `other` differ in the finding's key.
+# finding kind -> health; `loss` and `other` differ in the finding's key, and
+# `apart` is `loss` with an overflow of its class beside it.
 KINDS: Dict[str, str] = {
     "none": CLEAN,
-    "loss": health_with(RESPONSE_ROWS[:1]),
-    "other": health_with(RESPONSE_ROWS[1:2]),
-    "apart": health_with(tool_rows()),
+    "loss": health_with([LOSS_ROW]),
+    "other": health_with([OTHER_ROW]),
+    "apart": health_with([LOSS_ROW], dropped=3),
 }
 REFUSED = (rc.error_line("anthropic", 403, PERMISSION_403),)
 
@@ -144,7 +147,7 @@ def record(name: str, version: int = 3) -> Record:
 
 
 def compared(now: str, then: Record) -> CellsDiff:
-    return compare.compare_cells([record(now)], [then], frozenset(), report.set_apart_rule(rc.PATHS))
+    return compare.compare_cells([record(now)], [then], frozenset(), set_apart.classifier)
 
 
 def covered(name: str) -> int:
@@ -319,7 +322,7 @@ STANDING = {f"c{i}": {"health": FINDING} for i in (3, 4, 5, 6)}
 
 
 def pi_cell(health: str) -> CellPlan:
-    """The first planned pi cell on the lane whose egress sorts tools."""
+    """The first planned pi cell on the anthropic-api lane."""
     return replace(rc.planned("pi-anthropic.sh", "anthropic-api")[0], health=health)
 
 

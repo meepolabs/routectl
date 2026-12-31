@@ -32,7 +32,7 @@ it needs a routectl binary, a network, or a credential to test.
 | `cells_record.py` | Writes and strictly loads `cells.jsonl`, one record per cell of a run (outcome, reason, driver exit, findings with their source, markers, learned verdicts), kept with a report so a later run can be compared cell by cell (see Cells record) |
 | `compare.py` | What changed between a run and a baseline run: models new, gone, tier changed and upstream changed by (lane, nickname), and each harness pin and compiled client version changed, old -> new; a nickname whose upstream changed gets no baseline |
 | `left_out.py` | Which planned cells are missing from `run.json` without an `--only` glob leaving them out, and the header lines for a run or a baseline whose `run.json` records neither globs nor file digests |
-| `set_apart.py` | Which findings the report shows apart and never counts new: the tool-sort class and an overflow beside detailed rows (see Report) |
+| `set_apart.py` | Which findings the report shows apart and never counts new: an overflow beside detailed rows (see Report) |
 | `sources_summary.py` | Per lane: model list state, as_of, source, window, primary, extras, listed count, and "models refreshed: N of M lanes"; the one definition the report's sources table and the plan both render |
 | `lane_verdict.py`, `decide_md.py` | The per-lane verdict over the full planned matrix, and its report section |
 | `traffic.py`, `traffic_md.py` | What a cell's evidence says about its requests and attempts (the counts that decide nothing, the failed attempts, who answered), and the report text for it (see Report) |
@@ -658,22 +658,9 @@ operator's call.
 finding stays in its cell's record and outcome (the cell is still a
 `FINDING`), but it is never a comparison key, so it never makes a cell
 newly broken or adds a new finding to a lane verdict; a cell whose every
-other key is standing, or that has no other key, reads as carrying no new
-key. Two classes (`set_apart.py`):
+other key is standing reads as carrying no new key. One class
+(`set_apart.py`):
 
-- `tool sort`: on a lane whose config presents the Claude Code identity
-  (the `oauth://anthropic` login on `api.anthropic.com`, `cloak_mode` not
-  `never`) with `[cache] normalize_tools` on (`matrix.tool_sort_lanes`),
-  the egress renames a non-Claude-Code client's tools and sorts the
-  array; the daemon's comparer pairs array entries only when they are
-  equal, so it compares different tools by index. The class is a
-  `missing`, `added` or `changed` loss on the request leg of an
-  `<ingress>->anthropic-api` wire lane, at a path inside one tool
-  (`/tools/<i>/...`), in a cell on such a lane whose driver is not a
-  Claude Code driver. One row per cell gives the count. A real change
-  inside a tool on such a cell is shown here too: the evidence cannot
-  tell it apart (the landed fixture holds one request, the rows cover
-  every turn, and a refused capture lands none).
 - `overflow beside detailed rows`: an overflow finding (leg `unknown`,
   no path) whose (wire lane, path_class) also has a retained row in the
   same cell, shown with the cell's `<retained> of <counted> losses
@@ -689,9 +676,8 @@ markers and learned verdicts their evidence holds, one row each with the cell's 
 stopped cell's evidence cannot be read the row says so and why, so the
 section never implies there was nothing. These findings change no outcome,
 reason or run status, and never reach `cells.jsonl`, a comparison, a
-new-finding count or coverage. Tool-sort and overflow rows are not separated
-in this section, so a row there can be known noise. `INCOMPLETE` cells are
-not part of it.
+new-finding count or coverage. An overflow row beside detailed rows is not
+separated in this section. `INCOMPLETE` cells are not part of it.
 
 `## Failed attempts` has one row per cell whose `upstream_errors.jsonl` holds
 an upstream answer with an error status, a stopped cell with readable
@@ -1099,6 +1085,14 @@ latest" report. A kept dir is `report-<UTC stamp>/` holding `cells.jsonl`
 (see Cells record), a byte copy of the run's `run.json`, and `triage.md`,
 which the triage step writes after reading the report. `triage.md` is
 checked for presence only and its content is never read.
+
+A baseline run whose routectl still paired sorted tools by index (0.10.0
+and older) can hold false findings inside tools, for a client other than
+Claude Code on a lane that sorts its tools. No rule refuses it. Against
+such a baseline a real change at the same path (`/tools/N/...`), with the
+same wire lane and class, reads as standing, and a cell that held only the
+false findings reads as newly fixed. Read those rows as possibly new until
+a run of a newer routectl is the baseline.
 
 A dir is eligible only when every rule below holds. The first rule that
 fails refuses it with its token:

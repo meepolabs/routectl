@@ -43,10 +43,9 @@ The comparison sections render compare.py output and decide nothing:
                         standing), the keys the baseline already held.
   `## Findings set apart`
                         the findings compare set apart (set_apart.py),
-                        never new: per cell, one row for its tool-sort
-                        findings (their count) and one per overflow beside
-                        detailed rows, each with the cell's detail (`<n>
-                        of <m> losses detailed ...`).
+                        never new: one row per overflow beside detailed
+                        rows, with the cell's detail (`<n> of <m> losses
+                        detailed ...`).
   `## Findings kept from stopped or refused sessions`
                         classify's uncounted findings: one row per finding
                         or marker of a session that was stopped, refused
@@ -102,7 +101,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import compare  # noqa: E402
-import set_apart  # noqa: E402
 from cells_record import SOURCE_LOSS, SOURCE_REJECTED, finding_records  # noqa: E402
 from classify import (LEARNED_MAX_CHARS, MARKER_LOCAL_REFUSAL, MARKER_REQUEST_ERROR, PROVENANCES,  # noqa: E402
                       REFUSAL_REASONS, REQUEST_ERROR_CLASSES, UNCOVERING_MARKERS, UNFINISHED_CHECKS, CellResult,
@@ -123,8 +121,7 @@ COUNTS_LEGEND = (
     "New, standing and set apart count findings, not cells, over every cell of the row, covered or not; a marker "
     "and a learned verdict are one finding each. New: the same baseline cell did not hold it. Standing: it did. Set "
     "apart, not in the baseline: listed under Findings set apart, never counted new, and not held by the same baseline "
-    "cell. With no baseline none was held. A set-apart finding that cell did hold is in none of the three, so "
-    "no-new-findings can stand beside three zeros"
+    "cell. With no baseline none was held. A set-apart finding that cell did hold is in none of the three"
 )
 ACCEPTED_LEGEND = "No state means that a finding was accepted: the report does not read triage.md"
 RIG_REFUSED_HEADING = "Wire shape not verified"
@@ -311,16 +308,14 @@ UNCOUNTED_INTRO = (
     "From sessions that timed out, were interrupted, hit a size cap, were refused by a recognized upstream "
     "refusal or arrived in the wrong client format. Shown only: never coverage, never a new or standing "
     "finding, never in cells.jsonl. A started session of these kinds that is not listed left readable evidence with no "
-    "finding, which does not make it clean. Tool-sort and overflow rows are not separated here, so a row can be "
-    "known noise. INCOMPLETE cells are not part of this section"
+    "finding, which does not make it clean. An overflow row beside detailed rows is not separated here. "
+    "INCOMPLETE cells are not part of this section"
 )
 SET_APART_HEADINGS = ("Cell", "Lane", "Harness", "Model", "Case", "Set apart as", "Findings", "Cell detail")
 SET_APART_INTRO = (
-    "Findings kept in their cell's outcome but never counted new: `tool sort` is a request-leg loss inside one "
-    "tool on a lane whose egress renames and sorts a non-Claude-Code client's tools, which the daemon's "
-    "comparer pairs by index; `overflow beside detailed rows` is a count of losses the daemon's finding ring "
-    "dropped, on a (wire lane, class) the cell also reports with paths. A cell that starts overflowing on a "
-    "class it already reports does not read newly broken on the overflow alone"
+    "Findings kept in their cell's outcome but never counted new: `overflow beside detailed rows` is a count "
+    "of losses the daemon's finding ring dropped, on a (wire lane, class) the cell also reports with paths. A cell "
+    "that starts overflowing on a class it already reports does not read newly broken on the overflow alone"
 )
 
 
@@ -609,31 +604,17 @@ def uncounted_section(results: Sequence[CellResult], inputs: Optional[RunInputs]
     return _table(UNCOUNTED_HEADING, UNCOUNTED_INTRO, UNCOUNTED_HEADINGS, rows)
 
 
-def _apart_row(result: CellResult, label: str, what: Md, inputs: Optional[RunInputs]) -> Md:
+def _apart_row(result: CellResult, item: Item, inputs: Optional[RunInputs]) -> Md:
     spec = result.entry.spec
     detail = esc(result.detail) if result.detail else lit(NONE_SHOWN)
     return _row([esc(spec.id), esc(spec.lane), _harness(spec.driver, None if inputs is None else inputs.harness),
-                 _model(result, inputs), esc(spec.case), lit(label), what, detail])
-
-
-def _apart_rows(result: CellResult, items: Sequence[Item], inputs: Optional[RunInputs]) -> List[Md]:
-    rows: List[Md] = []
-    labels = sorted({item.apart for item in items if item.apart is not None})
-    for label in labels:
-        mine = [item for item in items if item.apart == label]
-        if label == set_apart.TOOL_SORT:
-            lanes = join([esc(lane) for lane in sorted({i.key.lane or "" for i in mine})], lit(", "))
-            rows.append(_apart_row(result, label, cat(num(len(mine)), lit(" request findings inside tools on "),
-                                                      lanes), inputs))
-        else:
-            rows += [_apart_row(result, label, _what(item), inputs) for item in mine]
-    return rows
+                 _model(result, inputs), esc(spec.case), lit(item.apart or NONE_SHOWN), _what(item), detail])
 
 
 def set_apart_section(cells: CellsDiff, results: Sequence[CellResult],
                       inputs: Optional[RunInputs]) -> List[Md]:
     by_id = _by_id(results)
-    rows = [row for k in cells.cells if k.apart for row in _apart_rows(_result(by_id, k.cell), k.apart, inputs)]
+    rows = [_apart_row(_result(by_id, k.cell), item, inputs) for k in cells.cells for item in k.apart]
     lines = [lit("## Findings set apart"), lit(""), lit(SET_APART_INTRO), lit("")]
     if not rows:
         return lines + [lit(NONE_LISTED), lit("")]

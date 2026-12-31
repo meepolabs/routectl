@@ -85,6 +85,7 @@ import legs  # noqa: E402
 import mdtext  # noqa: E402
 import refusal  # noqa: E402
 import report  # noqa: E402
+import set_apart  # noqa: E402
 import traffic  # noqa: E402
 import ledger  # noqa: E402
 from ledger import CellState, Outcome, RunStop, Tokens  # noqa: E402
@@ -459,7 +460,7 @@ class RingOverflowTests(RunCase):
                 built = self.build([plant("request-leg-plant", health=health)])
                 result = built.results[0]
                 cell = next(k for k in report.compare_run(None, None, built.results,
-                                                          report.set_apart_rule(rc.PATHS)).cells.cells
+                                                          set_apart.classifier).cells.cells
                             if k.cell == result.entry.spec.id)
                 overflow_new = [i for i in cell.new if i.key.leg == classify.LEG_UNKNOWN]
                 overflow_apart = [i for i in cell.apart if i.key.leg == classify.LEG_UNKNOWN]
