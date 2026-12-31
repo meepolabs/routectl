@@ -115,11 +115,15 @@ fn without_encrypted_items(body: &Value) -> Value {
 
 async fn account(refuses: Refuses, rejection: &'static str) -> MockServer {
     let server = MockServer::start().await;
+    answer_with(&server, refuses, rejection).await;
+    server
+}
+
+async fn answer_with(server: &MockServer, refuses: Refuses, rejection: &'static str) {
     Mock::given(method("POST"))
         .respond_with(Account { refuses, rejection })
-        .mount(&server)
+        .mount(server)
         .await;
-    server
 }
 
 async fn bodies(server: &MockServer) -> Vec<Value> {
@@ -503,6 +507,70 @@ async fn a_prefix_refusal_beside_accepted_reasoning_removes_and_learns_only_the_
         assert_eq!(counts, [2, 1], "{surface:?}");
         assert_eq!(meta.learned_capabilities.len(), 1, "{surface:?}");
         assert_eq!(router.learned_capability_snapshot().len(), 1, "{surface:?}");
+    }
+}
+
+/// Reasoning removed before sending cannot be what a refusal is about.
+#[tokio::test]
+async fn after_a_removal_before_sending_only_what_is_left_can_be_repaired() {
+    let learned = || encrypted(OPENAI_RESPONSES_V1, "rs_other");
+    let own = || encrypted_blob(BEDROCK_MANTLE, ITEM_ID, OWN_BLOB);
+    // Name, refusal, the details, the encrypted items of each call.
+    let rows: [(&str, &'static str, Vec<ReasoningDetail>, &[usize]); 4] = [
+        (
+            "prefix, nothing left",
+            PREFIX_REJECTION,
+            vec![learned()],
+            &[0],
+        ),
+        (
+            "cross-account, nothing left",
+            CROSS_ACCOUNT_REJECTION,
+            vec![learned()],
+            &[0],
+        ),
+        (
+            "prefix, the lane's own left",
+            PREFIX_REJECTION,
+            vec![learned(), own()],
+            &[1],
+        ),
+        (
+            "cross-account, the lane's own left",
+            CROSS_ACCOUNT_REJECTION,
+            vec![learned(), own()],
+            &[1, 0],
+        ),
+    ];
+    for surface in SURFACES {
+        for (name, rejection, details, calls) in &rows {
+            // Arrange: the other scheme is refused and learned.
+            let row = format!("{surface:?}, {name}");
+            let server = account(Refuses::OthersReasoning, PREFIX_REJECTION).await;
+            let router = router(&[&server]);
+            let lesson = request(vec![], vec![learned()]);
+            assert!(send(&router, surface, lesson).await.0, "{row}: premise");
+            assert_eq!(
+                router.learned_capability_snapshot().len(),
+                1,
+                "{row}: premise"
+            );
+            server.reset().await;
+            answer_with(&server, Refuses::Everything, rejection).await;
+
+            // Act
+            let (served, meta) = send(&router, surface, request(vec![], details.clone())).await;
+
+            // Assert
+            assert!(!served, "{row}");
+            let sent: Vec<usize> = bodies(&server).await.iter().map(encrypted_items).collect();
+            assert_eq!(sent, *calls, "{row}");
+            assert_eq!(meta.replay_degradations.len(), calls.len() - 1, "{row}");
+            for record in &meta.replay_degradations {
+                assert_eq!(record.artifact_count, 1, "{row}");
+                assert_eq!(record.source_schemes, [ReplayScheme::Mantle], "{row}");
+            }
+        }
     }
 }
 

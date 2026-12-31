@@ -216,9 +216,15 @@ A Claude subscription login refuses the field whatever its value: HTTP 400 `infe
 | Value sent, from a Messages client or `payload_extras` | What routectl does after that refusal |
 | --- | --- |
 | `"global"` | retries once on the same target without the field, remembers the refusal for that provider entry and model, and leaves `"global"` out of later requests there |
-| anything else, such as `"us"` | never removes it: the field goes out as sent, also while the refusal is remembered, and the client gets the provider's error |
+| anything else, such as `"us"` | never removes it: the field goes out as sent, also while the refusal is remembered. The next target of the chain is then tried; with none left, the client gets the provider's error |
 
 `global` is the default Anthropic documents, so leaving it out asks for the same. Any other value asks for a place, at another price for `us`. The table holds for every refusal of the field itself, `inference_geo: Extra inputs are not permitted` included. A refusal in other words, for example of a value a workspace does not allow, is returned unchanged: without the field the workspace's own default would apply. The remembered refusal expires and is tried again like that of any other unknown field ([CONFIGURATION.md](CONFIGURATION.md#learned-capability-tempo-capability)), and a target that accepts the field still receives it.
+
+**Which targets are sent a Messages client's region.** `anthropic-messages`, `bedrock-invoke`, and `bedrock-converse` with a Claude model carry the field. A target of another format has no such field and gets the request without the region: after a refusal, after any other failure that moves the chain on, and when it is the first target. To keep a region, use a chain whose targets all carry the field.
+
+- On `openai-chat` and `openai-responses` the loss is counted once per request as `foreign_dialect_extra` on that target's lane and stored with the usage row; the key is named at DEBUG. `bedrock-converse` with a non-Claude model does the same as `anthropic_format_unrepresentable`. `gemini` counts it as the policy action `ingress_extra_withheld`, which is not stored with the usage row.
+- A value in `payload_extras` replaces the client's own on the targets it is set for, `"global"` included.
+- A token count on `anthropic-messages` never carries the field. One on `bedrock-invoke` or `bedrock-converse` carries it as the request itself would.
 
 ### claude-code attribution headers (`X-Claude-Code-*`)
 

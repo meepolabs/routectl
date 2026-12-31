@@ -1189,8 +1189,9 @@ This also holds for a setting you use as a restriction, such as a limit on data
 retention or on where a request may be routed: when the provider refuses it, it
 is left out and the request is served without it. `force_supported` does not
 prevent that. There is one exception to this rule for refused `payload_extras`
-values: an `inference_geo` other than `"global"` is never removed, and the client
-gets the provider's error.
+values: an `inference_geo` other than `"global"` is never removed because it was
+refused. Which targets are sent the field at all is in
+[PROVIDER-QUIRKS.md](PROVIDER-QUIRKS.md#inference_geo-refused-for-a-subscription-login).
 
 A remembered refusal shows on the Models tab, in `routectl doctor` and in the
 log. On the Models tab a removed field reads "Refused" and "Normally removed

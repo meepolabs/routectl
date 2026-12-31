@@ -546,6 +546,35 @@ async fn overlapping_requests_both_carry_reasoning_the_lane_accepts() {
     assert_eq!(provider.carried(), vec![true, true]);
 }
 
+/// A learned pair that may not be read now, here because a purge holds it:
+/// the reasoning goes out as sent, and its refusal is neither repaired nor
+/// learned.
+#[tokio::test]
+async fn a_pair_that_may_not_be_read_carries_with_no_repair() {
+    for surface in [Surface::Complete, Surface::Stream] {
+        // Arrange
+        let provider = Arc::new(RecordingReplayProvider::rejecting(ReplayScheme::Mantle));
+        let router = router_with(&config_toml(ON, None), provider.clone());
+        seed_replay_negative(&router);
+        let registry = &router.learned_capabilities;
+        let crate::learned_capability::PurgePreparation::Reserved(lease) =
+            registry.prepare_purge(registry.generation(), LANE, CODEX_REPLAY_KEY, KIND)
+        else {
+            panic!("premise: the purge holds the pair");
+        };
+
+        // Act
+        let (served, meta) = dispatch(&router, surface, req_carrying_codex()).await;
+
+        // Assert
+        assert!(!served, "{surface:?}");
+        assert_eq!(provider.carried(), [true], "{surface:?}");
+        assert!(meta.replay_degradations.is_empty(), "{surface:?}");
+        assert!(meta.learned_capabilities.is_empty(), "{surface:?}");
+        registry.restore_purge(lease);
+    }
+}
+
 #[tokio::test]
 async fn disabled_learning_does_not_apply_or_commit_replay_across_requests_and_rebuild() {
     // Mutation check: drop the switch guard in `plan_replay_carry` -> red on

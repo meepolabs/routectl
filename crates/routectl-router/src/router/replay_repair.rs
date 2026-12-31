@@ -84,32 +84,40 @@ pub(super) struct ReplayCarryPlan<'a> {
     guards: Vec<ReplayProbeGuard<'a>>,
 }
 
-impl<'a> ReplayCarryPlan<'a> {
-    /// The plan for `req` toward `lane` holding `guards`, or `None` when the
-    /// lane could refuse nothing `req` carries. `claimed` is `None` when no
-    /// non-portable artifact rides under this plan: only the refusal of
-    /// another account's reasoning is then answered.
-    fn of(
-        req: &ChatRequest,
-        lane: ReplayScheme,
-        claimed: Option<Vec<ReplayProbeGuard<'a>>>,
-    ) -> Option<Self> {
-        let (gray_count, schemes) = if claimed.is_some() {
-            (nonportable_count(req, lane), nonportable_schemes(req, lane))
-        } else {
-            (0, Vec::new())
-        };
-        let sends_encrypted = req
-            .messages
-            .iter()
-            .any(|message| sends_encrypted_reasoning(message, lane));
-        (gray_count > 0 || sends_encrypted).then(|| Self {
+impl ReplayCarryPlan<'_> {
+    /// What `req` carries that `lane` could refuse, read in one walk over the
+    /// history. Holds no guard yet.
+    fn of(req: &ChatRequest, lane: ReplayScheme) -> Self {
+        let mut plan = Self {
             lane,
-            gray_count,
-            schemes,
-            sends_encrypted,
-            guards: claimed.unwrap_or_default(),
-        })
+            gray_count: 0,
+            schemes: Vec::new(),
+            sends_encrypted: false,
+            guards: Vec::new(),
+        };
+        for message in req.messages.iter() {
+            for detail in &message.reasoning_details {
+                let scheme = scheme_of(detail.format.as_deref());
+                if is_replayable(scheme, lane) == Replayability::Carry {
+                    continue;
+                }
+                plan.gray_count += 1;
+                if !plan.schemes.contains(&scheme) {
+                    plan.schemes.push(scheme);
+                }
+            }
+            plan.sends_encrypted = plan.sends_encrypted || sends_encrypted_reasoning(message, lane);
+        }
+        plan
+    }
+
+    /// Leave the non-portable artifacts out of the plan while they stay on the
+    /// request: only the refusal of another account's reasoning is then
+    /// answered.
+    fn disown_nonportable(&mut self) {
+        self.gray_count = 0;
+        self.schemes.clear();
+        self.guards.clear();
     }
 
     /// The replay signal to hand the classifier: what this attempt carried, so
@@ -385,63 +393,66 @@ impl Router {
         if lane == ReplayScheme::Gray {
             return None;
         }
-        let claimed = self.claim_replay_pairs(target, lane, attempt_req, meta, now);
-        ReplayCarryPlan::of(attempt_req, lane, claimed)
+        let mut plan = ReplayCarryPlan::of(attempt_req, lane);
+        self.claim_replay_pairs(&mut plan, target, attempt_req, meta, now);
+        (plan.gray_count > 0 || plan.sends_encrypted).then_some(plan)
     }
 
-    /// The guards of every non-portable scheme `attempt_req` carries toward
-    /// `lane`, or `None` when they may not ride: `attempt_req` was stripped of
-    /// them, or this Router was superseded.
+    /// Claim the guard of every non-portable scheme in `plan`. When they may
+    /// not ride, `attempt_req` is stripped of them and `plan` read again from
+    /// what is left; a target with no learned lane and a superseded Router
+    /// claim nothing and leave the request alone.
     fn claim_replay_pairs<'a>(
         &'a self,
+        plan: &mut ReplayCarryPlan<'a>,
         target: &DispatchTarget,
-        lane: ReplayScheme,
         attempt_req: &mut ChatRequest,
         meta: &mut DispatchMeta,
         now: Instant,
-    ) -> Option<Vec<ReplayProbeGuard<'a>>> {
-        let learned_lane = target.learned_lane.as_ref()?;
-        let schemes = nonportable_schemes(attempt_req, lane);
+    ) {
+        let Some(learned_lane) = target.learned_lane.as_ref() else {
+            plan.disown_nonportable();
+            return;
+        };
         let Some(admission) = self.learning_admission() else {
             // Learning off: learned state is neither read nor claimed, so no
             // proactive strip and no guard to commit or clear.
-            return Some(Vec::new());
+            return;
         };
         let provider_kind = target.provider_kind.unwrap_or("");
-        let mut guards: Vec<ReplayProbeGuard<'a>> = Vec::with_capacity(schemes.len());
-        for &scheme in &schemes {
+        for &scheme in &plan.schemes {
             let key = ReplayLearnKey::new(learned_lane, provider_kind, scheme);
             match self
                 .learned_replay()
                 .admit_provisional_as(&key, admission, now)
             {
-                crate::learned_replay::ReplayAdmission::Admitted(guard) => guards.push(guard),
+                crate::learned_replay::ReplayAdmission::Admitted(guard) => plan.guards.push(guard),
                 crate::learned_replay::ReplayAdmission::Acting
                 | crate::learned_replay::ReplayAdmission::Carried => {
                     // Acting negative or peer probe: carry nothing. Dropping
                     // the guards already taken releases their slots without
                     // learning, then strip proactively before dispatch.
-                    drop(guards);
-                    strip_replay_artifacts_recalibrating(attempt_req, lane, meta);
-                    return None;
+                    plan.guards.clear();
+                    strip_replay_artifacts_recalibrating(attempt_req, plan.lane, meta);
+                    *plan = ReplayCarryPlan::of(attempt_req, plan.lane);
+                    return;
                 }
                 crate::learned_replay::ReplayAdmission::Stale => {
                     // This Router has been superseded. Its read tells us nothing
                     // about the live lane, so it must NOT strip on the
                     // replacement generation's state -- carry nothing and leave
                     // the request as the client sent it.
-                    drop(guards);
+                    plan.disown_nonportable();
                     tracing::debug!(
                         event = "replay_admission_stale",
                         state_key = %learned_lane.for_log(),
                         "reasoning-replay admission refused: this router predates the \
                          live capability generation"
                     );
-                    return None;
+                    return;
                 }
             }
         }
-        Some(guards)
     }
 }
 
@@ -474,36 +485,6 @@ pub(super) fn settle_replay_repair(
         record.repair_succeeded = true;
         record.learned = learned;
     }
-}
-
-/// Count the carried reasoning artifacts the lane's validator does not prove
-/// portable (proven-incompatible or unestablished) -- the classifier's
-/// gray-artifact signal.
-fn nonportable_count(req: &ChatRequest, lane: ReplayScheme) -> usize {
-    req.messages
-        .iter()
-        .flat_map(|message| message.reasoning_details.iter())
-        .filter(|detail| !is_portable(detail.format.as_deref(), lane))
-        .count()
-}
-
-/// The distinct schemes of the carried non-portable artifacts, in
-/// first-seen order -- one learned pair per scheme.
-fn nonportable_schemes(req: &ChatRequest, lane: ReplayScheme) -> Vec<ReplayScheme> {
-    let mut out: Vec<ReplayScheme> = Vec::new();
-    for message in req.messages.iter() {
-        for detail in &message.reasoning_details {
-            let scheme = scheme_of(detail.format.as_deref());
-            if !is_portable(detail.format.as_deref(), lane) && !out.contains(&scheme) {
-                out.push(scheme);
-            }
-        }
-    }
-    out
-}
-
-fn is_portable(format: Option<&str>, lane: ReplayScheme) -> bool {
-    matches!(is_replayable(scheme_of(format), lane), Replayability::Carry)
 }
 
 /// A body-free rebuild of a classified reasoning-replay rejection, or

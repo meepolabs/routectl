@@ -1,6 +1,6 @@
 //! `inference_geo`, refused as a field: only the exact value `global`, the
-//! provider's own default, is ever left out. Any other value asks for a place
-//! and reaches the upstream or ends in its error.
+//! provider's own default, is ever left out over a refusal. Any other value asks
+//! for a place, so the target that refuses it is never asked without it.
 
 use std::sync::Arc;
 
