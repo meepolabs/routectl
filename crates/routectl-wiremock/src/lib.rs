@@ -1,6 +1,6 @@
 #![deny(rustdoc::broken_intra_doc_links)]
 #![warn(missing_docs)]
-//! The `wiremock` every test suite of the workspace uses: the published
+//! The `wiremock` of every workspace crate that depends on it: the published
 //! crate, with a [`MockServer`] that can be dropped at any point of a tokio
 //! task. Dev-only, never shipped code.
 //!

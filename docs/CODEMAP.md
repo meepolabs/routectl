@@ -11796,7 +11796,7 @@ Dev-dependency crate: shared test doubles and harnesses every other crate's
 
 ## routectl-wiremock
 
-- `src/lib.rs` -- the `wiremock` every suite imports: `MockServer` and
+- `src/lib.rs` -- what the workspace dependency `wiremock` names: `MockServer` and
   `MockServerBuilder` around the published ones, plus its re-exports;
   dev-only
 

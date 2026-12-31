@@ -40,8 +40,8 @@ once; jump to the doc that matches your task.
   and the query layer backing `routectl usage`
 - `routectl-testkit` -- dev-only shared test doubles (tracing
   capture); test-target dependency only, never shipped code
-- `routectl-wiremock` -- the `wiremock` every suite imports: the published
-  crate with a mock server safe to drop at any point of a tokio task;
+- `routectl-wiremock` -- what the workspace dependency `wiremock` names: the
+  published crate with a mock server safe to drop at any point of a tokio task;
   dev-only, never shipped code
 
 For per-file detail see [docs/CODEMAP.md](docs/CODEMAP.md). For
