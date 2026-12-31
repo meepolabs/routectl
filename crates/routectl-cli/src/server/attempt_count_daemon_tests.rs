@@ -287,9 +287,6 @@ async fn send(
     surface: Surface,
     (route, body): (&str, &Value),
 ) -> Seen {
-    // A refused request never waits on IO, so a long table would spend the
-    // task's cooperative budget, and a stub's drop then blocks forever.
-    tokio::task::yield_now().await;
     let mut text = format!(
         "version = {CURRENT_CONFIG_VERSION}\n\n[retry]\nmax_attempts = {max_attempts}\n\
          initial_backoff_ms = 0\njitter_ms = 0\n\n"
