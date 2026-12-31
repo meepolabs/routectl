@@ -155,11 +155,13 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Changed
 
-- **Latency leaves out requests that were not sent to a provider.** A request routectl held back or refused ends almost
-  at once, so it made a provider look faster than it is. The latency in an opened Traffic row, the `latency_*` figures
-  of `/status/query` (now schema 10) and the end-to-end line of `routectl usage --detail` are now read over every
-  request that was sent, failures included. **The figures of past days can rise**, because they are read from the same
-  recorded requests. When nothing was sent there is no latency figure. Time to first token and throughput are unchanged.
+- **Breaking: latency leaves out requests that were not sent to a provider.** A request routectl held back or refused
+  ends almost at once, so it made a provider look faster than it is. The latency in an opened Traffic row, the
+  `latency_*` figures of `/status/query` (now schema 10) and the end-to-end line of `routectl usage --detail` are now
+  read over every request that was sent, failures included. **The figures of past days can rise**, because they are read
+  from the same recorded requests. When nothing was sent there is no latency figure. Time to first token and throughput
+  are unchanged. A script that reads `/status/query` must accept `schema_version` 10 and a `latency_*` figure that is
+  `null` for a set with requests in it.
 - **The steps of an alias chain count only requests that were sent.** In an opened Traffic row grouped by alias, the
   counts and shares of the Alias chain leave out the requests routectl did not send to a provider. **The figures of past
   days can change**, because they are read from the same recorded requests: a step used to count the requests held back
@@ -686,19 +688,20 @@ standalone release tags; their changes are folded into the 0.4.0 and
   written yet. This is not a secure erase: old bytes can stay in the file, and existing backups keep the values.
   If you go back to v0.10.0 after the clear has finished, estimates it adds stay after you upgrade again. See
   [Removed trim measurements](docs/CONFIGURATION.md#removed-trim-measurements).
-- **The "markers sent, no cache activity" check is gone, and `cache_hit_observable` has no effect (doctor schema
-  35).** The check could be false, and it advised a change to `cache_capability`. It is gone from three places:
+- **Breaking: the "markers sent, no cache activity" check is gone, and `cache_hit_observable` has no effect (doctor
+  schema 35).** The check could be false, and it advised a change to `cache_capability`. It is gone from three places:
   - `routectl doctor`, `/status/doctor` and the dashboard's Doctor tab no longer have the `Cache markers` section,
-    and `panels.cache_markers` is absent, not `null`, so a script that reads it must stop expecting it.
+    and `panels.cache_markers` is absent, not `null`. A script that reads the report must accept `schema_version` 35
+    and stop expecting that panel.
   - `routectl usage --detail` no longer ends with the `cache-ignore:` block.
   - The log no longer has the lines of the 15-minute check, whose `event` is `cache_markers_without_cache_activity`,
     `cache_markers_without_cache_activity_cleared` or starts with `cache_ignore_`. Remove any alert on them.
 
-  The `cache_hit_observable` key of `cache_capability` is still accepted and still required in that table, but
-  nothing reads it now. Breaking for Rust users: `routectl_usage` no longer exports `cache_ignore_lanes`,
-  `CacheIgnoreLane`, `CacheIgnoreLanes`, `CacheIgnoreRule` and `CACHE_IGNORE_LANE_CAP`, and `routectl_router` no
-  longer exports `CacheMarkersPanel`. The field `DoctorPanels::cache_markers` is removed, so drop it from any
-  `DoctorPanels` literal.
+  The `cache_hit_observable` key of `cache_capability` is still accepted and still required in that table, but nothing
+  reads it now, so no config has to change. Breaking for Rust users: `routectl_usage` no longer exports
+  `cache_ignore_lanes`, `CacheIgnoreLane`, `CacheIgnoreLanes`, `CacheIgnoreRule` and `CACHE_IGNORE_LANE_CAP`, and
+  `routectl_router` no longer exports `CacheMarkersPanel`. The field `DoctorPanels::cache_markers` is removed, so drop
+  it from any `DoctorPanels` literal.
 - **`routectl doctor` no longer reports a hypothetical trim (doctor schema 33).** The would-trim block is gone
   from the text output, and `panels.would_trim` is gone from `routectl doctor --json` and `/status/doctor`: it
   estimated a trim that was never applied to a request. The key is absent, not `null`, so a script that reads
@@ -1108,9 +1111,8 @@ standalone release tags; their changes are folded into the 0.4.0 and
   list that routectl renames and sorts for a client other than Claude Code was logged and listed in `/status/problems`
   as many unexplained changes. So was the identity line routectl adds when the client sent no `system`, and the text of
   a leading system turn it moves there. Neither is reported now. Each sorted tool is compared with itself, so a real
-  change inside one is still reported, at the place the client sent it. That holds too
-  when routectl leaves another tool of the list out. For Rust users, `DeclaredEdit::relocate_element`
-  is new.
+  change inside one is still reported, at the place the client sent it. That holds too when routectl leaves another
+  tool of the list out. For Rust users, `DeclaredEdit::relocate_element` is new.
 
 ## [0.10.0] - 2026-12-17
 
