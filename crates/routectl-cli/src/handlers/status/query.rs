@@ -93,7 +93,7 @@ use super::{Panel, StatusState, now_utc_rfc3339, run_blocking_panel};
 /// they held a mean, and now they are true nearest-rank medians. Every metric
 /// set carries six percentiles, `ttft_p50_ms` / `ttft_p90_ms` / `ttft_p99_ms`
 /// over streamed successes and `latency_p50_ms` / `latency_p90_ms` /
-/// `latency_p99_ms` over every request. Added alongside: per metric set
+/// `latency_p99_ms`, then over every request. Added alongside: per metric set
 /// `missing_prices` (each model and dimension behind
 /// `missing_price_dimensions`, with the `config_key` that would price it, null
 /// where no key can) and `cache_write_unknown_tokens`, the `model` request
@@ -125,7 +125,11 @@ use super::{Panel, StatusState, now_utc_rfc3339, run_blocking_panel};
 /// At 9 the `steps`, `off_chain` and `not_dispatched` of an `alias` group leave
 /// those requests out too, so with the group's `not_sent_total` they sum to its
 /// `requests`.
-pub const SCHEMA_VERSION: u32 = 9;
+///
+/// At 10 `latency_avg_ms`, `latency_max_ms` and the three latency percentiles
+/// leave those requests out too: they are read over every request sent to a
+/// provider, failures included, and are null when a set has none.
+pub const SCHEMA_VERSION: u32 = 10;
 
 /// The one method this route answers. Not expressible as an axum
 /// `MethodFilter`, hence the manual guard.

@@ -148,6 +148,11 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Changed
 
+- **Latency leaves out requests that were not sent to a provider.** A request routectl held back or refused ends almost
+  at once, so it made a provider look faster than it is. The latency in an opened Traffic row, the `latency_*` figures
+  of `/status/query` (now schema 10) and the end-to-end line of `routectl usage --detail` are now read over every
+  request that was sent, failures included. **The figures of past days can rise**, because they are read from the same
+  recorded requests. When nothing was sent there is no latency figure. Time to first token and throughput are unchanged.
 - **The steps of an alias chain count only requests that were sent.** In an opened Traffic row grouped by alias, the
   counts and shares of the Alias chain leave out the requests routectl did not send to a provider. **The figures of past
   days can change**, because they are read from the same recorded requests: a step used to count the requests held back

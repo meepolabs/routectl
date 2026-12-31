@@ -1294,7 +1294,7 @@ fn render_latency_summary(report: &WindowReport) -> String {
     };
     format!(
         "latency: TTFT {ttft} (streaming)  |  throughput {toks} tok/s  |  {pct}% streaming\n\
-         latency: end-to-end {latency} (every request)\n"
+         latency: end-to-end {latency} (every request sent)\n"
     )
 }
 
@@ -1501,7 +1501,7 @@ const LEGEND: &str = concat!(
     "                ttft_p50/ttft_p90/ttft_p99 (nearest-rank time to first token over streamed successes),\n",
     "                tok/s, srv_tools (server-side tool calls),\n",
     "                a latency line (window TTFT p50/p90/p99, throughput, streaming share),\n",
-    "                an end-to-end latency line (p50/p90/p99 over every request),\n",
+    "                an end-to-end latency line (p50/p90/p99 over every request sent),\n",
     "                a reduction line (lossless-minifier outcomes actually applied; counts, not rates),\n",
     "                and a cache-breakpoint line (per-region injection decisions + prefix-epoch events)",
 );

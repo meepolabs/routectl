@@ -50,11 +50,26 @@ pub struct QuotaSnapshot {
 }
 
 /// The outcome of a request routectl never sent to a provider: a gate held it
-/// back, or every model tried refused it before sending. The error rows leave
-/// it out and `not_sent_total` counts it, both through this one token.
+/// back, or every model tried refused it before sending. The error rows and
+/// the latency figures leave it out and `not_sent_total` counts it, all through
+/// this one token.
 macro_rules! never_sent_outcome {
     () => {
         "'gate_blocked'"
+    };
+}
+
+/// One row's end-to-end latency, NULL for a request never sent: its time is
+/// routectl's own and says nothing about a provider. Every latency figure reads
+/// the column through this one expression, so the average, the maximum and the
+/// percentiles describe the same requests.
+macro_rules! sent_latency {
+    () => {
+        concat!(
+            "CASE WHEN outcome <> ",
+            never_sent_outcome!(),
+            " THEN latency_ms END"
+        )
     };
 }
 
@@ -239,8 +254,12 @@ macro_rules! query_agg_select {
     COALESCE(SUM(CASE WHEN ",
             ttft_eligible!(),
             " THEN 1 ELSE 0 END), 0)                            AS ttft_count,
-    COALESCE(SUM(latency_ms), 0)                        AS latency_sum,
-    MAX(latency_ms)                                     AS latency_max,
+    COALESCE(SUM(",
+            sent_latency!(),
+            "), 0)                                              AS latency_sum,
+    MAX(",
+            sent_latency!(),
+            ")                                                  AS latency_max,
     MAX(CASE WHEN ",
             ctx_reported!(),
             " THEN ",
@@ -390,11 +409,11 @@ pub(super) struct FineRow {
     pub ttft_sum: i64,
     /// Count of TTFT-eligible rows (the `ttft_sum` divisor).
     pub ttft_count: i64,
-    /// Summed end-to-end latency, milliseconds.
+    /// Summed end-to-end latency of the requests that were sent, milliseconds.
+    /// Its divisor is `AggRow::requests` minus `AggRow::not_sent_total`.
     pub latency_sum: i64,
-    /// `MAX(latency_ms)`. `latency_ms` is NOT NULL in the schema, so this is
-    /// `None` only for a group with no rows -- which cannot occur in a grouped
-    /// result -- but it is still read as `Option` rather than assumed.
+    /// `MAX(latency_ms)` over the requests that were sent; `None` when the
+    /// group has none.
     pub latency_max: Option<i64>,
     /// Largest per-row context (fresh input + cache read + cache write) over
     /// rows that reported any of the three; `None` when none did.

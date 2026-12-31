@@ -5678,8 +5678,8 @@ requests that reported any of the three; `-` when none did), `cache_wr`
 time) and `srv_tools` (server-side tool calls). Under the table it prints
 two `latency:` lines for the window: TTFT p50 / p90 / p99 with the
 throughput and the streaming share, then end-to-end latency p50 / p90 /
-p99 over every request. These are the percentiles `/status/query`
-reports for the same window and grouping.
+p99 over every request sent to a provider, failures included. These are
+the percentiles `/status/query` reports for the same window and grouping.
 
 **Cache-hit format.** The `hit%` column and the footer print a whole
 percent at or below 99% (`98.6` reads `99%`) and one decimal rounded down
@@ -6289,7 +6289,7 @@ it to a terminal.
 
 The running server's `/status/query` endpoint answers a grouped, windowed
 aggregate over the local usage ledger. Like `--json` above, its payload
-carries a `schema_version` (currently `9`) and its shape is UNSTABLE before
+carries a `schema_version` (currently `10`) and its shape is UNSTABLE before
 1.0 -- metric names may be added and the envelope may be restructured. The
 `schema_version` bumps on any semantic change or removal; purely additive
 changes (a new metric, a new grouping or window token) do not bump it.
@@ -6495,10 +6495,12 @@ The timing, throughput, context and cache-hit figures of every metric set
 mean what their names say. `ttft_avg_ms` and `ttft_max_ms` are the mean and
 the largest time to first token over streamed successes; `latency_avg_ms` and
 `latency_max_ms` the mean and the largest end-to-end latency over every
-request. The percentiles are `ttft_p50_ms`, `ttft_p90_ms` and `ttft_p99_ms`
-over the same streamed successes, and `latency_p50_ms`, `latency_p90_ms` and
-`latency_p99_ms` over every request: nearest-rank, in whole milliseconds,
-null when the set has no such request. At schema 3 `ttft_p50_ms` and
+request sent to a provider, failures included. The percentiles are
+`ttft_p50_ms`, `ttft_p90_ms` and `ttft_p99_ms` over the same streamed
+successes, and `latency_p50_ms`, `latency_p90_ms` and `latency_p99_ms` over
+the same sent requests: nearest-rank, in whole milliseconds. Each figure is
+null when the set has no such request. Before schema 10 the latency figures
+counted the requests in `not_sent_total` too. At schema 3 `ttft_p50_ms` and
 `latency_p50_ms` held a mean; since schema 6 they are true medians.
 `throughput_tok_s` is the output
 tokens of streamed successes divided by their summed generation time (the

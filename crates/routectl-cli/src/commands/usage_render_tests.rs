@@ -259,7 +259,7 @@ fn detail_latency_lines_show_the_window_ttft_and_end_to_end_percentiles() {
     );
     assert_eq!(
         latency_lines[1],
-        "latency: end-to-end p50 5.0s / p90 9.0s / p99 9.9s (every request)"
+        "latency: end-to-end p50 5.0s / p90 9.0s / p99 9.9s (every request sent)"
     );
 }
 
@@ -278,7 +278,7 @@ fn detail_latency_lines_show_dashes_on_an_empty_window() {
         "{out}"
     );
     assert!(
-        out.contains("latency: end-to-end p50 - / p90 - / p99 - (every request)"),
+        out.contains("latency: end-to-end p50 - / p90 - / p99 - (every request sent)"),
         "{out}"
     );
 }
@@ -292,6 +292,10 @@ fn the_legend_names_every_detail_column() {
     for col in DETAIL_HEADERS {
         assert!(detail.contains(col), "legend --detail entry omits {col}");
     }
+    assert!(
+        detail.contains("end-to-end latency line (p50/p90/p99 over every request sent)"),
+        "{detail}"
+    );
 }
 
 #[test]

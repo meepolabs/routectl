@@ -30,10 +30,10 @@
     return SOURCES[QUERY_SOURCE].code === 'query_timeout' ? TRAFFIC_READ_TIMED_OUT : null;
   }
 
-  // Latency is read over every request while time to first token
+  // Latency is read over every request that was sent while time to first token
   // (TTFT_POPULATION) is read over streamed successes only, so a failing
   // group's latency can sit under its time to first token.
-  var LATENCY_POPULATION = 'over every request, failures included';
+  var LATENCY_POPULATION = 'over every request sent to a provider, failures included';
 
   var ERROR_RATE_METHOD = 'errors over successes plus errors; disconnected, cancelled and not sent requests are left out';
 

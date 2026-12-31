@@ -362,7 +362,7 @@ banner, no retry signal -- silently mislabeled data.
   `TTFT p99`, `Latency p50`, `Latency p90` and `Latency p99`, one per line,
   leaving out a percentile never observed, each value with a spaced unit
   (`350 ms`, `1.2 s`); hovering a `TTFT` key shows `over streamed successes`
-  and a `Latency` key `over every request, failures included`, and no line
+  and a `Latency` key `over every request sent to a provider, failures included`, and no line
   under the table repeats either. A `No price` block lists each model, then
   one missing dimension per row (`no configuration key` beside one no key
   prices), then `Set in` and the pricing table. A `Cache write` pair shows only

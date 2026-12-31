@@ -144,7 +144,7 @@ fn detail_prints_every_other_block_in_order_over_a_dense_ledger() {
         [
             "latency: TTFT p50 100ms / p90 100ms / p99 100ms (streaming)  |  throughput 100 tok/s  \
              |  100% streaming",
-            "latency: end-to-end p50 500ms / p90 500ms / p99 500ms (every request)",
+            "latency: end-to-end p50 500ms / p90 500ms / p99 500ms (every request sent)",
             "reduction: 12 reqs decided  |  applied=6 skipped:nothing-to-strip=6",
             "  saved 48K bytes (~12K est tokens, bytes/4)  |  strings compressed=24 skipped=12",
             "  validity: counts observed, not a rate -- a ratio or cost claim needs the service's \

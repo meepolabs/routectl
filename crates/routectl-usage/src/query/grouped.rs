@@ -420,16 +420,20 @@ pub struct QueryMetrics {
     pub ttft_p90_ms: Option<i64>,
     /// 99th-percentile time-to-first-token over streaming successes, ms.
     pub ttft_p99_ms: Option<i64>,
-    /// Mean end-to-end latency over every request, ms.
+    /// Mean end-to-end latency over every request sent to a provider, failures
+    /// included, ms. Absent when the set has none.
     pub latency_avg_ms: Option<i64>,
-    /// Observed maximum end-to-end latency, ms.
+    /// Observed maximum end-to-end latency, ms. Same population as
+    /// `latency_avg_ms`.
     pub latency_max_ms: Option<i64>,
-    /// Median end-to-end latency over every request, ms (nearest rank). Same
-    /// population as `latency_avg_ms`.
+    /// Median end-to-end latency, ms (nearest rank). Same population as
+    /// `latency_avg_ms`.
     pub latency_p50_ms: Option<i64>,
-    /// 90th-percentile end-to-end latency over every request, ms.
+    /// 90th-percentile end-to-end latency, ms. Same population as
+    /// `latency_avg_ms`.
     pub latency_p90_ms: Option<i64>,
-    /// 99th-percentile end-to-end latency over every request, ms.
+    /// 99th-percentile end-to-end latency, ms. Same population as
+    /// `latency_avg_ms`.
     pub latency_p99_ms: Option<i64>,
     /// Generation throughput, output tokens/second: the output tokens of
     /// streaming successes over their summed generation time (latency after
@@ -1143,7 +1147,7 @@ impl GroupAcc {
             ttft_p50_ms: ranks.ttft_p50_ms,
             ttft_p90_ms: ranks.ttft_p90_ms,
             ttft_p99_ms: ranks.ttft_p99_ms,
-            latency_avg_ms: mean_i64(self.latency_sum, self.requests),
+            latency_avg_ms: mean_i64(self.latency_sum, self.requests - self.not_sent_total),
             latency_max_ms: self.latency_max,
             latency_p50_ms: ranks.latency_p50_ms,
             latency_p90_ms: ranks.latency_p90_ms,

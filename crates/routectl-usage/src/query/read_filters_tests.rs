@@ -194,20 +194,20 @@ fn digest(text: &str) -> u64 {
 /// A mismatch means their SQL text changed: re-run the read-budget benchmark
 /// before recording the new value.
 const BASE_STATEMENT_DIGESTS: [(&str, u64); 14] = [
-    ("Base aggregate bucketed", 0x6e98_1f93_3eb1_f17c),
-    ("Base aggregate", 0x45d2_8121_d7fd_4316),
+    ("Base aggregate bucketed", 0xda03_d392_ce53_474e),
+    ("Base aggregate", 0x798b_2ac9_a07b_bedc),
     ("Base error classes bucketed", 0x6585_0774_da10_a5d3),
     ("Base error classes", 0x67b7_b8c8_b51d_054d),
     ("Base cache lifetimes bucketed", 0x56c6_e9d0_2c0b_26c3),
     ("Base cache lifetimes", 0x6261_df32_4b90_5a67),
-    ("Model timings bucketed", 0x5561_bed2_d286_eb0e),
-    ("Model timings", 0xc5de_3c7a_c982_f06a),
-    ("Alias timings bucketed", 0x2d8d_9417_a9ce_64e3),
-    ("Alias timings", 0xacb7_a416_da38_b4cd),
-    ("Provider timings bucketed", 0xf6b4_61e7_97c0_6c44),
-    ("Provider timings", 0x14ce_103c_9076_92fc),
-    ("Seat timings bucketed", 0x53a5_3fc8_817f_f30e),
-    ("Seat timings", 0x68c1_0f74_df48_086a),
+    ("Model timings bucketed", 0x1482_7f0d_7367_1d84),
+    ("Model timings", 0xc903_b0f7_86c8_4368),
+    ("Alias timings bucketed", 0xcbf3_9455_fb25_a2d3),
+    ("Alias timings", 0x9c7f_b04d_2dc6_9ea9),
+    ("Provider timings bucketed", 0x660a_13e7_552e_d0ae),
+    ("Provider timings", 0xa97e_5d4f_ca0b_6e96),
+    ("Seat timings bucketed", 0x78e8_8571_4044_3584),
+    ("Seat timings", 0xc48c_fdfa_ba6d_8b68),
 ];
 
 #[test]

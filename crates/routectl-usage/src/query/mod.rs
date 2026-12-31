@@ -150,6 +150,7 @@ const fn const_str_eq(a: &str, b: &str) -> bool {
 #[macro_use]
 mod credential_source;
 
+#[macro_use]
 mod aggregate;
 mod cache_decision;
 mod cache_ignore;

@@ -4,11 +4,11 @@
 //! A percentile of a group is not a function of its fine rows' percentiles,
 //! so this read does not go through the fine aggregate: it reads every
 //! in-window inference row's display label, bucket index, TTFT (when the row
-//! is TTFT-eligible) and latency, inside the same slice transaction, window,
-//! filters and watermark as the aggregate, and keeps the raw values. The
-//! slices' values are concatenated per label and bucket and each set is
-//! reduced by nearest rank; the grouped fold stores the figures on the metric
-//! set they describe.
+//! is TTFT-eligible) and latency (when the request was sent), inside the same
+//! slice transaction, window, filters and watermark as the aggregate, and keeps
+//! the raw values. The slices' values are concatenated per label and bucket and
+//! each set is reduced by nearest rank; the grouped fold stores the figures on
+//! the metric set they describe.
 
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
@@ -23,8 +23,9 @@ use super::{CredentialSource, QueryError};
 /// The one statement shape: the display column first, then the served provider
 /// and the credential source where the label depends on them (NULL otherwise),
 /// the bucket index, the TTFT of an eligible row (NULL otherwise) and the
-/// latency, for every inference row of the window. Every column it reads is in
-/// the covering index, except the client grouping's label.
+/// latency of a request that was sent (NULL otherwise), for every inference row
+/// of the window. Every column it reads is in the covering index, except the
+/// client grouping's label.
 macro_rules! timings_sql {
     ($label:expr, $provider:literal, $source:expr, $bucket:literal) => {
         concat!(
@@ -39,7 +40,9 @@ macro_rules! timings_sql {
             ",
     CASE WHEN ",
             ttft_eligible!(),
-            " THEN ttfb_ms END, latency_ms
+            " THEN ttfb_ms END, ",
+            sent_latency!(),
+            "
 FROM requests
 WHERE ",
             read_filters!()
@@ -73,7 +76,8 @@ pub(super) const fn statements(group_by: GroupDim) -> (&'static str, &'static st
     }
 }
 
-/// The raw values of one metric set: every eligible TTFT and every latency.
+/// The raw values of one metric set: every eligible TTFT and the latency of
+/// every request that was sent.
 #[derive(Debug, Default)]
 pub(super) struct Samples {
     ttft: Vec<i64>,
@@ -81,11 +85,9 @@ pub(super) struct Samples {
 }
 
 impl Samples {
-    fn push(&mut self, ttft: Option<i64>, latency: i64) {
-        if let Some(ttft) = ttft {
-            self.ttft.push(ttft);
-        }
-        self.latency.push(latency);
+    fn push(&mut self, ttft: Option<i64>, latency: Option<i64>) {
+        self.ttft.extend(ttft);
+        self.latency.extend(latency);
     }
 
     fn extend(&mut self, other: Self) {
@@ -247,7 +249,7 @@ pub(super) fn read_timings(
             source,
         );
         let ttft: Option<i64> = row.get(4)?;
-        let latency: i64 = row.get(5)?;
+        let latency: Option<i64> = row.get(5)?;
         let samples = match out.by_label.get_mut(label.as_ref()) {
             Some(samples) => samples,
             None => out.by_label.entry(label.into_owned()).or_default(),

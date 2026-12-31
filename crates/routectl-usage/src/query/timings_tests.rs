@@ -175,7 +175,7 @@ fn metric_sets(result: &QueryResult) -> Vec<(String, &QueryMetrics)> {
 }
 
 #[test]
-fn ttft_counts_only_streaming_successes_and_latency_every_inference_row() {
+fn ttft_counts_only_streaming_successes_and_latency_failures_too() {
     // Arrange: one eligible row, then rows each failing one TTFT condition
     // with a huge TTFT, and a token-count row with a huge latency.
     let (_dir, mut db) = open_db();

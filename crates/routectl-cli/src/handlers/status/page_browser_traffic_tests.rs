@@ -2686,7 +2686,7 @@ fn page_browser_traffic_the_source_list_follows_the_next_answer() {
 fn page_browser_traffic_timing_population_is_said_once_on_its_labels() {
     let out = observe("traffic", dense_answer(), &["model-01"]);
 
-    let latency = "over every request, failures included";
+    let latency = "over every request sent to a provider, failures included";
     let ttft = "over streamed successes";
     let visible = out["visible_text"].as_str().expect("the view's text");
     for population in [latency, ttft] {
