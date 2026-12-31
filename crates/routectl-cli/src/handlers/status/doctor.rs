@@ -14,10 +14,8 @@
 //! ([`GatherSources::Served`]): the config the running router accepted and
 //! its resident learned registry, read through the read-only facade. A poll
 //! parses no config file and replays no capability ledger. It does read the
-//! usage ledger read-only, twice, each on its own fast-fail connection: the
-//! cache-ignore window inside the shared gather, under the gather's served
-//! cache read budget, and today's observation block here
-//! ([`read_observation`]). That I/O and the rest (the raw config bytes for the
+//! usage ledger read-only, once, on its own fast-fail connection, for today's
+//! observation block here ([`read_observation`]). That I/O and the rest (the raw config bytes for the
 //! validation findings, the credential-store probe, the leftover catalog file
 //! check) runs inside the `spawn_blocking` builder [`guard_panel`] wraps it in,
 //! driven to completion with a runtime handle.
@@ -234,11 +232,7 @@ impl PinnedGather {
             .daemon_meta
             .reload_failure(crate::local_time::unix_ms(time::OffsetDateTime::now_utc()));
         let served = view
-            .served_doctor_inputs(
-                *state.warm_report(),
-                Arc::clone(&state.prices),
-                state.usage_db_path.clone(),
-            )
+            .served_doctor_inputs(*state.warm_report(), Arc::clone(&state.prices))
             .with_reload_failure(reload_failure);
         Self {
             config_path,

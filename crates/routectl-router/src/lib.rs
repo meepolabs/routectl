@@ -14,7 +14,6 @@ pub(crate) mod activation;
 pub(crate) mod alias_walk;
 pub(crate) mod beta_capability;
 pub(crate) mod beta_seed;
-pub(crate) mod cache_rules;
 pub(crate) mod calibration;
 pub(crate) mod capability_detect;
 pub(crate) mod capability_display;
@@ -84,7 +83,6 @@ pub use beta_seed::{
     seed_state as beta_seed_state, seed_state_for_key as beta_seed_state_for_key,
     shipped_scope as shipped_beta_seed_scope,
 };
-pub use cache_rules::{CacheRules, cache_rules};
 pub use calibration::{CalibrationLedgerReader, CalibrationLedgerRow, CalibrationRebuildSummary};
 pub use capability_detect::{CapabilityObservation, DetectorContext, ObservationDirection, detect};
 pub use capability_display::{
@@ -127,9 +125,9 @@ pub use config_path::{PathError, PathShape, validate_config_path};
 pub use config_write::{ConfigCreateError, write_config_new};
 pub use config_write::{ConfigWriteError, EditOutcome, EditResult, edit_config_toml};
 pub use doctor::{
-    CacheMarkersPanel, CapabilityMatrixPanel, DoctorPanels, DoctorReport, Finding,
-    MatrixAvailability, MatrixCell, MatrixLane, MatrixNicknameAction, MatrixReplaySummary,
-    MatrixSource, MatrixWarm, ProbeOutcome, Status, overall_exit,
+    CapabilityMatrixPanel, DoctorPanels, DoctorReport, Finding, MatrixAvailability, MatrixCell,
+    MatrixLane, MatrixNicknameAction, MatrixReplaySummary, MatrixSource, MatrixWarm, ProbeOutcome,
+    Status, overall_exit,
 };
 #[cfg(feature = "bedrock")]
 pub use factory::validate_aws_regions;

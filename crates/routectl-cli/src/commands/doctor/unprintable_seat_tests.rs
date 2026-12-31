@@ -77,7 +77,6 @@ fn lay_out_text(file_name: &str, config_text: &str, seats: &[&str]) -> Layout {
 
 fn served(config_path: &Path) -> GatherSources {
     let config: Config = crate::server::parse_config_only(config_path).expect("config parses");
-    let usage_db_path = config.usage.db_path.clone();
     GatherSources::Served(Box::new(ServedInputs::new(
         Arc::new(config),
         ResidentLearned {
@@ -93,7 +92,6 @@ fn served(config_path: &Path) -> GatherSources {
             loaded_rows: 0,
         },
         ServedPrices::Pinned(PriceSnapshot::default()),
-        usage_db_path,
     )))
 }
 

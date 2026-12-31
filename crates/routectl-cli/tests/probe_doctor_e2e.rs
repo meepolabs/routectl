@@ -265,7 +265,7 @@ fn seed_overlay(xdg: &Path) -> PathBuf {
 }
 
 /// Seed a real, current-schema usage DB at the default path. Doctor opens it
-/// read-only (the cache section); the byte-identical assertion over the
+/// read-only (the capability replay); the byte-identical assertion over the
 /// main DB file then proves the open never wrote to it.
 fn seed_usage_db(xdg: &Path) -> PathBuf {
     let dir = routectl_dir(xdg);
@@ -740,17 +740,11 @@ fn doctor_json_is_valid_and_carries_schema_version() {
     );
 }
 
-/// Both renders carry the capability matrix and the cache-marker counts and
-/// no trim figure, over a ledger that still holds advisory trim values as
+/// Both renders carry the capability matrix and no trim figure, over a ledger that still holds advisory trim values as
 /// over an empty, absent or unopenable one, and leave the ledger as it was.
 #[test]
 fn doctor_reports_no_trim_figure_whatever_the_ledger_holds() {
-    for (ledger, cache_state) in [
-        ("old trim values", "evaluated"),
-        ("empty", "evaluated"),
-        ("absent", "unavailable"),
-        ("unopenable", "unavailable"),
-    ] {
+    for ledger in ["old trim values", "empty", "absent", "unopenable"] {
         // Arrange
         let xdg = tempfile::tempdir().unwrap();
         let config = write_config(xdg.path(), &healthy_config());
@@ -786,7 +780,7 @@ fn doctor_reports_no_trim_figure_whatever_the_ledger_holds() {
 
         // Assert
         assert!(
-            human.stdout.contains("capability matrix:") && human.stdout.contains("[Cache markers]"),
+            human.stdout.contains("capability matrix:"),
             "{ledger}: {}",
             human.context()
         );
@@ -799,10 +793,9 @@ fn doctor_reports_no_trim_figure_whatever_the_ledger_holds() {
         let panels = value["panels"].as_object().expect("panels object");
         assert_eq!(
             panels.keys().map(String::as_str).collect::<Vec<_>>(),
-            ["cache_markers", "capability_matrix"],
+            ["capability_matrix"],
             "{ledger}"
         );
-        assert_eq!(panels["cache_markers"]["state"], cache_state, "{ledger}");
         assert!(
             !json.stdout.contains("trim"),
             "{ledger}: {}",
@@ -823,34 +816,69 @@ fn doctor_reports_no_trim_figure_whatever_the_ledger_holds() {
     }
 }
 
-/// `doctor --json` carries the cache-marker counts as `panels.cache_markers`
-/// under schema 34: an evaluated panel over the seeded, empty ledger.
+/// A lane whose caller cache markers drew no cache activity is no finding:
+/// neither render has a `cache` section or advises on `cache_capability`, and
+/// `--json` reads schema 35.
 #[test]
-fn doctor_json_carries_the_cache_markers_panel_under_schema_33() {
+fn doctor_says_nothing_about_marked_turns_without_cache_activity() {
+    // Arrange
     let xdg = tempfile::tempdir().unwrap();
     seed_credentials(xdg.path(), OAUTH_PROVIDER);
-    seed_overlay(xdg.path());
-    seed_usage_db(xdg.path());
-    let config = write_config(xdg.path(), &mixed_config());
+    let config = write_config(xdg.path(), &healthy_config());
+    {
+        let db = routectl_usage::open(seed_usage_db(xdg.path())).expect("open ledger");
+        let now_ms = i64::try_from(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+        )
+        .expect("the clock fits an i64");
+        for turn in 0..4_i64 {
+            db.conn()
+                .execute(
+                    "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
+                     requested_model, alias, model, provider, provider_kind, session_id, \
+                     stream, outcome, latency_ms, tool_count, msg_count, attempt_count, \
+                     fallback_count, input_tokens, cache_read, cache_write_tokens, \
+                     cache_front_decision, prefix_epoch_event, operation, probe) \
+                     VALUES (?1, ?1, 'turn-' || ?1, 'anthropic', 'm', 'a', 'm', 'anthropic', \
+                     'anthropic-api', 'sess-1', 0, 'ok', 0, 0, 0, 1, 0, 5000, 0, 0, ?2, 0, \
+                     'inference', 0)",
+                    rusqlite::params![
+                        now_ms - 3_600_000 + turn * 1_000,
+                        routectl_core::cache_decision::CALLER_SUPPLIED,
+                    ],
+                )
+                .expect("seed a marked turn");
+        }
+    }
 
-    let run = run_bounded(xdg.path(), &config, &["doctor", "--json"]);
-    let value = parse_json(&run);
+    // Act
+    let human = run_bounded(xdg.path(), &config, &["doctor"]);
+    let json = run_bounded(xdg.path(), &config, &["doctor", "--json"]);
 
-    assert_eq!(value["schema_version"], 34, "{}", run.context());
-    assert_eq!(
-        value["panels"]["cache_markers"],
-        serde_json::json!({
-            "state": "evaluated",
-            "window_hours": 6,
-            "lanes_evaluated": 0,
-            "ignoring": 0,
-            "clear": 0,
-            "insufficient": 0,
-            "truncated": false,
-        }),
-        "{}",
-        run.context()
+    // Assert
+    let value = parse_json(&json);
+    assert_eq!(value["schema_version"], 35, "{}", json.context());
+    let sections: std::collections::BTreeSet<&str> = value["findings"]
+        .as_array()
+        .expect("findings")
+        .iter()
+        .filter_map(|f| f["section"].as_str())
+        .collect();
+    assert!(
+        sections.contains("tuning"),
+        "positive control: {sections:?}"
     );
+    assert!(!sections.contains("cache"), "{}", json.context());
+    for run in [&human, &json] {
+        assert!(
+            !run.stdout.contains("no cache activity") && !run.stdout.contains("cache_capability"),
+            "{}",
+            run.context()
+        );
+    }
 }
 
 // ---------------------------------------------------------------------

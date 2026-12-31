@@ -4,13 +4,10 @@
 //! A served gather parses no config file and replays no capability ledger.
 //! The config is the generation the daemon accepted, the learned layer is the
 //! daemon's resident registry, and the boot warm's report says how that
-//! registry was filled. The shared gather body still reads the usage ledger
-//! read-only, on both sources, for the cache-ignore window: here from the
-//! daemon's boot ledger under [`ServedInputs`]' cache read budget.
+//! registry was filled.
 
-use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use routectl_auth::oauth::known_provider_ids;
 use routectl_auth::{SecretRef, SecretScheme};
@@ -29,7 +26,6 @@ use crate::commands::seat_report::safe;
 use crate::server::capability_rebuild::{WarmOutcome, WarmReport};
 use crate::server::reload_failure::ReloadFailureSnapshot;
 
-use super::cache_section::SERVED_CACHE_READ_BUDGET;
 use super::gather::{replay_summary, scheme_label};
 use super::sections::{oauth_login_command, oauth_login_remediation};
 use super::{CapabilityMatrixSource, MatrixOrigin};
@@ -54,8 +50,6 @@ pub struct ServedInputs {
     reload_failure: Option<ReloadFailureSnapshot>,
     parked_seats: Vec<ParkedSeat>,
     unusable_seats: Vec<UnusableSeat>,
-    cache_read_budget: Duration,
-    usage_db_path: PathBuf,
 }
 
 /// The price tables a served gather prices against.
@@ -293,15 +287,12 @@ pub struct ResidentLearned {
 
 impl ServedInputs {
     /// `prices` are the tables the daemon's own cost reads use, pinned once
-    /// by the gather. `usage_db_path` is the ledger the daemon opened at boot:
-    /// `usage.db_path` is restart-required, so a reloaded config may name a
-    /// ledger the daemon never writes.
+    /// by the gather.
     pub const fn new(
         config: Arc<Config>,
         learned: ResidentLearned,
         warm: WarmReport,
         prices: ServedPrices,
-        usage_db_path: PathBuf,
     ) -> Self {
         Self {
             config,
@@ -311,23 +302,6 @@ impl ServedInputs {
             reload_failure: None,
             parked_seats: Vec::new(),
             unusable_seats: Vec::new(),
-            cache_read_budget: SERVED_CACHE_READ_BUDGET,
-            usage_db_path,
-        }
-    }
-
-    /// How long each of the gather's ledger reads may run.
-    pub(super) const fn cache_read_budget(&self) -> Duration {
-        self.cache_read_budget
-    }
-
-    /// Replace the ledger read budget.
-    #[cfg(test)]
-    #[must_use]
-    pub fn with_cache_read_budget(self, cache_read_budget: Duration) -> Self {
-        Self {
-            cache_read_budget,
-            ..self
         }
     }
 
@@ -424,8 +398,6 @@ pub(super) struct GatheredLayers {
     /// The price tables the pricing section resolves against, pinned once
     /// per gather.
     pub(super) prices: PriceSnapshot,
-    /// The usage ledger the cache-ignore read opens.
-    pub(super) usage_db_path: PathBuf,
 }
 
 /// The served layers. The daemon accepted this config, so it carries no load
@@ -439,8 +411,6 @@ pub(super) fn served_layers(inputs: Box<ServedInputs>) -> GatheredLayers {
         reload_failure,
         parked_seats,
         unusable_seats,
-        cache_read_budget: _,
-        usage_db_path,
     } = *inputs;
     GatheredLayers {
         accepted_config_version: Some(config.version),
@@ -453,7 +423,6 @@ pub(super) fn served_layers(inputs: Box<ServedInputs>) -> GatheredLayers {
         parked_seats,
         unusable_seats,
         prices: prices.pin(),
-        usage_db_path,
     }
 }
 

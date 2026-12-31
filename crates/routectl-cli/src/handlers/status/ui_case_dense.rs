@@ -5,7 +5,6 @@
 //! report and a day of mixed traffic. Everything the shared case code does
 //! not already build is built here, through the same panel builders.
 
-use std::path::Path;
 use std::time::{Duration, Instant};
 
 use routectl_core::capability::{EvidenceSource, FailurePhase, SignalTier, Verdict};
@@ -39,6 +38,9 @@ pub(super) const TRANSIT_LANE: &str = "seat-1#claude-sonnet-4-5";
 
 /// The entry whose secret reference does not resolve.
 const UNRESOLVED_ENTRY: &str = "moonshot";
+
+/// The managed secret file no entry references.
+const ORPHAN_SECRET: &str = "old-relay-key";
 
 /// One `[providers]` entry beside the pool: its name, its block, its ledger
 /// kind, and its models as `(nickname, upstream)`.
@@ -362,23 +364,15 @@ pub(super) fn models_panel(config: &Config, state: &CaseState, now_ms: i64) -> P
 }
 
 /// The offline doctor report over `config` at `now_ms`: the anthropic login
-/// present with `seats` stored (each `(account, token usable)`), the
-/// moonshot key unresolved, and the cache section read from the case
-/// ledger.
+/// present with `seats` stored (each `(account, token usable)`) and the
+/// moonshot key unresolved, beside one managed secret no entry references.
 pub(super) fn doctor_report(
     config: &Config,
     raw_config: &str,
-    db_path: &Path,
     seats: Vec<(String, bool)>,
     now_ms: i64,
 ) -> DoctorReport {
     let now = Instant::now();
-    let cache_ignore = crate::cache_ignore::read_cache_ignore_report(
-        db_path,
-        config,
-        now_ms,
-        Duration::from_secs(5),
-    );
     offline_report(OfflineInputs {
         config: config.clone(),
         raw_config: raw_config.to_string(),
@@ -390,7 +384,7 @@ pub(super) fn doctor_report(
         ],
         seats,
         unresolved: vec![UNRESOLVED_ENTRY],
-        cache_ignore,
+        orphan_secrets: vec![ORPHAN_SECRET.to_string()],
         learned: learned(now),
         now: (now, now_ms),
     })
@@ -474,9 +468,6 @@ const SERVED_MODELS: [(&str, &str, Option<&str>, Tokens); 12] = [
     ("local-llama", "local", None, (14_200, 980, 300, 70)),
 ];
 
-/// The models whose marker-carrying turns read and write no cache.
-const MARKERS_IGNORED: [&str; 2] = ["haiku", "opus"];
-
 /// Failed requests of one model: `(request number, outcome, class)`.
 type Errors = &'static [(usize, &'static str, &'static str)];
 
@@ -499,10 +490,7 @@ const TRAFFIC: [(usize, i64, i64, Errors); 12] = [
 ];
 
 /// Every request the case ledger holds, all inside the last four hours of
-/// `now_ms`. The first turns of three lanes carry the caller's cache
-/// markers in one session each, two minutes apart: `haiku`'s read and write
-/// no cache, `seat-1`'s read it, and `opus`'s read none but end at its
-/// failed request, too few to judge.
+/// `now_ms`.
 pub(super) fn ledger_rows(now_ms: i64) -> Vec<LedgerRow<'static>> {
     let mut rows = Vec::new();
     for (i, (&(model, entry, seat, scale), &(count, ttfb, latency, errors))) in
@@ -514,27 +502,15 @@ pub(super) fn ledger_rows(now_ms: i64) -> Vec<LedgerRow<'static>> {
             None if entry == RELAY_ENTRY => RowCredential::Client,
             None => RowCredential::Key,
         };
-        let session = match model {
-            "haiku" => Some("session-haiku"),
-            "opus" => Some("session-opus"),
-            "sonnet" if seat == Some("anthropic#s1") => Some("session-seat-1"),
-            _ => None,
-        };
         for n in 0..count {
             let step = i64::try_from(n).expect("a small count");
             let failed = errors.iter().find(|e| e.0 == n);
             let (outcome, class) = failed.map_or(("ok", None), |e| (e.1, Some(e.2)));
-            let cached = session.is_some() && n < 4;
-            let no_cache = cached && MARKERS_IGNORED.contains(&model);
             rows.push(LedgerRow {
                 id: format!("dense-{i}-{n}"),
-                ts_ms: if cached {
-                    now_ms - HOUR_MS + step * 2 * MIN_MS
-                } else {
-                    now_ms - (4 * HOUR_MS)
-                        + step * 37 * MIN_MS
-                        + i64::try_from(i).unwrap_or(0) * MIN_MS
-                },
+                ts_ms: now_ms - (4 * HOUR_MS)
+                    + step * 37 * MIN_MS
+                    + i64::try_from(i).unwrap_or(0) * MIN_MS,
                 model,
                 upstream,
                 provider: entry,
@@ -545,12 +521,11 @@ pub(super) fn ledger_rows(now_ms: i64) -> Vec<LedgerRow<'static>> {
                 tokens: (
                     scale.0 + step * 137,
                     scale.1 + step * 61,
-                    if no_cache { 0 } else { scale.2 + step * 1_009 },
-                    if no_cache { 0 } else { scale.3 + step * 53 },
+                    scale.2 + step * 1_009,
+                    scale.3 + step * 53,
                 ),
                 latency_ms: latency + step * 450 - 600,
                 ttfb_ms: ttfb + step * 90 - 120,
-                session: cached.then_some(session).flatten(),
             });
         }
     }

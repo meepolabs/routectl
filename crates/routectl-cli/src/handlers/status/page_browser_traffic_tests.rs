@@ -2437,7 +2437,6 @@ pub(super) fn sourced_answer(rows: &[Sourced], group_by: &str, is_bucketed: bool
                 tokens: (mtok * 1_000_000, 0, 0, 0),
                 latency_ms: 900,
                 ttfb_ms: 200,
-                session: None,
             },
         )
         .collect();

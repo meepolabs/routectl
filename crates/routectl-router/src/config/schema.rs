@@ -892,6 +892,7 @@ pub struct CacheCapability {
     pub supports_top_level_cache_control: bool,
     /// Whether the upstream reports cache-hit usage (e.g.
     /// `cache_read_input_tokens` / `cached_tokens`) back in its response.
+    /// Accepted, but it has no effect: nothing reads it.
     pub cache_hit_observable: bool,
 }
 

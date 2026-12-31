@@ -739,7 +739,7 @@
   var LABEL_SELECTORS = {
     traffic: ['thead th', '.gblabel'],
     config: ['thead th', '.cfgfact-label', '.footnote'],
-    doctor: ['.doccount-label', '.docfix-label', '.dockind-title', '.doccache-label', '.doccache-note']
+    doctor: ['.doccount-label', '.docfix-label', '.dockind-title']
   };
 
   function viewLabels(view) {
@@ -761,28 +761,14 @@
     });
   }
 
-  // A row a test supplies arrives as `window.routectlLabelsRow`: a Doctor
-  // finding and cache-marker panel added to the served report, so the
-  // cache-marker labels and note are drawn.
   d.scenario('labels-sentence-case', function () {
-    var row = window.routectlLabelsRow;
-    if (row) {
-      d.rewrite(function (url, text) {
-        if (url.pathname !== '/status') { return text; }
-        var agg = JSON.parse(text);
-        var report = agg.panels.doctor.data.report;
-        report.findings.push(row.finding);
-        report.panels.cache_markers = row.panel;
-        return JSON.stringify(agg);
-      });
-    }
     var labels = [];
     return openLabelView('traffic', '#traffic-groups thead th').then(function () {
       labels = labels.concat(viewLabels('traffic'));
       return openLabelView('config', '.cfgfact-label');
     }).then(function () {
       labels = labels.concat(viewLabels('config'));
-      return openLabelView('doctor', row ? '.doccache-note' : '.doccount-label');
+      return openLabelView('doctor', '.doccount-label');
     }).then(function () {
       Array.prototype.forEach.call(document.querySelectorAll('#body-doctor details'), function (det) {
         det.open = true;

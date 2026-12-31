@@ -575,7 +575,7 @@ const NAME_FACES: [(&str, &str, &str); 22] = [
 /// of the dense case, Now, Accounts, Traffic, Models, Config and Doctor,
 /// each kind in each place it is drawn, a name inside words ("Pool seats")
 /// with its words in the sans; the words and figures beside them stay in
-/// the sans ("All providers", "Not in a pool", Doctor's "cache markers").
+/// the sans ("All providers", "Not in a pool", Doctor's "validation").
 /// Positive controls: every place drew at least one name, the sans places
 /// read sans, and a pool title read as words around one name.
 ///
@@ -614,18 +614,24 @@ fn page_browser_config_names_are_monospace_on_every_view() {
                 .map(|f| format!("{view} {kind} `{}` is not {want}", f["text"])),
         );
     }
-    let cache_lanes = places
+    let config_checks = places
         .iter()
         .find(|p| p["view"] == "doctor" && p["kind"] == "words")
-        .expect("the cache checks read");
-    let words: Vec<&Value> = cache_lanes["faces"]
+        .expect("the config checks read");
+    let words: Vec<&Value> = config_checks["faces"]
         .as_array()
         .expect("faces")
         .iter()
-        .filter(|f| f["text"] == "cache markers")
+        .filter(|f| f["text"] == "validation")
         .collect();
-    assert_eq!(words.len(), 1, "a check named in words: {cache_lanes:#}");
-    assert_eq!(words[0]["face"], "sans", "{cache_lanes:#}");
+    assert!(
+        !words.is_empty(),
+        "a check named in words: {config_checks:#}"
+    );
+    assert!(
+        words.iter().all(|f| f["face"] == "sans"),
+        "{config_checks:#}"
+    );
     let pools = places
         .iter()
         .find(|p| p["view"] == "now" && p["kind"] == "pool")

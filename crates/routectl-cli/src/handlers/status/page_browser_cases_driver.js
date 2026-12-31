@@ -388,7 +388,7 @@
     doctor: [
       ['seat', '#doctor-passes-kauth .docpass-name'],
       ['nickname', '#doctor-passes-kknobs .docpass-name'],
-      ['words', '#doctor-passes-kcache .docpass-name'],
+      ['words', '#doctor-findings-kconfig .docfinding-name'],
       ['figure', '.docreach-value']
     ]
   };

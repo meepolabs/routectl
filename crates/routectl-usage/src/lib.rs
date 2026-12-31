@@ -77,10 +77,7 @@ pub use query::{
     for_each_stream_extra, latest_quota_by_seat, latest_tombstone, query,
     read_calibration_samples_since, read_capability_events_after, reduction_summary,
 };
-pub use query::{
-    CACHE_IGNORE_LANE_CAP, CLIENT_PROVIDED, CacheIgnoreLane, CacheIgnoreLanes, CacheIgnoreRule,
-    ObservationTotals, cache_ignore_lanes, observation_totals,
-};
+pub use query::{CLIENT_PROVIDED, ObservationTotals, observation_totals};
 pub use record::{
     Harness, Operation, Outcome, PREFIX_EPOCH_RESEEDED, PREFIX_EPOCH_REWRITTEN,
     PREFIX_EPOCH_STABLE, ParseHarnessError, ParseOperationError, ParseOutcomeError, UsageRecord,

@@ -27,10 +27,6 @@ const DOCTOR_PRODUCERS: &[(&str, &str)] = &[
         include_str!("../../commands/doctor/sections.rs"),
     ),
     (
-        "commands/doctor/cache_section.rs",
-        include_str!("../../commands/doctor/cache_section.rs"),
-    ),
-    (
         "commands/doctor/served.rs",
         include_str!("../../commands/doctor/served.rs"),
     ),
@@ -220,7 +216,7 @@ fn a_doctor_check_named_in_words_is_listed_as_words() {
     assert!(misses.is_empty(), "named in words, not listed: {misses:?}");
 
     let sections: BTreeSet<&str> = found.iter().map(|(_, s, _)| s.as_str()).collect();
-    for section in ["cache", "pools", "auth", "probe"] {
+    for section in ["pools", "auth", "probe"] {
         assert!(
             sections.contains(section),
             "premise, the scan read `{section}`"
@@ -232,7 +228,7 @@ fn a_doctor_check_named_in_words_is_listed_as_words() {
             .any(|(_, _, f)| matches!(f, NameForm::Literal(t) if t == want))
     };
     assert!(
-        literal("validation") && literal("cache markers"),
+        literal("validation") && literal("reload"),
         "premise, the scan reads fixed names"
     );
     assert!(

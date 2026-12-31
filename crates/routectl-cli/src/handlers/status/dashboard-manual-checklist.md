@@ -417,10 +417,7 @@ banner, no retry signal -- silently mislabeled data.
   sentence several checks share said once as a muted sub-heading, the model
   names that share it one per row under it (no comma list, no grid beside
   it; on the `dense` case `no default limit` heads its names); no
-  warning or failure is listed. Opening Prompt cache shows `cache markers` as labelled numbers
-  (lanes evaluated with the window, markers sent with no cache activity,
-  with cache activity, too few turns to judge), a zero faint; on a daemon
-  whose ledger could not answer it reads `unavailable: <class>`. Prices is one
+  warning or failure is listed. Prices is one
   line, `Prices: <n> models checked - See Config`, whose link opens Config
   (where the prices are rows); a failing price check still shows as its own
   finding. Two kinds left
@@ -969,7 +966,7 @@ signature in headless Chrome:
 | `logged-out` | Two seats in pool `seats`, `seat-b (b)` logged out for 40 min: its plain cause, its login fix and an `account_unusable` item on Now. |
 | `key-unusable` | The `logged-out` pool, plus a third logged-out seat `seat-c` whose label holds two spaces in a row (`night  shift`), beside the `empty` case's API-key and cloud entries, the `compat` entry's credential unreadable for 15 min. Models: each logged-out seat's cause line offers its login command as code to copy, the `seat-c` one with both spaces kept; the `compat` line shows `Fix` and the correction in words, with nothing to copy. |
 | `poll-failing` | One seat whose usage poll has failed for 15 min: a `usage_poll_failing` item on Now. |
-| `dense` | Every view at daily density. Accounts: five seats in pool `seats` (one on a long hyphenated entry name), each with a 5 h and a 7-day window (one 93% used and held back as low on room, one at 100% with an expired login, one window not started, one revoked with stale readings), a second pool `standby` with one short-named seat, beside eight API-key, cloud and local entries. Models: the pool's upstream on seven lanes (the five seats, the `standby` pool's seat and the `relay` entry that forwards the client's credential) reading 2 unusable, 1 retrying, 4 ok; `seat-1`'s lane changed in transit on 12 paths, most first; learned capabilities on three seats in every verdict. Config: 31 models priced from the shipped table with its date, `glm-5` priced in its own block, derived 1 h writes, two local models unpriced. Doctor: about 100 passes over every section, the `cache markers` counts, and warnings and a failure in three sections. Traffic: 10 models on 9 entries (`sonnet` on three seats), each token column ordering them differently, with errors and priced, subscription and unpriced rows. |
+| `dense` | Every view at daily density. Accounts: five seats in pool `seats` (one on a long hyphenated entry name), each with a 5 h and a 7-day window (one 93% used and held back as low on room, one at 100% with an expired login, one window not started, one revoked with stale readings), a second pool `standby` with one short-named seat, beside eight API-key, cloud and local entries. Models: the pool's upstream on seven lanes (the five seats, the `standby` pool's seat and the `relay` entry that forwards the client's credential) reading 2 unusable, 1 retrying, 4 ok; `seat-1`'s lane changed in transit on 12 paths, most first; learned capabilities on three seats in every verdict. Config: 31 models priced from the shipped table with its date, `glm-5` priced in its own block, derived 1 h writes, two local models unpriced. Doctor: about 100 passes over every section, and warnings and a failure in three sections. Traffic: 10 models on 9 entries (`sonnet` on three seats), each token column ordering them differently, with errors and priced, subscription and unpriced rows. |
 
 ### Serving a case to a browser
 

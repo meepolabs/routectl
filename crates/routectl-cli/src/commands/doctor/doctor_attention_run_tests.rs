@@ -496,7 +496,7 @@ fn json_adds_attention_beside_an_unchanged_report() {
                         ],
                         "{name}"
                     );
-                    assert_eq!(value["schema_version"], json!(34), "{name}");
+                    assert_eq!(value["schema_version"], json!(35), "{name}");
                     assert_eq!(value["findings"], baseline.findings, "{name}");
                     assert_eq!(value["panels"], baseline.panels, "{name}");
                     assert_eq!(exit, baseline.exit, "{name}");

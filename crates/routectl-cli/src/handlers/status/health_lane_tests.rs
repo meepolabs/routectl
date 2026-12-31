@@ -345,7 +345,6 @@ mod doctor_agreement {
                 std::sync::Arc::new(routectl_router::prices::PriceBook::new(
                     std::path::PathBuf::from("absent-prices.json"),
                 )),
-                absent_ledger.clone(),
             ))),
             &[],
         )
@@ -542,7 +541,6 @@ mod field_actions {
     async fn served(
         view: &StatusRouterView,
         config_path: &std::path::Path,
-        db_path: &std::path::Path,
         warm: WarmReport,
     ) -> [(&'static str, Vec<(String, String, String)>); 3] {
         let health = serde_json::to_value(build_from_view(
@@ -578,7 +576,7 @@ mod field_actions {
         let prices = Arc::new(routectl_router::prices::PriceBook::new(
             std::path::PathBuf::from("absent-prices.json"),
         ));
-        let inputs = view.served_doctor_inputs(warm, prices, db_path.to_path_buf());
+        let inputs = view.served_doctor_inputs(warm, prices);
         let doctor = matrix(config_path, GatherSources::Served(Box::new(inputs))).await;
         [("health", health), ("models", models), ("doctor", doctor)]
     }
@@ -646,7 +644,7 @@ mod field_actions {
             let view = StatusRouterHandle::new(Arc::new(ArcSwap::from_pointee(router))).view();
 
             // Act
-            let shown = served(&view, &config_path, &db_path, warm).await;
+            let shown = served(&view, &config_path, warm).await;
             drop(usage);
             crate::server::test_support::drain_usage_writer_strict(writer).await;
             let without_daemon = matrix(&config_path, GatherSources::Disk).await;

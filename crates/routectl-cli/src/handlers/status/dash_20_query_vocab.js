@@ -200,9 +200,7 @@
     'schema_version', 'unavailable', 'as_of', 'data',
     'report', 'reachability', 'capability_writes',
     'findings', 'status', 'section', 'name', 'detail', 'remediation',
-    'capability_events_dropped_full', 'write_errors', 'capability_writer_unavailable',
-    'panels', 'cache_markers', 'state', 'window_hours', 'lanes_evaluated',
-    'ignoring', 'clear', 'insufficient', 'truncated'
+    'capability_events_dropped_full', 'write_errors', 'capability_writer_unavailable'
   ];
 
   var ATTENTION_FIELDS = [

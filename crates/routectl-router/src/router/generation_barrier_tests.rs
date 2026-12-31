@@ -599,12 +599,6 @@ const UNGATED_TEACHING_EXEMPT: &[(&str, &str, usize)] = &[
         ".observe(",
         1,
     ),
-    // The cache-ignore driver's state machine, not the learned registry.
-    (
-        "routectl-cli/src/server/cache_ignore_driver.rs",
-        ".observe(",
-        2,
-    ),
     // The client-visible stream check, not the learned registry.
     (
         "routectl-cli/src/handlers/ingress_handle.rs",

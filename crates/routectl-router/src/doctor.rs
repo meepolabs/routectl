@@ -36,46 +36,12 @@ pub struct Finding {
     pub remediation: Option<String>,
 }
 
-/// The `cache markers` summary as numbers: the lane counts behind the cache
-/// section's Pass sentence, built from the same fold so the two cannot
-/// disagree. `Evaluated` holds the window, the lane count and one count per
-/// lane verdict (`ignoring` / `clear` / `insufficient`, which always sum to
-/// `lanes_evaluated`), and `truncated` when the window held more lanes than
-/// were evaluated. `Unavailable` carries the path-free class token the
-/// sentence reads as `unavailable: <class>`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
-pub enum CacheMarkersPanel {
-    /// The ledger answered and the lanes were judged.
-    Evaluated {
-        /// Length of the evaluated window, in hours.
-        window_hours: u64,
-        /// Lanes evaluated in the window.
-        lanes_evaluated: i64,
-        /// Lanes whose cache markers drew no cache activity.
-        ignoring: i64,
-        /// Lanes with cache activity.
-        clear: i64,
-        /// Lanes with too few turns to judge.
-        insufficient: i64,
-        /// The window held more lanes than were evaluated.
-        truncated: bool,
-    },
-    /// The ledger could not answer.
-    Unavailable {
-        /// Path-free class token (e.g. `no_data`).
-        code: &'static str,
-    },
-}
-
 /// Optional structured panels attached to a doctor report. Extensible: new
 /// panels land here additively as `Option` fields.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct DoctorPanels {
     /// The learned-capability truth matrix panel, when computed.
     pub capability_matrix: Option<CapabilityMatrixPanel>,
-    /// The cache-marker lane counts, when the cache section was gathered.
-    pub cache_markers: Option<CacheMarkersPanel>,
 }
 
 /// Availability of the learned-capability matrix's learned source, whichever
@@ -405,7 +371,6 @@ mod tests {
             }],
             panels: DoctorPanels {
                 capability_matrix: None,
-                cache_markers: None,
             },
         };
 
@@ -425,53 +390,8 @@ mod tests {
         );
         assert_eq!(
             obj["panels"],
-            serde_json::json!({ "capability_matrix": null, "cache_markers": null })
+            serde_json::json!({ "capability_matrix": null })
         );
-    }
-
-    #[test]
-    fn cache_markers_panel_serializes_each_state_with_its_tag() {
-        let evaluated = CacheMarkersPanel::Evaluated {
-            window_hours: 6,
-            lanes_evaluated: 6,
-            ignoring: 3,
-            clear: 2,
-            insufficient: 1,
-            truncated: true,
-        };
-        let unavailable = CacheMarkersPanel::Unavailable { code: "no_data" };
-        let panels = |cache_markers| {
-            serde_json::to_value(DoctorPanels {
-                cache_markers,
-                ..DoctorPanels::default()
-            })
-            .expect("serialize")
-        };
-
-        assert_eq!(
-            panels(Some(evaluated))["cache_markers"],
-            serde_json::json!({
-                "state": "evaluated",
-                "window_hours": 6,
-                "lanes_evaluated": 6,
-                "ignoring": 3,
-                "clear": 2,
-                "insufficient": 1,
-                "truncated": true,
-            })
-        );
-        assert_eq!(
-            panels(Some(unavailable))["cache_markers"],
-            serde_json::json!({ "state": "unavailable", "code": "no_data" })
-        );
-        let absent = panels(None);
-        assert!(
-            absent
-                .as_object()
-                .is_some_and(|o| o.contains_key("cache_markers")),
-            "{absent}"
-        );
-        assert_eq!(absent["cache_markers"], serde_json::Value::Null);
     }
 
     fn matrix_panel(

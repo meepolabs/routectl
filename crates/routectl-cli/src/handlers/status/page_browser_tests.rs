@@ -1032,28 +1032,17 @@ fn the_sentence_case_reader_tells_the_forms_apart() {
 /// Traffic, Config and Doctor heads and labels are written in sentence case
 /// and drawn as written: read from the screen (innerText), each starts with
 /// a capital letter and holds no word in capitals. The run reads at least
-/// 20 labels, some from each view, and the Doctor cache-marker labels and
-/// note, served from the doctor section's own cache-marker output with more
-/// lanes than were evaluated. Config's footnotes are read too, the routing
+/// 20 labels, some from each view. Config's footnotes are read too, the routing
 /// providers note among them.
 ///
 /// Mutation checks: author the Config pools head `members` again -> red;
 /// write the routing providers note's `configured` in capitals again ->
 /// red;
-/// put `text-transform: uppercase` back on `.doccount-label` -> red; author
-/// the cache-marker note in lowercase again -> red.
+/// put `text-transform: uppercase` back on `.doccount-label` -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_labels_read_in_sentence_case() {
-    let cache = crate::commands::doctor::sample_report(3, 2, 1, true);
-    let (finding, panel) = crate::commands::doctor::markers_finding_and_panel(&cache);
-    let row = serde_json::json!({ "finding": finding, "panel": panel });
-    let set: &'static str =
-        Box::leak(format!("window.routectlLabelsRow = {row};").into_boxed_str());
-    let report = run_scenario(&Scenario {
-        snippets: Box::leak(vec![set].into_boxed_slice()),
-        ..scenario("labels-sentence-case", "traffic")
-    });
+    let report = run_scenario(&scenario("labels-sentence-case", "traffic"));
 
     let labels = report.result["labels"].as_array().expect("labels");
     assert!(labels.len() >= 20, "{labels:#?}");
@@ -1061,12 +1050,6 @@ fn page_browser_labels_read_in_sentence_case() {
         assert!(
             labels.iter().any(|l| l["view"] == view),
             "positive control: {view} draws labels: {labels:#?}"
-        );
-    }
-    for selector in [".doccache-label", ".doccache-note"] {
-        assert!(
-            labels.iter().any(|l| l["selector"] == selector),
-            "positive control: Doctor draws {selector}: {labels:#?}"
         );
     }
     assert!(

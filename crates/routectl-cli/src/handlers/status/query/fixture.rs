@@ -337,9 +337,6 @@ pub struct LedgerRow<'a> {
     pub tokens: (i64, i64, i64, i64),
     pub latency_ms: i64,
     pub ttfb_ms: i64,
-    /// The session of a turn that carried the caller's own cache markers
-    /// over a stable prefix; `None` for a turn with no session.
-    pub session: Option<&'a str>,
 }
 
 /// Write `rows` into a fresh ledger at `path`. Every row streams.
@@ -353,11 +350,10 @@ pub fn seed_rows(path: &Path, rows: &[LedgerRow<'_>]) {
                  requested_model, alias, model, upstream, provider, provider_kind, stream, \
                  outcome, resolved_class, latency_ms, ttfb_ms, tool_count, msg_count, \
                  attempt_count, fallback_count, input_tokens, output_tokens, cache_read, \
-                 cache_write_tokens, cache_write_lifetimes, seat, session_id, \
-                 cache_front_decision, prefix_epoch_event, operation, extra) \
-                 VALUES (?1, ?1 + ?11, ?2, 'anthropic', ?3, ?3, ?3, ?4, ?5, ?6, 1, ?7, ?8, \
-                 ?11, ?12, 1, 4, 1, 0, ?13, ?14, ?15, ?16, ?17, ?9, ?10, ?18, ?19, \
-                 ?20, ?21)",
+                 cache_write_tokens, cache_write_lifetimes, seat, \
+                 operation, extra) \
+                 VALUES (?1, ?1 + ?10, ?2, 'anthropic', ?3, ?3, ?3, ?4, ?5, ?6, 1, ?7, ?8, \
+                 ?10, ?11, 1, 4, 1, 0, ?12, ?13, ?14, ?15, ?16, ?9, ?17, ?18)",
                 rusqlite::params![
                     row.ts_ms,
                     row.id,
@@ -368,7 +364,6 @@ pub fn seed_rows(path: &Path, rows: &[LedgerRow<'_>]) {
                     row.outcome,
                     row.class,
                     row.credential.seat(),
-                    row.session,
                     row.latency_ms,
                     row.ttfb_ms,
                     input,
@@ -376,9 +371,6 @@ pub fn seed_rows(path: &Path, rows: &[LedgerRow<'_>]) {
                     cache_read,
                     cache_write,
                     format!(r#"{{"300":{cache_write}}}"#),
-                    row.session
-                        .map(|_| routectl_core::cache_decision::CALLER_SUPPLIED),
-                    row.session.map(|_| routectl_usage::PREFIX_EPOCH_STABLE),
                     row.credential.operation(),
                     row.credential.extra(),
                 ],

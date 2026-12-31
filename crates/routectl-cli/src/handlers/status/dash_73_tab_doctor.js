@@ -50,11 +50,10 @@
   // one source, so its `safeSection` IS that posture -- the whole payload is
   // validated below before any part is built.
   //
-  // Of the report's structured panels only the cache-marker counts render
-  // here, as the numbers of their own passed check: what each lane has
-  // learned is the Models view's subject. Below the checks sit the daemon's live
-  // capability-write failure counters, which say whether what it learns can
-  // survive a restart.
+  // The report's structured panel, the capability matrix, does not render
+  // here: what each lane has learned is the Models view's subject. Below the
+  // checks sit the daemon's live capability-write failure counters, which say
+  // whether what it learns can survive a restart.
   function buildDoctor(rec) {
     return safeSection(rec, buildDoctorLive);
   }
@@ -74,7 +73,7 @@
     if (attention.length) { stack.appendChild(doctorFindings(attention)); }
     else if (passes.length) { stack.appendChild(doctorAllClear(attentionAllClear() === false)); }
     else { stack.appendChild(doctorNoChecks()); }
-    if (passes.length) { stack.appendChild(doctorPasses(passes, report.panels)); }
+    if (passes.length) { stack.appendChild(doctorPasses(passes)); }
     stack.appendChild(doctorCapWrites(rec.data.capability_writes));
     return stack;
   }
@@ -316,16 +315,15 @@
   // disclosure: they are the report's bulk and none of them is something to
   // act on, so they must not push the findings off the screen. Inside, one
   // closed line per check kind with its count; a kind opens to its checks.
-  function doctorPasses(passes, panels) {
+  function doctorPasses(passes) {
     var wrap = markRefreshUnit(document.createElement('div'), 'passes');
     wrap.className = 'card';
     var kinds = document.createElement('div');
     kinds.className = 'docpass-kinds';
-    var cacheCounts = cacheMarkerCounts(panels);
     passKindGroups(passes).forEach(function (group) {
       kinds.appendChild(group.section === PRICES_SECTION
         ? doctorPricesLine(group)
-        : doctorPassKind(group, cacheCounts));
+        : doctorPassKind(group));
     });
     wrap.appendChild(buildExpander('doctor-passes',
       countText(passes.length, ' check passed', ' checks passed'), kinds));
@@ -348,8 +346,7 @@
     ['capability', 'Capabilities'],
     ['pricing', 'Prices'],
     ['knobs', 'Output limits'],
-    ['tuning', 'Tuning'],
-    ['cache', 'Prompt cache']
+    ['tuning', 'Tuning']
   ];
 
   function passKindRank(section) {
@@ -403,16 +400,14 @@
     }).map(function (x) { return x.group; });
   }
 
-  function doctorPassKind(group, cacheCounts) {
+  function doctorPassKind(group) {
     var list = document.createElement('div');
     list.className = 'docpass-list';
     var seen = Object.create(null);
     group.sentences.forEach(function (sentence) {
       var base = 'doctor-pass-' + idKey(group.section) + '-' + idKey(sentence.detail);
       var id = uniqueItemId(base, seen);
-      list.appendChild(cacheCounts && isCacheMarkersEntry(group.section, sentence)
-        ? doctorCacheMarkersEntry(sentence, cacheCounts, id)
-        : doctorPassEntry(sentence, id));
+      list.appendChild(doctorPassEntry(sentence, id));
     });
     var det = buildExpander('doctor-passes-' + idKey(group.section),
       passKindLabel(group.section), list);
@@ -485,14 +480,13 @@
   // A check's name is a name from the config (a provider entry, a seat, a
   // pool, a model nickname) in the sections that check one each, set in
   // monospace like every config name on the page; a check named in words
-  // stays in the sans. Tuning and cache-lane checks lead with a word ("model
-  // opus", "lane anthropic#a sonnet"): the word stays sans.
+  // stays in the sans. Tuning checks lead with a word ("model opus"): the
+  // word stays sans.
   var DOC_NAMED_SECTIONS = ['inventory', 'config', 'auth', 'pools', 'seats', 'probe',
-    'pricing', 'knobs', 'tuning', 'cache'];
+    'pricing', 'knobs', 'tuning'];
   var DOC_WORD_NAMES = ['config schema', 'validation', 'legacy folder', 'reload',
-    'leftover catalog files', 'oauth credentials', 'price tables', 'cache markers',
-    'unobservable providers', 'converse providers'];
-  var DOC_NAME_LEADS = ['parked seat ', 'unusable seat ', 'provider ', 'model ', 'lane '];
+    'leftover catalog files', 'oauth credentials', 'price tables'];
+  var DOC_NAME_LEADS = ['parked seat ', 'unusable seat ', 'provider ', 'model '];
 
   function docCheckName(cls, section, name) {
     var text = String(name);
@@ -507,70 +501,6 @@
     })[0];
     node.appendChild(lead ? wordsThenName(lead, text.slice(lead.length)) : cfgName(text));
     return node;
-  }
-
-  // ---- doctor: cache-marker counts -------------------------------------
-
-  // The cache-marker check is found by its section and name, never by its
-  // sentence, and its numbers come from the report's `cache_markers` panel
-  // alone. The panel is used only when it reads as evaluated with whole,
-  // non-negative counts whose verdicts add up to the lanes evaluated;
-  // anything else (an older daemon without it, an unreadable ledger, a
-  // malformed or inconsistent panel) leaves the check as its sentence.
-  var CACHE_MARKERS_CHECK = { section: 'cache', name: 'cache markers' };
-  var CACHE_MARKER_ROWS = [
-    ['ignoring', 'Markers sent with no cache activity'],
-    ['clear', 'With cache activity'],
-    ['insufficient', 'Too few turns to judge']
-  ];
-  var CACHE_MARKERS_TRUNCATED = 'More lanes were not evaluated';
-
-  function isCacheMarkersEntry(section, sentence) {
-    return section === CACHE_MARKERS_CHECK.section && sentence.names.length === 1 &&
-      sentence.names[0] === CACHE_MARKERS_CHECK.name;
-  }
-
-  function isWholeCount(v) {
-    return typeof v === 'number' && isFinite(v) && v >= 0 && Math.floor(v) === v;
-  }
-
-  function cacheMarkerCounts(panels) {
-    var cm = isPlainObject(panels) ? panels.cache_markers : null;
-    if (!isPlainObject(cm) || cm.state !== 'evaluated') { return null; }
-    var keys = ['window_hours', 'lanes_evaluated'].concat(CACHE_MARKER_ROWS.map(function (r) {
-      return r[0];
-    }));
-    if (!keys.every(function (k) { return isWholeCount(cm[k]); })) { return null; }
-    if (typeof cm.truncated !== 'boolean') { return null; }
-    var sum = CACHE_MARKER_ROWS.reduce(function (acc, r) { return acc + cm[r[0]]; }, 0);
-    return sum === cm.lanes_evaluated ? cm : null;
-  }
-
-  // The check's name, then its counts as a label and number list; the lanes
-  // line carries the window. A muted line says when the window held more
-  // lanes than were evaluated.
-  function doctorCacheMarkersEntry(sentence, cm, id) {
-    var entry = document.createElement('div');
-    entry.id = id;
-    entry.className = 'docpass';
-    entry.appendChild(docText('docpass-name', sentence.names[0]));
-    var counts = document.createElement('div');
-    counts.className = 'doccache';
-    var list = document.createElement('div');
-    list.className = 'doccache-list';
-    cacheMarkerRow(list, 'Lanes evaluated, last ' + cm.window_hours + ' h', cm.lanes_evaluated);
-    CACHE_MARKER_ROWS.forEach(function (r) { cacheMarkerRow(list, r[1], cm[r[0]]); });
-    counts.appendChild(list);
-    if (cm.truncated) { counts.appendChild(docText('doccache-note', CACHE_MARKERS_TRUNCATED)); }
-    entry.appendChild(counts);
-    return entry;
-  }
-
-  function cacheMarkerRow(list, label, value) {
-    list.appendChild(docText('doccache-label', label));
-    var v = docText('doccache-value', String(value));
-    if (!value) { v.classList.add('mag-zero'); }
-    list.appendChild(v);
   }
 
   // No check to act on, titled for the checks alone: the needs-attention

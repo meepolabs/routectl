@@ -66,7 +66,6 @@ pub(super) fn context(config: Config, source: CapabilityMatrixSource) -> DoctorC
         orphan_secrets: Vec::new(),
         orphan_seats: Vec::new(),
         probe_results: Vec::new(),
-        cache_ignore: super::tests::empty_cache_report(),
         now_unix: 1_000,
         binary_version: "test",
         capability,

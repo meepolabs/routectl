@@ -21,7 +21,6 @@ use super::{
     CapabilityInputs, CapabilityMatrixSource, DoctorContext, MatrixOrigin, NO_NETWORK_SECTIONS,
     build_report_over,
 };
-use crate::cache_ignore::CacheIgnoreReport;
 
 /// What an offline report is built from.
 pub struct OfflineInputs {
@@ -33,7 +32,8 @@ pub struct OfflineInputs {
     pub seats: Vec<(String, bool)>,
     /// The `[providers]` entries whose own secret reference does not resolve.
     pub unresolved: Vec<&'static str>,
-    pub cache_ignore: CacheIgnoreReport,
+    /// The managed secret files no provider references.
+    pub orphan_secrets: Vec<String>,
     /// The resident learned entries, read at `now`.
     pub learned: Vec<LearnedRegistryEntry>,
     pub now: (Instant, i64),
@@ -70,10 +70,9 @@ pub fn offline_report(inputs: OfflineInputs) -> DoctorReport {
         probes: inputs.probes,
         seats,
         auth_store_error: None,
-        orphan_secrets: Vec::new(),
+        orphan_secrets: inputs.orphan_secrets,
         orphan_seats: Vec::new(),
         probe_results: Vec::new(),
-        cache_ignore: inputs.cache_ignore,
         now_unix,
         login_config: None,
         binary_version: env!("CARGO_PKG_VERSION"),

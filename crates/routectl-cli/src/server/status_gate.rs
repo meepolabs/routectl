@@ -31,7 +31,6 @@
 //! | [`AGGREGATE_RESERVE_MS`] = 1000 | this module | room the `/status` aggregate holds for its six panels and the response write |
 //! | [`AGGREGATE_BUDGET_MS`] = 1000 | this module | the `/status` aggregate's whole budgeted stretch, the sum of its terms |
 //! | [`MODELS_PANEL_ALLOWANCE_MS`] = 100 | this module | the models panel's share of [`AGGREGATE_RESERVE_MS`] |
-//! | `SERVED_CACHE_READ_BUDGET` = 250ms | `commands::doctor::cache_section` | the doctor panel's cache-ignore ledger read, one share of [`AGGREGATE_RESERVE_MS`] |
 //! | `BODY_READ_TIMEOUT` = 1000ms | `handlers::status::query` | how long that route waits for the client's request body |
 //! | `TIMEOUT_MS` = 3500 / `QUERY_TIMEOUT_MS` = 12000 | `dash_00_state.js` | the browser's own aborts: the GET one covers `/status`, the QUERY one covers `/status/query` only |
 //! | `BASE_MS` = 5000 | `dash_00_state.js` | the dashboard's GET poll cadence, which also nudges the visible query |
@@ -124,14 +123,12 @@
 //! that line to [`AGGREGATE_BUDGET_MS`], so a term added to the const and not
 //! to this line, or the reverse, fails it.
 //!
-//! Inside the reserve, two panels hold named shares: the doctor panel's
-//! cache-ignore ledger read (under `SERVED_CACHE_READ_BUDGET`, held to at most
-//! half of the reserve by the const assertion beside it) and the models panel
+//! Inside the reserve, the models panel holds a named share
 //! ([`MODELS_PANEL_ALLOWANCE_MS`]). The rest is the room the panels with no
-//! share and the response write draw on, so the two shares must leave some:
+//! share and the response write draw on, so the share must leave some:
 //!
 //! ```text
-//! AGGREGATE_RESERVE_MS / 2 + MODELS_PANEL_ALLOWANCE_MS = 500 + 100 = 600 < 1000 (AGGREGATE_RESERVE_MS)
+//! MODELS_PANEL_ALLOWANCE_MS = 100 < 1000 (AGGREGATE_RESERVE_MS)
 //! ```
 //!
 //! This module's `the_models_share_leaves_room_inside_the_aggregate_reserve`
@@ -228,9 +225,7 @@ pub const USAGE_BUDGET_MS: u64 = 2500;
 
 /// Room the `/status` aggregate holds, milliseconds, for the health, config,
 /// doctor, accounts, attention and models panels and the response write. None
-/// of them carries a deadline of its own except the doctor panel's cache-ignore
-/// ledger read, bounded by `SERVED_CACHE_READ_BUDGET` and asserted to take at
-/// most half of this reserve; the attention panel reads the doctor panel's report
+/// of them carries a deadline of its own; the attention panel reads the doctor panel's report
 /// rather than gathering one. It bounds nothing at runtime: it is the one term
 /// of [`AGGREGATE_BUDGET_MS`].
 pub const AGGREGATE_RESERVE_MS: u64 = 1000;
@@ -697,20 +692,16 @@ mod tests {
     use tokio::sync::Semaphore;
     use tower::ServiceExt;
 
-    /// The reserve identity in this module's docs: the doctor panel's
-    /// ledger-read cap (two reads, at most half the reserve) and the models
-    /// panel's share, both drawn from `AGGREGATE_RESERVE_MS`, leave room for
-    /// the panels with no share and the response write.
+    /// The reserve identity in this module's docs: the models panel's share,
+    /// drawn from `AGGREGATE_RESERVE_MS`, leaves room for the panels with no
+    /// share and the response write.
     #[test]
     fn the_models_share_leaves_room_inside_the_aggregate_reserve() {
-        let doctor_cache_cap_ms = AGGREGATE_RESERVE_MS / 2;
-
-        let named_shares_ms = doctor_cache_cap_ms + MODELS_PANEL_ALLOWANCE_MS;
+        let models_share_ms = MODELS_PANEL_ALLOWANCE_MS;
 
         assert!(
-            named_shares_ms < AGGREGATE_RESERVE_MS,
-            "doctor cache cap {doctor_cache_cap_ms}ms + models share \
-             {MODELS_PANEL_ALLOWANCE_MS}ms = {named_shares_ms}ms leaves nothing of the \
+            models_share_ms < AGGREGATE_RESERVE_MS,
+            "models share {models_share_ms}ms leaves nothing of the \
              {AGGREGATE_RESERVE_MS}ms reserve for the other panels and the response write"
         );
     }

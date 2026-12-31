@@ -744,7 +744,6 @@ impl CaseSource {
         let report = dense::doctor_report(
             &self.config,
             &self.raw_config,
-            &self.db_path,
             self.layout
                 .seats
                 .iter()

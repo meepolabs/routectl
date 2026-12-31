@@ -453,50 +453,6 @@
     });
   });
 
-  // The doctor report's findings replaced by the row's list and its
-  // `cache_markers` panel by the row's `panel` (left out when the row sets
-  // `drop`) on every answer; the Prompt cache kind is opened and its
-  // `cache markers` entry read.
-  d.scenario('doctor-cache-markers', function () {
-    var row = window.routectlDoctorRow;
-    d.rewrite(function (url, text) {
-      if (url.pathname !== '/status') { return text; }
-      var agg = JSON.parse(text);
-      var report = agg.panels.doctor.data.report;
-      report.findings = row.findings;
-      if (row.drop) { delete report.panels.cache_markers; }
-      else { report.panels.cache_markers = row.panel; }
-      return JSON.stringify(agg);
-    });
-    return d.waitUntil('the Prompt cache kind', function () {
-      return document.getElementById(row.kind_id);
-    }).then(function (kind) {
-      document.getElementById('doctor-passes').open = true;
-      kind.open = true;
-      return d.waitFor('/status', 1);
-    }).then(function () {
-      var kind = document.getElementById(row.kind_id);
-      var entry = Array.prototype.filter.call(kind.querySelectorAll('.docpass'), function (e) {
-        var name = e.querySelector('.docpass-name');
-        return name && name.textContent === 'cache markers';
-      })[0];
-      if (!entry) { return { entry: null, kind_text: kind.textContent }; }
-      var detail = entry.querySelector('.docpass-detail');
-      var note = entry.querySelector('.doccache-note');
-      return {
-        entry: true,
-        text: entry.textContent,
-        detail: detail ? detail.textContent : null,
-        labels: Array.prototype.map.call(entry.querySelectorAll('.doccache-label'),
-          function (n) { return n.textContent; }),
-        values: Array.prototype.map.call(entry.querySelectorAll('.doccache-value'),
-          function (n) { return n.textContent; }),
-        zero_values: entry.querySelectorAll('.doccache-value.mag-zero').length,
-        note: note ? note.textContent : null
-      };
-    });
-  });
-
   // The Models view is drawn first, then the Doctor tab; both stay in the
   // document. Every models payload served is kept, so the test can check
   // the premise that its lanes outnumber its causes.

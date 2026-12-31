@@ -8,9 +8,9 @@
 
 use routectl_router::router::RouteTargetStatus;
 use routectl_router::{
-    CacheMarkersPanel, CapabilityMatrixPanel, Config, DoctorPanels, DoctorReport, Finding,
-    MatrixAvailability, MatrixCell, MatrixLane, MatrixNicknameAction, MatrixReplaySummary,
-    MatrixSource, MatrixWarm, Router, Status, seed_distinct_fidelity_counters_for_tests,
+    CapabilityMatrixPanel, Config, DoctorPanels, DoctorReport, Finding, MatrixAvailability,
+    MatrixCell, MatrixLane, MatrixNicknameAction, MatrixReplaySummary, MatrixSource, MatrixWarm,
+    Router, Status, seed_distinct_fidelity_counters_for_tests,
 };
 use serde_json::Value;
 
@@ -118,14 +118,6 @@ fn report() -> DoctorReport {
         ],
         panels: DoctorPanels {
             capability_matrix: Some(matrix()),
-            cache_markers: Some(CacheMarkersPanel::Evaluated {
-                window_hours: 6,
-                lanes_evaluated: 6,
-                ignoring: 3,
-                clear: 2,
-                insufficient: 1,
-                truncated: true,
-            }),
         },
     }
 }

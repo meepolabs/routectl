@@ -16,7 +16,6 @@
 //! section is added with a one-line edit (producer + render title).
 
 pub mod attention;
-mod cache_section;
 pub mod daemon_attention;
 mod daemon_model_access;
 #[cfg(test)]
@@ -93,7 +92,6 @@ use std::time::{Duration, Instant};
 
 use routectl_auth::LocalProbe;
 
-use crate::cache_ignore::CacheIgnoreReport;
 use crate::commands::pricing::CacheWriteSpellingConflict;
 use crate::config_folder::LegacyConfigDir;
 use crate::server::reload_failure::ReloadFailureSnapshot;
@@ -106,7 +104,6 @@ use routectl_router::{
     PricingConfig, SeedClearMarker, Status, TuningRow, overall_exit,
 };
 
-use self::cache_section::section_cache;
 use self::daemon_attention::{DaemonAttention, Reason, Unavailable};
 use self::gather::{SecretCheck, gather_context};
 #[cfg(test)]
@@ -339,7 +336,10 @@ pub(crate) use self::served::{
 /// request field that routectl removes or changes while the target keeps its
 /// place. `route_away` no longer covers it, and is left for a refusal that still
 /// moves the target. `none` on a refused field means it is sent as asked.
-pub(crate) const SCHEMA_VERSION: u32 = 34;
+///
+/// v34 -> v35: the `cache` section and `panels.cache_markers` leave the
+/// report. Doctor no longer reads the ledger for cache activity.
+pub(crate) const SCHEMA_VERSION: u32 = 35;
 
 /// A section-producer: pure mapping of the read-only [`DoctorContext`] to a
 /// section's findings.
@@ -363,13 +363,12 @@ const SECTIONS: &[(&str, SectionFn)] = &[
     ("pricing", section_pricing),
     ("knobs", section_knobs),
     ("tuning", section_tuning),
-    ("cache", section_cache),
 ];
 
 /// The no-network subset of [`SECTIONS`]: [`SECTIONS`] MINUS the `probe`
 /// entry. Every producer here is pure over [`DoctorContext`] and dials
 /// nothing -- inventory, version, config, auth (`probe_local`, no refresh),
-/// secrets, capability, and the ledger-derived cache section. A report built from these needs no
+/// secrets and capability. A report built from these needs no
 /// `gather_probe_results` pass, so a status surface can produce a full
 /// doctor report offline and derive reachability from an already-observed
 /// circuit phase rather than an upstream dial.
@@ -387,7 +386,6 @@ const NO_NETWORK_SECTIONS: &[(&str, SectionFn)] = &[
     ("pricing", section_pricing),
     ("knobs", section_knobs),
     ("tuning", section_tuning),
-    ("cache", section_cache),
 ];
 
 /// The read-only inputs every section producer draws from, gathered once
@@ -435,10 +433,6 @@ pub(crate) struct DoctorContext {
     /// maps each via the shared `probe_finding` seam so it never drifts from
     /// the standalone `provider probe` classification.
     probe_results: Vec<(String, ProbeOutcome)>,
-    /// The cache-ignore report over the ledger's last window, read on its own
-    /// connection under the source's read budget. Unavailable, never absent,
-    /// when the ledger could not answer.
-    cache_ignore: CacheIgnoreReport,
     now_unix: u64,
     /// The config file a `routectl login` hint names with `--config`, `None`
     /// when a bare `routectl` resolves the same file
@@ -766,13 +760,9 @@ fn build_report_over(ctx: &DoctorContext, sections: &[(&str, SectionFn)]) -> Doc
         findings,
         panels: DoctorPanels {
             capability_matrix: Some(matrix::build_capability_matrix_panel(ctx)),
-            cache_markers: Some(cache_section::cache_markers_panel(&ctx.cache_ignore)),
         },
     }
 }
-
-#[cfg(test)]
-pub(crate) use self::cache_section::{markers_finding_and_panel, sample_report};
 
 /// The Prices and Output limits findings `config` yields against the shipped
 /// price table, in report order: the real sentences a page test can show.

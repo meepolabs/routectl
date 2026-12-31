@@ -1,7 +1,6 @@
 //! An upstream reply's cache-read count from its wire bytes to the persisted
 //! `cache_read` column, on every provider adapter, complete and streamed, and
-//! what the readers of that column make of it: the cache-hit share of a sliced
-//! query and the cache-ignore report. The cache-write count of a stream that
+//! the cache-hit share a sliced query makes of it. The cache-write count of a stream that
 //! states usage twice is followed the same way. Loopback upstreams, synthetic replies
 //! and scratch ledgers only.
 
@@ -19,8 +18,8 @@ use routectl_providers::bedrock::{
 };
 use routectl_providers::openai_responses::AuthKind;
 use routectl_router::{
-    AliasValue, CURRENT_CONFIG_VERSION, CacheCapability, Config, ModelEntry, ProviderEntry,
-    ResolvedModel, Router, parse_config,
+    AliasValue, CURRENT_CONFIG_VERSION, Config, ModelEntry, ProviderEntry, ResolvedModel, Router,
+    parse_config,
 };
 use routectl_usage::test_support::start_writer;
 use routectl_usage::{
@@ -32,7 +31,6 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::ingress_handle;
 use super::opening_rig::session_headers;
-use crate::cache_ignore::{LaneVerdict, cache_ignore_report};
 use crate::handlers::usage_capture::epoch_ms_now;
 use crate::ingress::IngressAdapter;
 use crate::ingress::anthropic::AnthropicIngress;
@@ -248,18 +246,13 @@ fn streamed((content_type, body): (&'static str, Vec<u8>)) -> ResponseTemplate {
 
 // ------------------------------------------------------------------ routers
 
-async fn router(lane: Lane, base: &str) -> (Router, Arc<Config>) {
+async fn router(lane: Lane, base: &str) -> Router {
     let provider = lane.provider();
     let secret = || crate::test_secret::file_ref("k");
     let entry = match lane {
         Lane::Invoke => return bedrock_router(provider, BedrockApiShape::Invoke, base).await,
         Lane::Converse => return bedrock_router(provider, BedrockApiShape::Converse, base).await,
-        Lane::Anthropic => {
-            let mut entry = ProviderEntry::anthropic_api(secret()).with_base_url(base);
-            // A custom base URL is otherwise taken not to report cache hits.
-            entry.cache_capability = Some(CacheCapability::new(true, true));
-            entry
-        }
+        Lane::Anthropic => ProviderEntry::anthropic_api(secret()).with_base_url(base),
         Lane::Gemini => ProviderEntry::gemini(secret()).with_base_url(base),
         Lane::Responses => ProviderEntry::openai_responses(secret())
             .with_openai_responses_auth_kind(AuthKind::ApiKey)
@@ -273,23 +266,18 @@ async fn router(lane: Lane, base: &str) -> (Router, Arc<Config>) {
         ..Default::default()
     });
     let cookies = tempfile::tempdir().expect("cookie scratch");
-    let router = crate::server::build_router_from_config_with_cookie_path_for_tests(
-        Arc::clone(&config),
+    crate::server::build_router_from_config_with_cookie_path_for_tests(
+        config,
         Arc::new(routectl_auth::MemoryStore::new()),
         cookies.path().join("cookies.json"),
         false,
     )
     .await
-    .expect("router builds");
-    (router, config)
+    .expect("router builds")
 }
 
 /// A real Bedrock provider whose transport is aimed at `origin`.
-async fn bedrock_router(
-    provider: &str,
-    api_shape: BedrockApiShape,
-    origin: &str,
-) -> (Router, Arc<Config>) {
+async fn bedrock_router(provider: &str, api_shape: BedrockApiShape, origin: &str) -> Router {
     const REGION: &str = "us-east-1";
     const MODEL: &str = "us.anthropic.claude-sonnet-4-5";
     let key = "synthetic-key".to_string();
@@ -329,8 +317,7 @@ async fn bedrock_router(
     )
     .expect("provider builds")
     .with_runtime_origin_for_tests(origin);
-    let config = Arc::new(config);
-    let mut router = Router::new(Arc::clone(&config));
+    let mut router = Router::new(Arc::new(config));
     router.install_resolved_models(BTreeMap::from([(
         NICKNAME.to_string(),
         Arc::new(ResolvedModel::new(
@@ -340,7 +327,7 @@ async fn bedrock_router(
             MODEL,
         )),
     )]));
-    (router, config)
+    router
 }
 
 // ---------------------------------------------------------------------- rig
@@ -379,18 +366,16 @@ impl Ledger {
 struct Daemon {
     upstream: MockServer,
     state: Arc<AppState>,
-    config: Arc<Config>,
 }
 
 impl Daemon {
     async fn start(lane: Lane, ledger: &Ledger) -> Self {
         let upstream = MockServer::start().await;
-        let (router, config) = router(lane, &upstream.uri()).await;
+        let router = router(lane, &upstream.uri()).await;
         let swap = Arc::new(ArcSwap::from_pointee(router));
         Self {
             upstream,
             state: AppState::for_test_with_usage(swap, ledger.usage.clone()),
-            config,
         }
     }
 
@@ -642,12 +627,11 @@ async fn a_streams_zero_write_is_stored_and_never_replaces_a_stored_write() {
     assert_eq!(persisted_writes(&db), want);
 }
 
+/// A stream's stated zero read is stored beside the write it states, and a
+/// read it never states stays absent.
 #[tokio::test]
-async fn the_cache_ignore_report_counts_a_streamed_zero_read_and_skips_a_missing_one() {
-    // Arrange: four turns of one session over one prefix, so three follow
-    // another inside the cache lifetime. (case, opening usage, closing usage,
-    // the lane's verdict, evidence turns and active turns).
-    const TURNS: u64 = 4;
+async fn a_streams_cache_read_is_stored_as_stated_beside_its_write() {
+    // Arrange: (case, opening usage, closing usage, stored read and write).
     let output_only = json!({"output_tokens": 7});
     let zeros = json!({"input_tokens": 5000, "output_tokens": 7,
         "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0});
@@ -657,61 +641,59 @@ async fn the_cache_ignore_report_counts_a_streamed_zero_read_and_skips_a_missing
             json!({"input_tokens": 5000, "output_tokens": 1,
                 "cache_creation_input_tokens": 300, "cache_read_input_tokens": 0}),
             &output_only,
-            Some((LaneVerdict::Clear, 0, 3)),
+            (Some(0), Some(300)),
         ),
         (
             "zero read beside a stated zero write",
             zeros.clone(),
             &zeros,
-            Some((LaneVerdict::Ignoring, 3, 0)),
+            (Some(0), Some(0)),
         ),
         (
             "zero read beside a zero write only the opening states",
             zeros.clone(),
             &output_only,
-            Some((LaneVerdict::Ignoring, 3, 0)),
+            (Some(0), Some(0)),
         ),
         (
             "no read reported beside a write",
             json!({"input_tokens": 5000, "output_tokens": 1,
                 "cache_creation_input_tokens": 300}),
             &output_only,
-            None,
+            (None, Some(300)),
         ),
     ];
     let body = json!({"model": ALIAS, "max_tokens": 16, "stream": true,
         "system": [{"type": "text", "text": "s", "cache_control": {"type": "ephemeral"}}],
         "messages": [{"role": "user", "content": "hi"}]});
+    let ledger = Ledger::start();
+    let mut want = BTreeMap::new();
 
+    // Act
     for lane in TWO_REPORT_LANES {
-        for (name, opening, closing, want) in &cases {
-            let at = format!("{}, {name}", lane.provider());
-            let ledger = Ledger::start();
-            let daemon = Daemon::start(lane, &ledger).await;
-
-            // Act
-            for i in 0..TURNS {
-                let reply = streamed(anthropic_stream(
-                    lane,
-                    opening,
-                    std::slice::from_ref(*closing),
-                ));
-                daemon
-                    .turn(AnthropicIngress, &body, reply, &format!("turn-{i}"))
-                    .await;
-            }
-            let mut db = ledger.read(TURNS).await;
-            let deadline = Instant::now() + Duration::from_mins(1);
-            let report = cache_ignore_report(&mut db, &daemon.config, epoch_ms_now() + 1, deadline);
-
-            // Assert
-            assert_eq!(report.evaluated, [lane.provider()], "{at}");
-            let lanes: Vec<_> = report
-                .lanes
-                .iter()
-                .map(|l| (l.verdict, l.evidence_turns, l.active_turns))
-                .collect();
-            assert_eq!(lanes, Vec::from_iter(*want), "{at}: {:?}", persisted(&db));
+        let daemon = Daemon::start(lane, &ledger).await;
+        for (name, opening, closing, stored) in &cases {
+            let id = format!("{}, {name}", lane.provider());
+            let reply = streamed(anthropic_stream(
+                lane,
+                opening,
+                std::slice::from_ref(*closing),
+            ));
+            daemon.turn(AnthropicIngress, &body, reply, &id).await;
+            want.insert(id, *stored);
         }
     }
+    let db = ledger.read(8).await;
+
+    // Assert
+    let reads = persisted(&db);
+    let writes = persisted_writes(&db);
+    let got: BTreeMap<String, (Option<i64>, Option<i64>)> = reads
+        .into_iter()
+        .map(|(id, (_, _, read))| {
+            let write = writes[&id].1;
+            (id, (read, write))
+        })
+        .collect();
+    assert_eq!(got, want);
 }

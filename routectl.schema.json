@@ -46,7 +46,7 @@
       "description": "Describes what a provider supports re: Anthropic-style prompt-cache\nbreakpoints. The dispatch path consults this to decide whether to\nauto-emit a top-level `cache_control` breakpoint -- it does so only\nfor providers that actually honor one (anthropic-api) and never for\nproviders that ignore or silently drop it (OpenAI-shape; Bedrock,\nwhich caches only off per-block markers, not a top-level one).\n\nPer-kind defaults are deliberately conservative; an unknown provider\nkind is treated as supporting nothing so routectl never emits a\nbreakpoint to an upstream whose behavior it cannot vouch for.\nOperators override per-entry via the `cache_capability` TOML key\nwhen a non-Anthropic upstream behind an anthropic-api-shaped provider\ndiffers from the default.",
       "properties": {
         "cache_hit_observable": {
-          "description": "Whether the upstream reports cache-hit usage (e.g.\n`cache_read_input_tokens` / `cached_tokens`) back in its response.",
+          "description": "Whether the upstream reports cache-hit usage (e.g.\n`cache_read_input_tokens` / `cached_tokens`) back in its response.\nAccepted, but it has no effect: nothing reads it.",
           "type": "boolean"
         },
         "supports_top_level_cache_control": {

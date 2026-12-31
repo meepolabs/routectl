@@ -37,7 +37,6 @@ use crate::commands::pricing::{
     PriceSnapshot, default_price_book, dimension_label, rate_covers, rates_from_pricing,
 };
 use crate::commands::text_table::render_table;
-use crate::commands::usage_cache_ignore::{CACHE_IGNORE_READ_BUDGET, cache_ignore_block};
 
 /// Parsed `routectl usage` arguments, already validated by clap.
 #[derive(Debug, Clone)]
@@ -1573,20 +1572,9 @@ pub fn build_blocks(
     now: OffsetDateTime,
 ) -> Result<Vec<String>, UsageError> {
     let mut blocks = build_window_blocks(db, config, prices, args, zone, now)?;
-    // Keep the legend and the cache-ignore block out of the block count:
-    // append them to the last block so a multi-window summary still yields
-    // exactly one block per window.
+    // Keep the legend out of the block count: append it to the last block so
+    // a multi-window summary still yields exactly one block per window.
     if let Some(last) = blocks.last_mut() {
-        if args.detail {
-            let deadline = Instant::now() + CACHE_IGNORE_READ_BUDGET;
-            last.push_str(&cache_ignore_block(
-                db,
-                config,
-                zone,
-                unix_ms(now),
-                deadline,
-            ));
-        }
         last.push_str(LEGEND);
         last.push('\n');
     }

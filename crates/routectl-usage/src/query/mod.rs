@@ -153,7 +153,6 @@ mod credential_source;
 #[macro_use]
 mod aggregate;
 mod cache_decision;
-mod cache_ignore;
 mod cache_lifetimes;
 mod calibration;
 mod capability;
@@ -169,9 +168,6 @@ pub use aggregate::{
     QuotaSnapshot, aggregate, earliest_ts_start, errors_by_class, latest_quota_by_seat,
 };
 pub use cache_decision::{CacheDecisionSummary, cache_decision_summary};
-pub use cache_ignore::{
-    CACHE_IGNORE_LANE_CAP, CacheIgnoreLane, CacheIgnoreLanes, CacheIgnoreRule, cache_ignore_lanes,
-};
 pub use cache_lifetimes::{CacheWriteLifetimes, aggregate_with_cache_lifetimes};
 pub use calibration::{CalibrationSampleRow, read_calibration_samples_since};
 pub use capability::{

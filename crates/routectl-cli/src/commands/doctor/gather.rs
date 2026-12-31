@@ -30,7 +30,6 @@ use crate::server::ledger_reader::{
     BoundaryOutcome, LedgerCapabilityReader, SliceReader, classify_boundary,
 };
 
-use super::cache_section::{gather_cache_ignore, read_budget};
 use super::served::{GatherSources, GatheredLayers, served_layers, setting_of};
 use super::{
     CapabilityInputs, CapabilityMatrixSource, DoctorContext, KnobRow, LEFTOVER_CATALOG_FILES,
@@ -72,8 +71,8 @@ pub(super) async fn gather_context_at(
 /// any upstream dial: `probe_results` is left empty and
 /// [`gather_probe_results`] (the only caller of `CompositeStore`/`probe_all`)
 /// is never reached. Everything else -- the config layer, auth via
-/// `probe_local` (no network, no refresh), secret presence checks, the orphan
-/// scan and the cache-ignore report -- is retained.
+/// `probe_local` (no network, no refresh), secret presence checks and the
+/// orphan scan -- is retained.
 ///
 /// `sources` decides where the config and learned layer come from:
 /// [`GatherSources::Disk`] loads them through [`disk_layers`];
@@ -105,7 +104,6 @@ async fn gather_context_no_network_at(
     credentials: Option<&Path>,
 ) -> DoctorContext {
     let raw_config = std::fs::read_to_string(config_path).ok();
-    let ledger_read_budget = read_budget(&sources);
     let layers = match sources {
         GatherSources::Disk => disk_layers(config_path),
         GatherSources::Served(inputs) => served_layers(inputs),
@@ -121,7 +119,6 @@ async fn gather_context_no_network_at(
         parked_seats,
         unusable_seats,
         prices,
-        usage_db_path,
     } = layers;
 
     let view = derive_effective_view(&config, prices.refreshed(), prices.shipped());
@@ -138,13 +135,6 @@ async fn gather_context_no_network_at(
     let secret_checks = gather_secret_checks(&config, seat_snapshot, now_unix);
     let orphan_secrets = gather_orphan_secrets(&config);
     let orphan_seats = gather_orphan_seats(&config, &seats);
-    let now = time::OffsetDateTime::now_utc();
-    let cache_ignore = gather_cache_ignore(
-        &usage_db_path,
-        &config,
-        ledger_read_budget,
-        crate::local_time::unix_ms(now),
-    );
     let legacy_folders = legacy_dirs
         .iter()
         .map(|legacy| gather_legacy_folder(legacy, config_path))
@@ -166,7 +156,6 @@ async fn gather_context_no_network_at(
         orphan_secrets,
         orphan_seats,
         probe_results: Vec::new(),
-        cache_ignore,
         now_unix,
         login_config: chosen_config_path(config_path).map(Path::to_path_buf),
         binary_version: env!("CARGO_PKG_VERSION"),
@@ -276,7 +265,6 @@ pub(super) fn disk_layers(config_path: &Path) -> GatheredLayers {
         routectl_router::shipped_beta_seed_scope(),
     );
 
-    let usage_db_path = config.usage.db_path.clone();
     GatheredLayers {
         config,
         config_parse_error,
@@ -288,7 +276,6 @@ pub(super) fn disk_layers(config_path: &Path) -> GatheredLayers {
         parked_seats: Vec::new(),
         unusable_seats: Vec::new(),
         prices: PriceSnapshot::pin(&default_price_book()),
-        usage_db_path,
     }
 }
 

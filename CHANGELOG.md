@@ -364,7 +364,7 @@ standalone release tags; their changes are folded into the 0.4.0 and
   "Normally changed before sending" or "May use fallback when requested". It shows only where routectl can tell, and
   `/status/models` carries it as the new cell field `refusal_effect`. A refusal that has expired and that no request
   is testing reads "Due for a re-test" instead, an output limit included.
-  `routectl doctor` without a running daemon says what a start would do. Schema versions: doctor 34, health 10,
+  `routectl doctor` without a running daemon says what a start would do. Schema versions: doctor 35, health 10,
   models 2.
 - **A rate limit that a fallback handled is one INFO line in the log.** When a provider answers 429 and a later
   target serves the request, routectl writes one `fallback to next` line with `status=429` for each refused target,
@@ -605,7 +605,7 @@ standalone release tags; their changes are folded into the 0.4.0 and
   absent, a positive count on a stream's first event still wins over placeholder zeros at its close, and
   prompt totals are unchanged. Rows already in the ledger are not changed. The `cache_auto_outcome` warning
   now fires only on a stated zero: a reply that wrote to the cache and reported no cache read no longer logs
-  that line. The cache-ignore report counts the recorded zeros, so its verdict for a lane can change.
+  that line.
 - **An attempt deadline is now the `timeout` failure class.** A completion or token count that outlives
   `request_timeout_ms`, or a stream with no content within `stream_first_byte_timeout_ms`, logs and records
   `timeout` instead of `network-error`. A completion's same-target retries after a deadline follow
@@ -652,10 +652,8 @@ standalone release tags; their changes are folded into the 0.4.0 and
   reload log line no longer carries `k_gated_emission_before` and `k_gated_emission_after`. For Rust users,
   `routectl_router::CacheConfig::k_gated_emission` is removed.
 - **Breaking for Rust users: the prompt-cache break-even arithmetic is removed.** `routectl_router` no longer
-  exports `GateDecision`, `KeepReason`, `PrefixReductionCandidate`, `break_even_k` or `evaluate`, and
-  `CacheRules` keeps only `ttl_seconds` and `min_prefix_tokens`. `cache_rules` now returns `None` for
-  `openai-compat` and `openai-responses`; the values for `anthropic-api` and `bedrock` are unchanged. No config
-  key, request or report changes.
+  exports `GateDecision`, `KeepReason`, `PrefixReductionCandidate`, `break_even_k`, `evaluate`, `cache_rules` or
+  `CacheRules`. No config key, request or report changes.
 - **routectl no longer keeps a per-session cache-reuse record.** Nothing used it any more. It is not rebuilt from
   the usage database at startup, and the log lines `warmed K-estimator session store from usage ledger`,
   `usage ledger read failed during K-estimator startup warm; leaving store cold` and `K-estimator warm rebuild
@@ -687,12 +685,24 @@ standalone release tags; their changes are folded into the 0.4.0 and
   written yet. This is not a secure erase: old bytes can stay in the file, and existing backups keep the values.
   If you go back to v0.10.0 after the clear has finished, estimates it adds stay after you upgrade again. See
   [Removed trim measurements](docs/CONFIGURATION.md#removed-trim-measurements).
+- **The "markers sent, no cache activity" check is gone, and `cache_hit_observable` has no effect (doctor schema
+  35).** The check could be false, and it advised a change to `cache_capability`. It is gone from three places:
+  - `routectl doctor`, `/status/doctor` and the dashboard's Doctor tab no longer have the `Cache markers` section,
+    and `panels.cache_markers` is absent, not `null`, so a script that reads it must stop expecting it.
+  - `routectl usage --detail` no longer ends with the `cache-ignore:` block.
+  - The log no longer has the lines of the 15-minute check, whose `event` is `cache_markers_without_cache_activity`,
+    `cache_markers_without_cache_activity_cleared` or starts with `cache_ignore_`. Remove any alert on them.
+
+  The `cache_hit_observable` key of `cache_capability` is still accepted and still required in that table, but
+  nothing reads it now. Breaking for Rust users: `routectl_usage` no longer exports `cache_ignore_lanes`,
+  `CacheIgnoreLane`, `CacheIgnoreLanes`, `CacheIgnoreRule` and `CACHE_IGNORE_LANE_CAP`, and `routectl_router` no
+  longer exports `CacheMarkersPanel`. The field `DoctorPanels::cache_markers` is removed, so drop it from any
+  `DoctorPanels` literal.
 - **`routectl doctor` no longer reports a hypothetical trim (doctor schema 33).** The would-trim block is gone
   from the text output, and `panels.would_trim` is gone from `routectl doctor --json` and `/status/doctor`: it
   estimated a trim that was never applied to a request. The key is absent, not `null`, so a script that reads
-  `panels.would_trim` must stop expecting it. One that checks `schema_version` must accept 34, the version this
-  release ships. Every other
-  finding and panel, `panels.cache_markers` included, is unchanged. For Rust users this is a source break:
+  `panels.would_trim` must stop expecting it. One that checks `schema_version` must accept 35, the version this
+  release ships. For Rust users this is a source break:
   `routectl_router::WouldTrimPanel` and the field `DoctorPanels::would_trim` are removed, so drop the field from
   any `DoctorPanels` literal.
 - **A `store` override on an API-key Responses provider no longer takes effect.** Every request to an

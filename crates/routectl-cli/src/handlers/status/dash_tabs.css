@@ -645,39 +645,6 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
-/* The cache-marker counts: a label beside each number, figures right-aligned
-   on one edge, the truncation note under them. */
-.doccache {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-1);
-  min-width: 0;
-}
-.doccache-list {
-  display: grid;
-  grid-template-columns: minmax(0, max-content) max-content;
-  gap: var(--sp-half) var(--sp-3);
-  width: fit-content;
-  max-width: 100%;
-}
-.doccache-label {
-  font-size: var(--fs-small);
-  color: var(--muted);
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.doccache-value {
-  font-family: var(--font-ui);
-  font-size: var(--fs-small);
-  font-variant-numeric: tabular-nums;
-  color: var(--fg);
-  text-align: right;
-}
-.doccache-note {
-  font-size: var(--fs-small);
-  color: var(--faint);
-}
-
 /* ---- narrow viewport (down to 380px) ---- */
 @media (max-width: 640px) {
   .verdict { padding: var(--sp-3) var(--sp-4); gap: var(--sp-3); }

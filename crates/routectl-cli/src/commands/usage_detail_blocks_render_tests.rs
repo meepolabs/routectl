@@ -22,8 +22,7 @@ const UNREPORTED_COLUMNS: [&str; 10] = [
 
 /// Twelve streamed turns, one a second, in the hour before `fixed_now`:
 /// sessions `s-0`/`s-1`/`s-2` on models `m`/`a`/`b`. Every row fills every
-/// advisory column. `s-0` carries the caller's own markers (so its lane is
-/// evaluated by the cache-ignore block), `s-1` an emitted marker and `s-2` the
+/// advisory column. `s-0` carries the caller's own markers, `s-1` an emitted marker and `s-2` the
 /// skip decision only older versions wrote.
 fn seed_dense_detail_ledger(db: &UsageDb) {
     let base = unix_ms(fixed_now()) - 3_600_000;
@@ -157,10 +156,6 @@ fn detail_prints_every_other_block_in_order_over_a_dense_ledger() {
             "cancelled: 0",
             "not sent: 0",
             "walk: request-caused failures=0  |  excluded endpoint=0 model=0 target=0 probe-run=0",
-            "cache-ignore: last 6h, 2026-06-11 08:30 .. 2026-06-11 14:30 (fixed window; window \
-             flags and --since do not apply)",
-            "  provider=paid seat=- model=m kind=anthropic-api verdict=clear evidence=0 active=3 \
-             sessions=1",
         ]
     );
     assert!(!out.contains("withheld"), "{out}");
@@ -195,5 +190,56 @@ fn a_legacy_skip_row_counts_as_a_cache_decision_and_gets_no_section_of_its_own()
     );
     for word in ["suppressed", "below-break-even", "session="] {
         assert!(!out.contains(word), "{word:?} in: {out}");
+    }
+}
+
+/// A multi-window report is its rendered windows and the legend, with and
+/// without `--detail`.
+#[test]
+fn the_output_is_the_window_blocks_and_legend_alone() {
+    // Arrange
+    let (_dir, _path, mut db) = temp_db();
+    seed_dense_detail_ledger(&db);
+    let config = cost_config();
+    let windows = [
+        (WindowFlag::Today, "== today =="),
+        (WindowFlag::ThisWeek, "== this week =="),
+        (WindowFlag::ThisMonth, "== this month =="),
+        (WindowFlag::All, "== all time =="),
+    ];
+    for detail in [false, true] {
+        let mut expected: Vec<String> = windows
+            .iter()
+            .map(|(flag, title)| {
+                let window = ReportWindow {
+                    title: (*title).to_owned(),
+                    bounds: window_bounds(&zone(), *flag, fixed_now()),
+                    now_ms: unix_ms(fixed_now()),
+                };
+                let report =
+                    build_window_report(&mut db, &config, &no_prices(), window, None, detail)
+                        .expect("window report");
+                render_report(&report, &zone())
+            })
+            .collect();
+        if let Some(last) = expected.last_mut() {
+            last.push_str(LEGEND);
+            last.push('\n');
+        }
+        let args = UsageArgs {
+            window: WindowFlag::None,
+            since: None,
+            until: None,
+            by: None,
+            detail,
+            db: None,
+        };
+
+        // Act
+        let out = build_output(&mut db, &config, &no_prices(), &args, &zone(), fixed_now())
+            .expect("usage output builds");
+
+        // Assert
+        assert_eq!(out, expected.join("\n"), "detail={detail}");
     }
 }
