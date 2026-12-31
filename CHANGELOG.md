@@ -800,7 +800,7 @@ standalone release tags; their changes are folded into the 0.4.0 and
 - **`inference_geo` set to `global` no longer fails every request on a Claude subscription login.** The login refuses the
   field whatever its value. routectl now asks once more without it, remembers the refusal, and leaves `global` out of
   later requests there. A refusal never makes routectl remove another value, such as `us`, whether a client or
-  `payload_extras` set it. A target of a format without this field still gets the request without the region. See
+  `payload_extras` set it. A target of a format without this field still gets the request, without the field. See
   "`inference_geo` refused for a subscription login" in `docs/PROVIDER-QUIRKS.md`.
 - **Citations are no longer sent to Chat Completions targets when the client uses another format.** When a conversation
   with cited answers, from Claude or from Bedrock Converse, goes on to such a target, the text is sent as before but

@@ -398,8 +398,9 @@ license.
   consumer shares: `is_responses_family` (family test, never `==`),
   `scheme_of` -> `ReplayScheme` (Codex/Mantle/Gray validator family), and
   `is_replayable(detail, lane)` -> `Replayability` (Carry/Strip/Gray). Also
-  `ANTHROPIC_CLAUDE_V1` and which text of a detail a client is shown, one
-  answer for the renders and the Chat lifts: `shown_reasoning_text`, over
+  `ANTHROPIC_CLAUDE_V1`, `DEEPSEEK_V1`, `VLLM_REASONING_V1` and which text
+  of a detail a client is shown, one answer for the renders and the Chat lifts:
+  `shown_reasoning_text`, over
   `renders_reasoning_format`, `signed_claude_thinking` and
   `is_redacted_claude_thinking`
 - `src/reasoning_ingest.rs` -- `normalize_reasoning_detail_payloads`, the
@@ -689,14 +690,16 @@ license.
   proven reasoning-replay rejection to `FeatureUnsupported{capability:
   "reasoning_replay"}` -- no new variant, `class_token()` vocabulary
   unchanged. Four conjunctive gates: status 400/422, the caller-supplied
-  `ReplayAttempt` reports >= 1 carried gray artifact (the dispatcher's own
-  record of what went on the wire -- unrecoverable from the rejection
-  itself), the provider `kind` is one the matcher has a captured envelope
-  for, and the type/code tokens plus an anchored prefix of the normalized
+  `ReplayAttempt` reports reasoning that could have drawn the rejection (the
+  dispatcher's own record of what went on the wire -- unrecoverable from the
+  rejection itself), the provider `kind` is one the matcher has a captured
+  envelope for, and the type/code tokens plus an anchored prefix of the
+  normalized
   `/error/message` match a proven signature (`PROVEN_REJECTIONS`: a blob
   missing a recognized prefix, and one minted for a different account or
-  provider). The tokens are taken from the
-  canonical `upstream_type`/`upstream_code` when set, falling back to the
+  provider; `replay_rejection_of` -> `ReplayRejection` tells which). The
+  tokens are taken from the canonical `upstream_type`/`upstream_code` when set,
+  falling back to the
   body envelope's own `error.type`/`error.code` -- a provider that
   recognizes a first-party `{"error":{...}}` body carries it RAW and leaves
   the canonical fields empty, so a canonical-only match would be inert on
@@ -1322,8 +1325,8 @@ license.
   `clamp_budget_to_legacy_window` (`build_thinking` is a `cfg(test)` wrapper);
   public `legacy_thinking_budget`
   (the `budget_tokens` the legacy shape composes, read by the router's
-  `thinking.type` repair); `emitted_effort`, the Messages arm of
-  `effort::egress_effort`;
+  `thinking.type` and output limit repairs); `emitted_effort`, the Messages
+  arm of `effort::egress_effort`;
   owns the `max_tokens` fill rule: public
   `egress_fills_max_tokens(EgressKind)` (true for `AnthropicApi`,
   `AnthropicApiMantle`, `BedrockInvoke`; the router stamps it into
@@ -1528,8 +1531,9 @@ license.
   `StreamedToolCallIds` (per-stream synthesis of missing tool-call ids) +
   `StreamedFingerprint` (per-stream dedup of the upstream
   `system_fingerprint` carried on chunk `upstream_meta`) +
-  `take_leading_reasoning` (default dialect: reasoning that shares a chunk with
-  a part of the answer goes out in a chunk before it);
+  `take_leading_reasoning` (reasoning that shares a chunk with a part of the
+  answer goes out in a chunk before it, on the dialects that lift
+  `reasoning_content`, for a Messages or Responses client);
   `mark_reported_usage` stamps `usage_input_source = ExplicitFinal` on any
   chunk whose usage carries a prompt count, and lifts
   `prompt_tokens_details.cache_write_tokens` into `cache_creation_input_tokens`
@@ -1547,7 +1551,7 @@ license.
   table; `HistoryReplay`, the
   history-reasoning step's context (`client_key`: the Chat client's
   reasoning key per message, edit declarations by client message index,
-  whether reasoning was stripped)
+  whether reasoning was stripped, which turns' reasoning moved to a later one)
 - `src/openai_compat/dialects/openai.rs` -- the default dialect:
   `reasoning_effort` param (`none` for a client that turned reasoning off),
   lifts `reasoning_content` / `reasoning` for a Messages or Responses client,
@@ -1564,17 +1568,19 @@ license.
 - `src/openai_compat/dialects/passthrough.rs` -- no-op dialect for unknown
   OpenAI-compat hosts
 - `src/openai_compat/dialects/streamed_reasoning.rs` -- `StreamedReasoning`:
-  what the reasoning lifts of one stream share (next block index and, per
-  choice, the open run, the text shown from one form with how far the host has
-  repeated it in the other, and plain text still owed), and the rule that
-  leaves out a repeat, except in an entry that is not plain text;
-  `unshown_plain` applies it to a whole message
+  the per-choice state the reasoning lifts of one stream share: for a Messages
+  or Responses client, the open run its deltas join, what was shown already and
+  which Claude entries are withheld; `unshown_plain` leaves the same repeats
+  out of a whole message
 - `src/openai_compat/dialects/util.rs` -- helpers shared between dialect impls
-  (lift, strip, preserve, `replay_under_client_keys` (each turn's prior-turn
-  reasoning under the key the Chat client wrote on it; a turn that carried
+  (strip, preserve, `join_split_reasoning` (reasoning a Responses client sent
+  back as a turn of its own goes onto the answer after it),
+  `replay_under_client_keys` (each turn's prior-turn reasoning under the key
+  the Chat client wrote on it; a turn that carried
   both goes out under `reasoning_content` alone), drop_sampling_params,
   think-tag regex, `lift_unshown_reasoning` / `lift_reasoning_runs` (the
-  default dialect's whole and streamed lift), `strip_plain_history_reasoning`
+  whole and streamed lift of the openai, deepseek and vllm dialects),
+  `strip_plain_history_reasoning`
   (assistant turns whose `reasoning_details` are all unsigned text),
   `reasoning_enabled_for_wire` reasoning-signal predicate,
   `insert_reasoning_effort`, the `reasoning_effort` emitter shared by the
@@ -1598,7 +1604,8 @@ license.
   requests (counted via `ContentDropTally`), removes a system turn left
   empty (`assistant_turns` / `remove_emptied_turns` do the same, after the
   reasoning step, for an assistant turn from another dialect with nothing
-  left to read), and strips Anthropic-only per-block `cache_control`; on a
+  left to read), and strips Anthropic-only per-block `cache_control` and, from
+  another dialect's text parts, `citations` (`strip_citations`, counted); on a
   `role: "tool"` turn a block holding inline media outside a media slot
   becomes the shared media placeholder text (`omit_tool_turn_media`, counted)
 - `src/openai_compat/wire_lift/thinking.rs` -- assistant
@@ -1750,7 +1757,7 @@ license.
   typed `input_image` item, and no base64 payload rides in a text field
 - `src/openai_responses/messages.rs` -- canonical `messages[]` -> Responses
   `input[]` (Message/Reasoning/FunctionCall/FunctionCallOutput items); gates
-  reasoning replay per target lane (family recognition + carry/strip/gray);
+  reasoning replay per target lane through core's `replayed_reasoning.rs`;
   restores a reasoning artifact's id and scheme from a self-describing
   envelope on a `redacted_thinking` blob, re-gating the client-controlled
   claim through the same replay ladder; enforces the empty-item floor
@@ -2085,7 +2092,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 ### bedrock/converse
 
 - `src/bedrock/converse/mod.rs` -- groups Converse adapter (vendor-neutral
-  envelope)
+  envelope); `normalize_reply`: a whole reply for the client that sent the
+  request, its lost citations counted
 - `src/bedrock/converse/types.rs` -- request wire types (`ConverseRequest`,
   AWS-shape content blocks, `ToolConfig`, `InferenceConfig`,
   `ConverseDocument` with its optional `citations` /
@@ -2146,11 +2154,14 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `LOCATION_KINDS` is the table of location kinds; `count_lost` counts a reply
   that lost some
 - `src/bedrock/converse/response.rs` -- Converse response body -> canonical
-  (content walk, stopReason map, cacheDetails -> cache_creation, each `ttl`
+  (content walk; `translate_for` the client, which decides whether citations
+  are kept and text blocks stay apart; stopReason map, cacheDetails ->
+  cache_creation, each `ttl`
   parsed by the core duration grammar; an unparseable one stays unknown
   lifetime inside the write total)
 - `src/bedrock/converse/eventstream.rs` -- ConverseStream binary-frame
-  decoder; per-block-index state map; terminal frame `messageStop`; the
+  decoder; per-block-index state map; a Messages client's text block bounds and
+  citations as opaque events; terminal frame `messageStop`; the
   `metadata` usage chunk stamps `usage_input_source = ExplicitFinal` and
   `usage_from_vendor_endpoint`
 
@@ -3166,7 +3177,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `capability_rebuild` stamps) and
   `rebuild_learned_from_ledger` (the boot warm-rebuild seam: delegates to
   `capability_rebuild::rebuild_capabilities_into` over the PRIVATE learned
-  registry so it stays encapsulated, then calls the private
+  registry so it stays encapsulated, moves the entries onto this process's
+  clock (`settle_replayed_times`), then calls the private
   `seed_field_canaries_from_ledger`, which reads
   `LearnedCapabilityRegistry::field_seed_snapshot` for every resident
   `field:` entry the replay just produced, resolves each one's provider kind
@@ -3366,32 +3378,20 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `context` / `mode` that a non-Responses egress drops -- target-accurate,
   deduped by a stack-local `reasoning_drop_warned` flag above the walk's
   chain loop
-- `src/router/replay_repair.rs` -- the router-side reasoning-replay carry
-  admission + strip-repair settlement the dispatch arm drives:
-  `ReplayCarryPlan` / `plan_replay_carry` decide carry-once vs proactive
-  strip against the `learned_replay` registry, and the plan settles the
-  two-phase learn (`commit` on stripped-repair success, `settle_success` ->
-  clear-on-carried-success returning the `CapabilityClearedEvent` rows for
-  `DispatchMeta.cleared_capabilities`, unsettled `Drop` on an unrelated error)
-  and records each repair in `DispatchMeta.replay_degradations` through
-  `record_replay_repair` -> `ReplayRepairHandle`, settled by
-  `settle_replay_repair`, and reported by `emit_replay_degradation` (one WARN
-  per recorded repair, called from `dispatch_loop::finish_dispatch`); owns
-  `replay_rejection_body_free` (the body-free
-  rebuild of a classified replay rejection, shared by the walks and the
-  learner) and
-  `strip_replay_artifacts_recalibrating`, THE dispatch-path strip entry point,
-  which re-stamps `DispatchMeta.calib_estimated_tokens` whenever a strip
-  actually shrank the payload. The raw lane-directional strip it wraps is
-  PRIVATE to this module: it drops the assistant-turn `reasoning_details`
-  whose `is_replayable(scheme_of(detail.format), lane)` is `Strip` or `Gray`
-  (the repair variant carries no unproven artifact) while keeping
-  proven-portable `Carry` details and the legacy plaintext `reasoning` text,
-  mutating through the `Arc::make_mut` copy-on-write seam behind a read-only
-  pre-scan so a no-op never clones and the rest of the request stays
-  byte-identical (prompt-cache affinity). Private so no dispatch call site can
-  strip without the re-stamp; its direct behavior coverage lives in
-  `src/router/replay_strip_tests.rs`
+- `src/router/replay_repair.rs` -- the reasoning-replay carry admission and
+  strip repair the dispatch arm drives: `plan_replay_carry` reads the history
+  in one walk into a `ReplayCarryPlan` (carry, or strip ahead when
+  `learned_replay` does not admit the carry); `ReplayCarryPlan::strip` takes out what a
+  `ReplayRejection` refused: the artifacts the lane does not read, or, when
+  another account made it, all reasoning the lane is sent, which teaches
+  nothing; `commit` / `settle_success` settle the guards. Also the
+  `DispatchMeta.replay_degradations` records (`record_replay_repair`,
+  `settle_replay_repair`, `emit_replay_degradation`),
+  `replay_rejection_body_free` (the rejection without its upstream body) and
+  `restamp_calibration_estimate`, which both strips
+  (`strip_replay_artifacts_recalibrating`,
+  `strip_sent_reasoning_recalibrating`) run; the raw strip is private, its
+  tests in `src/router/replay_strip_tests.rs`
 - `src/router/field_repair.rs` -- the reactive L0 envelope-field repair the
   dispatch walk drives on all three surfaces, and the counterpart of `replay_repair` for the
   field kind. Owns `FIELD_REPAIRS`, the CLOSED path-to-surface table (seventeen
@@ -3429,7 +3429,11 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   pre-flight gates an application of that row must clear, and whether a free
   token count can re-check it). `RAISED_FIELDS` is the separate list of rows
   that are only raised and hold no verdict: `thinking.enabled.budget_tokens`,
-  a `Raise` over `FieldSurface::ThinkingBudget`. The taxonomy is
+  a `Raise` over `FieldSurface::ThinkingBudget`. A budget the
+  `thinking.type` rewrite composed
+  (`routectl_internal.thinking_budget_composed`)
+  is composed anew when `FieldSurface::clamp_to` lowers the output limit; a
+  client's own stays as sent. The taxonomy is
   TRANSFORM-KEYED: a row
   STATES its class (`Envelope` / `PrefixImpacting`, plus `required_quorum` and
   `requires_target_opt_in`), so nothing infers a cost from a path string and a
@@ -3605,7 +3609,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `MemberOwner` says whose it is), declares the Remove on a fidelity
   lane, and holds a `MemberStep` that commits
   `field:<path>` on a repaired success or once a different carried field is
-  refused; `carries_member`, `carries_unmodeled_members`;
+  refused; `carries_member`, `carries_unmodeled_members`; `is_chosen_region`:
+  an `inference_geo` other than `global`, which no repair, pre-flight or undo
+  removes;
   `states_client_choice` / `member_drop_loses_choice` tell whether a drop loses
   the client's request for one tool call at a time, for the repair and pre-flight
 - `src/router/field_repair_effort.rs` -- child module of `field_repair`: the
@@ -4134,8 +4140,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   repair, none of which costs an optional web search
 - `src/router/learn_settle.rs` -- child module of `learn_engine.rs`: how
   `AttemptLearning` settles each carry on success. Replay: a stripped repair
-  commits the negative and reports `learned` only when the commit stored a
-  row, an outright carried success clears it; on the
+  commits the negative of each pair the plan still holds and reports `learned`
+  only when the commit stored a row, an outright carried success clears it; on
+  the
   `CountTokens` surface the plan is dropped (slots released, nothing
   committed or cleared) and the degradation reports `repair_succeeded`
   without `learned`, as after a repair on a local target. Field: a repaired success commits, an unrepaired one
@@ -4188,7 +4195,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   the closed `revert` (placed cache markers removed; every other site
   declined) with its postcondition (the request slot equals what was sent and,
   undone, equals the client's wire value), `undo_setting` (a config value the
-  learners left, restored to the client's value or removed; compared with the
+  learners left, restored to the client's value or removed, unless it is a
+  chosen region; compared with the
   client's wire value only for a client of the same format), `TargetRevert`
   (one edit and each config setting once per target, draws the request's
   `RepairBudget` last, and un-declares exactly one occurrence of the undone
@@ -4286,6 +4294,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   (`unknown_thinking_variant`); the bare adaptive-thinking refusal localizes
   through `bare_adaptive_unsupported`; the direct Chat arm also reads two exact
   prose refusals of `parallel_tool_calls` (`refused_parallel_tool_calls`);
+  `unsupported_region`, the exact Messages refusal of `inference_geo`;
   `unsupported_parameter`, OpenAI's exact templates that refuse a named
   parameter (`Unsupported parameter`, `Unknown parameter` and an older one); the
   whole-message readers of a named minimum or range (`output_minimum`,
@@ -4830,8 +4839,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   no closed row names resolves to a carried-member Envelope drop; where its
   verdict acts, `plan_one_member` clears the envelope gates and removes
   the member at that exact position through the repair arm's own removal,
-  declares the Remove on a fidelity lane, and records `member_path`. Never
-  canaried.
+  declares the Remove on a fidelity lane, and records `member_path`. A chosen
+  region (`is_chosen_region`) is left in. Never canaried.
 - `src/router/field_preflight_provenance_tests.rs` -- `include!`d fragment of
   `field_preflight_tests.rs`: the authorization-provenance record. Plants a
   verdict whose provenance is DISTINGUISHABLE on every axis the record reports
@@ -5796,7 +5805,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   (under `ClaimRelease::Held(id)` a reject or release acts only while that claim
   holds the slot). `replay_refused_recheck` applies the same backoff on
   ledger replay, but only to a row later than the entry's `last_seen`; any
-  other counts the observation alone.
+  other counts the observation alone. `settle_replayed_times` moves entries
+  replayed on a clock that runs ahead onto the process's own.
   `snapshot`/`export`/`import`/`clear` surface and seed the registry; a
   1024-entry cap evicts the oldest `last_seen` first, after a per-(lane, kind)
   beta-flag bound (`MAX_BETA_ENTRIES_PER_LANE` = 32) that evicts only that
@@ -6219,8 +6229,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `src/capability_rebuild.rs` -- boot warm-rebuild of the learned registry
   from the persisted capability-event ledger. Owns the `CapabilityLedgerReader`
   dependency-inversion trait
-  (`tombstone` + `read_events`, the concrete reader lives in the binary that
-  bridges the usage crate), the router-side `CapabilityEventRow`
+  (`tombstone` + `read_events` + `clock_lead`, the concrete reader lives in the
+  binary that bridges the usage crate), the router-side `CapabilityEventRow`
   (`#[non_exhaustive]`, built through `new`, carrying `observed_at: Instant`
   plus the RAW persisted verdict/phase/source/tier/evidence-class tokens so
   replay parses them open-set-tolerant), the `ReplayTombstone` boundary
@@ -7621,10 +7631,12 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   map, row cap, or lane-key contract. Owns the concrete
   `LedgerCapabilityReader` (`CapabilityLedgerReader` impl: per-call read-only
   open, `now`/`now_ms` clock anchors captured once so every mapped row shares
-  one basis, `loaded_rows` count), the wall-clock-to-`Instant` `map_instant`
-  (age clamped to zero so a future-dated row lands at `now`, `checked_sub`
-  clamp so an ancient row never underflows), the `REBUILD_ROW_LIMIT` = 5000
-  read cap, and `epoch_ms_now` (shared with the boot boundary writes).
+  one basis, `loaded_rows` count), the wall-clock-to-`Instant` `map_instant`,
+  `clock_lead` (how far `now` runs ahead of the process's clock where an
+  `Instant` cannot reach back to the epoch, so each row keeps its age; undone by
+  `settle_replayed_times` in the router's `src/learned_capability.rs`), the
+  `REBUILD_ROW_LIMIT` = 5000 read cap, and `epoch_ms_now` (shared with the boot
+  boundary writes).
   `classify_boundary(db_path, catalog_version, overlay_revision) ->
   BoundaryOutcome` resolves the tombstone boundary read-only and PURELY -- no
   logging, no writes -- into `Replay | Cold | NoTombstone |
