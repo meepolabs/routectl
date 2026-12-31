@@ -1593,8 +1593,9 @@ impl ProviderEntry {
 
     /// Redact every credential-bearing value in this entry, in place, so the
     /// entry is safe to serialize into diagnostics: a credential or
-    /// account-id reference that is not an `env://` / `file://` / `oauth://`
-    /// pointer, an AWS form or `forwarded` becomes a sentinel, every
+    /// account-id reference that is not an `env://` / `file://` pointer, an
+    /// `oauth://` pointer to a known login provider, an AWS form or
+    /// `forwarded` becomes a sentinel, every
     /// `header_extras` value and every string leaf of `payload_extras`
     /// becomes `[REDACTED]`, and `base_url` is reduced to its origin.
     ///
@@ -1690,11 +1691,11 @@ fn redact_credential(credential: &str) -> String {
 /// What a redacted credential-bearing value prints as.
 const REDACTED: &str = "[REDACTED]";
 
-/// A secret ref as it may be displayed: a `file://` or `oauth://` pointer and
-/// an empty slot print as written; an `env://` pointer prints per
-/// [`routectl_auth::secret_uri_for_display`]; a `literal:` value keeps only
-/// its scheme; anything else (a bare value is most likely a pasted key) is
-/// withheld whole.
+/// A secret ref as it may be displayed: a `file://` pointer, an `oauth://`
+/// pointer to a known login provider and an empty slot print as written; an
+/// `env://` pointer prints per [`routectl_auth::secret_uri_for_display`]; any
+/// other `oauth://` text and a `literal:` value keep only their scheme;
+/// anything else (a bare value is most likely a pasted key) is withheld whole.
 fn redact_literal_secret(uri: &str) -> String {
     if uri.is_empty() {
         return String::new();
@@ -1703,13 +1704,25 @@ fn redact_literal_secret(uri: &str) -> String {
         Some(routectl_auth::SecretScheme::Env) => {
             routectl_auth::secret_uri_for_display(uri).into_owned()
         }
-        Some(routectl_auth::SecretScheme::File | routectl_auth::SecretScheme::OAuth) => {
-            uri.to_string()
+        Some(routectl_auth::SecretScheme::File) => uri.to_string(),
+        Some(routectl_auth::SecretScheme::OAuth) if names_known_login(uri) => uri.to_string(),
+        Some(scheme @ routectl_auth::SecretScheme::OAuth) => {
+            format!("{}{REDACTED}", scheme.as_prefix())
         }
         Some(routectl_auth::SecretScheme::Literal) if uri == "literal:" => uri.to_string(),
         Some(routectl_auth::SecretScheme::Literal) => format!("literal:{REDACTED}"),
         _ => REDACTED.to_string(),
     }
+}
+
+/// Whether `uri` parses as an `oauth://` reference to a login provider this
+/// build knows.
+fn names_known_login(uri: &str) -> bool {
+    matches!(
+        routectl_auth::SecretRef::parse(uri),
+        Ok(routectl_auth::SecretRef::OAuth { provider, .. })
+            if routectl_auth::oauth::is_known_provider(&provider)
+    )
 }
 
 /// Replace every header value with the sentinel (names stay) and every

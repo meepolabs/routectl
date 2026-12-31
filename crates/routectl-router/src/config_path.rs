@@ -104,6 +104,39 @@ fn config_schema() -> &'static Value {
     })
 }
 
+/// Whether `key` is exactly the name of a field of some fixed config table.
+pub fn is_config_field_name(key: &str) -> bool {
+    has_property(config_schema(), key)
+}
+
+/// How many leading `segments` name fields of fixed config tables, each at
+/// its own place. Stops at the first name a map takes, whatever its text.
+pub fn fixed_prefix_len(segments: &[&str]) -> usize {
+    let schema = config_schema();
+    let mut node = schema;
+    for (depth, segment) in segments.iter().enumerate() {
+        let field = object_variants(schema, deref(schema, node))
+            .into_iter()
+            .find_map(|table| table.get("properties")?.get(segment));
+        match field {
+            Some(child) => node = child,
+            None => return depth,
+        }
+    }
+    segments.len()
+}
+
+fn has_property(node: &Value, key: &str) -> bool {
+    match node {
+        Value::Object(map) => {
+            map.get("properties").is_some_and(|p| p.get(key).is_some())
+                || map.values().any(|child| has_property(child, key))
+        }
+        Value::Array(items) => items.iter().any(|item| has_property(item, key)),
+        _ => false,
+    }
+}
+
 /// Validates a dotted config path against the `Config` schema.
 ///
 /// On success returns the leaf shape (scalar vs table). On failure returns

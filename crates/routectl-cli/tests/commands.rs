@@ -1772,6 +1772,139 @@ fn config_check_and_show_print_a_conforming_env_name() {
     }
 }
 
+/// `routectl config show <extra>` over a config holding `text`, as
+/// (exit code, stdout, stderr).
+fn config_show(text: &str, extra: &[&str]) -> (i32, String, String) {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("config.toml");
+    std::fs::write(&path, text).expect("write config");
+    let mut args = vec!["--config", path.to_str().unwrap(), "config", "show"];
+    args.extend(extra);
+    run_routectl_with_xdg(tmp.path(), &args)
+}
+
+#[test]
+fn config_show_prints_an_oauth_ref_only_when_it_names_a_known_login() {
+    const PLANTED: &str = "sk-live-FAKE42";
+    let config = |account: &str, token: &str| {
+        format!(
+            "version = {}\n[server.auth]\ntokens = [\"{token}\"]\n\
+             [providers.c]\nformat = \"openai-responses\"\n\
+             base_url = \"https://chatgpt.com/backend-api/codex\"\n\
+             credential = \"oauth://codex\"\nauth = \"bearer\"\n\
+             account_id_ref = \"{account}\"\n\
+             [models.m]\nprovider = \"c\"\nupstream = \"u\"\n",
+            routectl_router::CURRENT_CONFIG_VERSION
+        )
+    };
+    let good = "oauth://codex#work";
+
+    for malformed in [format!("oauth://{PLANTED}#"), format!("oauth://#{PLANTED}")] {
+        for (slot, text) in [
+            ("account_id_ref", config(&malformed, good)),
+            ("listener token", config(good, &malformed)),
+        ] {
+            for (extra, copies) in [(&[][..], 1), (&["--effective"][..], 2)] {
+                let (code, stdout, stderr) = config_show(&text, extra);
+
+                let row = format!("{slot} `{malformed}` {extra:?}: {stdout} / {stderr}");
+                assert_eq!(code, 0, "{row}");
+                assert!(!format!("{stdout}{stderr}").contains(PLANTED), "{row}");
+                assert_eq!(
+                    stdout.matches("oauth://[REDACTED]").count(),
+                    copies,
+                    "{row}"
+                );
+                assert_eq!(stdout.matches(good).count(), copies, "{row}");
+            }
+        }
+    }
+}
+
+#[test]
+fn config_show_names_the_key_of_a_wrong_type_line_only_when_it_is_showable() {
+    let withheld_in = |table: &str| {
+        format!(
+            "value rejected (type/value mismatch) in table `{table}`; the key is not shown, in \
+             case it is a secret"
+        )
+    };
+    let in_providers = withheld_in("providers");
+    let in_models = withheld_in("models");
+    let in_aliases = withheld_in("aliases");
+    let rows = [
+        ("[providers]\nsk-live-FAKE42 = 5\n", in_providers.as_str()),
+        ("[aliases]\nsk-live-FAKE42 = 5\n", in_aliases.as_str()),
+        ("[aliases]\nclaude-opus-5-5 = 5\n", in_aliases.as_str()),
+        (
+            "[aliases]\nheavy = 5\n",
+            "value rejected for field `heavy` (type/value mismatch)",
+        ),
+        (
+            "[models]\nsk-live-FAKE42.context_window = \"x\"\n",
+            in_models.as_str(),
+        ),
+        (
+            "[models.claude-opus-5-5]\ncontext_window = \"x\"\n",
+            "value rejected for field `context_window` (type/value mismatch)",
+        ),
+        (
+            "[models.\"sk.live-FAKE42\"]\n\"context_window\" = \"x\"\n",
+            in_models.as_str(),
+        ),
+        (
+            "server.auth.tokens = [\n  5, # sk-live-FAKE42\n]\n",
+            "value rejected (type/value mismatch) in table `server.auth`",
+        ),
+        (
+            "\n[[models.sk-live-FAKE42]]\nprovider = \"p\"\n",
+            "value rejected (type/value mismatch) in table `models`",
+        ),
+        (
+            "\n[[aliases]]\nsk-live-FAKE42 = 5\n",
+            "value rejected (type/value mismatch)",
+        ),
+        (
+            "[providers.sk-live-FAKE42]\nformat = 5\n",
+            "value rejected for field `format` (type/value mismatch)",
+        ),
+        (
+            "[providers]\nsk-live-FAKE42.format = 5\n",
+            in_providers.as_str(),
+        ),
+        (
+            "\n\"server\" = \"sk-live-FAKE42\"\n",
+            "value rejected (type/value mismatch); the key is not shown, in case it is a secret",
+        ),
+        (
+            "[retry]\nmax_attempts = \"x\"\n",
+            "value rejected for field `max_attempts` (type/value mismatch)",
+        ),
+        (
+            "[retry.classes]\nserver-error = \"x\"\n",
+            "value rejected for field `server-error` (type/value mismatch)",
+        ),
+    ];
+
+    for (line, expected) in rows {
+        let text = format!(
+            "version = {}\n{line}",
+            routectl_router::CURRENT_CONFIG_VERSION
+        );
+        let (code, stdout, stderr) = config_show(&text, &[]);
+
+        assert_eq!(code, 1, "{line}: {stdout} / {stderr}");
+        assert!(stderr.contains("at line 3, column "), "{line}: {stderr}");
+        assert_eq!(stderr.lines().last(), Some(expected), "{line}: {stderr}");
+        for name in ["FAKE42", "claude-opus-5-5"] {
+            assert!(
+                !format!("{stdout}{stderr}").contains(name),
+                "{line}: {stdout} / {stderr}"
+            );
+        }
+    }
+}
+
 // -- `config check`'s informational OAuth seat-pool block. Spawned through
 // the real binary so the assertions cover what an operator actually reads,
 // including the exit code the block must never move.

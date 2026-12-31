@@ -11,6 +11,7 @@
 //! config surface names a class, not a specific upstream capability.
 
 use routectl_core::failure_class::FailureClass;
+use serde::de::value::{Error as ValueError, StrDeserializer};
 use serde::{Deserialize, Serialize};
 
 use crate::config::RetryPolicy;
@@ -47,6 +48,11 @@ pub enum ConfigFailureClass {
 }
 
 impl ConfigFailureClass {
+    /// Whether `key` is exactly the config name of a class.
+    pub(crate) fn is_config_name(key: &str) -> bool {
+        Self::deserialize(StrDeserializer::<ValueError>::new(key)).is_ok()
+    }
+
     /// Map this config-facing class to the canonical [`FailureClass`].
     /// `FeatureUnsupported` carries an empty `capability`: the config surface
     /// names a class, never an upstream capability.

@@ -887,8 +887,9 @@ async fn reduction_flip_is_stamped_on_the_reload_success_log() {
 #[serial_test::serial]
 fn a_reload_carrying_the_retired_cache_key_is_declined_by_name() {
     for value in ["true", "false", "\"x\""] {
-        let ((), events) =
-            routectl_testkit::block_on_with_capture(reload_the_retired_cache_key(value));
+        let ((), events) = routectl_testkit::block_on_with_capture(reload_a_refused_file(format!(
+            "[cache]\nk_gated_emission = {value}\n"
+        )));
 
         let declined = events
             .iter()
@@ -911,17 +912,47 @@ fn a_reload_carrying_the_retired_cache_key_is_declined_by_name() {
     }
 }
 
-/// Reloads onto a file setting the retired cache key to `value`; the caller
+/// A value of the wrong type under a key that may not be shown: the WARN reads
+/// as the terminal does, its position and its message counted as one reason
+/// each, and no field of it holds the key.
+#[test]
+#[serial_test::serial]
+fn a_reload_declined_for_a_wrong_alias_value_names_the_table_and_not_the_key() {
+    const KEY: &str = "sk-live-FAKE42";
+    let table = format!("[aliases]\n{KEY} = 5\n");
+
+    let ((), events) = routectl_testkit::block_on_with_capture(reload_a_refused_file(table));
+
+    let declined: Vec<_> = events
+        .iter()
+        .filter(|e| e.message == "config reload failed; keeping previous config")
+        .collect();
+    assert_eq!(declined.len(), 1, "one decline is logged: {events:?}");
+    assert_eq!(declined[0].level, tracing::Level::WARN);
+    assert_eq!(
+        (declined[0].field("error"), declined[0].field("reasons")),
+        (
+            Some(
+                "TOML parse error at line 7, column 18; value rejected (type/value mismatch) in \
+                 table `aliases`; the key is not shown, in case it is a secret"
+            ),
+            Some("2")
+        )
+    );
+    assert!(!format!("{:?}", declined[0]).contains(KEY));
+}
+
+/// Reloads onto a file holding `table`, which the loader refuses; the caller
 /// asserts the line the loader logged from the blocking pool.
 #[cfg(test)]
-async fn reload_the_retired_cache_key(value: &str) {
+async fn reload_a_refused_file(table: String) {
     // Arrange
     let dir = tempfile::tempdir().unwrap();
     let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", dir.path());
     let cfg_path = dir.path().join("config.toml");
     let text = format!(
         "version = {CURRENT_CONFIG_VERSION}\n[server]\nhost = \"127.0.0.1\"\nport = 0\n\n\
-         [cache]\nk_gated_emission = {value}\n"
+         {table}"
     );
     std::fs::write(&cfg_path, &text).unwrap();
     let secrets: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());
@@ -950,16 +981,16 @@ async fn reload_the_retired_cache_key(value: &str) {
     assert_eq!(
         result.err(),
         Some(ReloadFailure::ConfigLoadFailed),
-        "{value}"
+        "{table}"
     );
     assert!(
         Arc::ptr_eq(&router_before, &swap.load_full()),
-        "{value}: the prior router must stay installed"
+        "{table}: the prior router must stay installed"
     );
     assert_eq!(
         std::fs::read_to_string(&cfg_path).unwrap(),
         text,
-        "{value}: the file must be unchanged"
+        "{table}: the file must be unchanged"
     );
     drop(usage);
     drain_usage_writer_strict(writer).await;

@@ -2,7 +2,7 @@
 use super::Cloud;
 #[cfg(any(feature = "bedrock", feature = "gemini"))]
 use super::{Auth, Format};
-use super::{CacheCapability, Config, ProviderEntry, ReductionConfig};
+use super::{CacheCapability, Config, ProviderEntry, ReductionConfig, ServerAuth};
 
 #[test]
 #[should_panic(expected = "with_anthropic_version")]
@@ -1340,5 +1340,49 @@ fn redact_secrets_withholds_a_ref_off_the_pointer_schemes() {
         entry.redact_secrets();
 
         assert_eq!(entry.secret_uris(), vec![expected], "row `{name}`");
+    }
+}
+
+/// The `oauth://` row of [`redact_secrets_withholds_a_ref_off_the_pointer_schemes`]
+/// for every slot that holds a reference: it prints as written only when it
+/// parses and names a known login provider.
+#[test]
+fn redact_secrets_shows_an_oauth_ref_only_when_it_names_a_known_login() {
+    let mut rows: Vec<(String, String)> = [
+        "oauth://sk-live-FAKE#",
+        "oauth://#sk-live-FAKE",
+        "oauth://sk-live-FAKE",
+        "oauth://sk-live-FAKE#work",
+        "oauth://codex#",
+        "oauth://codex# ",
+        "oauth://Codex",
+        "oauth://",
+    ]
+    .into_iter()
+    .map(|withheld| (withheld.to_string(), "oauth://[REDACTED]".to_string()))
+    .collect();
+    for id in routectl_auth::oauth::known_provider_ids() {
+        for shown in [format!("oauth://{id}"), format!("oauth://{id}#seat-b")] {
+            rows.push((shown.clone(), shown));
+        }
+    }
+
+    for (reference, expected) in rows {
+        let mut entry = ProviderEntry::openai_compat("https://example.com/v1", &reference)
+            .with_account_id_ref(&reference);
+        let mut auth = ServerAuth {
+            tokens: vec![reference.clone()],
+        };
+
+        entry.redact_secrets();
+        auth.redact_secrets();
+
+        assert_eq!(entry.credential, expected, "credential `{reference}`");
+        assert_eq!(
+            entry.account_id_ref.as_deref(),
+            Some(expected.as_str()),
+            "account_id_ref `{reference}`"
+        );
+        assert_eq!(auth.tokens, [expected], "listener token `{reference}`");
     }
 }

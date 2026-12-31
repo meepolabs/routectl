@@ -2411,11 +2411,17 @@ validation) is `config reload failed; keeping previous config` on target
 `routectl_cli::server::config_load`, with the redacted loader error in
 `error` on one line: a refusal naming several keys joins them with `"; "`,
 and `reasons` counts them. `serve` at cold start prints the same refusal
-to stderr one reason per line.
+to stderr one reason per line. A value of the wrong type reads the same here
+as in the terminal: its position, then a message with the key, or with the
+table when the key is not shown (see
+[Unknown keys](CONFIGURATION.md#unknown-keys)). Position and message are
+joined the same way, so `reasons` is 2 for that one error.
 
 ```
 config reload failed; keeping previous config path=... \
   error=`models.gpt.effort_levels` is retired: ...; delete it; `models.gpt.max_thinking_budget` is retired: ...; delete it reasons=2
+config reload failed; keeping previous config path=... \
+  error=TOML parse error at line 7, column 18; value rejected (type/value mismatch) in table `aliases`; the key is not shown, in case it is a secret reasons=2
 ```
 
 A credentials reload that rebuilds the router logs `credentials reload

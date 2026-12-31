@@ -20,26 +20,53 @@
 //!
 //! An unknown key also gains a line naming it and its table, because the
 //! caret of a `[providers.X]` refusal points at the table header, not the
-//! key. That line never holds a value, and withholds a key name that is not
-//! shaped like a schema key: a secret can sit in key position.
+//! key. That line never holds a value, and withholds a key name
+//! [`is_showable_key`] refuses: a secret can sit in key position.
+//!
+//! A value of the wrong type or shape gains a line naming the fixed table it
+//! stands in, and no name the operator chose.
 
+use crate::class_policy::ConfigFailureClass;
 use crate::config::{Config, shown_key_path};
+use crate::config_path::{fixed_prefix_len, is_config_field_name};
 
 /// Minimum `jaro_winkler` similarity for a candidate to be offered as a
 /// suggestion. Below this, the token is treated as too far from every
 /// known field/variant to guess at, and no suggestion is appended.
 const SUGGESTION_THRESHOLD: f64 = 0.7;
 
-/// Longest key name [`is_showable_key`] accepts.
+/// Longest key name [`is_showable_key`] accepts by its shape.
 const MAX_SHOWN_KEY_CHARS: usize = 40;
 
 /// Shown in place of a key name [`is_showable_key`] refuses.
 pub const WITHHELD_KEY: &str = "(name withheld)";
 
-/// Whether an unknown key's name may be printed: only lower-case ASCII
-/// letters and `_`, at most 40 of them. A token with a
-/// digit, a capital, a hyphen or any other character fails.
+/// Starts the line that names, in backticks, the table of a rejected value.
+pub const REJECTED_VALUE_TABLE: &str = "the rejected value is in table ";
+
+/// Whether `clause` is the parser's report of a value whose type or shape no
+/// field accepts.
+pub fn is_rejected_value(clause: &str) -> bool {
+    clause.starts_with("invalid type: ")
+        || clause.starts_with("invalid value: ")
+        || clause == "wanted string or table"
+        || clause
+            .strip_prefix("data did not match any variant of untagged enum ")
+            .is_some_and(|name| {
+                !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            })
+}
+
+/// Whether the name of a key in a config error may be printed: it is made of
+/// at most 40 lower-case ASCII letters and `_`, or it is exactly a name the
+/// config itself defines (a field of a fixed table, a `[retry.classes]`
+/// class). Any other name with a digit, a capital, a hyphen or another
+/// character fails. Judges one key segment, not a dotted path.
 pub fn is_showable_key(key: &str) -> bool {
+    has_field_shape(key) || is_config_field_name(key) || ConfigFailureClass::is_config_name(key)
+}
+
+fn has_field_shape(key: &str) -> bool {
     !key.is_empty()
         && key.len() <= MAX_SHOWN_KEY_CHARS
         && key.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
@@ -57,12 +84,13 @@ pub fn parse_config(text: &str) -> Result<Config, String> {
 /// Render `err` and, when its message is serde's "unknown field" or
 /// "unknown variant" shape with a candidate list, append a
 /// `did you mean `Y`?` line naming the closest candidate, after a line naming
-/// the key and its table when the token is a key of `text`. Returns the
-/// original `Display` string unchanged when neither line applies.
+/// the key and its table when the token is a key of `text`. A rejected value
+/// gains the line naming its table. Returns the original `Display` string
+/// unchanged when no line applies.
 fn enhance_unknown_field_error(err: &toml::de::Error, text: &str) -> String {
     let mut display = err.to_string();
     let suggestion = closest_candidate(&display);
-    if let Some(line) = unknown_key_line(err, text) {
+    if let Some(line) = unknown_key_line(err, text).or_else(|| rejected_value_table_line(err)) {
         display = format!("{}\n{line}", display.trim_end());
     }
     if let Some(best) = suggestion {
@@ -100,7 +128,21 @@ fn unknown_key_line(err: &toml::de::Error, text: &str) -> Option<String> {
     })
 }
 
-/// The dotted path of the table `err` was raised in, empty at the top level.
+/// [`REJECTED_VALUE_TABLE`] and the leading fixed part of the table that holds
+/// the value `err` rejects. `None` for any other error and for a value at the
+/// top level.
+fn rejected_value_table_line(err: &toml::de::Error) -> Option<String> {
+    if !is_rejected_value(err.message()) {
+        return None;
+    }
+    let path = joined_key_path(err);
+    let (table, _key) = path.rsplit_once('.')?;
+    let segments: Vec<&str> = table.split('.').collect();
+    let fixed = &segments[..fixed_prefix_len(&segments)];
+    (!fixed.is_empty()).then(|| format!("{REJECTED_VALUE_TABLE}`{}`", fixed.join(".")))
+}
+
+/// The dotted path `err` was raised at, empty at the top level.
 /// `toml` renders that path only on an error detached from its input.
 fn joined_key_path(err: &toml::de::Error) -> String {
     let mut detached = err.clone();

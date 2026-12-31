@@ -582,11 +582,26 @@ unknown key `max_atempts` in `[retry]`
 ```
 
 The key is shown only when it is made of lower-case letters and `_` and is
-at most 40 characters long. Any other key reads
-`unknown key (name withheld)`, still with its table and line number, because
-it could be a secret pasted in the wrong place. An entry name in the table
-path that is not a bare key is shown as `<quoted name>`, as in
+at most 40 characters long, or when it is exactly a name the config defines
+elsewhere, such as `cache_write_5m_per_mtok` or `server-error`. Any other key
+reads `unknown key (name withheld)`, still with its table and line number,
+because it could be a secret pasted in the wrong place. An entry name in the
+table path that is not a bare key is shown as `<quoted name>`, as in
 [Retired config keys](#retired-config-keys).
+
+An error about a value of the wrong type gives the line and column and follows
+the same rule for the key on that line: it names the key when every dotted part
+can be shown. Otherwise it says that the key is not shown:
+
+```text
+value rejected (type/value mismatch) in table `aliases`; the key is not shown, in case it is a secret
+```
+
+When the line holds no key, such as a plain array value on its own line, the
+message ends before the `;`. In both cases the table is named when the value
+stands in one, without any name you chose; a value at the top level has none.
+A table given where a setting takes one word from a fixed list, such as
+`format = {}`, gets a shorter message, for some only the line and column.
 
 Some tables take names you choose, so a misspelling there is not caught as an
 unknown key:
@@ -4483,7 +4498,9 @@ to `routectl prices refresh` and `[models.X.pricing]` and exits 2.
 
 - every secret reference (a provider's `credential` and `account_id_ref`,
   and each `[server.auth] tokens` entry) prints as written only when it
-  is an `env://`, `file://` or `oauth://` pointer; a provider
+  is an `env://` or `file://` pointer, or an `oauth://` pointer to a login
+  provider routectl knows; any other `oauth://` text prints as
+  `oauth://[REDACTED]`; a provider
   `credential` of `aws://profile/<name>`, `aws://chain` or `forwarded`
   also prints as written (it names no secret); a `literal:` value prints
   as `literal:[REDACTED]` and any other value as `[REDACTED]`;
@@ -6904,7 +6921,9 @@ log lines:
 pointers, not credential values), except that an `env://` reference
 whose text is not an environment variable name (ASCII letters, digits
 and `_`, not starting with a digit) prints as
-`env://<a value that is not an environment variable name>`; defaults
+`env://<a value that is not an environment variable name>`, and an
+`oauth://` reference that is malformed or names an unknown login provider
+prints as `oauth://[REDACTED]`; defaults
 are filled in; layered overlays NOT yet applied (those compose per
 request, not at startup). Credential-bearing values
 are redacted and `base_url` is reduced to its origin, as listed under

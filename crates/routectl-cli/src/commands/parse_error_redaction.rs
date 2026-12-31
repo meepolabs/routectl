@@ -12,28 +12,40 @@
 //! `unknown field`/`duplicate key` clause when the offending TOML key is a
 //! quoted string). A mistyped secret in a non-string field or a secret used as
 //! a quoted key would otherwise reach the terminal. Schema field/variant NAMES
-//! (always bare keys) are safe to keep; field VALUES never are, and a name from
-//! the file is kept only on the unknown-key line and in the shape
-//! `is_showable_key` accepts, or as the bare key a type or value clause is about.
+//! (always bare keys) are safe to keep; field VALUES never are.
+//!
+//! The key an error is about is kept only when `is_showable_key` accepts it, on
+//! the unknown-key line and in a type or value clause. Two other names are held
+//! to the bare-key rule alone: an entry name in the table path of the
+//! unknown-key line, and the name on the `did you mean` line. The table of a
+//! rejected value holds no entry name; the router names only its fixed part.
 
-use routectl_router::{QUOTED_NAME_PLACEHOLDER, WITHHELD_KEY, is_bare_key, is_showable_key};
+use routectl_router::{
+    QUOTED_NAME_PLACEHOLDER, REJECTED_VALUE_TABLE, WITHHELD_KEY, is_bare_key, is_rejected_value,
+    is_showable_key,
+};
+
+/// The key of the source line a diagnostic points at.
+enum LineKey {
+    Shown(String),
+    Withheld,
+}
 
 /// Redact a `parse_config` error down to provably-safe content. See the module
 /// docs for why this is fail-safe (allowlist) rather than a blocklist.
 pub(crate) fn redact_parse_error(err: &str) -> String {
     let mut out: Vec<String> = Vec::new();
-    let mut field_from_snippet: Option<String> = None;
+    let mut key: Option<LineKey> = None;
+    let table = err.lines().last().and_then(rejected_value_table);
     for line in err.lines() {
         if is_header_line(line) {
             out.push(line.to_string());
         } else if is_source_snippet_row(line) {
             // The snippet echoes the value and is always dropped, but its key
-            // (text left of `=`) is a safe field name we can thread into a
+            // (text left of `=`), when showable, names the field in a
             // following type/value clause.
-            if let Some(name) = snippet_field_name(line) {
-                field_from_snippet = Some(name);
-            }
-        } else if let Some(safe) = sanitize_clause(line, field_from_snippet.as_deref()) {
+            key = snippet_key(line).or(key);
+        } else if let Some(safe) = sanitize_clause(line, key.as_ref(), table) {
             out.push(safe);
         }
     }
@@ -81,19 +93,52 @@ fn is_bare_dotted_key(key: &str) -> bool {
     key.split('.').all(is_bare_key)
 }
 
-/// Extract the safe bare key (text left of the first `=`) from a numbered
-/// snippet source row, e.g. `3 | port = "..."` yields `port`. Returns `None`
-/// for separator/caret rows, table-header rows, or a quoted/non-bare key --
-/// the value (right of `=`) is never inspected.
-fn snippet_field_name(row: &str) -> Option<String> {
+/// Extract the key (text left of the first `=`) from a numbered snippet
+/// source row, e.g. `3 | port = "..."` yields `port`; it is withheld when
+/// `is_showable_key` refuses a dotted part. Returns `None` for rows with no
+/// key: separator/caret rows and table headers. The value (right of `=`) is
+/// never inspected.
+fn snippet_key(row: &str) -> Option<LineKey> {
     let after_pipe = row.split_once('|')?.1;
     let key = after_pipe.split_once('=')?.0.trim();
-    is_bare_dotted_key(key).then(|| key.to_string())
+    if key.starts_with('[') {
+        return None;
+    }
+    Some(if key.split('.').all(is_showable_key) {
+        LineKey::Shown(key.to_string())
+    } else {
+        LineKey::Withheld
+    })
+}
+
+/// The table named by the router's line for a rejected value, only in that
+/// line's exact form.
+fn rejected_value_table(line: &str) -> Option<&str> {
+    let table = line
+        .strip_prefix(REJECTED_VALUE_TABLE)?
+        .strip_prefix('`')?
+        .strip_suffix('`')?;
+    table.split('.').all(is_showable_key).then_some(table)
+}
+
+/// The one wording for a value whose type or shape its field does not accept.
+fn rejected_value_message(key: Option<&LineKey>, table: Option<&str>) -> String {
+    if let Some(LineKey::Shown(name)) = key {
+        return format!("value rejected for field `{name}` (type/value mismatch)");
+    }
+    let place = table.map_or_else(String::new, |table| format!(" in table `{table}`"));
+    let reason = if key.is_some() {
+        "; the key is not shown, in case it is a secret"
+    } else {
+        ""
+    };
+    format!("value rejected (type/value mismatch){place}{reason}")
 }
 
 /// Render a recognized-safe clause line, or `None` to drop an unrecognized
 /// shape. `invalid type:`/`invalid value:` clauses embed the raw value, so they
-/// collapse to a generic message. For `unknown field`/`unknown variant` the
+/// and the other clauses of [`is_rejected_value`] collapse to
+/// [`rejected_value_message`]. For `unknown field`/`unknown variant` the
 /// FIRST backtick token is the USER-controlled name/value the config carried
 /// (a `literal:` credential, or even a bare-key-shaped secret) -- it is always
 /// dropped, and only the schema candidate list after `expected` survives.
@@ -102,13 +147,13 @@ fn snippet_field_name(row: &str) -> Option<String> {
 /// `duplicate key` collapses to a class message (its token is user-controlled
 /// with no safe remainder). `missing field` names a SCHEMA field the config
 /// omitted, so its token is kept when it is a bare key.
-fn sanitize_clause(line: &str, field: Option<&str>) -> Option<String> {
+fn sanitize_clause(line: &str, key: Option<&LineKey>, table: Option<&str>) -> Option<String> {
     let clause = line.trim();
-    if clause.contains("invalid type:") || clause.contains("invalid value:") {
-        return Some(match field {
-            Some(name) => format!("value rejected for field `{name}` (type/value mismatch)"),
-            None => "value rejected (type/value mismatch)".to_string(),
-        });
+    if clause.contains("invalid type:")
+        || clause.contains("invalid value:")
+        || is_rejected_value(clause)
+    {
+        return Some(rejected_value_message(key, table));
     }
     if clause.starts_with("unknown variant ") {
         return Some(drop_offending_keep_candidates(
@@ -336,6 +381,156 @@ mod tests {
         assert!(redacted.contains("line 5, column 8"), "{redacted}");
         // The field name recovered from the snippet key stays useful.
         assert!(redacted.contains("port"), "{redacted}");
+    }
+
+    #[test]
+    fn redact_parse_error_names_the_key_of_a_wrong_type_line_only_when_every_part_is_showable() {
+        const WITHHELD: &str = "value rejected (type/value mismatch); the key is not shown, in case \
+                                it is a secret";
+        let named = [
+            "port",
+            "server.port",
+            "cache_write_5m_per_mtok",
+            "server-error",
+            "retry.classes.server-error",
+        ];
+        let withheld = [
+            "sk-live-FAKE42",
+            "sk-fake-key",
+            "skfake42",
+            "SKFAKE",
+            "server-errorx",
+            "\"port\"",
+            "sk-live-FAKE42.port",
+            "models.my-model.context_window",
+            "server..port",
+        ];
+        let redacted = |key: &str| {
+            redact_parse_error(&format!(
+                "TOML parse error at line 5, column 8\n  |\n5 | {key} = \"x\"\n  |        ^^^\n\
+                 invalid type: string \"x\", expected u16"
+            ))
+        };
+
+        for key in named {
+            let line = format!("value rejected for field `{key}` (type/value mismatch)");
+            assert_eq!(
+                redacted(key),
+                format!("TOML parse error at line 5, column 8\n{line}")
+            );
+        }
+        for key in withheld {
+            assert_eq!(
+                redacted(key),
+                format!("TOML parse error at line 5, column 8\n{WITHHELD}"),
+                "`{key}`"
+            );
+        }
+    }
+
+    #[test]
+    fn redact_parse_error_names_the_table_of_a_withheld_key() {
+        let withheld = |place: &str| {
+            format!(
+                "\nvalue rejected (type/value mismatch){place}; the key is not shown, in case it \
+                 is a secret"
+            )
+        };
+        let mismatch = "invalid type: integer `5`, expected struct";
+        let untagged = "data did not match any variant of untagged enum OtherValue";
+        let rows = [
+            (
+                "type mismatch",
+                "sk-FAKE1 = 5",
+                mismatch,
+                "models",
+                withheld(" in table `models`"),
+            ),
+            (
+                "untagged value, any table and enum",
+                "sk-FAKE1 = 5",
+                untagged,
+                "retry.classes",
+                withheld(" in table `retry.classes`"),
+            ),
+            (
+                "untagged value, shown key",
+                "heavy = 5",
+                untagged,
+                "aliases",
+                "\nvalue rejected for field `heavy` (type/value mismatch)".to_string(),
+            ),
+            (
+                "table that cannot be shown",
+                "sk-FAKE1 = 5",
+                mismatch,
+                "models.sk-FAKE1",
+                withheld(""),
+            ),
+            (
+                "header row holds no key",
+                "[models.sk-FAKE1] # a = b",
+                mismatch,
+                "models",
+                "\nvalue rejected (type/value mismatch) in table `models`".to_string(),
+            ),
+            (
+                "array element row holds no key",
+                "  5, # sk-FAKE1",
+                mismatch,
+                "server.auth",
+                "\nvalue rejected (type/value mismatch) in table `server.auth`".to_string(),
+            ),
+            (
+                "row with no key, table that cannot be shown",
+                "  5, # sk-FAKE1",
+                mismatch,
+                "models.sk-FAKE1",
+                "\nvalue rejected (type/value mismatch)".to_string(),
+            ),
+            (
+                "choice value, shown key",
+                "format = 5 # sk-FAKE1",
+                "wanted string or table",
+                "providers",
+                "\nvalue rejected for field `format` (type/value mismatch)".to_string(),
+            ),
+            (
+                "choice value, withheld key",
+                "sk-FAKE1.format = 5",
+                "wanted string or table",
+                "providers",
+                withheld(" in table `providers`"),
+            ),
+            (
+                "choice clause in another form",
+                "sk-FAKE1.format = 5",
+                "wanted string or table sk-FAKE1",
+                "providers",
+                String::new(),
+            ),
+            (
+                "untagged clause in another form",
+                "sk-FAKE1 = 5",
+                "data did not match any variant of untagged enum OtherValue sk-FAKE1",
+                "aliases",
+                String::new(),
+            ),
+        ];
+
+        for (row, source, clause, table, expected) in rows {
+            let header = "TOML parse error at line 5, column 8";
+            let raw = format!(
+                "{header}\n  |\n5 | {source}\n  |        ^^^\n{clause}\n\
+                 the rejected value is in table `{table}`"
+            );
+
+            assert_eq!(
+                redact_parse_error(&raw),
+                format!("{header}{expected}"),
+                "{row}"
+            );
+        }
     }
 
     #[test]

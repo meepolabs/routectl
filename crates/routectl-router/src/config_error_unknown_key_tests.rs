@@ -3,7 +3,8 @@
 
 use serde_json::Value;
 
-use super::parse_config;
+use super::{REJECTED_VALUE_TABLE, is_showable_key, parse_config};
+use crate::class_policy::ConfigFailureClass;
 use crate::config::Config;
 
 /// A config with every fixed table and every open map present. A line
@@ -293,5 +294,213 @@ fn an_unknown_value_is_not_reported_as_a_key() {
         let err = parse_config(&text).expect_err(&text);
 
         assert_eq!(unknown_key_line_of(&err), None, "{err}");
+    }
+}
+
+/// Every string `schema` holds under `const` or in an `enum` list.
+fn constants(schema: &Value) -> Vec<String> {
+    match schema {
+        Value::Object(map) => map
+            .iter()
+            .flat_map(|(key, child)| match (key.as_str(), child) {
+                ("const", Value::String(name)) => vec![name.clone()],
+                ("enum", Value::Array(names)) => names
+                    .iter()
+                    .filter_map(|name| name.as_str().map(str::to_string))
+                    .collect(),
+                _ => constants(child),
+            })
+            .collect(),
+        Value::Array(items) => items.iter().flat_map(constants).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Every property name of every table `schema` describes.
+fn property_names(schema: &Value) -> Vec<String> {
+    let mut names = Vec::new();
+    match schema {
+        Value::Object(map) => {
+            if let Some(Value::Object(properties)) = map.get("properties") {
+                names.extend(properties.keys().cloned());
+            }
+            names.extend(map.values().flat_map(property_names));
+        }
+        Value::Array(items) => names.extend(items.iter().flat_map(property_names)),
+        _ => {}
+    }
+    names
+}
+
+fn fixed_names() -> Vec<String> {
+    let config = serde_json::to_value(schemars::schema_for!(Config)).expect("schema serializes");
+    let classes =
+        serde_json::to_value(schemars::schema_for!(ConfigFailureClass)).expect("schema serializes");
+    let fields = property_names(&config);
+    let classes = constants(&classes);
+    assert!(fields.contains(&"cache_write_5m_per_mtok".to_string()));
+    assert!(classes.contains(&"server-error".to_string()));
+    fields.into_iter().chain(classes).collect()
+}
+
+#[test]
+fn every_fixed_name_of_the_config_is_showable() {
+    let withheld: Vec<String> = fixed_names()
+        .into_iter()
+        .filter(|name| !is_showable_key(name))
+        .collect();
+
+    assert!(withheld.is_empty(), "{withheld:?}");
+}
+
+/// The shape alone passes a lower-case word, so only the names it refuses
+/// show that a fixed name is matched whole and as written.
+#[test]
+fn a_name_that_only_resembles_a_fixed_one_is_withheld() {
+    let outside_the_shape: Vec<String> = fixed_names()
+        .into_iter()
+        .filter(|name| name.contains(|c: char| c != '_' && !c.is_ascii_lowercase()))
+        .collect();
+    assert!(!outside_the_shape.is_empty());
+
+    for name in outside_the_shape {
+        let near = [
+            format!("{name}x"),
+            format!("x{name}"),
+            format!("{name} "),
+            name[..name.len() - 1].to_string(),
+            name.to_uppercase(),
+        ];
+        for key in near {
+            assert!(!is_showable_key(&key), "`{key}`");
+        }
+    }
+}
+
+#[test]
+fn a_fixed_name_in_the_wrong_table_is_named() {
+    for name in ["cache_write_5m_per_mtok", "server-error"] {
+        let err = parse_config(&format!("[retry]\n{name} = 1\n")).expect_err(name);
+
+        let expected = format!("unknown key `{name}` in `[retry]`");
+        assert_eq!(unknown_key_line_of(&err), Some(expected.as_str()), "{err}");
+    }
+}
+
+/// The table is the leading part of the parser's own path that the schema
+/// fixes, so every spelling of a place answers alike and an entry name ends it.
+#[test]
+fn a_rejected_value_names_only_the_fixed_part_of_its_table() {
+    let rows = [
+        ("header", "[aliases]\nsk-FAKE1 = 5\n", Some("aliases")),
+        (
+            "quoted header",
+            "[\"aliases\"]\nsk-FAKE1 = 5\n",
+            Some("aliases"),
+        ),
+        (
+            "spaced header",
+            "[ retry . classes ]\nserver-error = \"x\"\n",
+            Some("retry.classes"),
+        ),
+        (
+            "entry header",
+            "[models.sk-FAKE1]\ncontext_window = \"x\"\n",
+            Some("models"),
+        ),
+        (
+            "quoted entry header",
+            "[models.\"sk.FAKE1\"]\ncontext_window = \"x\"\n",
+            Some("models"),
+        ),
+        (
+            "entry named as a field",
+            "[models.pricing]\ncontext_window = \"x\"\n",
+            Some("models"),
+        ),
+        (
+            "table below an entry",
+            "[models.sk-FAKE1.pricing]\ninput_per_mtok = \"x\"\n",
+            Some("models"),
+        ),
+        (
+            "dotted key",
+            "[models]\nsk-FAKE1.context_window = \"x\"\n",
+            Some("models"),
+        ),
+        (
+            "dotted key before a header",
+            "models.sk-FAKE1.context_window = \"x\"\n",
+            Some("models"),
+        ),
+        (
+            "quoted name with a dot",
+            "[aliases]\n\"retry.sk-FAKE1\" = 5\n",
+            Some("aliases"),
+        ),
+        (
+            "inline table",
+            "[models]\nsk-FAKE1 = { context_window = \"x\" }\n",
+            Some("models"),
+        ),
+        (
+            "inline table before a header",
+            "aliases = { sk-FAKE1 = 5 }\n",
+            Some("aliases"),
+        ),
+        (
+            "array",
+            "[server.auth]\ntokens = [\n  5,\n]\n",
+            Some("server.auth"),
+        ),
+        (
+            "array of tables",
+            "[[models.sk-FAKE1]]\nprovider = \"p\"\n",
+            Some("models"),
+        ),
+        (
+            "array of tables at the top",
+            "[[aliases]]\nsk-FAKE1 = 5\n",
+            None,
+        ),
+        ("before the first header", "server = 5\n", None),
+        ("unknown key", "sk-FAKE1 = 5\n", None),
+        (
+            "unknown value",
+            "[models.m]\nhistory_reasoning = \"x\"\n",
+            None,
+        ),
+        ("syntax", "[aliases]\nsk-FAKE1 = = 5\n", None),
+    ];
+
+    for (row, text, table) in rows {
+        let err = parse_config(text).expect_err(row);
+
+        let line = err.lines().find(|l| l.starts_with(REJECTED_VALUE_TABLE));
+        let expected = table.map(|table| format!("{REJECTED_VALUE_TABLE}`{table}`"));
+        assert_eq!(line, expected.as_deref(), "{row}: {err}");
+    }
+}
+
+#[test]
+fn a_rejected_value_of_every_choice_field_names_its_table() {
+    let rows = [
+        ("providers", "format"),
+        ("providers", "auth"),
+        ("providers", "cloak_mode"),
+        ("pools", "seat_selection"),
+        ("models", "reasoning_dialect"),
+        ("models", "history_reasoning"),
+    ];
+
+    for (table, field) in rows {
+        let err = parse_config(&format!("[{table}.sk-FAKE1]\n{field} = 5\n")).expect_err(field);
+
+        let expected = format!("{REJECTED_VALUE_TABLE}`{table}`");
+        assert_eq!(
+            err.lines().last(),
+            Some(expected.as_str()),
+            "{field}: {err}"
+        );
     }
 }

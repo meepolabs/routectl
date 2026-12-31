@@ -119,7 +119,9 @@ pub use config_effective::{
     ModelCell, PoolCell, PoolMemberCell, PriceDimension, PriceTableDates, ProviderCell, TuningRow,
     TuningTargetKind, derive_effective_view,
 };
-pub use config_error::{WITHHELD_KEY, is_showable_key, parse_config};
+pub use config_error::{
+    REJECTED_VALUE_TABLE, WITHHELD_KEY, is_rejected_value, is_showable_key, parse_config,
+};
 pub use config_locate::locate_dotted_path;
 pub use config_path::{PathError, PathShape, validate_config_path};
 pub use config_write::{ConfigCreateError, write_config_new};
