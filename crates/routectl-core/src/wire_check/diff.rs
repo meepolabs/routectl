@@ -38,8 +38,9 @@ pub const MAX_DIFF_NODES: usize = 200_000;
 
 /// One difference between the two bodies.
 ///
-/// The path names the input location, except for an `added` value, which
-/// has no input location and is named where it sits in the output.
+/// The path names the input location. An `added` value has none: a member is
+/// named under its object's input location, and an array element at its index
+/// in the output array.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Finding {
     /// Sanitized pointer to the difference.

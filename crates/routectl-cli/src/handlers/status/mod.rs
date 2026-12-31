@@ -1308,9 +1308,9 @@ mod tests {
             );
         }
         // Each panel carries its OWN schema_version.
-        assert_eq!(panels["config"]["schema_version"], 6);
+        assert_eq!(panels["config"]["schema_version"], 7);
         assert_eq!(panels["doctor"]["schema_version"], 35);
-        assert_eq!(panels["accounts"]["schema_version"], 1);
+        assert_eq!(panels["accounts"]["schema_version"], 2);
         assert_eq!(panels["attention"]["schema_version"], 1);
         assert_eq!(panels["models"]["schema_version"], 2);
     }

@@ -433,7 +433,7 @@ rpm_limit = 40
         .expect("seat-a tuning row");
     assert_eq!(seat_a.tuning.rpm_limit.value, Some(40));
     assert_eq!(seat_a.tuning.rpm_limit.source, TuningSource::Pool);
-    assert_eq!(SCHEMA_VERSION, 6);
+    assert_eq!(SCHEMA_VERSION, 7);
 }
 
 /// Every declared provider field reaches the wire, and the endpoint is the

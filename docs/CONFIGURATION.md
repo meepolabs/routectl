@@ -4543,7 +4543,7 @@ Five sections are printed:
   `cache_write_per_mtok.<duration>` in its place by duration, so a model
   priced at 5m, 30m and 1h reads `cache_write_5m_per_mtok`,
   `cache_write_per_mtok.30m`, `cache_write_1h_per_mtok`. The
-  `/status/config` panel (schema 6) carries the
+  `/status/config` panel (schema 7) carries the
   same fields, in the same order, as each model's `prices` rows (`field`,
   `per_mtok`, `source`, `table_date`):
   - `context_window` comes only from `[models.X] context_window`
@@ -7361,7 +7361,7 @@ is contacted and redirects are never followed.
 
 #### Account readings on `/status/accounts`
 
-The running daemon's `/status/accounts` panel (schema 1, also under
+The running daemon's `/status/accounts` panel (schema 2, also under
 `panels.accounts` on the `/status` aggregate) shows every configured
 credential account with what the account meter holds for it, the usage
 poll's state and whether its credential can be used. It is read from memory only: no usage database read and no

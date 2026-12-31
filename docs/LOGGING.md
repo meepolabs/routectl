@@ -901,10 +901,13 @@ not ready to use). The same rows, with a last-seen time, are
 listed under `wire_check.local_refusals` in `/status/health`.
 
 `path` names the place in the body the check started from, the client's on
-the request leg, except that an `added` value is named where it stands in the
-other body. So when routectl sorts a tool list, a change inside a tool is
-reported at the index the client sent that tool at; the sort and the renamed
-tools are not reported themselves.
+the request leg. An `added` value has no place there. When it is a member of an
+object, it is named under the place that object has in the body the check
+started from. When it is an element of a list, it is named at the index it has
+in the other body. So when routectl sorts a tool list, a change inside a tool, a
+member added to it included, is reported at the index the client sent that tool
+at, and a whole tool that was added at its index in the sorted list. The sort
+and the renamed tools are not reported themselves.
 
 `path` is a sanitized RFC 6901 pointer, never a body value. An object
 key renders verbatim only when it is a short ASCII identifier outside an

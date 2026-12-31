@@ -43,8 +43,8 @@
       return safeSection(rec, function () { return modelSection(models); });
     });
     appendIfAny(stack, data.providers, providerSection);
-    // `pools` joined the payload within its schema version, so a payload
-    // without it is still this version and simply names no pool.
+    // `pools` joined the payload without a schema bump of its own, so a
+    // payload without it is not refused and simply names no pool.
     appendIfAny(stack, Array.isArray(data.pools) ? data.pools : [], poolSection);
     appendIfAny(stack, data.capabilities, capabilitySection);
     appendIfAny(stack, data.activation, activationSection);

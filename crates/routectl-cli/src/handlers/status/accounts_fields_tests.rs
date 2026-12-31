@@ -90,7 +90,7 @@ async fn a_logged_out_seats_credential_fix_and_cause_equal_its_attention_item() 
 /// an oauth seat (unusable, pooled, subscription), a parked oauth login
 /// (pooled, subscription), an API-key entry and a cloud entry (usable, no
 /// pool, not a subscription). No row carries a `placement` key and the
-/// panel stays at schema 1.
+/// panel is at schema 2.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pools_subscription_and_credential_serialize_for_each_credential_kind() {
     // Arrange
@@ -108,8 +108,8 @@ async fn pools_subscription_and_credential_serialize_for_each_credential_kind() 
     let json = read_accounts(&state).await;
 
     // Assert
-    assert_eq!(json["schema_version"], 1);
-    assert_eq!(SCHEMA_VERSION, 1);
+    assert_eq!(json["schema_version"], 2);
+    assert_eq!(SCHEMA_VERSION, 2);
     let seat = row(&json, "anthropic#work");
     assert_eq!(seat["pools"], json!(["duo"]), "{seat}");
     assert_eq!(seat["subscription"], true, "{seat}");

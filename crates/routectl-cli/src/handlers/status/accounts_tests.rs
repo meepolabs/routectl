@@ -250,7 +250,7 @@ async fn every_configured_account_is_listed_with_three_separate_identity_keys() 
     let json = read_accounts(&state).await;
 
     // Assert
-    assert_eq!(json["schema_version"], 1);
+    assert_eq!(json["schema_version"], 2);
     let expected: [(&str, &str, Value); 5] = [
         ("#bedrock-west", "bedrock-west", Value::Null),
         ("#delta", "delta", Value::Null),

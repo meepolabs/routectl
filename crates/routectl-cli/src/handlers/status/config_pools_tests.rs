@@ -59,8 +59,11 @@ fn the_populated_panel_lists_the_fixture_pool_with_members_in_configured_order()
         sorted, FIXTURE_POOL_MEMBERS,
         "premise: configured order differs from key order"
     );
-    assert_eq!(panel["schema_version"], 6, "pools is additive: no bump");
-    assert_eq!(SCHEMA_VERSION, 6);
+    assert_eq!(
+        panel["schema_version"], 7,
+        "pools was additive within 6: no bump of its own"
+    );
+    assert_eq!(SCHEMA_VERSION, 7);
 }
 
 fn one_pool_config(selection: &str) -> Config {

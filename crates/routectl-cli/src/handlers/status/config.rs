@@ -38,8 +38,10 @@ use super::{Panel, StatusState, guard_panel, utc_rfc3339};
 /// and `prices`. At 5 each model dropped `source` and `verified_at`. At 6
 /// `prices` gained one `cache_write_per_mtok.<duration>` row per priced
 /// cache-write lifetime other than 5m and 1h. `pools` was added within 6: an
-/// added field does not bump; a removed field or a changed meaning does.
-pub const SCHEMA_VERSION: u32 = 6;
+/// added field does not bump; a removed field or a changed meaning does. At 7
+/// `referenced_by_aliases` of an activation row is also true for a login the
+/// aliases reach only as a member of a pool; it used to be false there.
+pub const SCHEMA_VERSION: u32 = 7;
 
 /// The provenance-annotated effective view plus the activation inventory. Every
 /// field is a display-safe projection: model facts and capability verdicts

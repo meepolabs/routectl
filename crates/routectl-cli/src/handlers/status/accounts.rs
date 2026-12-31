@@ -44,7 +44,13 @@ use crate::server::usage_poll::{PollApplicability, PollStateSnapshot, UsagePollS
 /// field, or a field whose meaning changes, bumps it, and the dashboard's
 /// expected version moves with it in the same change. An added field does not
 /// bump: readers ignore keys they do not know.
-pub const SCHEMA_VERSION: u32 = 1;
+///
+/// At 2 `history.enqueued` counts accepted readings from response headers and
+/// the poll, less those a reading already sent covers; it used to count every
+/// accepted poll reading. `history.persisted` counts readings stored or already
+/// covered by a stored one; it used to count only those whose rows were all
+/// inserted.
+pub const SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Serialize)]
 pub(super) struct AccountsPanel {

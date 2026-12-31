@@ -145,13 +145,20 @@ standalone release tags; their changes are folded into the 0.4.0 and
   later. `/status/attention` gains the kind `model_not_loaded` (still schema 1). See "Needs-attention list on
   `/status/attention`" in `docs/CONFIGURATION.md`. Breaking for Rust users: `routectl_core::Error` gains
   `ModelNotLoaded`.
-- **Busy accounts now have a usage history.** routectl keeps earlier readings of each subscription account's usage limits
-  in its usage database. Until now only readings of the background usage poll were kept, and that poll skips an account
-  that is in use, so the busiest accounts had none. Readings from response headers are now kept too: for each account
-  and window, the highest reading of every 5 minutes, and a second one when the window reset within them. The database
-  format is unchanged. In `/status/accounts`, the `history` counts now cover both kinds. Breaking for Rust users:
-  `AcceptedReading` has a `source`, and `UsageHandle::try_send_account_readings` returns a `Result`: the error is a
-  reading that was not queued, and its `warn` writes the log line.
+- **Busy accounts now have a usage history.** routectl keeps earlier readings of each subscription account's usage
+  limits in its usage database. Until now only readings of the background usage poll were kept, and that poll skips an
+  account that is in use, so the busiest accounts had none. Readings from response headers are now kept too: for each
+  account and window, the highest reading of every 5 minutes, and a second one when the window reset within them. The
+  database format is unchanged.
+
+  **Breaking: `/status/accounts` is now schema 2.** Its `history` counts now cover both kinds of reading, and two of
+  them mean something else. `enqueued` counts the accepted readings that were sent to be stored, and leaves out one
+  that adds nothing to a reading already sent; it used to count every accepted poll reading. `persisted` counts the
+  readings that were stored or that a stored reading already covers; it used to count stored readings only. A script
+  that checks `schema_version` must accept 2.
+
+  Breaking for Rust users: `AcceptedReading` has a `source`, and `UsageHandle::try_send_account_readings` returns a
+  `Result`: the error is a reading that was not queued, and its `warn` writes the log line.
 
 ### Changed
 
@@ -166,7 +173,7 @@ standalone release tags; their changes are folded into the 0.4.0 and
   counts and shares of the Alias chain leave out the requests routectl did not send to a provider. **The figures of past
   days can change**, because they are read from the same recorded requests: a step used to count the requests held back
   or refused before they were sent, too, so its share could read as answers the model never gave. Those requests stay in
-  the row under "Not in error rate". On `/status/query`, now schema 9, `steps`, `off_chain` and `not_dispatched` leave
+  the row under "Not in error rate". On `/status/query`, since schema 9, `steps`, `off_chain` and `not_dispatched` leave
   them out as well, so with the group's `not_sent_total` they sum to its `requests`. "Not sent" now comes ahead of
   "disconnected" and "cancelled" on Now and Traffic, directly under the errors where those are listed. For Rust users:
   `QueryGroup::requests_by_model` counts sent requests only.
@@ -1107,6 +1114,10 @@ standalone release tags; their changes are folded into the 0.4.0 and
   All of them now follow the pool's members. A missing or expired login behind such a pool is therefore a warning in
   the doctor's `inventory` section, with the `routectl login` command to run. Which logins are used, and in which
   order, does not change.
+
+  **Breaking: `/status/config` is now schema 7.** `referenced_by_aliases` in its `activation` rows is now also `true`
+  for a login that your aliases reach only through a pool; it used to be `false` there. A script that checks
+  `schema_version` must accept 7.
 - **The wire check no longer reports two of routectl's own edits on a Claude login.** On a stored Claude login, a tool
   list that routectl renames and sorts for a client other than Claude Code was logged and listed in `/status/problems`
   as many unexplained changes. So was the identity line routectl adds when the client sent no `system`, and the text of
