@@ -101,6 +101,7 @@ impl Rig {
             self.secrets.clone(),
             &self.swap,
             &Arc::new(ArcSwap::from_pointee(ActivationState::default())),
+            ReadCause::FileEvent,
         )
         .await;
     }
@@ -1069,7 +1070,7 @@ async fn a_start_that_brings_a_login_back_leaves_the_pause_of_another_one() {
     assert!(Arc::ptr_eq(&live, &start.rig.swap.load_full()));
 }
 
-/// A file event and a `SIGHUP` ask for the same reload.
+/// Neither a file event nor a `SIGHUP` keeps the logins of a missing file.
 #[tokio::test]
 #[serial_test::serial]
 async fn a_reload_asked_for_while_the_file_is_missing_drops_its_logins() {

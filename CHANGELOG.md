@@ -853,6 +853,10 @@ standalone release tags; their changes are folded into the 0.4.0 and
   Codex, and when a request uses the login, for every provider. A sign-in, a logout or another routectl's renewal
   meanwhile wins. "Needs attention" lists the login until it is saved, and the log says when it is. A stop tries once
   more to save it; if that fails too, it is lost.
+- **Saving one login no longer has another one that fails tried again.** After a failed renewal routectl waits 5 to 60
+  seconds before it asks the provider again. Each time it saved the renewed token of any login, that wait ended for all
+  of them. Its own save now leaves the wait as it is. A change of `credentials.json` by anybody else, such as a new
+  login, the first good read of a repaired file, and `SIGHUP` still end it for every login.
 - **`routectl test` no longer hides a lost login.** When it renews a login that then cannot be saved, it fails with a
   non-zero exit code, also while the stored token has minutes left and also when another model answered; that answer is
   still printed. It used to succeed, although the stored refresh token can be spent by then. While another routectl

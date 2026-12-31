@@ -10,7 +10,7 @@ use routectl_testkit::ScopedEnv;
 /// Trigger fan-out in isolation: drive `fan_out_reload_triggers` from an
 /// in-process channel standing in for the SIGHUP stream, with no signal, no
 /// file watcher, and no coordinator. One trigger must produce exactly one
-/// `Config` followed by one `Credentials` `ReloadRequest`, and a shutdown must
+/// `Config` followed by one `CredentialsOnSignal` `ReloadRequest`, and a shutdown must
 /// end the loop even while the trigger stream stays open. The real OS-signal
 /// registration is covered against the shipped binary in
 /// `tests/serve_shutdown.rs`.
@@ -44,7 +44,7 @@ async fn reload_trigger_fan_out_emits_paired_requests_and_stops_on_shutdown() {
 
     // Assert
     assert_eq!(first, Some(file_watch::ReloadRequest::Config));
-    assert_eq!(second, Some(file_watch::ReloadRequest::Credentials));
+    assert_eq!(second, Some(file_watch::ReloadRequest::CredentialsOnSignal));
     stopped
         .expect("shutdown must end the fan-out loop while triggers stay open")
         .expect("fan-out task must not panic");
@@ -183,6 +183,7 @@ async fn a_new_stored_seat_does_not_expand_a_standalone_provider_entry() {
         secrets,
         &swap,
         &Arc::new(ArcSwap::from_pointee(ActivationState::default())),
+        ReadCause::FileEvent,
     )
     .await;
 
@@ -226,6 +227,7 @@ async fn credentials_reload_token_only_change_does_not_rebuild() {
         secrets,
         &swap,
         &Arc::new(ArcSwap::from_pointee(ActivationState::default())),
+        ReadCause::FileEvent,
     )
     .await;
 
@@ -272,6 +274,7 @@ async fn credentials_reload_rebuild_failure_keeps_previous_router() {
         secrets,
         &swap,
         &Arc::new(ArcSwap::from_pointee(ActivationState::default())),
+        ReadCause::FileEvent,
     )
     .await;
 

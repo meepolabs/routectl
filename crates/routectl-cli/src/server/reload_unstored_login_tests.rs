@@ -407,6 +407,7 @@ async fn token_calls(left: Left, extra: &str, answers: ScriptedRefresh) -> [u32;
         secrets,
         &swap,
         &Arc::new(ArcSwap::from_pointee(ActivationState::default())),
+        ReadCause::FileEvent,
     ))
     .await;
     let all = flow.post_count();
@@ -715,6 +716,7 @@ async fn repairing_a_file_damaged_while_routectl_ran_makes_no_token_call() {
             secrets.clone(),
             &swap,
             &Arc::new(ArcSwap::from_pointee(ActivationState::default())),
+            ReadCause::FileEvent,
         ))
         .await;
     }

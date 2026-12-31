@@ -98,6 +98,9 @@ pub(super) struct World {
     /// By the refresh token spent.
     pub(super) calls_by_token: Mutex<BTreeMap<String, usize>>,
     pub(super) timing: Timing,
+    /// The one login of [`POOL`] that is answered otherwise. The rest of them are
+    /// renewed then, each with refresh tokens of its own.
+    pub(super) failing: OnceLock<(&'static str, Endpoint)>,
     /// The clock of the refresh pause.
     clock: OnceLock<PauseClock>,
     /// How long the first answer to a request takes, where it differs.
@@ -114,12 +117,18 @@ pub(super) const RELOAD_DELAY: Duration = Duration::from_millis(257);
 
 impl World {
     fn renew(&self, spent: &str) -> ScriptedRefresh {
-        match self.endpoint {
+        let is_of = |seat: &str| spent.starts_with(&format!("rt-{seat}"));
+        let failing = self.failing.get();
+        let endpoint = failing.filter(|(seat, _)| is_of(seat));
+        match endpoint.map_or(self.endpoint, |(_, endpoint)| *endpoint) {
             Endpoint::Answers(status) => return ScriptedRefresh::TokenEndpoint(status),
             Endpoint::AnswersWithoutToken => return ScriptedRefresh::NoToken,
             Endpoint::Unreachable => return ScriptedRefresh::Transient,
             Endpoint::Refuses => return ScriptedRefresh::RefreshExpired,
             Endpoint::Mints | Endpoint::MintsTheSameToken | Endpoint::MintsUnsaved => {}
+        }
+        if failing.is_some() && POOL.into_iter().any(is_of) {
+            return self.renew_one_of_the_pool(spent);
         }
         let mut minted = self.minted.lock().unwrap();
         let mut unspent = self.unspent.lock().unwrap();
@@ -136,6 +145,18 @@ impl World {
             access,
             refresh: unspent.clone(),
             expires_in: (self.lifetime != NO_EXPIRY).then_some(self.lifetime),
+        }
+    }
+
+    /// Renew a login of [`POOL`] whose refresh tokens work once each.
+    fn renew_one_of_the_pool(&self, spent: &str) -> ScriptedRefresh {
+        if self.calls_by_token.lock().unwrap()[spent] > 1 {
+            return ScriptedRefresh::RefreshExpired;
+        }
+        ScriptedRefresh::MintPair {
+            access: spent.replacen("rt-", "acc-", 1) + "+",
+            refresh: format!("{spent}+"),
+            expires_in: Some(self.lifetime),
         }
     }
 
@@ -477,7 +498,7 @@ impl Stored {
         }
     }
 
-    fn write(self, creds: &Path) {
+    pub(super) fn write(self, creds: &Path) {
         let now = routectl_auth::oauth::unix_now();
         let record = |access: &str, refresh: &str, stored: Self| {
             serde_json::json!({
@@ -585,6 +606,7 @@ impl Rig {
             calls_by_request: Mutex::default(),
             calls_by_token: Mutex::default(),
             timing,
+            failing: OnceLock::new(),
             clock: OnceLock::new(),
             first_answer_after: Mutex::default(),
             wire: Arc::default(),
@@ -648,8 +670,15 @@ impl Rig {
             let activation = Arc::new(ArcSwap::from_pointee(ActivationState::default()));
             let store = Some(reloaded.clone());
             while rx.recv().await.is_some() {
-                handle_credentials_reload(&store, &config, secrets.clone(), &live, &activation)
-                    .await;
+                handle_credentials_reload(
+                    &store,
+                    &config,
+                    secrets.clone(),
+                    &live,
+                    &activation,
+                    ReadCause::FileEvent,
+                )
+                .await;
             }
         });
         Self {
@@ -695,6 +724,19 @@ impl Rig {
             .await;
     }
 
+    /// [`Self::age`] for every login.
+    pub(super) async fn age_all(&self, seconds: u64) {
+        let mut doc: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&self.creds).unwrap()).unwrap();
+        for (seat, login) in doc["providers"].as_object_mut().unwrap() {
+            for field in ["expires_at_unix", "obtained_at_unix"] {
+                login[field] = (login[field].as_u64().unwrap() - seconds).into();
+            }
+            self.oauth.age_login_for_tests(seat, seconds).await;
+        }
+        std::fs::write(&self.creds, serde_json::to_vec(&doc).unwrap()).unwrap();
+    }
+
     pub(super) async fn happen(&self, event: Event) {
         match event {
             Event::Ages(seconds) => self.age(seconds).await,
@@ -715,10 +757,15 @@ impl Rig {
         }
     }
 
-    /// One pass of the background check over login a, counted as `number`.
-    async fn check_in_background(&self, number: usize) {
+    /// One pass of the background check over `logins`, each with a model on it,
+    /// counted as `number`.
+    pub(super) async fn check_in_background(
+        &self,
+        number: usize,
+        logins: &[(&'static str, &'static str)],
+    ) {
         self.world.clock.get().unwrap().advance();
-        let job = LoginA(RefreshJob::new(self.oauth.clone()));
+        let job = Checked(RefreshJob::new(self.oauth.clone()), logins.to_vec());
         numbered(number, seat_driver::sweep(&job, &self.swap.load_full())).await;
     }
 
@@ -750,11 +797,11 @@ impl Rig {
     }
 }
 
-/// The real refresh job, for login a: the driver picks only the logins of
-/// real vendors.
-struct LoginA(RefreshJob);
+/// The real refresh job, for logins it is given with a model on each: the
+/// driver picks only the logins of real vendors.
+struct Checked(RefreshJob, Vec<(&'static str, &'static str)>);
 
-impl SeatJob for LoginA {
+impl SeatJob for Checked {
     const KIND: &'static str = RefreshJob::KIND;
     type Outcome = <RefreshJob as SeatJob>::Outcome;
 
@@ -762,18 +809,21 @@ impl SeatJob for LoginA {
     fn due(&self, router: &Router) -> Vec<ManagedSeat> {
         use routectl_router::runtime_state::UnusableCause::{NotLoggedIn, Revoked};
         let targets = router.status_targets(Instant::now());
-        let login_a = targets.into_iter().find(|t| t.nickname == "first").unwrap();
-        let mark = login_a.gate.credential_unusable;
-        if mark.is_some_and(|mark| matches!(mark.cause, NotLoggedIn | Revoked)) {
-            return Vec::new();
-        }
-        vec![ManagedSeat {
-            entry: "seat-a".into(),
-            provider: "test-loopback".into(),
-            label: Some("seat-a".into()),
-            account: "test-loopback#seat-a".into(),
-            user_agent: None,
-        }]
+        let is_out = |model: &str| {
+            let target = targets.iter().find(|t| t.nickname == model).unwrap();
+            let mark = target.gate.credential_unusable;
+            mark.is_some_and(|mark| matches!(mark.cause, NotLoggedIn | Revoked))
+        };
+        let logins = self.1.iter().filter(|(model, _)| !is_out(model));
+        logins
+            .map(|(_, seat)| ManagedSeat {
+                entry: (*seat).into(),
+                provider: "test-loopback".into(),
+                label: Some((*seat).into()),
+                account: format!("test-loopback#{seat}"),
+                user_agent: None,
+            })
+            .collect()
     }
 
     fn run(&self, seat: &ManagedSeat) -> impl Future<Output = Self::Outcome> + Send {
@@ -896,7 +946,8 @@ impl Traffic {
                     tokio::time::sleep(Duration::from_secs(5)).await;
                     rig.age(10).await;
                     if n % 6 == 5 {
-                        rig.check_in_background(minutes * 6 + n).await;
+                        rig.check_in_background(minutes * 6 + n, &[("first", "seat-a")])
+                            .await;
                     }
                 }
                 answers

@@ -32,6 +32,9 @@ mod outage;
 #[path = "reload_login_token_calls_pool_tests.rs"]
 mod pool;
 
+#[path = "reload_login_token_calls_beside_tests.rs"]
+mod beside;
+
 use rig::{Clock, End, Endpoint, HOUR, NO_EXPIRY, Rejects, Rig, SHORT, Stored, Traffic};
 
 #[derive(Clone, Copy, Debug)]

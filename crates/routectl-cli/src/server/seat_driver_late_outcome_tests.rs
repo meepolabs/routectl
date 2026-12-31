@@ -88,6 +88,7 @@ impl Rig {
             secrets_of(&self.store),
             &self.swap,
             &Arc::new(ArcSwap::from_pointee(ActivationState::default())),
+            ReadCause::FileEvent,
         )
         .await;
         let is_same = Arc::ptr_eq(&before, &self.swap.load_full());

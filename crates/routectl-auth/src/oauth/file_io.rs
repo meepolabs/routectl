@@ -236,7 +236,8 @@ const LOCK_RETRY_PAUSE: Duration = Duration::from_millis(20);
 ///      on NotFound). A corrupt / wrong-schema disk-fresh state ABORTS the
 ///      update (the error propagates) rather than overwriting -- never
 ///      clobber a file we could not read.
-///   4. Run `mutate` against the disk-fresh [`CredentialsFile`]. On
+///   4. Run `mutate` against the disk-fresh [`CredentialsFile`], with what
+///      `cache` holds beside it. On
 ///      [`WriteDirective::Write`], serialize and `write_0600_atomic`; on
 ///      [`WriteDirective::Skip`], write nothing.
 ///   5. Return the write guard of `cache`, the (possibly mutated) disk-fresh
@@ -274,7 +275,7 @@ pub async fn update_under_lock<C, F, R>(
 ) -> OAuthResult<(OwnedRwLockWriteGuard<C>, CredentialsFile, R)>
 where
     C: Send + Sync + 'static,
-    F: FnOnce(&mut CredentialsFile) -> Mutation<R> + Send + 'static,
+    F: FnOnce(&C, &mut CredentialsFile) -> Mutation<R> + Send + 'static,
     R: Send + 'static,
 {
     let path = path.to_path_buf();
@@ -290,7 +291,7 @@ where
             match lock.try_write() {
                 Ok(_held) => {
                     log_long_wait(started.elapsed());
-                    let (fresh, report) = rewrite_locked(&path, mutate)?;
+                    let (fresh, report) = rewrite_locked(&path, |file| mutate(&guard, file))?;
                     return Ok((guard, fresh, report));
                 }
                 Err(e) if e.kind() == ErrorKind::WouldBlock => on_locked(),
@@ -498,7 +499,7 @@ mod tests {
             &Arc::default(),
             || Ok(()),
             || {},
-            mutate,
+            |(), file| mutate(file),
         )
         .await
         .map(|(_, file, report): (OwnedRwLockWriteGuard<()>, _, _)| (file, report))

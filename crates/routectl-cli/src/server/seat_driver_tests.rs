@@ -16,7 +16,7 @@ use routectl_testkit::{ScopedEnv, with_capture};
 use tokio::sync::oneshot;
 
 use super::*;
-use crate::server::reload::{handle_credentials_reload, spawn_reload_pipeline};
+use crate::server::reload::{ReadCause, handle_credentials_reload, spawn_reload_pipeline};
 use crate::server::reload_shutdown::{RELOAD_TASK_SHUTDOWN_DEADLINE, await_reload_tasks};
 use crate::server::router_build::build_router_from_config;
 use crate::server::test_support::drain_usage_writer_strict;
@@ -166,6 +166,7 @@ impl Rig {
             secrets,
             &self.swap,
             &Arc::new(ArcSwap::from_pointee(ActivationState::default())),
+            ReadCause::FileEvent,
         )
         .await;
     }

@@ -407,6 +407,7 @@ impl Rig {
             self.oauth.clone(),
             &self.swap,
             &Arc::new(ArcSwap::from_pointee(ActivationState::default())),
+            ReadCause::FileEvent,
         )
         .await;
     }

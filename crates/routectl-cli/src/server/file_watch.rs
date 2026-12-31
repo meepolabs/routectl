@@ -20,8 +20,10 @@
 //! ever, since a not-yet-existent file's parent directory already
 //! exists.
 //!
-//! Self-write filter: NONE. Reload is idempotent (load -> parse ->
-//! write-lock-overwrite + Arc swap). At worst a self-triggered fs
+//! Self-write filter: NONE. The store tells its own last write from other
+//! changes by content, and that decides only whether refresh pauses end
+//! (`OAuthStore::reload_after_file_event`). Reload is idempotent
+//! (load -> parse -> write-lock-overwrite + Arc swap). At worst a self-triggered fs
 //! event causes one redundant parse + Arc::store, which converges
 //! atomically (a follow-up event arriving mid-handle is processed
 //! after the first finishes). Counter / hash filters add race
@@ -43,9 +45,12 @@ pub enum ReloadRequest {
     /// Re-read + re-parse `config.toml`, validate, rebuild the
     /// `Router`, and atomically `ArcSwap` it into `AppState`.
     Config,
-    /// Re-read `credentials.json` into the in-memory `OAuthStore`
-    /// cache. No Router rebuild required.
+    /// `credentials.json` changed: re-read it into the in-memory
+    /// `OAuthStore` cache. No Router rebuild required.
     Credentials,
+    /// The same re-read on a `SIGHUP`, which ends every refresh pause
+    /// whoever wrote the file last.
+    CredentialsOnSignal,
 }
 
 /// A single file the watcher should track. The parent directory of
@@ -65,13 +70,6 @@ impl WatchTarget {
     const fn path(&self) -> &PathBuf {
         match self {
             Self::Config(p) | Self::Credentials(p) => p,
-        }
-    }
-
-    const fn to_request(&self) -> ReloadRequest {
-        match self {
-            Self::Config(_) => ReloadRequest::Config,
-            Self::Credentials(_) => ReloadRequest::Credentials,
         }
     }
 }
@@ -278,9 +276,9 @@ async fn handle_event_batch(
                     }
                     continue;
                 }
-                match target.to_request() {
-                    ReloadRequest::Config => emit_config = true,
-                    ReloadRequest::Credentials => emit_credentials = true,
+                match target {
+                    WatchTarget::Config(_) => emit_config = true,
+                    WatchTarget::Credentials(_) => emit_credentials = true,
                 }
             }
         }

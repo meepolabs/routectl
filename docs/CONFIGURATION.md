@@ -7255,7 +7255,12 @@ no connection, a timeout, an error status or an answer without a token. The
 request then goes out with the stored token while that has at least 10
 seconds left. After each such failure
 routectl waits before it tries again, 5 seconds at first and up to a minute;
-requests go out with the stored token meanwhile. A new login stored during a
+requests go out with the stored token meanwhile. The wait of every login ends
+early when `credentials.json` changes, for example by a new login, or is
+read again after routectl could not read it, and on `SIGHUP`. routectl's own
+save of a refreshed login does not end it, and neither does writing the content
+that routectl saved last once more: send `SIGHUP` to have it try again at once.
+A new login stored during a
 failed refresh does not have to wait: if the provider rejects it as well, or it
 comes due, it gets one refresh of its own. Requests also go out with the stored
 token while a refreshed login waits for a locked `credentials.json`, unless the

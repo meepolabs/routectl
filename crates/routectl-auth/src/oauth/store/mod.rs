@@ -207,8 +207,10 @@ struct Inner {
     /// await. Keyed by SEAT KEY, mirroring `refresh_locks`. A successful
     /// refresh, a login (`write_record`), a logout (`remove_provider`),
     /// and any `reload_from_disk` clear it (the last clears the WHOLE
-    /// map so file-watch recovery is never masked by a stale entry;
-    /// `reload_from_disk_keeping_pauses` clears only replaced tokens).
+    /// map so recovery is never masked by a stale entry;
+    /// `reload_after_file_event` does so unless this store wrote the file
+    /// last, and `reload_from_disk_keeping_pauses` clears only replaced
+    /// tokens).
     refresh_cooldowns: std::sync::Mutex<BTreeMap<String, SeatCooldown>>,
     /// Seats whose record was taken from the file ahead of the reload that
     /// would have (`adopt`). The cache already matches the file for them, so
@@ -510,6 +512,10 @@ impl OAuthStore {
     /// login is merged into first ([`Self::meet`]). The caller caches the file
     /// it gets under the guard it gets. A degraded store writes nothing, also
     /// when it became one while the update waited.
+    ///
+    /// Notes in the cache whether the file held somebody else's change, and
+    /// else that this store wrote it. An update that fails notes neither: the
+    /// caller caches nothing of it.
     async fn update_file<F, R>(
         &self,
         on_locked: impl Fn() + Send + 'static,
@@ -541,24 +547,30 @@ impl OAuthStore {
         };
         let inner = &self.inner;
         let store = self.clone();
-        let (cache, file, (report, is_written)) = file_io::update_under_lock(
-            &inner.path,
-            lock_wait,
-            &inner.file,
-            may_write,
-            on_locked,
-            move |file| {
-                store.meet(file);
-                let file_io::Mutation { directive, report } = mutate(file);
-                let is_written = matches!(directive, file_io::WriteDirective::Write);
-                file_io::Mutation {
-                    directive,
-                    report: (report, is_written),
-                }
-            },
-        )
-        .await?;
+        let (mut cache, file, (report, is_written, has_others_change)) =
+            file_io::update_under_lock(
+                &inner.path,
+                lock_wait,
+                &inner.file,
+                may_write,
+                on_locked,
+                move |cache: &TokenCache, file| {
+                    store.meet(file);
+                    let has_others_change = cache.differs_from(file);
+                    let file_io::Mutation { directive, report } = mutate(file);
+                    let is_written = matches!(directive, file_io::WriteDirective::Write);
+                    file_io::Mutation {
+                        directive,
+                        report: (report, is_written, has_others_change),
+                    }
+                },
+            )
+            .await?;
+        if has_others_change {
+            cache.note_others_change();
+        }
         if is_written {
+            cache.note_own_write();
             self.note_saved_in(&file);
         }
         Ok((cache, file, report))

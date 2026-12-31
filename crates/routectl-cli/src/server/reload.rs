@@ -190,7 +190,7 @@ pub(super) async fn fan_out_reload_triggers(
                 }
                 tracing::info!("SIGHUP received; triggering full config + credentials rescan");
                 let _ = tx.send(ReloadRequest::Config).await;
-                let _ = tx.send(ReloadRequest::Credentials).await;
+                let _ = tx.send(ReloadRequest::CredentialsOnSignal).await;
             }
         }
     }
@@ -396,7 +396,10 @@ async fn run_reload_coordinator(
                 let Some(req) = req else { return; };
                 match req {
                     ReloadRequest::Credentials => {
-                        reload_credentials(&ctx, &current_config).await;
+                        reload_credentials(&ctx, &current_config, ReadCause::FileEvent).await;
+                    }
+                    ReloadRequest::CredentialsOnSignal => {
+                        reload_credentials(&ctx, &current_config, ReadCause::Signal).await;
                     }
                     ReloadRequest::Config => {
                         apply_config_reload(&ctx, &mut current_config, &mut shutdown).await;
@@ -407,13 +410,14 @@ async fn run_reload_coordinator(
     }
 }
 
-async fn reload_credentials(ctx: &ReloadContext, current_config: &Arc<Config>) {
+async fn reload_credentials(ctx: &ReloadContext, current_config: &Arc<Config>, cause: ReadCause) {
     handle_credentials_reload(
         &ctx.oauth_store,
         current_config,
         ctx.secrets.clone(),
         &ctx.router_swap,
         &ctx.activation_swap,
+        cause,
     )
     .await;
 }
@@ -481,6 +485,7 @@ pub(super) async fn handle_credentials_reload(
     secrets: Arc<dyn SecretStore>,
     router_swap: &Arc<ArcSwap<Router>>,
     activation_swap: &Arc<ArcSwap<ActivationState>>,
+    cause: ReadCause,
 ) {
     let Some(store) = oauth_store else {
         tracing::debug!(
@@ -495,20 +500,22 @@ pub(super) async fn handle_credentials_reload(
         secrets,
         router_swap,
         activation_swap,
-        ReadCause::Request,
+        cause,
     )
     .await;
 }
 
 /// Why the credentials file is read again.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ReadCause {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ReadCause {
     /// The watch of the file starts. Nothing says that the file changed, so
     /// the read ends no refresh pause and logs success only with a change, and
     /// a rebuild after it reads no pool login that stayed the same.
     WatchStart,
-    /// A file event or a `SIGHUP`.
-    Request,
+    /// The file changed.
+    FileEvent,
+    /// A `SIGHUP`.
+    Signal,
 }
 
 /// Read the credentials file into `store` and bring the live router in line.
@@ -524,7 +531,8 @@ async fn reload_stored_logins(
     let before = store.credential_keys().await;
     let read = match cause {
         ReadCause::WatchStart => store.reload_from_disk_keeping_pauses().await,
-        ReadCause::Request => store.reload_from_disk().await,
+        ReadCause::FileEvent => store.reload_after_file_event().await,
+        ReadCause::Signal => store.reload_from_disk().await,
     };
     let changed_seats = match read {
         Ok(changed) => changed,
@@ -534,7 +542,7 @@ async fn reload_stored_logins(
                 error = %e,
                 "credentials reload failed; keeping previous in-memory cache",
             );
-            if cause == ReadCause::Request {
+            if cause != ReadCause::WatchStart {
                 return;
             }
             // A login renewed since the build still has to be brought back.
@@ -546,7 +554,7 @@ async fn reload_stored_logins(
     if !store.has_read_its_file() {
         return;
     }
-    if cause == ReadCause::Request || !changed_seats.is_empty() {
+    if cause != ReadCause::WatchStart || !changed_seats.is_empty() {
         tracing::info!(
             path = %store.path().display(),
             "credentials reloaded from disk",
@@ -665,7 +673,9 @@ async fn apply_stored_logins(
     // is not made: the live router keeps every park and mark it has by now.
     let known = match cause {
         ReadCause::WatchStart => Some(live.known_pool_members(&(&after - &changed_seats))),
-        ReadCause::Request => (!rebuilds_for_changed).then(|| live.known_pool_members(&after)),
+        ReadCause::FileEvent | ReadCause::Signal => {
+            (!rebuilds_for_changed).then(|| live.known_pool_members(&after))
+        }
     };
     if rebuilds
         && rebuild_router_for_seat_change(

@@ -158,12 +158,26 @@ impl IssuedToken {
     }
 }
 
+/// Who changed the credentials file last, as far as this store knows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum LastChange {
+    /// Not known to be this store.
+    #[default]
+    Others,
+    /// This store: nobody else's change was found since a reload.
+    Own,
+    /// Somebody else, and no reload has met the change yet. The cache can hold
+    /// it already, so a comparison with the file alone would miss it.
+    OthersUnreported,
+}
+
 /// The credentials file as last read or written, with the renewed logins that
 /// are not saved yet in it ([`OAuthStore::meet`]), and the [`IssuedToken`] of
-/// each login. Only [`OAuthStore::cache_file`] changes it.
+/// each login. Only [`OAuthStore::cache_file`] changes the logins.
 pub(super) struct TokenCache {
     file: CredentialsFile,
     issued: BTreeMap<String, Arc<IssuedToken>>,
+    last_change: LastChange,
 }
 
 impl TokenCache {
@@ -173,7 +187,38 @@ impl TokenCache {
             .keys()
             .map(|seat| (seat.clone(), Arc::default()))
             .collect();
-        Self { file, issued }
+        Self {
+            file,
+            issued,
+            last_change: LastChange::default(),
+        }
+    }
+
+    /// Whether `file` holds other logins than the cache.
+    pub(super) fn differs_from(&self, file: &CredentialsFile) -> bool {
+        self.file.providers != file.providers
+    }
+
+    /// Somebody else's change was found ahead of the reload that reports it.
+    pub(super) const fn note_others_change(&mut self) {
+        self.last_change = LastChange::OthersUnreported;
+    }
+
+    /// This store wrote the file.
+    pub(super) fn note_own_write(&mut self) {
+        if self.last_change != LastChange::OthersUnreported {
+            self.last_change = LastChange::Own;
+        }
+    }
+
+    /// A reload read the file, which `is_unchanged` against the cache. Returns
+    /// whether it found what this store itself wrote last.
+    pub(super) fn note_read(&mut self, is_unchanged: bool) -> bool {
+        let is_own = is_unchanged && self.last_change == LastChange::Own;
+        if !is_own {
+            self.last_change = LastChange::Others;
+        }
+        is_own
     }
 
     /// `seat`'s record and its token's [`IssuedToken`].

@@ -166,6 +166,7 @@ impl Rig {
             Arc::new(self.store.clone()),
             &self.swap,
             &Arc::new(ArcSwap::from_pointee(ActivationState::default())),
+            ReadCause::FileEvent,
         ))
         .await;
     }
@@ -724,6 +725,7 @@ async fn a_token_refresh_does_not_rebuild_the_router_while_a_model_waits_on_a_lo
             secrets.clone(),
             &rig.swap,
             &Arc::new(ArcSwap::from_pointee(ActivationState::default())),
+            ReadCause::FileEvent,
         ))
         .await;
     };

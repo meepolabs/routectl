@@ -291,6 +291,7 @@ async fn credentials_reload_adding_live_token_emits_activated() {
         secrets,
         &router_swap,
         &activation_swap,
+        ReadCause::FileEvent,
     )))
     .await;
 
@@ -329,6 +330,7 @@ async fn credentials_reload_removing_token_emits_deactivated_with_reason() {
         secrets,
         &router_swap,
         &activation_swap,
+        ReadCause::FileEvent,
     )))
     .await;
 
@@ -371,6 +373,7 @@ async fn credentials_reload_unchanged_seat_set_recomputes_without_router_rebuild
         secrets,
         &router_swap,
         &activation_swap,
+        ReadCause::FileEvent,
     )))
     .await;
 

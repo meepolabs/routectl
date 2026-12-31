@@ -212,6 +212,7 @@ impl Rig {
             self.secrets.clone(),
             &self.swap,
             &Arc::new(ArcSwap::from_pointee(ActivationState::default())),
+            ReadCause::FileEvent,
         )
         .await;
     }
@@ -559,6 +560,7 @@ async fn a_refusal_of_the_old_login_landing_during_the_rebuild_is_forgotten() {
                 secrets,
                 &rig.swap,
                 &Arc::new(ArcSwap::from_pointee(ActivationState::default())),
+                ReadCause::FileEvent,
             )
             .await;
 

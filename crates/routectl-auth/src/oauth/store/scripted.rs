@@ -259,7 +259,7 @@ impl OAuthStore {
 
     /// Let `seconds` of the life of `seat`'s token pass in memory. The caller
     /// changes the file alike. Nothing the store remembers changes, unlike with
-    /// a reload, which ends every pause.
+    /// a reload, which can end every pause.
     #[doc(hidden)]
     pub async fn age_login_for_tests(&self, seat: &str, seconds: u64) {
         let mut cache = self.inner.file.write().await;

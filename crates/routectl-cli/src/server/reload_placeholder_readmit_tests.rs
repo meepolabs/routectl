@@ -144,6 +144,7 @@ impl Rig {
             Self::secrets_of(&self.oauth),
             &self.swap,
             &Arc::new(ArcSwap::from_pointee(ActivationState::default())),
+            ReadCause::FileEvent,
         )
         .await;
     }

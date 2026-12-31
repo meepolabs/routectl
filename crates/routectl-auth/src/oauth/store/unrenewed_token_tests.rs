@@ -426,7 +426,7 @@ async fn a_login_stored_during_a_failed_call_makes_one_call_of_its_own_when_it_c
         let waited = rig
             .requests_around(1, rig.apply(Change::LoginElsewhere { left: 3600 }))
             .await;
-        // Not through a reload, which ends every pause.
+        // Not through a reload that ends every pause.
         let due = login(NEW_LOGIN, MINUTES_LEFT);
         let mut cache = rig.store.inner.file.write().await;
         rig.store.cache_login(&mut cache, SEAT, due);
@@ -1071,3 +1071,6 @@ mod renewal_failure_tests;
 
 #[path = "unsaved_login_tests.rs"]
 mod unsaved_login_tests;
+
+#[path = "own_save_tests.rs"]
+mod own_save_tests;

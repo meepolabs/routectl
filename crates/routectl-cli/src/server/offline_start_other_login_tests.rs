@@ -597,11 +597,12 @@ async fn a_due_login_refused_for_good_during_the_start_costs_one_token_call_per_
     assert_parallel_starts(rows, 2).await;
 }
 
-/// The start read has login b renewed. Its save is a file event, and a file
-/// event ends every refresh pause, as it does for any renewal once the watch
-/// runs. So login a, which is due and fails, is asked for once more.
+/// The start read has login b renewed. Its save is a file event, which finds
+/// what routectl itself wrote, so login a, which is due and fails, keeps its
+/// pause: also when the file was repaired during the start, because the start
+/// read met the repair.
 #[tokio::test]
-async fn a_login_renewed_during_the_start_ends_the_pause_of_another_one_that_fails() {
+async fn a_login_renewed_during_the_start_leaves_the_pause_of_another_one_that_fails() {
     let rows = [
         ("login b saved", File::Holds(&[A_DUE])),
         ("file repaired", File::Damaged),
@@ -647,7 +648,11 @@ async fn a_login_renewed_during_the_start_ends_the_pause_of_another_one_that_fai
         // Assert
         assert_eq!(answers, [Answer::Served; 2], "{case}");
         let calls = [after_the_start, after_requests, after_a_check];
-        assert_eq!(calls, [1, 2, 3], "{case}");
+        assert_eq!(calls, [1, 1, 2], "{case}");
         assert_eq!(endpoint.calls_for("codex#b"), 1, "{case}");
     }
 }
+
+#[cfg(unix)]
+#[path = "offline_start_own_save_tests.rs"]
+mod own_save;

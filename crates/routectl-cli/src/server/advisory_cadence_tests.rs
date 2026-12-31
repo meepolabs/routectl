@@ -16,7 +16,7 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::super::CompositeStore;
-use super::super::reload::{handle_config_reload, handle_credentials_reload};
+use super::super::reload::{ReadCause, handle_config_reload, handle_credentials_reload};
 use super::super::serve::{DaemonTestSeams, build_usage_writer};
 use super::super::test_support::{drain_usage_writer_strict, isolate_usage_db, never_shutdown};
 use super::build_router_from_config;
@@ -226,6 +226,7 @@ async fn a_seat_change_rebuild_logs_no_advisory_warning() {
         secrets,
         &swap,
         &Arc::new(ArcSwap::from_pointee(ActivationState::default())),
+        ReadCause::FileEvent,
     )))
     .await;
 

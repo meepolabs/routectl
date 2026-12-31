@@ -61,6 +61,17 @@ pub struct ForcedRefreshError {
     pub relogin: Option<DefinitiveCause>,
 }
 
+/// What a reload found in the credentials file.
+#[derive(Default)]
+struct FileRead {
+    /// The seats whose record it added, removed or changed.
+    changed: BTreeSet<String>,
+    /// The read before it, at the open or at a reload, had failed.
+    is_repaired: bool,
+    /// The file holds what this store itself wrote last.
+    is_own_write: bool,
+}
+
 /// Base cooldown after the first transient refresh failure, in
 /// seconds. Each further consecutive failure doubles the window
 /// (`5 << (consecutive - 1)`) up to `COOLDOWN_CAP_SECS`.
@@ -157,9 +168,10 @@ impl OAuthStore {
     }
 
     /// Re-read the on-disk credentials file and overwrite the in-memory
-    /// cache from it. Used by the file-watch / SIGHUP coordinator to
-    /// pick up tokens minted by a sibling `routectl login` (or any
-    /// editor / external writer) without a daemon restart.
+    /// cache from it, to pick up tokens minted by a sibling `routectl login`
+    /// (or any editor / external writer) without a daemon restart. The daemon
+    /// calls it on a SIGHUP, and [`Self::reload_after_file_event`] when the
+    /// file changed.
     ///
     /// Returns the seat keys whose stored record the reload added, removed
     /// or changed, compared against the cache it replaced. A seat this
@@ -184,19 +196,39 @@ impl OAuthStore {
     /// advisory flock, so holding the guard across it keeps the one lock
     /// order every mutation uses (cache guard, then flock).
     ///
-    /// Ends the refresh pause of every login: a reload is the file-watch
-    /// recovery escape hatch (an operator may have fixed a revoked credential
+    /// Ends the refresh pause of every login: this reload is the recovery
+    /// escape hatch (an operator may have fixed a revoked credential
     /// out-of-band), and a stale pause must never mask that recovery.
     pub async fn reload_from_disk(&self) -> OAuthResult<BTreeSet<String>> {
         let no_logins = Some(CredentialsFile::empty());
-        let (_cache, changed) = self.load_from_disk(no_logins).await?;
+        let (_cache, read) = self.load_from_disk(no_logins).await?;
+        self.end_refresh_pauses();
+        self.inner.unsaved.end_pause();
+        Ok(read.changed)
+    }
+
+    /// [`Self::reload_from_disk`] for a change of the file, which can be this
+    /// store's own save: that one ends no refresh pause.
+    pub async fn reload_after_file_event(&self) -> OAuthResult<BTreeSet<String>> {
+        let no_logins = Some(CredentialsFile::empty());
+        let (_cache, read) = self.load_from_disk(no_logins).await?;
+        // In this order: a repaired file ends every pause, whoever wrote it
+        // last; this store's own last write ends none; anything else ends all.
+        // Repaired means that a read had failed before, at the open or at a
+        // reload. A file that only a save could not read counts as unharmed.
+        if read.is_repaired || !read.is_own_write {
+            self.end_refresh_pauses();
+        }
+        self.inner.unsaved.end_pause();
+        Ok(read.changed)
+    }
+
+    fn end_refresh_pauses(&self) {
         self.inner
             .refresh_cooldowns
             .lock()
             .expect("refresh_cooldowns mutex poisoned")
             .clear();
-        self.inner.unsaved.end_pause();
-        Ok(changed)
     }
 
     /// [`Self::reload_from_disk`] for a read that no change of the file asked
@@ -204,16 +236,16 @@ impl OAuthStore {
     /// refresh pause, and a missing file changes nothing. A logout leaves a file
     /// without the login, so a missing one was deleted or is being replaced.
     pub async fn reload_from_disk_keeping_pauses(&self) -> OAuthResult<BTreeSet<String>> {
-        let (_cache, changed) = self.load_from_disk(None).await?;
-        Ok(changed)
+        let (_cache, read) = self.load_from_disk(None).await?;
+        Ok(read.changed)
     }
 
-    /// The read both reloads share, with `if_missing` in place of a file that
+    /// The read all reloads share, with `if_missing` in place of a file that
     /// does not exist. The cache guard is still held on return.
     async fn load_from_disk(
         &self,
         if_missing: Option<CredentialsFile>,
-    ) -> OAuthResult<(OwnedRwLockWriteGuard<TokenCache>, BTreeSet<String>)> {
+    ) -> OAuthResult<(OwnedRwLockWriteGuard<TokenCache>, FileRead)> {
         let (mut guard, file) = self
             .load_file()
             .await
@@ -223,9 +255,10 @@ impl OAuthStore {
             gate.park().await;
         }
         let Some(cf) = file.or(if_missing) else {
-            return Ok((guard, BTreeSet::new()));
+            return Ok((guard, FileRead::default()));
         };
         let mut changed = changed_seats(&guard, &cf);
+        let is_own_write = guard.note_read(changed.is_empty());
         let adopted = std::mem::take(
             &mut *self
                 .inner
@@ -252,17 +285,23 @@ impl OAuthStore {
             .load_error
             .write()
             .expect("load_error lock poisoned") = None;
-        *self
+        let last_read_error = self
             .inner
             .last_read_error
             .write()
-            .expect("last_read_error lock poisoned") = None;
+            .expect("last_read_error lock poisoned")
+            .take();
         // Bumped under the write guard so a reader holding the read guard
         // sees a counter that matches the cache it reads.
         self.inner
             .reload_gen
             .fetch_add(1, std::sync::atomic::Ordering::Release);
-        Ok((guard, changed))
+        let read = FileRead {
+            changed,
+            is_repaired: last_read_error.is_some(),
+            is_own_write,
+        };
+        Ok((guard, read))
     }
 
     /// Cooldown clock. Production reads the wall clock via `unix_now()`;
@@ -597,6 +636,7 @@ impl OAuthStore {
             .get(seat)
             .is_none_or(|cached| cached.access_token != record.access_token);
         self.cache_login(cache, seat, record);
+        cache.note_others_change();
         if starts_trial
             && is_other_access
             && let Some((_, token)) = cache.login(seat)
