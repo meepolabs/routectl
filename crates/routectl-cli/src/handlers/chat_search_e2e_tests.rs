@@ -353,7 +353,7 @@ fn gemini_provider(base: &str) -> ProviderEntry {
     ProviderEntry::gemini(crate::test_secret::file_ref("k")).with_base_url(base)
 }
 
-fn gemini_complete() -> ResponseTemplate {
+pub(super) fn gemini_complete() -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_json(json!({
         "candidates": [{"content": {"role": "model", "parts": [{"text": "ok"}]},
                         "finishReason": "STOP", "index": 0}],

@@ -7,12 +7,17 @@
 use serde_json::{Value, json};
 use wiremock::ResponseTemplate;
 
+use super::chat_search_e2e_tests::gemini_complete;
 use super::reply_block_order_e2e_tests::Session;
 use super::reply_content_e2e_tests::{
-    chat_reply, messages_reply, received, request, responses_reply,
+    chat_reply, chat_whole, messages_body, messages_frames, messages_reply, named_sse, received,
+    request, responses_reply,
 };
 use super::stream_tool_identity_tests::converse_frame;
-use super::zero_detection_tests::{BedrockShape, Case, Ingress, bedrock_case};
+use super::zero_detection_tests::{
+    BedrockShape, Case, Ingress, anthropic_complete, anthropic_provider, bedrock_case, case,
+    responses_stream,
+};
 
 /// One block of the upstream reply, with its deltas in the order they stream.
 #[derive(Clone)]
@@ -20,6 +25,9 @@ enum Block {
     Plain(&'static str),
     Cited(Vec<Value>),
     Call,
+    /// Reasoning of this text, signed `sig`.
+    Reasoned(&'static str),
+    Redacted,
 }
 
 fn says(text: &str) -> Value {
@@ -52,6 +60,9 @@ fn whole_block(block: &Block) -> Value {
         }
         Block::Call => json!({"toolUse": {
             "toolUseId": "call_a", "name": "look", "input": {"q": "x"}}}),
+        Block::Reasoned(text) => json!({"reasoningContent": {
+            "reasoningText": {"text": text, "signature": "sig"}}}),
+        Block::Redacted => json!({"reasoningContent": {"redactedContent": "AAECAwQF"}}),
     }
 }
 
@@ -60,6 +71,11 @@ fn block_frames(index: usize, block: &Block) -> Vec<(&'static str, Value)> {
         Block::Plain(text) => vec![says(text)],
         Block::Cited(deltas) => deltas.clone(),
         Block::Call => vec![json!({"toolUse": {"input": "{\"q\":\"x\"}"}})],
+        Block::Reasoned(text) => vec![
+            json!({"reasoningContent": {"text": text}}),
+            json!({"reasoningContent": {"signature": "sig"}}),
+        ],
+        Block::Redacted => vec![json!({"reasoningContent": {"redactedContent": "AAECAwQF"}})],
     };
     let mut frames = Vec::new();
     if matches!(block, Block::Call) {
@@ -273,6 +289,53 @@ fn rows() -> Vec<Row> {
     ]
 }
 
+/// Cited text on either side of reasoning, signed and redacted.
+fn rows_beside_reasoning() -> Vec<Row> {
+    let cited = |text: &str| Block::Cited(vec![cites(&found("doc-a")), says(text)]);
+    let of_cited = |text: &str| with_citations(text, &["doc-a"]);
+    let thinking = |text: &str| json!({"type": "thinking", "thinking": text, "signature": "sig"});
+    let redacted = || json!({"type": "redacted_thinking", "data": "AAECAwQF"});
+    vec![
+        Row {
+            name: "after signed reasoning",
+            upstream: vec![Block::Reasoned("why"), cited("open")],
+            messages: vec![thinking("why"), of_cited("open")],
+        },
+        Row {
+            name: "before signed reasoning",
+            upstream: vec![cited("open"), Block::Reasoned("why")],
+            messages: vec![of_cited("open"), thinking("why")],
+        },
+        Row {
+            name: "after redacted reasoning",
+            upstream: vec![Block::Redacted, cited("open")],
+            messages: vec![redacted(), of_cited("open")],
+        },
+        Row {
+            name: "before redacted reasoning",
+            upstream: vec![cited("open"), Block::Redacted],
+            messages: vec![of_cited("open"), redacted()],
+        },
+        Row {
+            name: "around signed and redacted reasoning",
+            upstream: vec![
+                Block::Reasoned("why"),
+                cited("It is "),
+                Block::Redacted,
+                Block::Reasoned("and"),
+                cited("open"),
+            ],
+            messages: vec![
+                thinking("why"),
+                of_cited("It is "),
+                redacted(),
+                thinking("and"),
+                of_cited("open"),
+            ],
+        },
+    ]
+}
+
 fn text_of(blocks: &[Value]) -> String {
     blocks.iter().filter_map(|b| b["text"].as_str()).collect()
 }
@@ -290,6 +353,28 @@ async fn a_messages_client_gets_cited_text_in_place_with_its_citations() {
             // Assert
             let (blocks, _, _) = messages_reply(&client, streamed);
             assert_eq!(blocks, row.messages, "{}, streamed={streamed}", row.name);
+        }
+    }
+}
+
+/// Beside reasoning, a stream keeps the order of the upstream, and a whole reply
+/// holds the same blocks with the reasoning first.
+#[tokio::test]
+async fn a_messages_client_gets_cited_text_beside_reasoning() {
+    for row in rows_beside_reasoning() {
+        for streamed in [false, true] {
+            // Act
+            let probe = answering(Ingress::Anthropic, streamed, &row.upstream);
+            let client = received(&probe).await;
+
+            // Assert
+            let mut expected = row.messages.clone();
+            if !streamed {
+                // The whole-reply render puts all reasoning before the content.
+                expected.sort_by_key(|block| block["type"] == "text");
+            }
+            let (blocks, _, _) = messages_reply(&client, streamed);
+            assert_eq!(blocks, expected, "{}, streamed={streamed}", row.name);
         }
     }
 }
@@ -369,5 +454,84 @@ async fn a_cited_reply_sent_back_reaches_converse_as_text() {
                    "content": [{"text": "It is "}, {"text": "open"}, {"text": "."}]}),
             "streamed={streamed}"
         );
+    }
+}
+
+/// A cited reply of Converse or of Claude that a Messages client sends on to
+/// another provider: a Claude target gets each text block with its citations as
+/// the client held them, every other target the text alone, in order.
+#[tokio::test]
+async fn a_cited_reply_sent_on_reaches_another_provider_in_place() {
+    let client = Ingress::Anthropic;
+    let cited = [
+        plain("It is "),
+        with_citations("open", &["doc-a", "doc-b"]),
+        plain(" and "),
+        with_citations("free", &["doc-a"]),
+    ];
+    let bare = ["It is ", "open", " and ", "free"];
+    let of_converse = [
+        Block::Plain("It is "),
+        Block::Cited(vec![
+            cites(&found("doc-a")),
+            cites(&found("doc-b")),
+            says("open"),
+        ]),
+        Block::Plain(" and "),
+        Block::Cited(vec![cites(&found("doc-a")), says("free")]),
+    ];
+    let of_claude = |streamed: bool| {
+        let stop = ("end_turn", Value::Null);
+        let upstream = if streamed {
+            named_sse(&messages_frames(&cited, stop))
+        } else {
+            ResponseTemplate::new(200).set_body_json(messages_body(&cited, stop))
+        };
+        let body = request(client, streamed);
+        case("claude", client, body, upstream, anthropic_provider)
+    };
+    let ok = json!({"role": "assistant", "content": "ok"});
+    let targets = [
+        ("anthropic-api", anthropic_complete()),
+        ("chat", chat_whole(ok, "stop")),
+        ("responses", responses_stream()),
+        ("gemini", gemini_complete()),
+    ];
+    for streamed in [false, true] {
+        let sources = [
+            ("converse", answering(client, streamed, &of_converse)),
+            ("claude", of_claude(streamed)),
+        ];
+        for (source, probe) in sources {
+            // Arrange
+            let reply = messages_reply(&received(&probe).await, streamed).0;
+            assert_eq!(reply, cited, "{source}, streamed={streamed}");
+            let history = json!([{"role": "user", "content": "hi"},
+                                 {"role": "assistant", "content": reply},
+                                 {"role": "user", "content": "more"}]);
+            for (target, served) in &targets {
+                // Act
+                let session = Session::with([(*target, served.clone())]).await;
+                session.client_bytes(target, history.clone(), false).await;
+
+                // Assert
+                let sent = session.upstream_body(target).await;
+                let row = format!("{source} -> {target}, streamed={streamed}");
+                let turn = ["messages", "input", "contents"]
+                    .into_iter()
+                    .find_map(|key| sent.get(key))
+                    .map(|turns| turns[1].clone())
+                    .expect("turns");
+                let expected = match *target {
+                    "anthropic-api" => json!({"role": "assistant", "content": cited}),
+                    "chat" => json!({"role": "assistant", "content": bare.map(plain)}),
+                    "gemini" => json!({"role": "model",
+                                       "parts": bare.map(|text| json!({"text": text}))}),
+                    _ => json!({"type": "message", "role": "assistant", "content":
+                        bare.map(|text| json!({"type": "output_text", "text": text}))}),
+                };
+                assert_eq!(turn, expected, "{row}");
+            }
+        }
     }
 }

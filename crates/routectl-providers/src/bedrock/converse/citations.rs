@@ -7,6 +7,9 @@ use routectl_core::wire_check::IngressDialect;
 use routectl_core::{ChatChunk, OpaqueSseEvent, RequestObservation, UpstreamMeta};
 
 use super::response_types::ConverseCitationsContent;
+use crate::anthropic_api::sse_opaque::{
+    MAX_OPAQUE_BYTES_PER_BLOCK, MAX_TOTAL_OPAQUE_BYTES_PER_STREAM,
+};
 use crate::translation_drop_metrics::{ObservationScope, record_translation_drop};
 
 /// How one kind of Converse location reads as a Claude citation: each pair is
@@ -72,8 +75,9 @@ const fn of_document(
     }
 }
 
-/// `citation` as Claude writes it, or `None` when its kind has no Claude form
-/// or a member Claude requires is missing.
+/// `citation` as Claude writes it, or `None` when its kind has no Claude form,
+/// a member Claude requires is missing, or a position is not an integer of 0 or
+/// more, which is all Converse documents about one.
 fn claude_citation(citation: &Value) -> Option<Value> {
     let location = citation.get("location")?;
     let (kind, at) = LOCATION_KINDS
@@ -83,7 +87,7 @@ fn claude_citation(citation: &Value) -> Option<Value> {
     members.insert("type".to_owned(), json!(kind.claude));
     members.insert("cited_text".to_owned(), json!(cited_text(citation)?));
     for (from, to) in kind.positions {
-        let position = at.get(from).filter(|value| value.is_number())?;
+        let position = at.get(from).filter(|value| value.is_u64())?;
         members.insert(to.to_owned(), position.clone());
     }
     let title = citation.get("title").and_then(Value::as_str);
@@ -134,6 +138,7 @@ pub(super) struct StreamedText {
     is_open: bool,
     /// Citations that arrived before any text.
     waiting: Vec<Value>,
+    waiting_bytes: usize,
 }
 
 impl StreamedText {
@@ -159,16 +164,27 @@ impl StreamedText {
     }
 
     /// Take in a citation of the block: `Ok` with the event to send now, if
-    /// the block is open, and `Err` when Claude has no form for it.
+    /// the block is open, and `Err` when it is left out: Claude has no form for
+    /// it, or it would wait past the size a block or the reply may hold.
+    /// `reply_bytes` is the size of all that ever waited in the reply.
     pub(super) fn cite(
         &mut self,
         index: u32,
         citation: &Value,
+        reply_bytes: &mut usize,
     ) -> Result<Option<OpaqueSseEvent>, ()> {
         let citation = claude_citation(citation).ok_or(())?;
         if self.is_open {
             return Ok(Some(citations_delta(index, citation)));
         }
+        let bytes = citation.to_string().len();
+        let in_block = self.waiting_bytes.saturating_add(bytes);
+        let in_reply = reply_bytes.saturating_add(bytes);
+        if in_block > MAX_OPAQUE_BYTES_PER_BLOCK || in_reply > MAX_TOTAL_OPAQUE_BYTES_PER_STREAM {
+            return Err(());
+        }
+        self.waiting_bytes = in_block;
+        *reply_bytes = in_reply;
         self.waiting.push(citation);
         Ok(None)
     }

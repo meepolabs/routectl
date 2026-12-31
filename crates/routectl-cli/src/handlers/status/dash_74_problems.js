@@ -40,7 +40,7 @@
     builtin_tool_unrepresentable: 'A built-in tool was left out',
     cache_control_members_dropped: 'Some options of a prompt cache marker were left out',
     cache_control_unsupported: 'Prompt cache markers were left out',
-    citation_unrepresentable: 'A citation in the reply was left out',
+    citation_unrepresentable: 'A citation was left out',
     codex_empty_optional_dropped: 'Empty optional arguments of a tool call were left out',
     content_part_unrepresentable: 'A part of a message was left out',
     context_management_thinking_withheld: 'Thinking was left out because the history held none',

@@ -4,13 +4,16 @@
 use aws_smithy_types::event_stream::{Header, HeaderValue, Message};
 use bytes::Bytes;
 use futures::StreamExt;
-use routectl_core::{ChatRequest, Provider, RequestObservation, RequestProvenance};
+use routectl_core::{ChatRequest, OpaqueSseEvent, Provider, RequestObservation, RequestProvenance};
 use serde_json::{Value, json};
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::claude_citation;
-use crate::bedrock::converse::LANE;
+use crate::anthropic_api::sse_opaque::{
+    MAX_OPAQUE_BYTES_PER_BLOCK, MAX_TOTAL_OPAQUE_BYTES_PER_STREAM,
+};
+use crate::bedrock::converse::{LANE, eventstream};
 use crate::bedrock::{BedrockApiShape, BedrockConfig, BedrockCreds, BedrockProvider, auth};
 use crate::translation_drop_metrics::translation_drop_snapshot;
 
@@ -22,6 +25,12 @@ fn found() -> Value {
 fn of_web() -> Value {
     json!({"title": "Hours", "source": "doc-a", "sourceContent": [{"text": "Open"}],
            "location": {"web": {"url": "https://example.com/a", "domain": "example.com"}}})
+}
+
+fn at_a_negative_start() -> Value {
+    let mut citation = found();
+    citation["location"]["searchResultLocation"]["start"] = json!(-1);
+    citation
 }
 
 fn without(mut citation: Value, parent: &str, member: &str) -> Value {
@@ -105,6 +114,46 @@ fn a_document_citation_keeps_the_positions_converse_sent() {
                     None,
                     "{converse} without {member}"
                 );
+            }
+        }
+    }
+}
+
+/// Converse documents each position as an integer of 0 or more. One that is not
+/// leaves the citation out, whichever member holds it.
+#[test]
+fn a_position_is_a_whole_number_of_zero_or_more() {
+    let rows = [
+        ("zero", json!(0), true),
+        ("very large", json!(u64::MAX), true),
+        ("negative", json!(-1), false),
+        ("fractional", json!(1.5), false),
+        ("past the largest integer", json!(1e300), false),
+        ("a number in a string", json!("1"), false),
+        ("null", Value::Null, false),
+    ];
+    let document = json!({"sourceContent": [{"text": "Open"}],
+        "location": {"documentPage": {"documentIndex": 1, "start": 2, "end": 3}}});
+    let kinds = [
+        (found(), "searchResultLocation", "searchResultIndex"),
+        (document, "documentPage", "documentIndex"),
+    ];
+    for (whole, kind, index) in kinds {
+        for member in [index, "start", "end"] {
+            for (name, position, is_kept) in &rows {
+                // Arrange
+                let mut citation = whole.clone();
+                citation["location"][kind][member] = position.clone();
+
+                // Act
+                let mapped = claude_citation(&citation);
+
+                // Assert
+                assert_eq!(mapped.is_some(), *is_kept, "{kind}.{member}: {name}");
+                if let Some(mapped) = mapped {
+                    let members = mapped.as_object().expect("object");
+                    assert!(members.values().any(|v| v == position), "{name}: {mapped}");
+                }
             }
         }
     }
@@ -252,6 +301,13 @@ async fn citations_a_client_is_not_sent_count_once_a_reply() {
             vec![found(), of_web()],
             1,
         ),
+        (
+            "a position below 0",
+            AnthropicIngress,
+            "a",
+            vec![found(), at_a_negative_start()],
+            1,
+        ),
         ("on no text", AnthropicIngress, "", vec![found()], 1),
         ("a Chat client", OpenaiIngress, "a", vec![found()], 1),
         (
@@ -296,4 +352,117 @@ async fn citations_a_background_probe_loses_are_neither_counted_nor_logged() {
         logged: Vec::new(),
     };
     assert_eq!(left, [none(), none()], "whole, then streamed");
+}
+
+/// A citation whose Claude form is `bytes` of JSON, most of its characters two
+/// bytes long.
+fn of_size(bytes: usize) -> Value {
+    let quoting = |quote: String| {
+        let mut citation = found();
+        citation["sourceContent"] = json!([{"text": quote}]);
+        citation
+    };
+    let written = |citation: &Value| claude_citation(citation).expect("form").to_string().len();
+    let rest = bytes - written(&quoting("x".to_owned()));
+    let citation = quoting("x".repeat(1 + rest % 2) + &"\u{e9}".repeat(rest / 2));
+    assert_eq!(written(&citation), bytes);
+    citation
+}
+
+/// Stream `blocks` to a Messages client, each block's text right after its
+/// citations when `in_turn`, else after the citations of all of them, then one
+/// more citation on the first: how many citations arrived on each block, and how
+/// many the log says were left out.
+async fn streamed_to_blocks(blocks: &[Vec<Value>], in_turn: bool) -> (Vec<usize>, Vec<String>) {
+    let delta = |index: usize, delta: Value| {
+        let payload = json!({"contentBlockIndex": index, "delta": delta});
+        frame("contentBlockDelta", &payload)
+    };
+    let mut wire = Vec::new();
+    for (index, citations) in blocks.iter().enumerate() {
+        for citation in citations {
+            wire.extend(delta(index, json!({"citation": citation})));
+        }
+        if in_turn {
+            wire.extend(delta(index, json!({"text": "Open"})));
+        }
+    }
+    if !in_turn {
+        for index in 0..blocks.len() {
+            wire.extend(delta(index, json!({"text": "Open"})));
+        }
+    }
+    wire.extend(delta(0, json!({"citation": found()})));
+    wire.extend(frame("messageStop", &json!({"stopReason": "end_turn"})));
+    let upstream = futures::stream::iter([Ok(Bytes::from(wire))]);
+    let reply = eventstream::stream_from("p".into(), upstream, true, true, false, None);
+    let (chunks, events) = routectl_testkit::with_capture(reply.collect::<Vec<_>>()).await;
+
+    let mut arrived = vec![0; blocks.len()];
+    let mut text = String::new();
+    for chunk in chunks {
+        let chunk = chunk.expect("chunk");
+        for choice in &chunk.choices {
+            text.push_str(choice.delta.content.as_deref().unwrap_or_default());
+        }
+        for event in chunk.opaque_events {
+            if let OpaqueSseEvent::UnknownBlockDelta { upstream_index, .. } = event {
+                arrived[upstream_index as usize] += 1;
+            }
+        }
+    }
+    assert_eq!(text, "Open".repeat(blocks.len()));
+    let logged = events
+        .iter()
+        .filter(|event| event.message.contains("dropping citations"))
+        .flat_map(|event| &event.fields)
+        .filter(|(name, _)| name == "citations")
+        .map(|(_, value)| value.clone());
+    (arrived, logged.collect())
+}
+
+/// Citations wait for a block's first text up to a size, per block and per
+/// reply, where those that no longer wait still count. The ones past it are left out and counted; the ones within it and the
+/// text arrive, and so does a citation that need not wait.
+#[tokio::test]
+async fn citations_wait_for_text_within_a_limit() {
+    const FULL_BLOCKS: usize = MAX_TOTAL_OPAQUE_BYTES_PER_STREAM / MAX_OPAQUE_BYTES_PER_BLOCK - 1;
+    let half = MAX_OPAQUE_BYTES_PER_BLOCK / 2;
+    let small = claude_citation(&found()).expect("form").to_string().len();
+    let most = MAX_OPAQUE_BYTES_PER_BLOCK / small;
+    let nearly_full = |last: Vec<Value>| {
+        let mut blocks = vec![vec![of_size(half), of_size(half)]; FULL_BLOCKS];
+        blocks.extend([vec![of_size(half)], last]);
+        blocks
+    };
+    let rows = [
+        ("as many as fit", vec![vec![found(); most]], 0),
+        ("one more than fit", vec![vec![found(); most + 1]], 1),
+        ("a full block", vec![vec![of_size(half), of_size(half)]], 0),
+        (
+            "a byte past a full block",
+            vec![vec![of_size(half), of_size(half + 1)]],
+            1,
+        ),
+        ("a full reply", nearly_full(vec![of_size(half)]), 0),
+        (
+            "a byte past a full reply",
+            nearly_full(vec![of_size(half + 1)]),
+            1,
+        ),
+    ];
+    for (name, blocks, lost) in rows {
+        for in_turn in [false, true] {
+            // Act
+            let (arrived, logged) = streamed_to_blocks(&blocks, in_turn).await;
+
+            // Assert
+            let mut expected: Vec<usize> = blocks.iter().map(Vec::len).collect();
+            *expected.last_mut().expect("a block") -= lost;
+            expected[0] += 1;
+            assert_eq!(arrived, expected, "{name}, in_turn={in_turn}");
+            let named: Vec<String> = (lost > 0).then(|| lost.to_string()).into_iter().collect();
+            assert_eq!(logged, named, "{name}, in_turn={in_turn}");
+        }
+    }
 }

@@ -8,14 +8,16 @@ use std::collections::BTreeSet;
 use routectl_router::{HistoryReasoning, ModelEntry};
 use serde_json::{Value, json};
 
+use super::chat_search_e2e_tests::gemini_complete;
 use super::default_dialect_next_turn_e2e_tests::next_history;
 use super::default_dialect_reasoning_e2e_tests::{
-    asked, body, deepseek, default_model, reply, shown, user, vllm, weather_call,
+    answer, asked, body, deepseek, default_model, reply, shown, user, vllm, weather_call,
 };
+use super::reply_block_order_e2e_tests::Session;
 use super::reply_content_e2e_tests::{chat_reply, chat_whole};
 use super::zero_detection_tests::{
-    ALIAS, Egress, Ingress, case, chat_provider, event_payloads, serve, serve_recording, sse,
-    sse_response, undeclared,
+    ALIAS, Egress, Ingress, anthropic_complete, case, chat_provider, converse_complete,
+    event_payloads, responses_stream, serve, serve_recording, sse, sse_response, undeclared,
 };
 
 type Model = fn() -> ModelEntry;
@@ -421,6 +423,114 @@ async fn a_responses_clients_next_turn_is_one_assistant_turn() {
                         let turns: Vec<Value> = turns.into_iter().map(with_flat_text).collect();
                         assert_eq!(turns, [expected.clone()], "{row}");
                     }
+                }
+            }
+        }
+    }
+}
+
+/// The turns that are not the user's, as `target` is sent them for an answer of
+/// `text` and a call.
+fn answer_sent(target: &str, text: Option<&str>, calls: bool) -> Vec<Value> {
+    let args = json!({"city": "Paris"});
+    if target == "responses" {
+        let message = text.map(|text| {
+            json!({"type": "message", "role": "assistant", "status": "completed",
+                   "content": [{"type": "output_text", "text": text, "annotations": []}]})
+        });
+        let call = calls.then(|| {
+            json!({"type": "function_call", "call_id": "call_a", "name": "weather",
+                   "arguments": args.to_string()})
+        });
+        return message.into_iter().chain(call).collect();
+    }
+    let text = text.map(|text| match target {
+        "anthropic-api" => json!({"type": "text", "text": text}),
+        _ => json!({"text": text}),
+    });
+    let call = calls.then(|| match target {
+        "anthropic-api" => json!({"type": "tool_use", "id": "call_a", "name": "weather",
+                                  "input": args}),
+        "converse" => json!({"toolUse": {"toolUseId": "call_a", "name": "weather",
+                                         "input": args}}),
+        _ => json!({"functionCall": {"name": "weather", "args": args}}),
+    });
+    let content: Vec<Value> = text.into_iter().chain(call).collect();
+    if content.is_empty() {
+        return Vec::new();
+    }
+    vec![match target {
+        "gemini" => json!({"role": "model", "parts": content}),
+        _ => json!({"role": "assistant", "content": content}),
+    }]
+}
+
+/// A Responses client that was shown such reasoning and goes on at another
+/// provider: the answer and its call arrive there in order, nothing is made
+/// out of the reasoning, and a turn that held only reasoning is not sent.
+#[tokio::test]
+async fn another_provider_is_sent_the_answer_without_the_shown_reasoning() {
+    const WHY: &str = "caf\u{e9} b";
+    let client = Ingress::Responses;
+    let thought = || json!({"reasoning_content": WHY});
+    let said = || json!({"content": "x"});
+    let rows = [
+        ("text", vec![thought(), said()], Some("x"), false),
+        (
+            "text and a call",
+            vec![thought(), said(), call_delta()],
+            Some("x"),
+            true,
+        ),
+        ("a call", vec![thought(), call_delta()], None, true),
+        (
+            "reasoning on both sides",
+            vec![thought(), said(), thought(), call_delta()],
+            Some("x"),
+            true,
+        ),
+        ("reasoning alone", vec![thought()], None, false),
+    ];
+    let targets = [
+        ("responses", responses_stream()),
+        ("anthropic-api", anthropic_complete()),
+        ("gemini", gemini_complete()),
+        ("converse", converse_complete()),
+    ];
+    for (dialect, model) in DIALECTS {
+        for (name, deltas, text, calls) in &rows {
+            for streamed in [false, true] {
+                // Arrange
+                let mut message = json!({"content": text, "reasoning_content": WHY});
+                if *calls {
+                    message["tool_calls"] = json!([weather_call()]);
+                }
+                let upstream = reply(streamed, message, deltas, "stop");
+                let (_, shown) = serve(&asked(client, model, streamed, upstream)).await;
+                let history = history(client, &shown, streamed, *calls);
+                assert!(history.to_string().contains(WHY), "{dialect} {name}");
+
+                for (target, served) in &targets {
+                    // Act
+                    let session = Session::with([(*target, served.clone())]).await;
+                    let (status, _) =
+                        answer(&session, client, &body(client, target, &history, false)).await;
+
+                    // Assert
+                    let row = format!("{dialect} {name} streamed={streamed} -> {target}");
+                    assert_eq!(status, 200, "{row}");
+                    let sent = session.upstream_body(target).await;
+                    assert!(!sent.to_string().contains(WHY), "{row}: {sent}");
+                    let turns = ["input", "messages", "contents"]
+                        .into_iter()
+                        .find_map(|key| sent[key].as_array())
+                        .expect("turns");
+                    let is_asked = |turn: &&Value| {
+                        turn["role"] == "user" || turn["type"] == "function_call_output"
+                    };
+                    let answered: Vec<Value> =
+                        turns.iter().filter(|t| !is_asked(t)).cloned().collect();
+                    assert_eq!(answered, answer_sent(target, *text, *calls), "{row}");
                 }
             }
         }

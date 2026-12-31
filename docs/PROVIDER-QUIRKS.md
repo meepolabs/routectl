@@ -380,11 +380,13 @@ request knob:
   as Bedrock sends them, and a document's index counts the documents Bedrock
   was sent. When routectl left a document out of the request, it is not the
   index in the client's own request. Every other citation is left out: one of
-  a web page, one without a member the Messages format requires, and one on a
-  block with no text. Chat and Responses clients get no
+  a web page, one without a member the Messages format requires, one with a
+  position that is not an integer of 0 or more, one on a block with no text, and
+  one that waits for its block's text past 256 KiB a block or 4 MiB a reply. Chat and Responses clients get no
   citations. A reply that lost some counts once as
   `citation_unrepresentable`. When a client sends the reply back, Converse
-  gets its text without the citations.
+  gets its text without the citations. So does a Chat Completions, Responses or
+  Gemini target; a Messages target gets the citations too.
 - **`promptVariables` / `requestMetadata` / `performanceConfig`.** Not
   exposed; no request surface.
 

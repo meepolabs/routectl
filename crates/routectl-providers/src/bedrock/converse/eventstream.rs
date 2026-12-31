@@ -122,6 +122,8 @@ pub struct ConverseStreamState {
     /// citations.
     keeps_text_blocks: bool,
     lost_citations: usize,
+    /// The size of all citations that ever waited for text.
+    waited_citation_bytes: usize,
 }
 
 impl ConverseStreamState {
@@ -590,10 +592,12 @@ fn handle_block_delta(
         StreamDelta::Citation { citation } => {
             let index = ev.content_block_index;
             let keeps = state.keeps_text_blocks;
+            let mut waited = state.waited_citation_bytes;
             let taken = match text_block_at(state, index) {
-                BlockState::Text(block) if keeps => block.cite(index, &citation),
+                BlockState::Text(block) if keeps => block.cite(index, &citation, &mut waited),
                 _ => Err(()),
             };
+            state.waited_citation_bytes = waited;
             match taken {
                 Ok(Some(event)) => vec![carrying(ChatChunk::default(), vec![event])],
                 Ok(None) => vec![],

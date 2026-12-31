@@ -826,3 +826,91 @@ fn reasoning_keys_without_a_value_conflict_count_nothing() {
     // Act + Assert
     wire_uncounted(&req, None, "history_reasoning_value_conflict");
 }
+
+// ---------------------------------------------------------------------------
+// citation_unrepresentable: the citations of a text part in the history.
+// ---------------------------------------------------------------------------
+
+/// An assistant turn between two user turns, its parts decoded as an ingress
+/// decodes them.
+fn cited_history(parts: serde_json::Value) -> ChatRequest {
+    let mut req = simple_req("m");
+    let mut turn = user_parts_message(serde_json::from_value(parts).expect("parts decode"));
+    turn.role = Role::Assistant;
+    push_msg(&mut req, turn);
+    push_msg(&mut req, user_parts_message(vec![marked_text_part("more")]));
+    req
+}
+
+#[test]
+fn citations_on_history_text_go_out_on_their_own_wire_and_drop_counted_elsewhere() {
+    use RequestProvenance::{AnthropicIngress, Library, OpenaiIngress, ResponsesIngress};
+    let citation = serde_json::json!({"type": "char_location", "cited_text": "private quote",
+        "document_index": 0, "document_title": "private title", "file_id": null,
+        "start_char_index": 0, "end_char_index": 4});
+    let several = serde_json::json!([
+        {"type": "text", "text": "It is "},
+        {"type": "text", "text": "caf\u{e9}", "citations": [citation, citation]},
+        {"type": "text", "text": ".", "citations": [citation]}]);
+    let bare = serde_json::json!([
+        {"type": "text", "text": "It is "}, {"type": "text", "text": "caf\u{e9}"},
+        {"type": "text", "text": "."}]);
+    let empty = serde_json::json!([{"type": "text", "text": "x", "citations": []}]);
+    let x = serde_json::json!([{"type": "text", "text": "x"}]);
+    let rows = [
+        (
+            "Messages",
+            AnthropicIngress,
+            &several,
+            &bare,
+            &["1", "2"][..],
+            1,
+        ),
+        (
+            "Responses",
+            ResponsesIngress,
+            &several,
+            &bare,
+            &["1", "2"],
+            1,
+        ),
+        ("an empty list", AnthropicIngress, &empty, &x, &["0"], 0),
+        ("no citation", AnthropicIngress, &bare, &bare, &[], 0),
+        ("Chat", OpenaiIngress, &several, &several, &[], 0),
+        ("library", Library, &several, &several, &[], 0),
+    ];
+    for (name, provenance, history, expected, removed, count) in rows {
+        // Arrange
+        let mut req = cited_history(history.clone());
+        req.routectl_internal.provenance = provenance;
+        let tap = routectl_core::wire_check::WireTap::default();
+        req.routectl_internal.wire_tap = Some(tap.clone());
+        let at = req.messages.len() - 2;
+
+        // Act
+        let mut sent = (String::new(), 0);
+        let events = routectl_testkit::capture_events(|| {
+            sent = wire_and_delta(&req, None, || compat_drop_count("citation_unrepresentable"));
+        });
+
+        // Assert
+        let body: serde_json::Value = serde_json::from_str(&sent.0).expect("JSON");
+        assert_eq!(&body["messages"][at]["content"], expected, "{name}");
+        assert_eq!(sent.1, count, "{name}");
+        let contents = tap.take_request();
+        let declared: Vec<&str> = contents
+            .edits(routectl_core::wire_check::Leg::Request)
+            .iter()
+            .map(|edit| edit.path())
+            .filter(|path| path.ends_with("/citations"))
+            .collect();
+        let paths: Vec<String> = removed
+            .iter()
+            .map(|part| format!("/messages/{at}/content/{part}/citations"))
+            .collect();
+        assert_eq!(declared, paths, "{name}");
+        let lines = events.iter().filter(|e| e.message.contains("citations"));
+        assert_eq!(lines.count() as u64, count, "{name}");
+        assert!(!format!("{events:?}").contains("private"), "{name}");
+    }
+}

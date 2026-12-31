@@ -103,7 +103,7 @@ const EXPECTED_MARKERS_PER_FILE: &[(&str, usize)] = &[
     ("gemini/request.rs", 30),
     ("gemini/schema.rs", 7),
     ("openai_compat/request.rs", 20),
-    ("openai_compat/wire_lift/content.rs", 10),
+    ("openai_compat/wire_lift/content.rs", 11),
     ("openai_compat/wire_lift/response_format.rs", 4),
     ("openai_compat/wire_lift/thinking.rs", 3),
     ("openai_compat/wire_lift/tool_choice.rs", 6),
@@ -125,7 +125,7 @@ const EXPECTED_MARKERS_PER_FILE: &[(&str, usize)] = &[
 
 /// Population per verdict shape. A cheap review signal on bulk retagging: a
 /// counted arm relabelled `structural` keeps the per-file total unchanged.
-const EXPECTED_LANE_MARKERS: usize = 169;
+const EXPECTED_LANE_MARKERS: usize = 170;
 const EXPECTED_POLICY_ACTION_MARKERS: usize = 30;
 const EXPECTED_STRUCTURAL_MARKERS: usize = 56;
 

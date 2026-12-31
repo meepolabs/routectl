@@ -25,6 +25,9 @@
 //!        (a Chat Completions client or a library caller); otherwise
 //!        warn + drop, counted once per request.
 //!
+//! A text part of a request from another wire loses its `citations`, which has
+//! no Chat slot; counted and logged once per request.
+//!
 //! On a `role: "tool"` turn, a kept block holding inline media outside a
 //! media slot (a `file` block's `file_data`, an untagged block) is replaced
 //! by a text block holding the shared media placeholder and counted, since
@@ -68,13 +71,25 @@ struct ContentDropTally {
     unmodeled_block: bool,
     tool_reference_text: bool,
     tool_media: bool,
+    citations: bool,
 }
 
 impl ContentDropTally {
     /// Bump the `(openai-compat, class)` counters for whatever fired.
     /// Called exactly once per request from `lift`, which `lift_all`
     /// itself runs exactly once.
-    fn flush(&self, tap: Option<&WireTap>) {
+    fn flush(&self, id: &str, tap: Option<&WireTap>) {
+        // TRANSLATION-DROP: lane=openai-compat class=citation_unrepresentable test=citations_on_history_text_go_out_on_their_own_wire_and_drop_counted_elsewhere
+        if self.citations {
+            debug!(
+                provider = id,
+                "openai-compat egress: dropping the citations of text parts; this format has none",
+            );
+            crate::translation_drop_metrics::record_translation_drop(
+                super::super::LANE,
+                "citation_unrepresentable",
+            );
+        }
         if self.document {
             crate::translation_drop_metrics::record_translation_drop(
                 super::super::LANE,
@@ -157,7 +172,7 @@ pub fn lift(id: &str, obj: &mut Map<String, Value>, req: &ChatRequest) -> Result
     };
     let mut tally = ContentDropTally::default();
     rewrite_messages(&ctx, obj, &mut tally);
-    tally.flush(ctx.tap);
+    tally.flush(id, ctx.tap);
     Ok(())
 }
 
@@ -240,6 +255,9 @@ fn rewrite_message(
     // into the openai-compat wire body and 400 strict hosts.
     // Caught by `contract_egress::scenario_5_cache_control_positions::openai_compat_egress`.
     for (part_idx, part) in parts.iter_mut().enumerate() {
+        if matches!(ctx.unmodeled, UnmodeledBlocks::Drop) {
+            tally.citations |= strip_citations(ctx.tap, msg_idx, part_idx, part);
+        }
         if let Some(obj) = part.as_object_mut()
             && obj.remove("cache_control").is_some()
             && let Some(tap) = ctx.tap
@@ -253,6 +271,33 @@ fn rewrite_message(
         }
     }
     true
+}
+
+/// Remove the `citations` of a text part, which Chat has no slot for. Returns
+/// whether the part held any.
+fn strip_citations(
+    tap: Option<&WireTap>,
+    msg_idx: usize,
+    part_idx: usize,
+    part: &mut Value,
+) -> bool {
+    let is_text = part.get("type").and_then(Value::as_str) == Some("text");
+    let removed = part
+        .as_object_mut()
+        .filter(|_| is_text)
+        .and_then(|part| part.remove("citations"));
+    let Some(citations) = removed else {
+        return false;
+    };
+    if let Some(tap) = tap {
+        crate::wire_declare::declare(
+            tap,
+            EditSite::DialectFieldStrip,
+            format!("/messages/{msg_idx}/content/{part_idx}/citations"),
+            EditKind::Remove,
+        );
+    }
+    citations.as_array().is_none_or(|held| !held.is_empty()) && !citations.is_null()
 }
 
 /// One assistant turn of the wire array [`lift`] receives.
