@@ -122,8 +122,9 @@ pub(super) fn lift_stop_sequence(
     if lifted.is_none() {
         debug!(
             provider = provider_id,
-            additional_model_response_fields = %routectl_core::upstream_text_for_log(
-                &additional_fields.map_or_else(|| "<none>".to_owned(), ToString::to_string)
+            additional_model_response_fields = %additional_fields.map_or_else(
+                || "<none>".to_owned(),
+                |fields| routectl_core::upstream_words_for_log(&fields.to_string())
             ),
             "converse: stop_reason=stop_sequence but additionalModelResponseFields.stop_sequence missing or non-string"
         );

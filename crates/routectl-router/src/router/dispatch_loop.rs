@@ -1542,7 +1542,7 @@ fn log_retry_decision(
         surface = surface.as_str(),
         attempt,
         status = ?facts.status,
-        upstream_type = ?facts.upstream_type,
+        upstream_type = ?facts.upstream_type.map(routectl_core::upstream_label_for_log),
         retry_after_ms = ?reset_hint.map(|d| d.as_millis()),
         breaker_effect,
         same_provider_retry = retries,

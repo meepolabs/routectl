@@ -1019,3 +1019,51 @@ mod effort_unknown_refusal_tests;
 
 #[path = "allowed_list_routing_tests.rs"]
 mod allowed_list_routing_tests;
+
+/// What a Bedrock refusal of the search teaches, and whether a log line shows
+/// the refusal's words.
+fn refusal_learned_and_logged() -> (Vec<String>, bool) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let chain = start(&[(Lane::Invoke, OPEN)], false).await;
+        refuse_search(&chain, 0, Lane::Invoke, false).await;
+        let sending = Box::pin(send(&chain, claude_code(), false));
+        let ((_, meta), events) = routectl_testkit::with_capture(sending).await;
+        let logged = format!("{events:?}").contains("is not supported for this model");
+        let learned = learned_keys(&meta).into_iter().map(str::to_owned);
+        (learned.collect(), logged)
+    })
+}
+
+#[test]
+fn a_refusal_teaches_the_same_with_prompt_redaction_on() {
+    routectl_testkit::child_process::in_child(
+        module_path!(),
+        "a_refusal_teaches_the_same_with_prompt_redaction_on",
+        &[("ROUTECTL_LOG_REDACT_PROMPTS", "1".to_owned())],
+        |_| {
+            assert_eq!(
+                refusal_learned_and_logged(),
+                (vec!["web_search".to_owned()], false)
+            );
+        },
+    );
+}
+
+#[test]
+fn a_refusal_teaches_the_same_with_prompt_redaction_off() {
+    routectl_testkit::child_process::in_child(
+        module_path!(),
+        "a_refusal_teaches_the_same_with_prompt_redaction_off",
+        &[],
+        |_| {
+            assert_eq!(
+                refusal_learned_and_logged(),
+                (vec!["web_search".to_owned()], true)
+            );
+        },
+    );
+}

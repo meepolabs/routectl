@@ -24,7 +24,7 @@ use crate::openai_responses::{AuthKind, OpenAiResponsesConfig};
 const ID: &str = "lane";
 
 #[derive(Clone, Copy, Debug)]
-enum Lane {
+pub enum Lane {
     OpenAiCompat,
     OpenAiResponses,
     Anthropic,
@@ -59,7 +59,7 @@ const SHARED: &str = "upstream error";
 const BEDROCK: &str = "bedrock upstream error";
 const BEDROCK_5XX: &str = "bedrock upstream 5xx";
 
-async fn provider(lane: Lane, base: String) -> Box<dyn Provider> {
+pub async fn provider(lane: Lane, base: String) -> Box<dyn Provider> {
     match lane {
         Lane::OpenAiCompat => Box::new(OpenAiCompatProvider::new(OpenAiCompatConfig::new(
             ID, base, "k",

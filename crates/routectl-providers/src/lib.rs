@@ -335,6 +335,16 @@ mod seat_reason_tests;
 ))]
 mod rate_limit_line_tests;
 
+#[cfg(all(
+    test,
+    feature = "anthropic-api",
+    feature = "bedrock",
+    feature = "gemini",
+    feature = "openai-compat",
+    feature = "openai-responses"
+))]
+mod error_text_log_tests;
+
 // Shared tool-call id charset sanitizer. Anthropic and Bedrock Converse
 // require `tool_use.id` to match `^[a-zA-Z0-9_-]+$`; an OpenAI-origin id
 // with `.`/`:`/`/` 400s the upstream. Applied at every id-emit site and

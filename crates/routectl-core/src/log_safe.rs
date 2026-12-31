@@ -27,6 +27,9 @@
 //! - [`trace_stream_summary`]        -- one-line SSE termination summary (NOT per-chunk)
 //!
 //! Plus 4xx/5xx error bodies via [`debug_upstream_error_body`] at DEBUG.
+//! With prompt redaction on, a line about an error a provider reports shows its
+//! words as their length ([`hidden_error_text`]). The trace of a 200 reply does
+//! so only where the reply reports the error in a known place.
 //!
 //! All four body helpers redact reasoning-replay carry artifacts
 //! (`encrypted_content`, a `type:"thinking"` block's `signature`, a
@@ -299,14 +302,13 @@ pub fn extract_upstream_message(body_text: &str) -> String {
         )
 }
 
-/// Redact an upstream error body before it is excerpted, stored, or
-/// logged. An error body can echo request fields back (a validation error
-/// quoting its `input`, say), so a body that parses as JSON within
-/// [`crate::MAX_ERROR_BODY_BYTES`] goes through the same redaction as a
-/// traced body ([`redact_prompts_in`]: credential-named keys and
-/// reasoning artifacts always, prompt content when
-/// `ROUTECTL_LOG_REDACT_PROMPTS` is on) and is re-serialized. Call it
-/// BEFORE truncating: a truncated prefix no longer parses.
+/// The form of an upstream error body that an error carries and a client
+/// reads. A body that parses as JSON within
+/// [`crate::MAX_ERROR_BODY_BYTES`] has its credential-named keys and
+/// reasoning artifacts redacted and is re-serialized. It never depends on
+/// `ROUTECTL_LOG_REDACT_PROMPTS`, so a log line goes through
+/// [`hidden_error_text`] first. Call it BEFORE truncating: a truncated prefix
+/// no longer parses.
 ///
 /// A body that opens like JSON but cannot be redacted (over the cap, or
 /// not parseable) becomes a fixed `(json body, N bytes, not excerpted)`
@@ -338,11 +340,245 @@ pub fn redact_parsed_error_body<'a>(
     parsed: &serde_json::Value,
 ) -> std::borrow::Cow<'a, str> {
     let mut redacted = parsed.clone();
-    redact_in_place(&mut redacted, redact_enabled());
+    redact_in_place(&mut redacted, false);
     if &redacted == parsed && !holds_credential_key(parsed) {
         std::borrow::Cow::Borrowed(body)
     } else {
         std::borrow::Cow::Owned(redacted.to_string())
+    }
+}
+
+/// What a log line shows of `text`, an error a provider wrote, when
+/// `ROUTECTL_LOG_REDACT_PROMPTS` is on; `None` when it is off and the line
+/// shows the text by its own rules.
+///
+/// A JSON body is written anew with every string as its length, except the
+/// members that classify the error (its type, code, field and status) while
+/// they read like a label and stand on the body, its `error` object or a fault
+/// either names. In a body that is a list they stand on the objects directly in
+/// it and on their `error` objects. Any other text is its length.
+#[must_use]
+pub fn hidden_error_text(text: &str) -> Option<String> {
+    redact_enabled().then(|| hide_error_text(text))
+}
+
+/// The flag-free core of [`hidden_error_text`].
+pub(crate) fn hide_error_text(text: &str) -> String {
+    match read_error_json_body(text) {
+        ErrorJsonBody::Parsed(mut value) => {
+            redact_in_place(&mut value, true);
+            hide_error_words(&mut value, ErrorPart::Body);
+            crate::scrub_upstream_value(&mut value);
+            value.to_string()
+        }
+        ErrorJsonBody::Unreadable(marker) => marker,
+        ErrorJsonBody::NotJson if text.trim().is_empty() || is_size_marker(text) => text.to_owned(),
+        ErrorJsonBody::NotJson => html_error_marker(text).unwrap_or_else(|| redacted_text(text)),
+    }
+}
+
+/// [`crate::upstream_text_for_log`] of `text`, or of what
+/// [`hidden_error_text`] leaves of it.
+#[must_use]
+pub fn upstream_words_for_log(text: &str) -> String {
+    crate::upstream_text_for_log(hidden_error_text(text).as_deref().unwrap_or(text))
+}
+
+/// `label`, the type, code or field name a provider gave an error, as a log
+/// line shows it: with `ROUTECTL_LOG_REDACT_PROMPTS` on, one that does not
+/// read like a label is its length.
+#[must_use]
+pub fn upstream_label_for_log(label: &str) -> std::borrow::Cow<'_, str> {
+    if redact_enabled() && !label.is_empty() && !classifies_an_error(label) {
+        redacted_text(label).into()
+    } else {
+        label.into()
+    }
+}
+
+/// The members of an error body that say what kind of error it is.
+const CLASSIFYING_MEMBERS: [&str; 5] = ["type", "__type", "code", "param", "status"];
+
+/// What a DEBUG line shows of `error`, the failed typed read of a member of a
+/// reply. Its text can quote the value, so with `ROUTECTL_LOG_REDACT_PROMPTS`
+/// on the line shows the `defect` instead.
+pub fn failed_read_for_log(
+    error: &serde_json::Error,
+    defect: impl FnOnce() -> crate::ReplyDefect,
+) -> String {
+    if redact_enabled() {
+        defect().to_string()
+    } else {
+        crate::upstream_text_for_log(&error.to_string())
+    }
+}
+
+/// Whether `text` can be an error's type, code, field or status:
+/// [`looks_like_a_label`], and the `#` of an AWS type and the brackets of a
+/// field path.
+fn classifies_an_error(text: &str) -> bool {
+    looks_like_a_label(&text.replace(['#', '[', ']'], "_"))
+}
+
+/// The members of an error that hold the single faults it is made of: a list of
+/// them, or one as an object.
+const FAULT_MEMBERS: [&str; 3] = ["errors", "detail", "details"];
+
+/// Where a value stands in an error, which decides the members whose labels
+/// stay readable.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ErrorPart {
+    /// The whole body.
+    Body,
+    /// An object directly in a body that is a list.
+    ListedBody,
+    /// The `error` object of a body or a reply.
+    Error,
+    /// One of the faults an error names.
+    Fault,
+    /// The `stop_details` of a reply.
+    StopDetails,
+    /// Anything below, an echoed request included. No label stays.
+    Below,
+}
+
+impl ErrorPart {
+    fn keeps_label(self, key: &str) -> bool {
+        match self {
+            Self::Body | Self::ListedBody | Self::Error | Self::Fault => {
+                CLASSIFYING_MEMBERS.contains(&key)
+            }
+            Self::StopDetails => matches!(key, "type" | "category"),
+            Self::Below => false,
+        }
+    }
+
+    /// The part `entry` is, the member `key` of an object that is this part.
+    fn member(self, key: &str, entry: &serde_json::Value) -> Self {
+        match self {
+            Self::Body if key == "error" => Self::of_error(entry),
+            Self::Body | Self::Error if FAULT_MEMBERS.contains(&key) => Self::Fault,
+            Self::ListedBody if key == "error" && entry.is_object() => Self::Fault,
+            _ => Self::Below,
+        }
+    }
+
+    /// The part `entry` is, an element of a list that is this part.
+    fn element(self, entry: &serde_json::Value) -> Self {
+        match self {
+            Self::Body if entry.is_object() => Self::ListedBody,
+            Self::Fault if entry.is_object() => Self::Fault,
+            _ => Self::Below,
+        }
+    }
+
+    /// The part an `error` member is.
+    fn of_error(entry: &serde_json::Value) -> Self {
+        if entry.is_array() {
+            Self::Fault
+        } else {
+            Self::Error
+        }
+    }
+}
+
+/// Hide every string of `v`, which is `part` of an error, but the labels that
+/// part keeps. An object with a name that is not label-shaped goes whole: such
+/// a name is data.
+fn hide_error_words(v: &mut serde_json::Value, part: ErrorPart) {
+    match v {
+        serde_json::Value::String(text) => *text = redacted_text(text),
+        serde_json::Value::Array(elems) => {
+            for elem in elems {
+                let part = part.element(elem);
+                hide_error_words(elem, part);
+            }
+        }
+        serde_json::Value::Object(map) if !map.keys().all(|key| names_a_member(key)) => {
+            *v = redacted_object();
+        }
+        serde_json::Value::Object(map) => {
+            for (key, value) in map.iter_mut() {
+                let stays =
+                    part.keeps_label(key) && value.as_str().is_some_and(classifies_an_error);
+                if !stays {
+                    let below = part.member(key, value);
+                    hide_error_words(value, below);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether `key` can be the name of a member of an error, `@type` included.
+fn names_a_member(key: &str) -> bool {
+    looks_like_a_label(key.strip_prefix('@').unwrap_or(key))
+}
+
+/// Whether `text` is one of the markers that stand for a body and give its
+/// size, which an excerpt carried in place of the body can be.
+fn is_size_marker(text: &str) -> bool {
+    [
+        ("(json body, ", " bytes, not excerpted)"),
+        ("<html error page, ", " bytes>"),
+    ]
+    .iter()
+    .any(|(open, close)| {
+        text.strip_prefix(open)
+            .and_then(|rest| rest.strip_suffix(close))
+            .is_some_and(|size| !size.is_empty() && size.bytes().all(|b| b.is_ascii_digit()))
+    })
+}
+
+/// A reply as its body trace shows it: [`redact_prompts_with_flag`], and with
+/// `enabled` also what a provider says of an error or a refusal in it
+/// ([`hide_errors_in`]) and the pages a Chat reply lists at its top level under
+/// `images` or `web_search`.
+pub(crate) fn redact_reply_with_flag(body: &serde_json::Value, enabled: bool) -> serde_json::Value {
+    let mut reply = redact_prompts_with_flag(body, enabled);
+    if enabled {
+        for key in ["images", "web_search"] {
+            if let Some(pages) = reply.get_mut(key).filter(|pages| pages.is_array()) {
+                redact_page_text(pages);
+            }
+        }
+        if reply.get("type").and_then(serde_json::Value::as_str) == Some("error") {
+            hide_error_words(&mut reply, ErrorPart::Body);
+        }
+        if let Some(faults) = reply.get_mut("errors").filter(|faults| faults.is_array()) {
+            hide_error_words(faults, ErrorPart::Fault);
+        }
+        hide_errors_in(&mut reply);
+    }
+    reply
+}
+
+/// [`hide_error_words`] on every `error` and `stop_details` below `v`, and on
+/// the sentences a Gemini reply gives for how it ended or why it was blocked,
+/// in either spelling. The tools and text
+/// settings a Responses reply repeats are the client's schemas, where `error`
+/// can name a property.
+fn hide_errors_in(v: &mut serde_json::Value) {
+    match v {
+        serde_json::Value::Array(elems) => elems.iter_mut().for_each(hide_errors_in),
+        serde_json::Value::Object(map) => {
+            for (key, value) in map.iter_mut() {
+                match snake_case(key).as_ref() {
+                    "error" => {
+                        let part = ErrorPart::of_error(value);
+                        hide_error_words(value, part);
+                    }
+                    "stop_details" => hide_error_words(value, ErrorPart::StopDetails),
+                    "finish_message" | "block_reason_message" => {
+                        hide_error_words(value, ErrorPart::Below);
+                    }
+                    "tools" | "text" => {}
+                    _ => hide_errors_in(value),
+                }
+            }
+        }
+        _ => {}
     }
 }
 
@@ -616,12 +852,15 @@ pub const MAX_TRACE_BODY_BYTES: usize = 16 * 1024;
 /// slice can land in the middle of a UTF-8 sequence and panic. This
 /// helper walks back to the previous char boundary before slicing.
 fn truncate_json_for_log(body: &serde_json::Value, cap: usize) -> String {
-    let s = serde_json::to_string(body).unwrap_or_default();
-    if s.len() > cap {
-        let end = floor_char_boundary(&s, cap);
-        format!("{}... [truncated at {cap} bytes]", &s[..end])
+    cut_for_log(serde_json::to_string(body).unwrap_or_default(), cap)
+}
+
+fn cut_for_log(text: String, cap: usize) -> String {
+    if text.len() > cap {
+        let end = floor_char_boundary(&text, cap);
+        format!("{}... [truncated at {cap} bytes]", &text[..end])
     } else {
-        s
+        text
     }
 }
 
@@ -2061,7 +2300,7 @@ pub fn trace_upstream_success_body(
     if !body_trace_enabled() {
         return;
     }
-    let mut safe = redact_prompts_in(body);
+    let mut safe = redact_reply_with_flag(body, redact_enabled());
     crate::scrub_upstream_value(&mut safe);
     let truncated = truncate_json_for_log(&safe, trace_body_cap());
     tracing::trace!(
@@ -2080,7 +2319,7 @@ pub fn trace_egress_body(ingress: &str, body: &serde_json::Value) {
     if !body_trace_enabled() {
         return;
     }
-    let safe = redact_prompts_in(body);
+    let safe = redact_reply_with_flag(body, redact_enabled());
     let truncated = truncate_json_for_log(&safe, trace_body_cap());
     tracing::trace!(
         ingress,
@@ -2911,19 +3150,42 @@ impl Drop for StreamWithSummary {
 ///
 /// HTML pages from misconfigured proxies / CDN error pages are
 /// collapsed via [`sanitize_upstream_body_with_cap`] so the log
-/// doesn't fill with markup. A JSON error envelope is first run through
-/// [`redact_prompts_in`] so reasoning-replay carry artifacts an upstream
-/// echoes back can never reach a DEBUG body.
+/// doesn't fill with markup. Reasoning-replay carry artifacts an upstream
+/// echoes back never reach a DEBUG body, and with
+/// `ROUTECTL_LOG_REDACT_PROMPTS` on it shows what [`hidden_error_text`]
+/// leaves.
 pub fn debug_upstream_error_body(provider_kind: &str, provider_id: &str, status: u16, body: &str) {
     if !tracing::event_enabled!(tracing::Level::DEBUG) {
         return;
     }
-    let cleaned = clean_upstream_error_body(body);
+    let shown = hidden_error_text(body).map_or_else(
+        || clean_upstream_error_body(body),
+        |hidden| cut_for_log(hidden, MAX_DEBUG_BODY_BYTES),
+    );
+    emit_upstream_error_body(provider_kind, provider_id, status, &shown);
+}
+
+/// [`debug_upstream_error_body`] for `text` routectl wrote in place of a body
+/// it does not show. It holds no words of the provider, so
+/// `ROUTECTL_LOG_REDACT_PROMPTS` leaves it readable.
+pub fn debug_upstream_error_summary(
+    provider_kind: &str,
+    provider_id: &str,
+    status: u16,
+    text: &str,
+) {
+    if tracing::event_enabled!(tracing::Level::DEBUG) {
+        let shown = clean_upstream_error_body(text);
+        emit_upstream_error_body(provider_kind, provider_id, status, &shown);
+    }
+}
+
+fn emit_upstream_error_body(provider_kind: &str, provider_id: &str, status: u16, body: &str) {
     tracing::debug!(
         provider_kind,
         provider = provider_id,
         status,
-        body = %cleaned,
+        body = %body,
         "upstream error body"
     );
 }
@@ -2932,11 +3194,10 @@ pub fn debug_upstream_error_body(provider_kind: &str, provider_id: &str, status:
 ///
 /// A JSON error envelope can echo the request's reasoning-replay carry
 /// artifacts (encrypted_content, a thinking signature, redacted_thinking
-/// data, a reasoning item id). Parseable bodies go through the same
-/// redaction entry point the trace helpers use -- it ALWAYS strips those
-/// artifacts regardless of the prompt-redaction knob -- before serializing
-/// and capping. serde_json escapes control chars, so the forged-log-line
-/// concern is handled by serialization on this path. The JSON test is the
+/// data, a reasoning item id) and credentials. Parseable bodies have them
+/// redacted, whatever the prompt-redaction knob says, before serializing
+/// and capping; the knob's own rule is the caller's. serde_json escapes
+/// control chars, so the forged-log-line concern is handled by serialization on this path. The JSON test is the
 /// shared [`read_error_json_body`] one, so a JSON-looking body that cannot
 /// be redacted renders its fixed marker here too. Non-JSON bodies fall
 /// back to the HTML-collapse + control-char-strip path. Both paths scrub
@@ -2945,7 +3206,7 @@ pub fn debug_upstream_error_body(provider_kind: &str, provider_id: &str, status:
 pub(crate) fn clean_upstream_error_body(body: &str) -> String {
     match read_error_json_body(body) {
         ErrorJsonBody::Parsed(parsed) => {
-            let mut safe = redact_prompts_in(&parsed);
+            let mut safe = redact_prompts_with_flag(&parsed, false);
             crate::scrub_upstream_value(&mut safe);
             truncate_json_for_log(&safe, MAX_DEBUG_BODY_BYTES)
         }

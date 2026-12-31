@@ -409,7 +409,7 @@ impl GeminiProvider {
                 content_length,
                 "complete_success_body",
             );
-            return Err(Error::upstream(
+            return Err(Error::upstream_own(
                 &self.cfg.id,
                 502,
                 crate::http_client::body_cap_exceeded_message(),
@@ -716,7 +716,7 @@ fn map_gemini_upstream_error(provider_id: &str, read: UpstreamErrorRead) -> Erro
         read.is_rate_limit_logged_by_caller(),
     );
     let carried = if read.hit_cap() {
-        CarriedBody::Replacement(crate::http_client::body_cap_exceeded_message())
+        CarriedBody::Own(crate::http_client::body_cap_exceeded_message())
     } else if read.is_native_envelope() || msg == read.text() {
         CarriedBody::Original
     } else {

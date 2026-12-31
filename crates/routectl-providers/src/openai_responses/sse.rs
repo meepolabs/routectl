@@ -1580,7 +1580,7 @@ impl ResponsesStreamState {
         {
             return upstream_error_from_failed(provider_id, &resp);
         }
-        Error::upstream(
+        Error::upstream_own(
             provider_id,
             0,
             "openai-responses: response.failed".to_string(),
@@ -1599,7 +1599,7 @@ impl ResponsesStreamState {
         {
             return upstream_error_from_failed(provider_id, &resp);
         }
-        Error::upstream(
+        Error::upstream_own(
             provider_id,
             0,
             "openai-responses: response.cancelled".to_string(),

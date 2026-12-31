@@ -402,7 +402,7 @@ fn map_onboarding_error(
         crate::upstream_error::lift_nested_status_tokens(p.value())
     });
     let carried = if hit_cap {
-        CarriedBody::Replacement(crate::http_client::body_cap_exceeded_message())
+        CarriedBody::Own(crate::http_client::body_cap_exceeded_message())
     } else {
         let cleaned = clean_error_body(&read);
         if cleaned == read.text() {
@@ -459,7 +459,7 @@ pub async fn load_code_assist(
             );
             (Vec::new(), false)
         }
-        Err(e) => return Err(Error::upstream(provider_id, 0, e.to_string())),
+        Err(e) => return Err(Error::upstream_own(provider_id, 0, e.to_string())),
     };
     let body_text = String::from_utf8_lossy(&bytes);
     if status >= 400 {
@@ -476,7 +476,7 @@ pub async fn load_code_assist(
     }
     if hit_cap {
         crate::http_client::warn_body_cap(provider_id, status, content_length, "success_body");
-        return Err(Error::upstream(
+        return Err(Error::upstream_own(
             provider_id,
             502,
             crate::http_client::body_cap_exceeded_message(),
@@ -555,7 +555,7 @@ pub async fn onboard_user(
                 );
                 (Vec::new(), false)
             }
-            Err(e) => return Err(Error::upstream(provider_id, 0, e.to_string())),
+            Err(e) => return Err(Error::upstream_own(provider_id, 0, e.to_string())),
         };
         let body_text = String::from_utf8_lossy(&bytes);
         if status != 200 {
@@ -577,7 +577,7 @@ pub async fn onboard_user(
         }
         if hit_cap {
             crate::http_client::warn_body_cap(provider_id, status, content_length, "success_body");
-            return Err(Error::upstream(
+            return Err(Error::upstream_own(
                 provider_id,
                 502,
                 crate::http_client::body_cap_exceeded_message(),

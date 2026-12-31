@@ -52,8 +52,8 @@ use tracing::debug;
 use routectl_core::wire_check::{EgressKind, captures_stream_unknowns};
 use routectl_core::{
     AuthRecovery, ChatChunk, ChatRequest, ChatResponse, Error, Provider, ReplyFault, Result,
-    StaticToken, TokenSource, UpstreamBody, debug_upstream_error_body, sanitize_for_log,
-    trace_outgoing_body, trace_upstream_success_body, upstream_message_or_excerpt,
+    StaticToken, TokenSource, UpstreamBody, sanitize_for_log, trace_outgoing_body,
+    trace_upstream_success_body, upstream_message_or_excerpt,
 };
 
 use sse::ThinkTagAccumulator;
@@ -610,7 +610,7 @@ impl Provider for OpenAiCompatProvider {
                 content_length,
                 "complete_success_body",
             );
-            return Err(Error::upstream(
+            return Err(Error::upstream_own(
                 &self.cfg.id,
                 502,
                 crate::http_client::body_cap_exceeded_message(),
@@ -1259,16 +1259,11 @@ fn map_openai_compat_upstream_error(provider_id: &str, read: UpstreamErrorRead) 
         "openai-compat",
         read.is_rate_limit_logged_by_caller(),
     );
-    debug_upstream_error_body(
-        PROVIDER_KIND,
-        provider_id,
-        read.status(),
-        &read.debug_body(),
-    );
+    read.log_debug_body(PROVIDER_KIND, provider_id, read.needs_access_denied_scrub());
     // The carried parse is always the parse of the carried text: the raw
     // parse rides along only when the scrub left the text unchanged.
     let carried = if read.hit_cap() {
-        CarriedBody::Replacement(crate::http_client::body_cap_exceeded_message())
+        CarriedBody::Own(crate::http_client::body_cap_exceeded_message())
     } else if is_native_envelope {
         CarriedBody::Original
     } else {

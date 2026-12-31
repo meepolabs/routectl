@@ -98,7 +98,8 @@ pub use log_safe::{
     HDR_MSG_OUTGOING, HDR_MSG_UPSTREAM, LogKnob, LogKnobSource, MAX_PROVIDER_NAME_BYTES,
     MAX_TRACE_BODY_BYTES, REDACT_PROMPTS_ENV, StructuralSummary, TRACE_BODY_BYTES_ENV,
     TRACE_HEADERS_ENV, body_trace_enabled, bound_for_scrub, debug_upstream_error_body,
-    extract_upstream_message, header_trace_enabled, headers_to_json, is_hidden_or_control,
+    debug_upstream_error_summary, extract_upstream_message, failed_read_for_log,
+    header_trace_enabled, headers_to_json, hidden_error_text, is_hidden_or_control,
     log_header_trace_status, log_redaction_status, log_trace_body_cap_status, process_env,
     redact_error_body_text, redact_parsed_error_body, redact_prompts_enabled, redact_prompts_in,
     render_operator_name, render_operator_text, resolve_redact_prompts, resolve_trace_body_bytes,
@@ -107,7 +108,8 @@ pub use log_safe::{
     trace_body_cap, trace_egress_body, trace_egress_headers, trace_ingress_body,
     trace_ingress_headers, trace_outgoing_body, trace_outgoing_headers, trace_stream_summary,
     trace_structural_summary, trace_upstream_response_headers, trace_upstream_success_body,
-    upstream_excerpt_for_log, wrap_stream_with_summary,
+    upstream_excerpt_for_log, upstream_label_for_log, upstream_words_for_log,
+    wrap_stream_with_summary,
 };
 pub use message_extras::split_message_extras;
 pub use parsed_error_body::{ParsedErrorBody, UpstreamBody, upstream_message_or_excerpt};

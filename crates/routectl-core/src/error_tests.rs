@@ -165,18 +165,20 @@ fn upstream_debug_unparseable_json_body_renders_marker() {
     assert!(!rendered.contains("SENTINEL-KEY"), "{rendered}");
 }
 
-/// With prompt redaction on, prompt text an error echoes is redacted in
-/// the excerpt too; with it off the text stays readable.
+/// With prompt redaction on, the message of an error and the text it echoes
+/// show as their length in the excerpt; with it off both stay readable.
 #[test]
 fn upstream_debug_excerpt_honors_prompt_redaction_flag() {
     let body = r#"{"error":{"message":"bad turn"},"echo":{"content":"SENTINEL-PROMPT"}}"#;
 
-    let on = super::body_debug_excerpt_with_flag(body, true);
-    let off = super::body_debug_excerpt_with_flag(body, false);
+    let on = super::body_debug_excerpt_with_flag(body, 0, true);
+    let off = super::body_debug_excerpt_with_flag(body, 0, false);
 
     assert!(!on.contains("SENTINEL-PROMPT"), "{on}");
-    assert!(on.contains("bad turn"), "{on}");
+    assert!(!on.contains("bad turn"), "{on}");
+    assert!(on.contains("<redacted len=8>"), "{on}");
     assert!(off.contains("SENTINEL-PROMPT"), "{off}");
+    assert!(off.contains("bad turn"), "{off}");
 }
 
 /// A BOM-prefixed JSON body is still parsed and redacted.

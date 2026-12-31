@@ -4028,7 +4028,10 @@ What each knob does:
   search is hidden the same way in every client format: the place in
   `user_location` (its `type` stays), any member of `web_search_options`
   but `search_context_size` and `type`, and the `cited_text`,
-  `encrypted_index` and citations of a reply. The search tool's type and
+  `encrypted_index` and citations of a reply. The message of an
+  error a provider reports shows as its length in every log line about a
+  refused request or a failed stream; its type, code, field and status stay.
+  Of an error inside a 200 reply the known forms are covered. The search tool's type and
   name, `max_uses`, `search_context_size`, counts and ids stay visible.
   Default off (verbatim bodies in TRACE). [LOGGING.md](LOGGING.md#redaction)
   has the full list.

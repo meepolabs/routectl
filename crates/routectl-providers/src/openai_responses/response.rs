@@ -808,6 +808,7 @@ pub(super) fn upstream_error_from_object(provider_id: &str, error: Option<&Value
         || "openai-responses: response.status=failed".to_string(),
         str::to_string,
     );
+    let own_bytes = if message.is_none() { msg.len() } else { 0 };
     Error::upstream_full(
         provider_id,
         0,
@@ -816,6 +817,7 @@ pub(super) fn upstream_error_from_object(provider_id: &str, error: Option<&Value
         upstream_type,
         upstream_code,
     )
+    .with_own_words(own_bytes)
 }
 
 /// Whether a failed envelope reports an exceeded context window: its code

@@ -51,7 +51,7 @@ pub(super) fn invoke_frame(data: &str) -> Vec<u8> {
 }
 
 /// Some of a healthy stream with text in it, without its end.
-fn opening(target: &str) -> Vec<u8> {
+pub(super) fn opening(target: &str) -> Vec<u8> {
     let messages = || {
         let mut frames = messages_frames(&[text_block()], ("end_turn", Value::Null));
         frames.truncate(3);
@@ -245,7 +245,10 @@ pub(super) struct Outcome {
     pub(super) body: Vec<u8>,
     /// Every line at INFO or above.
     pub(super) lines: Vec<CapturedEvent>,
-    debug_lines: Vec<CapturedEvent>,
+    pub(super) debug_lines: Vec<CapturedEvent>,
+    /// Level, target and message of every line of routectl in the order they
+    /// were written, the traces of a request body left out.
+    pub(super) order: Vec<String>,
 }
 
 impl Outcome {
@@ -270,6 +273,15 @@ fn quoting(lines: &[CapturedEvent]) -> Vec<&CapturedEvent> {
 
 fn at_info_or_above(events: Vec<CapturedEvent>) -> Vec<CapturedEvent> {
     by_level(events).0
+}
+
+fn in_order(events: &[CapturedEvent]) -> Vec<String> {
+    events
+        .iter()
+        .filter(|e| e.target.starts_with("routectl"))
+        .filter(|e| !e.message.contains("request body"))
+        .map(|e| format!("{} {} {:?}", e.level, e.target, e.message))
+        .collect()
 }
 
 /// The lines at INFO or above, and those below.
@@ -297,12 +309,14 @@ async fn ask_as<A: IngressAdapter + 'static>(
                       "messages": [{"role": "user", "content": "hi"}]});
     let ((status, body), events) =
         with_capture(Box::pin(session.answer_to(headers, &body, client))).await;
+    let order = in_order(&events);
     let (lines, debug_lines) = by_level(events);
     Outcome {
         status,
         body,
         lines,
         debug_lines,
+        order,
     }
 }
 
@@ -689,6 +703,7 @@ async fn ask_chain(
         AnthropicIngress,
     )))
     .await;
+    let order = in_order(&events);
     let (lines, debug_lines) = by_level(events);
     let calls = [session.calls(target).await, session.calls(NEXT).await];
     let outcome = Outcome {
@@ -696,6 +711,7 @@ async fn ask_chain(
         body,
         lines,
         debug_lines,
+        order,
     };
     (outcome, calls)
 }

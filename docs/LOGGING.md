@@ -355,7 +355,7 @@ The covered fields:
   `web_search_result` or `web_fetch_result` block at any length, whichever
   provider ran the search; the one `annotation` of a stream event and the
   `search_results` of a Chat reply, a list or an object with a
-  `results` list, where positions, types and ids stay visible (a type or an id
+  `results` list, and the lists `images` and `web_search` at its top level, where positions, types and ids stay visible (a type or an id
   only when it has at most 128 characters, all ASCII letters, digits, `_`,
   `-`, `.` or `:`); and the `groundingMetadata`, `citationMetadata` and
   `urlContextMetadata` of a Gemini candidate, whole. The `source` of a
@@ -478,8 +478,8 @@ prints the bytes of each SigV4-signed request whatever the knob says. With or
 without that variable, the same line shows the AWS access key id, and the
 account id when the credentials carry one.
 
-Upstream error bodies get the same redaction (credential keys always,
-prompt content when the knob is on) on three log paths: the DEBUG
+Upstream error bodies have credential-named keys and the reasoning-replay
+artifacts redacted with the knob on or off, on three log paths: the DEBUG
 `upstream error body` line, each provider's WARN `body_excerpt` field,
 and the bounded `body_excerpt` of an upstream error rendered into
 retry / fallback WARN lines. All three share one test for a JSON body:
@@ -490,12 +490,48 @@ is over 64 KiB or does not parse renders on all three paths as
 `(json body, N bytes, not excerpted)`, N being its byte length. Any
 other body is logged as sanitized text.
 
+With the knob on, the provider's own words are hidden too, since an error
+message can quote the prompt:
+
+| Part of the error | In the log with the knob on |
+|---|---|
+| `type`, `__type`, `code`, `param`, `status` of the body, of its `error` object or the objects in an `error` list, and of an `errors`, `detail` or `details` object, or the objects in such a list, directly under the body or its `error` object; in a body that is a list, of the objects directly in it and of their `error` objects | shown while it has at most 128 characters, all ASCII letters, digits, `_`, `-`, `.`, `:`, `#`, `[` or `]`; else `<redacted len=N>` |
+| Numbers, booleans and member names | shown |
+| Any other string (`message`, a text `detail`, a string `error`), and every string further down, those five members of an echoed input included | `<redacted len=N>` |
+| An object with a member name that is not made of those characters (`#`, `[` and `]` excepted; one leading `@` is allowed) | `{"redacted": true}` |
+| A body that is not JSON | `<redacted len=N>`, or `<html error page, N bytes>` |
+| Text routectl wrote itself (`bedrock access denied ...`, a size or redirect notice, an unreachable address) | shown |
+
+```
+body_excerpt={"error":{"code":"context_length_exceeded","message":"<redacted len=87>","param":"messages","type":"invalid_request_error"}}
+```
+
+The WARN `body_excerpt` shows the `error` object, or the whole body when it
+has none. The hint routectl adds to a Gemini Cloud Code refusal
+(`routectl_hint`) is the exception to the last row: it stands inside the
+provider's error object, so it shows as its length too. The same rule covers
+the error a provider reports inside a stream, the `detail` of `upstream stream error -- emitting terminal error
+event`, the `message` of the Bedrock in-stream exception line, and the
+`upstream_type`, `upstream_code` and `upstream_param` fields. The DEBUG lines
+`known tag failed typed deserialize` and `dropping malformed streaming usage
+object` name the member and the mismatch in place of the value. The reply the
+client reads, the usage database and what routectl learns from a refusal do not
+depend on the knob.
+
+In the `upstream success body` and `egress response body` lines the rule covers
+each `error` of a reply, the entries of an `errors` list at its top level, a
+reply of `type` `error`, `stop_details` (its `type` and `category` stay), and a
+Gemini `finishMessage` and `blockReasonMessage`. What a provider says of an
+error in any other member of a 200 reply stays readable: an error object that
+is the whole reply without that `type` (`{"code": ..., "message": ...}`), a
+`detail` text, or an `error` below a member named `text` or `tools`, which hold
+the client's own schemas in a Responses reply.
+
 Not covered: the traced request and egress bodies get only the
 key-based redaction above, so a credential inside a URL query string
 (e.g. in `server_url`) or inside the value of a non-credential key
 (e.g. a `"Bearer ..."` string under an arbitrary name) stays readable
-there. Prompt redaction does not reach a non-JSON upstream error body,
-which has no structure to walk. Every upstream error body and excerpt,
+there. Every upstream error body and excerpt,
 JSON or not, still passes the upstream-text scrub (below) before any
 cap, which also redacts a credential-named query parameter
 (`?token=...`) and the token after `Bearer `. The bearer token, a
@@ -504,7 +540,7 @@ value and an account id after the word `account` are found after any
 run of blanks: any whitespace character (line breaks included), any
 character the log sink escapes (a control, format or other invisible
 character, the same set this page's escaping rule covers), or a JSON
-escape of one (`\t`, `\n`, `\r`, `\f`, `\b`, `\uXXXX`). The WARN `body_excerpt`
+escape of one (`\t`, `\n`, `\r`, `\f`, `\b`, `\uXXXX`). With the knob off, the WARN `body_excerpt`
 renders the upstream `error.message`, or the redacted body when it
 carries none, uncut until the scrub has run. Where a lane carries its
 own client excerpt in place of an error body it will not pass on (512
@@ -523,7 +559,7 @@ envelope a 400 or 422 carries, and the message a Bedrock in-stream
 exception carries, are bounded at 65,536 bytes the same way, stepping
 back to the last byte no scrub rule takes, so neither shows part of a
 credential that bound splits. The envelope is bounded once it reaches
-65,536 bytes after prompt and credential-key redaction, which can grow a
+65,536 bytes after credential-key redaction, which can grow a
 smaller raw body past it. The scrub
 matches shapes, so upstream text still keeps a secret under a query
 parameter or key whose name is not credential-like (`?sig=...`), an
@@ -534,23 +570,12 @@ alphanumeric string that starts with an upper-case letter and matches
 no known credential shape, and a JSON surrogate-pair escape of a
 supplementary-plane invisible character between `Bearer` and a token.
 
-Two known residual leaks even with the knob ON:
-- `<redacted len=N>` reveals the char count of the original content.
-  Short fixed-vocabulary prompts (e.g. "yes" / "no" tool confirms)
-  are disambiguable by length alone. Treat redacted traces as a
-  length-leaking side channel.
-- Non-JSON 4xx/5xx upstream error bodies (`debug_upstream_error_body` at
-  DEBUG level, the WARN `body_excerpt`, and the excerpt in a rendered
-  upstream error) are not prompt-redacted: a non-JSON error body has no
-  structure for `redact_prompts_in` to walk, so prompt text it echoes
-  back stays readable. Like every upstream error body and excerpt, it
-  passes the upstream-text scrub (credentials, ARNs, account ids) over
-  the complete text before any HTML collapse, control-char strip or cap.
-  A PARSEABLE JSON error body IS routed through `redact_prompts_in` (the
-  same entry point the trace helpers use), so it collapses under the
-  knob the same way a success body does. Operators flipping DEBUG (not
-  TRACE) for triage on a sensitive environment should be aware of the
-  non-JSON prompt gap.
+A known residual leak even with the knob ON: `<redacted len=N>` reveals
+the char count of the original content. Short fixed-vocabulary prompts
+(e.g. "yes" / "no" tool confirms) are disambiguable by length alone. Treat
+redacted traces as a length-leaking side channel. A single word, or words
+joined by `_`, `-`, `.` or `:`, can stay readable where a provider puts it as
+the type, code, field, status or member name of an error.
 
 ```bash
 # Redacted triage. All four trace directions still fire; user content

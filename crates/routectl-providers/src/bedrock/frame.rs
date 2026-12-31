@@ -201,11 +201,11 @@ pub fn frame_type(message: &Message) -> FrameType<'_> {
 pub fn exception_error(provider_id: &str, exception_type: &str, payload: &[u8]) -> Error {
     let parsed: serde_json::Value =
         serde_json::from_slice(payload).unwrap_or(serde_json::Value::Null);
-    let raw = parsed
+    let said = parsed
         .pointer("/message")
         .or_else(|| parsed.pointer("/Message"))
-        .and_then(|v| v.as_str())
-        .unwrap_or(exception_type);
+        .and_then(|v| v.as_str());
+    let raw = said.unwrap_or(exception_type);
     // Bound the carried message at the shared error-body ceiling, matching
     // the non-stream lane (`bedrock::mod`). The only other bound here is the
     // 8 MiB frame cap -- 128x this ceiling -- so without the bound a
@@ -224,12 +224,15 @@ pub fn exception_error(provider_id: &str, exception_type: &str, payload: &[u8]) 
         tracing::warn!(
             provider = %provider_id,
             event_type = %sanitize_for_log(exception_type),
-            message = %routectl_core::upstream_text_for_log(raw),
+            message = %routectl_core::upstream_words_for_log(raw),
             "bedrock in-stream auth/permission exception",
         );
     }
     // No HTTP headers exist at the eventstream frame layer.
-    Error::upstream(provider_id, status, msg)
+    let names_itself =
+        said.is_none() && routectl_core::upstream_label_for_log(exception_type) == exception_type;
+    let own_bytes = if names_itself { msg.len() } else { 0 };
+    Error::upstream(provider_id, status, msg).with_own_words(own_bytes)
 }
 
 /// Outcome of one decode attempt over the buffered bytes.

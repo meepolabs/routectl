@@ -958,6 +958,8 @@ license.
   WARN emitter (DEBUG for a 429 whose caller logs it, tested per lane in
   `rate_limit_line_tests.rs`); its `pub` `#[cfg(test)]` `tests` module holds the
   planted-credential fixtures and checks other lanes' tests share
+- `src/error_text_log_tests.rs` -- what a refusal leaves in the log on every
+  lane with prompt redaction on and off
 - `src/stream_completion.rs` -- `StreamCompletion`: shared end-of-stream
   verdict for lanes whose wire closes each turn with a terminal event
   (anthropic-api, openai-responses, bedrock invoke and converse, gemini); each
@@ -8173,6 +8175,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   get of a reply routectl cannot accept, per provider format, streamed and
   whole: the member and the mismatch, no value of the reply, and the next
   target's answer while nothing has reached the client
+- `src/handlers/error_text_log_e2e_tests.rs` -- what an error a provider
+  reports leaves in the log and in the client's reply, with prompt redaction
+  on and off
 - `src/handlers/tolerated_reply_log_e2e_tests.rs` -- what they get of a stream
   event with a wrong member the reply is not refused for: one WARN per reply
   without what was sent, and the rest of the reply as it is

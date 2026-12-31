@@ -1094,7 +1094,8 @@ impl SseState {
                     None,
                     Some(err_type.to_string()),
                     None,
-                ))
+                )
+                .with_own_words(crate::anthropic_error::leading_type_bytes(err_type)))
             }
             // An event of a type this parser does not model rides whole
             // on its own chunk for a client of this dialect.

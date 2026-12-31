@@ -327,15 +327,14 @@ fn handle_invoke_frame(
                     tracing::warn!(
                         provider = %provider_id,
                         event_type = err_type,
-                        message = %routectl_core::upstream_text_for_log(err_msg),
+                        message = %routectl_core::upstream_words_for_log(err_msg),
                         "bedrock in-stream auth/permission exception",
                     );
                 }
-                return Err(Error::upstream(
-                    provider_id,
-                    status,
-                    format!("{err_type}: {err_msg}"),
-                ));
+                return Err(
+                    Error::upstream(provider_id, status, format!("{err_type}: {err_msg}"))
+                        .with_own_words(crate::anthropic_error::leading_type_bytes(err_type)),
+                );
             }
             sse::decode_event(inner).and_then(|ev| {
                 completion.observe(&ev);

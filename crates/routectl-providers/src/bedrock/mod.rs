@@ -909,8 +909,7 @@ fn log_error_read(provider_kind: &str, provider: &str, read: &UpstreamErrorRead)
     // status-specific line above. A 403 body carries the caller's principal
     // ARN, account id, and the resource ARN, so for a 403 an action-only
     // string derived from the classifier is logged instead.
-    let debug_body = sanitized_debug_body(status, read.text(), &detail);
-    routectl_core::debug_upstream_error_body(provider_kind, provider, status, &debug_body);
+    read.log_debug_body(provider_kind, provider, status == 403);
 }
 
 /// Bedrock upstream statuses whose flat AWS envelope is a request fault the
@@ -1015,6 +1014,8 @@ fn log_bedrock_upstream_error(
         routectl_core::upstream_text_for_log(&sanitized_debug_body(status, body.text(), detail))
     } else if hit_cap {
         crate::http_client::body_cap_exceeded_message()
+    } else if let Some(hidden) = routectl_core::hidden_error_text(body.text()) {
+        routectl_core::upstream_text_for_log(&hidden)
     } else {
         let excerpt = routectl_core::sanitize_upstream_body_with_cap(
             &crate::aws_error::redacted_body_text(body),

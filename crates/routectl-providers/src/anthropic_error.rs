@@ -24,6 +24,17 @@ pub fn anthropic_error_type_to_status(err_type: &str) -> u16 {
     }
 }
 
+/// How many leading bytes of the text `{error_type}: {message}` of a streamed
+/// error are its type, for [`routectl_core::Error::with_own_words`]. None when
+/// the type does not read like a label.
+pub fn leading_type_bytes(error_type: &str) -> usize {
+    if routectl_core::upstream_label_for_log(error_type) == error_type {
+        error_type.len() + ": ".len()
+    } else {
+        0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::anthropic_error_type_to_status;

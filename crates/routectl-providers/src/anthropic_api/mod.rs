@@ -20,8 +20,8 @@ use routectl_core::identity::anthropic::is_anthropic_api_host;
 use routectl_core::wire_check::{EditKind, EditSite, EgressKind, captures_stream_unknowns};
 use routectl_core::{
     AuthRecovery, ChatChunk, ChatRequest, ChatResponse, Error, ParsedErrorBody, Provider,
-    ReplyFault, Result, TokenCount, debug_upstream_error_body, sanitize_for_log,
-    trace_outgoing_body, trace_upstream_success_body, upstream_text_for_log,
+    ReplyFault, Result, TokenCount, sanitize_for_log, trace_outgoing_body,
+    trace_upstream_success_body, upstream_text_for_log,
 };
 
 use crate::upstream_error::{CarriedBody, CredentialLane, UpstreamErrorRead};
@@ -1201,8 +1201,8 @@ impl AnthropicApiProvider {
 
 /// Build the `(log text, Error::Upstream)` pair from an error response
 /// already read. The classifier, the DEBUG body, and the client message all
-/// read the read's single parse. The log text is the client message on a
-/// 403 (the access-denied scrub decides it) and on a cap trip, else the
+/// read the read's single parse. The log text is routectl's own client
+/// message on a cap trip and on a 403 that renders as access denied, else the
 /// uncapped [`UpstreamErrorRead::upstream_log_text`]. Anthropic shape
 /// `{type:"error",error:{type,message}}`; tokens come from the shared
 /// precedence rule ([`UpstreamErrorRead::tokens`]).
@@ -1219,23 +1219,14 @@ fn anthropic_error_from_read(provider_id: &str, read: UpstreamErrorRead) -> (Str
         .and_then(ParsedErrorBody::error_type)
         .is_none()
         || read.needs_access_denied_scrub();
-    let debug_body = if is_aws_lift {
-        crate::aws_error::sanitized_debug_body(status, read.text(), &read.access_denied_detail())
-    } else {
-        read.text().to_string()
-    };
-    debug_upstream_error_body(PROVIDER_KIND, provider_id, status, &debug_body);
+    read.log_debug_body(PROVIDER_KIND, provider_id, is_aws_lift && status == 403);
     let retry_after = read.retry_after();
     if read.hit_cap() {
         // A body truncated at the cap is untrustworthy: never echo it to the
         // client. The client-facing message stays the fixed cap-exceeded
         // string (upstream status and captured reset hint preserved).
         let msg = crate::http_client::body_cap_exceeded_message();
-        let err = read.into_error(
-            provider_id,
-            CarriedBody::Replacement(msg.clone()),
-            retry_after,
-        );
+        let err = read.into_error(provider_id, CarriedBody::Own(msg.clone()), retry_after);
         return (msg, err);
     }
     // The client-facing message prefers the Anthropic `/error/message`. A
@@ -1269,7 +1260,11 @@ fn anthropic_error_from_read(provider_id: &str, read: UpstreamErrorRead) -> (Str
     } else {
         CarriedBody::Original
     };
-    let log_text = if status == 403 {
+    let has_message = read
+        .parsed()
+        .and_then(ParsedErrorBody::error_message)
+        .is_some();
+    let log_text = if status == 403 && (read.needs_access_denied_scrub() || !has_message) {
         msg
     } else {
         read.upstream_log_text()

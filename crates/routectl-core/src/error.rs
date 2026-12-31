@@ -305,11 +305,20 @@ impl fmt::Debug for Error {
                 let mut out = f.debug_struct("Upstream");
                 out.field("provider", provider)
                     .field("status", status)
-                    .field("body_excerpt", &body_debug_excerpt(body))
+                    .field(
+                        "body_excerpt",
+                        &body_debug_excerpt(body, extras.own_bytes(body)),
+                    )
                     .field("body_len", &body.len())
                     .field("retry_after", retry_after)
-                    .field("upstream_type", upstream_type)
-                    .field("upstream_code", upstream_code)
+                    .field(
+                        "upstream_type",
+                        &upstream_type.as_deref().map(crate::upstream_label_for_log),
+                    )
+                    .field(
+                        "upstream_code",
+                        &upstream_code.as_deref().map(crate::upstream_label_for_log),
+                    )
                     .field("upstream_request_id", &extras.request_id())
                     .field(
                         "upstream_reason",
@@ -423,6 +432,7 @@ enum NoAnswer {
     CutAfterRefusal(Box<ReplyDefect>),
 }
 
+#[derive(Default)]
 struct UpstreamExtrasInner {
     request_id: Option<Box<str>>,
     parsed: Option<ParsedErrorBody>,
@@ -430,56 +440,36 @@ struct UpstreamExtrasInner {
     scope_row: Option<ScopeRow>,
     client_detail: Option<Box<str>>,
     no_answer: Option<NoAnswer>,
+    /// How many leading bytes of the body hold no words of the provider.
+    own_bytes: usize,
 }
 
-type ExtrasParts = (
-    Option<Box<str>>,
-    Option<ParsedErrorBody>,
-    Option<UpstreamReason>,
-    Option<ScopeRow>,
-    Option<Box<str>>,
-    Option<NoAnswer>,
-);
+impl UpstreamExtrasInner {
+    const fn is_empty(&self) -> bool {
+        self.request_id.is_none()
+            && self.parsed.is_none()
+            && self.reason.is_none()
+            && self.scope_row.is_none()
+            && self.client_detail.is_none()
+            && self.no_answer.is_none()
+            && self.own_bytes == 0
+    }
+}
 
 impl UpstreamExtras {
-    fn new(
-        request_id: Option<Box<str>>,
-        parsed: Option<ParsedErrorBody>,
-        reason: Option<UpstreamReason>,
-        scope_row: Option<ScopeRow>,
-        client_detail: Option<Box<str>>,
-        no_answer: Option<NoAnswer>,
-    ) -> Self {
-        if request_id.is_none()
-            && parsed.is_none()
-            && reason.is_none()
-            && scope_row.is_none()
-            && client_detail.is_none()
-            && no_answer.is_none()
-        {
-            return Self(None);
-        }
-        Self(Some(Box::new(UpstreamExtrasInner {
-            request_id,
-            parsed,
-            reason,
-            scope_row,
-            client_detail,
-            no_answer,
-        })))
+    /// Change the tail by `set`; one left with nothing in it is dropped.
+    fn edit(&mut self, set: impl FnOnce(&mut UpstreamExtrasInner)) {
+        let mut inner = self.0.take().unwrap_or_default();
+        set(&mut inner);
+        self.0 = (!inner.is_empty()).then_some(inner);
     }
 
-    fn take_parts(&mut self) -> ExtrasParts {
-        match self.0.take() {
-            Some(inner) => (
-                inner.request_id,
-                inner.parsed,
-                inner.reason,
-                inner.scope_row,
-                inner.client_detail,
-                inner.no_answer,
-            ),
-            None => (None, None, None, None, None, None),
+    /// How many leading bytes of `body` a log line may always show.
+    fn own_bytes(&self, body: &str) -> usize {
+        match &self.0 {
+            Some(inner) if inner.no_answer.is_some() => body.len(),
+            Some(inner) => inner.own_bytes,
+            None => 0,
         }
     }
 
@@ -529,8 +519,7 @@ impl fmt::Debug for UpstreamExtras {
 ///
 /// An upstream error envelope can echo request fields back, so a body that
 /// opens like JSON is redacted the way a traced body is (credential-named
-/// keys and reasoning artifacts always, prompt content under
-/// `ROUTECTL_LOG_REDACT_PROMPTS`) and then scrubbed with
+/// keys and reasoning artifacts) and then scrubbed with
 /// [`crate::scrub_upstream_value`] before excerpting. One that cannot be
 /// redacted -- over [`crate::MAX_ERROR_BODY_BYTES`] (never parsed) or not
 /// parseable (e.g. truncated) -- renders as a fixed marker, never a raw
@@ -538,17 +527,25 @@ impl fmt::Debug for UpstreamExtras {
 /// [`crate::scrub_upstream_text`], then excerpted, so the cap never cuts a
 /// credential short of its rule. The shape test and marker
 /// are shared with [`crate::redact_error_body_text`].
-fn body_debug_excerpt(body: &str) -> String {
-    body_debug_excerpt_with_flag(body, crate::log_safe::redact_enabled())
+///
+/// With `ROUTECTL_LOG_REDACT_PROMPTS` on, what follows the first `own_bytes`
+/// bytes shows as [`crate::hidden_error_text`] does.
+fn body_debug_excerpt(body: &str, own_bytes: usize) -> String {
+    body_debug_excerpt_with_flag(body, own_bytes, crate::log_safe::redact_enabled())
 }
 
-fn body_debug_excerpt_with_flag(body: &str, redact_prompts: bool) -> String {
+fn body_debug_excerpt_with_flag(body: &str, own_bytes: usize, redact_prompts: bool) -> String {
     use crate::log_safe::ErrorJsonBody;
+    if redact_prompts && own_bytes < body.len() {
+        let (own, words) = body.split_at_checked(own_bytes).unwrap_or(("", body));
+        let hidden = crate::log_safe::hide_error_text(words);
+        return excerpt_chars(&format!("{}{hidden}", scrub_upstream_text(own)));
+    }
     match crate::log_safe::read_error_json_body(body) {
         ErrorJsonBody::NotJson => excerpt_chars(&crate::log_safe::scrub_marked_excerpt(body)),
         ErrorJsonBody::Unreadable(marker) => marker,
         ErrorJsonBody::Parsed(mut value) => {
-            crate::log_safe::redact_in_place(&mut value, redact_prompts);
+            crate::log_safe::redact_in_place(&mut value, false);
             scrub_upstream_value(&mut value);
             excerpt_chars(&value.to_string())
         }
@@ -648,6 +645,8 @@ impl Error {
         upstream_type: Option<String>,
         upstream_code: Option<String>,
     ) -> Self {
+        let mut extras = UpstreamExtras(None);
+        extras.edit(|inner| inner.parsed = parsed_body);
         Self::Upstream {
             provider,
             status,
@@ -655,7 +654,7 @@ impl Error {
             retry_after,
             upstream_type: upstream_type.map(Into::into),
             upstream_code: upstream_code.map(Into::into),
-            extras: UpstreamExtras::new(None, parsed_body, None, None, None, None),
+            extras,
         }
     }
 
@@ -715,15 +714,7 @@ impl Error {
     ) -> Self {
         let mut err = Self::upstream(provider, 0, body);
         if let Self::Upstream { extras, .. } = &mut err {
-            let (request_id, parsed, reason, scope_row, detail, _) = extras.take_parts();
-            *extras = UpstreamExtras::new(
-                request_id,
-                parsed,
-                reason,
-                scope_row,
-                detail,
-                Some(no_answer),
-            );
+            extras.edit(|inner| inner.no_answer = Some(no_answer));
         }
         err
     }
@@ -761,15 +752,7 @@ impl Error {
     #[must_use]
     pub fn with_upstream_request_id(mut self, id: Option<String>) -> Self {
         if let Self::Upstream { extras, .. } = &mut self {
-            let (_, parsed, reason, scope_row, detail, deadline) = extras.take_parts();
-            *extras = UpstreamExtras::new(
-                id.map(Into::into),
-                parsed,
-                reason,
-                scope_row,
-                detail,
-                deadline,
-            );
+            extras.edit(|inner| inner.request_id = id.map(Into::into));
         }
         self
     }
@@ -780,8 +763,7 @@ impl Error {
     #[must_use]
     pub fn with_upstream_reason(mut self, reason: Option<UpstreamReason>) -> Self {
         if let Self::Upstream { extras, .. } = &mut self {
-            let (request_id, parsed, _, scope_row, detail, deadline) = extras.take_parts();
-            *extras = UpstreamExtras::new(request_id, parsed, reason, scope_row, detail, deadline);
+            extras.edit(|inner| inner.reason = reason);
         }
         self
     }
@@ -793,8 +775,7 @@ impl Error {
     #[must_use]
     pub fn with_scope_row(mut self, scope_row: Option<ScopeRow>) -> Self {
         if let Self::Upstream { extras, .. } = &mut self {
-            let (request_id, parsed, reason, _, detail, deadline) = extras.take_parts();
-            *extras = UpstreamExtras::new(request_id, parsed, reason, scope_row, detail, deadline);
+            extras.edit(|inner| inner.scope_row = scope_row);
         }
         self
     }
@@ -805,11 +786,29 @@ impl Error {
     #[must_use]
     pub fn with_client_detail(mut self, detail: Option<String>) -> Self {
         if let Self::Upstream { extras, .. } = &mut self {
-            let (request_id, parsed, reason, scope_row, _, deadline) = extras.take_parts();
-            let detail = detail.map(Into::into);
-            *extras = UpstreamExtras::new(request_id, parsed, reason, scope_row, detail, deadline);
+            extras.edit(|inner| inner.client_detail = detail.map(Into::into));
         }
         self
+    }
+
+    /// Say that the first `bytes` bytes of an `Upstream` error's body hold no
+    /// words of the provider: text routectl wrote, or a label it checked. A
+    /// log line shows them whatever `ROUTECTL_LOG_REDACT_PROMPTS` says. A
+    /// no-op on any other variant.
+    #[must_use]
+    pub fn with_own_words(mut self, bytes: usize) -> Self {
+        if let Self::Upstream { extras, .. } = &mut self {
+            extras.edit(|inner| inner.own_bytes = bytes);
+        }
+        self
+    }
+
+    /// Construct an `Upstream` error whose whole `body` is text routectl
+    /// wrote ([`Error::with_own_words`]).
+    pub fn upstream_own(provider: impl Into<String>, status: u16, body: impl Into<String>) -> Self {
+        let body = body.into();
+        let bytes = body.len();
+        Self::upstream(provider, status, body).with_own_words(bytes)
     }
 
     /// The text attached by [`Error::with_client_detail`], raw and untrusted:

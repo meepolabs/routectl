@@ -108,12 +108,13 @@ fn wire_type(raw: &Value) -> Option<&str> {
 /// Read `raw`, a `part` of the stream whose type is known, as that type.
 fn read_known<T: DeserializeOwned>(part: &'static str, raw: &Value) -> Result<T, ReplyDefect> {
     T::deserialize(raw).map_err(|e| {
+        let defect = ReplyDefect::in_value::<T>(raw);
         tracing::debug!(
             wire_type = wire_type(raw),
-            error = %routectl_core::upstream_text_for_log(&e.to_string()),
+            error = %routectl_core::failed_read_for_log(&e, || defect.clone()),
             "anthropic SSE {part}: known tag failed typed deserialize; preserving raw Value",
         );
-        ReplyDefect::in_value::<T>(raw)
+        defect
     })
 }
 

@@ -1081,7 +1081,8 @@ routectl logs a `body_excerpt` truncated to 256 chars
 (`sanitize_for_log`) at WARN on every 4xx/5xx. Set
 `ROUTECTL_LOG=routectl=debug` to also log the error body, scrubbed and
 cut at 4096 bytes. The error printed on fallback WARN lines carries its
-own `body_excerpt`, cut at 512 characters.
+own `body_excerpt`, cut at 512 characters. With
+`ROUTECTL_LOG_REDACT_PROMPTS=1` each shows the provider's message as its length.
 
 | Symptom | Likely cause |
 |---|---|

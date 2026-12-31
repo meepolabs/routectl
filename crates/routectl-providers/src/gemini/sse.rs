@@ -418,20 +418,21 @@ fn detect_in_band_error(provider_id: &str, val: &Value) -> Option<Error> {
         return None;
     }
     let status = crate::http_client::in_band_error_status(err.get("code"));
-    let message = err
-        .get("message")
-        .and_then(Value::as_str)
-        .unwrap_or("upstream error in stream")
-        .to_string();
+    let said = err.get("message").and_then(Value::as_str);
+    let message = said.unwrap_or("upstream error in stream").to_string();
+    let own_bytes = if said.is_none() { message.len() } else { 0 };
     let (upstream_type, upstream_code) = crate::upstream_error::lift_nested_status_tokens(val);
-    Some(Error::upstream_full(
-        provider_id,
-        status,
-        message,
-        None,
-        upstream_type,
-        upstream_code,
-    ))
+    Some(
+        Error::upstream_full(
+            provider_id,
+            status,
+            message,
+            None,
+            upstream_type,
+            upstream_code,
+        )
+        .with_own_words(own_bytes),
+    )
 }
 
 #[cfg(test)]

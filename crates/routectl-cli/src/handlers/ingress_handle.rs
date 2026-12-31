@@ -1211,6 +1211,8 @@ async fn drive_stream<A: IngressAdapter>(
 
 /// WARN that a stream whose head is sent ends in `e`: how it failed, what was
 /// wrong with a chunk routectl refused, and the client's message and class.
+/// With `ROUTECTL_LOG_REDACT_PROMPTS` on, the provider's words in that message
+/// show as their length.
 /// Never `e` itself, whose rendering can hold the raw upstream body; that is
 /// at DEBUG on the egress side.
 pub(super) fn log_stream_failure(
@@ -1218,6 +1220,12 @@ pub(super) fn log_stream_failure(
     safe_msg: &str,
     class: &crate::ingress::StreamErrorClass,
 ) {
+    let hidden = (routectl_core::redact_prompts_enabled() && matches!(e, Error::Upstream { .. }))
+        .then(|| {
+            let words = upstream_error_detail(e.parsed_body(), e.client_detail());
+            stream_error_message(e, words.map(|w| routectl_core::sanitize_detail_for_log(&w)))
+        });
+    let safe_msg = hidden.as_deref().unwrap_or(safe_msg);
     tracing::warn!(
         kind = e.stream_failure_kind().as_str(),
         reason = e.reply_defect().map(tracing::field::display),
@@ -1311,13 +1319,18 @@ fn stamp_opening(capture: &mut UsageCapture, meter: Option<&OpeningMeter>) {
 /// non-streaming path goes through `map_error`, which carries
 /// caller-actionable validation detail and is appropriate to surface.
 fn sanitize_stream_error_for_client(e: &Error) -> String {
+    let words = upstream_error_detail(e.parsed_body(), e.client_detail());
+    stream_error_message(e, words)
+}
+
+/// The message of the error `e` a stream ends in, with `words` for what the
+/// provider said.
+fn stream_error_message(e: &Error, words: Option<String>) -> String {
     let message = match e {
-        Error::Upstream { status, .. } => {
-            match upstream_error_detail(e.parsed_body(), e.client_detail()) {
-                Some(detail) => format!("upstream stream error (HTTP {status}): {detail}"),
-                None => format!("upstream stream error (HTTP {status})"),
-            }
-        }
+        Error::Upstream { status, .. } => match words {
+            Some(detail) => format!("upstream stream error (HTTP {status}): {detail}"),
+            None => format!("upstream stream error (HTTP {status})"),
+        },
         Error::LocalRefusal { detail, .. } => {
             local_refusal_message(detail, "upstream stream error")
         }
@@ -1483,7 +1496,7 @@ pub(crate) fn map_error(shape: ErrorEnvelopeShape, e: Error) -> Response {
             tracing::warn!(
                 provider = %routectl_core::sanitize_for_log(provider),
                 status = *status,
-                upstream_type = ?upstream_type,
+                upstream_type = ?upstream_type.as_deref().map(routectl_core::upstream_label_for_log),
                 // Only text routectl wrote: a token count and a request with
                 // fallback off log no other line naming the address.
                 error = e

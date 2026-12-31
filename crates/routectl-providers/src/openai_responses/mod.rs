@@ -42,8 +42,8 @@ use serde_json::Value;
 
 use routectl_core::{
     AuthRecovery, ChatChunk, ChatRequest, ChatResponse, Error, ParsedErrorBody, Provider,
-    ReplayScheme, ReplyDefect, Result, debug_upstream_error_body, sanitize_for_log,
-    trace_outgoing_body, trace_upstream_success_body,
+    ReplayScheme, ReplyDefect, Result, sanitize_for_log, trace_outgoing_body,
+    trace_upstream_success_body,
 };
 
 use crate::hosted_search::ChatSources;
@@ -1079,7 +1079,7 @@ fn map_responses_upstream_error(
     // is always the parse of the carried text.
     let (warn_excerpt, carried) = if read.hit_cap() {
         let capped = crate::http_client::body_cap_exceeded_message();
-        (capped.clone(), CarriedBody::Replacement(capped))
+        (capped.clone(), CarriedBody::Own(capped))
     } else if read.is_native_envelope() && !read.needs_access_denied_scrub() {
         (read.upstream_log_text(), CarriedBody::Original)
     } else {
@@ -1094,12 +1094,7 @@ fn map_responses_upstream_error(
         "openai-responses",
         read.is_rate_limit_logged_by_caller(),
     );
-    debug_upstream_error_body(
-        PROVIDER_KIND,
-        provider_id,
-        read.status(),
-        &read.debug_body(),
-    );
+    read.log_debug_body(PROVIDER_KIND, provider_id, read.needs_access_denied_scrub());
     read.into_error(provider_id, carried, retry_after)
 }
 

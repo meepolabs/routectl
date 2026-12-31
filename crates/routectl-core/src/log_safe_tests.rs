@@ -4212,3 +4212,211 @@ fn scrub_gate_credential_substrings_cover_every_redacted_header_name() {
          gate as clean. Add a covering substring to CRED_SUBSTRINGS in that script."
     );
 }
+
+/// Bodies and texts of an error, and what is left of each when its words are
+/// hidden.
+#[test]
+fn hidden_error_text_keeps_labels_and_gives_lengths() {
+    let long = "x".repeat(crate::MAX_ERROR_BODY_BYTES + 1);
+    let rows = [
+        (
+            "labels",
+            r#"{"error":{"type":"a_b","code":7,"param":"messages[0].x","status":"S","message":"hi you"}}"#.to_owned(),
+            r#"{"error":{"code":7,"message":"<redacted len=6>","param":"messages[0].x","status":"S","type":"a_b"}}"#.to_owned(),
+        ),
+        (
+            "a label with words in it",
+            r#"{"type":"hi you","code":"a/b","param":""}"#.to_owned(),
+            r#"{"code":"<redacted len=3>","param":"<redacted len=0>","type":"<redacted len=6>"}"#.to_owned(),
+        ),
+        (
+            "a name with words in it",
+            r#"{"detail":{"hi you":1,"type":"t"}}"#.to_owned(),
+            r#"{"detail":{"redacted":true}}"#.to_owned(),
+        ),
+        (
+            "labels of the faults a body lists",
+            r#"{"detail":[{"type":"t1","msg":"hi"}],"errors":[{"code":"c1","status":"s1"}]}"#.to_owned(),
+            r#"{"detail":[{"msg":"<redacted len=2>","type":"t1"}],"errors":[{"code":"c1","status":"s1"}]}"#.to_owned(),
+        ),
+        (
+            "labels of the faults an error lists",
+            r#"{"error":{"__type":"t0","details":[{"@type":"a.b/c","param":"p1","n":3}]}}"#.to_owned(),
+            r#"{"error":{"__type":"t0","details":[{"@type":"<redacted len=5>","n":3,"param":"p1"}]}}"#.to_owned(),
+        ),
+        (
+            "an echoed input",
+            r#"{"detail":[{"type":"t1","input":{"code":"zq","status":"zq","type":"zq","param":"zq"}}]}"#.to_owned(),
+            r#"{"detail":[{"input":{"code":"<redacted len=2>","param":"<redacted len=2>","status":"<redacted len=2>","type":"<redacted len=2>"},"type":"t1"}]}"#.to_owned(),
+        ),
+        (
+            "an echoed input, one level deeper",
+            r#"{"error":{"type":"t1","input":{"args":{"code":"zq","errors":[{"type":"zq"}]}}}}"#.to_owned(),
+            r#"{"error":{"input":{"args":{"code":"<redacted len=2>","errors":[{"type":"<redacted len=2>"}]}},"type":"t1"}}"#.to_owned(),
+        ),
+        (
+            "an echoed list, and a list in a list",
+            r#"{"input":[{"type":"zq"}],"errors":[[{"type":"zq"}]]}"#.to_owned(),
+            r#"{"errors":[[{"type":"<redacted len=2>"}]],"input":[{"type":"<redacted len=2>"}]}"#.to_owned(),
+        ),
+        (
+            "labels of the one fault a body gives as an object",
+            r#"{"detail":{"code":"c1","message":"hi"},"details":{"type":"t1"},"errors":{"param":"p1"}}"#.to_owned(),
+            r#"{"detail":{"code":"c1","message":"<redacted len=2>"},"details":{"type":"t1"},"errors":{"param":"p1"}}"#.to_owned(),
+        ),
+        (
+            "labels of the one fault an error gives as an object",
+            r#"{"error":{"detail":{"code":"c1"},"details":{"type":"t1","message":"hi"},"errors":{"status":"s1"}}}"#.to_owned(),
+            r#"{"error":{"detail":{"code":"c1"},"details":{"message":"<redacted len=2>","type":"t1"},"errors":{"status":"s1"}}}"#.to_owned(),
+        ),
+        (
+            "an echoed input in a fault given as an object",
+            r#"{"detail":{"type":"t1","input":{"code":"zq","status":"zq","type":"zq","param":"zq"}},"error":{"errors":{"code":"c1","input":{"args":{"code":"zq","status":"zq","type":"zq","param":"zq"}}}}}"#.to_owned(),
+            r#"{"detail":{"input":{"code":"<redacted len=2>","param":"<redacted len=2>","status":"<redacted len=2>","type":"<redacted len=2>"},"type":"t1"},"error":{"errors":{"code":"c1","input":{"args":{"code":"<redacted len=2>","param":"<redacted len=2>","status":"<redacted len=2>","type":"<redacted len=2>"}}}}}"#.to_owned(),
+        ),
+        (
+            "faults below a fault given as an object",
+            r#"{"detail":{"error":{"type":"zq"},"errors":[{"type":"zq"}],"details":{"type":"zq"}}}"#.to_owned(),
+            r#"{"detail":{"details":{"type":"<redacted len=2>"},"error":{"type":"<redacted len=2>"},"errors":[{"type":"<redacted len=2>"}]}}"#.to_owned(),
+        ),
+        (
+            "labels of a body that is a list",
+            r#"[{"error":{"code":400,"status":"S1","message":"hi"}},{"type":"t1","message":"hi"}]"#.to_owned(),
+            r#"[{"error":{"code":400,"message":"<redacted len=2>","status":"S1"}},{"message":"<redacted len=2>","type":"t1"}]"#.to_owned(),
+        ),
+        (
+            "an echoed input in a body that is a list",
+            r#"[{"type":"t1","input":{"code":"zq","status":"zq","type":"zq","param":"zq"}},{"error":{"code":"c1","input":{"args":{"code":"zq","status":"zq","type":"zq","param":"zq"}}}}]"#.to_owned(),
+            r#"[{"input":{"code":"<redacted len=2>","param":"<redacted len=2>","status":"<redacted len=2>","type":"<redacted len=2>"},"type":"t1"},{"error":{"code":"c1","input":{"args":{"code":"<redacted len=2>","param":"<redacted len=2>","status":"<redacted len=2>","type":"<redacted len=2>"}}}}]"#.to_owned(),
+        ),
+        (
+            "faults further down in a body that is a list",
+            r#"[{"detail":{"type":"zq"},"errors":[{"type":"zq"}],"error":{"type":"t1","details":[{"type":"zq"}]}},{"error":[{"type":"zq"}]}]"#.to_owned(),
+            r#"[{"detail":{"type":"<redacted len=2>"},"error":{"details":[{"type":"<redacted len=2>"}],"type":"t1"},"errors":[{"type":"<redacted len=2>"}]},{"error":[{"type":"<redacted len=2>"}]}]"#.to_owned(),
+        ),
+        (
+            "a list in a body that is a list",
+            r#"[[{"type":"zq","error":{"type":"zq"}}]]"#.to_owned(),
+            r#"[[{"error":{"type":"<redacted len=2>"},"type":"<redacted len=2>"}]]"#.to_owned(),
+        ),
+        ("a list of texts", r#"["hi","\u00e9"]"#.to_owned(), r#"["<redacted len=2>","<redacted len=1>"]"#.to_owned()),
+        ("plain text", "hi you".to_owned(), "<redacted len=6>".to_owned()),
+        ("nothing", String::new(), String::new()),
+        ("a page", "<html>hi</html>".to_owned(), "<html error page, 15 bytes>".to_owned()),
+        ("a page's marker", "<html error page, 15 bytes>".to_owned(), "<html error page, 15 bytes>".to_owned()),
+        ("cut JSON", r#"{"a":"hi"#.to_owned(), "(json body, 8 bytes, not excerpted)".to_owned()),
+        ("a JSON marker", "(json body, 8 bytes, not excerpted)".to_owned(), "(json body, 8 bytes, not excerpted)".to_owned()),
+        ("like a marker", "(json body, hi bytes, not excerpted)".to_owned(), "<redacted len=36>".to_owned()),
+        ("long text", long.clone(), format!("<redacted len={}>", long.len())),
+    ];
+    for (row, text, expected) in rows {
+        assert_eq!(super::hide_error_text(&text), expected, "{row}");
+    }
+}
+
+/// The form a client reads never depends on the knob, so nothing prompt-like
+/// is hidden in it.
+#[test]
+fn the_carried_form_of_an_error_body_keeps_prompt_text() {
+    let body = r#"{"input":{"content":"words"}}"#;
+    assert_eq!(crate::redact_error_body_text(body), body);
+}
+
+/// Replies that hold words of an error or pages, and what is left of each when
+/// the words are hidden.
+fn replies_with_words() -> Vec<(&'static str, serde_json::Value, serde_json::Value)> {
+    vec![
+        (
+            "an error, with an input it echoes",
+            json!({"choices": [{"error": {"code": "c1", "message": "zq words", "input": {"type": "zq"}}}]}),
+            json!({"choices": [{"error": {"code": "c1", "message": "<redacted len=8>",
+                "input": {"type": "<redacted len=2>"}}}]}),
+        ),
+        (
+            "a whole reply of type error",
+            json!({"type": "error", "note": "zq words"}),
+            json!({"type": "error", "note": "<redacted len=8>"}),
+        ),
+        (
+            "listed errors",
+            json!({"errors": [{"code": "c1", "message": "zq words"}, "zq words"]}),
+            json!({"errors": [{"code": "c1", "message": "<redacted len=8>"}, "<redacted len=8>"]}),
+        ),
+        (
+            "a refusal",
+            json!({"stop_details": {"type": "refusal", "category": "cyber", "code": "zq",
+                "explanation": "zq words"}}),
+            json!({"stop_details": {"type": "refusal", "category": "cyber",
+                "code": "<redacted len=2>", "explanation": "<redacted len=8>"}}),
+        ),
+        (
+            "a Gemini ending",
+            json!({"candidates": [{"finishReason": "SAFETY", "finishMessage": "zq words"}],
+                "promptFeedback": {"blockReason": "OTHER", "blockReasonMessage": "zq words"}}),
+            json!({"candidates": [{"finishReason": "SAFETY", "finishMessage": "<redacted len=8>"}],
+                "promptFeedback": {"blockReason": "OTHER",
+                    "blockReasonMessage": "<redacted len=8>"}}),
+        ),
+        (
+            "listed images",
+            json!({"images": [{"origin_url": "https://a.test/q", "height": 4}]}),
+            json!({"images": [{"origin_url": "<redacted len=16>", "height": 4}]}),
+        ),
+        (
+            "listed pages",
+            json!({"web_search": [{"title": "zq words", "link": "https://a.test/q"}]}),
+            json!({"web_search": [{"title": "<redacted len=8>", "link": "<redacted len=16>"}]}),
+        ),
+        (
+            "a tool with a property named error",
+            json!({"tools": [{"type": "function", "name": "n", "parameters": {
+                "properties": {"error": {"type": "string", "title": "Error"}}}}]}),
+            json!({"tools": [{"type": "function", "name": "n", "parameters": {
+                "properties": {"error": {"type": "string", "title": "Error"}}}}]}),
+        ),
+    ]
+}
+
+/// What the two traces of a reply, the provider's and the client's, show.
+fn traced_twice(reply: &serde_json::Value) -> Vec<String> {
+    let events = routectl_testkit::capture_events(|| {
+        crate::trace_upstream_success_body("kind", "p", reply);
+        crate::trace_egress_body("openai", reply);
+    });
+    let bodies = events.iter().filter_map(|e| e.field("body"));
+    bodies.map(str::to_owned).collect()
+}
+
+#[test]
+fn both_reply_traces_hide_error_words_and_pages_with_prompt_redaction_on() {
+    routectl_testkit::child_process::in_child(
+        module_path!(),
+        "both_reply_traces_hide_error_words_and_pages_with_prompt_redaction_on",
+        &[("ROUTECTL_LOG_REDACT_PROMPTS", "1".to_owned())],
+        |_| {
+            let mut wrong = Vec::new();
+            for (row, reply, hidden) in replies_with_words() {
+                let shown = traced_twice(&reply);
+                if shown != [hidden.to_string(), hidden.to_string()] {
+                    wrong.push(format!("{row}: {shown:?}"));
+                }
+            }
+            assert!(wrong.is_empty(), "{wrong:#?}");
+        },
+    );
+}
+
+#[test]
+fn both_reply_traces_show_a_reply_as_it_is_with_prompt_redaction_off() {
+    routectl_testkit::child_process::in_child(
+        module_path!(),
+        "both_reply_traces_show_a_reply_as_it_is_with_prompt_redaction_off",
+        &[],
+        |_| {
+            for (row, reply, _) in replies_with_words() {
+                let whole = reply.to_string();
+                assert_eq!(traced_twice(&reply), [whole.clone(), whole], "{row}");
+            }
+        },
+    );
+}

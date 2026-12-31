@@ -209,7 +209,7 @@ pub const REDIRECT_NOT_FOLLOWED_MESSAGE: &str = "upstream redirected; redirects 
 /// JSON in the shape either path expects, and a raw 3xx echoed to the
 /// client would carry no `Location` the client can use.
 pub fn redirect_not_followed_error(provider_id: &str) -> routectl_core::Error {
-    routectl_core::Error::upstream(provider_id, 502, REDIRECT_NOT_FOLLOWED_MESSAGE)
+    routectl_core::Error::upstream_own(provider_id, 502, REDIRECT_NOT_FOLLOWED_MESSAGE)
 }
 
 /// A failure to assemble the outgoing request before anything is sent:

@@ -99,7 +99,7 @@ pub fn map_success_body(
     hit_cap: bool,
 ) -> routectl_core::Result<Value> {
     if hit_cap {
-        return Err(Error::upstream(
+        return Err(Error::upstream_own(
             provider_id,
             502,
             crate::http_client::body_cap_exceeded_message(),
@@ -443,9 +443,11 @@ struct StrictFlatRejection {
 pub enum CarriedBody {
     /// The upstream body as read, with its parse.
     Original,
-    /// A lane-built replacement (a scrubbed message, the fixed cap message).
+    /// An excerpt of the upstream body the lane cut or scrubbed.
     Replacement(String),
-    /// A built body that already holds its parse.
+    /// Text routectl wrote (the fixed cap message, an access-denied summary).
+    Own(String),
+    /// A body built from text routectl wrote, with its parse.
     #[cfg(any(
         feature = "anthropic-api",
         feature = "bedrock",
@@ -829,6 +831,8 @@ impl UpstreamErrorRead {
             CarriedBody::Built(UpstreamBody::error_envelope(
                 &self.access_denied_client_message(),
             ))
+        } else if self.hit_cap || self.needs_access_denied_scrub() {
+            CarriedBody::Own(client_message)
         } else if client_message == self.text() {
             CarriedBody::Original
         } else {
@@ -890,7 +894,20 @@ impl UpstreamErrorRead {
     /// and marked `... [truncated]`. Never cut at a log excerpt cap, so the
     /// log scrub sees each credential whole before the field cap applies;
     /// the client message keeps its own, shorter excerpt.
+    ///
+    /// With `ROUTECTL_LOG_REDACT_PROMPTS` on, the `error` object, or the
+    /// whole body without one, as [`routectl_core::hidden_error_text`] shows
+    /// it: its type, code, field and status, and lengths.
     pub fn upstream_log_text(&self) -> String {
+        if routectl_core::redact_prompts_enabled() {
+            let envelope = self
+                .parsed()
+                .and_then(|parsed| parsed.value().get("error"))
+                .filter(|error| error.is_object())
+                .map(|error| serde_json::json!({ "error": error }).to_string());
+            let text = envelope.as_deref().unwrap_or_else(|| self.text());
+            return routectl_core::hidden_error_text(text).unwrap_or_default();
+        }
         if let Some(message) = self.parsed().and_then(ParsedErrorBody::error_message) {
             return message.to_string();
         }
@@ -904,19 +921,30 @@ impl UpstreamErrorRead {
         )
     }
 
-    /// The upstream body for the DEBUG log: a 403 needing the access-denied
-    /// scrub ([`Self::needs_access_denied_scrub`]) collapses to the rendered
-    /// access-denied string so no ARN or account id reaches the log.
-    #[cfg(any(feature = "openai-compat", feature = "openai-responses"))]
-    pub fn debug_body(&self) -> String {
-        if self.is_native_envelope() && !self.needs_access_denied_scrub() {
-            self.text().to_string()
+    /// Log the DEBUG `upstream error body` line: the body, or with
+    /// `is_denied`, for a 403 whose body names principals, routectl's
+    /// access-denied summary so no ARN or account id reaches the log.
+    #[cfg(any(
+        feature = "anthropic-api",
+        feature = "bedrock",
+        feature = "openai-compat",
+        feature = "openai-responses"
+    ))]
+    pub fn log_debug_body(&self, provider_kind: &str, provider_id: &str, is_denied: bool) {
+        if is_denied {
+            routectl_core::debug_upstream_error_summary(
+                provider_kind,
+                provider_id,
+                self.status,
+                &self.access_denied_client_message(),
+            );
         } else {
-            crate::aws_error::sanitized_debug_body(
+            routectl_core::debug_upstream_error_body(
+                provider_kind,
+                provider_id,
                 self.status,
                 self.text(),
-                &self.access_denied_detail(),
-            )
+            );
         }
     }
 
@@ -955,9 +983,10 @@ impl UpstreamErrorRead {
         let scope_row = self.scope_row();
         #[cfg(not(feature = "anthropic-api"))]
         let scope_row = None;
+        let is_own = !matches!(carried, CarriedBody::Original | CarriedBody::Replacement(_));
         let body = match carried {
             CarriedBody::Original => self.body,
-            CarriedBody::Replacement(text) => UpstreamBody::new(text),
+            CarriedBody::Own(text) | CarriedBody::Replacement(text) => UpstreamBody::new(text),
             #[cfg(any(
                 feature = "anthropic-api",
                 feature = "bedrock",
@@ -966,6 +995,7 @@ impl UpstreamErrorRead {
             ))]
             CarriedBody::Built(body) => body,
         };
+        let own_bytes = if is_own { body.text().len() } else { 0 };
         Error::upstream_with_body(
             provider_id,
             self.status,
@@ -977,6 +1007,7 @@ impl UpstreamErrorRead {
         .with_upstream_request_id(self.request_id)
         .with_upstream_reason(reason)
         .with_scope_row(scope_row)
+        .with_own_words(own_bytes)
     }
 }
 

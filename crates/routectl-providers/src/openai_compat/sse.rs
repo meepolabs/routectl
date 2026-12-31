@@ -678,11 +678,9 @@ fn detect_error_envelope(id: &str, val: &Value) -> Option<Error> {
         return None;
     }
     let status = crate::http_client::in_band_error_status(val.pointer("/error/code"));
-    let message = val
-        .pointer("/error/message")
-        .and_then(|v| v.as_str())
-        .unwrap_or("upstream error in stream")
-        .to_string();
+    let said = val.pointer("/error/message").and_then(|v| v.as_str());
+    let message = said.unwrap_or("upstream error in stream").to_string();
+    let own_bytes = if said.is_none() { message.len() } else { 0 };
     // Lift the upstream classifier so the mid-stream error surfaces the
     // same `error.type` / `error.code` the non-streaming path carries. The
     // ingress stream-error class reads these to keep the upstream signal
@@ -690,14 +688,10 @@ fn detect_error_envelope(id: &str, val: &Value) -> Option<Error> {
     // error body, matching what the non-stream path surfaces. No new log
     // is emitted here -- the raw frame is never widened onto a log line.
     let (upstream_type, upstream_code) = crate::upstream_error::lift_nested_error_tokens(val);
-    Some(Error::upstream_full(
-        id,
-        status,
-        message,
-        None,
-        upstream_type,
-        upstream_code,
-    ))
+    Some(
+        Error::upstream_full(id, status, message, None, upstream_type, upstream_code)
+            .with_own_words(own_bytes),
+    )
 }
 
 /// Lift OpenAI/DeepSeek usage sub-bags into canonical typed slots and
@@ -726,7 +720,10 @@ fn extract_chunk_usage(
         Err(e) => {
             tracing::debug!(
                 provider = %provider_id,
-                error = %routectl_core::upstream_text_for_log(&e.to_string()),
+                error = %routectl_core::failed_read_for_log(
+                    &e,
+                    || ReplyDefect::in_value::<UsageDelta>(usage)
+                ),
                 "dropping malformed streaming usage object"
             );
             (None, members)
@@ -2715,5 +2712,49 @@ mod tests {
         assert!(error.contains("upstream-sentinel-kept"), "{error}");
         assert!(error.contains("[redacted]"), "{error}");
         assert!(!error.contains("sk-ant-api03-"), "{error}");
+    }
+
+    /// The error of the line about a count that is a text.
+    fn malformed_usage_error() -> String {
+        let mut val = json!({"usage": {"prompt_tokens": "zq some words"}});
+        let events = routectl_testkit::capture_events(|| {
+            extract_chunk_usage("t", &mut val);
+        });
+        let line = events
+            .iter()
+            .find(|e| e.message == "dropping malformed streaming usage object");
+        line.and_then(|e| e.field("error"))
+            .expect("error")
+            .to_owned()
+    }
+
+    #[test]
+    fn malformed_usage_names_the_member_with_prompt_redaction_on() {
+        routectl_testkit::child_process::in_child(
+            module_path!(),
+            "malformed_usage_names_the_member_with_prompt_redaction_on",
+            &[("ROUTECTL_LOG_REDACT_PROMPTS", "1".to_owned())],
+            |_| {
+                assert_eq!(
+                    malformed_usage_error(),
+                    "prompt_tokens: expected u32, found string"
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn malformed_usage_quotes_the_value_with_prompt_redaction_off() {
+        routectl_testkit::child_process::in_child(
+            module_path!(),
+            "malformed_usage_quotes_the_value_with_prompt_redaction_off",
+            &[],
+            |_| {
+                assert_eq!(
+                    malformed_usage_error(),
+                    "invalid type: string \"zq some words\", expected u32"
+                );
+            },
+        );
     }
 }
