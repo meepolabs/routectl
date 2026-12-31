@@ -2323,7 +2323,7 @@ refresh that keeps every provider activated is silent). Field vocabulary:
 | `trigger` | What caused the recompute: `startup`, `config_change`, or `credentials_change`. |
 | `transition` | `activated` or `deactivated`. |
 | `reason` | Deactivation reason code (deactivated only): `oauth_missing`, `oauth_expired`, `oauth_store_unavailable`, `not_cataloged`, or `unknown`. |
-| `referenced_by_aliases` | `true` when a configured provider consumes this credential AND is reachable via the alias table; `false` for a bare login with no matching config. |
+| `referenced_by_aliases` | `true` when an alias reaches a model that can use this login: the model's `provider` is an entry with this credential, or a pool with such an entry as a member. `false` for a login no alias reaches, such as a bare login with no matching config. |
 | `count` | Boot summary only: how many alias-reached provider entries have an unresolved credential. |
 | `entries` | Boot summary only: the first 8 of those `[providers.X]` keys in config order, sanitized. |
 | `omitted` | Boot summary only: `count` minus the number of keys `entries` names. |

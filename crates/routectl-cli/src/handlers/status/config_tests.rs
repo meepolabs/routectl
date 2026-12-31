@@ -642,6 +642,67 @@ async fn handler_returns_available_panel_with_effective_view() {
     assert!(json["data"]["activation"].is_array());
 }
 
+/// The served inventory reads the state's own activation snapshot, so the test
+/// installs one computed from the served config.
+#[tokio::test]
+async fn a_login_used_only_through_a_pool_is_served_as_referenced() {
+    let config: Config = toml::from_str(
+        r#"
+version = 2
+
+[providers.seat-a]
+format = "anthropic-messages"
+base_url = "https://api.anthropic.com"
+credential = "oauth://anthropic#a"
+auth = "bearer"
+
+[pools.seats]
+members = ["seat-a"]
+
+[models.pooled]
+provider = "seats"
+upstream = "claude-sonnet-4-5"
+
+[aliases]
+fast = "pooled"
+"#,
+    )
+    .unwrap();
+    let activation = routectl_router::compute_activation(
+        &["anthropic", "xai"].map(|id| (id, routectl_auth::LocalProbe::Missing)),
+        &config,
+    );
+    let app = AppState::for_test(Arc::new(ArcSwap::from_pointee(router_with(config))));
+    app.activation.store(Arc::new(activation));
+    let state = Arc::new(StatusState::from_app(&app, None, DaemonMeta::for_test()));
+
+    let resp = super::super::status_router()
+        .with_state(state)
+        .oneshot(
+            Request::builder()
+                .uri("/status/config")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    let json: Value = serde_json::from_slice(&bytes).unwrap();
+    let flags: Vec<(&str, bool)> = json["data"]["activation"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            (
+                p["provider_id"].as_str().unwrap(),
+                p["referenced_by_aliases"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(flags, [("anthropic", true), ("xai", false)]);
+}
+
 /// One model priced by every source the wire can name, a host-matched table
 /// provider whose id and host are planted strings no wire field may carry,
 /// and a configured window and fill.

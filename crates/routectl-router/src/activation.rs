@@ -108,8 +108,8 @@ pub struct ActivationEntry {
     /// Whether the credential is usable, and if not, why.
     pub status: ActivationStatus,
     /// True iff a configured provider references this OAuth credential
-    /// (`oauth://<id>` credential, bare or seat-labeled) AND that
-    /// provider is reachable through the alias table.
+    /// (`oauth://<id>` credential, bare or seat-labeled) AND the alias
+    /// table reaches that provider, directly or as a member of a pool.
     pub referenced_by_aliases: bool,
 }
 
@@ -155,7 +155,8 @@ pub struct ActivatedChange {
     pub provider_id: String,
     /// The provider's own-credential config kind token.
     pub provider_kind: &'static str,
-    /// Whether the alias table reaches this provider.
+    /// Whether the alias table reaches this provider, directly or as a
+    /// member of a pool.
     pub referenced_by_aliases: bool,
 }
 
@@ -172,7 +173,8 @@ pub struct DeactivatedChange {
     pub provider_kind: &'static str,
     /// Why the credential is now unresolved.
     pub reason: UnresolvedReason,
-    /// Whether the alias table reaches this provider.
+    /// Whether the alias table reaches this provider, directly or as a
+    /// member of a pool.
     pub referenced_by_aliases: bool,
 }
 
@@ -333,11 +335,7 @@ pub fn unresolved_alias_referenced_entries<'a>(
     state: &ActivationState,
     config: &'a Config,
 ) -> Vec<&'a str> {
-    let reached_providers: BTreeSet<&str> = reachable_model_nicknames(config)
-        .iter()
-        .filter_map(|nick| config.models.get(nick))
-        .flat_map(|model| provider_entries_of(config, model.provider.as_str()))
-        .collect();
+    let reached_providers = alias_reached_provider_entries(config);
     config
         .providers
         .iter()
@@ -353,6 +351,16 @@ pub fn unresolved_alias_referenced_entries<'a>(
         .collect()
 }
 
+/// The `[providers]` entries the alias table reaches (alias -> nickname ->
+/// model -> provider entry, or every member of the pool the model names).
+fn alias_reached_provider_entries(config: &Config) -> BTreeSet<&str> {
+    reachable_model_nicknames(config)
+        .iter()
+        .filter_map(|nick| config.models.get(nick))
+        .flat_map(|model| provider_entries_of(config, model.provider.as_str()))
+        .collect()
+}
+
 /// The `[providers]` entries a model's `provider` value names: a pool's
 /// members when it names a `[pools]` block, else the value itself.
 fn provider_entries_of<'a>(config: &'a Config, provider: &'a str) -> Vec<&'a str> {
@@ -362,24 +370,14 @@ fn provider_entries_of<'a>(config: &'a Config, provider: &'a str) -> Vec<&'a str
     )
 }
 
-/// True iff some configured provider references `oauth://<oauth_id>` (bare
-/// or seat-labeled) AND that provider is reachable via the alias table
-/// (alias -> nickname -> model -> provider). Config-only; no secret
-/// resolution, no network.
+/// True iff the alias table reaches, directly or through a pool, some
+/// configured provider that references `oauth://<oauth_id>` (bare or
+/// seat-labeled). Config-only; no secret resolution, no network.
 fn provider_alias_referenced(config: &Config, oauth_id: &str) -> bool {
-    let matching: BTreeSet<&str> = config
-        .providers
+    alias_reached_provider_entries(config)
         .iter()
-        .filter(|(_, entry)| api_key_ref_names_oauth(entry.api_key_ref(), oauth_id))
-        .map(|(key, _)| key.as_str())
-        .collect();
-    if matching.is_empty() {
-        return false;
-    }
-    reachable_model_nicknames(config)
-        .iter()
-        .filter_map(|nick| config.models.get(nick))
-        .any(|model| matching.contains(model.provider.as_str()))
+        .filter_map(|key| config.providers.get(*key))
+        .any(|entry| api_key_ref_names_oauth(entry.api_key_ref(), oauth_id))
 }
 
 /// True when `api_key_ref` is `oauth://<oauth_id>` or
@@ -958,38 +956,120 @@ mod tests {
         assert!(state.get("anthropic").unwrap().referenced_by_aliases);
     }
 
-    #[test]
-    fn a_pool_only_reach_lists_the_members_but_leaves_the_reference_bit_unset() {
-        // Arrange: alias `fast` reaches model `pooled` on pool `seats`, whose
-        // members are logged-out anthropic seats no model names directly.
+    /// Two anthropic seats in pool `seats`, an xai entry, an entry without a
+    /// login and a codex entry no model names. Only the aliases differ
+    /// between cases.
+    fn config_with_a_pool_and_aliases(aliases: &[(&str, &str)]) -> Config {
         let mut cfg = Config::default();
-        for key in ["seat-a", "seat-b"] {
-            cfg.providers.insert(
-                key.to_string(),
-                ProviderEntry::anthropic_api(format!("oauth://anthropic#{key}")),
-            );
+        for (key, entry) in [
+            (
+                "seat-a",
+                ProviderEntry::anthropic_api("oauth://anthropic#a"),
+            ),
+            (
+                "seat-b",
+                ProviderEntry::anthropic_api("oauth://anthropic#b"),
+            ),
+            (
+                "grok",
+                ProviderEntry::openai_compat("https://api.x.ai/v1", "oauth://xai"),
+            ),
+            (
+                "keyed",
+                ProviderEntry::openai_compat("https://example.com/v1", "literal:k"),
+            ),
+            (
+                "idle",
+                ProviderEntry::openai_compat("https://example.com/v1", "oauth://codex"),
+            ),
+        ] {
+            cfg.providers.insert(key.to_string(), entry);
         }
         cfg.pools.insert(
             "seats".to_string(),
             crate::config::PoolEntry::new(vec!["seat-a".into(), "seat-b".into()]),
         );
-        cfg.models.insert(
-            "pooled".to_string(),
-            ModelEntry::new("seats", "claude-sonnet-4-5"),
-        );
-        cfg.aliases
-            .insert("fast".to_string(), AliasValue::Single("pooled".to_string()));
+        for (nickname, provider) in [
+            ("pooled", "seats"),
+            ("one-seat", "seat-a"),
+            ("grok-m", "grok"),
+            ("keyed-m", "keyed"),
+        ] {
+            cfg.models
+                .insert(nickname.to_string(), ModelEntry::new(provider, "upstream"));
+        }
+        for (name, target) in aliases {
+            cfg.aliases.insert(
+                (*name).to_string(),
+                AliasValue::Single((*target).to_string()),
+            );
+        }
+        cfg
+    }
 
-        // Act
-        let state = compute_activation(&[("anthropic", LocalProbe::Missing)], &cfg);
-
-        // Assert: the boot summary follows pool membership; the inventory
-        // bit follows only a model's own `provider` value.
-        assert!(!state.get("anthropic").unwrap().referenced_by_aliases);
-        assert_eq!(
-            unresolved_alias_referenced_entries(&state, &cfg),
-            vec!["seat-a", "seat-b"]
+    #[test]
+    fn referenced_by_aliases_agrees_with_the_startup_warning_for_every_login() {
+        type Case = (
+            &'static str,
+            &'static [(&'static str, &'static str)],
+            &'static [&'static str],
+            &'static [&'static str],
         );
+        // name, aliases, entries the startup warning lists, logins flagged
+        let cases: [Case; 6] = [
+            (
+                "a pool member reached through an alias",
+                &[("fast", "pooled")],
+                &["seat-a", "seat-b"],
+                &["anthropic"],
+            ),
+            (
+                "a direct provider",
+                &[("fast", "grok-m")],
+                &["grok"],
+                &["xai"],
+            ),
+            ("an unreferenced provider", &[], &[], &[]),
+            ("a pool no alias reaches", &[("fast", "keyed-m")], &[], &[]),
+            (
+                "a provider that is both direct and a member",
+                &[("fast", "one-seat"), ("wide", "pooled")],
+                &["seat-a", "seat-b"],
+                &["anthropic"],
+            ),
+            (
+                "a pool member behind a nested alias",
+                &[("outer", "inner"), ("inner", "pooled")],
+                &["seat-a", "seat-b"],
+                &["anthropic"],
+            ),
+        ];
+        let probes = ["anthropic", "codex", "xai"].map(|id| (id, LocalProbe::Missing));
+
+        for (name, aliases, listed, flagged) in cases {
+            let cfg = config_with_a_pool_and_aliases(aliases);
+
+            let state = compute_activation(&probes, &cfg);
+            let warned = unresolved_alias_referenced_entries(&state, &cfg);
+
+            let flagged_ids: Vec<&str> = state
+                .iter()
+                .filter(|(_, e)| e.referenced_by_aliases)
+                .map(|(id, _)| id)
+                .collect();
+            let warned_ids: BTreeSet<&str> = warned
+                .iter()
+                .filter_map(|key| cfg.providers[*key].api_key_ref())
+                .filter_map(oauth_id_from_api_key_ref)
+                .collect();
+            assert_eq!(warned, listed, "{name}: startup warning");
+            assert_eq!(flagged_ids, flagged, "{name}: flag");
+            assert_eq!(
+                flagged_ids,
+                warned_ids.into_iter().collect::<Vec<_>>(),
+                "{name}: the flag and the startup warning disagree"
+            );
+        }
     }
 
     #[test]

@@ -197,6 +197,59 @@ fn referenced_unresolved_provider_warns_with_login_remediation() {
 }
 
 #[test]
+fn a_missing_login_used_only_through_a_pool_warns_with_login_remediation() {
+    let config: Config = toml::from_str(
+        r#"
+version = 2
+
+[providers.seat-a]
+format = "anthropic-messages"
+base_url = "https://api.anthropic.com"
+credential = "oauth://anthropic#a"
+auth = "bearer"
+
+[providers.seat-b]
+format = "anthropic-messages"
+base_url = "https://api.anthropic.com"
+credential = "oauth://anthropic#b"
+auth = "bearer"
+
+[pools.seats]
+members = ["seat-a", "seat-b"]
+
+[models.pooled]
+provider = "seats"
+upstream = "claude-sonnet-4-5"
+
+[aliases]
+fast = "pooled"
+"#,
+    )
+    .unwrap();
+    let context = ctx(
+        config,
+        Some(&current_version_stamp()),
+        vec![
+            ("anthropic", LocalProbe::Missing),
+            ("xai", LocalProbe::Missing),
+        ],
+        Vec::new(),
+    );
+
+    let report = build_report(&context);
+
+    let pooled = find(&report.findings, "inventory", "anthropic");
+    assert_eq!(pooled.status, Status::Warn);
+    assert_eq!(
+        pooled.remediation.as_deref(),
+        Some("run `routectl login anthropic` to activate this provider")
+    );
+    let unused = find(&report.findings, "inventory", "xai");
+    assert_eq!(unused.status, Status::Pass);
+    assert!(unused.remediation.is_none());
+}
+
+#[test]
 fn not_cataloged_reason_gets_a_feature_off_remediation() {
     // `NotCataloged` fires when no config in this build can name the
     // oauth id's kind at all -- pinned here with a fabricated id that

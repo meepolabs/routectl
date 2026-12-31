@@ -1076,6 +1076,12 @@ standalone release tags; their changes are folded into the 0.4.0 and
   background refresh had renewed the token, until a `SIGHUP`, a new login or a restart. A model that uses the same
   login directly stayed out with it, except when an earlier background refresh had failed. Now the login serves again
   as soon as its token is renewed. See "Live recovery after re-login" in `docs/CONFIGURATION.md`.
+- **A login used only through a pool counts as used by your aliases.** When an alias reached a model on a pool, the
+  startup warning named the pool's entries, but `routectl doctor` said that no configured route depends on their
+  login, and `/status/config`, the dashboard's Config tab ("Used by aliases") and the activation log said the same.
+  All of them now follow the pool's members. A missing or expired login behind such a pool is therefore a warning in
+  the doctor's `inventory` section, with the `routectl login` command to run. Which logins are used, and in which
+  order, does not change.
 
 ## [0.10.0] - 2026-12-17
 
