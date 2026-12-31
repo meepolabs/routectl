@@ -1087,12 +1087,14 @@ which the triage step writes after reading the report. `triage.md` is
 checked for presence only and its content is never read.
 
 A baseline run whose routectl still paired sorted tools by index (0.10.0
-and older) can hold false findings inside tools, for a client other than
-Claude Code on a lane that sorts its tools. No rule refuses it. Against
-such a baseline a real change at the same path (`/tools/N/...`), with the
-same wire lane and class, reads as standing, and a cell that held only the
-false findings reads as newly fixed. Read those rows as possibly new until
-a run of a newer routectl is the baseline.
+and older, and development builds after it from before the wire check
+compared each sorted tool with itself) can hold false findings inside
+tools, for a client other than Claude Code on a lane that sorts its tools.
+No rule refuses it. Against such a baseline a real change at the same path
+(`/tools/N/...`), with the same wire lane and class, reads as standing, and
+a cell that held only the false findings reads as newly fixed. Read those
+rows as possibly new until a run of a routectl with that comparison is the
+baseline.
 
 A dir is eligible only when every rule below holds. The first rule that
 fails refuses it with its token:

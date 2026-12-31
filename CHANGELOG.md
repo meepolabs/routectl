@@ -1124,6 +1124,8 @@ standalone release tags; their changes are folded into the 0.4.0 and
   a leading system turn it moves there. Neither is reported now. Each sorted tool is compared with itself, so a real
   change inside one is still reported, at the place the client sent it. That holds too when routectl leaves another
   tool of the list out. For Rust users, `DeclaredEdit::relocate_element` is new.
+  The wire-watch report no longer sets findings inside such a tool apart as `tool sort`: they count as new. See
+  "Baseline" in `scripts/wire_watch/README.md` for reports recorded earlier.
 
 ## [0.10.0] - 2026-12-17
 
