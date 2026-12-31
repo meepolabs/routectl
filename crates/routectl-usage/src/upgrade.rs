@@ -28,8 +28,9 @@ use crate::schema::SCHEMA_VERSION;
 /// How long an upgrade waits for another process to close the ledger.
 ///
 /// Longer than a stopping daemon can take. Its bounds run one after another:
-/// 20 s for open requests, 2 s for each of at most 9 background tasks, 10 s
-/// and 2 s for pending ledger decisions, 5 s for the usage writer: 55 s.
+/// 20 s for open requests and login renewals, 2 s for each of at most 9
+/// background tasks, 10 s and 2 s for pending ledger decisions, 5 s for the
+/// usage writer: 55 s.
 pub const UPGRADE_WAIT: Duration = Duration::from_mins(1);
 
 /// How long one try waits on a lock another process holds for a moment.

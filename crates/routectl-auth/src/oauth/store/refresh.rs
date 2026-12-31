@@ -150,6 +150,9 @@ impl OAuthStore {
     /// other failure is [`RefreshOutcome::Transient`], including a degraded
     /// store (its cause clears on the next successful reload); a degraded
     /// store has no readable record, so it reports `access_expired: false`.
+    /// Once the process is stopping, a token that is due returns
+    /// [`RefreshOutcome::HeldBack`] without a token call, unless a client
+    /// request asks.
     ///
     /// A renewed login that is not saved yet is tried to be saved first, each
     /// time: a save makes no token call.

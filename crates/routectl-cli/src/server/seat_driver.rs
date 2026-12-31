@@ -75,7 +75,7 @@ impl fmt::Debug for ConfiguredUserAgent {
 /// How one seat's outcome counts toward the driver's health.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum SeatVerdict {
-    /// Nothing went wrong: not due, or refreshed.
+    /// Nothing went wrong: not due, refreshed, or held back by a stop.
     Quiet,
     /// The job failed for a reason that may clear on its own.
     Transient,
