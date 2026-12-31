@@ -6779,13 +6779,14 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   --label`) and fails with `ForcedRefreshError` {`error` naming the seat and no
   command, `relogin: Option<DefinitiveCause>`},
   `refresh_if_due(provider, label)` -> `RefreshOutcome` {NotDue,
-  Refreshed, Transient, Definitive(`DefinitiveCause` NotLoggedIn / Revoked)}
+  Refreshed, Transient, Definitive(`DefinitiveCause` NotLoggedIn / Revoked),
+  HeldBack (the process is stopping; says nothing about the login)}
   for the background seat driver. `renew_due` (ahead of expiry) and
   `recover_rejected` (after an upstream's rejection; takes a newer login from
   the file first, `take_newer_login`) both end in `renew`, the one place that
   makes a token call: at most one per login and client request, on a task of
   its own (`call_and_commit`), so it is finished and saved when its requester
-  leaves. A final refusal is shared by the requests that held the token, and
+  leaves, and entered in `under_way` until then. A final refusal is shared by the requests that held the token, and
   one nobody heard is left for the next caller (`take_refusal`); every other
   failed call starts the cooldown. A failed save starts none: the renewed login
   is held in memory (`hold_unsaved`), and outside `serve` the caller gets the
@@ -6813,6 +6814,11 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   (the last try of a stop), and `renewed_unsaved`, which tells the reload
   coordinator of such a login. Tests in `unsaved_login_tests.rs`, and in
   `own_save_tests.rs` for which reload ends a cooldown
+- `src/oauth/store/under_way.rs` -- the renewals that run now, token call and
+  save, and whether the process is stopping, as one value. From `begin_stop`
+  on (called by `serve` at the signal) only a client request starts a renewal;
+  `renewals_ended` waits for those that run, `renewals_under_way` names them.
+  Tests in `under_way_tests.rs`
 - `src/oauth/store/scripted.rs` -- scripted refresh seam, compiled only under
   `cfg(any(test, feature = "test-utils"))`: `ScriptedRefresh`,
   `ScriptedRefreshFlow` (re-exported from `oauth::testing`),
@@ -6829,7 +6835,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   preserves an existing `session_id` across token rotation (the codex provider
   flow mints the fresh `session_id` on first OAuth exchange);
   `seat_ref_from_key` inverse of `seat_key`; `probe_credential` tells a missing
-  login apart from an unreadable one; `stored_login` answers from the loaded
+  login apart from an unreadable one, and during a stop, when it can start no
+  renewal, goes by what is stored and noted; `stored_login` answers from the loaded
   record, expired or not, without a refresh; `resolve_error` adds the
   `routectl login` hint to a missing default seat only (a labeled seat gets no command)
 - `src/oauth/providers/mod.rs` -- `OAuthFlow` trait + `lookup` registry +
@@ -6859,8 +6866,6 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   by `lookup` but absent from `known_provider_ids`; lets dependent crates'
   tests dispatch a seeded managed token to a loopback mock; both token legs
   return an error with no network call
-- `src/oauth/store/under_way.rs` -- the renewals that run now: what a stop waits
-  for (`renewals_ended`) and holds back (`begin_stop`)
 - `src/oauth/token_scope.rs` -- task-local record of one client request: per
   login the token it was given and whether its one token call is spent, when
   the request began, and whether it is an availability probe
@@ -7449,6 +7454,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   the graceful
   bounded-drain shutdown
   (`serve_with_bounded_drain` + `drain_deadline_watcher` + `DRAIN_DEADLINE`),
+  which waits for open requests and then for login renewals under way, both
+  inside the one deadline (tests in `serve_drain_tests.rs` and
+  `serve_renewal_drain_tests.rs`),
   MITM front-proxy spawn (`start_mitm_proxy`), and the usage-writer lifecycle
   (`start_usage_writer` over the start's one `routectl_usage::open` /
   `drain_usage_writer`; `log_usage_drain_outcome` maps the
