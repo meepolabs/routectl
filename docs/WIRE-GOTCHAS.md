@@ -1692,12 +1692,13 @@ breaks the client-compatibility contract):
 | `x-codex-window-id`                 | `core/src/client.rs::X_CODEX_WINDOW_ID_HEADER`                | Per-window correlation; codex bumps on each new shell window.        |
 | `thread-id`                         | `core/src/client.rs::X_CODEX_PARENT_THREAD_ID_HEADER` family  | Per-conversation; new value on every fresh `ChatRequest`.            |
 | `x-client-request-id`               | `codex-api/src/endpoint/responses.rs:92`                      | Per-request UUID; carries the `thread_id` for upstream correlation.  |
-| `x-openai-internal-codex-residency` | `login/src/auth/default_client.rs::RESIDENCY_HEADER_NAME`     | Set when `--residency us` is configured; absent otherwise.           |
+| `x-openai-internal-codex-residency` | `login/src/auth/default_client.rs::default_headers`           | codex sends it only when a residency requirement is configured. routectl sends the region the login's access token names (`chatgpt_data_residency`, else `chatgpt_compute_residency`), and no header when it names none. |
 
 The OAuth refresh client (used for `grant_type=refresh_token` POSTs to
 `https://auth.openai.com/oauth/token`) carries its OWN header set
-distinct from the responses-API client; both must carry the pinned
-codex client headers.
+distinct from the responses-API client; both carry the codex
+`User-Agent` and `originator`, and the region when the login being sent
+or renewed names one.
 
 **Defense-in-depth for the bearer JWT**: the `authorization` header on
 every outgoing request to `chatgpt.com/backend-api/codex` carries an

@@ -3,7 +3,7 @@
 //! version in its User-Agent and its `version` header, and that User-Agent is
 //! byte-identical to the one the OAuth refresh client stamps
 //! (`codex_user_agent()`, pinned on the refresh request by the auth crate's
-//! `codex_identity_stamps_user_agent_originator_and_residency`). That
+//! `a_renewal_names_the_region_of_the_login_it_renews`). That
 //! `build_resolved_models` installs the configured `codex_version` is pinned
 //! by the router's `codex_identity_build` binary.
 //!

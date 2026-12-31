@@ -544,6 +544,7 @@ license.
   `is_exact_https_host_in(base_url, hosts)`, the https / no-userinfo /
   no-explicit-port / exact-host test the provider descriptor's vendor host
   rows read
+- `src/jwt.rs` -- `decode_payload`: unverified JWT payload decode, hints only
 - `src/identity/codex.rs` -- shared codex CLI HTTP fingerprint (UA,
   originator, residency) + `default_identity_headers()`
   (originator/residency/version trio); consumed by both the openai-responses
@@ -11733,6 +11734,8 @@ Dev-dependency crate: shared test doubles and harnesses every other crate's
 - `src/scoped_env.rs` -- `ScopedEnv`, a restore-on-drop guard over one
   environment variable; std-only, and its `#[serial_test::serial]` requirement
   at call sites is a caller contract the guard cannot enforce
+- `src/jwt.rs` -- `unsigned_jwt`, `openai_access_token`: synthetic tokens with
+  given claims
 - `src/loopback_vectors.rs` -- `LOOPBACK_BASE_URLS` / `NON_LOOPBACK_BASE_URLS`,
   the shared vectors that keep the router's cleartext check and the providers'
   proxy bypass classifying loopback hosts identically

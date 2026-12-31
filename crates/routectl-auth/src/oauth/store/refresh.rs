@@ -632,10 +632,7 @@ impl OAuthStore {
     ) -> Result<Login, RefreshFailure> {
         let flow = self.resolve_flow(provider).map_err(RefreshFailure::Store)?;
         let (spent, spent_token) = login;
-        let refreshed = match flow
-            .refresh_token(self.http(), spent.refresh_token.expose())
-            .await
-        {
+        let refreshed = match flow.refresh_token(self.http(), &spent).await {
             Ok(record) => record,
             Err(err) => {
                 self.settle_failed_call(provider, seat, &spent, &spent_token, &err)

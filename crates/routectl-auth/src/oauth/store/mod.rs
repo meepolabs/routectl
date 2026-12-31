@@ -577,5 +577,9 @@ mod open_tests;
 mod http_client_tests;
 
 #[cfg(test)]
+#[path = "codex_identity_wire_tests.rs"]
+mod codex_identity_wire_tests;
+
+#[cfg(test)]
 #[path = "file_lock_tests.rs"]
 mod file_lock_tests;

@@ -4,7 +4,9 @@ use std::time::Duration;
 use routectl_auth::oauth::SecretToken;
 use routectl_router::MAX_USAGE_BODY_BYTES;
 use routectl_router::config::ProviderEntry;
+use routectl_testkit::jwt::openai_access_token;
 use routectl_testkit::tls_front::TlsFront;
+use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpSocket};
 use wiremock::matchers::any;
@@ -62,7 +64,11 @@ impl Stubs {
     }
 
     async fn fetch_codex(&self) -> FetchResult {
-        let token = SecretToken::new(TOKEN_SENTINEL);
+        self.fetch_codex_with(TOKEN_SENTINEL).await
+    }
+
+    async fn fetch_codex_with(&self, token: &str) -> FetchResult {
+        let token = SecretToken::new(token);
         self.client
             .fetch(SeatCredential::Codex {
                 token: &token,
@@ -264,6 +270,46 @@ async fn codex_request_reaches_the_production_host_with_bearer_and_account_id() 
             .expect("recording")
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn a_codex_request_names_the_region_of_its_login_or_none() {
+    let stubs = Stubs::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200).set_body_string(BODY_MARKER))
+        .mount(&stubs.codex)
+        .await;
+    let rows = [
+        (
+            "data region",
+            openai_access_token(&json!({"chatgpt_data_residency": "eu"})),
+            Some("eu"),
+        ),
+        (
+            "compute region",
+            openai_access_token(&json!({"chatgpt_compute_residency": "jp"})),
+            Some("jp"),
+        ),
+        (
+            "control character",
+            openai_access_token(&json!({"chatgpt_data_residency": "e\nu"})),
+            None,
+        ),
+        ("no region", openai_access_token(&json!({})), None),
+        ("no JWT", TOKEN_SENTINEL.to_string(), None),
+    ];
+    for (case, token, region) in rows {
+        let result = stubs.fetch_codex_with(&token).await;
+
+        assert_eq!(result.as_str(), "ok", "{case}");
+        let requests = stubs.codex.received_requests().await.expect("recording");
+        let sent = requests.last().expect("a request");
+        assert_eq!(
+            header(sent, "x-openai-internal-codex-residency"),
+            region,
+            "{case}"
+        );
+    }
 }
 
 #[tokio::test]

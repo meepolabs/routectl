@@ -63,7 +63,7 @@ impl OAuthFlow for TestLoopback {
     async fn refresh_token(
         &self,
         _http: &reqwest::Client,
-        _refresh_token: &str,
+        _spent: &TokenRecord,
     ) -> OAuthResult<TokenRecord> {
         Err(no_token_endpoint())
     }

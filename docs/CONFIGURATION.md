@@ -8474,6 +8474,13 @@ auth          = "bearer"
   surface together -- the outbound `User-Agent`, the `version` identity
   header, and the OAuth token-refresh `User-Agent` -- so they can never
   drift from each other.
+- **The region comes from the login.** `x-openai-internal-codex-residency`
+  carries the region the login's access token names: its data region, or its
+  compute region when it names no data region. A login that names none sends
+  no such header, and neither does one whose region is not 1 to 64 ASCII
+  letters, digits, `-` or `_`. This holds for requests, usage readings and
+  token renewals; a new sign-in has no token yet and sends none. On requests
+  a `header_extras` entry for the header replaces the value.
 - **Restart-required.** `codex_version` is classified restart-required:
   a hot config reload does NOT change the running process's identity. The
   reload logs a "requires a daemon restart to take effect" warning and

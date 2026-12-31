@@ -193,8 +193,9 @@ impl OAuthFlow for Xai {
     async fn refresh_token(
         &self,
         http: &reqwest::Client,
-        refresh_token: &str,
+        spent: &TokenRecord,
     ) -> OAuthResult<TokenRecord> {
+        let refresh_token = spent.refresh_token.expose();
         let form = [
             ("grant_type", "refresh_token"),
             ("client_id", ENDPOINT.client_id),

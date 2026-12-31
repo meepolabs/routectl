@@ -150,8 +150,9 @@ impl OAuthFlow for Anthropic {
     async fn refresh_token(
         &self,
         http: &reqwest::Client,
-        refresh_token: &str,
+        spent: &TokenRecord,
     ) -> OAuthResult<TokenRecord> {
+        let refresh_token = spent.refresh_token.expose();
         // Same JSON content-type as exchange_code per RFC 6749 section 6
         // (and the upstream's actual behavior on `oauth-2025-04-20`).
         let body = serde_json::json!({

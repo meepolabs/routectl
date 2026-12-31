@@ -181,6 +181,9 @@ impl UsagePollClient {
                 for (name, value) in codex_identity::default_identity_headers() {
                     builder = builder.header(name, value);
                 }
+                if let Some(region) = codex_identity::login_residency(token.expose()) {
+                    builder = builder.header(codex_identity::RESIDENCY_HEADER_NAME, region);
+                }
                 if let Some(account_id) = account_id {
                     builder = builder.header(CHATGPT_ACCOUNT_ID_HEADER, sensitive(account_id));
                 }

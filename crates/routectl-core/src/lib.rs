@@ -25,6 +25,7 @@ pub mod failure_class;
 pub mod failure_scope;
 mod finish_reason;
 pub mod identity;
+pub mod jwt;
 pub mod log_safe;
 mod member_slots;
 mod message_extras;

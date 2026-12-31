@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use reqwest::Client;
+use routectl_core::identity::codex::{RESIDENCY_HEADER_NAME, login_residency};
 use routectl_core::{ChatRequest, Credential, Result, StaticToken, TokenSource};
 
 use super::{AuthKind, auth, cookies};
@@ -65,8 +66,9 @@ pub struct OpenAiResponsesConfig {
     /// neither stamp is made. Value never logged.
     pub installation_id: Option<String>,
     /// Whether this provider presents the codex CLI client identity: the
-    /// codex User-Agent default, the `originator` / residency / `version`
-    /// headers, the session, installation, thread, request and window ids.
+    /// codex User-Agent default, the `originator` and `version` headers, the
+    /// session, installation, thread, request and window ids, and the
+    /// residency header when the login's token names a region.
     /// The caller decides it; the provider never infers it from
     /// `auth_kind` or the host, which select only the wire dialect.
     /// Default `false`, and always `false` on the Bedrock mantle lane.
@@ -372,8 +374,8 @@ impl OpenAiResponsesProvider {
         }
     }
 
-    /// The request headers for one send. Bearer, `ChatGPT-Account-Id` and
-    /// `session-id` all come from `credential`, one read of the token
+    /// The request headers for one send. Bearer, `ChatGPT-Account-Id`,
+    /// `session-id` and the residency header all come from `credential`, one read of the token
     /// source: when it carries a stored login's identity, that identity
     /// replaces the account and session the config was built with, so a
     /// request never pairs a new login's bearer with an earlier login's
@@ -412,6 +414,9 @@ impl OpenAiResponsesProvider {
         if self.cfg.client_identity {
             for (k, v) in routectl_core::identity::codex::default_identity_headers() {
                 crate::http_client::insert_header(&mut header_map, &self.cfg.id, k, v);
+            }
+            if let Some(region) = login_residency(&credential.token) {
+                header_map.insert(RESIDENCY_HEADER_NAME, region);
             }
             // Stable per-credential id minted at login; ties requests to
             // one logical session. Inserted in the defaults phase (before

@@ -181,7 +181,7 @@ impl OAuthFlow for CountingFlow {
     async fn refresh_token(
         &self,
         _http: &reqwest::Client,
-        _refresh_token: &str,
+        _spent: &TokenRecord,
     ) -> OAuthResult<TokenRecord> {
         *self.calls.lock().unwrap() += 1;
         // Concurrency gauge: record entry BEFORE yielding so a
@@ -431,8 +431,9 @@ impl OAuthFlow for ParkedFlow {
     async fn refresh_token(
         &self,
         _http: &reqwest::Client,
-        refresh_token: &str,
+        spent: &TokenRecord,
     ) -> OAuthResult<TokenRecord> {
+        let refresh_token = spent.refresh_token.expose();
         if refresh_token == self.park_on {
             self.gate.park().await;
         }

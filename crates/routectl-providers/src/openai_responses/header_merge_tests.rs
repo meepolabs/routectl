@@ -542,14 +542,12 @@ fn header_extras_overrides_installation_id() {
 }
 
 /// With empty `header_extras`, the compiled codex identity defaults
-/// (originator, residency, version) appear on the outgoing request.
+/// (originator, version) appear on the outgoing request.
 /// This is the zero-config posture: an operator who sets only
 /// auth_kind + api_key_ref still emits a full codex fingerprint.
 #[test]
 fn defaults_appear_on_wire_with_empty_header_extras() {
-    use routectl_core::identity::codex::{
-        CODEX_ORIGINATOR, PINNED_CODEX_VERSION, RESIDENCY_HEADER_VALUE,
-    };
+    use routectl_core::identity::codex::{CODEX_ORIGINATOR, PINNED_CODEX_VERSION};
 
     // Arrange
     let provider = oauth_provider_with_extras(Vec::new());
@@ -566,11 +564,6 @@ fn defaults_appear_on_wire_with_empty_header_extras() {
         header_vals(&request, "originator"),
         vec![CODEX_ORIGINATOR.to_string()],
         "originator default must appear with empty header_extras",
-    );
-    assert_eq!(
-        header_vals(&request, "x-openai-internal-codex-residency"),
-        vec![RESIDENCY_HEADER_VALUE.to_string()],
-        "residency default must appear with empty header_extras",
     );
     assert_eq!(
         header_vals(&request, "version"),

@@ -69,7 +69,8 @@ async fn token_legs_fail_without_a_network_call() {
     let exchange = TestLoopback
         .exchange_code(&http, "code", "verifier", "state", "http://localhost/cb")
         .await;
-    let refresh = TestLoopback.refresh_token(&http, "refresh").await;
+    let spent = crate::oauth::store::scripted::token_record("access", 0);
+    let refresh = TestLoopback.refresh_token(&http, &spent).await;
 
     // Assert
     for (leg, result) in [("exchange", exchange), ("refresh", refresh)] {

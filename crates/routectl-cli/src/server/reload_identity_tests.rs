@@ -458,12 +458,13 @@ struct Rig {
     _usage_dir: tempfile::TempDir,
 }
 
-/// How a rig starts: the seats stored at boot, and the token endpoint, if
-/// any, a refresh is answered by.
+/// How a rig starts: the seats stored at boot, the token endpoint, if any, a
+/// refresh is answered by, and the config for a static account reference.
 #[derive(Clone)]
 struct Start {
     seats: Vec<(&'static str, Login, Expiry)>,
     refresh: Option<Arc<ScriptedRefreshFlow>>,
+    config: fn(&str) -> String,
 }
 
 impl Default for Start {
@@ -475,6 +476,7 @@ impl Default for Start {
                 (SEAT_D, D1, Expiry::Far),
             ],
             refresh: None,
+            config: config_text,
         }
     }
 }
@@ -509,7 +511,7 @@ impl Rig {
             };
         let static_ref = routectl_testkit::secret_file_ref(STATIC_ACCOUNT);
         let mut config =
-            routectl_router::parse_config(&config_text(&static_ref)).expect("fixture parses");
+            routectl_router::parse_config(&(start.config)(&static_ref)).expect("fixture parses");
         let usage_dir = crate::server::test_support::isolate_usage_db(&mut config);
         let config = Arc::new(config);
         let router = build_router_from_config(config.clone(), secrets.clone())
@@ -1037,3 +1039,6 @@ async fn an_in_process_refresh_without_an_account_claim_refuses_the_request() {
     })
     .await;
 }
+
+#[path = "reload_identity_region_tests.rs"]
+mod reload_identity_region_tests;

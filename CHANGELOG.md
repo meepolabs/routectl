@@ -773,6 +773,12 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Fixed
 
+- **A Codex login sends its own region.** Every request, usage reading and token renewal of an `oauth://codex` login
+  said `us` in the `x-openai-internal-codex-residency` header, whatever the login's region. The header now carries the
+  region the login's access token names, and is left out when it names none. A new sign-in sends none, and a
+  `header_extras` entry still replaces it on requests. See `codex_version` in `docs/CONFIGURATION.md`. For Rust users:
+  `RESIDENCY_HEADER_VALUE` is gone, `login_residency` reads the region, and `codex_default_headers`,
+  `default_identity_headers` and `CodexIdentity::identity_headers` no longer hold it.
 - **Every Claude Code request on a Claude login begins with an identity line.** Claude accepts the line only as a block
   of its own at the start of `system`. Unless the first `system` block, or the whole `system` string, is exactly one of
   the three lines Claude Code uses, routectl adds "You are Claude Code, Anthropic's official CLI for Claude." as the

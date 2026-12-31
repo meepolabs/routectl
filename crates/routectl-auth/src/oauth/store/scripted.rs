@@ -174,11 +174,14 @@ impl OAuthFlow for ScriptedRefreshFlow {
     async fn refresh_token(
         &self,
         _http: &reqwest::Client,
-        refresh_token: &str,
+        spent: &TokenRecord,
     ) -> OAuthResult<TokenRecord> {
         self.posts.fetch_add(1, Ordering::SeqCst);
         if let Some(endpoint) = &self.endpoint {
-            return endpoint.answer(refresh_token).await.to_result();
+            return endpoint
+                .answer(spent.refresh_token.expose())
+                .await
+                .to_result();
         }
         let script = self.script.lock().expect("script mutex poisoned").clone();
         script.to_result()

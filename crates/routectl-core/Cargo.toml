@@ -18,8 +18,10 @@ description = "Core types and Provider trait for routectl. OpenRouter-shape sche
 
 [dependencies]
 async-trait.workspace = true
+base64 = "0.22"
 bytes.workspace = true
 futures.workspace = true
+http.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

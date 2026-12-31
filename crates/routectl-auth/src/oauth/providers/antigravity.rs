@@ -169,8 +169,9 @@ impl OAuthFlow for Antigravity {
     async fn refresh_token(
         &self,
         http: &reqwest::Client,
-        refresh_token: &str,
+        spent: &TokenRecord,
     ) -> OAuthResult<TokenRecord> {
+        let refresh_token = spent.refresh_token.expose();
         let form = [
             ("grant_type", "refresh_token"),
             ("refresh_token", refresh_token),
