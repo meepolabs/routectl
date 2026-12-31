@@ -40,6 +40,7 @@ fn with_failures(now_ms: i64, failed: &[Failed]) -> AttentionInputs {
                 entry: (*entry).to_string(),
                 scheme: None,
             },
+            unreadable_file: None,
         })
         .collect();
     AttentionInputs {

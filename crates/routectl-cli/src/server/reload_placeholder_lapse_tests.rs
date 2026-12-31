@@ -1406,7 +1406,7 @@ fn edit_logins(creds: &Path, edit: impl FnOnce(&mut serde_json::Map<String, serd
 async fn a_renewed_login_comes_back_beside_one_logged_out_while_an_earlier_rebuild_failed() {
     let in_service = (None, true);
     let rows = [
-        ("built", 3600, in_service),
+        ("built", 3600, (Some(UnusableCause::NotLoggedIn), false)),
         (
             "a placeholder",
             -60,
@@ -1468,6 +1468,48 @@ async fn a_renewed_login_comes_back_beside_one_logged_out_while_an_earlier_rebui
         // Assert
         let logged_out = (Some(UnusableCause::NotLoggedIn), false);
         assert_eq!(outcome, (in_service, logged_out, 0), "{case}");
+    }
+}
+
+/// Login a is stored and could not be renewed at the start. Model `alone` is on
+/// it outside the pool; login b serves, or was set aside since.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_credentials_reload_leaves_the_cause_of_a_probe_and_of_an_unprobed_login() {
+    let config = pool_only_config_text()
+        + "\n[models.alone]\nprovider = \"seat_a\"\nupstream = \"claude-sonnet-4-6\"\n";
+    for login_b in [
+        None,
+        Some(UnusableCause::Revoked),
+        Some(UnusableCause::Expired),
+    ] {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", dir.path());
+        let start = OfflineStart::new(dir.path(), &config, ScriptedRefresh::Transient).await;
+        if let Some(cause) = login_b {
+            let live = start.rig.swap.load();
+            let _ = live.mark_credential_unusable("anthropic#b", cause, None);
+        }
+        let posts = start.flow.post_count();
+
+        // Act: one reload with nothing new, then one that rebuilds for login a.
+        start.rig.reload_credentials().await;
+        let unchanged = unusable_cause(&start.rig.swap.load(), "alone");
+        let posts_of_the_reload = start.flow.post_count() - posts;
+        let renewed = ScriptedRefresh::Mint("tok-a-renewed".into());
+        start.refresh_in_background("anthropic#a", renewed).await;
+        let before = start.rig.swap.load_full();
+        start.rig.reload_credentials().await;
+
+        // Assert
+        assert_eq!(unchanged, Some(UnusableCause::Unreadable), "{login_b:?}");
+        assert_eq!(posts_of_the_reload, 0, "{login_b:?}");
+        let live = start.rig.swap.load_full();
+        assert!(!Arc::ptr_eq(&before, &live), "premise: it rebuilt");
+        assert_eq!(unusable_cause(&live, "alone"), None, "{login_b:?}");
+        assert_eq!(unusable_cause(&live, "claude#seat_b"), login_b);
+        assert_eq!(start.flow.post_count() - posts, 1, "{login_b:?}");
     }
 }
 

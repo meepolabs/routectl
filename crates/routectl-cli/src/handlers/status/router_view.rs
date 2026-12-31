@@ -38,7 +38,7 @@ use crate::commands::doctor::attention::{
     failure_behind, remedy_sentence,
 };
 use crate::commands::doctor::{
-    ParkedSeat, ResidentLearned, SeatFix, ServedInputs, ServedPrices, UnusableSeat,
+    ParkedSeat, ResidentLearned, SeatFix, ServedInputs, ServedPrices, UnreadableFile, UnusableSeat,
     capability_columns,
 };
 use crate::commands::pricing::{PriceSnapshot, is_subscription};
@@ -87,6 +87,7 @@ impl StatusRouterHandle {
             .map_or_else(BTreeMap::new, |meta| meta.renewal_failures());
         StatusRouterView {
             refresh_failures: refresh_failures_on(&router, failures),
+            unreadable_file: self.meta.as_ref().and_then(|meta| meta.unreadable_file()),
             router,
         }
     }
@@ -189,6 +190,7 @@ impl QueryPricer {
 pub struct StatusRouterView {
     router: Arc<Router>,
     refresh_failures: BTreeMap<String, RefreshFailure>,
+    unreadable_file: Option<UnreadableFile>,
 }
 
 /// `failures` with whether each login is refreshed again by itself. The
@@ -240,6 +242,7 @@ impl StatusRouterView {
                 )
                 .filter(|_| !self.reads_unknown_login(&failure.provider_entry)),
                 entry_fix: self.seat_fix(&failure.provider_entry),
+                unreadable_file: self.unreadable_file,
             })
             .collect()
     }
@@ -304,7 +307,7 @@ impl StatusRouterView {
     /// derived from the served config. Carries the entry, credential scheme,
     /// and `oauth://` provider and label only, never a ref's value.
     pub fn seat_fix(&self, entry: &str) -> SeatFix {
-        SeatFix::of(&self.router.config, entry)
+        SeatFix::of(&self.router.config, entry).under(self.unreadable_file)
     }
 
     /// Every stored login whose token refresh fails, by credential account,

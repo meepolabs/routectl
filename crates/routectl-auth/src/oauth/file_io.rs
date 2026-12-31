@@ -122,6 +122,9 @@ fn read_validated_blocking(path: &Path) -> OAuthResult<Option<Vec<u8>>> {
     let file = match std::fs::File::open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            return Err(OAuthError::NotPermitted(format!("open {display}: {e}")));
+        }
         Err(e) => return Err(OAuthError::Io(format!("open {display}: {e}"))),
     };
 
@@ -142,7 +145,7 @@ fn read_validated_blocking(path: &Path) -> OAuthResult<Option<Vec<u8>>> {
         use std::os::unix::fs::PermissionsExt;
         let mode = meta.permissions().mode();
         if mode & 0o077 != 0 {
-            return Err(OAuthError::Io(format!(
+            return Err(OAuthError::NotPermitted(format!(
                 "credentials file {} has permissions {:o}; \
                  use chmod 600 to restrict reads to the owner",
                 display,

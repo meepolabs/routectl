@@ -16,7 +16,7 @@ use crate::oauth::{OAuthError, OAuthResult};
 
 use super::issued::{IssuedToken, TokenCache};
 use super::renewal_failure::{RenewalFailureReason, epoch_ms_now};
-use super::{Login, OAuthStore, SeatRefresh, WaitingSave, sanitize_open_error};
+use super::{LoadError, Login, OAuthStore, SeatRefresh, WaitingSave};
 
 /// What one background refresh check did for a seat. Returned by
 /// [`OAuthStore::refresh_if_due`]; carries no token material.
@@ -168,7 +168,9 @@ impl OAuthStore {
     /// advisory flock, so holding the guard across it keeps the one lock
     /// order every mutation uses (cache guard, then flock).
     pub async fn reload_from_disk(&self) -> OAuthResult<BTreeSet<String>> {
-        let (mut guard, cf) = file_io::load_for_cache(&self.inner.path, &self.inner.file).await?;
+        let (mut guard, cf) = file_io::load_for_cache(&self.inner.path, &self.inner.file)
+            .await
+            .inspect_err(|e| self.note_failed_read(e))?;
         #[cfg(test)]
         if let Some(gate) = &self.inner.reload_read_gate {
             gate.park().await;
@@ -194,12 +196,17 @@ impl OAuthStore {
         // for a degraded store -- the arm stays `Some`, the file-watch
         // reload fires this on an operator fix, and the store is live again
         // without a restart. A FAILED load returns early above and leaves
-        // both the cache and this marker untouched (stays degraded).
+        // the cache untouched and the store degraded, for the new cause.
         *self
             .inner
             .load_error
             .write()
             .expect("load_error lock poisoned") = None;
+        *self
+            .inner
+            .last_read_error
+            .write()
+            .expect("last_read_error lock poisoned") = None;
         // Bumped under the write guard so a reader holding the read guard
         // sees a counter that matches the cache it reads.
         self.inner
@@ -520,7 +527,7 @@ impl OAuthStore {
             Ok(loaded) => loaded,
             Err(err) => {
                 tracing::warn!(
-                    cause = %sanitize_open_error(&err),
+                    cause = %LoadError::of(&err).text,
                     "could not re-read the credentials file after a rejected login"
                 );
                 return;
@@ -966,6 +973,7 @@ impl RefreshFailure {
         match self {
             Self::Store(
                 OAuthError::Io(_)
+                | OAuthError::NotPermitted(_)
                 | OAuthError::CorruptedFile { .. }
                 | OAuthError::SchemaMismatch { .. },
             ) => Error::StoredLogin("the renewed login could not be saved".into()),
@@ -1095,6 +1103,7 @@ const fn refresh_failure_class(err: &OAuthError) -> &'static str {
         OAuthError::TokenEndpoint(_) => "token_endpoint",
         OAuthError::RefreshExpired(_) => "refresh_expired",
         OAuthError::Io(_)
+        | OAuthError::NotPermitted(_)
         | OAuthError::CorruptedFile { .. }
         | OAuthError::SchemaMismatch { .. } => "credentials_file",
         _ => "other",

@@ -912,8 +912,9 @@ async fn an_alias_to_a_failed_model_refuses_the_start_with_the_reason() {
             "a damaged login file",
             own,
             "{\"providers\": {",
-            "the file with the stored logins (credentials.json) could not be read. \
-             Repair that file, then start routectl again.",
+            "the file with the stored logins (credentials.json) could not be read: repair \
+             credentials.json, then start routectl again; if you remove it instead, every stored \
+             login is gone and each needs a new `routectl login`",
         ),
     ];
     for (case, lines, credentials, reason) in rows {

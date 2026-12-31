@@ -15,6 +15,64 @@ pub enum CredentialProbeFailure {
     Unreadable,
 }
 
+/// Why the file with the stored logins (`credentials.json`) cannot be read.
+/// Never an error text or a path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnreadableLogins {
+    /// Its content cannot be used, or it cannot be read for a reason no other
+    /// variant names.
+    Damaged,
+    /// Opening it was denied, or it is open to other users.
+    NotPermitted,
+    /// It has the schema version of another routectl.
+    OtherVersion,
+}
+
+impl UnreadableLogins {
+    /// What the operator does about it, and what removing the file costs.
+    #[must_use]
+    pub fn advice(self) -> String {
+        self.advice_for(cfg!(unix), "")
+    }
+
+    /// [`Self::advice`] from a running routectl that has not read the file since
+    /// it started. A change of the permissions alone starts no reload.
+    #[must_use]
+    pub fn advice_since_start(self) -> String {
+        let then = match self {
+            Self::NotPermitted => ", then restart routectl",
+            Self::Damaged | Self::OtherVersion => "",
+        };
+        self.advice_for(cfg!(unix), then)
+    }
+
+    /// [`Self::advice`] for a start that was refused.
+    #[must_use]
+    pub fn advice_at_start(self) -> String {
+        self.advice_for(cfg!(unix), ", then start routectl again")
+    }
+
+    fn advice_for(self, has_modes: bool, then: &str) -> String {
+        let (repair, file) = match self {
+            Self::Damaged => ("repair credentials.json", "it"),
+            Self::NotPermitted if has_modes => (
+                "make credentials.json readable for the user routectl runs as and no one else \
+                 (mode 0600)",
+                "it",
+            ),
+            Self::NotPermitted => (
+                "make credentials.json readable for the user routectl runs as and no one else",
+                "it",
+            ),
+            Self::OtherVersion => ("upgrade routectl", "credentials.json"),
+        };
+        format!(
+            "{repair}{then}; if you remove {file} instead, every stored login is gone and each \
+             needs a new `routectl login`"
+        )
+    }
+}
+
 /// What [`SecretStore::stored_login`] finds under a login reference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StoredLogin {
@@ -23,7 +81,7 @@ pub enum StoredLogin {
     /// No record is stored for the reference's seat.
     Missing,
     /// The store was opened over a file it could not read.
-    Unreadable,
+    Unreadable(UnreadableLogins),
 }
 
 /// Resolves [`SecretRef`] values to their current secret and mediates
@@ -171,3 +229,7 @@ pub trait SecretStore: Send + Sync {
         Ok(false)
     }
 }
+
+#[cfg(test)]
+#[path = "store_tests.rs"]
+mod tests;

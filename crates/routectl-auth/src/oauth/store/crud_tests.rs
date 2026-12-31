@@ -125,6 +125,7 @@ async fn write_record_failure_does_not_corrupt_memory_cache() {
             path: bad_path,
             file: Arc::new(RwLock::new(TokenCache::new(CredentialsFile::empty()))),
             load_error: std::sync::RwLock::new(None),
+            last_read_error: std::sync::RwLock::default(),
             http,
             refresh_locks: std::sync::Mutex::new(BTreeMap::new()),
             reload_gen: std::sync::atomic::AtomicU64::new(0),

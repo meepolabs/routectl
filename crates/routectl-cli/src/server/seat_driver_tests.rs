@@ -507,7 +507,7 @@ async fn a_seat_with_no_stored_login_is_marked_not_logged_in() {
     // Arrange
     let rig = Rig::new(&[], ScriptedRefresh::Mint("unused".into())).await;
 
-    // Act: two sweeps; the second finds the seat still awaiting a login.
+    // Act
     rig.sweep().await;
     rig.sweep().await;
 
@@ -516,10 +516,10 @@ async fn a_seat_with_no_stored_login_is_marked_not_logged_in() {
     assert_eq!(rig.seat_a_marks(), [missing, missing]);
     assert_eq!(rig.flow.post_count(), 0);
     let health = rig.health.snapshot();
-    assert_eq!((health.sweeps, health.definitive), (2, 1));
+    assert_eq!((health.sweeps, health.definitive), (2, 0));
     assert!(
         health.last_good_sweep_ms.is_some(),
-        "a seat awaiting login is not re-counted"
+        "the build marked the seat, so no sweep counts it"
     );
 }
 
@@ -1333,3 +1333,6 @@ async fn a_login_that_waits_to_be_saved_does_not_stop_the_check_of_the_next() {
         assert_eq!(rig.flow.post_count(), 2, "{case}");
     }
 }
+
+#[path = "seat_driver_late_outcome_tests.rs"]
+mod late_outcomes;

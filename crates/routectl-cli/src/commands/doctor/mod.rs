@@ -91,6 +91,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use routectl_auth::LocalProbe;
+use routectl_auth::UnreadableLogins;
 
 use crate::commands::pricing::CacheWriteSpellingConflict;
 use crate::config_folder::LegacyConfigDir;
@@ -119,7 +120,7 @@ pub(crate) use self::gather::gather_context_no_network;
 pub(crate) use self::matrix::capability_columns;
 pub(crate) use self::served::{
     CREDENTIAL, GatherSources, ParkedSeat, ResidentLearned, SeatFix, ServedInputs, ServedPrices,
-    UnusableSeat, unknown_provider_sentence,
+    UnreadableFile, UnusableSeat, unknown_provider_sentence,
 };
 
 /// UNSTABLE report schema version. An added field, section or token does not
@@ -412,7 +413,7 @@ pub(crate) struct DoctorContext {
     /// Set when the credential store failed to open (schema mismatch,
     /// corrupted file). Distinct from an absent store: the auth section
     /// surfaces this as a Fail rather than the generic "no seats" message.
-    auth_store_error: Option<String>,
+    auth_store_error: Option<gather::StoreOpenError>,
     /// Per-reference presence classification for every provider secret ref,
     /// resolved read-only in the single gather pass so the config section
     /// stays a pure mapping. No entry ever carries a secret value or a full
@@ -490,6 +491,11 @@ impl DoctorContext {
     /// store could not be opened.
     fn seat_snapshot(&self) -> Option<&[(String, TokenRecord)]> {
         gather::seat_snapshot(&self.seats, self.auth_store_error.as_ref())
+    }
+
+    /// Why the file with the stored logins cannot be read, if it cannot.
+    fn unreadable_logins(&self) -> Option<UnreadableLogins> {
+        self.auth_store_error.as_ref().map(|error| error.cause)
     }
 }
 
@@ -702,7 +708,11 @@ async fn run_within(
     let mut stdout = if json {
         report_json::to_ascii_json(&report, &attention, &model_access)?
     } else {
-        render_human_with_attention(&report, &attention, &model_access).join("\n")
+        let logins_file = ctx
+            .auth_store_error
+            .as_ref()
+            .and_then(|e| e.file.as_deref());
+        render_human_with_attention(&report, &attention, &model_access, logins_file).join("\n")
     };
     stdout.push('\n');
     Ok(RunOutput {

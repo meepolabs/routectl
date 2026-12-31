@@ -645,9 +645,9 @@ impl Router {
     }
 
     /// Reset every account the outgoing Router held as a placeholder seat
-    /// that this Router builds a target on and holds no placeholder on, while
-    /// its record still holds the mark recorded at carry-over. Called at a
-    /// reload's commit point ([`Self::commit_carried_state`]). An account no
+    /// that this Router builds a target on and holds no placeholder on, unless
+    /// the build could not use its login, while its record still holds the
+    /// mark recorded at carry-over. Called at a reload's commit point ([`Self::commit_carried_state`]). An account no
     /// target of this Router uses is not reset, and neither is one marked
     /// again since the carry-over: that is newer evidence than the build. The
     /// carried accounts are taken on the first call, so a second resets
@@ -663,6 +663,7 @@ impl Router {
                         .is_some_and(|mark| mark.cause != UnusableCause::Revoked);
                 may_reset
                     && !self.is_placeholder_account(&carried.account)
+                    && !self.is_login_read_unusable(&carried.account)
                     && self.has_built_target_on_account(&carried.account)
             })
             .collect();

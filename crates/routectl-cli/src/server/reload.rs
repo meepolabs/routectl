@@ -393,6 +393,7 @@ async fn run_reload_coordinator(
                 before: stored.clone(),
                 after: stored,
                 changed: std::collections::BTreeSet::new(),
+                was_unreadable: false,
             },
         )
         .await;
@@ -497,6 +498,7 @@ pub(super) async fn handle_credentials_reload(
         return;
     };
 
+    let was_unreadable = !store.has_read_its_file();
     let before = store.credential_keys().await;
     let changed_seats = match store.reload_from_disk().await {
         Ok(changed) => changed,
@@ -523,6 +525,7 @@ pub(super) async fn handle_credentials_reload(
             before,
             after: store.credential_keys().await,
             changed: changed_seats,
+            was_unreadable,
         },
     )
     .await;
@@ -534,6 +537,8 @@ struct StoredSeats {
     before: std::collections::BTreeSet<String>,
     after: std::collections::BTreeSet<String>,
     changed: std::collections::BTreeSet<String>,
+    /// The reload read a credentials file the store could not read before.
+    was_unreadable: bool,
 }
 
 /// Bring the live router in line with the logins the store holds now.
@@ -549,6 +554,7 @@ async fn apply_stored_logins(
         before,
         after,
         changed: changed_seats,
+        was_unreadable,
     } = seats;
 
     // The shared token cache already dials each changed seat with its new
@@ -561,6 +567,9 @@ async fn apply_stored_logins(
     live.forget_account_readings(changed_seats.iter().map(String::as_str));
     // A model one login may not use says nothing about the login replacing it.
     live.forget_model_access_of_seats(changed_seats.iter().map(String::as_str));
+    // Not left to the rebuild, which can fail.
+    let removed = changed_seats.difference(&after).cloned().collect();
+    live.settle_stored_logins(&*secrets, &removed).await;
 
     // Gate the Router rebuild on a real seat-set change, a changed or newly
     // usable placeholder seat or a changed login a failed model waits on. A
@@ -583,7 +592,10 @@ async fn apply_stored_logins(
     // A model that failed to load has no target to lift either: a login it
     // waits on reaches it only through a rebuild.
     let may_load_a_model = router_swap.load().load_failure_may_end_with(&changed_seats);
-    let probes_every_login = before != after || has_changed_placeholder || may_load_a_model;
+    // A repaired file without a placeholder's login changes no record, but why
+    // that seat is out.
+    let probes_every_login =
+        before != after || was_unreadable || has_changed_placeholder || may_load_a_model;
     let rebuilds = probes_every_login || has_newly_ready_placeholder;
 
     // The live router already dials with the reloaded tokens (the OAuth store
@@ -593,7 +605,7 @@ async fn apply_stored_logins(
     // report these seats again. A seat this process refreshed itself reads as
     // unchanged, so a routine token refresh lifts nothing.
     if !probes_every_login {
-        lift_changed_seat_parks(router_swap, &changed_seats);
+        lift_changed_seat_parks(router_swap, &changed_seats, &after);
     }
 
     // Recompute activation on EVERY successful credentials reload, rebuild or
@@ -624,7 +636,7 @@ async fn apply_stored_logins(
         .await
         && probes_every_login
     {
-        lift_changed_seat_parks(router_swap, &changed_seats);
+        lift_changed_seat_parks(router_swap, &changed_seats, &after);
     }
 }
 
@@ -649,18 +661,20 @@ async fn ready_placeholders(
 /// Lift the parks of the OAuth seats a credentials reload changed, on the
 /// router published at the time of the call, sparing every seat that
 /// router holds as a placeholder: its unusable mark is the build's own
-/// evidence about the record just read. Every changed seat's meter readings
-/// are then forgotten, placeholder or not: they were read under the stored
-/// record the reload replaced.
+/// evidence about the record just read. A seat missing from `stored`, the
+/// logins stored now, is spared too: there is nothing to attempt. Every
+/// changed seat's meter readings are then forgotten, placeholder or not: they
+/// were read under the stored record the reload replaced.
 fn lift_changed_seat_parks(
     router_swap: &Arc<ArcSwap<Router>>,
     changed_seats: &std::collections::BTreeSet<String>,
+    stored: &std::collections::BTreeSet<String>,
 ) {
     let published = router_swap.load_full();
     let resets = published.lift_oauth_credential_parks(
         changed_seats
             .iter()
-            .filter(|seat| !published.is_placeholder_account(seat)),
+            .filter(|seat| stored.contains(*seat) && !published.is_placeholder_account(seat)),
     );
     // After the lift: it starts each seat's next credential generation, so a
     // poll fetched under the replaced login is refused from here on, and one

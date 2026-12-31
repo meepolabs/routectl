@@ -4,7 +4,7 @@
 //! with exponential backoff. Per-provider runtime gates (RPM bucket,
 //! circuit breaker) skip unhealthy providers in the chain.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 // The registry tempo now flows through `LearnedCapabilityRegistry::
@@ -82,6 +82,7 @@ mod seat_transitions;
 mod state_slots;
 mod status;
 mod sticky;
+pub(crate) mod stored_logins;
 mod stream_commit;
 mod stream_evidence;
 mod tool_change_repair;
@@ -524,6 +525,9 @@ pub struct Router {
     /// for a config with no pools, and for any caller that built the resolved
     /// table through the report-discarding entry point.
     pool_reports: Vec<crate::pool_build::PoolReport>,
+    /// What the build read of each login this Router dispatches on. See
+    /// [`stored_logins`].
+    login_readings: stored_logins::LoginReadings,
     /// Every configured model the build left out, sorted by model. Empty for
     /// a caller that installed only the resolved table.
     load_failures: Vec<crate::load_failure::ModelLoadFailure>,
@@ -2087,6 +2091,7 @@ impl Router {
             override_registry,
             beta_seed: crate::beta_seed::BEDROCK_BETA_SEED,
             pool_reports: Vec::new(),
+            login_readings: BTreeMap::new(),
             load_failures: Vec::new(),
             metrics: Arc::new(RouterMetrics::default()),
             wire_check: Arc::default(),
@@ -2311,7 +2316,8 @@ impl Router {
     /// while its mark is still the one carried over, and mark each
     /// placeholder seat's account unusable with its build cause, logging one
     /// `seat_unusable` WARN per account that was not already unusable for
-    /// that cause.
+    /// that cause. The logins the build read from the store are settled the
+    /// same way.
     ///
     /// A mark placed between the carry-over and the commit (a refresh that
     /// found the credential revoked or expired) is newer evidence than the
@@ -2358,6 +2364,7 @@ impl Router {
         }
         self.reset_readmitted_placeholder_accounts();
         self.mark_placeholder_accounts();
+        self.settle_login_marks(&self.login_readings, &BTreeSet::new());
     }
 
     /// Carry the previous Router's `StickyLeastLoaded` session->seat pins
@@ -3159,7 +3166,7 @@ impl Router {
     /// rejected reload's candidate never serves. The marks that reach the
     /// live map log there: [`Self::commit_carried_state`] re-applies them to
     /// the shared map at a reload's commit point, and a first boot announces
-    /// them with [`Self::log_placeholder_seats`].
+    /// them with [`Self::log_unusable_seats`].
     pub fn install_pool_reports(&mut self, reports: Vec<crate::pool_build::PoolReport>) {
         self.pool_reports = reports;
         for (account, cause) in self.placeholder_marks() {
@@ -3197,11 +3204,16 @@ impl Router {
     }
 
     /// Log one `seat_unusable` WARN per placeholder seat this Router was built
-    /// with. A first boot calls it once its router is final: the marks
-    /// [`Self::install_pool_reports`] applied did not log, because a router
-    /// that is still being built may yet be discarded.
-    pub fn log_placeholder_seats(&self) {
-        for (account, cause) in self.placeholder_marks() {
+    /// with, and per other login the build could not use. A first boot calls
+    /// it once its router is final: the marks [`Self::install_pool_reports`]
+    /// and [`Self::install_login_readings`] applied did not log, because a
+    /// router that is still being built may yet be discarded.
+    pub fn log_unusable_seats(&self) {
+        for (account, cause) in self
+            .placeholder_marks()
+            .into_iter()
+            .chain(self.login_marks())
+        {
             self.log_seat_unusable(&account, cause);
         }
     }

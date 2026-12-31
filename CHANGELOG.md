@@ -789,6 +789,27 @@ standalone release tags; their changes are folded into the 0.4.0 and
   for Claude, running within the Claude Agent SDK.", is now recognized. For clients without the Claude Code session
   header, and under `cloak_mode = "always"`, a block that is exactly that line is therefore left out of the system text
   moved into the first user message, like the other two.
+- **A login that is not stored is shown as such from the start.** A model outside a pool on a login that is not stored, or
+  whose `credentials.json` cannot be read, had its login shown as "logged in" and the page and `routectl doctor` said
+  "All routes healthy" until the first background check, and for xAI and Antigravity for good. The login is now listed as
+  soon as routectl has started or reloaded, for every provider, until a sign-in or a repaired file ends it, and the
+  usage poll leaves it out from the start too. A login that is stored but expired is not listed. A request for such a model gets the answer it so far got after the first check:
+  still status 503, now "no eligible target for this request (reason: credential_unusable)" and the type
+  `credential_unusable`, in place of "server-side credential resolution failed". In a chain the next target answers, and
+  when every target fails, the client gets another target's own error instead of that of the missing login, which
+  "Needs attention" and `routectl doctor` still name. When that error is the refusal of a target with
+  `credential = "forwarded"` because the client sent no credential, its log line names the login in `unusable_login`.
+  For Rust users, `Router::log_placeholder_seats` is now `log_unusable_seats`.
+- **The advice for a credentials file that cannot be read is the same everywhere and says what removing it costs.** While
+  `credentials.json` cannot be read, `routectl login` refuses, yet the config findings of `routectl doctor`, its provider
+  activation, "Needs attention" and Accounts advised it. They now say how to make the file readable and that removing it
+  drops every stored login. There are three cases: a damaged file, a file of another routectl version, and one routectl
+  may not open or that other users can read. A change of the permissions alone is not noticed: send `SIGHUP` after it,
+  or restart routectl if it has not read the file since it started. The advice follows the file as routectl last found
+  it, also when it is damaged or closed while routectl runs; the logins routectl has read then keep working. A repaired
+  or replaced file is read without a restart, also for a model that failed to load. `routectl doctor` shows where the
+  file is, in the terminal only. For Rust users, `StoredLogin::Unreadable` holds an `UnreadableLogins`, and `OAuthError`
+  has the variant `NotPermitted`.
 - **A login with a short-lived token is no longer renewed for every request.** A stored login's token was renewed
   whenever less than five minutes were left, so one issued for less than that, or without a stated lifetime, cost a
   token call for each request. A token is now renewed when less than five minutes or less than half of its life is left,

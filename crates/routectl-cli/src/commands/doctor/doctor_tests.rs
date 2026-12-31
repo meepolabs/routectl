@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use routectl_auth::{OAuthError, OAuthStore};
 use routectl_providers::anthropic_api::AuthKind;
@@ -12,9 +12,9 @@ use crate::commands::parse_error_redaction::redact_config_load_error;
 use routectl_router::prices::shipped_table;
 
 use super::gather::{
-    derive_knob_rows, derive_pricing_rows, gather_capability_matrix, gather_context,
-    gather_context_no_network, gather_orphan_seats, gather_orphan_secrets, gather_secret_checks,
-    sanitize_store_open_error,
+    StoreOpenError, derive_knob_rows, derive_pricing_rows, gather_capability_matrix,
+    gather_context, gather_context_no_network, gather_orphan_seats, gather_orphan_secrets,
+    gather_secret_checks,
 };
 use super::matrix::build_capability_matrix_panel;
 use super::sections::{
@@ -373,8 +373,13 @@ fn corrupted_store_reports_error_not_no_seats() {
         Vec::new(),
         Vec::new(),
     );
-    context.auth_store_error =
-        Some("oauth credentials file at /x/credentials.json is corrupted: bad json".to_string());
+    context.auth_store_error = Some(StoreOpenError::of(
+        &OAuthError::CorruptedFile {
+            path: "/x/credentials.json".into(),
+            detail: "bad json".into(),
+        },
+        None,
+    ));
     let findings = section_auth(&context);
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].status, Status::Fail);
@@ -852,7 +857,7 @@ fn unknown_oauth_provider_remediation_matches_the_served_seat_fix() {
         let checks = gather_secret_checks(&cfg, Some(&[]), 1_000);
 
         // Act
-        let finding = secret_finding(&checks[position]);
+        let finding = secret_finding(&checks[position], None);
         let served = SeatFix::of(&cfg, "gamma");
 
         // Assert
@@ -1597,12 +1602,12 @@ fn oauth_secret_present_passes_missing_warns_with_login() {
 
     let stored = [("anthropic".to_string(), token_record(2_000))];
     let present = gather_secret_checks(&cfg, Some(&stored), 1_000);
-    let f = secret_finding(&present[0]);
+    let f = secret_finding(&present[0], None);
     assert_eq!(f.status, Status::Pass);
     assert!(f.remediation.is_none());
 
     let missing = gather_secret_checks(&cfg, Some(&[]), 1_000);
-    let f = secret_finding(&missing[0]);
+    let f = secret_finding(&missing[0], None);
     assert_eq!(f.status, Status::Warn);
     assert!(
         f.remediation
@@ -1631,7 +1636,7 @@ fn a_missing_labeled_oauth_ref_names_the_labeled_login() {
 
     // Act
     let checks = gather_secret_checks(&cfg, Some(&[]), 1_000);
-    let finding = secret_finding(&checks[0]);
+    let finding = secret_finding(&checks[0], None);
 
     // Assert
     assert_eq!(
@@ -1681,7 +1686,7 @@ fn a_labeled_login_remediation_is_the_exact_command_or_none() {
 
         // Act
         let checks = gather_secret_checks(&cfg, Some(&[]), 1_000);
-        let finding = secret_finding(&checks[0]);
+        let finding = secret_finding(&checks[0], None);
 
         // Assert
         let expected = shown.map_or_else(str::to_string, |shown| {
@@ -1722,7 +1727,7 @@ fn a_label_in_account_id_ref_gets_the_label_sentence() {
         .iter()
         .find(|check| check.scheme == "oauth://")
         .unwrap_or_else(|| panic!("no oauth:// check among {} checks", checks.len()));
-    let finding = secret_finding(oauth_check);
+    let finding = secret_finding(oauth_check, None);
 
     // Assert
     assert_eq!(finding.remediation.as_deref(), Some(NO_EXACT_LOGIN_COMMAND));
@@ -1739,7 +1744,7 @@ fn oauth_secret_expired_warns_with_login() {
     let cfg = config_referencing_anthropic();
     let stored = [("anthropic".to_string(), token_record_no_refresh(500))];
     let checks = gather_secret_checks(&cfg, Some(&stored), 1_000);
-    let f = secret_finding(&checks[0]);
+    let f = secret_finding(&checks[0], None);
     assert_eq!(f.status, Status::Warn);
     assert!(
         f.remediation
@@ -1765,7 +1770,7 @@ fn unreadable_file_ref_warns_without_leaking_path() {
         ),
     );
     let checks = gather_secret_checks(&cfg, None, 1_000);
-    let f = secret_finding(&checks[0]);
+    let f = secret_finding(&checks[0], None);
     assert_eq!(f.status, Status::Warn);
     assert!(f.remediation.is_some());
     assert!(
@@ -1789,14 +1794,14 @@ fn env_ref_resolves_passes_unset_warns_without_leaking_name() {
     {
         let _var = ScopedEnv::set("ROUTECTL_DOCTOR_TEST_KEY", "sk-secret-value");
         let checks = gather_secret_checks(&cfg, None, 1_000);
-        let f = secret_finding(&checks[0]);
+        let f = secret_finding(&checks[0], None);
         assert_eq!(f.status, Status::Pass);
     }
 
     // The guard above restored the variable to its prior (unset) state on
     // drop, so the ref no longer resolves here.
     let checks = gather_secret_checks(&cfg, None, 1_000);
-    let f = secret_finding(&checks[0]);
+    let f = secret_finding(&checks[0], None);
     assert_eq!(f.status, Status::Warn);
     assert!(f.remediation.is_some());
     assert!(
@@ -1817,7 +1822,7 @@ fn missing_file_ref_warns_without_leaking_path() {
         ProviderEntry::openai_compat("https://example.test/v1", format!("file://{secret_path}")),
     );
     let checks = gather_secret_checks(&cfg, None, 1_000);
-    let f = secret_finding(&checks[0]);
+    let f = secret_finding(&checks[0], None);
     assert_eq!(f.status, Status::Warn);
     assert!(f.remediation.is_some());
     assert!(
@@ -2565,7 +2570,10 @@ fn seat_pool_findings_stay_pass_with_unknown_presence_when_the_store_is_unreadab
         Vec::new(),
         Vec::new(),
     );
-    context.auth_store_error = Some("oauth credentials store could not be opened".to_string());
+    context.auth_store_error = Some(StoreOpenError::of(
+        &OAuthError::Internal("planted".into()),
+        None,
+    ));
 
     // Act
     let pools = section_seat_pools(&context);
@@ -2739,38 +2747,70 @@ fn full_run_leaves_secret_dir_byte_identical() {
     );
 }
 
+/// Each error's own text holds the location of the store, and that of a refused
+/// mode its bits. The finding made from it holds neither, also when the
+/// location is kept beside it for the terminal.
 #[test]
-fn store_open_error_never_discloses_the_full_credentials_path() {
-    // Every path-bearing variant embeds the FULL store path in its Display
-    // (SchemaMismatch/CorruptedFile via `path`, Io via the interpolated
-    // message); the sanitized message keeps only the failure class +
-    // basename.
-    let full = "/home/someone/.config/routectl/credentials.json";
-    let schema = sanitize_store_open_error(&OAuthError::SchemaMismatch {
-        found: 1,
-        expected: 2,
-        path: full.to_string(),
-    });
-    assert!(!schema.contains(full), "path leaked: {schema}");
-    assert!(!schema.contains("/home/someone"), "dir leaked: {schema}");
-    assert!(schema.contains("credentials.json"), "{schema}");
+fn a_store_open_finding_names_the_file_and_neither_its_location_nor_its_mode() {
+    const FULL: &str = "/home/someone/.config/routectl/credentials.json";
+    let rows = [
+        (
+            "another version",
+            OAuthError::SchemaMismatch {
+                found: 1,
+                expected: 2,
+                path: FULL.into(),
+            },
+            "schema is v1",
+        ),
+        (
+            "damaged",
+            OAuthError::CorruptedFile {
+                path: FULL.into(),
+                detail: "trailing comma at line 4".into(),
+            },
+            "is corrupted",
+        ),
+        (
+            "open to others",
+            OAuthError::NotPermitted(format!(
+                "credentials file {FULL} has permissions 644; use chmod 600 to restrict reads \
+                 to the owner"
+            )),
+            "could not be read",
+        ),
+        (
+            "open denied",
+            OAuthError::NotPermitted(format!("open {FULL}: Permission denied (os error 13)")),
+            "could not be read",
+        ),
+        (
+            "another failure",
+            OAuthError::Io(format!("read {FULL}: Input/output error (os error 5)")),
+            "could not be read",
+        ),
+    ];
+    for (case, error, class) in rows {
+        assert!(error.to_string().contains(FULL), "control, {case}: {error}");
+        let mut context = ctx(
+            Config::default(),
+            Some(&current_version_stamp()),
+            Vec::new(),
+            Vec::new(),
+        );
+        context.auth_store_error = Some(StoreOpenError::of(&error, Some(Path::new(FULL))));
 
-    let corrupt = sanitize_store_open_error(&OAuthError::CorruptedFile {
-        path: full.to_string(),
-        detail: "trailing comma at line 4".to_string(),
-    });
-    assert!(!corrupt.contains(full), "path leaked: {corrupt}");
-    assert!(!corrupt.contains("/home/someone"), "dir leaked: {corrupt}");
-    assert!(corrupt.contains("credentials.json"), "{corrupt}");
+        let findings = section_auth(&context);
 
-    // The Io variant interpolates the path mid-message, so it too must be
-    // reduced to a class-only string.
-    let io = sanitize_store_open_error(&OAuthError::Io(format!(
-        "credentials file {full} has permissions 644; use chmod 600"
-    )));
-    assert!(!io.contains(full), "path leaked: {io}");
-    assert!(!io.contains("/home/someone"), "dir leaked: {io}");
-    assert!(io.contains("credentials.json"), "{io}");
+        assert_eq!(findings.len(), 1, "{case}");
+        let shown = serde_json::to_string(&findings).expect("serializes");
+        for part in [class, "credentials.json"] {
+            assert!(shown.contains(part), "{case}, {part}: {shown}");
+        }
+        for hidden in ["/home/someone", ".config", "644", "os error"] {
+            assert!(!shown.contains(hidden), "{case}, {hidden}: {shown}");
+        }
+    }
 }
 
 #[test]
@@ -2778,9 +2818,10 @@ fn store_open_error_wildcard_is_a_path_free_class_message() {
     // A variant the sanitizer does not special-case must NOT forward its
     // raw Display (the enum is #[non_exhaustive] and a future variant could
     // embed a path); the fallback is a fixed class-only message.
-    let msg = sanitize_store_open_error(&OAuthError::Internal(
+    let msg = OAuthError::Internal(
         "/home/someone/.config/routectl/credentials.json is wedged".to_string(),
-    ));
+    )
+    .store_open_class();
     assert!(!msg.contains("/home/someone"), "path leaked: {msg}");
     assert!(msg.contains("credentials.json"), "{msg}");
 }
@@ -2836,7 +2877,7 @@ fn rendered_report_leaks_neither_a_config_secret_nor_a_store_path() {
          |        ^^^^^^\ninvalid type: string \"{SECRET}\", expected u16"
     );
     let raw_store_error =
-        OAuthError::Io(format!("open {FULL_PATH}: Permission denied (os error 13)"));
+        OAuthError::NotPermitted(format!("open {FULL_PATH}: Permission denied (os error 13)"));
 
     let context = DoctorContext {
         config: Config::default(),
@@ -2845,7 +2886,10 @@ fn rendered_report_leaks_neither_a_config_secret_nor_a_store_path() {
         accepted_config_version: None,
         probes: Vec::new(),
         seats: Vec::new(),
-        auth_store_error: Some(sanitize_store_open_error(&raw_store_error)),
+        auth_store_error: Some(StoreOpenError::of(
+            &raw_store_error,
+            Some(Path::new(FULL_PATH)),
+        )),
         secret_checks: Vec::new(),
         orphan_secrets: Vec::new(),
         orphan_seats: Vec::new(),

@@ -106,7 +106,8 @@ pub struct Unusable {
 
 /// One credential account's park, unusable mark and generation.
 ///
-/// The generation advances on every [`Self::reset`]. An attempt captures it at
+/// The generation advances on every [`Self::reset`] and when the stored login
+/// is found gone ([`Self::mark_login_gone`], [`Self::start_generation`]). An attempt captures it at
 /// admission, and its rejection parks (or its success lifts) only while it
 /// still matches, so an attempt admitted before a reload can neither re-park
 /// the account nor lift a park set after it. A generation-gated unusable mark
@@ -151,6 +152,30 @@ impl AccountCredential {
         };
         self.unusable = Some(Unusable { cause, since });
         outcome
+    }
+
+    /// Mark the account unusable for `cause`, which a reading of the stored
+    /// login gave. The login served until then is gone when the mark changes
+    /// or `is_removed` says so: a new generation starts, so no outcome still in
+    /// flight from it applies to the account or to the next login. Otherwise
+    /// the mark and the generation stay as they are.
+    pub(crate) fn mark_login_gone(
+        &mut self,
+        cause: UnusableCause,
+        now: Instant,
+        is_removed: bool,
+    ) -> MarkOutcome {
+        let outcome = self.mark_unusable(cause, now, None);
+        if is_removed || outcome == MarkOutcome::Transitioned {
+            self.start_generation();
+        }
+        outcome
+    }
+
+    /// Start a new generation and leave the park and the mark as they are, so
+    /// that no outcome still in flight applies.
+    pub(crate) const fn start_generation(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
     }
 
     /// Settle a successful refresh of the credential observed under

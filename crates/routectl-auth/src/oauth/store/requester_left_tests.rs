@@ -12,6 +12,7 @@ use routectl_core::{Error, UpstreamReason};
 use routectl_testkit::with_capture;
 
 use super::{DefinitiveCause, RefreshOutcome};
+use crate::oauth::store::LoadError;
 use crate::oauth::store::scripted::{ScriptedRefreshFlow, TokenEndpoint};
 use crate::oauth::store::test_support::*;
 use crate::oauth::token_scope::{mark_token_served, per_request};
@@ -454,7 +455,8 @@ async fn a_store_that_could_not_read_its_file_logs_no_failed_save() {
             if !unreadable_after.is_zero() {
                 tokio::time::sleep(unreadable_after).await;
             }
-            *rig.store.inner.load_error.write().unwrap() = Some("unreadable".into());
+            *rig.store.inner.load_error.write().unwrap() =
+                Some(LoadError::of(&OAuthError::Internal("planted".into())));
         };
 
         // Act

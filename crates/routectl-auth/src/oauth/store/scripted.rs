@@ -205,6 +205,7 @@ impl OAuthStore {
                 path,
                 file: Arc::new(RwLock::new(TokenCache::new(cf))),
                 load_error: std::sync::RwLock::new(None),
+                last_read_error: std::sync::RwLock::default(),
                 http,
                 refresh_locks: std::sync::Mutex::new(BTreeMap::new()),
                 reload_gen: AtomicU64::new(0),

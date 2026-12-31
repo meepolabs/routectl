@@ -377,6 +377,7 @@ fn with_unrouted_seat(
             provider: login.0,
             label: login.1,
         },
+        unreadable_file: None,
     };
     AttentionInputs {
         accounts: vec![seat(CredentialState::Usable, refresh_failing)],

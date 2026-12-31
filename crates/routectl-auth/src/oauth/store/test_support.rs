@@ -260,6 +260,7 @@ pub(super) async fn open_with_flow_and_reload_gate<P: Into<PathBuf>>(
             path,
             file: Arc::new(RwLock::new(TokenCache::new(cf))),
             load_error: std::sync::RwLock::new(None),
+            last_read_error: std::sync::RwLock::default(),
             http,
             refresh_locks: std::sync::Mutex::new(BTreeMap::new()),
             reload_gen: std::sync::atomic::AtomicU64::new(0),

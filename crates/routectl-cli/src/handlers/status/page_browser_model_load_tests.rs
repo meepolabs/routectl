@@ -47,6 +47,7 @@ fn failure(
             entry: entry.to_string(),
             scheme: None,
         },
+        unreadable_file: None,
     }
 }
 

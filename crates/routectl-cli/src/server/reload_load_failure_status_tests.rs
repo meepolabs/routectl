@@ -244,9 +244,10 @@ async fn a_model_reads_recovered_only_once_it_loads_not_when_its_cause_changes()
     let stored = listed().await;
 
     // Assert
-    assert_eq!(damaged, [row(UNREADABLE, "active")]);
-    assert_eq!(emptied, [row(NOT_STORED, "active")]);
-    assert_eq!(stored, [row(NOT_STORED, "recovered")]);
+    let healthy = |state| row("account_unusable:anthropic#a", state);
+    assert_eq!(damaged, [row(UNREADABLE, "active"), healthy("active")]);
+    assert_eq!(emptied, [row(NOT_STORED, "active"), healthy("active")]);
+    assert_eq!(stored, [row(NOT_STORED, "recovered"), healthy("recovered")]);
     assert!(rig.loaded().contains(&FAILED.to_string()));
 }
 
@@ -367,6 +368,7 @@ async fn a_damaged_login_file_lists_each_entry_beside_the_doctor_item() {
         [
             "model_not_loaded:codex-one/logins_unreadable",
             "model_not_loaded:codex-two/logins_unreadable",
+            "account_unusable:anthropic#a",
             "doctor_failure:auth/oauth credentials",
         ],
         "{items:#?}"
@@ -380,7 +382,8 @@ async fn a_damaged_login_file_lists_each_entry_beside_the_doctor_item() {
         assert_eq!(item["fix"], Value::Null);
         assert_eq!(
             item["remediation"],
-            "repair that file, then restart routectl"
+            "repair credentials.json; if you remove it instead, every stored login is gone and each \
+             needs a new `routectl login`"
         );
     }
 }
@@ -455,3 +458,6 @@ async fn planted_paths_addresses_and_keys_reach_neither_the_page_nor_the_doctor_
         }
     }
 }
+
+#[path = "reload_unstored_login_tests.rs"]
+mod unstored_login;

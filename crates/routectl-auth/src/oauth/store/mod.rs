@@ -39,6 +39,7 @@ use std::sync::Arc;
 
 use tokio::sync::{Mutex as AsyncMutex, OwnedRwLockWriteGuard, RwLock, watch};
 
+use crate::UnreadableLogins;
 use crate::oauth::file_io;
 use crate::oauth::types::{CredentialsFile, SecretToken, TokenRecord};
 use crate::oauth::{OAuthError, OAuthResult};
@@ -153,12 +154,16 @@ struct Inner {
     /// `Some`, every request surfaces this cause instead of resolving and
     /// every write is refused (never overwrite a file we could not read).
     /// A successful `reload_from_disk` clears it back to `None`. Path-free
-    /// and value-free by construction (see `sanitize_open_error`). Guarded
+    /// and value-free by construction (see `LoadError`). Guarded
     /// by a `std::sync::RwLock`: the critical section is a tiny
     /// `Option<String>` clone/set that never crosses an await, so a sync
     /// lock is the right primitive and keeps it off the tokio file lock's
     /// ordering entirely.
-    load_error: std::sync::RwLock<Option<String>>,
+    load_error: std::sync::RwLock<Option<LoadError>>,
+    /// Why the last read of the credentials file failed, at the open or at a
+    /// reload; `None` when it succeeded. It blocks nothing: a store that has
+    /// read its file once keeps serving from memory.
+    last_read_error: std::sync::RwLock<Option<UnreadableLogins>>,
     /// HTTP client used by login + refresh. Pooled so repeated POSTs
     /// reuse one TCP connection. `connect_timeout` short-circuits
     /// hung-during-DNS situations; the overall `timeout` keeps a slow
@@ -321,6 +326,7 @@ impl OAuthStore {
                 path,
                 file: Arc::new(RwLock::new(TokenCache::new(cf))),
                 load_error: std::sync::RwLock::new(None),
+                last_read_error: std::sync::RwLock::default(),
                 http,
                 refresh_locks: std::sync::Mutex::new(BTreeMap::new()),
                 reload_gen: std::sync::atomic::AtomicU64::new(0),
@@ -352,13 +358,14 @@ impl OAuthStore {
         let path: PathBuf = path.into();
         let (cf, load_error) = match file_io::load(&path).await {
             Ok(cf) => (cf, None),
-            Err(e) => (CredentialsFile::empty(), Some(sanitize_open_error(&e))),
+            Err(e) => (CredentialsFile::empty(), Some(LoadError::of(&e))),
         };
         let http = Self::build_http_client()?;
         Ok(Self {
             inner: Arc::new(Inner {
                 path,
                 file: Arc::new(RwLock::new(TokenCache::new(cf))),
+                last_read_error: std::sync::RwLock::new(load_error.as_ref().map(|e| e.cause)),
                 load_error: std::sync::RwLock::new(load_error),
                 http,
                 refresh_locks: std::sync::Mutex::new(BTreeMap::new()),
@@ -449,7 +456,49 @@ impl OAuthStore {
             .load_error
             .read()
             .expect("load_error lock poisoned")
-            .clone()
+            .as_ref()
+            .map(|error| error.text.clone())
+    }
+
+    /// Why the credentials file could not be read when this store last tried,
+    /// at its open or at a reload; `None` when it could be.
+    #[must_use]
+    pub fn unreadable_logins(&self) -> Option<UnreadableLogins> {
+        *self
+            .inner
+            .last_read_error
+            .read()
+            .expect("last_read_error lock poisoned")
+    }
+
+    /// Whether this store has read its credentials file since it was opened.
+    /// Until then it holds no login and refuses every read and write.
+    #[must_use]
+    pub fn has_read_its_file(&self) -> bool {
+        self.inner
+            .load_error
+            .read()
+            .expect("load_error lock poisoned")
+            .is_none()
+    }
+
+    /// Record why a reload could not read the file. A store that has never
+    /// read it answers with the new cause from now on.
+    fn note_failed_read(&self, err: &OAuthError) {
+        let error = LoadError::of(err);
+        *self
+            .inner
+            .last_read_error
+            .write()
+            .expect("last_read_error lock poisoned") = Some(error.cause);
+        let mut load_error = self
+            .inner
+            .load_error
+            .write()
+            .expect("load_error lock poisoned");
+        if load_error.is_some() {
+            *load_error = Some(error);
+        }
     }
 
     /// [`file_io::update_under_lock`] on this store's file. The caller caches
@@ -515,35 +564,25 @@ impl OAuthStore {
     }
 }
 
-/// Map an OAuth-store LOAD failure to the path-free, value-free cause a
-/// degraded store surfaces at request time. Only the failure CLASS (plus
-/// the store basename and, for a schema mismatch, the version numbers)
-/// survives -- never a variant's raw `Display`, which interpolates the
-/// operator's home-directory path (`open <path>: ...`) or the on-disk
-/// permission bits. Mirrors the request-time taxonomy in
-/// `doctor::sanitize_store_open_error`, and appends the reload hint: a
-/// degraded store recovers the moment the file is fixed, without a
-/// restart. The `_` arm is itself a class message (not a passthrough), so
-/// a future path-bearing `OAuthError` variant fails safe.
-fn sanitize_open_error(err: &OAuthError) -> String {
-    const STORE_BASENAME: &str = "credentials.json";
-    const RELOAD_HINT: &str = "fix the file and it reloads without restart";
-    let class = match err {
-        OAuthError::SchemaMismatch {
-            found, expected, ..
-        } => format!(
-            "credentials store schema is v{found}; this binary expects v{expected}; \
-             upgrade routectl or delete {STORE_BASENAME} and re-run `routectl login`"
-        ),
-        OAuthError::CorruptedFile { .. } => {
-            format!("oauth credentials file ({STORE_BASENAME}) is corrupted")
+/// Why a store is degraded.
+#[derive(Debug)]
+struct LoadError {
+    cause: UnreadableLogins,
+    /// What a request on the store answers and a log line holds: the class of
+    /// the failure and what to do, never a path or the permission bits.
+    text: String,
+}
+
+impl LoadError {
+    fn of(err: &OAuthError) -> Self {
+        let cause = err.unreadable_logins();
+        let mut text = format!("{}; {}", err.store_open_class(), cause.advice());
+        // A change of the permissions alone starts no reload.
+        if cause != UnreadableLogins::NotPermitted {
+            text.push_str("; fix the file and it reloads without restart");
         }
-        OAuthError::Io(_) => {
-            format!("oauth credentials file ({STORE_BASENAME}) could not be read")
-        }
-        _ => format!("oauth credentials store ({STORE_BASENAME}) could not be opened"),
-    };
-    format!("{class}; {RELOAD_HINT}")
+        Self { cause, text }
+    }
 }
 
 mod crud;

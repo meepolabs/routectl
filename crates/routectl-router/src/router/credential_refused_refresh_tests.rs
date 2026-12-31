@@ -4,6 +4,7 @@
 //! get the refresh error at once and mark nothing. Driven through every
 //! dispatch surface, because each walks its own chain.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -184,10 +185,24 @@ async fn a_probe_with_a_refused_refresh_gets_the_refresh_error_and_marks_nothing
     }
 }
 
+/// What ends the credential an attempt was admitted under.
+#[derive(Clone, Copy, Debug)]
+enum Overtaker {
+    Reset,
+    LoginFoundMissing,
+}
+
 #[tokio::test]
-async fn a_refused_refresh_admitted_before_a_reset_marks_nothing() {
+async fn a_refused_refresh_admitted_before_a_reset_or_a_logout_marks_nothing() {
     for surface in SURFACES {
-        for (reset, expected) in [(true, None), (false, Some(UnusableCause::Revoked))] {
+        for (overtaken_by, expected) in [
+            (Some(Overtaker::Reset), None),
+            (
+                Some(Overtaker::LoginFoundMissing),
+                Some(UnusableCause::NotLoggedIn),
+            ),
+            (None, Some(UnusableCause::Revoked)),
+        ] {
             // Arrange: the seat is usable at admission; the attempt is held
             // inside the upstream call.
             let hold = Arc::new(Hold::default());
@@ -195,24 +210,35 @@ async fn a_refused_refresh_admitted_before_a_reset_marks_nothing() {
                 ScriptedProvider::held("p-a", &[Step::Reject(401, None)], REFUSED, hold.clone());
             let sibling = ScriptedProvider::new("p-b", &[Step::Ok]);
             let router = chain_router(primary, sibling.clone(), false);
+            let account = router
+                .account_for_state_key_in_tests("m-a")
+                .expect("an account");
 
-            // Act: a reset lands while the attempt is in flight, then the
+            // Act: a reset, or a logout, lands while the attempt is in flight, then the
             // attempt's 401 comes back and its refresh is refused.
             let in_flight = dispatch(&router, surface, request(None, false));
             let resetter = async {
                 hold.entered.notified().await;
-                if reset {
-                    router.lift_parks_for_entry_change_for_tests("p-a");
+                match overtaken_by {
+                    Some(Overtaker::Reset) => {
+                        router.lift_parks_for_entry_change_for_tests("p-a");
+                    }
+                    Some(Overtaker::LoginFoundMissing) => router.settle_login_marks(
+                        &BTreeMap::from([(account, Some(UnusableCause::NotLoggedIn))]),
+                        &BTreeSet::new(),
+                    ),
+                    None => {}
                 }
                 hold.release.notify_one();
             };
             let (served, ()) = tokio::join!(in_flight, resetter);
 
             // Assert
-            let label = format!("{surface:?} reset={reset}");
+            let label = format!("{surface:?} {overtaken_by:?}");
+            let is_overtaken = overtaken_by.is_some();
             assert_eq!(unusable_cause(&router, "m-a"), expected, "{label}");
-            assert_eq!(served, !reset, "{label}: only a mark walks on");
-            let expected_sibling = usize::from(!reset);
+            assert_eq!(served, !is_overtaken, "{label}: only a mark walks on");
+            let expected_sibling = usize::from(!is_overtaken);
             assert_eq!(
                 sibling.calls.load(Ordering::SeqCst),
                 expected_sibling,

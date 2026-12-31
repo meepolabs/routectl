@@ -2562,8 +2562,10 @@ requests logs once, and a re-mark with the same cause logs nothing. A mark
 with a different cause (an `expired` seat whose refresh token is then
 refused) is a new transition and logs again with the new cause. Every
 source of the mark logs through these two lines: the background seat
-driver, a refused refresh during a request, and a pool member whose
-credential could not be read at build.
+driver, a refused refresh during a request, a pool member whose
+credential could not be read at build, and a login that is not stored or
+whose file cannot be read when a router is built or the credentials are
+reloaded.
 
 | Level | Target | `event` | Fields | When |
 |---|---|---|---|---|
@@ -2572,8 +2574,8 @@ credential could not be read at build.
 
 One line is logged per pool seat on the account. An account no pool holds
 (a direct model's login) logs one line with `account` and `cause` only. A
-pool member that is unusable at startup logs its WARN once when the daemon
-starts; a reload logs only a member that is newly unusable. A mark or a
+pool member or login that is unusable at startup logs its WARN once when
+the daemon starts; a reload logs only one that is newly unusable. A mark or a
 refresh outcome that a re-login or another refresh already overtook changes
 nothing and logs at DEBUG only (`background refresh outcome overtaken by a
 newer credential; not marking`, `seat refresh token refused before a reload
@@ -3561,7 +3563,7 @@ not ready to use.
 | WARN | `routectl_router::router::dispatch_loop` | `upstream error` (one per attempt an upstream refused with status 429, when no later chain entry or account served the request; every surface); fields `provider`, `model`, `state_key`, `status`, `error`, `refused_ms_ago` (milliseconds between the refusal and this line) | The upstream rate-limited `provider`: wait, raise its quota, or add a fallback target. The lines come just before `chain exhausted` when the chain ran out, and are the request's own report of the 429 on every other end. |
 | WARN | `routectl_router::router::dispatch_loop` | `fallback to next` (not for a 429, which is an INFO line once a later target served; completions and streams on a fallbackable error or a refusal raised before dialing; token counts only when the attempt's `request_timeout_ms` expired, its reply was refused or its managed login could not be used, when a later chain entry is still to be tried); fields `provider`, `model`, `state_key`, `error` (only the refusal's name, such as `"tool-pairing"`, when the router itself refused; `StoredLogin(..)` with the cause when a managed login could not be renewed or read, for example `oauth refresh still running after 300000ms; the request did not wait for it`. A refused refresh token logs `seat_unusable` instead of this line) | An upstream failed, or cannot carry the request, and the request moved on: investigate `provider` if it persists. |
 | WARN | `routectl_router::router::dispatch_loop` | `chain exhausted; no fallback target available; request will fail` (the same surfaces and fields as `fallback to next`, on the last target the request tries: the chain's last entry, or an earlier one when every later entry is skipped, for instance after a context window exceeded on the same upstream model id; plus `returned_class` (a class label such as `context_window`), `returned_status` (`Some(<status>)` or `None`), `returned_from` (`this_attempt` or `earlier_attempt`) and, when a target was refused before dialing, `refusal` (the name of the last such refusal, such as `unrepresentable` or `unknown-provider`). A refusal raised before dialing that ends the request logs this line too when an earlier dialed error is returned instead, on token counts as well. A token count that a breaker, a rate limit or an unusable login ends logs `count_tokens gate blocked` instead. When the returned error is the `credential_unusable` of a login that answered 401 and whose refresh token was refused, `returned_class` is `auth` and `returned_status` is `None`) | The request failed with no fallback left. `error` is that target's error; the request returns the error `returned_*` names, chosen by the ranking in [CONFIGURATION.md](CONFIGURATION.md#same-target-retry-counts-retryclasses), which may be an earlier target's. Every earlier attempt has its own `fallback to next` line, or an `upstream error` line for a 429; a 501 a token count moved past, and a 401 or 400 routectl recovered from, have DEBUG or repair lines only. Check `provider` health, or add a fallback target. |
-| WARN | `routectl_router::router::dispatch_loop` | `forwarded-token upstream auth failure surfaced verbatim`, `forwarded target has no captured client bearer; refusing` (every surface) | The client's forwarded credential was rejected or absent: the client must re-authenticate, or fix the forwarded-credential config. |
+| WARN | `routectl_router::router::dispatch_loop` | `forwarded-token upstream auth failure surfaced verbatim`, `forwarded target has no captured client bearer; refusing` (every surface) | The client's forwarded credential was rejected or absent: the client must re-authenticate, or fix the forwarded-credential config. The second line has `reason`, `credential_source` and `provider_kind`, and `unusable_login` when the chain passed over a stored login that cannot be used before it: the login's account, as in `seat_unusable`. The client got this refusal in place of that login's answer, so sign that login in. |
 | WARN | `routectl_router::router::dispatch` | `unknown failure classification on upstream outcome (fail-closed)` | An upstream `status` / `upstream_type` is unclassified: file a bug. |
 | WARN | `routectl_router::router` | `rejecting invalid alias glob pattern; entry ignored`, `refusing resolved model: its runtime state key is ambiguous` (boot / reload) | Fix the `[aliases]` glob, or rename the model or pool member so its state key is unique. |
 | WARN | `routectl_router::router::count_tokens` | `alias chain has no count_tokens-capable provider` | Add a token-count-capable provider to the alias, or expect 501s. |

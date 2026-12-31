@@ -183,6 +183,7 @@ async fn build_router_with_options(
     // is installed: a degraded pool is invisible to config alone, so the read
     // side has to be handed the build's own observation.
     router.install_pool_reports(built.pool_reports);
+    router.install_login_readings(built.login_readings);
     router.install_load_failures(built.load_failures);
     router.install_resolved_models(resolved_models);
 

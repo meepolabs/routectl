@@ -7736,6 +7736,12 @@ The item is the running daemon's state, while `routectl doctor`'s own
 credential checks read the shell it runs in, so a variable set only in that
 shell reads as resolved there while the item stays.
 
+A repaired `credentials.json` is read again without a restart. Corrected
+permissions alone are not noticed. If routectl has not read the file since it
+started, restart it or send `SIGHUP` after the correction. If it has, send
+`SIGHUP`: the advice stays until the file is read again. Do not restart it
+then, because a login renewed meanwhile may not be saved yet.
+
 If the file with the stored logins cannot be repaired, move
 `credentials.json` in the config folder (`$XDG_CONFIG_HOME/routectl`, else
 `~/.config/routectl`) aside and log in again; the models load without a
@@ -8173,6 +8179,14 @@ three ingresses and on `count_tokens`, with HTTP 503 and `error.type`
 `credential_unusable`, with no `Retry-After` (no recovery time is
 known). When an unusable seat shares the chain with a parked one, the
 refusal stays `credential_unusable` and carries the park's wait.
+
+**A login outside a pool.** A model whose `provider` is a single entry on an
+`oauth://` login follows the same rule when that login is not stored
+(`not_logged_in`) or when `credentials.json` cannot be read (`unreadable`):
+from the start, after a config reload and after a credentials reload, for
+every provider, its account is unusable and a request goes on to the next
+target. Finding this out sends nothing to the provider. A login that is
+stored but expired is not reported; its next request renews it.
 
 **Live recovery after re-login.** `routectl login <provider> --label
 <name>` readmits an unusable seat with no restart, whether it was

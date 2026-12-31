@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use routectl_auth::LocalProbe;
 use routectl_auth::oauth::credentials_default_path;
 use routectl_auth::oauth::types::{TokenRecord, seat_key, unix_now};
-use routectl_auth::{CredentialRef, SecretRef, SecretScheme, default_secret_dir};
+use routectl_auth::{CredentialRef, SecretRef, SecretScheme, UnreadableLogins, default_secret_dir};
 use routectl_auth::{OAuthError, OAuthStore};
 use routectl_core::ProbeOutcome;
 use routectl_router::{
@@ -513,7 +513,7 @@ async fn gather_probe_results(
 /// store could not be opened (`store_error` is set).
 pub(super) fn seat_snapshot<'a>(
     seats: &'a [(String, TokenRecord)],
-    store_error: Option<&String>,
+    store_error: Option<&StoreOpenError>,
 ) -> Option<&'a [(String, TokenRecord)]> {
     store_error.is_none().then_some(seats)
 }
@@ -522,15 +522,15 @@ pub(super) fn seat_snapshot<'a>(
 /// store at `credentials`, the credentials file (`None` when there is no
 /// config folder to hold one). Read-only: `probe_all_local` performs no
 /// network or refresh and `list` no writes. A store that fails to OPEN
-/// (schema mismatch, corrupted file, no config folder) returns a sanitized,
-/// path-free error string (see [`sanitize_store_open_error`]) rather than
-/// being masked as an absent store; probes then read `StoreUnavailable`.
+/// (schema mismatch, corrupted file, no config folder) returns why (see
+/// [`StoreOpenError`]) rather than being masked as an absent store; probes
+/// then read `StoreUnavailable`.
 async fn gather_auth_at(
     credentials: Option<&Path>,
 ) -> (
     Vec<(&'static str, LocalProbe)>,
     Vec<(String, TokenRecord)>,
-    Option<String>,
+    Option<StoreOpenError>,
 ) {
     let ids = routectl_auth::oauth::known_provider_ids();
     let opened = match credentials {
@@ -547,37 +547,27 @@ async fn gather_auth_at(
                 .map(|id| (*id, LocalProbe::StoreUnavailable))
                 .collect(),
             Vec::new(),
-            Some(sanitize_store_open_error(&e)),
+            Some(StoreOpenError::of(&e, credentials)),
         ),
     }
 }
 
-/// Map an OAuth-store OPEN failure to a path-free message. Multiple
-/// [`OAuthError`] variants embed the FULL credentials-store path in their
-/// Display -- `SchemaMismatch`/`CorruptedFile` carry a `path` field, and every
-/// `Io` open failure interpolates the path mid-message (`open <path>: ...`,
-/// `credentials file <path> has permissions ...`). The doctor auth section
-/// prints this verbatim, disclosing a filesystem path. Keep only the failure
-/// CLASS and the store basename (`credentials.json`); never forward a variant's
-/// raw Display. The enum is `#[non_exhaustive]`, so the catch-all is itself a
-/// path-free class message rather than a passthrough -- fail-safe against a
-/// future path-bearing variant.
-pub fn sanitize_store_open_error(err: &OAuthError) -> String {
-    const STORE_BASENAME: &str = "credentials.json";
-    match err {
-        OAuthError::SchemaMismatch {
-            found, expected, ..
-        } => format!(
-            "credentials store schema is v{found}; this binary expects v{expected}; \
-             upgrade routectl or delete {STORE_BASENAME} and re-run `routectl login`"
-        ),
-        OAuthError::CorruptedFile { .. } => {
-            format!("oauth credentials file ({STORE_BASENAME}) is corrupted")
+/// Why the credential store failed to open.
+pub(super) struct StoreOpenError {
+    pub(super) cause: UnreadableLogins,
+    /// The class of the failure, with no path: findings are serialized.
+    pub(super) class: String,
+    /// The file, for the terminal output alone; `None` with no config folder.
+    pub(super) file: Option<PathBuf>,
+}
+
+impl StoreOpenError {
+    pub(super) fn of(err: &OAuthError, file: Option<&Path>) -> Self {
+        Self {
+            cause: err.unreadable_logins(),
+            class: err.store_open_class(),
+            file: file.map(Path::to_path_buf),
         }
-        OAuthError::Io(_) => {
-            format!("oauth credentials file ({STORE_BASENAME}) could not be read")
-        }
-        _ => format!("oauth credentials store ({STORE_BASENAME}) could not be opened"),
     }
 }
 

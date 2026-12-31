@@ -3076,7 +3076,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   runtime gates, the router-level `credential_accounts` park map (one record
   per credential account, shared whole by `carry_over_runtime_state_from`, so
   a park or unusable mark outlives any one model slot), the build's
-  `pool_reports` (read by `pool_reports()`; `log_placeholder_seats` logs one
+  `pool_reports` (read by `pool_reports()`; `log_unusable_seats` logs one
   `seat_unusable` per placeholder once a boot router is final) and
   `load_failures` (the configured models it left out, read by
   `load_failures()`; `load_failure_may_end_with` says whether a reload of
@@ -5354,6 +5354,12 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   a target refuses the call it demands
 - `src/router/search_repair_tests.rs` -- `#[path]` sidecar: what is removed
   and where the removals are declared
+- `src/router/stored_logins.rs` -- the logins a router dispatches on that are
+  not stored or whose file cannot be read: `read_logins` asks
+  `SecretStore::stored_login` for each at build, `Router::install_login_readings`
+  and `Router::settle_stored_logins` keep the account marks in line with them. A
+  login found gone starts a new credential generation, so an outcome still in
+  flight from it is stale. Tests in `stored_logins_tests.rs`
 - `src/router/sticky.rs` -- sticky seat ordering + capacity snapshots:
   `sticky_seat_order` / `sticky_seat_placement` (resolve session pin ->
   gather non-mutating per-seat `capacity_snapshot_for` reads -> read pace
@@ -6715,8 +6721,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   + open/lifecycle:
   `open`/`open_or_degraded`/`open_default`/`open_default_degradable`
   (start-and-degrade contract),
-  `path`/`http`/`read_record`/`load_error_cause`, HTTP client build,
-  `sanitize_open_error`; declares the `crud`/`issued`/`refresh`/
+  `path`/`http`/`read_record`/`load_error_cause`, `unreadable_logins` (the cause
+  of the last read of the file)/`has_read_its_file`, HTTP
+  client build, `LoadError` (a degraded store's cause and path-free text);
+  declares the `crud`/`issued`/`refresh`/
   `renewal_failure`/`seat` submodules (and
   the test-gated `scripted` seam)
 - `src/oauth/store/crud.rs` -- token-record CRUD + cloud-project-id cache
@@ -7705,7 +7713,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `DaemonMeta` holds. A failed refresh is recorded by the login store itself
   (`OAuthStore::renewal_failures`), not here. Spawned by
   `spawn_reload_pipeline` when a credential store exists; tests in
-  `seat_driver_tests.rs`
+  `seat_driver_tests.rs`, and `seat_driver_late_outcome_tests.rs` for a renewal
+  that outlives its login
 - `src/server/usage_poll/mod.rs` -- the background usage poll: `UsagePollJob`
   (a `SeatJob` that peeks each due seat's token, fetches its usage endpoint and
   lands an accepted body through `Router::observe_polled_usage`; switched off by `[usage] poll = false`, read from the live
@@ -11008,8 +11017,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   credentials file path. `gather_auth_at` takes read-only oauth probes + seats,
   `seat_snapshot` turns them into the strict seat read the secret checks
   (`oauth_presence`, via `probe::own_seat_probe`) and the probe pass judge
-  `oauth://` refs from; `sanitize_store_open_error` reduces a
-  store-open failure to a path-free class message. Secret presence:
+  `oauth://` refs from; `StoreOpenError` holds a store-open failure as its
+  cause and path-free class, and the file for the terminal output. Secret
+  presence:
   `gather_secret_checks`/`classify_secret_ref`/`classify_file`/`scheme_label`
   (SCHEME label only, never a value/path/env var/AWS profile name; the
   `aws://` forms and `forwarded` read through `CredentialRef`) ->
@@ -11118,7 +11128,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   battery via `render_section`/`section_title`/`status_label`, then the
   capability matrix panel block (rendered learning-off aware via
   `sections::reports_learning_off`), then a
-  `summary: PASS n WARN n FAIL n` line via `render_summary`)
+  `summary: PASS n WARN n FAIL n` line via `render_summary`). `file_line` shows
+  where an unreadable credentials file is; tests in `render_tests.rs`
 - `src/commands/text_table.rs` -- `render_table`, the shared plain-text
   aligner (column 0 left, the rest right, two-space gutter, trailing spaces
   trimmed) used by `doctor_panels.rs`'s capability matrix grid and the
@@ -11275,6 +11286,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `tests/usage_poll_fence.rs` -- holds that an integration-test build's
   usage poll client (the one every booted daemon builds) resolves neither
   vendor host, so no test daemon can send a token to a vendor
+- `tests/unreadable_logins.rs` -- the real binary over a `credentials.json` it
+  cannot read (damaged, another version, not a file, closed or open to others):
+  the advice of each surface, where the location shows, and what brings the
+  logins back, SIGHUP included
 - `tests/serve_shutdown.rs` -- real-binary signal integration tests (graceful
   SIGTERM shutdown, SIGHUP reload-trigger log line); signals and reaps a
   hermetic child process; also boots the shipped example

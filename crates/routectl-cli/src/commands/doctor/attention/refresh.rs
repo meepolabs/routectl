@@ -48,6 +48,9 @@ impl Remedy {
             }
             RenewalFailureReason::CredentialsLocked => END_THE_HOLDER.to_string(),
             RenewalFailureReason::NotSaved => and_sign_in(MAKE_WRITABLE, ", then run", fix),
+            RenewalFailureReason::CredentialsDamaged if matches!(fix, SeatFix::LoginsFile(_)) => {
+                return Self::own(fix);
+            }
             RenewalFailureReason::CredentialsDamaged => and_sign_in(REPAIR, ", then run", fix),
         };
         Self {

@@ -1305,13 +1305,14 @@ fn doctor_version_finding_never_echoes_a_secret_from_a_parse_error() {
 
 // ---------------------------------------------------------------------
 // Credential-path hygiene: a credentials store that fails to open never
-// discloses its filesystem path in the doctor auth-section finding -- the
-// OAuthError Display embeds the FULL store path (via a `path` field or an
-// interpolated Io message), so the finding must render a class-only message.
+// discloses its filesystem path in a doctor finding -- the OAuthError Display
+// embeds the FULL store path (via a `path` field or an interpolated Io
+// message), so the finding must render a class-only message. The terminal
+// output names the file once, on a line of its own; `--json` never does.
 // ---------------------------------------------------------------------
 
 #[test]
-fn doctor_auth_finding_never_discloses_the_credentials_store_path() {
+fn doctor_names_the_credentials_store_path_on_its_own_terminal_line_alone() {
     let xdg = tempfile::tempdir().unwrap();
     // A syntactically broken credentials.json makes the store open fail. The
     // full store path lives under the scoped XDG dir; it must not surface.
@@ -1330,9 +1331,15 @@ fn doctor_auth_finding_never_discloses_the_credentials_store_path() {
     let dir_path = dir.display().to_string();
 
     let human = run_bounded(xdg.path(), &config, &["doctor"]);
-    assert!(
-        !human.stdout.contains(&store_path) && !human.stdout.contains(&dir_path),
-        "the doctor human render leaked the credentials-store path:\n{}",
+    let naming: Vec<&str> = human
+        .stdout
+        .lines()
+        .filter(|line| line.contains(&dir_path))
+        .collect();
+    assert_eq!(
+        naming,
+        [format!("       file: {store_path}")],
+        "only the file line names the credentials-store path:\n{}",
         human.context()
     );
 

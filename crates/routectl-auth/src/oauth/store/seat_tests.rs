@@ -1,9 +1,9 @@
-use crate::StoredLogin;
 use crate::oauth::store::PeekedAccessToken;
 use crate::oauth::store::scripted::{ScriptedRefresh, ScriptedRefreshFlow};
 use crate::oauth::store::test_support::*;
 use crate::oauth::token_scope::per_request;
 use crate::oauth::types::SecretToken;
+use crate::{StoredLogin, UnreadableLogins};
 use routectl_core::AuthRecovery;
 
 #[tokio::test]
@@ -660,7 +660,11 @@ async fn stored_login_tells_stored_missing_and_unreadable_apart_without_refreshi
     let rows = [
         (&store, "oauth://codex", StoredLogin::Present),
         (&store, "oauth://codex#other", StoredLogin::Missing),
-        (&broken, "oauth://codex", StoredLogin::Unreadable),
+        (
+            &broken,
+            "oauth://codex",
+            StoredLogin::Unreadable(UnreadableLogins::Damaged),
+        ),
     ];
 
     for (store, login, expected) in rows {

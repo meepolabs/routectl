@@ -173,6 +173,14 @@ the cause: run it, then sign in again with `routectl login <provider>` if it say
 cause is another credential, such as an environment variable, a key file or AWS signing. A login that fails
 after the reply has started to stream reads `upstream stream error` with the same ending.
 
+```
+no eligible target for this request (reason: credential_unusable); run `routectl doctor` to see why
+```
+
+The status is 503. routectl already knows that no login for this model can be used, for example because it is not
+stored, was refused, or `credentials.json` cannot be read, so it called no provider. `routectl doctor` names the
+login and what to do under `[Needs attention]`.
+
 **No route for the model name.**
 
 ```

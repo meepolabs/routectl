@@ -4,11 +4,11 @@
 
 use std::collections::BTreeMap;
 
-use routectl_auth::SecretScheme;
 use routectl_auth::oauth::seat_key;
+use routectl_auth::{SecretScheme, UnreadableLogins};
 use routectl_router::{LoadFailureCause, ModelLoadFailure};
 
-use super::super::served::SeatFix;
+use super::super::served::{SeatFix, UnreadableFile};
 use super::{
     ActiveItems, AttentionInputs, AttentionItem, AttentionKind, Draft, RefreshFailure, ViewTarget,
     fold_subject_key, with_refresh,
@@ -23,7 +23,6 @@ mod tests;
 const MAX_NAMED_MODELS: usize = 3;
 
 const SET_ENV_VAR: &str = "set the variable where routectl runs, then restart routectl";
-const REPAIR_LOGINS_FILE: &str = "repair that file, then restart routectl";
 
 /// One model that could not load, with what the served config says about its
 /// provider entry.
@@ -36,6 +35,8 @@ pub struct LoadFailureSnapshot {
     pub account: Option<String>,
     /// What readmits the provider entry's own credential.
     pub entry_fix: SeatFix,
+    /// The file with the stored logins, if the daemon cannot read it now.
+    pub unreadable_file: Option<UnreadableFile>,
 }
 
 impl LoadFailureSnapshot {
@@ -64,9 +65,14 @@ impl LoadFailureSnapshot {
             | LoadFailureCause::NoAccountId { provider, label } => SeatFix::Login {
                 provider: provider.clone(),
                 label: label.clone(),
-            },
+            }
+            .under(self.unreadable_file),
             LoadFailureCause::LoginsUnreadable => {
-                return (None, Some(REPAIR_LOGINS_FILE.to_string()));
+                let advice = self.unreadable_file.map_or_else(
+                    || UnreadableLogins::Damaged.advice(),
+                    UnreadableFile::advice,
+                );
+                return (None, Some(advice));
             }
             LoadFailureCause::EnvNotSet { .. } => return (None, Some(SET_ENV_VAR.to_string())),
             LoadFailureCause::SecretFileUnreadable => SeatFix::Credential {

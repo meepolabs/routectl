@@ -23,6 +23,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, OnceLock};
 
+use crate::commands::doctor::UnreadableFile;
 use parking_lot::Mutex;
 use routectl_auth::{OAuthStore, RenewalFailure};
 
@@ -86,6 +87,15 @@ impl DaemonMeta {
         self.login_store
             .get()
             .map_or_else(BTreeMap::new, |store| store.renewal_failures())
+    }
+
+    /// The file with the stored logins, if the last read of it failed.
+    pub(super) fn unreadable_file(&self) -> Option<UnreadableFile> {
+        let store = self.login_store.get()?;
+        Some(UnreadableFile {
+            cause: store.unreadable_logins()?,
+            was_read_before: store.has_read_its_file(),
+        })
     }
 
     /// The background usage poll driver's health, shared with its task.

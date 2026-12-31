@@ -44,6 +44,7 @@ fn failed_on(entry: &str, model: &str, cause: LoadFailureCause) -> LoadFailureSn
         },
         account: Some(LOGIN.to_string()),
         entry_fix: SeatFix::Login { provider, label },
+        unreadable_file: None,
     }
 }
 
@@ -143,7 +144,10 @@ fn each_cause_carries_its_reason_token_and_fix() {
             "the file with the stored logins could not be read",
             "logins_unreadable",
             None,
-            Some("repair that file, then restart routectl"),
+            Some(
+                "repair credentials.json; if you remove it instead, every stored login is gone and \
+                 each needs a new `routectl login`",
+            ),
         ),
         (
             LoadFailureCause::EnvNotSet {

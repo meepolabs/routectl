@@ -3,6 +3,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
+use routectl_auth::UnreadableLogins;
 use routectl_auth::oauth::types::TokenRecord;
 use routectl_core::{render_operator_name, sanitize_for_log_with_cap};
 use routectl_router::{
@@ -52,11 +53,15 @@ pub(super) fn section_inventory(ctx: &DoctorContext) -> Vec<Finding> {
     let state = compute_activation(&ctx.probes, &ctx.config);
     state
         .iter()
-        .map(|(id, entry)| inventory_finding(id, entry))
+        .map(|(id, entry)| inventory_finding(id, entry, ctx.unreadable_logins()))
         .collect()
 }
 
-fn inventory_finding(id: &str, entry: &ActivationEntry) -> Finding {
+fn inventory_finding(
+    id: &str,
+    entry: &ActivationEntry,
+    unreadable: Option<UnreadableLogins>,
+) -> Finding {
     let (status, detail, remediation) = match entry.status {
         ActivationStatus::Activated => (
             Status::Pass,
@@ -70,7 +75,7 @@ fn inventory_finding(id: &str, entry: &ActivationEntry) -> Finding {
                     format!(
                         "a configured route depends on this provider but it is not usable ({reason})"
                     ),
-                    Some(inventory_remediation(id, reason)),
+                    Some(inventory_remediation(id, reason, unreadable)),
                 )
             } else {
                 (
@@ -95,8 +100,15 @@ fn inventory_finding(id: &str, entry: &ActivationEntry) -> Finding {
     }
 }
 
-fn inventory_remediation(id: &str, reason: UnresolvedReason) -> String {
+fn inventory_remediation(
+    id: &str,
+    reason: UnresolvedReason,
+    unreadable: Option<UnreadableLogins>,
+) -> String {
     match reason {
+        UnresolvedReason::OauthStoreUnavailable => {
+            unreadable.unwrap_or(UnreadableLogins::Damaged).advice()
+        }
         UnresolvedReason::NotCataloged => {
             "no `[providers.X]` block in this build can declare this provider's kind; \
              rebuild routectl with the owning cargo feature enabled"
@@ -215,7 +227,7 @@ pub(super) fn section_config(ctx: &DoctorContext) -> Vec<Finding> {
                 "resolve the config error above, then re-run `routectl doctor`".to_string(),
             ),
         });
-        findings.extend(ctx.secret_checks.iter().map(secret_finding));
+        findings.extend(secret_findings(ctx));
         return findings;
     }
     let report = crate::commands::config::validation_report(&ctx.config, ctx.raw_config.as_deref());
@@ -255,7 +267,7 @@ pub(super) fn section_config(ctx: &DoctorContext) -> Vec<Finding> {
             remediation: Some(WARNING_REMEDIATION.to_string()),
         });
     }
-    findings.extend(ctx.secret_checks.iter().map(secret_finding));
+    findings.extend(secret_findings(ctx));
     findings
 }
 
@@ -378,7 +390,14 @@ fn format_age(age_ms: i64) -> String {
     }
 }
 
-pub(super) fn secret_finding(check: &SecretCheck) -> Finding {
+fn secret_findings(ctx: &DoctorContext) -> impl Iterator<Item = Finding> {
+    ctx.secret_checks
+        .iter()
+        .map(|check| secret_finding(check, ctx.unreadable_logins()))
+}
+
+/// `unreadable` is why the file with the stored logins cannot be read.
+pub(super) fn secret_finding(check: &SecretCheck, unreadable: Option<UnreadableLogins>) -> Finding {
     let (status, detail, remediation) = match check.presence {
         SecretPresence::Present => (
             Status::Pass,
@@ -398,7 +417,7 @@ pub(super) fn secret_finding(check: &SecretCheck) -> Finding {
         SecretPresence::StoreUnavailable => (
             Status::Warn,
             "oauth credential store is unavailable".to_string(),
-            Some(check_login_remediation(check)),
+            Some(unreadable.unwrap_or(UnreadableLogins::Damaged).advice()),
         ),
         SecretPresence::UnknownOauthProvider => (
             Status::Warn,
@@ -650,17 +669,17 @@ pub(super) fn section_auth(ctx: &DoctorContext) -> Vec<Finding> {
     findings
 }
 
+/// The name of the finding about the credential store as a whole.
+pub(super) const STORE_FINDING: &str = "oauth credentials";
+
 fn oauth_seat_findings(ctx: &DoctorContext) -> Vec<Finding> {
     if let Some(err) = &ctx.auth_store_error {
         return vec![Finding {
             section: "auth",
-            name: "oauth credentials".to_string(),
+            name: STORE_FINDING.to_string(),
             status: Status::Fail,
-            detail: format!("credential store could not be opened: {err}"),
-            remediation: Some(
-                "repair or remove the credential store named above, then re-run `routectl login`"
-                    .to_string(),
-            ),
+            detail: format!("credential store could not be opened: {}", err.class),
+            remediation: Some(err.cause.advice()),
         }];
     }
     if ctx.seats.is_empty() {

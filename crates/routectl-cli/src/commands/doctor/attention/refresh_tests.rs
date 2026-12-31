@@ -353,3 +353,19 @@ fn the_verdict_goes_on_after_the_reason() {
          login server), and 1 more"
     );
 }
+
+/// The file is why the login could not be saved, so its advice is given once.
+#[test]
+fn a_login_that_cannot_be_saved_in_an_unreadable_file_gets_the_file_s_advice_alone() {
+    use crate::commands::doctor::UnreadableFile;
+    use routectl_auth::UnreadableLogins::Damaged;
+    let fix = login("xai", None).under(Some(UnreadableFile {
+        cause: Damaged,
+        was_read_before: true,
+    }));
+
+    let remedy = Remedy::of(&fix, Some(&failing(CredentialsDamaged)));
+
+    assert_eq!(remedy.fix, None);
+    assert_eq!(remedy.remediation, Some(Damaged.advice()));
+}

@@ -10,6 +10,7 @@ use crate::config::{Config, PoolEntry, ProviderEntry};
 use crate::load_failure::{BuildFailure, BuildResult, LoadFailureCause, ModelLoadFailure};
 use crate::pool_build::{KnownPoolMembers, PoolOutcome, PoolPlaceholder, PoolReport};
 use crate::resolved::ResolvedModel;
+use crate::router::stored_logins::{LoginReadings, read_logins};
 use crate::runtime_state::UnusableCause;
 use crate::seat_pool::SeatTarget;
 #[cfg(feature = "gemini")]
@@ -1163,10 +1164,11 @@ async fn no_account_id_failure(
                 },
             )
         }
-        Ok(StoredLogin::Unreadable) => BuildFailure::new(
+        Ok(StoredLogin::Unreadable(cause)) => BuildFailure::new(
             routectl_core::Error::Config(format!(
                 "openai-responses provider `{name}`: the file with the stored logins \
-                 (credentials.json) could not be read. Repair that file, then start routectl again."
+                 (credentials.json) could not be read: {}",
+                cause.advice_at_start()
             )),
             LoadFailureCause::LoginsUnreadable,
         ),
@@ -1329,6 +1331,9 @@ pub struct ResolvedModelBuild {
     pub load_failures: Vec<ModelLoadFailure>,
     /// One sanitized report per pool that at least one model named, in pool-name order.
     pub pool_reports: Vec<PoolReport>,
+    /// Why the login of each dispatch target cannot be used as stored, by
+    /// credential account.
+    pub login_readings: LoginReadings,
 }
 
 /// The models one build left out: the error text and the typed cause of each,
@@ -1597,12 +1602,14 @@ pub async fn build_resolved_models_reported(
     }
 
     let reports = pool_reports(&pool_cache, &pool_models);
+    let login_readings = read_logins(&models, &*secrets).await;
 
     Ok(ResolvedModelBuild {
         models,
         failed: failed.texts,
         load_failures: failed.causes,
         pool_reports: reports,
+        login_readings,
     })
 }
 

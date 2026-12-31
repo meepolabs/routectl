@@ -571,6 +571,7 @@ fn field_rows() -> Vec<(AttentionKind, AttentionInputs, Expected)> {
                         provider: "anthropic".to_string(),
                         label: Some("seat-a".to_string()),
                     },
+                    unreadable_file: None,
                 }],
                 ..with_account(seat_a())
             },

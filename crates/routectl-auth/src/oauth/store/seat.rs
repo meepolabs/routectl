@@ -7,7 +7,7 @@ use routectl_core::{AuthRecovery, Error, Result};
 use crate::oauth::token_scope::SeenToken;
 use crate::oauth::types::{TokenRecord, seat_key, unix_now};
 use crate::oauth::{OAuthError, providers, token_scope};
-use crate::{CredentialProbeFailure, SecretRef, SecretStore, StoredLogin};
+use crate::{CredentialProbeFailure, SecretRef, SecretStore, StoredLogin, UnreadableLogins};
 
 use super::refresh::RefreshFailure;
 use super::{Login, OAuthStore};
@@ -150,7 +150,10 @@ impl SecretStore for OAuthStore {
         {
             Ok(_) => Ok(StoredLogin::Present),
             Err(OAuthError::NotLoggedIn(_)) => Ok(StoredLogin::Missing),
-            Err(_) => Ok(StoredLogin::Unreadable),
+            Err(_) => Ok(StoredLogin::Unreadable(
+                self.unreadable_logins()
+                    .unwrap_or(UnreadableLogins::Damaged),
+            )),
         }
     }
 

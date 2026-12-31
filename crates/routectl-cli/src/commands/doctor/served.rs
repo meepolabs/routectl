@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use routectl_auth::oauth::known_provider_ids;
-use routectl_auth::{SecretRef, SecretScheme};
+use routectl_auth::{SecretRef, SecretScheme, UnreadableLogins};
 use routectl_core::{EligibilityReason, UpstreamReason};
 use routectl_router::runtime_state::UnusableCause;
 use routectl_router::{
@@ -134,9 +134,44 @@ pub enum SeatFix {
         /// The scheme of the entry's credential ref, `None` when it has none.
         scheme: Option<&'static str>,
     },
+    /// Make the file with the stored logins readable: `routectl login` refuses
+    /// until then.
+    LoginsFile(UnreadableFile),
+}
+
+/// The file with the stored logins, which the daemon could not read when it
+/// last tried.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnreadableFile {
+    /// Why it could not be read.
+    pub cause: UnreadableLogins,
+    /// Whether the daemon has read it since it started.
+    pub was_read_before: bool,
+}
+
+impl UnreadableFile {
+    /// A daemon that has read the file never names a restart: a renewed login
+    /// may wait in its memory to be saved.
+    pub fn advice(self) -> String {
+        if self.was_read_before {
+            self.cause.advice()
+        } else {
+            self.cause.advice_since_start()
+        }
+    }
 }
 
 impl SeatFix {
+    /// This fix on a daemon whose last read of the file with the stored logins
+    /// failed, if `file` says so.
+    #[must_use]
+    pub fn under(self, file: Option<UnreadableFile>) -> Self {
+        match (self, file) {
+            (Self::Login { .. }, Some(file)) => Self::LoginsFile(file),
+            (fix, _) => fix,
+        }
+    }
+
     /// The fix for a seat on `[providers]` entry `entry` of `config`.
     pub fn of(config: &Config, entry: &str) -> Self {
         let provider = config.providers.get(entry);
@@ -187,7 +222,7 @@ impl SeatFix {
     pub fn bare_command(&self) -> Option<String> {
         match self {
             Self::Login { provider, label } => oauth_login_command(provider, label.as_deref()),
-            Self::UnknownProvider { .. } | Self::Credential { .. } => None,
+            Self::UnknownProvider { .. } | Self::Credential { .. } | Self::LoginsFile(_) => None,
         }
     }
 
@@ -212,6 +247,7 @@ impl SeatFix {
                 Some(unknown_provider_sentence(entry, setting))
             }
             Self::Credential { entry, scheme } => Some(credential_sentence(entry, *scheme)),
+            Self::LoginsFile(file) => Some(file.advice()),
         }
     }
 
@@ -224,6 +260,7 @@ impl SeatFix {
             }
             Self::UnknownProvider { entry, setting } => unknown_provider_sentence(entry, setting),
             Self::Credential { entry, scheme } => credential_sentence(entry, *scheme),
+            Self::LoginsFile(file) => file.advice(),
         }
     }
 }

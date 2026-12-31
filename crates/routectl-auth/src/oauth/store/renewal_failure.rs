@@ -46,6 +46,7 @@ impl RenewalFailureReason {
             | OAuthError::Locked
             | OAuthError::LoginNotSaved(_)
             | OAuthError::Io(_)
+            | OAuthError::NotPermitted(_)
             | OAuthError::Internal(_) => Self::TokenEndpoint,
         }
     }
@@ -57,6 +58,7 @@ impl RenewalFailureReason {
                 Self::CredentialsDamaged
             }
             OAuthError::Io(_)
+            | OAuthError::NotPermitted(_)
             | OAuthError::Internal(_)
             | OAuthError::Locked
             | OAuthError::Degraded(_)

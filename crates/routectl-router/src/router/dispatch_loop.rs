@@ -472,6 +472,8 @@ impl Router {
             self.observe_prefix_epoch(&req, meta);
         }
         let mut chain_err = ChainError::default();
+        // The first stored login the walk passed over as unusable.
+        let mut unusable_login: Option<&str> = None;
         let mut any_admitted = false;
         // One learned-capability observation per request per
         // (state_key, feature): the error arm fires per attempt, so this
@@ -529,6 +531,7 @@ impl Router {
             let mut learning = AttemptLearning::new(self, A::SURFACE, learned_probe_guard);
             let Some(provider) = target.provider.clone() else {
                 if target.is_placeholder_seat() {
+                    unusable_login = unusable_login.or_else(|| login_of(target));
                     let identity = meta.mark_target(target, &req.model);
                     if let Some(observation) = req.routectl_internal.observation.as_ref() {
                         observation.set_last_target(identity);
@@ -577,7 +580,7 @@ impl Router {
             // Terminal on purpose, unlike the walking refusals below: a
             // client that sent no credential for a forwarded target must not
             // be served on a later target's own key instead.
-            if let Some(err) = missing_forwarded_bearer_error(target, &req) {
+            if let Some(err) = missing_forwarded_bearer_error(target, &req, unusable_login) {
                 self.count_refusal_error(&refusal_origin, target, &err);
                 return Err(end_on_refusal(target, chain_err, err));
             }
@@ -724,6 +727,9 @@ impl Router {
                             && !A::SURFACE.gate_refusal_walks()
                         {
                             return Err(chain_err.end_on_gate_refusal(gate_err));
+                        }
+                        if gate_kind == CREDENTIAL_UNUSABLE_GATE_KIND {
+                            unusable_login = unusable_login.or_else(|| login_of(target));
                         }
                         // A local refusal never displaces an earlier entry's
                         // genuine upstream failure, or the client would see
@@ -1501,10 +1507,13 @@ pub(super) fn log_forwarded_auth_terminal(status: u16, has_client_session_id: bo
 /// never reaches a forwarded target is unaffected. Emits a WARN with
 /// SAFE dimensions only (reason, credential_source, provider_kind --
 /// never the token, host, or provider name), mirroring the shape of the
-/// deleted whole-chain gate's refusal log.
+/// deleted whole-chain gate's refusal log. `unusable_login`, the stored login
+/// this walk already passed over, is named beside them: this refusal is the
+/// error the client gets in its place.
 pub(super) fn missing_forwarded_bearer_error(
     target: &DispatchTarget,
     req: &ChatRequest,
+    unusable_login: Option<&str>,
 ) -> Option<Error> {
     if !target.use_forwarded_credential || req.routectl_internal.forwarded_bearer.is_some() {
         return None;
@@ -1513,6 +1522,8 @@ pub(super) fn missing_forwarded_bearer_error(
         reason = "missing_forwarded_bearer",
         credential_source = "forwarded",
         provider_kind = target.provider_kind.unwrap_or("unknown"),
+        unusable_login =
+            unusable_login.map(|login| tracing::field::display(sanitize_for_log(login))),
         "forwarded target has no captured client bearer; refusing before egress",
     );
     Some(Error::Validation(
@@ -1521,6 +1532,14 @@ pub(super) fn missing_forwarded_bearer_error(
             .to_string(),
         RefusalReason::ForwardedBearerMissing,
     ))
+}
+
+/// The credential account of `target` when that is a stored login.
+fn login_of(target: &DispatchTarget) -> Option<&str> {
+    target
+        .account
+        .as_deref()
+        .filter(|account| crate::seat_pool::is_login_account(Some(account)))
 }
 
 /// DEBUG-log the failure decision for one failed attempt, and the same-target

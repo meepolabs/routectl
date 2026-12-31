@@ -74,6 +74,7 @@ pub mod testing {
     pub use super::store::scripted::{ScriptedRefresh, ScriptedRefreshFlow, TokenEndpoint};
 }
 
+use crate::UnreadableLogins;
 use thiserror::Error;
 
 /// Errors specific to the OAuth subsystem. Bubbles up through
@@ -95,8 +96,8 @@ pub enum OAuthError {
     /// The on-disk credentials store uses a schema version this binary
     /// does not support.
     #[error(
-        "credentials store schema is v{found}; this binary expects v{expected}; \
-             upgrade routectl or delete {path} and re-run `routectl login`"
+        "credentials store at {path}: schema is v{found}; this binary expects v{expected}; {}",
+        UnreadableLogins::OtherVersion.advice()
     )]
     SchemaMismatch {
         /// Schema version found on disk.
@@ -108,7 +109,10 @@ pub enum OAuthError {
     },
 
     /// The credentials file could not be parsed.
-    #[error("oauth credentials file at {path} is corrupted: {detail}")]
+    #[error(
+        "oauth credentials file at {path} is corrupted: {detail}; {}",
+        UnreadableLogins::Damaged.advice()
+    )]
     CorruptedFile {
         /// Path to the credentials file.
         path: String,
@@ -119,7 +123,7 @@ pub enum OAuthError {
     /// A `serve`-owned store opened over a credentials file that failed to
     /// load is kept PRESENT but degraded: every request and every write
     /// surfaces this pre-sanitized cause (path-free, value-free, built at
-    /// open time by `store::sanitize_open_error`) instead of resolving or
+    /// open time by `store::LoadError`) instead of resolving or
     /// overwriting the unreadable file. `Display` is the cause verbatim so
     /// the operator sees the true failure class plus the
     /// reloads-without-restart hint. Cleared when the file is fixed and
@@ -165,6 +169,10 @@ pub enum OAuthError {
     #[error("network error during oauth flow: {0}")]
     Network(String),
 
+    /// Opening the credentials file was denied, or other users can read it.
+    #[error("io error: {0}; {advice}", advice = UnreadableLogins::NotPermitted.advice())]
+    NotPermitted(String),
+
     /// An I/O error occurred.
     #[error("io error: {0}")]
     Io(String),
@@ -172,6 +180,39 @@ pub enum OAuthError {
     /// An unexpected internal error occurred.
     #[error("internal: {0}")]
     Internal(String),
+}
+
+impl OAuthError {
+    /// Why the credentials file cannot be read, for a store that failed to
+    /// open with this error.
+    #[must_use]
+    pub const fn unreadable_logins(&self) -> UnreadableLogins {
+        match self {
+            Self::NotPermitted(_) => UnreadableLogins::NotPermitted,
+            Self::SchemaMismatch { .. } => UnreadableLogins::OtherVersion,
+            _ => UnreadableLogins::Damaged,
+        }
+    }
+
+    /// The class of the failure of a store that failed to open with this
+    /// error, with no path and no value. The error's own text names the file's
+    /// location or its permission bits, so every variant with no words here
+    /// gets those of the last arm.
+    #[must_use]
+    pub fn store_open_class(&self) -> String {
+        match self {
+            Self::SchemaMismatch {
+                found, expected, ..
+            } => format!("credentials store schema is v{found}; this binary expects v{expected}"),
+            Self::CorruptedFile { .. } => {
+                "oauth credentials file (credentials.json) is corrupted".to_string()
+            }
+            Self::Io(_) | Self::NotPermitted(_) => {
+                "oauth credentials file (credentials.json) could not be read".to_string()
+            }
+            _ => "oauth credentials store (credentials.json) could not be opened".to_string(),
+        }
+    }
 }
 
 impl From<OAuthError> for routectl_core::Error {

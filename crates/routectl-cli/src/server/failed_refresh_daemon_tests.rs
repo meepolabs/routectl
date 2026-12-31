@@ -335,9 +335,18 @@ async fn a_renewed_login_that_meets_a_damaged_file_is_listed_with_the_repair() {
         "the renewed login could not be saved: credentials.json is damaged or from another \
          routectl version",
         "credentials_damaged",
-        "remediation: repair credentials.json, then run `routectl login codex --label a`",
+        "remediation: repair credentials.json; if you remove it instead, every stored login is gone \
+         and each needs a new `routectl login`",
     );
     assert_eq!(answer, (200, String::new()));
+    let reloaded = async {
+        while daemon.store.unreadable_logins().is_none() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(WAIT, reloaded)
+        .await
+        .expect("the damage is noticed");
     assert_eq!(daemon.printed().await, expected);
     write_login(daemon.store.path(), 3600);
     edit_login(daemon.store.path(), "codex#a", |login| {
@@ -438,7 +447,7 @@ async fn a_missing_login_is_not_logged_in_and_no_failing_refresh() {
     daemon.sweep(1).await;
 
     // Assert
-    assert_eq!(answer, (503, LOGIN_FAILED.to_string()));
+    assert_eq!(answer, (503, LOGIN_UNUSABLE.to_string()));
     let expected = unusable(
         "login-o",
         "Not logged in, for under 1 min",
@@ -509,3 +518,6 @@ async fn a_failure_that_the_next_call_cures_leaves_nothing_behind() {
     assert_eq!(daemon.printed().await, Vec::<[String; 3]>::new());
     daemon.stop().await;
 }
+
+#[path = "unstored_login_daemon_tests.rs"]
+mod unstored_login;

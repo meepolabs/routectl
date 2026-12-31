@@ -1463,16 +1463,16 @@ async fn post_message(
 /// server-side at ERROR (`auth error suppressed in HTTP response`), but
 /// that log fires on a spawned server task that thread-local tracing
 /// capture cannot see -- so the client body is the reliable observable.
-fn is_credential_resolution_failure(status: reqwest::StatusCode, body: &Value) -> bool {
+fn is_unusable_login_refusal(status: reqwest::StatusCode, body: &Value) -> bool {
     status == reqwest::StatusCode::SERVICE_UNAVAILABLE
         && body["error"]["message"].as_str().is_some_and(|m| {
-            m == "auth error: server-side credential resolution failed; \
-                      run `routectl doctor` to see why"
+            m == "no eligible target for this request (reason: credential_unusable); \
+                  run `routectl doctor` to see why"
         })
 }
 
 /// Poll the `oauth://`-backed alias until it is OBSERVABLY degraded
-/// (credential-resolution failure) or `max_wait` elapses. Establishing the
+/// (refused as an unusable login) or `max_wait` elapses. Establishing the
 /// degraded steady state BEFORE the recovery write is the first half of the
 /// watcher-arming guard: it proves the test is asserting a real transition,
 /// not a state that was already recovered.
@@ -1485,7 +1485,7 @@ async fn wait_for_degraded_oauth(
     let deadline = Instant::now() + max_wait;
     while Instant::now() < deadline {
         let (status, body) = post_message(client, base_url, model).await;
-        if is_credential_resolution_failure(status, &body) {
+        if is_unusable_login_refusal(status, &body) {
             return true;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -1543,8 +1543,8 @@ async fn wait_for_oauth_recovery_with_restimulus(
 /// True-cause observability: the sanitized cause of the oauth failure is
 /// logged server-side at ERROR, but that log fires on a spawned server task
 /// and thread-local tracing capture does not reach spawned tasks -- so the
-/// reliable observable is the CLIENT body (`is_credential_resolution_failure`:
-/// 503 + the generic `server-side credential resolution failed`). The test
+/// reliable observable is the CLIENT body (`is_unusable_login_refusal`:
+/// 503 + the generic `no eligible target` refusal). The test
 /// asserts the generic client message AND that serve stays up (health +
 /// file:// alias keep serving), which is the full observable contract for
 /// start-and-degrade.
@@ -1646,11 +1646,11 @@ filealias = "claude_file"
     );
 
     // Assert (b): the oauth:// alias is OBSERVABLY degraded -- 503 + the
-    // generic credential-resolution message. Polled so the degraded steady
+    // generic unusable-login message. Polled so the degraded steady
     // state is confirmed BEFORE the recovery write is issued.
     assert!(
         wait_for_degraded_oauth(&client, &base_url, "oauthalias", Duration::from_secs(5)).await,
-        "oauth:// alias must fail credential resolution while credentials.json is broken"
+        "oauth:// alias must be refused as unusable while credentials.json is broken"
     );
 
     // Assert (c): the file:// alias still resolves its secret and reaches

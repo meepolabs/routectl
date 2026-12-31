@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use routectl_core::AuthRecovery;
 use routectl_testkit::with_capture;
 
+use crate::oauth::store::LoadError;
 use crate::oauth::store::scripted::ScriptedRefreshFlow;
 use crate::oauth::store::test_support::*;
 use crate::oauth::token_scope::per_request;
@@ -377,7 +378,8 @@ async fn a_store_that_becomes_unreadable_ends_the_wait_of_a_renewed_token() {
     // Act
     let (answer, ()) = tokio::join!(rig.token(), async {
         tokio::time::sleep(LONG).await;
-        *rig.store.inner.load_error.write().unwrap() = Some("unreadable".into());
+        *rig.store.inner.load_error.write().unwrap() =
+            Some(LoadError::of(&OAuthError::Internal("planted".into())));
     });
 
     // Assert

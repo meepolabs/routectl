@@ -123,8 +123,8 @@ async fn degraded_store_surfaces_perms_cause_not_missing_home() {
         "the cause must be path-free and perms-value-free: {msg}"
     );
     assert!(
-        msg.contains("reloads without restart"),
-        "expected the recovery hint, got: {msg}"
+        !msg.contains("reloads without restart"),
+        "a change of the permissions alone starts no reload: {msg}"
     );
 }
 
@@ -374,4 +374,53 @@ async fn open_corrupted_file_reports_class_and_position_without_the_value() {
 
     assert!(matches!(err, OAuthError::CorruptedFile { .. }), "{err:?}");
     fx::assert_value_free_with_position(&err.to_string());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_cause_is_that_of_the_last_read_and_only_a_store_that_never_read_its_file_refuses() {
+    use crate::UnreadableLogins::{Damaged, NotPermitted};
+    const LOGIN: &[u8] = br#"{"schema_version":1,"providers":{"anthropic":{"access_token":"tok-a",
+        "refresh_token":"rtok-a","token_type":"Bearer","expires_at_unix":4102444800,"scopes":[],
+        "account":{"email":null,"account_id":null},"obtained_at_unix":0}}}"#;
+    for read_at_the_start in [true, false] {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("credentials.json");
+        let first: &[u8] = if read_at_the_start { LOGIN } else { b"{" };
+        write_creds_0600(&path, first);
+        let store = OAuthStore::open_or_degraded(&path).await.unwrap();
+        let at_open = store.unreadable_logins();
+
+        for (text, mode, cause, class) in [
+            (LOGIN, 0o644, NotPermitted, "could not be read"),
+            (b"{".as_slice(), 0o600, Damaged, "corrupted"),
+        ] {
+            // Act
+            write_creds_0600(&path, text);
+            set_mode(&path, mode);
+            store.reload_from_disk().await.expect_err("cannot be read");
+
+            // Assert
+            let case = format!("read at the start: {read_at_the_start}, now {cause:?}");
+            assert_eq!(store.unreadable_logins(), Some(cause), "{case}");
+            match store.get(&oauth_ref("anthropic")).await {
+                Ok(token) => assert!(read_at_the_start && token == "tok-a", "{case}"),
+                Err(e) => {
+                    assert!(!read_at_the_start, "{case}: {e}");
+                    assert!(e.to_string().contains(class), "{case}: {e}");
+                }
+            }
+        }
+        write_creds_0600(&path, LOGIN);
+        store.reload_from_disk().await.expect("repaired");
+        assert_eq!(at_open.is_some(), !read_at_the_start);
+        assert_eq!(store.unreadable_logins(), None);
+    }
+}
+
+#[cfg(unix)]
+fn set_mode(path: &std::path::Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
 }

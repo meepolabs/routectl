@@ -326,7 +326,7 @@ async fn serve_inner(
     };
     let router = router.with_wire_check_sample_one_in(wire_check.sample_one_in);
     log_advisory_warnings(&config);
-    router.log_placeholder_seats();
+    router.log_unusable_seats();
 
     // Both security refuses below run BEFORE the ledger-reading warms and
     // before the usage writer starts, so a boot that is going to be refused
