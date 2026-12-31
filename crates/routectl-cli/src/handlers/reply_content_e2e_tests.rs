@@ -68,6 +68,10 @@ pub(super) fn messages_reply(client: &[u8], streamed: bool) -> (Vec<Value>, Valu
                     }
                 }
                 if event["delta"]["type"] == "citations_delta" {
+                    // Anthropic's SDKs start the list themselves when the block has none.
+                    if block["citations"].is_null() {
+                        block["citations"] = json!([]);
+                    }
                     let held = block["citations"].as_array_mut().expect("citations list");
                     held.push(event["delta"]["citation"].clone());
                 }

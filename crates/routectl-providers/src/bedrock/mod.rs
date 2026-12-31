@@ -420,7 +420,10 @@ impl BedrockProvider {
             &self.cfg.id,
             &raw_body,
         );
-        let mut chat_resp = self.normalize_response(raw_body)?;
+        let mut chat_resp = match self.cfg.api_shape {
+            BedrockApiShape::Invoke => self.normalize_response(raw_body)?,
+            BedrockApiShape::Converse => converse::normalize_reply(&self.cfg.id, &raw_body, req)?,
+        };
         chat_resp.routectl_provider = Some(self.cfg.id.clone());
         Ok(chat_resp)
     }
@@ -498,6 +501,7 @@ impl BedrockProvider {
             &endpoint,
             resp.bytes_stream(),
             captures_stream_unknowns(req.routectl_internal.provenance, EgressKind::BedrockInvoke),
+            req.routectl_internal.background_probe,
             crate::wire_declare::response_tap(req),
             req.routectl_internal.observation.clone(),
         );

@@ -797,6 +797,13 @@ standalone release tags; their changes are folded into the 0.4.0 and
   whether a client or `payload_extras` set it, in whatever words it is refused: the client gets the provider's error.
   Before, `us` was left out when a provider answered `inference_geo: Extra inputs are not permitted`. See
   "`inference_geo` refused for a subscription login" in `docs/PROVIDER-QUIRKS.md`.
+- **Cited text in Bedrock Converse replies reaches every client.** Converse puts answer text that rests on a source in a
+  block of its own. In a reply that was not streamed, Messages and Chat clients got that block in the form Converse
+  uses, and Responses clients got it as an item of an unknown type, so the text was missing from the answer they read.
+  It is now ordinary answer text, in its place. Messages clients also get the citations of documents and search
+  results, whole and streamed; until now a stream left them out. Citations of web pages are left out and counted as
+  `citation_unrepresentable`. A Messages client now gets the text blocks of a Converse reply apart, as Converse sent
+  them, where they used to be joined. See "Citations in a reply" in `docs/PROVIDER-QUIRKS.md`.
 - **Every Claude Code request on a Claude login begins with an identity line.** Claude accepts the line only as a block
   of its own at the start of `system`. Unless the first `system` block, or the whole `system` string, is exactly one of
   the three lines Claude Code uses, routectl adds "You are Claude Code, Anthropic's official CLI for Claude." as the

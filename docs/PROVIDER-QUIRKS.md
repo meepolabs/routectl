@@ -361,10 +361,24 @@ request knob:
   document with citations enabled is the one exception: it ships its body
   verbatim as `source.text`, because Converse rejects `source.bytes` on a
   cited text document. Without citations it still ships as base64 bytes.
-- **`video` / `citationsContent`.** Not modeled as typed blocks, but not
-  dropped either: an unmodeled block preserved from a prior response turn
-  passes through verbatim as a single-key union and AWS validates it (the
-  caller owns the outcome). This is the escape hatch, not a drop.
+- **`video`.** Not modeled as a typed block, but not dropped either: an
+  unmodeled block preserved from a prior response turn passes through
+  verbatim as a single-key union and AWS validates it (the caller owns the
+  outcome). This is the escape hatch, not a drop.
+- **Citations in a reply.** The text of a `citationsContent` block reaches
+  every client as ordinary answer text, in its place, whole and streamed. A
+  Messages client also gets the citations of documents and search results on
+  that text: `documentChar` as `char_location`, `documentPage` as
+  `page_location`, `documentChunk` as `content_block_location` and
+  `searchResultLocation` as `search_result_location`. Positions are passed on
+  as Bedrock sends them, and a document's index counts the documents Bedrock
+  was sent. When routectl left a document out of the request, it is not the
+  index in the client's own request. Every other citation is left out: one of
+  a web page, one without a member the Messages format requires, and one on a
+  block with no text. Chat and Responses clients get no
+  citations. A reply that lost some counts once as
+  `citation_unrepresentable`. When a client sends the reply back, Converse
+  gets its text without the citations.
 - **`promptVariables` / `requestMetadata` / `performanceConfig`.** Not
   exposed; no request surface.
 

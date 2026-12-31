@@ -2141,6 +2141,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `metadata` is replaced by the operator's own value;
   `project_bag_for_non_claude` cuts the bag of a provably non-Claude model to
   the operator's members (counted as `anthropic_format_unrepresentable`)
+- `src/bedrock/converse/citations.rs` -- Converse citations -> the citations of
+  a Claude text block, whole (`read_block`) and streamed (`StreamedText`);
+  `LOCATION_KINDS` is the table of location kinds; `count_lost` counts a reply
+  that lost some
 - `src/bedrock/converse/response.rs` -- Converse response body -> canonical
   (content walk, stopReason map, cacheDetails -> cache_creation, each `ttl`
   parsed by the core duration grammar; an unparseable one stays unknown

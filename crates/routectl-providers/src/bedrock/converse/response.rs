@@ -22,7 +22,8 @@ use uuid::Uuid;
 use routectl_core::schema::CacheCreation;
 use routectl_core::{
     ChatResponse, Choice, ContentPart, Error, KnownContentPart, Message, MessageContent,
-    ReasoningDetail, ReasoningDetailKind, Result, Role, Usage, parse_cache_lifetime,
+    ReasoningDetail, ReasoningDetailKind, RequestProvenance, Result, Role, Usage,
+    parse_cache_lifetime,
 };
 
 use crate::anthropic_api::response::{map_stop_reason, sum_prompt_tokens};
@@ -34,13 +35,32 @@ use super::tools::HISTORY_COMPAT_TOOL_NAME;
 use crate::skipped_format::ANTHROPIC_FORMAT;
 
 /// Translate a raw Converse response body into the canonical
-/// `ChatResponse`.
+/// `ChatResponse`, for a caller that names no client.
 pub fn translate(provider_id: &str, body: &Value) -> Result<ChatResponse> {
+    let (resp, lost) = translate_for(provider_id, body, RequestProvenance::Library)?;
+    super::citations::count_lost(provider_id, lost, false, None);
+    Ok(resp)
+}
+
+/// [`translate`] for the client of `provenance`, with the number of citations
+/// left out. A Chat or a Responses client gets none.
+pub(super) fn translate_for(
+    provider_id: &str,
+    body: &Value,
+    provenance: RequestProvenance,
+) -> Result<(ChatResponse, usize)> {
     let resp: ConverseResponse = routectl_core::read_reply(body)
         .map_err(|defect| Error::normalize_response(provider_id, defect))?;
 
-    let (text, reasoning_details, tool_calls, parts) =
-        walk_content_blocks(provider_id, &resp.output.message.content)?;
+    let is_messages = provenance == RequestProvenance::AnthropicIngress;
+    let keeps_citations = is_messages || provenance == RequestProvenance::Library;
+    let mut lost_citations = 0;
+    let (text, reasoning_details, tool_calls, parts) = walk_content_blocks(
+        provider_id,
+        &resp.output.message.content,
+        keeps_citations,
+        &mut lost_citations,
+    )?;
     let finish_reason = map_stop_reason(resp.stop_reason.as_deref());
     let usage = resp.usage.as_ref().map(translate_usage);
 
@@ -48,7 +68,7 @@ pub fn translate(provider_id: &str, body: &Value) -> Result<ChatResponse> {
     // is defined on the response side.
     let role = Role::Assistant;
 
-    let content = select_message_content(text, parts);
+    let content = select_message_content(text, parts, is_messages);
     let message = Message {
         refusal: None,
         role,
@@ -67,7 +87,7 @@ pub fn translate(provider_id: &str, body: &Value) -> Result<ChatResponse> {
         resp.additional_model_response_fields.as_ref(),
     );
 
-    Ok(ChatResponse {
+    let reply = ChatResponse {
         // Bedrock Converse responses don't carry an upstream message id.
         // Synthesize one so downstream OpenAI-SSE clients see the same
         // shape they would from the Anthropic-API path. Time-sortable
@@ -97,7 +117,8 @@ pub fn translate(provider_id: &str, body: &Value) -> Result<ChatResponse> {
         // the canonical ChatResponse.
         extras: Default::default(),
         upstream_meta: None,
-    })
+    };
+    Ok((reply, lost_citations))
 }
 
 /// Shared helper for the streaming and non-streaming lift sites. Both
@@ -144,6 +165,8 @@ pub(super) fn lift_stop_sequence(
 fn walk_content_blocks(
     provider_id: &str,
     blocks: &[ConverseResponseContentBlock],
+    keeps_citations: bool,
+    lost_citations: &mut usize,
 ) -> Result<(
     String,
     Vec<ReasoningDetail>,
@@ -219,6 +242,20 @@ fn walk_content_blocks(
                     detail_index += 1;
                 }
             }
+            ConverseResponseContentBlock::CitationsContent { citations_content } => {
+                let (text, citations, lost) =
+                    super::citations::read_block(citations_content, keeps_citations);
+                *lost_citations += lost;
+                if !text.is_empty() {
+                    text_parts.push(text.clone());
+                    parts.push(ContentPart::Known(KnownContentPart::Text {
+                        text,
+                        citations,
+                        cache_control: None,
+                        extras: serde_json::Map::new(),
+                    }));
+                }
+            }
             ConverseResponseContentBlock::Other(v) => {
                 let (tag, extras) = extract_other_tag_and_extras(v);
                 debug!(
@@ -246,7 +283,7 @@ fn walk_content_blocks(
 
 /// Pull the single-key tag + inner-fields out of an unknown Converse
 /// content block. AWS unions are single-key objects (`{video: {...}}`,
-/// `{citationsContent: {...}}`, ...); the Other variant catches whichever
+/// `{audio: {...}}`, ...); the Other variant catches whichever
 /// key didn't match a typed arm. We extract the inner object as the
 /// `extras` map so a forward-compat ContentPart::Other carries the
 /// original payload through the canonical schema -- the egress sees the
@@ -269,15 +306,32 @@ fn extract_other_tag_and_extras(v: &Value) -> (String, serde_json::Map<String, V
 
 /// Choose between `MessageContent::Text(joined)` and
 /// `MessageContent::Parts(parts)`: collapse to Text only when every
-/// emitted Part is a Text entry; otherwise preserve every block
-/// (multimodal, forward-compat, reasoning markers) by emitting Parts.
+/// emitted Part is a Text entry without citations; otherwise preserve every
+/// block (multimodal, forward-compat, reasoning markers) by emitting Parts.
+/// A Messages client gets each text block apart, as in a stream, and none
+/// that is empty.
 /// Reasoning blocks aren't in parts -- they ride on reasoning_details
 /// -- so a text + reasoning response still collapses to Text here.
-fn select_message_content(text: String, parts: Vec<ContentPart>) -> MessageContent {
-    let only_text = parts
-        .iter()
-        .all(|p| matches!(p, ContentPart::Known(KnownContentPart::Text { .. })));
-    if only_text {
+fn select_message_content(
+    text: String,
+    mut parts: Vec<ContentPart>,
+    is_messages: bool,
+) -> MessageContent {
+    if is_messages {
+        parts.retain(|p| {
+            !matches!(p, ContentPart::Known(KnownContentPart::Text { text, .. }) if text.is_empty())
+        });
+    }
+    let only_plain_text = parts.iter().all(|p| {
+        matches!(
+            p,
+            ContentPart::Known(KnownContentPart::Text {
+                citations: None,
+                ..
+            })
+        )
+    });
+    if only_plain_text && !(is_messages && parts.len() > 1) {
         MessageContent::Text(text)
     } else {
         MessageContent::Parts(parts)

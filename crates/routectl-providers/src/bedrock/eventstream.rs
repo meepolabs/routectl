@@ -172,9 +172,11 @@ where
 /// Decode a Bedrock streaming response body for `shape`, attributing its
 /// usage to the vendor only when `endpoint` -- the URL that actually
 /// answered -- is the Bedrock-runtime endpoint for `region`. A stream that
-/// ends before its terminal event is counted on `observation`. An Invoke
-/// stream keeps the members the canonical chunk has no slot for when
-/// `captures_unknowns`; a Converse stream never does.
+/// ends before its terminal event is counted on `observation`.
+/// `captures_unknowns` is set for a Messages client: an Invoke stream then
+/// keeps the members the canonical chunk has no slot for, and a Converse
+/// stream the bounds and citations of its text blocks. A Converse stream
+/// counts the citations it leaves out unless `is_background_probe`.
 #[expect(clippy::too_many_arguments)]
 pub(crate) fn response_stream<S>(
     shape: BedrockApiShape,
@@ -183,6 +185,7 @@ pub(crate) fn response_stream<S>(
     endpoint: &reqwest::Url,
     byte_stream: S,
     captures_unknowns: bool,
+    is_background_probe: bool,
     response_tap: Option<WireTap>,
     observation: Option<RequestObservation>,
 ) -> BoxStream<'static, Result<ChatChunk>>
@@ -203,6 +206,8 @@ where
             provider_id,
             byte_stream,
             from_vendor,
+            captures_unknowns,
+            is_background_probe,
             observation,
         ),
     }

@@ -40,6 +40,7 @@ use routectl_core::{
 
 use super::super::frame::{self, FrameHandler, FrameLabel};
 use super::PROVIDER_KIND;
+use super::citations::{StreamedText, carrying, count_lost};
 use super::response::{lift_stop_sequence, translate_cache_details};
 use super::response_types::{
     ConverseUsage, StreamContentBlockDelta, StreamContentBlockStart,
@@ -54,8 +55,8 @@ use crate::stream_completion::StreamCompletion;
 /// Per-content-block streaming state.
 #[derive(Debug, Clone)]
 enum BlockState {
-    /// Plain text accumulator. Text deltas flow through verbatim.
-    Text,
+    /// Text deltas flow through verbatim.
+    Text(StreamedText),
     /// Tool-use accumulator. Carries the metadata captured at
     /// `contentBlockStart` so each delta can attribute the partial
     /// JSON to the right tool_call entry.
@@ -117,6 +118,22 @@ pub struct ConverseStreamState {
     /// per block, so without this flag two dummy blocks in one response
     /// would emit two WARNs.
     history_compat_selection_warned: bool,
+    /// Set for a Messages client, which gets each text block apart, with its
+    /// citations.
+    keeps_text_blocks: bool,
+    lost_citations: usize,
+}
+
+impl ConverseStreamState {
+    /// The citations the client was not sent, those still waiting for text
+    /// among them.
+    fn citations_not_sent(&self) -> usize {
+        let waiting = self.blocks.values().map(|block| match block {
+            BlockState::Text(text) => text.waiting(),
+            _ => 0,
+        });
+        self.lost_citations + waiting.sum::<usize>()
+    }
 }
 
 /// Converse closes every turn with `messageStop`; `metadata` follows it
@@ -132,6 +149,8 @@ struct ConverseFrameHandler {
     state: ConverseStreamState,
     completion: StreamCompletion<str>,
     had_output: bool,
+    is_background_probe: bool,
+    observation: Option<RequestObservation>,
 }
 
 impl FrameHandler for ConverseFrameHandler {
@@ -154,6 +173,12 @@ impl FrameHandler for ConverseFrameHandler {
             );
             return Err(e);
         }
+        count_lost(
+            provider_id,
+            self.state.citations_not_sent(),
+            self.is_background_probe,
+            self.observation.as_ref(),
+        );
         // messageStop arrived but metadata never did. AWS docs put
         // metadata last, but a network truncation or middleware quirk can
         // drop it silently. Without this flush, finish_reason (and any
@@ -181,16 +206,20 @@ pub fn stream<S>(provider_id: String, byte_stream: S) -> BoxStream<'static, Resu
 where
     S: Stream<Item = std::result::Result<Bytes, reqwest::Error>> + Send + 'static,
 {
-    stream_from(provider_id, byte_stream, true, None)
+    stream_from(provider_id, byte_stream, true, false, false, None)
 }
 
 /// [`stream`], attributing the final usage report to the vendor endpoint
 /// only when `from_vendor_endpoint` holds, and counting a stream that ends
-/// before `messageStop` on `observation`.
+/// before `messageStop`, and the citations left out, on `observation`.
+/// `keeps_text_blocks` is set for a Messages client. With
+/// `is_background_probe`, no citation is counted.
 pub fn stream_from<S>(
     provider_id: String,
     byte_stream: S,
     from_vendor_endpoint: bool,
+    keeps_text_blocks: bool,
+    is_background_probe: bool,
     observation: Option<RequestObservation>,
 ) -> BoxStream<'static, Result<ChatChunk>>
 where
@@ -199,11 +228,14 @@ where
     let handler = ConverseFrameHandler {
         state: ConverseStreamState {
             endpoint_is_foreign: !from_vendor_endpoint,
+            keeps_text_blocks,
             ..ConverseStreamState::default()
         },
         completion: StreamCompletion::new(PROVIDER_KIND, is_terminal_frame)
-            .with_observation(observation),
+            .with_observation(observation.clone()),
         had_output: false,
+        is_background_probe,
+        observation,
     };
     frame::decode_frames(provider_id, byte_stream, handler, FrameLabel::Converse)
 }
@@ -295,6 +327,10 @@ pub fn handle_converse_frame(
                     call_index,
                     emitted: false,
                 }) => vec![tool_delta_chunk(id, name, call_index, "{}".to_string())],
+                Some(BlockState::Text(text)) => {
+                    state.lost_citations += text.waiting();
+                    vec![]
+                }
                 _ => vec![],
             };
             Ok(chunks)
@@ -400,7 +436,7 @@ fn handle_block_start(
                     "bedrock converse: unknown contentBlockStart payload (redacted)"
                 );
             }
-            BlockState::Text
+            BlockState::Text(StreamedText::default())
         }
         None => {
             // AWS marks `ContentBlockStartEvent.start` required and its
@@ -414,7 +450,7 @@ fn handle_block_start(
             // upgrade to Reasoning on the first reasoningContent delta.
             // Blocks are opened lazily by `handle_block_delta`, so no
             // delta depends on this arm running.
-            BlockState::Text
+            BlockState::Text(StreamedText::default())
         }
     };
     state.blocks.insert(ev.content_block_index, kind);
@@ -435,23 +471,25 @@ fn handle_block_delta(
             // member), so the first delta opens the block. An existing
             // ToolUse entry at this index is a genuine wire violation --
             // a text delta on a tool block would corrupt the accumulator.
-            match state.blocks.get(&ev.content_block_index) {
-                Some(BlockState::ToolUse { .. }) => {
+            let index = ev.content_block_index;
+            let opening = match text_block_at(state, index) {
+                BlockState::ToolUse { .. } => {
                     tracing::debug!(
                         provider = provider_id,
-                        content_block_index = ev.content_block_index,
+                        content_block_index = index,
                         "bedrock converse: skipping text delta on a tool_use block"
                     );
                     return vec![];
                 }
-                Some(_) => {}
-                None => {
-                    state
-                        .blocks
-                        .insert(ev.content_block_index, BlockState::Text);
-                }
-            }
-            vec![text_chunk(text)]
+                BlockState::Text(block) if !text.is_empty() => block.open(index),
+                _ => Vec::new(),
+            };
+            let opening = if state.keeps_text_blocks {
+                opening
+            } else {
+                Vec::new()
+            };
+            vec![carrying(text_chunk(text), opening)]
         }
         StreamDelta::ToolUse { tool_use } => {
             let block = state.blocks.get_mut(&ev.content_block_index);
@@ -499,7 +537,7 @@ fn handle_block_delta(
                     );
                     return vec![];
                 }
-                Some(BlockState::Text) | None => {
+                Some(BlockState::Text(_)) | None => {
                     let di = state.next_detail_index;
                     state.next_detail_index += 1;
                     state.blocks.insert(
@@ -549,9 +587,25 @@ fn handle_block_delta(
             }
             chunks
         }
+        StreamDelta::Citation { citation } => {
+            let index = ev.content_block_index;
+            let keeps = state.keeps_text_blocks;
+            let taken = match text_block_at(state, index) {
+                BlockState::Text(block) if keeps => block.cite(index, &citation),
+                _ => Err(()),
+            };
+            match taken {
+                Ok(Some(event)) => vec![carrying(ChatChunk::default(), vec![event])],
+                Ok(None) => vec![],
+                Err(()) => {
+                    state.lost_citations += 1;
+                    vec![]
+                }
+            }
+        }
         StreamDelta::Other(_) => {
-            // Forward compat: a future AWS delta type (citation, image,
-            // toolResult) lands here. Log at DEBUG so a future AWS-typed
+            // Forward compat: a future AWS delta type (image, toolResult)
+            // lands here. Log at DEBUG so a future AWS-typed
             // delta is visible in trace logs without noise at higher levels.
             tracing::debug!(
                 provider = provider_id,
@@ -561,6 +615,14 @@ fn handle_block_delta(
             vec![]
         }
     }
+}
+
+/// The block at `index`, opened as text when no frame has named it yet.
+fn text_block_at(state: &mut ConverseStreamState, index: u32) -> &mut BlockState {
+    state
+        .blocks
+        .entry(index)
+        .or_insert_with(|| BlockState::Text(StreamedText::default()))
 }
 
 fn build_closing_chunk(

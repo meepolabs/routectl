@@ -47,6 +47,9 @@ mod codex_search_e2e_tests;
 #[path = "codex_search_history_e2e_tests.rs"]
 mod codex_search_history_e2e_tests;
 #[cfg(test)]
+#[path = "converse_citations_e2e_tests.rs"]
+mod converse_citations_e2e_tests;
+#[cfg(test)]
 #[path = "converted_search_e2e_tests.rs"]
 mod converted_search_e2e_tests;
 #[cfg(test)]

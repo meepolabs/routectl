@@ -383,6 +383,7 @@ const EXPECTED_RESOLVED_LOG_COUNTS: &[(&str, &str, usize)] = &[
         "withhold_mantle_credential_fields",
         1,
     ),
+    ("bedrock/converse/citations.rs", "count_lost", 1),
     (
         "bedrock/converse/extras.rs",
         "flush_foreign_dialect_tally",

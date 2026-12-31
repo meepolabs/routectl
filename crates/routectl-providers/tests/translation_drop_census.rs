@@ -91,6 +91,7 @@ use marker::{
 const EXPECTED_MARKERS_PER_FILE: &[(&str, usize)] = &[
     ("anthropic_api/mod.rs", 3),
     ("anthropic_api/request.rs", 23),
+    ("bedrock/converse/citations.rs", 1),
     ("bedrock/converse/extras.rs", 6),
     ("bedrock/converse/messages.rs", 25),
     ("bedrock/converse/request.rs", 5),
@@ -124,7 +125,7 @@ const EXPECTED_MARKERS_PER_FILE: &[(&str, usize)] = &[
 
 /// Population per verdict shape. A cheap review signal on bulk retagging: a
 /// counted arm relabelled `structural` keeps the per-file total unchanged.
-const EXPECTED_LANE_MARKERS: usize = 168;
+const EXPECTED_LANE_MARKERS: usize = 169;
 const EXPECTED_POLICY_ACTION_MARKERS: usize = 30;
 const EXPECTED_STRUCTURAL_MARKERS: usize = 56;
 
@@ -156,6 +157,7 @@ const EXPECTED_SILENT: &[(&str, &str)] = &[];
 /// under a name that derivation does not recognize is red here rather than
 /// scanned as production source.
 const EXPECTED_TEST_FILES: &[&str] = &[
+    "bedrock/converse/citations_tests.rs",
     "bedrock/converse/eventstream_history_compat_tests.rs",
     "bedrock/converse/eventstream_tests.rs",
     "bedrock/converse/extras_beta_merge_tests.rs",

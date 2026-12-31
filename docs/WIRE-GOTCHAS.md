@@ -335,6 +335,19 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   search, still go out. Only on Claude's own API
   (`crates/routectl-providers/src/hosted_search.rs`).
 
+- **Converse wraps cited text in a block of its own.** A whole reply holds
+  `{"citationsContent": {"content": [{"text"}], "citations": [...]}}` between
+  its text blocks. A stream sends the same block as `text` deltas and
+  `{"citation": {...}}` deltas in any order under one `contentBlockIndex`.
+  Both become a Claude text block with `citations`
+  (`crates/routectl-providers/src/bedrock/converse/citations.rs`). A streamed
+  citation waits for the block's first text, so a block without text is never
+  opened; then it goes out as `citations_delta`. Only a Messages client's
+  stream carries these events, and only its whole reply keeps text blocks
+  apart. A location with no Claude form counts as `citation_unrepresentable`
+  on the `bedrock-converse` lane: `web` is one, because Claude's web citation
+  requires an `encrypted_index` that Converse does not send.
+
 - **A Responses reply keeps its message items, parts and `annotations` for a
   Responses client.** Positions in `annotations` count from the start of their
   own part, so parts are never joined, whole or streamed. A live

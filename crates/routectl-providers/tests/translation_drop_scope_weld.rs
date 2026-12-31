@@ -61,6 +61,7 @@ use marker::{SURFACES, census, expect, holds_task_id, production_files};
 const INSCOPE_FILES: &[&str] = &[
     "anthropic_api/mod.rs",
     "anthropic_api/request.rs",
+    "bedrock/converse/citations.rs",
     "bedrock/converse/extras.rs",
     "bedrock/converse/messages.rs",
     "bedrock/converse/request.rs",
