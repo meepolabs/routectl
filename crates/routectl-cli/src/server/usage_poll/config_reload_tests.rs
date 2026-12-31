@@ -76,7 +76,6 @@ impl ReloadRig {
         let job = UsagePollJob::with_parts(
             store,
             UsagePollClient::with_fronts_for_tests(&[]),
-            routectl_usage::handle_with_closed_channel(),
             UsagePollState::new(RandomJitter::seeded(3), clock),
             Arc::clone(&swap),
         );

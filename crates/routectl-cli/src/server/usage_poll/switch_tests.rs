@@ -135,6 +135,11 @@ impl SwitchRig {
         )
         .await
         .expect("router builds");
+        let (tx, writer_rx) = mpsc::channel(8);
+        let router = crate::server::reading_history::install_reading_recorder(
+            router,
+            &routectl_usage::handle_over_channel(tx),
+        );
         let swap = Arc::new(ArcSwap::from_pointee(router));
         let stub = MockServer::start().await;
         Mock::given(any())
@@ -157,11 +162,9 @@ impl SwitchRig {
         ]);
         let clock = Arc::new(ManualClock::starting_at(now_ms()));
         let wall: Arc<dyn WallClock> = clock.clone();
-        let (tx, writer_rx) = mpsc::channel(8);
         let job = UsagePollJob::with_parts(
             store,
             client,
-            routectl_usage::handle_over_channel(tx),
             UsagePollState::new(RandomJitter::seeded(11), wall),
             Arc::clone(&swap),
         );
@@ -309,7 +312,11 @@ async fn with_poll_off_no_request_reaches_the_usage_endpoint_over_several_ticks(
             ReportState::Windows
         };
         assert_eq!(rig.report(), expected_report, "{row}");
-        assert_eq!(rig.drain_writer(), expected_hits, "{row}: history rows");
+        assert_eq!(
+            rig.drain_writer() > 0,
+            expected_hits > 0,
+            "{row}: history rows"
+        );
     }
 }
 
@@ -352,6 +359,28 @@ async fn a_reload_switches_polling_off_and_back_on_without_a_restart() {
         rig.applicability(),
         PollApplicability::Polled(routectl_router::UsageVendor::Anthropic)
     );
+}
+
+/// The reload publishes a new router; its accepted readings still reach the
+/// recorder installed on the first one.
+#[tokio::test]
+async fn a_reading_accepted_after_a_reload_is_still_recorded() {
+    // Arrange
+    let mut rig = SwitchRig::new(None).await;
+    let before = rig.swap.load_full();
+    rig.reload_to(Some(true)).await;
+    assert!(
+        !Arc::ptr_eq(&before, &rig.swap.load_full()),
+        "premise: the reload published a new router"
+    );
+    drop(before);
+
+    // Act
+    rig.tick(1).await;
+
+    // Assert
+    assert_eq!(rig.report(), ReportState::Windows, "premise: accepted");
+    assert_eq!(rig.drain_writer(), 1);
 }
 
 #[tokio::test]

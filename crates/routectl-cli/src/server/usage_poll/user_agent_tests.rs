@@ -141,7 +141,6 @@ impl UaRig {
         let job = UsagePollJob::with_parts(
             store,
             client,
-            routectl_usage::handle_with_closed_channel(),
             UsagePollState::new(RandomJitter::seeded(5), wall),
             Arc::clone(&swap),
         );

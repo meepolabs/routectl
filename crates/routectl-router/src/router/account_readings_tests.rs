@@ -22,12 +22,12 @@ use crate::quota::view::AccountReading;
 use crate::resolved::ResolvedModel;
 use crate::runtime_state::{AccountCredential, ProviderGateStatus};
 
-const ACCOUNT: &str = "anthropic#a";
+pub(super) const ACCOUNT: &str = "anthropic#a";
 const STATE_KEY: &str = "m-a";
 
 /// One model on entry `p-a` authenticating as the OAuth seat `anthropic#a`,
 /// so the seat is both a configured meter account and a credential account.
-fn router() -> Router {
+pub(super) fn router() -> Router {
     let mut config = Config::default();
     config.providers.insert(
         "p-a".into(),
@@ -54,7 +54,7 @@ fn router() -> Router {
     router
 }
 
-fn rfc3339_in(offset: Duration) -> String {
+pub(super) fn rfc3339_in(offset: Duration) -> String {
     OffsetDateTime::from(SystemTime::now() + offset)
         .format(&Rfc3339)
         .expect("a formattable instant")
@@ -62,7 +62,7 @@ fn rfc3339_in(offset: Duration) -> String {
 
 /// An Anthropic usage body running the 5-hour window at `percent`, resetting
 /// at `resets_at`.
-fn anthropic_running(percent: u32, resets_at: &str) -> Vec<u8> {
+pub(super) fn anthropic_running(percent: u32, resets_at: &str) -> Vec<u8> {
     format!(
         r#"{{"five_hour": {{"utilization": {percent}, "resets_at": "{resets_at}"}}, "seven_day": null}}"#
     )

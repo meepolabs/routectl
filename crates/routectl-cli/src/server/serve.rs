@@ -495,6 +495,9 @@ async fn serve_inner(
     // embedder's, a test's -- carries none, which suspends learned pre-flight and
     // is fail safe by construction.
     let router = super::capability_health::install_capability_health(router, &usage_handle);
+    // The reading history recorder. Installed on the owned Router too, and once:
+    // it lives in the meter store every reload shares.
+    let router = super::reading_history::install_reading_recorder(router, &usage_handle);
     // The probe-clear acknowledgement, installed on the same terms as the health
     // read above and carried across every rebuild the same way. It is handed a WEAK
     // reference to the swap it is about to be published into, so each clear is

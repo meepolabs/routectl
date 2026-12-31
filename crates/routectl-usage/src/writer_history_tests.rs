@@ -153,3 +153,24 @@ fn a_committed_history_write_marks_a_degraded_writer_healthy() {
     assert_eq!(counters.account_readings_persisted(), 1);
     assert!(!state.degraded);
 }
+
+#[test]
+fn a_reading_that_changes_no_row_says_nothing_about_a_degraded_writer() {
+    // Arrange: the slot already holds a higher reading.
+    let dir = TempDir::new().expect("tempdir");
+    let path = fresh_db(&dir);
+    let mut state = state_over(crate::db::open(&path).expect("open").into_conn());
+    let counters = Arc::new(UsageCounters::default());
+    state.persist_account_readings(&[row("acct".to_string(), 0.5)], &counters);
+    state.degraded = true;
+    state.last_write_landed = false;
+
+    // Act
+    state.persist_account_readings(&[row("acct".to_string(), 0.4)], &counters);
+
+    // Assert
+    assert_eq!(counters.account_readings_persisted(), 2);
+    assert_eq!(counters.account_readings_write_errors(), 0);
+    assert!(state.degraded);
+    assert!(!state.last_write_landed);
+}

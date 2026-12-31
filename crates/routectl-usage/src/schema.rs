@@ -565,9 +565,11 @@ pub const CREATE_LEDGER_GAPS_TS_INDEX: &str =
 
 /// DDL for the `account_readings` table (v23).
 ///
-/// One row per window of an accepted account-meter observation, or one
-/// `no_windows` row for a complete report that the account has none: `ts_ms`
-/// is when the observation was read (epoch-millis), `account` the account it
+/// The highest accepted account-meter reading of each account, window and
+/// 5-minute slot, from response headers or the usage poll, or one
+/// `no_windows` row for a complete report that the account has none; a slot in
+/// which the window reset holds a second row. The writer keeps to that, not a
+/// constraint (see `account_reading.rs`). `ts_ms` is when the reading was read (epoch-millis), `account` the account it
 /// is for. The window columns are NULL exactly on a `no_windows` row, which
 /// the table CHECK enforces. `reset_ms` is NULL when the source reported no
 /// reset. Carries no token, header or body.

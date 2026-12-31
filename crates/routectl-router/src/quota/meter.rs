@@ -522,12 +522,18 @@ impl AccountMeter {
     /// omitted, so it never erases, and marks its key when the stored window
     /// is no longer in effect (see the module's merge rule). A snapshot with
     /// no known window still records its arrival and its billing state.
-    pub(super) fn merged_header(&self, snapshot: &QuotaSnapshot) -> Result<Merged, Refusal> {
+    ///
+    /// `observation` is [`header_observation`] of `snapshot`.
+    pub(super) fn merged_header(
+        &self,
+        snapshot: &QuotaSnapshot,
+        observation: Option<&AccountObservation>,
+    ) -> Result<Merged, Refusal> {
         let Merged {
             meter: mut next,
             corrections,
-        } = match header_observation(snapshot)? {
-            Some(observation) => self.merged(&observation)?,
+        } = match observation {
+            Some(observation) => self.merged(observation)?,
             None => Merged {
                 meter: self.clone(),
                 corrections: Vec::new(),
@@ -671,7 +677,7 @@ pub(super) fn role_key(role: &WindowRole) -> Option<WindowKey> {
 
 /// The partial observation a header snapshot carries, or `None` when it
 /// carries no known window.
-fn header_observation(
+pub(super) fn header_observation(
     snapshot: &QuotaSnapshot,
 ) -> Result<Option<AccountObservation>, RejectionReason> {
     let mut windows = Vec::new();

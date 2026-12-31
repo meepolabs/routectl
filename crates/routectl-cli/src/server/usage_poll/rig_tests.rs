@@ -60,7 +60,7 @@ pub(super) fn unix_now() -> u64 {
 }
 
 pub(super) fn now_ms() -> i64 {
-    super::history::epoch_ms(SystemTime::now())
+    crate::server::reading_history::epoch_ms(SystemTime::now())
 }
 
 /// A wall clock that moves only when the test moves it.
@@ -247,7 +247,12 @@ impl Rig {
         Self {
             creds,
             store,
-            swap: Arc::new(ArcSwap::from_pointee(build_router(header_reset_secs))),
+            swap: Arc::new(ArcSwap::from_pointee(
+                crate::server::reading_history::install_reading_recorder(
+                    build_router(header_reset_secs),
+                    &usage,
+                ),
+            )),
             anthropic,
             codex,
             clock: Arc::new(ManualClock(AtomicI64::new(now_ms()))),
@@ -275,7 +280,6 @@ impl Rig {
         UsagePollJob::with_parts(
             Arc::clone(&self.store),
             client,
-            self.usage.clone(),
             UsagePollState::new(RandomJitter::seeded(7), clock),
             Arc::clone(&self.swap),
         )

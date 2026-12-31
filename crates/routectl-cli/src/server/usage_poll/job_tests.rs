@@ -9,11 +9,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use routectl_router::runtime_state::UnusableCause;
-use routectl_router::{
-    AcceptedReading, LengthClass, ReadingSource, ReadingWindow, ReportState, Started, UsageVendor,
-};
+use routectl_router::{ReadingSource, ReportState, UsageVendor};
 use routectl_testkit::tls_front::TlsFront;
-use routectl_usage::{AccountReadingSource, WindowLengthClass, WindowStarted};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tokio::io::AsyncReadExt;
@@ -26,7 +23,7 @@ use super::rig::{
     ANTHROPIC_HOST, ANTHROPIC_SEAT, CODEX_SEAT, Rig, TOKEN_MARKER, state_key_of, unix_now,
     write_credentials,
 };
-use super::{PollApplicability, PollAttempt, UsagePollJob, history};
+use super::{PollApplicability, PollAttempt, UsagePollJob};
 use crate::server::seat_driver::{
     ManagedSeat, SEAT_DRIVER_INTERVAL, SeatDriverHealth, SeatJob, SeatVerdict, run_seat_driver,
     sweep,
@@ -582,106 +579,14 @@ async fn the_snapshot_reports_each_seat_and_an_active_vendor_pause() {
     );
 }
 
-#[test]
-fn history_rows_carry_every_window_column_and_a_no_windows_row() {
-    // Arrange
-    let observed_at = SystemTime::UNIX_EPOCH + Duration::from_millis(1_800_000_000_123);
-    let reset = SystemTime::UNIX_EPOCH + Duration::from_hours(500_001);
-    let accepted = AcceptedReading {
-        observed_at,
-        windows: vec![
-            ReadingWindow {
-                length_secs: 18_000,
-                class: LengthClass::Short,
-                scope: None,
-                used: 0.25,
-                reset: Some(reset),
-                started: Started::Yes,
-            },
-            ReadingWindow {
-                length_secs: 604_800,
-                class: LengthClass::Long,
-                scope: Some("opus".into()),
-                used: 0.0,
-                reset: None,
-                started: Started::No,
-            },
-        ],
-    };
-    let none = AcceptedReading {
-        observed_at,
-        windows: Vec::new(),
-    };
-
-    // Act
-    let rows = history::rows(ANTHROPIC_SEAT, &accepted);
-    let empty = history::rows(ANTHROPIC_SEAT, &none);
-
-    // Assert
-    let summary: Vec<_> = rows
-        .iter()
-        .map(|row| {
-            let window = row.window.as_ref().expect("a window row");
-            (
-                row.ts_ms,
-                row.account.as_str(),
-                row.source,
-                window.window_secs,
-                window.scope.as_deref(),
-                window.length_class,
-                window.used,
-                window.reset_ms,
-                window.started,
-            )
-        })
-        .collect();
-    assert_eq!(
-        summary,
-        [
-            (
-                1_800_000_000_123,
-                ANTHROPIC_SEAT,
-                AccountReadingSource::Poll,
-                18_000,
-                None,
-                WindowLengthClass::Short,
-                0.25,
-                Some(1_800_003_600_000),
-                WindowStarted::Yes,
-            ),
-            (
-                1_800_000_000_123,
-                ANTHROPIC_SEAT,
-                AccountReadingSource::Poll,
-                604_800,
-                Some("opus"),
-                WindowLengthClass::Long,
-                0.0,
-                None,
-                WindowStarted::No,
-            ),
-        ]
-    );
-    let [row] = empty.as_slice() else {
-        panic!("one no_windows row, got {empty:?}");
-    };
-    assert_eq!(row.window, None);
-    assert_eq!(row.source, AccountReadingSource::Poll);
-    assert_eq!(row.ts_ms, 1_800_000_000_123);
-}
-
 #[tokio::test]
 async fn the_production_job_runs_on_the_system_wall_clock() {
     // Arrange
     let rig = Rig::new().await;
 
     // Act
-    let job = UsagePollJob::new(
-        Arc::clone(&rig.store),
-        rig.usage_handle(),
-        Arc::clone(&rig.swap),
-    )
-    .expect("the production job builds");
+    let job = UsagePollJob::new(Arc::clone(&rig.store), Arc::clone(&rig.swap))
+        .expect("the production job builds");
     let read = job.state().clock.now_ms();
 
     // Assert

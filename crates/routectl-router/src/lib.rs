@@ -165,6 +165,7 @@ pub use quota::codex_headers::codex_header_fractions_for_tests;
 pub use quota::freshness::ObservationStamp;
 pub use quota::meter::ReportState;
 pub use quota::reading::{LengthClass, ReadingSource, Started};
+pub use quota::recorder::ReadingRecorder;
 pub use quota::reduce::RejectionReason;
 pub use quota::store::RejectionTotals;
 pub use quota::usage_body::{BodyError, MAX_USAGE_BODY_BYTES, UsageVendor};

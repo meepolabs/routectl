@@ -2980,6 +2980,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `MAX_LOGGED_SKIPPED_NAMES`), `ObserveRefusal` and
   `refused_by_admission_total`; a refused observation
   stores only its advanced correction streaks; see its module doc
+- `src/quota/recorder.rs` -- `ReadingRecorder`: the crate-boundary contract
+  for the reading history. `QuotaStore` reports every accepted reading, of
+  either source, to the one installed implementation with no lock held
 - `src/quota/feed.rs` -- the post-response feed, wired on BOTH completion paths.
   `feed_response` reads `ChatResponse::upstream_meta` at the terminal
   non-streaming success arm; `FirstChunkFeed` is armed with the served seat's key
@@ -7233,8 +7236,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   carries an `AccountReadingWindow`) and the token enums
   `AccountReadingSource`, `AccountReadingReport`, `WindowLengthClass`,
   `WindowStarted`, whose `as_str` values are the table's CHECK tokens; also
-  `insert_account_readings` / `persist_account_readings` -> `HistoryWrite`,
-  one observation's rows in one transaction
+  `store_account_readings` / `persist_account_readings` -> `HistoryWrite`:
+  the highest reading per account, window, series and 5-minute slot, one
+  observation in one transaction
 - `src/cache_writes.rs` -- `cache_write_columns(total, lifetimes) ->
   CacheWriteColumns`, the one builder of the v21 `cache_write_tokens` /
   `cache_write_lifetimes` bound values (a split with no total takes its sum;
@@ -7708,8 +7712,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `seat_driver_tests.rs`
 - `src/server/usage_poll/mod.rs` -- the background usage poll: `UsagePollJob`
   (a `SeatJob` that peeks each due seat's token, fetches its usage endpoint and
-  lands an accepted body through `Router::observe_polled_usage`, plus its
-  history rows; switched off by `[usage] poll = false`, read from the live
+  lands an accepted body through `Router::observe_polled_usage`; switched off by `[usage] poll = false`, read from the live
   router before each sweep, each seat and each landing, and sending each
   seat's configured `user_agent`), `UsagePollState` / `PollStateSnapshot` (the
   schedule and its read-only view for `/status/accounts`, where a switched-off
@@ -7723,8 +7726,12 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   closed `FetchResult`; its
   `network_fence` makes a test build resolve no host; tests in
   `client_tests.rs`
-- `src/server/usage_poll/history.rs` -- maps an accepted poll reading to
-  `account_readings` history rows (one per window, or one `no_windows` row).
+- `src/server/reading_history.rs` -- the reading history's one recorder and
+  one conversion, for response-header and poll readings alike: implements the
+  router's `ReadingRecorder` over `UsageHandle` with a non-blocking send, skips
+  a reading the last one sent covers, and `rows` maps an accepted reading to
+  `account_readings` rows; installed at boot by `install_reading_recorder`;
+  tests in `reading_history_tests.rs`
 - `src/server/usage_poll/schedule.rs` -- the usage poll's pure schedule:
   per-seat due time (5 min after the last reading or attempt plus 0-60 s
   jitter, random first due within 5 min), error backoff 5/10/15 min, at most

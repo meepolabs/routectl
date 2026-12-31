@@ -100,7 +100,8 @@ impl LedgerHealth {
 
 /// The account reading history counters, process-lifetime and monotonic
 /// (they reset only on restart). Each counts observations, not rows: one
-/// accepted reading is one observation whatever its window count.
+/// reading sent to the writer is one observation whatever its window count. A
+/// reading that could change nothing in the history is not sent.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 pub(super) struct AccountReadingHistory {
     /// Observations accepted into the writer channel.
@@ -109,7 +110,7 @@ pub(super) struct AccountReadingHistory {
     pub dropped_full: u64,
     /// Observations refused because the writer channel was closed.
     pub dropped_closed: u64,
-    /// Observations whose rows all committed.
+    /// Observations stored, or found already covered by a stored reading.
     pub persisted: u64,
     /// Observations the writer could not commit; none of their rows landed.
     pub write_errors: u64,

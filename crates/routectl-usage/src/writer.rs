@@ -99,8 +99,8 @@ enum WriterCommand {
     /// it, so a partial application would evict live routing state. See the
     /// `capability_batch` module for the acknowledged-commit contract.
     CapabilityBatch(crate::capability_batch::CapabilityBatch),
-    /// One account-meter observation's history rows, committed together or
-    /// not at all. Best effort: the outcome is counted, never reported back.
+    /// One account-meter observation's history rows, stored under the slot
+    /// rule together or not at all. Best effort: the outcome is counted, never reported back.
     AccountReadings(Vec<crate::account_reading::AccountReadingRow>),
     /// Nothing to write itself: wakes the writer to store the address changes
     /// waiting in the shared address book.
@@ -1258,7 +1258,7 @@ impl WriterState {
         use crate::account_reading::{HistoryWrite, persist_account_readings};
         match persist_account_readings(self.conn.as_ref(), rows, counters) {
             HistoryWrite::Committed => self.mark_healthy(),
-            HistoryWrite::Dropped => {}
+            HistoryWrite::Unchanged | HistoryWrite::Dropped => {}
             HistoryWrite::StorageFailed(err) => self.record_failure(Some(err), counters),
         }
     }

@@ -1,7 +1,8 @@
 //! The usage poll in the assembled daemon: with a credential store both
 //! background drivers run and report their own health, a restart starts
 //! every seat at `no_reading` whatever history the ledger holds, and the
-//! poll's usage handle is released before the writer drains, so graceful
+//! usage handle in the router the poll holds is released before the writer
+//! drains, so graceful
 //! shutdown still drains rather than waiting out its deadline. Without a
 //! store neither driver runs.
 //!
@@ -176,7 +177,7 @@ impl Daemon {
 /// A daemon over a credential store and a ledger holding the seat's earlier
 /// poll history: both drivers run with their own health, the restarted
 /// meter holds no reading for the seat, and shutdown drains the writer with
-/// the poll's handle already released.
+/// every usage handle already released.
 #[tokio::test]
 async fn with_a_store_both_drivers_run_a_restart_reads_no_reading_and_the_writer_drains() {
     // Arrange

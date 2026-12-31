@@ -71,8 +71,9 @@ pub struct UsageCounters {
     /// to it.
     capability_writer_unavailable: AtomicU64,
     capability_events_persisted: AtomicU64,
-    /// Account-reading history counters, one unit per observation (one
-    /// message, however many rows it carries). Kept apart from the request
+    /// Account-reading history counters, one unit per observation sent (one
+    /// message, however many rows it carries). A reading the sender holds back
+    /// because it could change nothing is not counted. Kept apart from the request
     /// and capability counters: history is best effort, and its loss must
     /// neither read as ledger loss nor suspend capability pre-flight.
     account_readings_enqueued: AtomicU64,
@@ -168,13 +169,14 @@ impl UsageCounters {
         self.account_readings_dropped_closed.load(Ordering::Relaxed)
     }
 
-    /// Account-reading observations whose rows all committed.
+    /// Account-reading observations the writer handled: stored, or found
+    /// already covered by their slot's rows.
     pub fn account_readings_persisted(&self) -> u64 {
         self.account_readings_persisted.load(Ordering::Relaxed)
     }
 
     /// Account-reading observations the writer dropped: no connection, or a
-    /// failed insert that rolled back every row of the observation.
+    /// failed write that rolled back every row of the observation.
     pub fn account_readings_write_errors(&self) -> u64 {
         self.account_readings_write_errors.load(Ordering::Relaxed)
     }
@@ -377,18 +379,24 @@ impl UsageHandle {
     ///
     /// Best effort: a full or closed channel drops the observation with its
     /// own counter and rate-limited WARN, and the caller's in-memory reading
-    /// stands either way. The writer commits the rows in one transaction, so
-    /// history never holds part of an observation.
-    pub fn try_send_account_readings(&self, rows: Vec<AccountReadingRow>) {
+    /// stands either way. The writer handles the rows in one transaction, so
+    /// history never holds part of an observation. Returns whether the
+    /// observation was queued.
+    pub fn try_send_account_readings(&self, rows: Vec<AccountReadingRow>) -> bool {
         match self.sender.try_send(WriterMessage::account_readings(rows)) {
-            Ok(()) => self.counters.incr_account_readings_enqueued(),
+            Ok(()) => {
+                self.counters.incr_account_readings_enqueued();
+                true
+            }
             Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
                 let prior = self.counters.incr_account_readings_dropped_full();
                 warn_account_readings_drop(prior, "full");
+                false
             }
             Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
                 let prior = self.counters.incr_account_readings_dropped_closed();
                 warn_account_readings_drop(prior, "closed");
+                false
             }
         }
     }

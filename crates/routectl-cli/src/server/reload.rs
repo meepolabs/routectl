@@ -88,7 +88,8 @@ pub(super) fn spawn_reload_pipeline(
     // Background seat drivers: the refresh and the usage poll. Only with a
     // credential store: without one no managed login can be read, so there is
     // nothing to refresh or poll. The poll's handle joins this set, so the
-    // usage-handle clone it holds is released before the writer drains.
+    // router it holds, and that router's usage-handle clones, are released
+    // before the writer drains.
     //
     // The router passed in was built by the provider factory, which installs
     // the configured Codex client identity; the poll reads that identity per
@@ -104,7 +105,6 @@ pub(super) fn spawn_reload_pipeline(
         )));
         handles.extend(spawn_usage_poll_driver(
             store,
-            &usage,
             &router_swap,
             &shutdown_rx,
             &daemon_meta,

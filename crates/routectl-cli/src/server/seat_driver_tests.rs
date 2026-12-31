@@ -1101,7 +1101,6 @@ async fn run_pipeline(wiring: PollWiring, baseline_handles: usize) -> PipelineRu
             .then(|| {
                 crate::server::usage_poll::spawn_usage_poll_driver(
                     &rig.store,
-                    &usage,
                     &rig.swap,
                     &shutdown_rx,
                     &meta,

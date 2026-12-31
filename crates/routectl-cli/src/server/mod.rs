@@ -30,6 +30,7 @@ mod probe_clear_ack;
 mod probe_driver;
 pub mod problems;
 pub mod purge_settlement;
+pub(crate) mod reading_history;
 mod reload;
 pub mod reload_failure;
 mod reload_shutdown;
@@ -294,6 +295,10 @@ mod beta_capability_restart_tests;
 #[cfg(test)]
 #[path = "address_change_tests.rs"]
 mod address_change_tests;
+
+#[cfg(test)]
+#[path = "reading_history_daemon_tests.rs"]
+mod reading_history_daemon_tests;
 
 #[cfg(test)]
 #[path = "wire_loss_daemon_tests.rs"]

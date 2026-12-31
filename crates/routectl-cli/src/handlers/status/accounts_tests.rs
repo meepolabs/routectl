@@ -714,14 +714,8 @@ async fn a_running_poll_marks_its_managed_logins_polled() {
         std::fs::set_permissions(&creds, std::fs::Permissions::from_mode(0o600)).expect("chmod");
     }
     let store = Arc::new(OAuthStore::open(&creds).await.expect("open the store"));
-    let (tx, _rx) = tokio::sync::mpsc::channel(1);
     let swap = Arc::new(ArcSwap::from_pointee(router_of(&every_kind())));
-    let job = UsagePollJob::new(
-        store,
-        routectl_usage::handle_over_channel(tx),
-        Arc::clone(&swap),
-    )
-    .expect("job");
+    let job = UsagePollJob::new(store, Arc::clone(&swap)).expect("job");
     let meta = DaemonMeta::for_test();
     assert!(meta.install_usage_poll_state(job.state()).is_ok());
     let state = state_over(swap, meta);
@@ -754,13 +748,7 @@ pub(super) async fn state_with_running_poll(swap: Arc<ArcSwap<Router>>) -> Arc<S
         std::fs::set_permissions(&creds, std::fs::Permissions::from_mode(0o600)).expect("chmod");
     }
     let store = Arc::new(OAuthStore::open(&creds).await.expect("open the store"));
-    let (tx, _rx) = tokio::sync::mpsc::channel(1);
-    let job = UsagePollJob::new(
-        store,
-        routectl_usage::handle_over_channel(tx),
-        Arc::clone(&swap),
-    )
-    .expect("job");
+    let job = UsagePollJob::new(store, Arc::clone(&swap)).expect("job");
     let meta = DaemonMeta::for_test();
     assert!(meta.install_usage_poll_state(job.state()).is_ok());
     state_over(swap, meta)
@@ -871,15 +859,17 @@ fn window_tokens_equal_the_history_tokens_of_the_same_reading() {
     }
     let accepted = routectl_router::AcceptedReading {
         observed_at: at_ms(1_000),
+        source: ReadingSource::Poll,
         windows: windows.clone(),
     };
 
     // Act
-    let history = crate::server::usage_poll::history_rows_for_tests("anthropic#a", &accepted);
-    let empty = crate::server::usage_poll::history_rows_for_tests(
+    let history = crate::server::reading_history::rows("anthropic#a", &accepted);
+    let empty = crate::server::reading_history::rows(
         "anthropic#a",
         &routectl_router::AcceptedReading {
             observed_at: at_ms(1_000),
+            source: ReadingSource::Poll,
             windows: Vec::new(),
         },
     );

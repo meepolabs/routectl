@@ -241,7 +241,14 @@ fn a_failing_row_rolls_back_its_observation_and_the_writer_keeps_draining() {
     let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
     let broken = vec![
         window_row(10, "acct-broken", short_window(0.5)),
-        window_row(10, "acct-broken", short_window(f64::NAN)),
+        window_row(
+            10,
+            "acct-broken",
+            AccountReadingWindow {
+                scope: Some("opus".to_string()),
+                ..short_window(f64::NAN)
+            },
+        ),
     ];
     let later = vec![window_row(20, "acct-later", short_window(0.5))];
 
@@ -358,7 +365,7 @@ fn startup_prune_drops_old_readings_and_keeps_in_window_ones() {
     .expect("epoch ms fits i64");
     {
         let db = crate::db::open(&path).expect("seed open");
-        insert_account_readings(
+        store_account_readings(
             db.conn(),
             &[
                 no_windows_row(now - 40 * DAY_MS, "acct-old"),

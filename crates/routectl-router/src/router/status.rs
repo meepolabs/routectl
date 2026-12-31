@@ -1,6 +1,7 @@
 //! Route-target status facade for the /status surface.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Instant;
 
 use routectl_auth::SecretRef;
@@ -213,8 +214,10 @@ impl Router {
     /// `generation` is no longer the account's current one;
     /// [`PolledUsageRejection::Body`] when `vendor`'s reducer refuses the
     /// body; [`PolledUsageRejection::Rejected`] when the meter refuses the
-    /// observation. Only the meter and its counters change: eligibility, the
-    /// breaker and every credential record are untouched.
+    /// observation. An accepted reading also goes to the installed
+    /// [`crate::ReadingRecorder`]. Nothing else changes but the meter and its
+    /// counters: eligibility, the breaker and every credential record are
+    /// untouched.
     pub fn observe_polled_usage(
         &self,
         account: &str,
@@ -230,7 +233,7 @@ impl Router {
         // The merge runs under the generation check's lock, so a re-login
         // cannot land between the check and the merge. Every dispatch
         // admission takes that lock, so a refusal is counted (and its WARN
-        // written) only after it is released.
+        // written) and an accepted reading recorded only after it is released.
         let outcome = self
             .under_current_generation(account, generation, || match &reduced {
                 Ok(explained) => self
@@ -247,14 +250,29 @@ impl Router {
             self.quota_store.record_rejection(&key, *reason);
         }
         if let Ok(explained) = &reduced {
+            if outcome.is_ok() {
+                self.quota_store
+                    .record_accepted(&key, &explained.observation);
+            }
             self.quota_store.record_skipped_members(&explained.skipped);
         }
         outcome
     }
 
+    /// Report every accepted meter reading, from response headers and the
+    /// usage poll alike, to `recorder`. Installed once, at boot: the
+    /// installation lives in the store [`Self::carry_over_quota_from`] shares,
+    /// so a reload keeps it.
+    #[must_use]
+    pub fn with_reading_recorder(self, recorder: Arc<dyn crate::ReadingRecorder>) -> Self {
+        self.quota_store.install_recorder(recorder);
+        self
+    }
+
     /// Forget every meter reading held for each of `accounts` (credential
     /// account keys), so a reading taken under a replaced login never
-    /// describes the login that replaced it. Only the meter changes.
+    /// describes the login that replaced it. The installed
+    /// [`crate::ReadingRecorder`] is told; its history stays.
     pub fn forget_account_readings<'a>(&self, accounts: impl IntoIterator<Item = &'a str>) {
         for account in accounts {
             self.quota_store
@@ -789,3 +807,7 @@ mod account_identity_tests;
 #[cfg(test)]
 #[path = "placement_status_tests.rs"]
 mod placement_status_tests;
+
+#[cfg(test)]
+#[path = "reading_recorder_tests.rs"]
+mod reading_recorder_tests;

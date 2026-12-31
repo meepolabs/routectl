@@ -7355,8 +7355,10 @@ is contacted and redirects are never followed.
   marks a seat unusable, opens a breaker or touches a credential, whatever the
   endpoint answers.
 - An accepted reading feeds [pace placement](#pace-placement-on-seat-pools)
-  exactly as a response header reading does, and is written to the usage
-  database's `account_readings` history. The poll's state and the meter are
+  exactly as a response header reading does. Accepted readings of both kinds
+  are kept in the usage database's `account_readings` history: for each
+  account and window, the highest reading of every 5 minutes, plus a second
+  one when the window reset within them. The poll's state and the meter are
   memory-only: after a restart every seat starts with no reading. A seat also
   starts again with no reading when the credentials file reloads with any
   change to its stored login record: a `routectl login` of another account, a
@@ -7527,9 +7529,12 @@ always present; times are epoch ms and durations ms.
     of whose seats has a login is listed with every seat `unread`; a birth
     there ranks on headroom and rotation alone. Reading the panel never
     changes a ranking, pin, rotation, rate limit, breaker probe or count.
-- `history`: the `account_readings` history writer's counts of accepted
-  readings, `enqueued`, `dropped_full`, `dropped_closed`, `persisted` and
-  `write_errors`.
+- `history`: the `account_readings` history writer's counts of the accepted
+  readings sent to it, from response headers and the poll: `enqueued`,
+  `dropped_full`, `dropped_closed`, `persisted` (stored, or already covered by
+  a stored reading) and `write_errors`. A reading no higher than the last one
+  sent for the same 5 minutes is not sent again, so the counts are below the
+  number of answered requests.
 - `poll_driver`: the usage poll driver's health: `running`,
   `last_sweep_ms`, `last_good_sweep_ms`, `sweeps`, `transient` and
   `definitive`, today the same values as `/status/health`

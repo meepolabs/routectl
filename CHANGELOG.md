@@ -145,6 +145,12 @@ standalone release tags; their changes are folded into the 0.4.0 and
   later. `/status/attention` gains the kind `model_not_loaded` (still schema 1). See "Needs-attention list on
   `/status/attention`" in `docs/CONFIGURATION.md`. Breaking for Rust users: `routectl_core::Error` gains
   `ModelNotLoaded`.
+- **Busy accounts now have a usage history.** routectl keeps earlier readings of each subscription account's usage limits
+  in its usage database. Until now only readings of the background usage poll were kept, and that poll skips an account
+  that is in use, so the busiest accounts had none. Readings from response headers are now kept too: for each account
+  and window, the highest reading of every 5 minutes, and a second one when the window reset within them. The database
+  format is unchanged. In `/status/accounts`, the `history` counts now cover both kinds. Breaking for Rust users:
+  `AcceptedReading` has a `source`, and `UsageHandle::try_send_account_readings` returns whether the reading was queued.
 
 ### Changed
 
