@@ -26,7 +26,7 @@ use syn::punctuated::Punctuated;
 use syn::{Attribute, Expr, ImplItem, Item, Meta, Token, TraitItem};
 
 /// Crates linked only as dev-dependencies; nothing in them ships.
-const DEV_ONLY_CRATES: &[&str] = &["routectl-testkit"];
+const DEV_ONLY_CRATES: &[&str] = &["routectl-testkit", "routectl-wiremock"];
 
 /// The workspace `crates/` directory.
 pub fn workspace_crates_dir() -> PathBuf {

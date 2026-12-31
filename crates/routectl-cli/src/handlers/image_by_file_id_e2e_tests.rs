@@ -159,10 +159,6 @@ async fn exchange_through(case: &Case, router: Router, server: &MockServer) -> E
         .iter()
         .map(|c| (c.reason.as_str(), c.reading.count))
         .collect();
-    // A refused exchange never waits on I/O, so a loop of them can spend the
-    // task's whole tokio budget in one poll. Dropping a `MockServer` then
-    // blocks this thread on a lock only this thread's scheduler could wake.
-    tokio::task::yield_now().await;
     Exchange {
         status,
         client: String::from_utf8_lossy(&client).into_owned(),

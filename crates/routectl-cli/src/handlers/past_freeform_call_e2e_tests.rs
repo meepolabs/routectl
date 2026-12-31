@@ -266,9 +266,6 @@ pub(super) struct Gateway {
 
 impl Gateway {
     pub(super) async fn new(chain: &[(Target, Answer)], stream: bool) -> Self {
-        // A refused request never waits on IO, so a long table would spend the
-        // task's cooperative budget, and a stub's drop then blocks forever.
-        tokio::task::yield_now().await;
         let mut text = format!("version = {CURRENT_CONFIG_VERSION}\n\n");
         let mut names = Vec::new();
         let mut upstreams = Vec::new();

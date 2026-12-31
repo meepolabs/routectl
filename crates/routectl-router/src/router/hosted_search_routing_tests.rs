@@ -246,10 +246,6 @@ impl Chain {
         extra: &str,
     ) -> Self {
         use std::fmt::Write as _;
-        // Dropping a `MockServer` blocks on a tokio lock, which never resolves
-        // once the task has spent its cooperative budget. A refused row makes
-        // no real wait, so a long table must yield between rows.
-        tokio::task::yield_now().await;
         let mut toml_text = String::from(
             "[retry]\nmax_attempts = 1\ninitial_backoff_ms = 0\njitter_ms = 0\n\
              [capability]\nenabled = true\n",

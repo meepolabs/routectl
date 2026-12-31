@@ -11794,6 +11794,12 @@ Dev-dependency crate: shared test doubles and harnesses every other crate's
   `in_child_with_cookie_override`, which runs a test body in a child whose
   `ROUTECTL_COOKIE_FILE` names a scratch path; unix only
 
+## routectl-wiremock
+
+- `src/lib.rs` -- the `wiremock` every suite imports: `MockServer` and
+  `MockServerBuilder` around the published ones, plus its re-exports;
+  dev-only
+
 ## scripts/ -- the capture container path and fixture promotion
 
 Shell, not Rust, and scoped: this section covers the container way to run a

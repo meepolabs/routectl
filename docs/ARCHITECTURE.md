@@ -86,6 +86,10 @@ for TOML configuration see [CONFIGURATION.md](CONFIGURATION.md).
   redirect regression test drives); depended on by the other crates'
   test targets only, never by shipped code.
 
+- `crates/routectl-wiremock/` -- dev-only; the workspace dependency named
+  `wiremock` points here. Re-exports the published crate with its own
+  `MockServer`, whose drop cannot block on a spent tokio budget.
+
 ## Hub-and-spoke contract
 
 routectl is a translation pipe with three ingress dialects (OpenAI

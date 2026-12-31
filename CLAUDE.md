@@ -8,7 +8,7 @@ This file is a slim
 runbook for contributors (humans and autonomous agents). Read it
 once; jump to the doc that matches your task.
 
-## The 7 crates at a glance
+## The 8 crates at a glance
 
 - `routectl-core` -- canonical wire types (`ChatRequest`,
   `ChatResponse`, `ChatChunk`, `Message`, `ReasoningDetail`) and
@@ -40,6 +40,9 @@ once; jump to the doc that matches your task.
   and the query layer backing `routectl usage`
 - `routectl-testkit` -- dev-only shared test doubles (tracing
   capture); test-target dependency only, never shipped code
+- `routectl-wiremock` -- the `wiremock` every suite imports: the published
+  crate with a mock server safe to drop at any point of a tokio task;
+  dev-only, never shipped code
 
 For per-file detail see [docs/CODEMAP.md](docs/CODEMAP.md). For
 module-level architecture and the hub-and-spoke design see

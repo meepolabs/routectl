@@ -8,6 +8,7 @@ members = [
     "crates/routectl-cli",
     "crates/routectl-usage",
     "crates/routectl-testkit",
+    "crates/routectl-wiremock",
 ]
 
 [workspace.package]
@@ -149,7 +150,9 @@ http-body-util = { version = "0.1" }
 http-body = { version = "1" }
 
 # Test deps (used in dev-dependencies of individual crates)
-wiremock = "0.6"
+# The workspace's own package under the published crate's name: a mock server
+# that can be dropped at any point of a tokio task.
+wiremock = { package = "routectl-wiremock", path = "crates/routectl-wiremock" }
 insta = { version = "1", features = ["yaml", "json"] }
 tokio-test = "0.4"
 # Micro-benchmark harness (perf benches only, dev-dependency). Default
@@ -223,7 +226,7 @@ panic = "unwind"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
-# All 6 workspace crates are internal (publish = false). The CI gate runs
+# All workspace crates are internal (publish = false). The CI gate runs
 # `-D warnings`, which promotes every warn to an error -- so
 # missing_debug_implementations cannot sit at "warn" without failing the gate
 # on ~285 private struct fields / variants. Enforcing full Debug coverage

@@ -1,0 +1,18 @@
+[package]
+name = "routectl-wiremock"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "wiremock for routectl's test suites, with a mock server that can be dropped at any point of a tokio task."
+
+[dependencies]
+tokio.workspace = true
+# The one direct dependency on the published crate: the workspace gives the
+# name `wiremock` to this package.
+upstream = { package = "wiremock", version = "0.6" }
+
+[lints]
+workspace = true

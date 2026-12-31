@@ -83,6 +83,7 @@ One baseline per library crate:
 - `routectl-auth.txt`
 - `routectl-usage.txt`
 - `routectl-testkit.txt`
+- `routectl-wiremock.txt`
 
 `routectl-cli` is **exempt**: it is a bin crate with no public library
 surface, so it has no baseline.

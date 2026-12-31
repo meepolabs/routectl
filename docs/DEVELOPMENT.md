@@ -119,11 +119,12 @@ multi-minute measurement rows and the private-corpus diagnostics under
 check does not pass those flags, so that half rests on where the live
 tests live, not on a network observation.
 
-The workspace has seven crates: `routectl-core`, `routectl-auth`,
+The workspace has eight crates: `routectl-core`, `routectl-auth`,
 `routectl-providers`, `routectl-router`, `routectl-usage` (SQLite
 per-request usage accounting + the `routectl usage` CLI subcommand),
-`routectl-cli`, and `routectl-testkit` (dev-only shared test
-doubles). All seven are covered by the `--workspace` test
+`routectl-cli`, `routectl-testkit` (dev-only shared test
+doubles), and `routectl-wiremock` (dev-only; the `wiremock` the
+suites import). All eight are covered by the `--workspace` test
 commands above.
 
 The live matrix is slow (~30s) and costs cents per run. Use it as a

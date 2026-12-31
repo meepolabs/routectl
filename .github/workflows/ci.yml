@@ -109,6 +109,8 @@ jobs:
             args: -p routectl-usage
           - name: testkit (default features)
             args: -p routectl-testkit
+          - name: wiremock (default features)
+            args: -p routectl-wiremock
           - name: cli (default features)
             args: -p routectl-cli
           - name: router (default features)
