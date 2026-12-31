@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use axum::extract::State;
@@ -27,8 +27,12 @@ use super::observation_reconcile_daemon_tests::Daemon;
 use super::router_build::build_router_from_config;
 use super::test_support::isolate_usage_db;
 
-const WAIT: Duration = Duration::from_secs(20);
-const DEADLINE_MS: u64 = 300;
+/// How long a test that hangs goes on.
+const WAIT: Duration = Duration::from_mins(2);
+/// The attempt deadline of the tests that let it pass. They run on tokio's
+/// paused clock, which [`hold_clock`] keeps from moving by itself, so a slow
+/// machine does not use the deadline up.
+const DEADLINE: Duration = Duration::from_millis(300);
 
 /// What the upstream answers the tokens of one login.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,9 +50,9 @@ enum Renewal {
     Answers(ScriptedRefresh),
     /// Issues a new token that cannot be written to the credentials file.
     IsNotSaved,
-    /// Issues a new token once it is let go.
+    /// Issues a new token. The first call is answered once it is let go.
     Hangs,
-    /// Finally refuses the login once it is let go.
+    /// Finally refuses the login. The first call is answered once it is let go.
     HangsAndRefuses,
 }
 
@@ -86,28 +90,30 @@ struct World {
 impl TokenEndpoint for World {
     async fn answer(&self, refresh_token: &str) -> ScriptedRefresh {
         let login = refresh_token.strip_prefix("rt-").expect("a refresh token");
-        *self
-            .calls
-            .lock()
-            .unwrap()
-            .entry(login.to_string())
-            .or_default() += 1;
+        let is_first = {
+            let mut calls = self.calls.lock().unwrap();
+            let count = calls.entry(login.to_string()).or_default();
+            *count += 1;
+            *count == 1
+        };
+        let hangs = matches!(
+            self.renewal[login],
+            Renewal::Hangs | Renewal::HangsAndRefuses
+        );
+        if hangs && is_first {
+            self.let_go.notified().await;
+        }
         let minted = || ScriptedRefresh::MintPair {
             access: format!("{login}-1"),
             refresh: format!("rt-{login}"),
             expires_in: Some(3600),
         };
         match &self.renewal[login] {
-            Renewal::Answers(ScriptedRefresh::Mint(_)) | Renewal::IsNotSaved => minted(),
-            Renewal::Answers(answer) => answer.clone(),
-            Renewal::Hangs => {
-                self.let_go.notified().await;
+            Renewal::Answers(ScriptedRefresh::Mint(_)) | Renewal::IsNotSaved | Renewal::Hangs => {
                 minted()
             }
-            Renewal::HangsAndRefuses => {
-                self.let_go.notified().await;
-                ScriptedRefresh::RefreshExpired
-            }
+            Renewal::Answers(answer) => answer.clone(),
+            Renewal::HangsAndRefuses => ScriptedRefresh::RefreshExpired,
         }
     }
 }
@@ -120,9 +126,26 @@ impl World {
             .contains(token)
         {
             assert!(Instant::now() < deadline, "{token} was never stored");
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            pause().await;
         }
     }
+}
+
+/// A moment of real time, also while tokio's clock is paused.
+async fn pause() {
+    let moment = || std::thread::sleep(Duration::from_millis(2));
+    tokio::task::spawn_blocking(moment).await.unwrap();
+}
+
+/// Keep tokio's paused clock where it is until the sender is dropped. Tokio
+/// takes a runtime that only waits for a socket as idle and would move the
+/// clock to the next timer, past an answer already on its way; it never does
+/// while a blocking task runs. A test that hangs gets its clock back after a
+/// while, and its own timeout then ends it.
+fn hold_clock() -> mpsc::Sender<()> {
+    let (hold, released) = mpsc::channel::<()>();
+    tokio::task::spawn_blocking(move || released.recv_timeout(WAIT * 2));
+    hold
 }
 
 async fn answer(
@@ -187,11 +210,14 @@ async fn answer(
 
 /// Model `pooled` on a pool of logins a and b, `a1` and `a2` on login a, `b1`
 /// on login b, and the chains `pair` and `back` over them.
-fn config_text(server: &str) -> String {
-    let mut text = format!(
-        "version = {CURRENT_CONFIG_VERSION}\n[retry]\nmax_attempts = 1\njitter_ms = 0\n\
-         request_timeout_ms = {DEADLINE_MS}\nstream_first_byte_timeout_ms = {DEADLINE_MS}\n"
-    );
+fn config_text(server: &str, deadline: Option<Duration>) -> String {
+    let mut text =
+        format!("version = {CURRENT_CONFIG_VERSION}\n[retry]\nmax_attempts = 1\njitter_ms = 0\n");
+    if let Some(ms) = deadline.map(|deadline| deadline.as_millis()) {
+        text.push_str(&format!(
+            "request_timeout_ms = {ms}\nstream_first_byte_timeout_ms = {ms}\n"
+        ));
+    }
     for login in ["a", "b"] {
         text.push_str(&format!(
             "[providers.{login}]\nformat = \"anthropic-messages\"\nbase_url = \"{server}\"\n\
@@ -243,6 +269,8 @@ struct Case {
     renewal_a: Renewal,
     b: Upstream,
     renewal_b: Renewal,
+    /// How long an attempt may take, if not the minutes of the default.
+    deadline: Option<Duration>,
 }
 
 impl Case {
@@ -254,6 +282,15 @@ impl Case {
             renewal_a,
             b: Upstream::Serves,
             renewal_b: Renewal::Answers(ScriptedRefresh::Transient),
+            deadline: None,
+        }
+    }
+
+    /// [`Self::rejected`] for a request that waits until its deadline.
+    fn left_waiting(renewal_a: Renewal) -> Self {
+        Self {
+            deadline: Some(DEADLINE),
+            ..Self::rejected(renewal_a)
         }
     }
 }
@@ -261,8 +298,10 @@ impl Case {
 struct Rig {
     world: Arc<World>,
     router: Router,
+    store: Arc<OAuthStore>,
     config: Arc<Config>,
     server: tokio::task::JoinHandle<()>,
+    _clock: mpsc::Sender<()>,
     _dir: tempfile::TempDir,
     _usage_dir: tempfile::TempDir,
 }
@@ -299,7 +338,8 @@ impl Rig {
             .await
             .unwrap();
         let store = Arc::new(store);
-        let mut config = routectl_router::parse_config(&config_text(&address)).unwrap();
+        let mut config =
+            routectl_router::parse_config(&config_text(&address, case.deadline)).unwrap();
         let usage_dir = isolate_usage_db(&mut config);
         let config = Arc::new(config);
         let router = build_router_from_config(config.clone(), store.clone())
@@ -308,6 +348,8 @@ impl Rig {
         write_logins(&creds, case.left_a);
         store.reload_from_disk().await.unwrap();
         store.require_request_record_for_tests();
+        // The pause after a failed renewal lasts however slow the machine is.
+        store.set_cooldown_clock_for_tests(unix_now());
         if is_unsaved {
             // The lock file of a write cannot be opened.
             std::fs::create_dir(creds.with_file_name("credentials.json.lock")).unwrap();
@@ -315,8 +357,10 @@ impl Rig {
         Self {
             world,
             router,
+            store,
             config,
             server,
+            _clock: hold_clock(),
             _dir: dir,
             _usage_dir: usage_dir,
         }
@@ -347,6 +391,49 @@ impl Rig {
                 let chunks = self.router.stream(request).await?;
                 chunks.try_for_each(|_| async { Ok(()) }).await
             }
+        }
+    }
+
+    async fn await_token_call(&self) {
+        let deadline = Instant::now() + WAIT;
+        while self.calls() == [0, 0] {
+            assert!(Instant::now() < deadline, "no token call was made");
+            pause().await;
+        }
+    }
+
+    /// The deadline of a request passes while it waits for the renewal.
+    async fn pass_deadline(&self) {
+        self.await_token_call().await;
+        tokio::time::advance(DEADLINE).await;
+    }
+
+    /// The answers to `requests`, each of which waits until its deadline. The
+    /// clock goes on until the last answer, since each wait starts at its own
+    /// time.
+    async fn outwait<T>(&self, requests: impl Future<Output = T>) -> T {
+        let deadlines = async {
+            self.await_token_call().await;
+            let end = Instant::now() + WAIT;
+            loop {
+                assert!(Instant::now() < end, "the requests never ended");
+                tokio::time::advance(Duration::from_millis(1)).await;
+            }
+        };
+        tokio::select! {
+            biased;
+            answers = requests => answers,
+            () = deadlines => unreachable!("the clock moves until the answers are in"),
+        }
+    }
+
+    /// Let the hanging token call go and wait until its refusal is noted.
+    async fn refuse(&self) {
+        self.world.let_go.notify_one();
+        let deadline = Instant::now() + WAIT;
+        while self.store.renewal_failures().is_empty() {
+            assert!(Instant::now() < deadline, "the refusal was never noted");
+            pause().await;
         }
     }
 
@@ -503,14 +590,15 @@ async fn two_rejected_logins_cost_one_token_call_each() {
 
 /// The token call hangs. The wait ends at the deadline and login b serves; the
 /// renewal goes on, and the next request is served with the new token.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_hanging_renewal_is_left_at_the_deadline_and_finished_for_the_next_request() {
     for surface in SURFACES {
         // Arrange
-        let rig = Rig::new(Case::rejected(Renewal::Hangs)).await;
+        let rig = Rig::new(Case::left_waiting(Renewal::Hangs)).await;
 
         // Act
-        let left = tokio::time::timeout(WAIT, rig.send("pooled", surface)).await;
+        let request = tokio::time::timeout(WAIT, rig.send("pooled", surface));
+        let (left, ()) = tokio::join!(request, rig.pass_deadline());
         let untouched = rig.is_untouched();
         rig.world.let_go.notify_one();
         rig.world.await_saved("a-1").await;
@@ -530,7 +618,7 @@ async fn a_hanging_renewal_is_left_at_the_deadline_and_finished_for_the_next_req
 /// aside, as they do when they hear the refusal themselves: a rejected login is
 /// marked, one that was only due is paused. They use the login's second model,
 /// because the deadline of an attempt that renews first counts at the breaker.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_final_refusal_after_the_deadline_sets_the_login_aside_without_a_second_call() {
     for surface in SURFACES {
         for left_a in [3600, 240, 5] {
@@ -538,7 +626,7 @@ async fn a_final_refusal_after_the_deadline_sets_the_login_aside_without_a_secon
                 // Arrange
                 let rig = Rig::new(Case {
                     left_a,
-                    ..Case::rejected(Renewal::HangsAndRefuses)
+                    ..Case::left_waiting(Renewal::HangsAndRefuses)
                 })
                 .await;
                 let send = |model| (0..parallel).map(move |_| model);
@@ -547,9 +635,8 @@ async fn a_final_refusal_after_the_deadline_sets_the_login_aside_without_a_secon
                 };
 
                 // Act
-                let left = together("a1").await;
-                rig.world.let_go.notify_one();
-                tokio::time::sleep(Duration::from_millis(50)).await;
+                let left = rig.outwait(together("a1")).await;
+                rig.refuse().await;
                 for _ in 0..in_turn {
                     together("a2").await;
                 }
@@ -566,7 +653,7 @@ async fn a_final_refusal_after_the_deadline_sets_the_login_aside_without_a_secon
 
 /// A probe never sets a login aside, so it gets the refusal nobody heard
 /// without a call and leaves it to the next ordinary request.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_probe_leaves_a_final_refusal_nobody_heard_to_the_next_request() {
     for surface in SURFACES {
         for left_a in [3600, 240] {
@@ -574,17 +661,22 @@ async fn a_probe_leaves_a_final_refusal_nobody_heard_to_the_next_request() {
                 // Arrange
                 let rig = Rig::new(Case {
                     left_a,
-                    ..Case::rejected(Renewal::HangsAndRefuses)
+                    ..Case::left_waiting(Renewal::HangsAndRefuses)
                 })
                 .await;
 
                 // Act
                 let mut seen = Vec::new();
-                for _ in 0..3 {
-                    let left = rig.send("a1", surface).await;
+                for round in 0..3 {
+                    let request = rig.send("a1", surface);
+                    let left = if round == 0 {
+                        let left = rig.outwait(request).await;
+                        rig.refuse().await;
+                        left
+                    } else {
+                        request.await
+                    };
                     assert!(left.is_err(), "{surface:?}: {left:?}");
-                    rig.world.let_go.notify_one();
-                    tokio::time::sleep(Duration::from_millis(50)).await;
                     for _ in 0..probes {
                         let probe = rig.send_probe("a2", surface).await;
                         assert!(probe.is_err(), "{surface:?}: {probe:?}");
@@ -671,19 +763,20 @@ async fn the_walk_on_line_of_a_failed_save_holds_no_path() {
 
 /// The renewal the request no longer waited for ends while login b answers, so
 /// login a serves when the chain comes back to it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_renewal_that_ends_during_the_walk_serves_when_the_chain_comes_back() {
     for surface in [Surface::Whole, Surface::Streamed] {
         // Arrange
         let rig = Rig::new(Case {
             b: Upstream::Fails(503),
-            ..Case::rejected(Renewal::Hangs)
+            ..Case::left_waiting(Renewal::Hangs)
         })
         .await;
         rig.world.b_lets_go.store(true, Ordering::SeqCst);
 
         // Act
-        let answer = tokio::time::timeout(WAIT, rig.send("back", surface)).await;
+        let request = tokio::time::timeout(WAIT, rig.send("back", surface));
+        let (answer, ()) = tokio::join!(request, rig.pass_deadline());
 
         // Assert
         assert!(matches!(answer, Ok(Ok(()))), "{surface:?}: {answer:?}");
@@ -695,7 +788,7 @@ async fn a_renewal_that_ends_during_the_walk_serves_when_the_chain_comes_back() 
 /// Login a is renewed, and its new token waits for the credentials file, which
 /// another process keeps locked. The request waits as long as an attempt may
 /// take and goes on to login b; the token is saved once the file is free.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_login_that_waits_for_the_locked_file_leaves_the_request_to_the_next_at_the_deadline() {
     for surface in SURFACES {
         for (left_a, sent) in [(5, &["b-0", "a-1"][..]), (3600, &["a-0", "b-0", "a-1"])] {
@@ -703,7 +796,7 @@ async fn a_login_that_waits_for_the_locked_file_leaves_the_request_to_the_next_a
             let mints = Renewal::Answers(ScriptedRefresh::Mint(String::new()));
             let rig = Rig::new(Case {
                 left_a,
-                ..Case::rejected(mints)
+                ..Case::left_waiting(mints)
             })
             .await;
             let lock_path = rig.world.creds.with_file_name("credentials.json.lock");
@@ -711,9 +804,20 @@ async fn a_login_that_waits_for_the_locked_file_leaves_the_request_to_the_next_a
             lock.lock().unwrap();
 
             // Act
-            let started = Instant::now();
-            let left = tokio::time::timeout(WAIT, rig.send("pooled", surface)).await;
-            let waited = started.elapsed();
+            let request = tokio::time::timeout(WAIT, rig.send("pooled", surface));
+            let deadline = async {
+                let last = Duration::from_millis(1);
+                rig.await_token_call().await;
+                tokio::time::advance(DEADLINE.saturating_sub(last)).await;
+                // Far more turns than the way to login b takes.
+                for _ in 0..1000 {
+                    tokio::task::yield_now().await;
+                }
+                let early = rig.sent();
+                tokio::time::advance(last).await;
+                early
+            };
+            let (left, early) = tokio::join!(request, deadline);
             let untouched = rig.is_untouched();
             drop(lock);
             rig.world.await_saved("a-1").await;
@@ -721,11 +825,8 @@ async fn a_login_that_waits_for_the_locked_file_leaves_the_request_to_the_next_a
 
             // Assert
             let case = format!("{surface:?}, {left_a} s left");
+            assert!(!early.contains(&"b-0".to_string()), "{case}: {early:?}");
             assert!(matches!(left, Ok(Ok(()))), "{case}: {left:?}");
-            assert!(
-                waited >= Duration::from_millis(DEADLINE_MS),
-                "{case}: {waited:?}"
-            );
             assert!(untouched, "{case}");
             assert!(next.is_ok(), "{case}: {next:?}");
             assert_eq!(rig.sent(), sent, "{case}");
@@ -743,14 +844,9 @@ async fn a_client_that_leaves_during_the_wait_loses_nothing_for_the_next_one() {
         let rig = Rig::new(Case::rejected(Renewal::Hangs)).await;
 
         // Act
-        let leaves = async {
-            while rig.calls() == [0, 0] {
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
-        };
         tokio::select! {
             answer = rig.send("pooled", surface) => panic!("{surface:?}: {answer:?}"),
-            () = leaves => {}
+            () = rig.await_token_call() => {}
         }
         rig.world.let_go.notify_one();
         rig.world.await_saved("a-1").await;
