@@ -143,7 +143,13 @@ pub(crate) fn admit_capability_boundary(
             // Unreachable while the revision stamps are frozen: no reload moves
             // the boundary. Not a model for seed-clear handling; the boot
             // restatement carries seed-clear markers.
-            let batch = boundary_batch(&owned, &[], now_ms, catalog_version, overlay_revision);
+            let batch = boundary_batch(
+                &owned,
+                &[],
+                (std::time::Instant::now(), now_ms),
+                catalog_version,
+                overlay_revision,
+            );
             // Admission only -- non-blocking, so no lock is held across I/O. The
             // registry installs the pending generation itself, inside this same
             // ordered acquisition, when the admission below reports success.
@@ -212,16 +218,16 @@ pub(crate) fn admit_capability_boundary(
 /// that entry.
 ///
 /// The single owner of how a surviving verdict is re-appended past a new
-/// boundary, for every caller that moves one. `now_ms` is the wall-clock
-/// instant the batch is built at; each restated row is stamped from its
-/// entry's own age relative to it, and with the provider kind the entry
-/// recorded. A survivor's `value` is persisted in the same encoding the live
+/// boundary, for every caller that moves one. `now` and `now_ms` are one
+/// present on the two clocks, `now` on the clock the survivors' instants are
+/// on; each restated row is stamped from its entry's own age at that present,
+/// and with the provider kind the entry recorded. A survivor's `value` is persisted in the same encoding the live
 /// write uses; the caller fills it only for a field verdict whose repair row
 /// writes one, so every other row restates with no token.
 pub(crate) fn boundary_batch(
     survivors: &[RecordedLearnedEntry],
     seed_clears: &[SeedClearMarker],
-    now_ms: i64,
+    (now, now_ms): (std::time::Instant, i64),
     catalog_version: u32,
     overlay_revision: u64,
 ) -> Vec<CapabilityEvent> {
@@ -299,7 +305,8 @@ pub(crate) fn boundary_batch(
                 // Stamped from the entry's own age, not from this reload: a
                 // restatement must not reset the decay clock.
                 ts: now_ms.saturating_sub(
-                    i64::try_from(observed.elapsed().as_millis()).unwrap_or(i64::MAX),
+                    i64::try_from(now.saturating_duration_since(observed).as_millis())
+                        .unwrap_or(i64::MAX),
                 ),
                 lane_key: survivor.state_key.clone(),
                 capability: survivor.feature_key.clone(),

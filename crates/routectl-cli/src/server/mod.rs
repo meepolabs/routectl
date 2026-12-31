@@ -273,11 +273,15 @@ mod learning_disable_confirmation_tests;
 
 #[cfg(all(test, target_os = "linux"))]
 #[path = "held_clock_tests.rs"]
-mod held_clock;
+pub(crate) mod held_clock;
 
 #[cfg(all(test, target_os = "linux"))]
 #[path = "recheck_restart_tests.rs"]
 mod recheck_restart_tests;
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "ledger_times_tests.rs"]
+mod ledger_times_tests;
 
 #[cfg(all(test, target_os = "linux"))]
 #[path = "request_limit_tests.rs"]

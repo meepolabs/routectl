@@ -1501,3 +1501,52 @@ fn the_withheld_set_equals_the_display_resolution_of_the_same_inputs() {
         );
     }
 }
+
+/// A replayed refusal of a seeded flag reads the same whether or not the clock
+/// can hold its time: an expired one is re-probed past the seed, and one
+/// inferred signal leaves the flag to the seed.
+#[test]
+fn an_expired_seeded_refusal_reads_the_same_when_the_clock_began_after_it() {
+    let aged = Instant::now()
+        .checked_sub(std::time::Duration::from_hours(1000))
+        .expect("the clock reaches back this far");
+    for (tier, want_withheld, want_admissions) in [
+        (SignalTier::SelfIdentifying, 0, 1),
+        (SignalTier::Inferred, 1, 0),
+    ] {
+        for lead in [std::time::Duration::ZERO, std::time::Duration::MAX] {
+            let router = router(&capability(true));
+            let target = target_on(&router, "bed");
+            router.learned_capabilities.observe(
+                crate::learned_capability::LearnKey {
+                    state_key: &lane_of(&target),
+                    feature_key_raw: &key("fx-seed-only"),
+                    provider_kind: BEDROCK,
+                },
+                crate::learned_capability::NegativeEvidence {
+                    tier,
+                    phase: FailurePhase::F1,
+                    source: EvidenceSource::Live,
+                    evidence_class: None,
+                },
+                aged,
+            );
+            router.learned_capabilities.settle_replayed_times(lead);
+            let mut admissions = Vec::new();
+
+            let out = router.withheld_betas_for_target(
+                &target,
+                &betas(&["fx-seed-only"]),
+                ProbeClaim::Claim,
+                &mut admissions,
+                Instant::now(),
+            );
+
+            assert_eq!(
+                (out.len(), admissions.len()),
+                (want_withheld, want_admissions),
+                "{tier:?}, lead {lead:?}",
+            );
+        }
+    }
+}

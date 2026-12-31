@@ -13,8 +13,7 @@ use routectl_router::{
     BetaSeedScope, CapabilityEventRow, CapabilityRebuildSummary, Config, EffectiveView,
     FROZEN_CATALOG_VERSION, FROZEN_OVERLAY_REVISION, FillSource, LearnedCapabilityRegistry,
     LearnedFills, LearnedLaneProjection, LearnedRefusalAnswers, MatrixReplaySummary, ModelCell,
-    ProviderEntry, ReplayTombstone, StateKey, derive_effective_view,
-    rebuild_capabilities_with_values,
+    ProviderEntry, StateKey, derive_effective_view, rebuild_capabilities_with_values,
 };
 
 use crate::commands::parse_error_redaction::redact_config_load_error;
@@ -391,7 +390,7 @@ pub(super) fn gather_capability_matrix(
                 &config.providers,
             );
             match reader.try_read_events() {
-                Ok(rows) => replay_matrix_slice(config, &reader, tombstone, rows, beta_seed),
+                Ok(rows) => replay_matrix_slice(config, &reader, rows, beta_seed),
                 Err(failure) => CapabilityMatrixSource::Unavailable(failure.as_str()),
             }
         }
@@ -414,11 +413,10 @@ pub(super) fn gather_capability_matrix(
 fn replay_matrix_slice(
     config: &Config,
     reader: &LedgerCapabilityReader,
-    tombstone: ReplayTombstone,
     rows: Vec<CapabilityEventRow>,
     beta_seed: BetaSeedScope,
 ) -> CapabilityMatrixSource {
-    let slice = SliceReader::new(tombstone, rows);
+    let slice = SliceReader::new(reader, rows);
     let registry = LearnedCapabilityRegistry::from_capability_config(&config.capability);
     registry.set_seed_scope(beta_seed);
     let (summary, values) = rebuild_capabilities_with_values(&slice, &registry, &config.providers);

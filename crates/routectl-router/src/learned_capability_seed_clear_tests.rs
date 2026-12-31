@@ -508,3 +508,15 @@ fn a_finalizing_seed_lift_never_exposes_its_marker_while_the_lease_is_held() {
         "once the marker is visible a rejected send's negative lands",
     );
 }
+
+#[test]
+fn a_marker_outlives_a_replayed_entry_dropped_as_expired() {
+    let reg = registry();
+    let _ = reg.replay_cleared(LANE, &beta("fx-a"), KIND);
+    learn(&reg, &beta("fx-kept"), SignalTier::Inferred, Instant::now());
+
+    reg.settle_replayed_times(Duration::MAX);
+
+    assert!(reg.snapshot().is_empty(), "the pending signal is dropped");
+    assert!(reg.seed_cleared(LANE, &beta("fx-a"), KIND));
+}

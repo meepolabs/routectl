@@ -787,6 +787,10 @@ standalone release tags; their changes are folded into the 0.4.0 and
   later requests of Responses clients to that account lost all their encrypted reasoning, the account's own included.
   The price is one refused call per turn as long as the conversation holds the other account's reasoning. A refusal an
   earlier version remembered still applies until it expires (`decay_hours`, 48 by default).
+- **On Windows, a learned restriction keeps its deadline when the machine restarts.** What routectl had learned before
+  the machine's last start was read as learned just now, so a restriction got a full new `decay_hours` at each start of
+  routectl, and one refused again on a recheck lost its longer wait. A restriction still in force now keeps its
+  deadline, and one that expired before the machine started counts as expired. Linux and macOS were not affected.
 - **Every Claude Code request on a Claude login begins with an identity line.** Claude accepts the line only as a block
   of its own at the start of `system`. Unless the first `system` block, or the whole `system` string, is exactly one of
   the three lines Claude Code uses, routectl adds "You are Claude Code, Anthropic's official CLI for Claude." as the

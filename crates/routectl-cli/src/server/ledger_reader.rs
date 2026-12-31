@@ -28,9 +28,13 @@
 //! `event_instant = now - (now_ms - event_ms)`, with the age clamped to zero
 //! so a future-dated row lands at `now` (never underflowing the duration). An
 //! event older than its decay window maps to a far-past instant and so to an
-//! already-expired entry. `checked_sub` guards the one platform where an age
-//! beyond the monotonic origin is unrepresentable, degrading that row to
-//! `now` rather than panicking.
+//! already-expired entry.
+//!
+//! Where an [`Instant`] cannot be earlier than the machine's start, `now` is
+//! taken ahead of the process's clock by the time since the epoch, so every
+//! row keeps its age and its order. `LedgerCapabilityReader::clock_lead` is
+//! that distance, and zero everywhere else. A row from before the epoch then
+//! maps to the epoch.
 //!
 //! # Address
 //!
@@ -177,6 +181,7 @@ pub(crate) struct LedgerCapabilityReader {
     addresses: BTreeMap<String, String>,
     now: Instant,
     now_ms: i64,
+    clock_lead: Duration,
     loaded_rows: AtomicUsize,
 }
 
@@ -186,19 +191,22 @@ impl LedgerCapabilityReader {
         tombstone: ReplayTombstone,
         providers: &BTreeMap<String, ProviderEntry>,
     ) -> Self {
+        let (now, now_ms) = (Instant::now(), epoch_ms_now());
+        let clock_lead = lead_to_epoch(now, now_ms);
         Self {
             db_path,
             tombstone,
             addresses: address_digests(providers),
-            now: Instant::now(),
-            now_ms: epoch_ms_now(),
+            now: now + clock_lead,
+            now_ms,
+            clock_lead,
             loaded_rows: AtomicUsize::new(0),
         }
     }
 
     /// The single `Instant` anchor every mapped row was taken against. A
     /// consumer deriving cell ages MUST use this same anchor so one skew-free
-    /// basis covers the whole snapshot.
+    /// basis covers the whole snapshot: it can run ahead of `Instant::now`.
     pub(crate) const fn now(&self) -> Instant {
         self.now
     }
@@ -265,6 +273,10 @@ impl CapabilityLedgerReader for LedgerCapabilityReader {
             );
             Vec::new()
         })
+    }
+
+    fn clock_lead(&self) -> Duration {
+        self.clock_lead
     }
 }
 
@@ -338,11 +350,17 @@ impl ReadFailure {
 pub(crate) struct SliceReader {
     tombstone: ReplayTombstone,
     rows: Vec<ReplayRow>,
+    clock_lead: Duration,
 }
 
 impl SliceReader {
-    pub(crate) const fn new(tombstone: ReplayTombstone, rows: Vec<ReplayRow>) -> Self {
-        Self { tombstone, rows }
+    /// `rows` as `reader` read them.
+    pub(crate) const fn new(reader: &LedgerCapabilityReader, rows: Vec<ReplayRow>) -> Self {
+        Self {
+            tombstone: reader.tombstone,
+            rows,
+            clock_lead: reader.clock_lead,
+        }
     }
 }
 
@@ -354,18 +372,36 @@ impl CapabilityLedgerReader for SliceReader {
     fn read_events(&self) -> Vec<ReplayRow> {
         self.rows.clone()
     }
+
+    fn clock_lead(&self) -> Duration {
+        self.clock_lead
+    }
 }
 
 /// Map an epoch-millisecond event timestamp onto the monotonic clock relative
 /// to `now`. The age is clamped to zero (a future-dated row lands at `now`,
 /// never underflowing the duration); an older event maps into the past (an
-/// already-expired entry). `checked_sub` degrades an age beyond the monotonic
-/// origin to `now` rather than panicking on platforms where it is
-/// unrepresentable.
+/// already-expired entry). An age beyond the monotonic origin maps to the
+/// epoch, which `now` reaches by [`lead_to_epoch`].
 pub(crate) fn map_instant(now: Instant, now_ms: i64, event_ms: i64) -> Instant {
-    let age_ms = u64::try_from(now_ms.saturating_sub(event_ms).max(0)).unwrap_or(0);
-    now.checked_sub(Duration::from_millis(age_ms))
+    now.checked_sub(age(now_ms, event_ms))
+        .or_else(|| now.checked_sub(age(now_ms, 0)))
         .unwrap_or(now)
+}
+
+fn age(now_ms: i64, event_ms: i64) -> Duration {
+    Duration::from_millis(u64::try_from(now_ms.saturating_sub(event_ms)).unwrap_or(0))
+}
+
+/// How far ahead of `now` the anchor must be for the epoch to have an
+/// [`Instant`]; zero where it already has one.
+fn lead_to_epoch(now: Instant, now_ms: i64) -> Duration {
+    let since_epoch = age(now_ms, 0);
+    if now.checked_sub(since_epoch).is_some() {
+        Duration::ZERO
+    } else {
+        since_epoch
+    }
 }
 
 /// Current wall-clock time in epoch milliseconds, saturating rather than

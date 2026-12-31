@@ -7492,6 +7492,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `src/server/recheck_restart_tests.rs` -- what a refused or passed capability
   re-check taught, compared between the live process, a config reload and one
   or two restarts on the same ledger; Linux only; declared from `server/mod.rs`
+- `src/server/ledger_times_tests.rs` -- what a start restores from ledger rows
+  older than the machine's own start, against a machine that was up all along;
+  Linux only; declared from `server/mod.rs`
 - `src/server/held_clock_tests.rs` -- `HeldClock` / `with_held_clock`: `Instant`
   and `SystemTime` held still and advanced by hand in a child process, for
   deadline tests; Linux only; declared from `server/mod.rs` as `held_clock`

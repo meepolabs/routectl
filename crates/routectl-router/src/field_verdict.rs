@@ -411,6 +411,12 @@ impl FieldVerdictRegistry {
         self.values.value_at(key, incarnation)
     }
 
+    /// The value held for `key` whatever incarnation recorded it.
+    #[cfg(test)]
+    pub(crate) fn values_held_for_tests(&self, key: &FieldVerdictKey) -> Option<VerdictValue> {
+        self.values.latest(key)
+    }
+
     /// [`Self::verdict_value`] for each lifecycle, in order, from one read of
     /// the stored values.
     #[must_use]

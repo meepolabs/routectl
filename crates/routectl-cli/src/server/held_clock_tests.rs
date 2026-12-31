@@ -16,6 +16,8 @@ const NS_PER_SEC: i64 = 1_000_000_000;
 static HELD: AtomicBool = AtomicBool::new(false);
 static MONOTONIC_NS: AtomicI64 = AtomicI64::new(0);
 static WALL_NS: AtomicI64 = AtomicI64::new(0);
+/// The monotonic clock's zero, in its own seconds.
+static ORIGIN_SECS: AtomicI64 = AtomicI64::new(0);
 
 fn kernel_clock(id: libc::clockid_t, ts: *mut libc::timespec) -> libc::c_int {
     // SAFETY: the raw syscall behind the libc function, given the caller's own
@@ -36,17 +38,20 @@ pub unsafe extern "C" fn clock_gettime(
     if !HELD.load(Ordering::SeqCst) {
         return kernel_clock(id, ts);
     }
-    let ns = match id {
-        libc::CLOCK_REALTIME | libc::CLOCK_REALTIME_COARSE => WALL_NS.load(Ordering::SeqCst),
+    let (origin, ns) = match id {
+        libc::CLOCK_REALTIME | libc::CLOCK_REALTIME_COARSE => (0, WALL_NS.load(Ordering::SeqCst)),
         libc::CLOCK_MONOTONIC
         | libc::CLOCK_MONOTONIC_COARSE
         | libc::CLOCK_MONOTONIC_RAW
-        | libc::CLOCK_BOOTTIME => MONOTONIC_NS.load(Ordering::SeqCst),
+        | libc::CLOCK_BOOTTIME => (
+            ORIGIN_SECS.load(Ordering::SeqCst),
+            MONOTONIC_NS.load(Ordering::SeqCst),
+        ),
         _ => return kernel_clock(id, ts),
     };
     // SAFETY: `ts` is valid for writes per this function's contract.
     unsafe {
-        (*ts).tv_sec = ns.div_euclid(NS_PER_SEC);
+        (*ts).tv_sec = origin + ns.div_euclid(NS_PER_SEC);
         (*ts).tv_nsec = ns.rem_euclid(NS_PER_SEC);
     }
     0
@@ -71,8 +76,20 @@ impl HeldClock {
         MONOTONIC_NS.store(read(libc::CLOCK_MONOTONIC), Ordering::SeqCst);
         let wall = read(libc::CLOCK_REALTIME);
         WALL_NS.store(wall / NS_PER_MS * NS_PER_MS, Ordering::SeqCst);
+        ORIGIN_SECS.store(0, Ordering::SeqCst);
         assert!(!HELD.swap(true, Ordering::SeqCst), "one holder at a time");
         Self(())
+    }
+
+    /// [`Self::hold`] on a machine that started `uptime` ago and whose `Instant`
+    /// has no value before that start, as on Windows: the monotonic clock counts
+    /// from the lowest second an `Instant` can hold.
+    pub fn hold_with_uptime(uptime: Duration) -> Self {
+        let held = Self::hold();
+        let ns = i64::try_from(uptime.as_nanos()).expect("a representable uptime");
+        MONOTONIC_NS.store(ns, Ordering::SeqCst);
+        ORIGIN_SECS.store(i64::MIN, Ordering::SeqCst);
+        held
     }
 
     /// Move both clocks forward together.
@@ -118,6 +135,24 @@ fn the_held_clock_stops_and_moves_both_clocks_and_then_lets_go() {
             let real = Instant::now();
             pause();
             assert!(real.elapsed() >= Duration::from_millis(5), "released");
+        },
+    );
+}
+
+#[test]
+fn a_clock_held_with_an_uptime_has_no_instant_before_the_start() {
+    use std::time::Instant;
+    with_held_clock(
+        module_path!(),
+        "a_clock_held_with_an_uptime_has_no_instant_before_the_start",
+        &[],
+        || {
+            let uptime = Duration::from_hours(1);
+            let _held = HeldClock::hold_with_uptime(uptime);
+            let now = Instant::now();
+            let start = now.checked_sub(uptime).expect("the start itself");
+            assert_eq!(now.duration_since(start), uptime);
+            assert_eq!(now.checked_sub(uptime + Duration::from_nanos(1)), None);
         },
     );
 }

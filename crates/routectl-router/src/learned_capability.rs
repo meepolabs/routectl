@@ -106,6 +106,19 @@ const JITTER_DIVISOR: u32 = 8;
 /// window must not hand a re-check-owned negative to an ordinary success.
 pub const RECHECK_BACKSTOP: Duration = Duration::from_hours(48);
 
+/// The earliest [`Instant`] this platform can hold.
+fn first_instant() -> Instant {
+    let mut first = Instant::now();
+    let mut step = Duration::MAX;
+    while !step.is_zero() {
+        match first.checked_sub(step) {
+            Some(earlier) => first = earlier,
+            None => step /= 2,
+        }
+    }
+    first
+}
+
 /// Whether a negative stamped with `expires_at` has lapsed into a
 /// re-verification at `now`: at its decay deadline for an ordinary negative,
 /// [`RECHECK_BACKSTOP`] later for one the free re-check owns.
@@ -2499,6 +2512,32 @@ impl LearnedCapabilityRegistry {
             now,
         );
         true
+    }
+
+    /// Move entries replayed on a clock `lead` ahead of this process's onto its
+    /// own. For a registry that holds replayed entries only.
+    ///
+    /// A time before the clock's first instant becomes that instant, which an
+    /// acting negative's deadline reads as lapsed. Two negatives with such a
+    /// deadline are dropped instead: one the free re-check owns, whose
+    /// [`RECHECK_BACKSTOP`] would start over, and a pending inferred one, whose
+    /// corroboration window would.
+    pub(crate) fn settle_replayed_times(&self, lead: Duration) {
+        if lead.is_zero() {
+            return;
+        }
+        let first = first_instant();
+        let settled = |at: Instant| at.checked_sub(lead);
+        let table = self.field_repair_table();
+        self.entries.write().retain(|key, entry| {
+            let expires_at = settled(entry.expires_at);
+            entry.first_seen = settled(entry.first_seen).unwrap_or(first);
+            entry.last_seen = settled(entry.last_seen).unwrap_or(first);
+            entry.expires_at = expires_at.unwrap_or(first);
+            expires_at.is_some()
+                || matches!(entry.verdict, EntryVerdict::Verified)
+                || (entry.is_acting() && !key.recheck_owned(table))
+        });
     }
 
     /// Whether the shipped seed is cleared for `(state_key, feature_key)` under

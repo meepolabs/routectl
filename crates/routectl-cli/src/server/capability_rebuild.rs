@@ -38,9 +38,10 @@
 //! has stored that yet or can.
 
 use std::path::Path;
+use std::time::Instant;
 
 use routectl_router::{
-    CapabilityRebuildSummary, ReplayTombstone, Router, address_digests,
+    CapabilityLedgerReader, CapabilityRebuildSummary, ReplayTombstone, Router, address_digests,
     rebuild_capabilities_with_values,
 };
 use routectl_usage::{BatchCommit, CapabilityEvent, UsageHandle};
@@ -272,7 +273,7 @@ fn restate_survivors_past_new_boundary(
     };
     // Read once and served to both replays, so the scratch replay that decides
     // the restatement and the live replay after it consume identical rows.
-    let slice = SliceReader::new(boundary, rows);
+    let slice = SliceReader::new(&reader, rows);
 
     let live = router.learned_registry();
     let scratch = live.empty_rebuild_scratch();
@@ -287,10 +288,12 @@ fn restate_survivors_past_new_boundary(
     // replay below honors them now and the next boot, starting past the fresh
     // tombstone, has nothing to replay them from.
     let seed_clears = scratch.seed_clear_snapshot();
+    let now_ms = epoch_ms_now();
+    let now = Instant::now() + slice.clock_lead();
     let batch = boundary_batch(
         &survivors,
         &seed_clears,
-        epoch_ms_now(),
+        (now, now_ms),
         catalog_version,
         overlay_revision,
     );

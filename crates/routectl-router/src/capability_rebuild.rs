@@ -26,7 +26,7 @@
 //! request ends and a refusal that followed it can be appended first.
 
 use std::collections::{BTreeMap, HashMap};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use routectl_core::capability::{
     BETA_ACCEPTED, EvidenceSource, FailurePhase, MODEL_ACCESS, RECHECK_REFUSED, SignalTier,
@@ -97,7 +97,8 @@ pub struct CapabilityEventRow {
     /// replay boundary and the replay order.
     pub rowid: i64,
     /// Monotonic instant the event maps to, produced by the bridge's
-    /// wall-clock-to-`Instant` clock map. Replay feeds it as `now`.
+    /// wall-clock-to-`Instant` clock map. Replay feeds it as `now`. On a clock
+    /// that runs [`CapabilityLedgerReader::clock_lead`] ahead of this process's.
     pub observed_at: Instant,
     /// Raw persisted verdict token (`verified`/`broken`/`suspect`/
     /// `cleared`/...).
@@ -206,6 +207,12 @@ pub trait CapabilityLedgerReader: Send + Sync {
     /// Every candidate event row in any order; the rebuild filters through
     /// `should_replay` and sorts by `rowid` itself.
     fn read_events(&self) -> Vec<CapabilityEventRow>;
+
+    /// How far the clock the rows are mapped onto runs ahead of
+    /// `Instant::now`. Not zero when `Instant` cannot reach back to the rows.
+    fn clock_lead(&self) -> Duration {
+        Duration::ZERO
+    }
 }
 
 /// Whether one event survives the replay boundary. The single pure owner of
@@ -357,8 +364,11 @@ impl ReplayedFieldValues {
 /// the cleared negative. `observed_at` is the decay age fed into the admission
 /// calls, and decides one state transition: whether a refused re-probe backs a
 /// resident restriction off or, no later than its last refusal, only counts.
-/// That comparison orders only instants the monotonic clock can represent: the
-/// bridge maps an older row to its present.
+///
+/// The entries are left on the reader's clock, which runs
+/// [`CapabilityLedgerReader::clock_lead`] ahead of `Instant::now`: read them
+/// against the reader's own present. A registry that goes on to serve is moved
+/// onto the process's clock by `Router::rebuild_learned_from_ledger`.
 pub fn rebuild_capabilities_into(
     reader: &dyn CapabilityLedgerReader,
     registry: &LearnedCapabilityRegistry,

@@ -2660,6 +2660,9 @@ impl Router {
     /// registry this Router owns, so the registry stays encapsulated behind
     /// the Router rather than being handed out. Best-effort and idempotent
     /// against a fresh registry; the returned tally is for boot observability.
+    ///
+    /// Call it before this Router serves: a reader whose clock runs ahead has
+    /// every resident entry moved back onto this process's clock.
     pub fn rebuild_learned_from_ledger(
         &self,
         reader: &dyn crate::capability_rebuild::CapabilityLedgerReader,
@@ -2669,6 +2672,8 @@ impl Router {
             &self.learned_capabilities,
             &self.config.providers,
         );
+        self.learned_capabilities
+            .settle_replayed_times(reader.clock_lead());
         self.seed_field_canaries_from_ledger(&values);
         summary
     }
