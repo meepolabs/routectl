@@ -233,6 +233,22 @@ standalone release tags; their changes are folded into the 0.4.0 and
   tables (`payload_extras`, `header_extras`, and the names you give to entries) stay open.
 - **`config set`, `init` and `provider add` report a config that does not parse as `config check` does.** They name the
   line, the table and the valid keys, and show no value from the file.
+- **A config value of the wrong type gets the same message in every table.** The message names the key when it looks
+  like a setting name or is one. Otherwise it names the built-in table, when there is one, and says that the key is not
+  shown, in case it is a secret. A wrong value under `[aliases]`, or a number, boolean or array for a setting that takes
+  one word from a list, used to give only the line and column. The warning `config reload failed; keeping previous
+  config` carries the same text, so its `reasons` is 2 instead of 1 for those errors.
+- **`config show` prints an `oauth://` reference only when it is well formed and names a known login provider.** Any
+  other one is shown as `oauth://[REDACTED]`.
+- **With prompt redaction on, the log gives the length of a provider's error text.** With
+  `ROUTECTL_LOG_REDACT_PROMPTS=1`, a line about an error a provider reports keeps its type, code, field and status and
+  shows the message as `<redacted len=N>`, also for a body that is not JSON. The setting no longer changes replies: a
+  long Bedrock 400 used to include the provider's message in the reply with the setting on, and now gives the same reply
+  as without it, `upstream error (HTTP 400)`. To read that message, look at the log with the setting off. See
+  "Redaction" in `docs/LOGGING.md`.
+- **With prompt redaction on, traces give the length of a file's name.** This covers the `filename` of a Chat `file` and
+  a Responses `input_file` block, the names Gemini and `document_url` blocks carry, and the names and attributes of the
+  files a file search found. File ids, media types and formats stay visible.
 - **Turning thinking off now reaches OpenAI-format providers.** When a client turns thinking off (an effort of `none`,
   disabled thinking, or a budget of zero), routectl sends `reasoning_effort: "none"` to an `openai-chat` target and
   `reasoning: {"effort": "none"}` to an `openai-responses` one, the ChatGPT login and Bedrock Mantle included. Until now
@@ -879,6 +895,15 @@ standalone release tags; their changes are folded into the 0.4.0 and
   or has a retired key or a version this build does not read, the command prints the error and exits 1, also when a
   provider is named. With `--json` the report carries it in `findings`. It used to print `no providers configured` and
   exit 0. With no config file nothing changes.
+- **Two errors name only their cause.** The start-up error for models that could not be built counts and lists only the
+  models a route uses. `no provider in chain supports features` names only the features that removed a target.
+- **Prompt redaction covers documents on Bedrock Converse.** With `ROUTECTL_LOG_REDACT_PROMPTS=1`, traces of a Converse
+  request hide document names, document and image data of any length and the titles of search results. Search locations
+  and quoted text are hidden in camel case spelling too.
+- **Prompt redaction covers media given as a data URI under any name.** With `ROUTECTL_LOG_REDACT_PROMPTS=1`, traces
+  show the length of a `data:` URI over 256 bytes in `url` and in every member whose name ends in `_url`, such as
+  `image_url`, `file_url` and `audio_url` of a Responses client. Plain addresses stay visible, and "Redaction" in
+  `docs/LOGGING.md` lists what stays readable on purpose.
 - **Prompt redaction covers web search places and cited text.** With `ROUTECTL_LOG_REDACT_PROMPTS=1`, TRACE bodies hide
   `user_location`, every member of `web_search_options` but `search_context_size` and `type`, and `cited_text`,
   `encrypted_index` and `citation` wherever they stand. A Bedrock stream frame that does not decode is logged as a byte

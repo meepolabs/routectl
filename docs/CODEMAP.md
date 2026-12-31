@@ -516,8 +516,15 @@ license.
   found or a fetch opened, the place and options a client gives a search, cited
   text and its index, and a bare-string top-level Responses `input`; `Place`
   tells where a body holds a JSON schema, whose property names stay readable.
-  The encoded request of a Bedrock token count shows its length alone,
-  whatever the setting
+  A block is known by its `type` or by the member that holds it; file names are
+  hidden by block kind and in `file_search_call` results. The encoded request
+  of a Bedrock token count shows its length alone, whatever the setting.
+  `redact_error_body_text` and `redact_parsed_error_body` are the form of an
+  error body that is carried and sent to a client, and never read the setting;
+  `hidden_error_text` is the log form under it, `ErrorPart` says where an
+  error's labels stay readable, and `upstream_words_for_log`,
+  `upstream_label_for_log` and `failed_read_for_log` apply it to one text, one
+  label and one failed typed read
 - `src/parsed_error_body.rs` -- `ParsedErrorBody`: the single capped parse
   of an upstream error body carried on `Error::Upstream` (read via
   `Error::parsed_body`), plus its envelope / `error.*` accessors and
@@ -2528,9 +2535,12 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   closest match at/above `SUGGESTION_THRESHOLD` (0.7); no second field-name
   registry (the candidate list is serde's own, so it cannot drift). Before that
   line, `unknown_key_line` names a refused key and its table, never a value;
-  `is_showable_key` (lower-case letters and `_`, at most 40) decides whether the
-  key's name is shown or `WITHHELD_KEY` stands for it, both re-exported for the
-  CLI's `parse_error_redaction`. A message neither line applies to passes
+  `is_showable_key` (lower-case letters and `_`, at most 40, or exactly a field
+  of the schema or a failure class) decides whether the key's name is shown or
+  `WITHHELD_KEY` stands for it. A value of the wrong type (`is_rejected_value`)
+  gets a line with the fixed part of its table (`REJECTED_VALUE_TABLE`). All are
+  re-exported for the CLI's `parse_error_redaction`, which holds the wording. A
+  message neither line applies to passes
   through unchanged -- never a new error class. Tests of the key line:
   `config_error_unknown_key_tests.rs`
 - `src/config_locate.rs` -- `locate_dotted_path(raw_text, dotted) ->
