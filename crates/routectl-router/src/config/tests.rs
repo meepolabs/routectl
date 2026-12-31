@@ -1368,8 +1368,8 @@ fn redact_secrets_shows_an_oauth_ref_only_when_it_names_a_known_login() {
     }
 
     for (reference, expected) in rows {
-        let mut entry = ProviderEntry::openai_compat("https://example.com/v1", &reference)
-            .with_account_id_ref(&reference);
+        let mut entry = ProviderEntry::openai_compat("https://example.com/v1", &reference);
+        entry.account_id_ref = Some(reference.clone());
         let mut auth = ServerAuth {
             tokens: vec![reference.clone()],
         };
