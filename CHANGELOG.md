@@ -785,6 +785,11 @@ standalone release tags; their changes are folded into the 0.4.0 and
   `header_extras` entry still replaces it on requests. See `codex_version` in `docs/CONFIGURATION.md`. For Rust users:
   `RESIDENCY_HEADER_VALUE` is gone, `login_residency` reads the region, and `codex_default_headers`,
   `default_identity_headers` and `CodexIdentity::identity_headers` no longer hold it.
+- **A thinking budget routectl wrote stays below a lowered output limit.** When a model refuses adaptive thinking,
+  routectl asks again with `enabled` thinking and a budget sized to the output limit. If that limit was then lowered,
+  after a second refusal or from a learned limit, the budget kept its old size and could be above the limit. It is now
+  sized again for the lower limit. A limit that leaves no room for a budget (1024 or less) is not applied beside such
+  thinking: the client gets the provider's error. A budget the client sent is still never changed by a lowered limit.
 - **A fallback between two Bedrock Mantle accounts recovers when the second refuses the first one's reasoning.** Mantle
   answers `encrypted reasoning was created for a different account or provider` to encrypted reasoning another account
   made. routectl now asks the same target once more without the reasoning items of earlier turns, for Messages and Chat

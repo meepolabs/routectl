@@ -524,8 +524,9 @@ impl<'a> FieldRepairPlan<'a> {
     }
 
     /// Whether `edit` lowers the output limit of `req` to or below a thinking
-    /// budget an earlier repair on this target raised. A budget no repair
-    /// raised is the upstream's to judge.
+    /// budget an earlier repair on this target raised. A client's own
+    /// budget is the upstream's to judge, and one a rewrite composed follows the
+    /// limit ([`FieldSurface::clamp_to`](super::FieldSurface::clamp_to)).
     fn crosses_a_raised_budget(&self, edit: FieldEdit, req: &ChatRequest) -> bool {
         let FieldEdit::Ceiling(limit) = edit else {
             return false;

@@ -203,8 +203,8 @@ pub(super) enum FieldSurface {
     ParallelToolCalls,
     /// The `budget_tokens` of a forwarded `enabled` thinking object, PRESENT
     /// when it is a whole number. A budget translated from canonical reasoning
-    /// is already at the known minimum and is not read here. Only ever raised
-    /// (see [`Self::raise_to`]).
+    /// is already at the known minimum and is not read here. A refusal naming
+    /// it only ever raises it (see [`Self::raise_to`]).
     ThinkingBudget,
     /// Test-only: reports itself PRESENT and removes NOTHING.
     ///
@@ -681,22 +681,27 @@ impl FieldSurface {
     /// fills from, so a client that sent none still sends none and the egress
     /// keeps declaring its own default. With no client value [`Self::clamp_lowers`]
     /// admits only an egress that fills.
-    pub(super) const fn clamp_to(&self, req: &mut ChatRequest, ceiling: u32) -> bool {
+    ///
+    /// A thinking budget a rewrite composed for the old limit is composed anew
+    /// for `ceiling`; a client's own budget stays as sent.
+    pub(super) fn clamp_to(&self, req: &mut ChatRequest, ceiling: u32) -> bool {
         if !self.clamp_lowers(req, ceiling) {
             return false;
         }
-        if req.max_tokens.is_some() {
-            req.max_tokens = Some(ceiling);
-        } else {
-            req.routectl_internal.max_output_tokens = ceiling;
+        write_output_limit(req, ceiling);
+        if req.routectl_internal.thinking_budget_composed
+            && let Some(budget) = routectl_providers::anthropic_api::legacy_thinking_budget(req)
+        {
+            write_thinking_budget(req, budget);
         }
         true
     }
 
     /// Whether [`Self::clamp_to`] with `ceiling` would lower the token limit
     /// `req` emits on this surface. The one statement of that rule, so a
-    /// caller deciding ahead of the clamp cannot disagree with it.
-    pub(super) const fn clamp_lowers(&self, req: &ChatRequest, ceiling: u32) -> bool {
+    /// caller deciding ahead of the clamp cannot disagree with it. A limit that
+    /// leaves no room for a budget a rewrite composed is not lowered to.
+    pub(super) fn clamp_lowers(&self, req: &ChatRequest, ceiling: u32) -> bool {
         let clampable = match self {
             Self::MaxTokens => true,
             #[cfg(test)]
@@ -704,7 +709,9 @@ impl FieldSurface {
             _ => false,
         };
         match emitted_max_tokens(req) {
-            Some(emitted) => clampable && ceiling > 0 && ceiling < emitted,
+            Some(emitted) => {
+                clampable && ceiling > 0 && ceiling < emitted && composed_budget_fits(req, ceiling)
+            }
             None => false,
         }
     }
@@ -761,6 +768,27 @@ const fn raise_client_limit(req: &mut ChatRequest, minimum: u32) -> bool {
     }
 }
 
+/// Write `limit` where the output limit `req` emits comes from: the client's
+/// `max_tokens`, or the slot an egress fills from when the client sent none.
+const fn write_output_limit(req: &mut ChatRequest, limit: u32) {
+    if req.max_tokens.is_some() {
+        req.max_tokens = Some(limit);
+    } else {
+        req.routectl_internal.max_output_tokens = limit;
+    }
+}
+
+/// Whether the output limit `limit` leaves a budget window for the thinking
+/// budget a rewrite composed on `req`; true when it carries none.
+fn composed_budget_fits(req: &ChatRequest, limit: u32) -> bool {
+    if !req.routectl_internal.thinking_budget_composed {
+        return true;
+    }
+    let mut limited = req.clone();
+    write_output_limit(&mut limited, limit);
+    routectl_providers::anthropic_api::legacy_thinking_budget(&limited).is_some()
+}
+
 const BUDGET_TOKENS_KEY: &str = "budget_tokens";
 
 /// The budget a forwarded `enabled` thinking object carries; `None` for any
@@ -786,20 +814,28 @@ pub(super) fn sent_thinking_budget(req: &ChatRequest) -> Option<u32> {
 fn raise_thinking_budget(req: &mut ChatRequest, minimum: u32) -> bool {
     let is_too_low = sent_thinking_budget(req).is_some_and(|sent| sent < minimum);
     let has_room = wire_max_tokens(req).is_some_and(|limit| minimum < limit);
-    if !is_too_low || !has_room {
+    if !is_too_low || !has_room || !write_thinking_budget(req, minimum) {
         return false;
     }
+    // Composed anew it would be the budget the target just refused.
+    req.routectl_internal.thinking_budget_composed = false;
+    true
+}
+
+/// Replace the budget of the forwarded thinking object on `req`, returning
+/// whether there was an object to hold it.
+fn write_thinking_budget(req: &mut ChatRequest, budget: u32) -> bool {
     let routectl_core::AnthropicThinking::Sent(thinking) =
         &req.routectl_internal.anthropic_thinking
     else {
         return false;
     };
-    let mut raised = thinking.as_object().clone();
-    raised.insert(BUDGET_TOKENS_KEY.to_string(), minimum.into());
-    let Some(raised) = routectl_core::ThinkingObject::from_client(raised.into()) else {
+    let mut written = thinking.as_object().clone();
+    written.insert(BUDGET_TOKENS_KEY.to_string(), budget.into());
+    let Some(written) = routectl_core::ThinkingObject::from_client(written.into()) else {
         return false;
     };
-    req.routectl_internal.anthropic_thinking = routectl_core::AnthropicThinking::Sent(raised);
+    req.routectl_internal.anthropic_thinking = routectl_core::AnthropicThinking::Sent(written);
     true
 }
 
@@ -1036,6 +1072,7 @@ fn write_thinking_type(req: &mut ChatRequest, value: &str) {
         _ => req.routectl_internal.anthropic_thinking_display = None,
     }
     req.routectl_internal.anthropic_thinking = routectl_core::AnthropicThinking::Sent(object);
+    req.routectl_internal.thinking_budget_composed = target == ENABLED_THINKING_TYPE;
     // Read once the new type stands: an egress composes an effort beside
     // adaptive thinking alone.
     if target == ADAPTIVE_THINKING_TYPE && !carries_positive_effort(req) {

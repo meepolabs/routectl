@@ -989,4 +989,6 @@ mod low_budget {
             );
         }
     }
+
+    include!("field_repair_written_budget_tests.rs");
 }

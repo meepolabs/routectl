@@ -3667,6 +3667,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `src/router/field_repair_low_budget_tests.rs` -- `include!`d fragment of
   `field_repair_chain_tests.rs`: a thinking budget raised to the named minimum
   on Messages, Invoke and Converse, only below the output limit
+- `src/router/field_repair_written_budget_tests.rs` -- `include!`d fragment of
+  `field_repair_low_budget_tests.rs`: the budget a rewrite to enabled thinking
+  writes stays below an output limit lowered beside it
 - `src/router/field_repair_temperature_range_tests.rs` -- `include!`d fragment
   of `field_repair_chain_tests.rs`: a temperature moved to the nearest allowed
   value on the direct Chat lane; the move is not learned

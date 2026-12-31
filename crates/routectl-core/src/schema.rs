@@ -573,6 +573,12 @@ pub struct RoutectlInternal {
     /// egress then adds nothing that asks for reasoning.
     pub reasoning_off_repaired: bool,
 
+    /// The `budget_tokens` in [`Self::anthropic_thinking`] was composed by the
+    /// router for this attempt's output limit, so it follows that limit when
+    /// it is lowered. False for a budget the client sent and for one raised to
+    /// a minimum the target named. Starts false on every target.
+    pub thinking_budget_composed: bool,
+
     /// The egress this attempt is sent with, for a reader that must know what
     /// its body will carry. Set by the router per target; `None` before a
     /// target is chosen, and for a caller that never sets it.
