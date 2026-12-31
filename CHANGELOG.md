@@ -794,7 +794,7 @@ standalone release tags; their changes are folded into the 0.4.0 and
   whose `credentials.json` cannot be read, had its login shown as "logged in" and the page and `routectl doctor` said
   "All routes healthy" until the first background check, and for xAI and Antigravity for good. The login is now listed as
   soon as routectl has started or reloaded, for every provider, until a sign-in or a repaired file ends it, and the
-  usage poll leaves it out from the start too. A login that is stored but expired is not listed. A request for such a model gets the answer it so far got after the first check:
+  usage poll leaves out one that is not stored from the start too. A login that is stored but expired is not listed. A request for such a model gets the answer it so far got after the first check:
   still status 503, now "no eligible target for this request (reason: credential_unusable)" and the type
   `credential_unusable`, in place of "server-side credential resolution failed". In a chain the next target answers, and
   when every target fails, the client gets another target's own error instead of that of the missing login, which

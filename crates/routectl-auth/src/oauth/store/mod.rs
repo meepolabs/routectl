@@ -24,9 +24,10 @@
 //! then surfaces that cause instead of a misleading "not logged in", and
 //! every write is refused (a store that could not READ the file must never
 //! OVERWRITE it -- that would lose a schema-mismatched or momentarily
-//! unreadable file). The operator fixes the file, the existing file-watch
-//! reload runs `reload_from_disk`, a clean load clears `load_error`, and
-//! the store is live again -- with no restart. Only the genuine
+//! unreadable file). The operator fixes the file, the file watch runs
+//! `reload_after_file_event`, a clean load clears `load_error`, and the
+//! store is live again -- with no restart. A change of the permissions
+//! alone is no file event and needs a SIGHUP or a restart. Only the genuine
 //! no-config-dir case (neither `HOME` nor `XDG_CONFIG_HOME` is an absolute
 //! path) drops the arm, via `open_default_degradable` returning
 //! `OpenOutcome::NoConfigDir`.

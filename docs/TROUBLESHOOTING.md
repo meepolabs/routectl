@@ -179,7 +179,8 @@ no eligible target for this request (reason: credential_unusable); run `routectl
 
 The status is 503. routectl already knows that no login for this model can be used, for example because it is not
 stored, was refused, or `credentials.json` cannot be read, so it called no provider. `routectl doctor` names the
-login and what to do under `[Needs attention]`.
+login and what to do under `[Needs attention]`. Restoring an older `credentials.json` can cost a new sign-in,
+because a provider may accept each refresh token only once.
 
 **No route for the model name.**
 

@@ -2477,9 +2477,10 @@ rebuilt the router and swapped it in` (INFO) with `seats_before`,
 `seats_after` and `seat_set_changed`. The rebuild also runs when a seat
 that could not be built is logged in again under the same key, when the
 token of such a seat is renewed, also when the renewed login could not be
-saved, and when a
-login changes that a model which failed to load waits on. Equal counts with
-`seat_set_changed=false` mean one of these three, not a lost seat.
+saved, when a
+login changes that a model which failed to load waits on, and when a
+`credentials.json` that could not be read is read for the first time. Equal
+counts with `seat_set_changed=false` mean one of these four, not a lost seat.
 
 ## Stream first-activity mark
 

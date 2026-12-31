@@ -98,7 +98,8 @@ Restart it the way you started it:
 
 When it is told to stop, routectl lets the requests in progress finish, for at most 20 seconds (a limit
 built into routectl). It then finishes its own open work, writes the last usage records, and waits up to
-5 seconds more if another routectl process keeps the credentials file locked. A normal stop takes a moment;
+5 seconds more if another routectl process keeps the credentials file locked, and up to 1 second for a last
+try to save a renewed login. A normal stop takes a moment;
 the `TimeoutStopSec` of the systemd recipe covers these limits. The two service recipes are in
 [Run routectl in the background](RUN-IN-BACKGROUND.md).
 

@@ -2953,9 +2953,8 @@ dialed target wins over it.
 
 A managed login that cannot be used for any other reason is an `auth`
 failure of that login alone, rank 3. Its token could not be renewed (no
-connection, a timeout, an error answer of the token endpoint, the pause
-after such a failure), or the
-login is missing or cannot be read. The walk goes on to the pool's next
+connection, a timeout, an error answer of the token endpoint, or the pause
+after such a failure). The walk goes on to the pool's next
 login, then to the next model, whole, streamed and on token counts, both
 when the upstream answered 401 and when the token had to be renewed
 before the request could be sent. In the same request that `[models]`
@@ -2965,7 +2964,9 @@ logins of its own entry. The login is neither parked nor marked unusable
 and its breaker counts no failure, so later requests try it again. One
 case differs: when an attempt's own time limit runs out while a token is
 renewed before sending, it is a `timeout` like any other and counts at
-the breaker.
+the breaker. A login that is missing or cannot be read is marked unusable
+instead; see "A login outside a pool" under
+[Credential pools](#credential-pools-multiple-accounts-per-provider).
 
 After a 401 the request waits for the renewal as long as an attempt may
 take (`request_timeout_ms`, for a stream `stream_first_byte_timeout_ms`),
