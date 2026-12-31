@@ -184,6 +184,9 @@ pub(crate) struct DaemonTestSeams {
     /// test is visible to every other thread, and a lapse would open the real
     /// store.
     pub(crate) managed_store: Option<CompositeStore>,
+    /// Runs after the router is built and before the credentials file is
+    /// watched, so that a test can write the file in between.
+    pub(crate) before_watch: Option<Box<dyn FnOnce() + Send>>,
     /// The problem list the daemon fills, in place of one of its own.
     pub(crate) problems: Option<Arc<super::problems::ProblemStore>>,
     /// Ends the graceful shutdown with the tests' own drain, for a test that
@@ -283,6 +286,7 @@ async fn serve_inner(
         status_hooks,
         shutdown,
         managed_store,
+        before_watch,
         problems,
         must_drain_usage,
     } = seams;
@@ -636,6 +640,10 @@ async fn serve_inner(
         None => None,
     };
 
+    #[cfg(test)]
+    if let Some(before_watch) = before_watch {
+        before_watch();
+    }
     let mut reload_handles = spawn_reload_pipeline(
         config.clone(),
         config_path.clone(),

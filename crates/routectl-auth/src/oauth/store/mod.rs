@@ -207,7 +207,8 @@ struct Inner {
     /// await. Keyed by SEAT KEY, mirroring `refresh_locks`. A successful
     /// refresh, a login (`write_record`), a logout (`remove_provider`),
     /// and any `reload_from_disk` clear it (the last clears the WHOLE
-    /// map so file-watch recovery is never masked by a stale entry).
+    /// map so file-watch recovery is never masked by a stale entry;
+    /// `reload_from_disk_keeping_pauses` clears only replaced tokens).
     refresh_cooldowns: std::sync::Mutex<BTreeMap<String, SeatCooldown>>,
     /// Seats whose record was taken from the file ahead of the reload that
     /// would have (`adopt`). The cache already matches the file for them, so

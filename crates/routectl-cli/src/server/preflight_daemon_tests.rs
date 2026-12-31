@@ -376,6 +376,12 @@ async fn spawn_daemon_full(
     let (observer_tx, observer_rx) = tokio::sync::oneshot::channel();
     let (usage_tx, usage_rx) = tokio::sync::oneshot::channel();
     let (confirm_tx, confirm_rx) = tokio::sync::oneshot::channel();
+    // A store of its own: the default one follows the process-wide config home,
+    // which other tests move, and a login that comes or goes there makes the
+    // daemon replace the injected router.
+    let store = crate::server::CompositeStore::open_at(dir.path().join("credentials.json"))
+        .await
+        .expect("open the store");
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind loopback");
@@ -393,7 +399,8 @@ async fn spawn_daemon_full(
                 confirmation_observer: Some(confirm_tx),
                 status_hooks,
                 shutdown: None,
-                managed_store: None,
+                managed_store: Some(store),
+                before_watch: None,
                 problems: None,
                 must_drain_usage: false,
             },

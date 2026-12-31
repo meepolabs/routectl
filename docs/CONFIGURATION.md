@@ -8202,7 +8202,11 @@ unchanged; every other seat keeps its breaker, rate and park state
 across that rebuild, and a seat still not logged in keeps its mark.
 routectl's own token refresh writes the rotated record and then updates
 its in-memory copy to match, so the reload that write triggers sees no
-changed seat and does not rebuild for a seat that was built.
+changed seat and does not rebuild for a seat that was built. The watch
+starts late in the startup, after a possible upgrade of the usage database;
+routectl reads the credential store once more at that moment, so a login
+or logout made while it was starting takes effect too. A credential store
+that is missing at that moment changes nothing.
 
 A login whose token is due for a refresh that fails at startup is built as
 usual while that token has at least 10 seconds left. An Anthropic or Codex

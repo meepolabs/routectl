@@ -1309,6 +1309,37 @@ async fn reset_triggers_clear_cooldown() {
 }
 
 #[tokio::test]
+async fn a_reload_that_keeps_pauses_ends_only_that_of_a_login_with_another_token() {
+    // Arrange
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("creds.json");
+    let other = OAuthStore::open(&path).await.unwrap();
+    for seat in ["anthropic#kept", "anthropic#new", "anthropic#gone"] {
+        let record = rec_at(unix_now() + 3600);
+        other.write_record(seat, record).await.unwrap();
+    }
+    let store = OAuthStore::open(&path).await.unwrap();
+    store.set_cooldown_clock_for_tests(1_000);
+    for seat in ["anthropic#kept", "anthropic#new", "anthropic#gone"] {
+        store.record_transient_failure("anthropic", seat, &OAuthError::Network("x".into()));
+    }
+    let replaced = rec_named("another-token", unix_now() + 3600);
+    other.write_record("anthropic#new", replaced).await.unwrap();
+    other.remove_provider("anthropic#gone").await.unwrap();
+
+    // Act
+    let changed = store.reload_from_disk_keeping_pauses().await.unwrap();
+
+    // Assert
+    let changed: Vec<_> = changed.iter().map(String::as_str).collect();
+    assert_eq!(changed, ["anthropic#gone", "anthropic#new"]);
+    let is_paused = |seat| store.cooldown_snapshot(seat).is_some();
+    assert!(is_paused("anthropic#kept"));
+    assert!(!is_paused("anthropic#new"));
+    assert!(!is_paused("anthropic#gone"));
+}
+
+#[tokio::test]
 async fn cli_force_refresh_bypasses_active_cooldown() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("creds.json");

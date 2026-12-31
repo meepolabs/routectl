@@ -221,6 +221,21 @@ impl OAuthStore {
         })
     }
 
+    /// [`OAuthStore::open_or_degraded`] with every refresh POST answered from
+    /// `flow`.
+    #[doc(hidden)]
+    pub async fn open_or_degraded_with_scripted_refresh_for_tests(
+        path: impl Into<PathBuf>,
+        flow: Arc<ScriptedRefreshFlow>,
+    ) -> OAuthResult<Self> {
+        let store = Self::open_or_degraded(path).await?;
+        let mut inner = Arc::into_inner(store.inner).expect("nothing else holds a new store");
+        inner.refresh_flow = Some(flow);
+        Ok(Self {
+            inner: Arc::new(inner),
+        })
+    }
+
     /// Pin the refresh-cooldown clock to `now` unix seconds (`0` restores
     /// the wall clock). Governs the cooldown window only: whether a token
     /// is due or expired is always judged against the wall clock.

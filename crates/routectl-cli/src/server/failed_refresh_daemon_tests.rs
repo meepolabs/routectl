@@ -79,7 +79,7 @@ impl Daemon {
 
     /// The status and the message a client gets for `model`, empty when it is
     /// served.
-    async fn ask(&self, model: &str) -> (u16, String) {
+    pub(super) async fn ask(&self, model: &str) -> (u16, String) {
         let reply = reqwest::Client::new()
             .post(format!("{}/v1/messages", self.base_url))
             .header("anthropic-version", "2023-06-01")
@@ -96,7 +96,7 @@ impl Daemon {
 
     /// The items doctor prints for this daemon now, each as its cause, raw
     /// form and advice.
-    async fn printed(&self) -> Vec<[String; 3]> {
+    pub(super) async fn printed(&self) -> Vec<[String; 3]> {
         let mut config = parse_config(&Layout::DirectOnly.config_text()).expect("parses");
         config.server.host = "127.0.0.1".into();
         config.server.port = self.base_url.rsplit(':').next().unwrap().parse().unwrap();

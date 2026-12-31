@@ -425,9 +425,12 @@ async fn failed_config_reload_keeps_previous_activation() {
     reload_tx.send(ReloadRequest::Config).await.unwrap();
     drop(reload_tx);
     let (_shutdown_tx, shutdown_rx) = watch::channel(());
+    // Without a store the coordinator reads no logins at its start, which
+    // would recompute the activation itself. A recompute here would show: it
+    // finds the provider gone.
     let ctx = ReloadContext {
         config_path: Some(cfg_path),
-        oauth_store: oauth,
+        oauth_store: None,
         secrets,
         router_swap,
         activation_swap: activation_swap.clone(),

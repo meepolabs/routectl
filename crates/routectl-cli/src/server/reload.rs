@@ -368,33 +368,22 @@ fn emit_activation_delta(
 /// a Router swap and a credentials reload do not interleave.
 ///
 /// Runs once the file watch is set up. The watch reports only what is written
-/// from then on, so a login that the first build gave up and that was saved
-/// before is looked for here. That needs no read of the file, which would also
-/// end every login's refresh pause.
+/// from then on, so the credentials file is read once before the first request,
+/// for what changed since the store was opened.
 async fn run_reload_coordinator(
     mut current_config: Arc<Config>,
     ctx: ReloadContext,
     mut reload_rx: mpsc::Receiver<ReloadRequest>,
     mut shutdown: watch::Receiver<()>,
 ) {
-    if let Some(store) = &ctx.oauth_store
-        && !ready_placeholders(store, &ctx.router_swap.load_full())
-            .await
-            .is_empty()
-    {
-        let stored = store.credential_keys().await;
-        apply_stored_logins(
+    if let Some(store) = &ctx.oauth_store {
+        reload_stored_logins(
             store,
             &current_config,
             ctx.secrets.clone(),
             &ctx.router_swap,
             &ctx.activation_swap,
-            StoredSeats {
-                before: stored.clone(),
-                after: stored,
-                changed: std::collections::BTreeSet::new(),
-                was_unreadable: false,
-            },
+            ReadCause::WatchStart,
         )
         .await;
     }
@@ -498,9 +487,44 @@ pub(super) async fn handle_credentials_reload(
         return;
     };
 
+    reload_stored_logins(
+        store,
+        current_config,
+        secrets,
+        router_swap,
+        activation_swap,
+        ReadCause::Request,
+    )
+    .await;
+}
+
+/// Why the credentials file is read again.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReadCause {
+    /// The watch of the file starts. Nothing says that the file changed, so
+    /// the read ends no refresh pause and logs success only with a change, and
+    /// a rebuild after it reads no pool login that stayed the same.
+    WatchStart,
+    /// A file event or a `SIGHUP`.
+    Request,
+}
+
+/// Read the credentials file into `store` and bring the live router in line.
+async fn reload_stored_logins(
+    store: &Arc<routectl_auth::OAuthStore>,
+    current_config: &Arc<Config>,
+    secrets: Arc<dyn SecretStore>,
+    router_swap: &Arc<ArcSwap<Router>>,
+    activation_swap: &Arc<ArcSwap<ActivationState>>,
+    cause: ReadCause,
+) {
     let was_unreadable = !store.has_read_its_file();
     let before = store.credential_keys().await;
-    let changed_seats = match store.reload_from_disk().await {
+    let read = match cause {
+        ReadCause::WatchStart => store.reload_from_disk_keeping_pauses().await,
+        ReadCause::Request => store.reload_from_disk().await,
+    };
+    let changed_seats = match read {
         Ok(changed) => changed,
         Err(e) => {
             tracing::warn!(
@@ -508,13 +532,24 @@ pub(super) async fn handle_credentials_reload(
                 error = %e,
                 "credentials reload failed; keeping previous in-memory cache",
             );
-            return;
+            if cause == ReadCause::Request {
+                return;
+            }
+            // A login renewed since the build still has to be brought back.
+            std::collections::BTreeSet::new()
         }
     };
-    tracing::info!(
-        path = %store.path().display(),
-        "credentials reloaded from disk",
-    );
+    // Only the read at the start of the watch gets here: the file it could not
+    // read at the open is missing now, or still cannot be read.
+    if !store.has_read_its_file() {
+        return;
+    }
+    if cause == ReadCause::Request || !changed_seats.is_empty() {
+        tracing::info!(
+            path = %store.path().display(),
+            "credentials reloaded from disk",
+        );
+    }
     apply_stored_logins(
         store,
         current_config,
@@ -527,6 +562,7 @@ pub(super) async fn handle_credentials_reload(
             changed: changed_seats,
             was_unreadable,
         },
+        cause,
     )
     .await;
 }
@@ -549,6 +585,7 @@ async fn apply_stored_logins(
     router_swap: &Arc<ArcSwap<Router>>,
     activation_swap: &Arc<ArcSwap<ActivationState>>,
     seats: StoredSeats,
+    cause: ReadCause,
 ) {
     let StoredSeats {
         before,
@@ -582,8 +619,9 @@ async fn apply_stored_logins(
     // reads as unchanged, so a placeholder whose token has become usable since
     // the last reload forces it too, once: a rebuild that fails, or that
     // leaves the seat a placeholder, is not repeated at every reload. That
-    // rebuild alone takes over what the live router knows of every other pool
-    // login: nothing about them changed, and reading one can refresh it.
+    // rebuild, and each one after the read at the start of the watch, takes
+    // over what the live router knows of every other pool login: nothing about
+    // them changed, and reading one can refresh it.
     let has_newly_ready_placeholder =
         live.note_ready_placeholders(ready_placeholders(store, &live).await);
     let has_changed_placeholder = changed_seats
@@ -594,9 +632,9 @@ async fn apply_stored_logins(
     let may_load_a_model = router_swap.load().load_failure_may_end_with(&changed_seats);
     // A repaired file without a placeholder's login changes no record, but why
     // that seat is out.
-    let probes_every_login =
+    let rebuilds_for_changed =
         before != after || was_unreadable || has_changed_placeholder || may_load_a_model;
-    let rebuilds = probes_every_login || has_newly_ready_placeholder;
+    let rebuilds = rebuilds_for_changed || has_newly_ready_placeholder;
 
     // The live router already dials with the reloaded tokens (the OAuth store
     // is shared), so a seat whose stored record changed gets a fresh attempt
@@ -604,7 +642,7 @@ async fn apply_stored_logins(
     // a newly usable placeholder asks for may fail, and no later reload would
     // report these seats again. A seat this process refreshed itself reads as
     // unchanged, so a routine token refresh lifts nothing.
-    if !probes_every_login {
+    if !rebuilds_for_changed {
         lift_changed_seat_parks(router_swap, &changed_seats, &after);
     }
 
@@ -623,7 +661,10 @@ async fn apply_stored_logins(
 
     // A rebuild that fails publishes nothing, and the lift that waits for it
     // is not made: the live router keeps every park and mark it has by now.
-    let known = (!probes_every_login).then(|| live.known_pool_members(&after));
+    let known = match cause {
+        ReadCause::WatchStart => Some(live.known_pool_members(&(&after - &changed_seats))),
+        ReadCause::Request => (!rebuilds_for_changed).then(|| live.known_pool_members(&after)),
+    };
     if rebuilds
         && rebuild_router_for_seat_change(
             current_config,
@@ -634,7 +675,7 @@ async fn apply_stored_logins(
             &after,
         )
         .await
-        && probes_every_login
+        && rebuilds_for_changed
     {
         lift_changed_seat_parks(router_swap, &changed_seats, &after);
     }

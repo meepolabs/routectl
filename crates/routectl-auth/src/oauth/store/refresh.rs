@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use tokio::sync::OwnedMutexGuard;
+use tokio::sync::{OwnedMutexGuard, OwnedRwLockWriteGuard};
 use tracing::Instrument as _;
 
 use routectl_core::{AuthRecovery, Error};
@@ -167,14 +167,46 @@ impl OAuthStore {
     /// never replace the rotated record in the cache. The read takes no
     /// advisory flock, so holding the guard across it keeps the one lock
     /// order every mutation uses (cache guard, then flock).
+    ///
+    /// Ends the refresh pause of every login: a reload is the file-watch
+    /// recovery escape hatch (an operator may have fixed a revoked credential
+    /// out-of-band), and a stale pause must never mask that recovery.
     pub async fn reload_from_disk(&self) -> OAuthResult<BTreeSet<String>> {
-        let (mut guard, cf) = file_io::load_for_cache(&self.inner.path, &self.inner.file)
+        let no_logins = Some(CredentialsFile::empty());
+        let (_cache, changed) = self.load_from_disk(no_logins).await?;
+        self.inner
+            .refresh_cooldowns
+            .lock()
+            .expect("refresh_cooldowns mutex poisoned")
+            .clear();
+        Ok(changed)
+    }
+
+    /// [`Self::reload_from_disk`] for a read that no change of the file asked
+    /// for: only a login whose access token it replaces or removes leaves its
+    /// refresh pause, and a missing file changes nothing. A logout leaves a file
+    /// without the login, so a missing one was deleted or is being replaced.
+    pub async fn reload_from_disk_keeping_pauses(&self) -> OAuthResult<BTreeSet<String>> {
+        let (_cache, changed) = self.load_from_disk(None).await?;
+        Ok(changed)
+    }
+
+    /// The read both reloads share, with `if_missing` in place of a file that
+    /// does not exist. The cache guard is still held on return.
+    async fn load_from_disk(
+        &self,
+        if_missing: Option<CredentialsFile>,
+    ) -> OAuthResult<(OwnedRwLockWriteGuard<TokenCache>, BTreeSet<String>)> {
+        let (mut guard, file) = file_io::load_for_cache(&self.inner.path, &self.inner.file)
             .await
             .inspect_err(|e| self.note_failed_read(e))?;
         #[cfg(test)]
         if let Some(gate) = &self.inner.reload_read_gate {
             gate.park().await;
         }
+        let Some(cf) = file.or(if_missing) else {
+            return Ok((guard, BTreeSet::new()));
+        };
         let mut changed = changed_seats(&guard, &cf);
         let adopted = std::mem::take(
             &mut *self
@@ -212,16 +244,7 @@ impl OAuthStore {
         self.inner
             .reload_gen
             .fetch_add(1, std::sync::atomic::Ordering::Release);
-        // Reset trigger: clear the WHOLE cooldown map. A reload is the
-        // file-watch recovery escape hatch (an operator may have fixed
-        // a revoked credential out-of-band); a stale per-seat cooldown
-        // must never mask that recovery, so every seat gets a clean slate.
-        self.inner
-            .refresh_cooldowns
-            .lock()
-            .expect("refresh_cooldowns mutex poisoned")
-            .clear();
-        Ok(changed)
+        Ok((guard, changed))
     }
 
     /// Cooldown clock. Production reads the wall clock via `unix_now()`;
@@ -533,7 +556,8 @@ impl OAuthStore {
                 return;
             }
         };
-        let (Some(stored), Some(cached)) = (file.get(seat).cloned(), cache.get(seat)) else {
+        let stored = file.and_then(|file| file.get(seat).cloned());
+        let (Some(stored), Some(cached)) = (stored, cache.get(seat)) else {
             return;
         };
         let is_other_access = cached.access_token != stored.access_token;

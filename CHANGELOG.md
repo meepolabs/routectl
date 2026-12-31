@@ -1179,6 +1179,9 @@ standalone release tags; their changes are folded into the 0.4.0 and
   tool of the list out. For Rust users, `DeclaredEdit::relocate_element` is new.
   The wire-watch report no longer sets findings inside such a tool apart as `tool sort`: they count as new. See
   "Baseline" in `scripts/wire_watch/README.md` for reports recorded earlier.
+- **A login or logout made while routectl is starting takes effect.** routectl reads the credentials file once more when
+  its watch of that file starts, so a restart or a `SIGHUP` is not needed, also when an upgrade of the usage database
+  makes the start take minutes.
 
 ## [0.10.0] - 2026-12-17
 

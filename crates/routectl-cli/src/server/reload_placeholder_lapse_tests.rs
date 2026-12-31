@@ -1038,9 +1038,9 @@ impl LockedStart {
 }
 
 /// Login b cannot be renewed and is in its pause, with four minutes left on its
-/// token, when the start brings login a back. That reads no file, so it ends no
-/// pause: login b is served with its stored token and makes no further call. The
-/// next reload finds nothing left to do.
+/// token, when the start brings login a back. That ends no pause: login b is
+/// served with its stored token and makes no further call. The next reload
+/// finds nothing left to do.
 #[tokio::test]
 #[serial_test::serial]
 async fn a_start_that_brings_a_login_back_leaves_the_pause_of_another_one() {
@@ -1064,6 +1064,26 @@ async fn a_start_that_brings_a_login_back_leaves_the_pause_of_another_one() {
     assert_eq!(logged("rebuilt the router"), 1, "{events:?}");
     assert_eq!(logged("reloaded from disk"), 0, "{events:?}");
     assert!(Arc::ptr_eq(&live, &start.rig.swap.load_full()));
+}
+
+/// A file event and a `SIGHUP` ask for the same reload.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_reload_asked_for_while_the_file_is_missing_drops_its_logins() {
+    // Arrange
+    let dir = tempfile::tempdir().unwrap();
+    let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", dir.path());
+    let logins = [("anthropic#a", "tok-a"), ("anthropic#b", "tok-b")];
+    let rig = Rig::new(dir.path(), &pool_only_config_text(), &logins).await;
+    std::fs::remove_file(&rig.creds).unwrap();
+
+    // Act
+    rig.reload_credentials().await;
+
+    // Assert
+    assert!(rig.oauth.credential_keys().await.is_empty());
+    let out = (Some(UnusableCause::NotLoggedIn), false);
+    assert_eq!(rig.seat("claude#seat_a"), out);
 }
 
 /// The build of a start gave login a up while the file was locked. Its save
@@ -1093,11 +1113,89 @@ async fn a_login_saved_after_the_build_of_a_start_comes_back_without_a_restart()
     }
 }
 
-/// A start with nothing to bring back reads no file, says nothing and makes no
-/// token call.
+/// The store read the file when it was opened, so it knows its logins without
+/// it.
 #[tokio::test]
 #[serial_test::serial]
-async fn a_start_without_a_login_to_bring_back_does_not_reload() {
+async fn a_start_brings_a_renewed_login_back_although_the_file_is_missing() {
+    // Arrange
+    let start = LockedStart::new(3600, Some(Duration::from_millis(500))).await;
+    assert!(!start.rig.seat("claude#seat_a").1, "premise: given up");
+    start.until_saved().await;
+    std::fs::remove_file(&start.rig.creds).expect("remove the credentials file");
+
+    // Act
+    let is_back = start.is_a_back(|| {}).await;
+
+    // Assert
+    assert!(is_back);
+    assert_eq!(start.calls_for("rt-a"), 1);
+}
+
+/// The login is stored in memory, whatever has become of its file since.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_start_brings_a_renewed_login_back_although_the_file_cannot_be_read() {
+    use crate::commands::doctor::UnreadableFile;
+    use routectl_auth::UnreadableLogins;
+
+    type Spoil = fn(&Path);
+    let rows: Vec<(UnreadableLogins, Spoil)> = vec![
+        (UnreadableLogins::Damaged, |creds| {
+            std::fs::write(creds, "{").expect("damage the credentials file");
+        }),
+        #[cfg(unix)]
+        (UnreadableLogins::NotPermitted, |creds| {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::Permissions::from_mode(0o644);
+            std::fs::set_permissions(creds, mode).expect("chmod");
+        }),
+    ];
+    let mut stays_out = Vec::new();
+    for (cause, spoil) in rows {
+        // Arrange
+        let start = LockedStart::new(3600, Some(Duration::from_millis(500))).await;
+        assert!(!start.rig.seat("claude#seat_a").1, "premise: given up");
+        start.until_saved().await;
+        spoil(&start.rig.creds);
+
+        // Act
+        let (is_back, events) = routectl_testkit::with_capture(start.is_a_back(|| {})).await;
+        let login_a = routectl_auth::SecretRef::parse("oauth://anthropic#a").expect("a ref");
+        let token_a = start.rig.oauth.get(&login_a).await;
+
+        // Assert
+        if !is_back {
+            stays_out.push(cause);
+            continue;
+        }
+        assert_eq!(token_a.ok().as_deref(), Some("tok-a-renewed"), "{cause:?}");
+        assert_eq!(start.rig.seat("claude#seat_a"), (None, true), "{cause:?}");
+        assert_eq!(start.rig.seat("claude#seat_b"), (None, true), "{cause:?}");
+        assert_eq!([start.calls_for("rt-a"), start.calls_for("rt-b")], [1, 0]);
+        let warnings: Vec<_> = events
+            .iter()
+            .filter(|e| e.level == tracing::Level::WARN && e.message.contains("credentials"))
+            .map(|e| e.message.as_str())
+            .collect();
+        let failed = "credentials reload failed; keeping previous in-memory cache";
+        assert_eq!(warnings, [failed], "{cause:?}");
+        let reloaded = events.iter().any(|e| e.message.contains("from disk"));
+        assert!(!reloaded, "{cause:?}: {events:?}");
+        let file = UnreadableFile {
+            cause: start.rig.oauth.unreadable_logins().expect("a failed read"),
+            was_read_before: start.rig.oauth.has_read_its_file(),
+        };
+        assert_eq!(file.cause, cause);
+        assert_eq!(file.advice(), cause.advice(), "{cause:?}: names no restart");
+    }
+    assert_eq!(stays_out, []);
+}
+
+/// A start with nothing to bring back says nothing and makes no token call.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_start_without_a_login_to_bring_back_logs_no_reload() {
     for is_held in [true, false] {
         // Arrange: login a stays out, or the build had it renewed.
         let release = (!is_held).then_some(Duration::from_millis(50));

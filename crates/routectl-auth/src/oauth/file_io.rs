@@ -89,11 +89,16 @@ pub async fn load(path: &Path) -> OAuthResult<CredentialsFile> {
 /// an error: callers that mutate MUST NOT overwrite a file they could not
 /// read.
 fn load_blocking(path: &Path) -> OAuthResult<CredentialsFile> {
+    Ok(load_present_blocking(path)?.unwrap_or_else(CredentialsFile::empty))
+}
+
+/// [`load_blocking`], with `None` for a file that does not exist.
+fn load_present_blocking(path: &Path) -> OAuthResult<Option<CredentialsFile>> {
     let display = path.display().to_string();
 
     let bytes = match read_validated_blocking(path)? {
         Some(b) => b,
-        None => return Ok(CredentialsFile::empty()),
+        None => return Ok(None),
     };
 
     let parsed: CredentialsFile =
@@ -109,7 +114,7 @@ fn load_blocking(path: &Path) -> OAuthResult<CredentialsFile> {
             path: display,
         });
     }
-    Ok(parsed)
+    Ok(Some(parsed))
 }
 
 /// Read the credentials file with TOCTOU-safe defenses.
@@ -318,20 +323,21 @@ fn open_lock_of(path: &Path) -> OAuthResult<std::fs::File> {
         .map_err(|e| OAuthError::Io(format!("open credentials lock file: {e}")))
 }
 
-/// [`load`] under the write guard of `cache`, which is returned with the file.
+/// [`load`] under the write guard of `cache`, which is returned with the file,
+/// or with `None` when there is no file.
 /// Whoever takes that guard and then waits for a blocking thread could wait for
 /// one that an [`update_under_lock`] keeps while it waits for the guard, so the
 /// guard is taken on the thread that reads.
 pub async fn load_for_cache<C: Send + Sync + 'static>(
     path: &Path,
     cache: &Arc<RwLock<C>>,
-) -> OAuthResult<(OwnedRwLockWriteGuard<C>, CredentialsFile)> {
+) -> OAuthResult<(OwnedRwLockWriteGuard<C>, Option<CredentialsFile>)> {
     let path = path.to_path_buf();
     let cache = cache.clone();
     let runtime = Handle::current();
     tokio::task::spawn_blocking(move || {
         let guard = runtime.block_on(cache.write_owned());
-        load_blocking(&path).map(|file| (guard, file))
+        load_present_blocking(&path).map(|file| (guard, file))
     })
     .await
     .map_err(|e| OAuthError::Internal(format!("load task failed: {e}")))?

@@ -607,11 +607,12 @@ impl Router {
         *self.ready_placeholder_accounts.get_mut() = noted;
     }
 
-    /// Every pool member a rebuild on behalf of the logins
-    /// [`Self::note_ready_placeholders`] recorded takes over unprobed: all but
-    /// those logins, and all but a login missing from `stored`, the accounts
-    /// with a stored record. This Router can hold such a login as built when
-    /// the rebuild for its logout failed. Probing either makes no token call.
+    /// Every pool member a rebuild takes over unprobed: those of the accounts
+    /// in `stored`, but for the logins [`Self::note_ready_placeholders`]
+    /// recorded, whose probe makes no token call. The caller leaves out of
+    /// `stored` every account without a stored record, whose probe makes none
+    /// either and which this Router can hold as built when the rebuild for its
+    /// logout failed, and every account whose record the rebuild must read.
     #[must_use]
     pub fn known_pool_members(&self, stored: &BTreeSet<String>) -> KnownPoolMembers {
         let ready = self.ready_placeholder_accounts.lock();

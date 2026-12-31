@@ -8,15 +8,17 @@
 //! seam. The provider keeps its vendor host; only the address it dials is a
 //! loopback TLS front, so nothing leaves the machine. Every token is synthetic.
 
+use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use arc_swap::ArcSwap;
 use routectl_auth::oauth::testing::{ScriptedRefresh, ScriptedRefreshFlow};
 use routectl_auth::oauth::unix_now;
 use routectl_auth::{MemoryStore, OAuthStore};
-use routectl_router::{BuildOptions, CURRENT_CONFIG_VERSION, parse_config};
+use routectl_router::{BuildOptions, CURRENT_CONFIG_VERSION, Router, parse_config};
 use routectl_testkit::tls_front::TlsFront;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -136,6 +138,8 @@ struct Daemon {
     /// moves.
     pause_clock: AtomicU64,
     upstream: MockServer,
+    /// The router the daemon serves from.
+    router: Arc<ArcSwap<Router>>,
     stop: tokio::sync::oneshot::Sender<()>,
     task: tokio::task::JoinHandle<routectl_core::Result<()>>,
     _front: TlsFront,
@@ -168,9 +172,22 @@ impl Daemon {
             OAuthStore::open_with_scripted_refresh_for_tests(&creds, token_endpoint.clone())
                 .await
                 .expect("open the scripted store");
+        prepare(&store, &token_endpoint);
+        Self::start_on(config_text, dir, store, token_endpoint, |_| {}).await
+    }
+
+    /// Start on `store`, whose credentials file is in `dir`. `before_watch`
+    /// runs between the build of the router and the start of the file watch,
+    /// with the address the daemon will serve on.
+    async fn start_on(
+        config_text: &str,
+        dir: tempfile::TempDir,
+        store: OAuthStore,
+        token_endpoint: Arc<ScriptedRefreshFlow>,
+        before_watch: impl FnOnce(SocketAddr) + Send + 'static,
+    ) -> Self {
         let pause_clock = unix_now();
         store.set_cooldown_clock_for_tests(pause_clock);
-        prepare(&store, &token_endpoint);
         let mut config = parse_config(config_text).expect("fixture parses");
         let usage_dir = isolate_usage_db(&mut config);
         let upstream = upstream().await;
@@ -181,8 +198,10 @@ impl Daemon {
             .with_persist_cookie_jar(false)
             .with_host_resolved_to_and_root_ca_for_tests(front.addr, &front.ca_pem);
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        let base_url = format!("http://{}", listener.local_addr().expect("local address"));
+        let address = listener.local_addr().expect("local address");
+        let base_url = format!("http://{address}");
         let (stop, shutdown) = tokio::sync::oneshot::channel();
+        let (observer, observed) = tokio::sync::oneshot::channel();
         let serve = Box::pin(serve_on_listener_with_injected_router(
             Arc::new(config),
             listener,
@@ -193,17 +212,26 @@ impl Daemon {
                     MemoryStore::new(),
                     store.clone(),
                 )),
+                router_observer: Some(observer),
                 shutdown: Some(shutdown),
+                before_watch: Some(Box::new(move || before_watch(address))),
                 ..DaemonTestSeams::default()
             },
         ));
         let task = tokio::spawn(test_build_options::OPTIONS.scope(options, serve));
+        let router = tokio::time::timeout(WAIT, observed)
+            .await
+            .expect("the daemon publishes its router or stops");
+        let Ok(router) = router else {
+            panic!("the daemon did not start: {:?}", task.await);
+        };
         let daemon = Self {
             base_url,
             store,
             token_endpoint,
             pause_clock: AtomicU64::new(pause_clock),
             upstream,
+            router,
             stop,
             task,
             _front: front,
@@ -288,17 +316,24 @@ impl Daemon {
 
     /// Whether every request the upstream received carried the renewed token.
     async fn only_the_renewed_token_was_sent(&self) -> bool {
+        self.only_sent(RENEWED).await
+    }
+
+    /// Whether every request the upstream received carried `token`.
+    async fn only_sent(&self, token: &str) -> bool {
         let received = self.upstream.received_requests().await;
-        let renewed = format!("Bearer {RENEWED}");
+        let bearer = format!("Bearer {token}");
         received.expect("recording on").iter().all(|request| {
             request
                 .headers
                 .get("authorization")
-                .is_some_and(|sent| sent.as_bytes() == renewed.as_bytes())
+                .is_some_and(|sent| sent.as_bytes() == bearer.as_bytes())
         })
     }
 
     async fn stop(self) {
+        // It holds a usage handle, for which the stop would wait.
+        drop(self.router);
         self.stop.send(()).expect("the daemon holds the trigger");
         tokio::time::timeout(WAIT, self.task)
             .await
@@ -400,6 +435,9 @@ async fn a_login_expired_at_an_offline_start_serves_again_once_the_background_re
     }
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }
+
+#[path = "offline_start_file_change_tests.rs"]
+mod file_change;
 
 #[path = "offline_start_sibling_tests.rs"]
 mod sibling;
