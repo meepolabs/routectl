@@ -9,7 +9,8 @@ use crate::oauth::types::{TokenRecord, seat_key, unix_now};
 use crate::oauth::{OAuthError, providers, token_scope};
 use crate::{CredentialProbeFailure, SecretRef, SecretStore, StoredLogin, UnreadableLogins};
 
-use super::refresh::{RefreshFailure, RefreshOutcome};
+use super::refresh::RefreshFailure;
+use super::renewal_failure::RenewalFailureReason;
 use super::{Login, OAuthStore};
 
 impl OAuthStore {
@@ -121,7 +122,9 @@ impl SecretStore for OAuthStore {
         &self,
         secret_ref: &SecretRef,
     ) -> std::result::Result<(), CredentialProbeFailure> {
-        if self.current_record(secret_ref).await.is_ok() {
+        let resolved = self.current_record(secret_ref).await;
+        let is_stopping = self.is_stopping();
+        if resolved.is_ok() && !is_stopping {
             return Ok(());
         }
         let SecretRef::OAuth { provider, label } = secret_ref else {
@@ -131,14 +134,20 @@ impl SecretStore for OAuthStore {
             return Err(CredentialProbeFailure::Unreadable);
         }
         let seat = seat_key(provider, label.as_deref());
-        // A renewal that is held back is no news about the login: it stays
-        // unusable only if its renewal failed before. The check makes no token
-        // call once the stop has begun.
-        if self.is_stopping()
-            && !self.renewal_failures().contains_key(&seat)
-            && self.refresh_if_due(provider, label.as_deref()).await == RefreshOutcome::HeldBack
-        {
-            return Ok(());
+        // A renewal that is held back is no news about the login: a final
+        // refusal noted before stands, and without a failure the login may
+        // still be renewed. This look makes no token call, but it can wait for
+        // a request's renewal, so what is stored and noted is read after it.
+        if is_stopping {
+            let is_sendable = self.current_record(secret_ref).await.is_ok();
+            let failure = self.renewal_failures().get(&seat).map(|f| f.reason);
+            let stored = self.read_record(&seat).await;
+            let is_refused = failure == Some(RenewalFailureReason::Refused)
+                && stored.as_ref().is_ok_and(|login| login.is_due(unix_now()));
+            let is_renewable = stored.is_ok_and(|login| login.has_refresh_token());
+            if !is_refused && (is_sendable || failure.is_none() && is_renewable) {
+                return Ok(());
+            }
         }
         match self.read_record(&seat).await {
             Err(OAuthError::NotLoggedIn(_)) => Err(CredentialProbeFailure::NotLoggedIn),

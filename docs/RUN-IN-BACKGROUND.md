@@ -110,7 +110,7 @@ Use this on Linux when you installed routectl with the install script or built i
    yours is elsewhere, `command -v routectl` prints the path to use.
 
    `TimeoutStopSec` leaves routectl time to stop by itself: up to 20 seconds for the requests in progress
-   and for a login that is being renewed, which it waits for although no request is open,
+   and for a login that is just being renewed, also when nobody uses routectl,
    12 for saving what routectl has learned about models, 5 for the usage records, 5 for a locked
    credentials file and 1 for a last try to save a renewed login, 43 together. A background task that hangs can add to it. With less, a
    slow stop can be cut off before the usage records are written.

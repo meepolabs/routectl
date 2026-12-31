@@ -150,6 +150,7 @@ impl Daemon {
             injected_router: Arc::into_inner(router),
             shutdown: Some(stopped),
             managed_store: Some(store),
+            must_drain_usage: true,
             ..DaemonTestSeams::default()
         };
         let serving = tokio::spawn(async move {
@@ -551,8 +552,8 @@ fn stop_during_the_call(client_left: bool, answers_after: Option<Duration>) -> S
 
 /// The endpoint has the call and never answers: the stop gives it up at the
 /// deadline of the drain, and what the answer would have brought is not stored.
-/// The usage writer gives up on a producer that is still there after 5 s more,
-/// so a stop that is over before shows that the call holds none.
+/// The daemon ends well only when no usage producer is left, so the call that
+/// is still out holds none.
 #[test]
 #[serial_test::serial]
 fn a_stop_gives_up_a_token_call_whose_client_left_at_its_deadline() {
@@ -560,8 +561,6 @@ fn a_stop_gives_up_a_token_call_whose_client_left_at_its_deadline() {
 
     let deadline = crate::server::serve::DRAIN_DEADLINE;
     assert!(stop.took >= deadline, "{:?}", stop.took);
-    let writer_gives_up = deadline + Duration::from_secs(5);
-    assert!(stop.took < writer_gives_up, "{:?}", stop.took);
     assert_eq!(stop.stored_token, REJECTED);
     assert_eq!(stop.recorded, 1);
 }

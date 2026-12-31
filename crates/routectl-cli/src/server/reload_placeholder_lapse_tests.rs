@@ -1985,3 +1985,120 @@ async fn a_reload_during_a_stop_leaves_a_due_login_as_it_was_and_the_next_one_is
         assert_eq!(next.post_count(), 1, "{case}");
     }
 }
+
+/// Refuses each call for good once it is let go.
+#[derive(Debug)]
+struct HeldRefusal(watch::Sender<bool>);
+
+#[async_trait::async_trait]
+impl routectl_auth::oauth::testing::TokenEndpoint for HeldRefusal {
+    async fn answer(&self, _: &str) -> ScriptedRefresh {
+        let mut is_open = self.0.subscribe();
+        is_open.wait_for(|is_open| *is_open).await.expect("open");
+        ScriptedRefresh::RefreshExpired
+    }
+}
+
+/// Tells when a build asks for `login`. The build waits for its turn or its
+/// call by the time anybody else runs on the one thread.
+struct TellsOfTheBuild {
+    store: Arc<dyn SecretStore>,
+    login: routectl_auth::SecretRef,
+    has_asked: watch::Sender<bool>,
+}
+
+#[async_trait::async_trait]
+impl SecretStore for TellsOfTheBuild {
+    async fn get(&self, r: &routectl_auth::SecretRef) -> routectl_core::Result<String> {
+        self.store.get(r).await
+    }
+    async fn set(&self, r: &routectl_auth::SecretRef, v: &str) -> routectl_core::Result<()> {
+        self.store.set(r, v).await
+    }
+    async fn delete(&self, r: &routectl_auth::SecretRef) -> routectl_core::Result<()> {
+        self.store.delete(r).await
+    }
+    async fn probe_credential(
+        &self,
+        r: &routectl_auth::SecretRef,
+    ) -> Result<(), routectl_auth::CredentialProbeFailure> {
+        if *r == self.login {
+            self.has_asked.send_replace(true);
+        }
+        self.store.probe_credential(r).await
+    }
+}
+
+/// The token call of a login that is due, and still good for a request, is out
+/// when the stop begins, and is refused for good after that. The router that a
+/// reload builds meanwhile leaves the login out, so no request calls again.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_login_refused_while_a_router_is_built_is_out_of_service_during_a_stop_too() {
+    for request_is_ahead in [false, true] {
+        for stops in [false, true] {
+            // Arrange
+            let case = format!("request ahead: {request_is_ahead}, stops: {stops}");
+            let dir = tempfile::tempdir().unwrap();
+            let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", dir.path());
+            let creds = dir.path().join("routectl").join("credentials.json");
+            let now = routectl_auth::oauth::unix_now();
+            let logins = [("anthropic#a", "tok-a"), ("anthropic#b", "tok-b")];
+            write_pool_credentials_at(&creds, &logins, now);
+            let endpoint = Arc::new(HeldRefusal(watch::Sender::new(false)));
+            let flow = Arc::new(ScriptedRefreshFlow::answered_by(endpoint.clone()));
+            let mut rig = Rig::scripted(dir.path(), &pool_only_config_text(), flow.clone()).await;
+            rewrite_login(&creds, "anthropic#a", "tok-a", now + 240);
+            rig.oauth.reload_from_disk().await.unwrap();
+            edit_logins(&creds, |logins| {
+                let added = logins["anthropic#b"].clone();
+                logins.insert("anthropic#c".into(), added);
+            });
+            let login = routectl_auth::SecretRef::parse("oauth://anthropic#a").unwrap();
+            let build = Arc::new(TellsOfTheBuild {
+                store: rig.secrets.clone(),
+                login: login.clone(),
+                has_asked: watch::Sender::new(false),
+            });
+            rig.secrets = build.clone();
+            let ask = || routectl_auth::oauth::token_scope::per_request(rig.oauth.get(&login));
+            let until_called = async || {
+                tokio::time::timeout(Duration::from_secs(20), async {
+                    while flow.post_count() == 0 {
+                        tokio::time::sleep(Duration::from_millis(2)).await;
+                    }
+                })
+                .await
+                .expect("the token call");
+            };
+
+            // Act
+            let ahead = async {
+                if request_is_ahead {
+                    let _ = ask().await;
+                }
+            };
+            let reload = async {
+                if request_is_ahead {
+                    until_called().await;
+                }
+                rig.reload_credentials().await;
+            };
+            let stop = async {
+                let mut asked = build.has_asked.subscribe();
+                asked.wait_for(|has_asked| *has_asked).await.expect("open");
+                until_called().await;
+                if stops {
+                    rig.oauth.begin_stop();
+                }
+                endpoint.0.send_replace(true);
+            };
+            tokio::join!(ahead, reload, stop);
+
+            // Assert
+            let unusable = (Some(UnusableCause::Unreadable), false);
+            assert_eq!(rig.seat("claude#seat_a"), unusable, "{case}");
+            assert_eq!(flow.post_count(), 1, "{case}");
+        }
+    }
+}

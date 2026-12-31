@@ -606,6 +606,52 @@ async fn a_check_held_back_by_a_stop_counts_as_a_good_sweep_and_marks_nothing() 
     }
 }
 
+/// Two requests that are still open during a stop, one after the other, on a
+/// login whose token has expired. A check that is held back in between the
+/// signal and them changes nothing about the calls they make.
+#[tokio::test]
+#[serial_test::serial]
+async fn open_requests_make_the_same_token_calls_beside_a_check_that_is_held_back() {
+    const REFUSES: ScriptedRefresh = ScriptedRefresh::RefreshExpired;
+    const FAILS: ScriptedRefresh = ScriptedRefresh::Transient;
+    // A failed call starts a pause of 5 s; a request for one token is an
+    // availability probe, which sets no login aside.
+    for (name, script, max_tokens, apart, calls) in [
+        ("fails, past the pause", FAILS, 64, 6, 2),
+        ("fails, inside the pause", FAILS, 64, 2, 1),
+        ("refused, availability probes", REFUSES, 1, 6, 2),
+        ("refused, plain requests", REFUSES, 64, 6, 1),
+    ] {
+        for has_check in [false, true] {
+            // Arrange
+            let case = format!("{name}, check: {has_check}");
+            let rig = Rig::new(&[(SEAT_A, "tok-old", expired())], script.clone()).await;
+            let now = unix_now();
+            rig.store.set_cooldown_clock_for_tests(now);
+            rig.store.begin_stop();
+            if has_check {
+                rig.sweep().await;
+            }
+            assert_eq!(rig.flow.post_count(), 0, "{case}: the check");
+
+            // Act
+            for at in [0, apart] {
+                rig.store.set_cooldown_clock_for_tests(now + at);
+                let body = serde_json::json!({
+                    "model": "claude-a", "max_tokens": max_tokens,
+                    "messages": [{"role": "user", "content": "hi"}]
+                });
+                let request = serde_json::from_value(body).unwrap();
+                let answer = rig.swap.load_full().complete(request).await;
+                assert!(answer.is_err(), "{case}: premise");
+            }
+
+            // Assert
+            assert_eq!(rig.flow.post_count(), calls, "{case}");
+        }
+    }
+}
+
 /// Resets the seat's account and re-marks it expired while the wrapped
 /// job's refresh is in flight: a newer credential generation, then an
 /// expired mark the in-flight refresh knows nothing about.
