@@ -281,7 +281,7 @@ the fast legs with it. It runs at the `pre-push` stage instead, once
 per push rather than once per commit -- the same protection against
 pushing a broken branch, at a fraction of the cost.
 That leg runs the wire-watch self-test
-(`scripts/wire_watch/wire_watch.test.sh`, stdlib python, under a minute)
+(`scripts/wire_watch/wire_watch.test.sh`, stdlib python, two to four minutes)
 first, so a daemon wire-schema bump whose wire-watch weld was not updated
 fails before the workspace build starts rather than in CI after the push.
 Then it lints and tests each reduced-feature lane of CI's `debug lanes` job,

@@ -22,7 +22,7 @@
 #       cargo test <LANE>                                  (each REDUCED_LANES)
 #       cargo test --workspace --profile test-release --no-fail-fast
 #       The wire-watch self-test runs first: it is stdlib python with no
-#       build (well under a minute), and it holds the welds to the daemon's
+#       build (two to four minutes), and it holds the welds to the daemon's
 #       wire schema versions, so a schema bump without its weld update
 #       fails here before the workspace build starts. The lanes are the
 #       reduced-feature lanes CI's debug-lanes job lints and tests, by the

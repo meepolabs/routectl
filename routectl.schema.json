@@ -134,7 +134,7 @@
         },
         {
           "const": "never",
-          "description": "Skip the cloak entirely: no billing strip, no identity, no\nmetadata, no tool-name normalization. The body goes upstream\nuntouched.",
+          "description": "Skip the cloak: no identity, no metadata, no tool-name\nnormalization. Claude Code's billing block is still removed, as in\nevery mode.",
           "type": "string"
         }
       ]

@@ -2798,13 +2798,17 @@ probe_max_tokens              = 1             # keep availability probes in thei
 `probe_max_tokens` (default `1`) marks availability probes. A request
 whose `max_tokens` is at or below this value is treated as a probe --
 Claude Code sends `max_tokens=1` quota/health checks to `/v1/messages`,
-and their tiny output is never read. Whatever the failure, a probe is
-never retried on the same seat and never leaves the contiguous run of
-chain entries for its `[models]` entry: it may move to another seat of
-the same pool (a rate-limited seat does not mean the pool is out of
+and their tiny output is never read. Whatever the failure of an attempt,
+a probe is never retried on the same seat and never leaves the contiguous
+run of chain entries for its `[models]` entry: it may move to another seat
+of the same pool (a rate-limited seat does not mean the pool is out of
 quota), and it never dials the failed seat again, even when the chain
 names that pool a second time. Once the run is spent it returns the
-error the exhausted-chain ranking below chooses. A probe's native 429 or 529 is never counted
+error the exhausted-chain ranking below chooses. A seat that a local gate
+keeps from being dialed (an open breaker, a rate limit, a parked
+credential) is not a failed attempt: when that holds for every seat of the
+run, a completion or stream probe may be answered by the next model entry
+in the chain. A probe's native 429 or 529 is never counted
 against the seat's circuit breaker, on completions, streams (before or
 after first content) and `count_tokens` alike: the probe frees any
 half-open slot it held and takes no failure debit or park. Every other

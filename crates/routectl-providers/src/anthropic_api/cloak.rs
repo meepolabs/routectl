@@ -66,9 +66,9 @@ pub enum CloakMode {
     /// Always cloak as a non-CC client: stamp the identity block and a
     /// minted metadata `user_id` regardless of the session-id header.
     Always,
-    /// Skip the cloak entirely: no billing strip, no identity, no
-    /// metadata, no tool-name normalization. The body goes upstream
-    /// untouched.
+    /// Skip the cloak: no identity, no metadata, no tool-name
+    /// normalization. Claude Code's billing block is still removed, as in
+    /// every mode.
     Never,
 }
 

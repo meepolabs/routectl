@@ -268,7 +268,7 @@ repos:
       #
       # The commands themselves live in scripts/test-gate.sh (`pre-push`),
       # the one place every gate command is defined: the wire-watch
-      # self-test first (no build, under a minute; it holds the wire-watch
+      # self-test first (no build, two to four minutes; it holds the wire-watch
       # welds to the daemon's schema versions), then clippy and cargo test on
       # the reduced-feature lanes CI's debug-lanes job covers, then the
       # workspace cargo test. The workspace test builds with the

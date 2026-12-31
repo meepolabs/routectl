@@ -160,7 +160,8 @@ failure.
 - **A request that carries the header `x-routectl-disable-fallbacks: 1`.** It ends with the error of the
   first entry. Send the header to test the first entry of a chain by itself.
 - **A token count request** (`/v1/messages/count_tokens`). It returns the error of the first entry, unless
-  that attempt ran out of time or routectl could not read the reply.
+  that entry cannot count tokens (an answer with status 501 included), its managed login cannot be used right
+  now, the attempt ran out of time or routectl could not read the reply.
 - **An availability check.** By default routectl treats a request whose `max_tokens` is 1 as a check, not
   as work. When a check fails at the provider, it returns that error and is not moved to another model
   entry.
