@@ -287,7 +287,8 @@ async fn build_router_from_config_rejects_a_non_anthropic_model_on_the_invoke_la
 }
 
 /// Models `bad` and `shadowed` sit on a provider whose credential does not
-/// resolve, `good` on one that builds; `aliases` is the `[aliases]` body.
+/// resolve, `unused` on another such provider, `good` on one that builds;
+/// `aliases` is the `[aliases]` body.
 fn partly_unbuildable_config(aliases: &str) -> (Config, tempfile::TempDir) {
     partly_unbuildable_config_on("http://127.0.0.1:1", aliases)
 }
@@ -309,6 +310,12 @@ fn partly_unbuildable_config_on(healthy_url: &str, aliases: &str) -> (Config, te
          [models.good]\nprovider = \"healthy\"\nupstream = \"good-upstream\"\n\
          [models.bad]\nprovider = \"broken\"\nupstream = \"m\"\n\
          [models.shadowed]\nprovider = \"broken\"\nupstream = \"m\"\n\
+         [providers.broken-too]\n\
+         format = \"openai-chat\"\n\
+         base_url = \"http://127.0.0.1:1/v1\"\n\
+         credential = \"env://ROUTECTL_TEST_ABSENT_TOO\"\n\
+         auth = \"bearer\"\n\
+         [models.unused]\nprovider = \"broken-too\"\nupstream = \"m\"\n\
          [aliases]\n{aliases}"
     ))
     .expect("config must parse");
@@ -351,6 +358,51 @@ async fn an_unbuildable_model_behind_any_alias_fails_the_router_build() {
         let message = build_refusal(case, aliases).await;
 
         assert!(message.contains(route), "{case}: {message}");
+    }
+}
+
+#[tokio::test]
+async fn the_refusal_counts_and_lists_only_the_unbuildable_models_a_route_uses() {
+    let (config, _usage_dir) = partly_unbuildable_config("");
+    let secrets: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());
+    let router = match build_router_from_config(Arc::new(config), secrets).await {
+        Ok(router) => router,
+        Err(e) => panic!("control: no route, so the router must build: {e}"),
+    };
+    let failed: Vec<&str> = router
+        .load_failures()
+        .iter()
+        .map(|failure| failure.model.as_str())
+        .collect();
+    assert_eq!(failed, ["bad", "shadowed", "unused"], "control");
+
+    for (case, aliases, expected) in [
+        (
+            "one used model",
+            "fast = [\"good\", \"bad\"]\n",
+            "1 model(s) failed to build AND are referenced by routes:\n  \
+             - bad: auth: env var ROUTECTL_TEST_ABSENT not set\n\
+             affected routes:\n  alias `fast` -> model `bad`",
+        ),
+        (
+            "one route that names two of them",
+            "fast = [\"shadowed\", \"bad\"]\n",
+            "2 model(s) failed to build AND are referenced by routes:\n  \
+             - bad: auth: env var ROUTECTL_TEST_ABSENT not set\n  \
+             - shadowed: auth: env var ROUTECTL_TEST_ABSENT not set\n\
+             affected routes:\n  alias `fast` -> model `shadowed`\n  \
+             alias `fast` -> model `bad`",
+        ),
+        (
+            "two routes that name the same one",
+            "fast = \"bad\"\nslow = \"bad\"\n",
+            "1 model(s) failed to build AND are referenced by routes:\n  \
+             - bad: auth: env var ROUTECTL_TEST_ABSENT not set\n\
+             affected routes:\n  alias `fast` -> model `bad`\n  \
+             alias `slow` -> model `bad`",
+        ),
+    ] {
+        assert_eq!(build_refusal(case, aliases).await, expected, "{case}");
     }
 }
 

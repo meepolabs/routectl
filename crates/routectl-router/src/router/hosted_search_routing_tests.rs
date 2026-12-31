@@ -1075,6 +1075,52 @@ async fn force_supported_and_other_restrictions_are_untouched_by_a_withheld_sear
 }
 
 #[tokio::test]
+async fn an_emptied_chain_names_a_required_search_that_removed_a_target() {
+    for (case, base, expected) in [
+        (
+            "required",
+            forced_codex as fn() -> ChatRequest,
+            "web_search, computer_use",
+        ),
+        ("offered", codex, "computer_use"),
+    ] {
+        // Arrange: only the second target is sent the search, both restrict
+        // `computer_use`, and nothing restricts `advisor`.
+        let lanes = [
+            (Lane::Chat, Restriction::Configured),
+            (Lane::Responses, Restriction::Configured),
+        ];
+        let answers = lanes.iter().map(|(lane, _)| lane.answer()).collect();
+        let chain = Chain::restricting("computer_use", &lanes, answers).await;
+        let mut req = base();
+        req.tools.as_mut().expect("tools").extend([
+            ToolDef::Other(json!({"type": "advisor"})),
+            ToolDef::Other(json!({"type": "computer_20250124", "name": "computer"})),
+        ]);
+
+        // Act
+        let (out, events) = routectl_testkit::with_capture(chain.complete(req)).await;
+
+        // Assert
+        let Err(Error::NotImplemented(_, text)) = &out.result else {
+            panic!("{case}: {:?}", out.result);
+        };
+        assert_eq!(
+            *text,
+            format!("no provider in chain supports features: {expected}"),
+            "{case}"
+        );
+        let warned: Vec<Option<&str>> = events
+            .iter()
+            .filter(|event| event.message.starts_with("alias chain filtered to empty"))
+            .map(|event| event.field("features"))
+            .collect();
+        assert_eq!(warned, [Some(expected)], "{case}");
+        assert_eq!(chain.hits().await, [0, 0], "{case}");
+    }
+}
+
+#[tokio::test]
 async fn a_stream_and_a_token_count_judge_a_withheld_search_as_a_completion_does() {
     for (name, req, lane, withheld) in [
         ("hosted", codex as fn() -> ChatRequest, Lane::Invoke, true),

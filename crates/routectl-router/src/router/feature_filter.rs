@@ -208,10 +208,12 @@ impl Router {
                     surface,
                 ));
             }
-            let model_access_dropped = dropped_for.iter().any(|key| key == MODEL_ACCESS);
             let feature_list = features
                 .iter()
-                .filter(|feature| *feature != MODEL_ACCESS || model_access_dropped)
+                .filter(|feature| {
+                    dropped_for.contains(feature)
+                        || (is_search_short && names_a_search_key(feature))
+                })
                 .map(String::as_str)
                 .collect::<Vec<_>>()
                 .join(", ");

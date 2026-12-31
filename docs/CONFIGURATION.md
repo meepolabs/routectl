@@ -2342,7 +2342,8 @@ both reduce to `web_search`; the computer tool (`computer_20250124`)
 keys as `computer_use`, while `computer_toolset_*` keeps its own
 `computer_toolset` key; user-defined custom tools contribute no key. If every chain entry is skipped this way, the router returns
 `501 not_implemented` with the message `no provider in chain supports
-features: <keys>`.
+features: <keys>`, where `<keys>` are only the keys of the request that
+removed a target.
 
 An OpenAI Responses client's freeform tool (`type: "custom"`) keys as
 `custom`, unless it is declared directly in an `additional_tools` input

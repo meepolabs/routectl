@@ -199,10 +199,12 @@ async fn build_router_with_options(
     if !failed.is_empty() {
         let failed_models: std::collections::HashSet<&str> =
             failed.iter().map(|(n, _)| n.as_str()).collect();
+        let mut used_models: std::collections::HashSet<&str> = std::collections::HashSet::new();
         let mut blocking: Vec<String> = Vec::new();
         for (alias, entry) in &config.aliases {
             for nick in entry.nicknames() {
                 if failed_models.contains(nick) && !config.aliases.contains_key(nick) {
+                    used_models.insert(nick);
                     blocking.push(format!("alias `{alias}` -> model `{nick}`"));
                 }
             }
@@ -210,13 +212,14 @@ async fn build_router_with_options(
         if !blocking.is_empty() {
             let detail = failed
                 .iter()
+                .filter(|(n, _)| used_models.contains(n.as_str()))
                 .map(|(n, e)| format!("  - {n}: {e}"))
                 .collect::<Vec<_>>()
                 .join("\n");
             return Err(Error::Config(format!(
                 "{} model(s) failed to build AND are referenced by routes:\n{}\n\
                  affected routes:\n  {}",
-                failed.len(),
+                used_models.len(),
                 detail,
                 blocking.join("\n  "),
             )));

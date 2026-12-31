@@ -1309,7 +1309,7 @@ async fn an_override_on_a_target_that_cannot_learn_the_key_changes_nothing() {
 
 #[tokio::test]
 async fn an_emptied_chain_names_the_model_key_only_when_it_emptied_it() {
-    for (key, names_it) in [("advisor", false), (MODEL_ACCESS, true)] {
+    for key in ["advisor", MODEL_ACCESS] {
         // Arrange
         let (_upstream, router) = restricted_rig(with_capability(&format!(
             "[overrides.{ENTRY_A}]\nunsupported = [\"{key}\"]\n"
@@ -1328,8 +1328,10 @@ async fn an_emptied_chain_names_the_model_key_only_when_it_emptied_it() {
         let Error::NotImplemented(_, text) = &refused else {
             panic!("{key}: {refused:?}");
         };
-        assert!(text.contains("advisor"), "{key}: {text}");
-        assert_eq!(text.contains(MODEL_ACCESS), names_it, "{key}: {text}");
+        assert_eq!(
+            *text,
+            format!("no provider in chain supports features: {key}")
+        );
     }
 }
 
