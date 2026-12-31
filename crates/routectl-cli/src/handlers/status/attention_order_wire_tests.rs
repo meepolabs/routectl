@@ -549,8 +549,9 @@ async fn many_concurrent_readers_on_both_routes_stay_self_consistent() {
     // Act
     let mut replies = Vec::new();
     for round in 0..12 {
+        let breaks = round % 2 == 0;
         let readers: Vec<_> = (0..8).map(|n| daemon.spawn_read(ROUTES[n % 2])).collect();
-        if round % 2 == 0 {
+        if breaks {
             daemon.break_store();
             daemon.mark_unusable();
         } else {
@@ -560,11 +561,24 @@ async fn many_concurrent_readers_on_both_routes_stay_self_consistent() {
         for reader in readers {
             replies.push(reader.await.expect("a read finishes"));
         }
+        if breaks {
+            // Only after the readers: a read whose gather overlaps an applied
+            // one shows the failure without recording it.
+            let settled = daemon.read(ROUTES[round / 2 % 2]).await;
+            let recorded = item(&settled, DOCTOR_KEY);
+            assert!(
+                recorded
+                    .as_ref()
+                    .is_some_and(|(state, since, _)| state == "active" && since.is_i64()),
+                "round {round}: the doctor failure is recorded: {settled}"
+            );
+            replies.push(settled);
+        }
     }
     let next = daemon.read("/status/attention").await;
 
     // Assert
-    assert_eq!(replies.len(), 96);
+    assert_eq!(replies.len(), 102);
     for (n, reply) in replies.iter().enumerate() {
         assert_self_consistent(reply, &format!("reply {n}"));
     }
