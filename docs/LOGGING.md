@@ -325,7 +325,9 @@ The covered fields:
   action `command` / `commands` / `working_directory` / `env`,
   `apply_patch_call` operation `diff` and `path`,
   `code_interpreter_call` `code` and `outputs[].logs`,
-  `file_search_call` `queries`, the whole `computer_call` action
+  `file_search_call` `queries` and, of each of its `results`, the
+  `filename`, `text` and `attributes` (the `file_id` and `score` stay
+  visible), the whole `computer_call` action
   (`action` and each of `actions`, keeping its `type`),
   `web_search_call` action `query` / `queries` / `pattern` / `url` /
   `sources`, and every string of its `results` but types and ids that
@@ -341,6 +343,14 @@ The covered fields:
   inside a `web_fetch_tool_result`), citations and annotations. A document's
   `format` and its source's `type` stay visible. A title, context, name or
   address that is a list or an object collapses whole;
+- names of files, at any length: the `filename` of a Chat `file` block and of
+  a Responses `input_file` block, where a document's title goes on its way to
+  a Responses provider; the `document_name` of a `document_url` block; and the
+  `displayName` of a Gemini `inlineData` or `fileData`. A name that is a list
+  or an object collapses whole. File ids, media types, `format`, `detail` and
+  the address of a file stay visible, and an address can end in a file's name.
+  So does a member named `filename` anywhere else, such as in a tool's
+  schema, unless another rule of this list hides what holds it;
 - pages a search found or a fetch opened: the `url` of a
   `web_search_result` or `web_fetch_result` block at any length, whichever
   provider ran the search; the one `annotation` of a stream event and the
@@ -371,7 +381,8 @@ The covered fields:
   `promptVariables`, and a Responses `prompt.variables`;
 - payloads: image and document source `data` of 256 bytes or more, a Bedrock
   `source.bytes` at any length (whole when it is a list or an object),
-  `file_data`, image_url data URIs over 256 bytes, Bedrock Converse
+  `file_data` (whole in a `file` or `input_file` block when it is a list or an
+  object), image_url data URIs over 256 bytes, Bedrock Converse
   `reasoningContent.redactedContent`, and the reasoning-replay carry artifacts (`encrypted_content`, a
   `thinking` block's `signature`, the `redacted_thinking` `data` blob and
   a `reasoning` item's `id`), which are redacted with the knob off too.
@@ -382,6 +393,7 @@ Converse body, by the name of the member that holds it
 covered either way:
 
 - `document`, `search_result`, `web_search_result`, `web_fetch_result`;
+- `file`, `input_file`, `document_url`, `inline_data`, `file_data`;
 - `tool_use`, `server_tool_use`, `mcp_tool_use`, `custom_tool_call`;
 - `local_shell_call`, `shell_call`, `apply_patch_call`,
   `code_interpreter_call`, `file_search_call`, `computer_call`, `mcp_call`,

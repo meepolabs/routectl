@@ -1479,6 +1479,7 @@ fn redact_the_text_of_a_block_given_in_another_form() {
         (json!([s]), hidden.clone()),
         (json!({"a": s}), hidden.clone()),
         (json!({ s: 1 }), hidden),
+        (json!("a"), json!("<redacted len=1>")),
         (json!(null), json!(null)),
         (json!(7), json!(7)),
         (json!(true), json!(true)),
@@ -1490,6 +1491,15 @@ fn redact_the_text_of_a_block_given_in_another_form() {
         ("search_result", "title"),
         ("web_search_result", "url"),
         ("web_fetch_result", "url"),
+        ("file", "filename"),
+        ("file", "file_data"),
+        ("input_file", "filename"),
+        ("input_file", "file_data"),
+        ("document_url", "document_name"),
+        ("inline_data", "displayName"),
+        ("inline_data", "display_name"),
+        ("file_data", "displayName"),
+        ("file_data", "display_name"),
     ] {
         for (value, expected) in &values {
             let typed = json!({"type": kind, "format": "pdf", member: value});
@@ -1515,6 +1525,121 @@ fn redact_the_text_of_a_block_given_in_another_form() {
             json!({"image": {"format": "png", "source": {"bytes": expected}}}),
             "{value}"
         );
+    }
+}
+
+/// The name of a file, and the attributes a client gave it, wherever a block or
+/// an item holds them. What says which file it is and of which form stays.
+#[test]
+fn redact_file_names_and_keep_ids_and_formats() {
+    let s = TOOL_TEXT_SENTINEL;
+    let marker = json!(format!("<redacted len={}>", s.len()));
+    let hidden = json!({"redacted": true});
+    assert_rows_redact_and_keep_structure(vec![
+        (
+            "chat file",
+            json!({"messages": [{"role": "user", "content": [{"type": "file", "file": {
+                "filename": s, "file_id": "file_1", "format": "application/pdf"}}]}]}),
+            vec![
+                ("/messages/0/content/0/type", json!("file")),
+                ("/messages/0/content/0/file/filename", marker.clone()),
+                ("/messages/0/content/0/file/file_id", json!("file_1")),
+                (
+                    "/messages/0/content/0/file/format",
+                    json!("application/pdf"),
+                ),
+            ],
+        ),
+        (
+            "responses file",
+            json!({"input": [{"type": "message", "role": "user", "content": [{
+                "type": "input_file", "filename": s, "file_id": "file_1", "detail": "high"}]}]}),
+            vec![
+                ("/input/0/content/0/type", json!("input_file")),
+                ("/input/0/content/0/filename", marker.clone()),
+                ("/input/0/content/0/file_id", json!("file_1")),
+                ("/input/0/content/0/detail", json!("high")),
+            ],
+        ),
+        (
+            "responses file in a tool output",
+            json!({"input": [{"type": "function_call_output", "call_id": "call_1", "output": [
+                {"type": "input_file", "filename": s, "file_id": "file_1"}]}]}),
+            vec![
+                ("/input/0/call_id", json!("call_1")),
+                ("/input/0/output/0/filename", marker.clone()),
+                ("/input/0/output/0/file_id", json!("file_1")),
+            ],
+        ),
+        (
+            "document given by its address",
+            json!({"messages": [{"role": "user", "content": [{"type": "document_url",
+                "document_url": "https://example.com/a.pdf", "document_name": s}]}]}),
+            vec![
+                ("/messages/0/content/0/document_name", marker.clone()),
+                (
+                    "/messages/0/content/0/document_url",
+                    json!("https://example.com/a.pdf"),
+                ),
+            ],
+        ),
+        (
+            "files a gemini reply holds",
+            json!({"candidates": [{"content": {"role": "model", "parts": [
+                {"inlineData": {"mimeType": "image/png", "displayName": s}},
+                {"fileData": {"mimeType": "text/csv", "displayName": s}}]}}]}),
+            vec![
+                (
+                    "/candidates/0/content/parts/0/inlineData",
+                    json!({"mimeType": "image/png", "displayName": marker}),
+                ),
+                (
+                    "/candidates/0/content/parts/1/fileData",
+                    json!({"mimeType": "text/csv", "displayName": marker}),
+                ),
+            ],
+        ),
+        (
+            "files a search found",
+            json!({"output": [{"type": "file_search_call", "id": "fs_1", "status": "completed",
+                "queries": [], "results": [
+                    {"file_id": "file_1", "filename": s, "score": 0.5, "text": s,
+                        "attributes": {s: 1}},
+                    {"file_id": "file_2", "filename": [s], "attributes": null}]}]}),
+            vec![
+                ("/output/0/id", json!("fs_1")),
+                (
+                    "/output/0/results",
+                    json!([
+                        {"file_id": "file_1", "filename": marker, "score": 0.5, "text": marker,
+                            "attributes": hidden},
+                        {"file_id": "file_2", "filename": hidden, "attributes": null}]),
+                ),
+            ],
+        ),
+    ]);
+}
+
+/// A name of a file is hidden for the block it stands in, not for its key: a
+/// tool, its parameters and a tool's structured result keep theirs.
+#[test]
+fn redact_leaves_file_name_members_of_no_file_block_visible() {
+    let text = json!({"type": "string", "description": "d"});
+    let block = json!({"type": "object", "properties": {"filename": text, "file_data": text}});
+    let schema = json!({"type": "object", "required": ["filename"], "properties": {
+        "filename": text, "document_name": text, "displayName": text, "display_name": text,
+        "file": block, "input_file": block, "inlineData": block, "file_data": block,
+        "file_search_call": {"type": "object", "properties": {"results": text}}}});
+    for body in [
+        json!({"tools": [{"name": "file", "input_schema": schema}]}),
+        json!({"tools": [{"type": "function", "name": "input_file", "parameters": schema}]}),
+        json!({"tools": [{"type": "function",
+            "function": {"name": "file", "parameters": schema}}]}),
+        json!({"input": [{"type": "function_call_output", "call_id": "call_1",
+            "output": {"filename": "a.txt"}}]}),
+        json!({"results": [{"filename": "a.txt", "attributes": {"k": "v"}}]}),
+    ] {
+        assert_eq!(redact_prompts_with_flag(&body, true), body);
     }
 }
 
@@ -2727,13 +2852,13 @@ fn redact_canary_no_sentinel_survives_across_content_surfaces() {
             "{sentinel} survived redaction: {serialized}"
         );
     }
-    // Structural fields stay visible: model, role, file filename, block
-    // type discriminators.
+    // Structural fields stay visible: model, role, block type
+    // discriminators. A file's name shows as its length.
     assert_eq!(got["model"], "claude-sonnet-4-5");
     assert_eq!(got["messages"][0]["role"], "user");
     assert_eq!(
         got["messages"][0]["content"][1]["file"]["filename"],
-        "doc.pdf"
+        "<redacted len=7>"
     );
     assert_eq!(got["messages"][0]["content"][1]["type"], "file");
     assert_eq!(got["messages"][0]["content"][2]["type"], "document");
@@ -2798,13 +2923,16 @@ fn redact_file_data_redacts_under_both_file_and_input_file_shapes() {
             .starts_with("<redacted len=")
     );
 
-    // Structural metadata stays visible on both shapes.
+    // The file names are lengths, and the block types stay visible.
     assert_eq!(
         got["messages"][0]["content"][0]["file"]["filename"],
-        "doc.pdf"
+        "<redacted len=7>"
     );
     assert_eq!(got["messages"][0]["content"][0]["type"], "file");
-    assert_eq!(got["messages"][0]["content"][1]["filename"], "report.pdf");
+    assert_eq!(
+        got["messages"][0]["content"][1]["filename"],
+        "<redacted len=10>"
+    );
     assert_eq!(got["messages"][0]["content"][1]["type"], "input_file");
 }
 

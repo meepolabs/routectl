@@ -1439,9 +1439,9 @@ fn redact_value(v: &mut serde_json::Value, place: Place) {
                     // the provider-normalized OpenAI Responses
                     // `{type:"input_file", file_data:"data:...base64..."}`.
                     // `file_data` is always an upload payload, never a
-                    // short MIME string (that rides on `media_type` /
-                    // `filename`, which stay visible as structural
-                    // metadata), so redact unconditionally (min_len=0).
+                    // short MIME string (that rides on `media_type`, which
+                    // stays visible as structural metadata), so redact
+                    // unconditionally (min_len=0).
                     // Recurse on non-string values for forward-compat.
                     "file_data" => {
                         if entry.is_string() {
@@ -1547,6 +1547,9 @@ fn redact_block_fields(map: &mut serde_json::Map<String, serde_json::Value>, kin
             }
         }
         "document" => redact_block_texts(map, &["title", "context", "name"]),
+        "file" | "input_file" => redact_block_texts(map, &["filename", "file_data"]),
+        "document_url" => redact_block_texts(map, &["document_name"]),
+        "inline_data" | "file_data" => redact_block_texts(map, &["displayName", "display_name"]),
         // The `source` of a `search_result` is the client's own and stays.
         "search_result" => redact_block_texts(map, &["title", "context"]),
         "web_search_result" => redact_block_texts(map, &["title", "context", "url"]),
@@ -1587,7 +1590,7 @@ fn redact_tool_item_fields(map: &mut serde_json::Map<String, serde_json::Value>,
         "custom" => redact_custom_tool_input(map),
         "apply_patch_call" => redact_child_keys(map, "operation", &["diff", "path"]),
         "code_interpreter_call" => redact_code_interpreter_call(map),
-        "file_search_call" => redact_keys(map, &["queries"]),
+        "file_search_call" => redact_file_search_call(map),
         "computer_call" => redact_computer_actions(map),
         "mcp_call" => redact_keys(map, &["error"]),
         "mcp_approval_response" => redact_keys(map, &["reason"]),
@@ -1819,6 +1822,17 @@ fn redact_code_interpreter_call(map: &mut serde_json::Map<String, serde_json::Va
     if let Some(outputs) = map.get_mut("outputs").and_then(|o| o.as_array_mut()) {
         for output in outputs.iter_mut().filter_map(|o| o.as_object_mut()) {
             redact_keys(output, &["logs"]);
+        }
+    }
+}
+
+/// A file search's `queries`, and the name and the client's own attributes of
+/// each file it found. The found `text` is covered by its key.
+fn redact_file_search_call(map: &mut serde_json::Map<String, serde_json::Value>) {
+    redact_keys(map, &["queries"]);
+    if let Some(results) = map.get_mut("results").and_then(|r| r.as_array_mut()) {
+        for result in results.iter_mut().filter_map(|r| r.as_object_mut()) {
+            redact_block_texts(result, &["filename", "attributes"]);
         }
     }
 }

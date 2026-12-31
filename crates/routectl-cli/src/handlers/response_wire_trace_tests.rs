@@ -35,7 +35,7 @@ const REQUEST_ID: &str = "019eab77-0000-4000-8000-0000000000aa";
 pub(super) const UPSTREAM_MSG: &str = "upstream success body";
 pub(super) const EGRESS_MSG: &str = "egress response body";
 pub(super) const OUTGOING_MSG: &str = "outgoing request body";
-const INGRESS_MSG: &str = "ingress request body";
+pub(super) const INGRESS_MSG: &str = "ingress request body";
 const LOG_SAFE_TARGET: &str = "routectl_core::log_safe: ";
 
 #[derive(Clone, Default)]
