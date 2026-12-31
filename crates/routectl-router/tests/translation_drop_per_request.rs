@@ -485,7 +485,7 @@ async fn a_fallback_to_a_second_lane_counts_each_lane_once_and_the_slot_counts_b
     );
 }
 
-/// Pins documented behavior, not a wish: changing it is a decision.
+/// Pins accepted and documented behavior: a fallback does not enforce a region.
 #[tokio::test]
 #[serial_test::serial(translation_drop_globals)]
 async fn a_chat_target_after_a_refused_region_serves_without_it_and_counts_the_drop() {

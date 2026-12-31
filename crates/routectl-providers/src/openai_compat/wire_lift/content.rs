@@ -25,8 +25,9 @@
 //!        (a Chat Completions client or a library caller); otherwise
 //!        warn + drop, counted once per request.
 //!
-//! A text part of a request from another wire loses its `citations`, which has
-//! no Chat slot; counted and logged once per request.
+//! A message's own text part, in a request from another wire, loses its
+//! `citations`, which has no Chat slot; counted and logged once per request.
+//! Text inside a tool result is not covered.
 //!
 //! On a `role: "tool"` turn, a kept block holding inline media outside a
 //! media slot (a `file` block's `file_data`, an untagged block) is replaced
