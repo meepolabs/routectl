@@ -1250,3 +1250,70 @@ fn only_a_context_management_of_clear_thinking_edits_is_fully_emulated() {
         assert_eq!(is_fully_emulated(&value), expected, "{name}");
     }
 }
+
+/// The value each malformed `keep` shows in its log line.
+fn logged_keep_values(keeps: &[serde_json::Value]) -> Vec<String> {
+    keeps
+        .iter()
+        .map(|keep| {
+            let edit = serde_json::json!({"type": CLEAR_THINKING_EDIT_TYPE, "keep": keep});
+            let events = routectl_testkit::capture_events(|| {
+                assert!(matches!(parse_keep_policy(&edit, "p"), KeepPolicy::All));
+            });
+            let lines: Vec<_> = events
+                .iter()
+                .filter(|e| {
+                    e.message == "unknown keep policy in clear_thinking edit; defaulting to all"
+                })
+                .collect();
+            assert_eq!(lines.len(), 1, "{keep}: {events:?}");
+            assert_eq!(lines[0].field("provider"), Some("p"));
+            lines[0].field("v").expect("v field").to_owned()
+        })
+        .collect()
+}
+
+fn malformed_keeps() -> [serde_json::Value; 4] {
+    [
+        serde_json::json!("some text"),
+        serde_json::json!({"type": "some text", "value": 99}),
+        serde_json::json!(["some text"]),
+        serde_json::json!(true),
+    ]
+}
+
+#[test]
+fn malformed_keep_value_is_hidden_with_prompt_redaction_on() {
+    routectl_testkit::child_process::in_child(
+        module_path!(),
+        "malformed_keep_value_is_hidden_with_prompt_redaction_on",
+        &[("ROUTECTL_LOG_REDACT_PROMPTS", "1".to_owned())],
+        |_| {
+            let keeps = malformed_keeps();
+            let lengths = keeps
+                .each_ref()
+                .map(|keep| format!("<redacted len={}>", keep.to_string().len()));
+            assert_eq!(logged_keep_values(&keeps), lengths);
+        },
+    );
+}
+
+#[test]
+fn malformed_keep_value_is_shown_with_prompt_redaction_off() {
+    routectl_testkit::child_process::in_child(
+        module_path!(),
+        "malformed_keep_value_is_shown_with_prompt_redaction_off",
+        &[],
+        |_| {
+            assert_eq!(
+                logged_keep_values(&malformed_keeps()),
+                [
+                    r#"String("some text")"#,
+                    r#"Object {"type": String("some text"), "value": Number(99)}"#,
+                    r#"Array [String("some text")]"#,
+                    "Bool(true)",
+                ]
+            );
+        },
+    );
+}

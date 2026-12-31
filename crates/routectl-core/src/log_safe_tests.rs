@@ -1392,7 +1392,140 @@ fn redact_source_and_document_titles() {
                 ("/messages/0/content/0/source/type", json!("url")),
             ],
         ),
+        (
+            "document named by its member",
+            json!({"messages": [{"role": "user", "content": [{"document": {"format": "pdf",
+                "name": s, "context": s, "source": {"bytes": s}}}]}]}),
+            vec![
+                ("/messages/0/role", json!("user")),
+                ("/messages/0/content/0/document/format", json!("pdf")),
+            ],
+        ),
+        (
+            "document in a tool result, named by its member",
+            json!({"messages": [{"role": "user", "content": [{"toolResult": {"toolUseId": "t1",
+                "status": "success", "content": [{"document": {"format": "txt", "name": s,
+                "source": {"text": s}}}]}}]}]}),
+            vec![
+                ("/messages/0/content/0/toolResult/toolUseId", json!("t1")),
+                ("/messages/0/content/0/toolResult/status", json!("success")),
+                (
+                    "/messages/0/content/0/toolResult/content/0/document/format",
+                    json!("txt"),
+                ),
+            ],
+        ),
+        (
+            "search result named by its member",
+            json!({"messages": [{"role": "user", "content": [{"search_result": {
+                "source": "https://example.com/kb", "title": s, "content": [{"text": s}]}}]}]}),
+            vec![(
+                "/messages/0/content/0/search_result/source",
+                json!("https://example.com/kb"),
+            )],
+        ),
+        (
+            "search result named by its member, camel case",
+            json!({"messages": [{"role": "user", "content": [{"searchResult": {
+                "source": "https://example.com/kb", "title": s, "content": [{"text": s}]}}]}]}),
+            vec![(
+                "/messages/0/content/0/searchResult/source",
+                json!("https://example.com/kb"),
+            )],
+        ),
+        (
+            "search result typed in camel case",
+            json!({"messages": [{"role": "user", "content": [{"type": "searchResult",
+                "source": "https://example.com/kb", "title": s, "content": []}]}]}),
+            vec![
+                ("/messages/0/content/0/type", json!("searchResult")),
+                (
+                    "/messages/0/content/0/source",
+                    json!("https://example.com/kb"),
+                ),
+            ],
+        ),
+        (
+            "tool call typed in camel case",
+            json!({"content": [{"type": "toolUse", "id": "t1", "name": "lookup",
+                "input": {"q": s}}]}),
+            vec![
+                ("/content/0/type", json!("toolUse")),
+                ("/content/0/id", json!("t1")),
+                ("/content/0/name", json!("lookup")),
+            ],
+        ),
+        (
+            "found page named by its member",
+            json!({"content": [{"webSearchResult": {"title": s, "url": s, "rank": 1}}]}),
+            vec![("/content/0/webSearchResult/rank", json!(1))],
+        ),
+        (
+            "short image bytes",
+            json!({"messages": [{"role": "user", "content": [{"image": {"format": "png",
+                "source": {"bytes": s}}}]}]}),
+            vec![("/messages/0/content/0/image/format", json!("png"))],
+        ),
     ]);
+}
+
+/// A list or an object in place of a block's text is hidden whole; a value
+/// that can hold no text stays.
+#[test]
+fn redact_the_text_of_a_block_given_in_another_form() {
+    let s = TOOL_TEXT_SENTINEL;
+    let hidden = json!({"redacted": true});
+    let values = [
+        (json!([s]), hidden.clone()),
+        (json!({"a": s}), hidden.clone()),
+        (json!({ s: 1 }), hidden),
+        (json!(null), json!(null)),
+        (json!(7), json!(7)),
+        (json!(true), json!(true)),
+    ];
+    for (kind, member) in [
+        ("document", "name"),
+        ("document", "title"),
+        ("document", "context"),
+        ("search_result", "title"),
+        ("web_search_result", "url"),
+        ("web_fetch_result", "url"),
+    ] {
+        for (value, expected) in &values {
+            let typed = json!({"type": kind, "format": "pdf", member: value});
+            let named = json!({ kind: {"format": "pdf", member: value} });
+
+            let got = redact_prompts_with_flag(&json!([typed, named]), true);
+
+            assert_eq!(
+                got,
+                json!([{"type": kind, "format": "pdf", member: expected},
+                    { kind: {"format": "pdf", member: expected} }]),
+                "{kind} {member}: {value}"
+            );
+        }
+    }
+    for (value, expected) in &values {
+        let body = json!({"image": {"format": "png", "source": {"bytes": value}}});
+
+        let got = redact_prompts_with_flag(&body, true);
+
+        assert_eq!(
+            got,
+            json!({"image": {"format": "png", "source": {"bytes": expected}}}),
+            "{value}"
+        );
+    }
+}
+
+/// A tool's parameter may have the name of a block; its schema stays.
+#[test]
+fn redact_leaves_a_tool_schema_naming_a_block_visible() {
+    let named = json!({"type": "object", "title": "t", "context": "c", "name": "n"});
+    let body = json!({"tools": [{"name": "attach", "input_schema": {"type": "object",
+        "properties": {"document": named, "search_result": named, "searchResult": named}}}]});
+
+    assert_eq!(redact_prompts_with_flag(&body, true), body);
 }
 
 /// The address of a page a search found, wherever a traced body or one event
@@ -1685,7 +1818,16 @@ fn redact_cited_text_and_encrypted_index_wherever_they_stand() {
                 ("/id", json!("c1")),
                 ("/usage/total_tokens", json!(9)),
                 ("/choices/0/message/citation/0/type", json!("new_location")),
-                ("/choices/0/message/citation/1", marker),
+                ("/choices/0/message/citation/1", marker.clone()),
+            ],
+        ),
+        (
+            "camel case",
+            json!({"content": [{"type": "text", "citedText": s, "encryptedIndex": s}]}),
+            vec![
+                ("/content/0/type", json!("text")),
+                ("/content/0/citedText", marker.clone()),
+                ("/content/0/encryptedIndex", marker),
             ],
         ),
     ]);
@@ -1766,6 +1908,53 @@ fn redact_the_place_of_a_search_wherever_it_stands() {
             vec![
                 ("/id", json!("x_1")),
                 ("/detail/0/user_location", hidden.clone()),
+            ],
+        ),
+        (
+            "camel case, in a tool",
+            json!({"tools": [{"type": "web_search", "userLocation": flat}]}),
+            vec![
+                ("/tools/0/type", json!("web_search")),
+                ("/tools/0/userLocation", hidden.clone()),
+            ],
+        ),
+        (
+            "camel case, search option",
+            json!({"model": "m", "webSearchOptions": {"searchContextSize": "high",
+                "userLocation": {"type": "approximate", "approximate": place}, "near": s}}),
+            vec![
+                ("/model", json!("m")),
+                (
+                    "/webSearchOptions",
+                    json!({"searchContextSize": "high", "userLocation": hidden, "redacted": true}),
+                ),
+            ],
+        ),
+        (
+            "coordinates of a gemini request",
+            json!({"toolConfig": {"retrievalConfig": {"languageCode": "en",
+                "latLng": {"latitude": s, "longitude": s}}}}),
+            vec![
+                ("/toolConfig/retrievalConfig/languageCode", json!("en")),
+                (
+                    "/toolConfig/retrievalConfig/latLng",
+                    json!({"redacted": true}),
+                ),
+            ],
+        ),
+        (
+            "country of a search source",
+            json!({"model": "m", "search_parameters": {"mode": "on",
+                "sources": [{"type": "web", "safe_search": true, "country": s}, {"type": "x"}]}}),
+            vec![
+                ("/model", json!("m")),
+                (
+                    "/search_parameters",
+                    json!({"mode": "on", "sources": [
+                        {"type": "web", "safe_search": true,
+                            "country": format!("<redacted len={}>", s.len())},
+                        {"type": "x"}]}),
+                ),
             ],
         ),
     ]);
@@ -1937,6 +2126,13 @@ fn redact_leaves_a_tool_schema_naming_search_members_visible() {
         "web_search_options": named("object"),
         "cited_text": named("string"),
         "encrypted_index": named("string"),
+        "userLocation": named("object"),
+        "webSearchOptions": named("object"),
+        "citedText": named("string"),
+        "encryptedIndex": named("string"),
+        "latLng": named("object"),
+        "search_parameters": {"type": "object", "default": {"mode": "on"},
+            "enum": [{"mode": "on"}], "example": {"mode": "on"}},
     }}}]});
 
     assert_eq!(redact_prompts_with_flag(&body, true), body);
@@ -1984,6 +2180,12 @@ fn redact_a_value_that_is_no_schema_under_properties() {
             "a text under the properties of a schema",
             json!({"type": "object", "properties": {"cited_text": s, "user_location": [s]}}),
             vec![("/type", json!("object"))],
+        ),
+        (
+            "a block under the properties of a schema",
+            json!({"tools": [{"name": "f", "input_schema": {"type": "object",
+                "properties": {"document": {"name": s}, "toolUse": {"input": {"q": s}}}}}]}),
+            vec![("/tools/0/input_schema/type", json!("object"))],
         ),
         (
             "properties of something else",
@@ -2188,6 +2390,19 @@ fn redact_an_encoded_request_with_prompt_redaction_on_and_off() {
 
         assert_eq!(got, envelope("<redacted len=12>"), "{enabled}");
     }
+    for form in [json!(["a", {"b": "c"}]), json!({"b": "c"}), json!(7)] {
+        for enabled in [true, false] {
+            let body = json!({"input": {"invokeModel": {"body": form}}});
+
+            let got = redact_prompts_with_flag(&body, enabled);
+
+            assert_eq!(
+                got,
+                json!({"input": {"invokeModel": {"body": {"redacted": true}}}}),
+                "{form} {enabled}"
+            );
+        }
+    }
     let other = json!({"body": "visible", "input": {"other": {"body": "visible"}}});
     assert_eq!(redact_prompts_with_flag(&other, false), other);
 }
@@ -2199,6 +2414,7 @@ fn redact_the_values_a_schema_gives_for_a_hidden_member() {
     let s = TOOL_TEXT_SENTINEL;
     for name in [
         "user_location",
+        "latLng",
         "web_search_options",
         "cited_text",
         "citation",
@@ -3612,13 +3828,9 @@ fn redact_numeric_bytes_outside_source_stays_visible() {
     // e.g. a numeric byte counter -- must stay visible. Proves the
     // redaction is parent-gated, not a blind any-key `bytes` match.
     //
-    // The numeric and short-string leaves below are weak negatives on
-    // their own: a blind any-key `bytes` match would ALSO spare them
-    // (numbers are not redacted, and short strings fall under the
-    // 256-char long-string threshold). The LONG-string leaves are the
-    // load-bearing case -- a blind any-key match WOULD wrongly redact a
-    // 300-char `bytes` string, so their survival genuinely proves the
-    // redaction is gated on the `source` parent.
+    // The numeric leaf below is a weak negative on its own: a blind any-key
+    // `bytes` match would ALSO spare it, since numbers are not redacted. The
+    // string leaves are the load-bearing case.
     let long_blob = "Z".repeat(300);
     let body = json!({
         "stats": {"bytes": 1234},

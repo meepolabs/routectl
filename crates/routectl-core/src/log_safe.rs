@@ -1002,13 +1002,14 @@ fn redact_credential_fields(map: &mut serde_json::Map<String, serde_json::Value>
 
 /// The request a Bedrock token count carries as base64 under
 /// `invokeModel.body`. No rule can judge the keys inside it, so it shows only
-/// its length, independent of `ROUTECTL_LOG_REDACT_PROMPTS`.
+/// its length, independent of `ROUTECTL_LOG_REDACT_PROMPTS`. A value of any
+/// other form there collapses whole.
 fn redact_encoded_request(map: &mut serde_json::Map<String, serde_json::Value>) {
     if let Some(body) = map
         .get_mut("invokeModel")
         .and_then(|invoke| invoke.get_mut("body"))
     {
-        redact_long_string_leaf(body, 0);
+        redact_whole_value(body);
     }
 }
 
@@ -1187,10 +1188,9 @@ impl Place {
 
 /// Recursive in-place redaction. Key-aware: only known user-content
 /// keys are replaced; structural keys (model, tools, finish_reason,
-/// usage, role, ...) recurse unchanged. Object replacements
-/// (`tool_use.input` for Anthropic shape, `toolUse.input` for Bedrock
-/// Converse shape) are handled before the per-key sweep. `place` is where `v`
-/// stands.
+/// usage, role, ...) recurse unchanged. The rules for one kind of block or
+/// item ([`redact_block_fields`]) run before the per-key sweep. `place` is
+/// where `v` stands.
 fn redact_value(v: &mut serde_json::Value, place: Place) {
     match v {
         serde_json::Value::Array(arr) => {
@@ -1210,29 +1210,10 @@ fn redact_value(v: &mut serde_json::Value, place: Place) {
             redact_search_members(map, place);
             // Whole-object replacements first.
             //
-            // Anthropic-shape tool_use parts (client, server and MCP tool
-            // calls) carry user-supplied tool inputs; collapse the entire
-            // `input` object to an opaque marker rather than walking it.
-            if matches!(
-                map.get("type").and_then(|t| t.as_str()),
-                Some("tool_use" | "server_tool_use" | "mcp_tool_use")
-            ) && let Some(input) = map.get_mut("input")
-            {
-                *input = redacted_object();
-            }
-            redact_tool_item_fields(map);
-            // Bedrock Converse uses a different wire shape -- the tool
-            // call is `{"toolUse": {"toolUseId":..., "name":...,
-            // "input": <Value>}}` with no `type` key on the parent.
-            // Reach into the toolUse sub-object and redact `input`
-            // there. Same for `toolResult.content[*].json` (a Value
-            // returned from a tool that may carry user-derived data).
-            if let Some(tool_use) = map.get_mut("toolUse")
-                && let Some(obj) = tool_use.as_object_mut()
-                && let Some(input) = obj.get_mut("input")
-            {
-                *input = redacted_object();
-            }
+            redact_blocks(map, place);
+            redact_gemini_tool_payloads(map);
+            // `toolResult.content[*].json` is a value returned from a tool
+            // that may carry user-derived data.
             if let Some(tool_result) = map.get_mut("toolResult")
                 && let Some(obj) = tool_result.as_object_mut()
                 && let Some(content) = obj.get_mut("content")
@@ -1344,34 +1325,6 @@ fn redact_value(v: &mut serde_json::Value, place: Place) {
             if let Some(client_metadata) = map.get_mut("client_metadata") {
                 *client_metadata = redacted_object();
             }
-            // Anthropic `document` content block: the top-level `title`
-            // leaf is the user-supplied document title, and `context` is
-            // user-written text about the document. Redact REGARDLESS of
-            // length (both are short, so the length-only `data`/`url`
-            // threshold would let them through). The document `source` is
-            // covered by the `data`/`url` arms on recursion.
-            // A `web_search_result` or `search_result` title may carry
-            // prompt-derived or externally supplied text.
-            if matches!(
-                map.get("type").and_then(|t| t.as_str()),
-                Some("document" | "web_search_result" | "search_result")
-            ) {
-                for key in ["title", "context"] {
-                    if let Some(leaf) = map.get_mut(key) {
-                        redact_long_string_leaf(leaf, 0);
-                    }
-                }
-            }
-            // The address of a page a search found or a fetch opened, at any
-            // length. A `search_result` block is the client's own and keeps
-            // its `source`.
-            if matches!(
-                map.get("type").and_then(|t| t.as_str()),
-                Some("web_search_result" | "web_fetch_result")
-            ) && let Some(url) = map.get_mut("url")
-            {
-                redact_long_string_leaf(url, 0);
-            }
             // The pages a search-backed Chat model lists beside its reply. A
             // tool schema can name a property the same way and holds no list.
             if let Some(results) = map.get_mut("search_results")
@@ -1392,17 +1345,16 @@ fn redact_value(v: &mut serde_json::Value, place: Place) {
                 }
             }
             // Bedrock inline image / document source: the `source` object
-            // carries the base64 payload under a `bytes` STRING leaf
-            // (`{"source":{"bytes":"<base64>"}}`). Redact that leaf, but
-            // ONLY when it sits under a `source` object -- a numeric or
-            // short `bytes` field anywhere else (e.g. a length counter)
-            // must stay visible, so this is parent-gated rather than a
-            // blind any-key arm. Long-string-only (same 256-byte
-            // threshold as `data`) to avoid eating short metadata.
+            // carries the base64 payload under a `bytes` leaf
+            // (`{"source":{"bytes":"<base64>"}}`). Redact that leaf at any
+            // length and in any form that can hold text, but ONLY when it
+            // sits under a `source` object -- a `bytes` field anywhere else
+            // (e.g. a length counter) must stay visible, so this is
+            // parent-gated rather than a blind any-key arm.
             if let Some(source) = map.get_mut("source").and_then(|s| s.as_object_mut())
                 && let Some(bytes) = source.get_mut("bytes")
             {
-                redact_long_string_leaf(bytes, 256);
+                redact_text_value(bytes);
             }
             // An Anthropic plain-text document source carries the document
             // text itself under `data`, so no length threshold applies.
@@ -1549,37 +1501,103 @@ fn redact_value(v: &mut serde_json::Value, place: Place) {
     }
 }
 
-/// Model- or user-written text on tool-call and other typed items whose
-/// keys the per-key sweep in [`redact_value`] does not cover, keyed off the
-/// item's `type` (Responses items, Chat tool calls and reasoning details,
-/// Anthropic result blocks) or its parent key (Gemini parts, which carry no
-/// `type`). Ids, names, statuses and an action's `type` stay visible.
-fn redact_tool_item_fields(map: &mut serde_json::Map<String, serde_json::Value>) {
-    match map.get("type").and_then(serde_json::Value::as_str) {
+/// `key` in snake case, so a member reads the same in either spelling.
+fn snake_case(key: &str) -> std::borrow::Cow<'_, str> {
+    if !key.bytes().any(|b| b.is_ascii_uppercase()) {
+        return std::borrow::Cow::Borrowed(key);
+    }
+    let mut snake = String::with_capacity(key.len() + 4);
+    for c in key.chars() {
+        if c.is_ascii_uppercase() {
+            snake.push('_');
+        }
+        snake.push(c.to_ascii_lowercase());
+    }
+    std::borrow::Cow::Owned(snake)
+}
+
+/// [`redact_block_fields`] on `map`, whose kind is its `type`, and on each
+/// block it holds that is named by its member, as in a Converse body
+/// (`{"document": {..}}`). The schema of a property is no block, whatever the
+/// property's name.
+fn redact_blocks(map: &mut serde_json::Map<String, serde_json::Value>, place: Place) {
+    let kind = map.get("type").and_then(serde_json::Value::as_str);
+    if let Some(kind) = kind.map(|kind| snake_case(kind).into_owned()) {
+        redact_block_fields(map, &kind);
+    }
+    for (key, entry) in map.iter_mut() {
+        if place == Place::SchemaNames && reads_as_a_schema(entry) {
+            continue;
+        }
+        if let Some(block) = entry.as_object_mut() {
+            redact_block_fields(block, &snake_case(key));
+        }
+    }
+}
+
+/// Redact the client- or model-written members of one block or item of
+/// `kind` that the per-key sweep in [`redact_value`] does not cover.
+fn redact_block_fields(map: &mut serde_json::Map<String, serde_json::Value>, kind: &str) {
+    match kind {
+        // The keys of a tool call's input are the model's too, so it goes
+        // whole.
+        "tool_use" | "server_tool_use" | "mcp_tool_use" => {
+            if let Some(input) = map.get_mut("input") {
+                *input = redacted_object();
+            }
+        }
+        "document" => redact_block_texts(map, &["title", "context", "name"]),
+        // The `source` of a `search_result` is the client's own and stays.
+        "search_result" => redact_block_texts(map, &["title", "context"]),
+        "web_search_result" => redact_block_texts(map, &["title", "context", "url"]),
+        "web_fetch_result" => redact_block_texts(map, &["url"]),
+        _ => redact_tool_item_fields(map, kind),
+    }
+}
+
+/// Redact each of `keys` that can hold text, at any length and in any form.
+fn redact_block_texts(map: &mut serde_json::Map<String, serde_json::Value>, keys: &[&str]) {
+    for key in keys {
+        if let Some(entry) = map.get_mut(*key) {
+            redact_text_value(entry);
+        }
+    }
+}
+
+/// [`redact_whole_value`], but for a null, a number or a boolean.
+fn redact_text_value(entry: &mut serde_json::Value) {
+    if entry.is_string() || entry.is_array() || entry.is_object() {
+        redact_whole_value(entry);
+    }
+}
+
+/// Model- or user-written text on tool-call and other items of `kind`
+/// (Responses items, Chat tool calls and reasoning details, Anthropic result
+/// blocks). Ids, names, statuses and an action's `type` stay visible.
+fn redact_tool_item_fields(map: &mut serde_json::Map<String, serde_json::Value>, kind: &str) {
+    match kind {
         // The generic `input` key also names the Responses request's
         // top-level item list, so this is gated on the item `type`.
-        Some("custom_tool_call") => {
+        "custom_tool_call" => {
             if let Some(input) = map.get_mut("input") {
                 redact_tool_payload(input);
             }
         }
-        Some("local_shell_call" | "shell_call") => redact_shell_action(map),
-        Some("custom") => redact_custom_tool_input(map),
-        Some("apply_patch_call") => redact_child_keys(map, "operation", &["diff", "path"]),
-        Some("code_interpreter_call") => redact_code_interpreter_call(map),
-        Some("file_search_call") => redact_keys(map, &["queries"]),
-        Some("computer_call") => redact_computer_actions(map),
-        Some("mcp_call") => redact_keys(map, &["error"]),
-        Some("mcp_approval_response") => redact_keys(map, &["reason"]),
-        Some("reasoning.summary") => redact_keys(map, &["summary"]),
-        Some(kind)
-            if kind.starts_with("text_editor_code_execution_") && kind.ends_with("_result") =>
-        {
+        "local_shell_call" | "shell_call" => redact_shell_action(map),
+        "custom" => redact_custom_tool_input(map),
+        "apply_patch_call" => redact_child_keys(map, "operation", &["diff", "path"]),
+        "code_interpreter_call" => redact_code_interpreter_call(map),
+        "file_search_call" => redact_keys(map, &["queries"]),
+        "computer_call" => redact_computer_actions(map),
+        "mcp_call" => redact_keys(map, &["error"]),
+        "mcp_approval_response" => redact_keys(map, &["reason"]),
+        "reasoning.summary" => redact_keys(map, &["summary"]),
+        _ if kind.starts_with("text_editor_code_execution_") && kind.ends_with("_result") => {
             redact_keys(map, &["lines"]);
         }
         // `url` too: an opened page's address can carry the query. So can
         // the address of a page found, so the source list goes whole.
-        Some("web_search_call") => {
+        "web_search_call" => {
             redact_child_keys(map, "action", &["query", "queries", "pattern", "url"]);
             if let Some(sources) = map.get_mut("action").and_then(|a| a.get_mut("sources")) {
                 *sources = redacted_object();
@@ -1588,34 +1606,34 @@ fn redact_tool_item_fields(map: &mut serde_json::Map<String, serde_json::Value>)
                 redact_page_text(results);
             }
         }
-        Some("response.output_text.annotation.added") => {
+        "response.output_text.annotation.added" => {
             if let Some(annotation) = map.get_mut("annotation") {
                 redact_page_text(annotation);
             }
         }
-        Some("image_generation_call") => redact_keys(map, &["revised_prompt", "result"]),
+        "image_generation_call" => redact_keys(map, &["revised_prompt", "result"]),
         _ => {}
     }
-    redact_gemini_tool_payloads(map);
 }
 
 /// The place a client gives a search, the text a reply quotes and the index
-/// that points at it, under any parent. Among the names of a schema, a member
-/// that reads as a schema is the client's property of that name: it stays, but
-/// for the values it gives.
+/// that points at it, under any parent and in either spelling. Among the
+/// names of a schema, a member that reads as a schema is the client's property
+/// of that name: it stays, but for the values it gives.
 fn redact_search_members(map: &mut serde_json::Map<String, serde_json::Value>, place: Place) {
     for (key, entry) in map.iter_mut() {
         if entry.is_null() {
             continue;
         }
-        match key.as_str() {
-            "user_location" | "web_search_options" | "cited_text" | "encrypted_index"
-            | "citation"
+        match snake_case(key).as_ref() {
+            "user_location" | "lat_lng" | "web_search_options" | "cited_text"
+            | "encrypted_index" | "citation"
                 if place == Place::SchemaNames && reads_as_a_schema(entry) =>
             {
                 redact_schema_values(entry);
             }
-            "user_location" => redact_place(entry),
+            "user_location" | "lat_lng" => redact_place(entry),
+            "search_parameters" => redact_source_countries(entry),
             "web_search_options" => redact_search_options(entry),
             "cited_text" | "encrypted_index" => redact_whole_value(entry),
             "citation" => redact_citation(entry),
@@ -1682,6 +1700,18 @@ fn redact_place(entry: &mut serde_json::Value) {
     }
 }
 
+/// The country a client limits each source of a search to.
+fn redact_source_countries(parameters: &mut serde_json::Value) {
+    let sources = parameters
+        .get_mut("sources")
+        .and_then(serde_json::Value::as_array_mut);
+    for source in sources.into_iter().flatten() {
+        if let Some(country) = source.get_mut("country").filter(|c| !c.is_null()) {
+            redact_whole_value(country);
+        }
+    }
+}
+
 /// The Chat option that asks for a search: its size setting and its `type`
 /// stay when they look like a label, its place goes, and any other member goes
 /// with its name.
@@ -1691,7 +1721,7 @@ fn redact_search_options(entry: &mut serde_json::Value) {
         return;
     };
     let given = options.len();
-    options.retain(|key, value| match key.as_str() {
+    options.retain(|key, value| match snake_case(key).as_ref() {
         "search_context_size" | "type" => {
             value.is_null() || value.as_str().is_some_and(looks_like_a_label)
         }
@@ -1937,7 +1967,7 @@ fn redacted_object() -> serde_json::Value {
 /// Collapse a string leaf to `<redacted len=N>` (chars count) when it is
 /// a `Value::String` whose BYTE length is `>= min_len`. `min_len = 0`
 /// redacts EVERY string regardless of length, including the empty string
-/// (document.title, file_data -- guaranteed-payload leaves); a non-zero
+/// (file_data, a guaranteed-payload leaf); a non-zero
 /// threshold (256) redacts only strings of at least that many bytes,
 /// skipping short MIME-type / metadata strings while still catching
 /// base64 payloads (image/document source `data`). No-op on non-string

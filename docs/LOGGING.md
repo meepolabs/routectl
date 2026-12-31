@@ -336,9 +336,11 @@ The covered fields:
   code-execution `stdout` / `stderr`, and the `lines` of a
   `text_editor_code_execution_*_result`;
 - documents and sources: the `title` and `context` of a `document`,
-  `web_search_result` or `search_result` block, a plain-text document
-  source's `data` at any length (including inside a
-  `web_fetch_tool_result`), citations and annotations;
+  `web_search_result` or `search_result` block, the `name` of a `document`
+  block, a plain-text document source's `data` at any length (including
+  inside a `web_fetch_tool_result`), citations and annotations. A document's
+  `format` and its source's `type` stay visible. A title, context, name or
+  address that is a list or an object collapses whole;
 - pages a search found or a fetch opened: the `url` of a
   `web_search_result` or `web_fetch_result` block at any length, whichever
   provider ran the search; the one `annotation` of a stream event and the
@@ -352,25 +354,46 @@ The covered fields:
   tool of an Anthropic or a Responses body, the `web_search_options` of a
   Chat body), whole but for its `type`. Of `web_search_options` only
   `search_context_size` and `type` stay visible; any other member goes
-  together with its name, and `"redacted": true` stands in its place;
+  together with its name, and `"redacted": true` stands in its place. The
+  `latLng` of a Gemini request goes whole, and so does the `country` of each
+  of the `sources` of a `search_parameters`;
 - quoted text: `cited_text` and `encrypted_index` under any parent, and every
   string of a `citation` under any parent but the types and ids that look
   like a label, as for the pages above (its positions stay visible too). A
   `cited_text` or `encrypted_index` that is not a string collapses whole. In
   the JSON schema of a tool or of a structured answer a property with one of
-  these names, or named `user_location` or `web_search_options`, stays
-  readable but for its values (`default`, `examples`, `example`, `enum`,
+  these names, or named `user_location`, `latLng` or `web_search_options`,
+  stays readable but for its values (`default`, `examples`, `example`, `enum`,
   `const`), here and in the schemas below it. Data that only reads like a
   schema (a tool's `input_examples`, a tool result, an unknown member) gets no
   such exception;
 - bags collapsed whole: `metadata`, `client_metadata`, Bedrock
   `promptVariables`, and a Responses `prompt.variables`;
-- payloads: image and document source data (`data`, or a Bedrock
-  `source.bytes`) of 256 bytes or more, `file_data`, image_url data URIs
-  over 256 bytes, Bedrock Converse `reasoningContent.redactedContent`,
-  and the reasoning-replay carry artifacts (`encrypted_content`, a
+- payloads: image and document source `data` of 256 bytes or more, a Bedrock
+  `source.bytes` at any length (whole when it is a list or an object),
+  `file_data`, image_url data URIs over 256 bytes, Bedrock Converse
+  `reasoningContent.redactedContent`, and the reasoning-replay carry artifacts (`encrypted_content`, a
   `thinking` block's `signature`, the `redacted_thinking` `data` blob and
   a `reasoning` item's `id`), which are redacted with the knob off too.
+
+A block of one of these kinds is recognized by its `type` or, as in a Bedrock
+Converse body, by the name of the member that holds it
+(`{"document": {...}}`, `{"searchResult": {...}}`), and the same fields are
+covered either way:
+
+- `document`, `search_result`, `web_search_result`, `web_fetch_result`;
+- `tool_use`, `server_tool_use`, `mcp_tool_use`, `custom_tool_call`;
+- `local_shell_call`, `shell_call`, `apply_patch_call`,
+  `code_interpreter_call`, `file_search_call`, `computer_call`, `mcp_call`,
+  `mcp_approval_response`, `web_search_call`, `image_generation_call`;
+- `text_editor_code_execution_*_result`, `reasoning.summary` and the stream
+  event `response.output_text.annotation.added`.
+
+The member must hold an object: a list of blocks under such a name is not
+recognized by the name. A rule tied to any other `type` (`custom`, `thinking`,
+`redacted_thinking`, `reasoning`) needs the `type`. The kinds in the list
+above, and the names of members that hold a place or quoted text, are read in
+snake case and in camel case (`user_location`, `userLocation`).
 
 A body, or a traced part of one, that is a single bare string is replaced
 whole. A Bedrock stream frame that does not decode has no fields to walk: its
@@ -414,6 +437,11 @@ split:
 To read the literal of a tag routectl does not recognize yet (the
 forward-compat discovery case), run with the knob off.
 
+A third such field is the `v` of the DEBUG line `unknown keep policy in
+clear_thinking edit; defaulting to all`, the client's malformed `keep` value:
+shown as sent with the knob off, and as `<redacted len=N>` with it on, N
+counting the characters of its JSON text.
+
 Independent of the knob, every traced body has credential-named keys
 redacted at any depth: a key whose lowercased name contains
 `authorization`, `authentication`, `api_key`, `api-key`, `apikey`,
@@ -429,7 +457,14 @@ Also independent of the knob, the outgoing body of a token count on a Bedrock
 Invoke entry shows its request, which AWS takes as base64 text under
 `input.invokeModel.body`, only as `<redacted len=N>` (N counts the base64
 characters): no key inside encoded text can be judged. The same request sent
-for a reply is traced field by field like any other body.
+for a reply is traced field by field like any other body. A `body` there that
+is not text shows as `{"redacted": true}`.
+
+The knob does not reach the AWS signing library: with `LOG_SIGNABLE_BODY=true`
+in the environment, its own TRACE line `signing request` (target `aws_sigv4`)
+prints the bytes of each SigV4-signed request whatever the knob says. With or
+without that variable, the same line shows the AWS access key id, and the
+account id when the credentials carry one.
 
 Upstream error bodies get the same redaction (credential keys always,
 prompt content when the knob is on) on three log paths: the DEBUG

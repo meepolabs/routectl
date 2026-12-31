@@ -469,7 +469,7 @@ fn parse_keep_policy(edit: &serde_json::Value, provider_id: &str) -> KeepPolicy 
                 _ => {
                     tracing::debug!(
                         provider = %provider_id,
-                        ?v,
+                        v = %malformed_keep_for_log(v),
                         "unknown keep policy in clear_thinking edit; defaulting to all"
                     );
                     KeepPolicy::All
@@ -483,6 +483,15 @@ fn parse_keep_policy(edit: &serde_json::Value, provider_id: &str) -> KeepPolicy 
             );
             KeepPolicy::All
         }
+    }
+}
+
+/// The client's `keep` value as its log line shows it.
+fn malformed_keep_for_log(keep: &serde_json::Value) -> String {
+    if routectl_core::redact_prompts_enabled() {
+        routectl_core::sanitize_detail_for_log(&keep.to_string())
+    } else {
+        format!("{keep:?}")
     }
 }
 
