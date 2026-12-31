@@ -786,34 +786,32 @@ standalone release tags; their changes are folded into the 0.4.0 and
   `RESIDENCY_HEADER_VALUE` is gone, `login_residency` reads the region, and `codex_default_headers`,
   `default_identity_headers` and `CodexIdentity::identity_headers` no longer hold it.
 - **A thinking budget routectl wrote stays below a lowered output limit.** When a model refuses adaptive thinking,
-  routectl asks again with `enabled` thinking and a budget sized to the output limit. If that limit was then lowered,
-  after a second refusal or from a learned limit, the budget kept its old size and could be above the limit. It is now
-  sized again for the lower limit. A limit that leaves no room for a budget (1024 or less) is not applied beside such
-  thinking: the client gets the provider's error. A budget the client sent is still never changed by a lowered limit.
-- **A fallback between two Bedrock Mantle accounts recovers when the second refuses the first one's reasoning.** Mantle
-  answers `encrypted reasoning was created for a different account or provider` to encrypted reasoning another account
-  made. routectl now asks the same target once more without the reasoning items of earlier turns, for Messages and Chat
-  clients too, whole and streamed; until now only Responses clients got that retry. It no longer remembers the refusal: until now
-  later requests of Responses clients to that account lost all their encrypted reasoning, the account's own included.
-  The price is one refused call per turn as long as the conversation holds the other account's reasoning. A refusal an
-  earlier version remembered still applies until it expires (`decay_hours`, 48 by default).
-- **On Windows, a learned restriction keeps its deadline when the machine restarts.** What routectl had learned before
-  the machine's last start was read as learned just now, so a restriction got a full new `decay_hours` at each start of
-  routectl, and one refused again on a recheck lost its longer wait. A restriction still in force now keeps its
-  deadline, and one that expired before the machine started counts as expired. Linux and macOS were not affected.
+  routectl asks again with a budget sized to the output limit. When that limit is lowered afterwards, the budget now
+  follows it. A limit of 1024 or less leaves no room for a budget and is not applied beside one: the provider's error
+  stands. A budget the client sent is never changed by a lowered limit.
+- **A fallback between two Bedrock Mantle accounts no longer fails on the first account's reasoning.** Mantle refuses
+  encrypted reasoning that another account made. routectl now asks the same target once more without it, for every
+  client, and remembers nothing, so an account still gets its own reasoning back. As long as the conversation holds the
+  other account's reasoning, each turn costs one extra refused call. See "Reasoning replay is per-LANE" in
+  `docs/PROVIDER-QUIRKS.md`.
+- **On Windows, a learned restriction keeps its deadline when the machine restarts.** Before, everything learned before
+  the machine's last start was read as learned just now and got a full new `decay_hours`. Linux and macOS were not
+  affected.
 - **`inference_geo` set to `global` no longer fails every request on a Claude subscription login.** The login refuses the
-  field whatever its value. routectl now asks again once without it, remembers the refusal for that provider entry and
-  model, and leaves `global` out of later requests there. **Any other value, such as `us`, is never removed**,
-  whether a client or `payload_extras` set it, in whatever words it is refused: the client gets the provider's error.
-  Before, `us` was left out when a provider answered `inference_geo: Extra inputs are not permitted`. See
+  field whatever its value. routectl now asks once more without it, remembers the refusal, and leaves `global` out of
+  later requests there. A refusal never makes routectl remove another value, such as `us`, whether a client or
+  `payload_extras` set it. A target of a format without this field still gets the request without the region. See
   "`inference_geo` refused for a subscription login" in `docs/PROVIDER-QUIRKS.md`.
-- **Cited text in Bedrock Converse replies reaches every client.** Converse puts answer text that rests on a source in a
-  block of its own. In a reply that was not streamed, Messages and Chat clients got that block in the form Converse
-  uses, and Responses clients got it as an item of an unknown type, so the text was missing from the answer they read.
-  It is now ordinary answer text, in its place. Messages clients also get the citations of documents and search
-  results, whole and streamed; until now a stream left them out. Citations of web pages are left out and counted as
-  `citation_unrepresentable`. A Messages client now gets the text blocks of a Converse reply apart, as Converse sent
-  them, where they used to be joined. See "Citations in a reply" in `docs/PROVIDER-QUIRKS.md`.
+- **Citations are no longer sent to Chat Completions targets when the client uses another format.** When a conversation
+  with cited answers, from Claude or from Bedrock Converse, goes on to such a target, the text is sent as before but
+  without its `citations`, a member the Chat format does not have. This also changes requests that work today: no
+  provider was asked whether it refuses the member. The loss is counted as `citation_unrepresentable`. A Chat client's
+  own request is not changed.
+- **Cited text in Bedrock Converse replies reaches every client.** In a reply that was not streamed, answer text that
+  rests on a source was missing from the answer a client reads. It is now ordinary answer text, in its place. Messages
+  clients also get the citations of documents and search results, whole and streamed, but not those of web pages. They
+  now get the text blocks of a Converse reply apart, as Converse sent them. See "Citations in a reply" in
+  `docs/PROVIDER-QUIRKS.md`.
 - **A Responses client is shown a Chat provider's reasoning once when redacted Claude reasoning comes late.** When a
   provider streams its reasoning both as plain text and as a signed Claude entry, and a redacted Claude entry follows,
   the text could appear a second time after the signed item had gone out, or not at all when it had not.
