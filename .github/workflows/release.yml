@@ -340,7 +340,7 @@ jobs:
       # newer than the 11.0 floor rustc links the binary for. Only Apple
       # targets read it, so the other legs are unaffected.
       - name: cargo build --release
-        run: cargo build --release --target ${{ matrix.target }} -p routectl-cli
+        run: cargo build --locked --release --target ${{ matrix.target }} -p routectl-cli
         env:
           CARGO_PROFILE_RELEASE_DEBUG: "0"
           MACOSX_DEPLOYMENT_TARGET: "11.0"
