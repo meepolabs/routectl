@@ -37,6 +37,7 @@ pub mod reasoning_envelope;
 pub mod reasoning_format;
 pub mod reasoning_ingest;
 pub mod refusal_reason;
+mod replayed_reasoning;
 mod reply_defect;
 mod request_observation;
 pub(crate) mod reserved;
@@ -91,7 +92,7 @@ pub use context_reduction::{
 pub use converse_errors::strip_converse_errors_prefix;
 pub use eligibility::EligibilityReason;
 pub use error::{DOCTOR_HINT, Error, Result};
-pub use failure_class::ReplayAttempt;
+pub use failure_class::{ReplayAttempt, ReplayRejection};
 pub use failure_scope::{FailureScope, ScopeRow};
 pub use finish_reason::{finish_reason_word, is_refused_or_cut, nearest_openai_finish_reason};
 pub use log_safe::{
@@ -125,6 +126,10 @@ pub use reasoning_format::{
 };
 pub use reasoning_ingest::normalize_reasoning_detail_payloads;
 pub use refusal_reason::RefusalReason;
+pub use replayed_reasoning::{
+    RemovedReasoning, details_send_reasoning, is_replayed_format, remove_replayed_reasoning,
+    replayed_envelope, sends_encrypted_reasoning, sent_signature,
+};
 pub use reply_defect::{ReplyDefect, ReplyFault, StreamFailureKind, read_reply};
 pub use request_observation::{
     ObservationSnapshot, RequestObservation, ServedIdentity, SkipCounts, TriedModel, WalkCounts,

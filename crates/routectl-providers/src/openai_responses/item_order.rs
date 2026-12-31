@@ -164,10 +164,6 @@ impl TurnReasoning {
         self.items.extend(items);
         self.indices.resize(self.items.len(), index);
     }
-
-    pub(super) const fn is_empty(&self) -> bool {
-        self.items.is_empty()
-    }
 }
 
 /// Append one assistant turn to `out`: in the client's order with a record,

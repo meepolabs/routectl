@@ -93,8 +93,9 @@ use serde_json::Value;
 use routectl_core::wire_check::{EditKind, EditSite, WireTap, forwards_unknowns};
 use routectl_core::{
     ChatRequest, ContentPart, Error, KnownContentPart, Message, MessageContent, Replayability,
-    RequestProvenance, ResponsesTurnItems, Result, Role, image_file_id, is_replayable,
-    is_responses_family, reasoning_envelope, sanitize_for_log, scheme_of,
+    RequestProvenance, ResponsesTurnItems, Result, Role, details_send_reasoning, image_file_id,
+    is_replayable, is_replayed_format, is_responses_family, replayed_envelope, sanitize_for_log,
+    scheme_of, sent_signature,
 };
 use serde_json::Map;
 
@@ -964,7 +965,8 @@ fn translate_assistant_message(
         lift_reasoning_details(&run.details, auth_kind, &mut lifted, tally);
         reasoning.extend(run.index, lifted);
     }
-    let suppress_thinking_parts = !reasoning.is_empty();
+    let suppress_thinking_parts =
+        details_send_reasoning(&msg.reasoning_details, lane_scheme(auth_kind));
     let mut thinking_items: Vec<ResponseInputItem> = Vec::new();
 
     let mut content_has_tool_use = false;
@@ -1050,24 +1052,14 @@ pub(super) fn sent_reasoning_text<'a>(
         return None;
     };
     let lane = lane_scheme(auth_kind);
-    let lifts = |d: &ReasoningDetail| {
-        let format = d.format.as_deref();
-        is_responses_family(format)
-            && is_replayable(scheme_of(format), lane) != Replayability::Strip
-    };
-    if !lifts(detail) {
+    if !is_replayed_format(detail.format.as_deref(), lane) {
         return None;
     }
     let sent = match detail.kind {
         ReasoningDetailKind::Summary => true,
-        ReasoningDetailKind::Text => msg
-            .reasoning_details
-            .iter()
-            .filter(|d| {
-                d.id == detail.id && matches!(d.kind, ReasoningDetailKind::Encrypted) && lifts(d)
-            })
-            .find_map(|d| d.payload.get("encrypted_content").and_then(Value::as_str))
-            .is_some_and(|signature| !signature.is_empty()),
+        ReasoningDetailKind::Text => {
+            sent_signature(&msg.reasoning_details, detail.id.as_deref(), lane).is_some()
+        }
         ReasoningDetailKind::Encrypted | ReasoningDetailKind::Other(_) => false,
     };
     sent.then(|| reasoning_item_text(detail)).flatten()
@@ -1635,9 +1627,7 @@ fn replayable_signature(
     format: Option<&str>,
     auth_kind: AuthKind,
 ) -> Option<String> {
-    let replayable = is_responses_family(format)
-        && is_replayable(scheme_of(format), lane_scheme(auth_kind)) != Replayability::Strip;
-    if !replayable {
+    if !is_replayed_format(format, lane_scheme(auth_kind)) {
         return None;
     }
     signature.filter(|s| !s.is_empty()).map(str::to_string)
@@ -1662,13 +1652,12 @@ fn replayable_signature(
 /// The blob rides through byte-identical to the bytes the provider
 /// originally issued, so prompt-cache affinity upstream is untouched.
 fn decode_redacted_thinking(data: &str, auth_kind: AuthKind) -> Option<ResponseInputItem> {
-    let (claimed_scheme, claimed_id, blob) = reasoning_envelope::unwrap(data)?;
-    let encrypted_content = replayable_signature(Some(blob), Some(claimed_scheme), auth_kind)?;
+    let (_, claimed_id, blob) = replayed_envelope(data, lane_scheme(auth_kind))?;
     Some(ResponseInputItem::Reasoning {
         id: claimed_id.map(str::to_string),
         summary: Vec::new(),
         content: Vec::new(),
-        encrypted_content,
+        encrypted_content: blob.to_string(),
         carried: CarriedMembers::default(),
     })
 }

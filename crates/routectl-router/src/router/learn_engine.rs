@@ -27,10 +27,10 @@ use std::time::Instant;
 
 use routectl_core::capability::{FailurePhase, SignalTier};
 use routectl_core::failure_class::{
-    ClassifiedFailure, FailureClass, classify, classify_with_attempt,
+    ClassifiedFailure, FailureClass, classify, classify_with_attempt, replay_rejection_of,
 };
 use routectl_core::wire_check::{EditSite, RejectionProvenance};
-use routectl_core::{BetaAssembly, ChatRequest, Error, sanitize_for_log};
+use routectl_core::{BetaAssembly, ChatRequest, Error};
 use routectl_providers::effort::VALID_EFFORT_TOKENS;
 
 use super::capability_learn::LearnDedupeKey;
@@ -51,13 +51,10 @@ use super::rejection_parser::{
     EchoedLimit, FieldIdentity, NamedRejection, RawPath, RejectionKind, RejectionValue,
 };
 use super::repair_budget::RepairBudget;
-use super::replay_repair::{REPLAY_ACTION_STRIP_REPAIR, REPLAY_REASON_UPSTREAM_REJECTION};
-use super::replay_repair::{
-    ReplayCarryPlan, ReplayRepairHandle, record_replay_repair, strip_replay_artifacts_recalibrating,
-};
+use super::replay_repair::{ReplayCarryPlan, ReplayRepairHandle, record_replay_repair};
 use super::runtime_gate::LearnedProbeGuard;
 use super::wire_rejection::note_repaired_by_leaving_out;
-use super::{DispatchMeta, DispatchTarget, ReplayDegradation, Router};
+use super::{DispatchMeta, DispatchTarget, Router};
 
 /// A generic capability attribution: the canonical capability key, the
 /// signal tier, and the phase the resolver read it at.
@@ -248,7 +245,8 @@ pub(super) struct RejectionInput<'r> {
     /// never `class`, so a field repair never keys on a routing class.
     pub(super) native_class: &'r FailureClass,
     pub(super) target: &'r DispatchTarget,
-    /// Whether this target's attempt carried non-portable replay artifacts.
+    /// Whether this target's attempt carried reasoning a replay rejection can
+    /// refuse.
     pub(super) replay_carried: bool,
     pub(super) table: FieldRepairTable,
     pub(super) site: Option<RejectionSite>,
@@ -720,7 +718,8 @@ impl<'a> AttemptLearning<'a> {
     /// drew the proven replay rejection, switch to the pre-stripped variant.
     /// It never re-attempts the carried variant; the held guards settle at
     /// success (commit) or on any later exit (release / drop, learning
-    /// nothing).
+    /// nothing), unless the rejection already released them (see
+    /// [`ReplayCarryPlan::strip`]).
     ///
     /// `budget.draw()` is the LAST condition: it mutates, so drawing before
     /// the proposer's class check would charge requests that never repair. An
@@ -736,27 +735,18 @@ impl<'a> AttemptLearning<'a> {
         if self.replay_repair.is_some() {
             return false;
         }
-        let Some(plan) = self.replay_plan.as_ref() else {
+        let Some(plan) = self.replay_plan.as_mut() else {
+            return false;
+        };
+        let Some(rejection) = replay_rejection_of(err, target.provider_kind, plan.attempt()) else {
             return false;
         };
         if !budget.draw() {
             return false;
         }
         self.replay_reject_status = upstream_facts(err).status.unwrap_or(0);
-        let lane = plan.lane();
-        let degradation = ReplayDegradation {
-            action: REPLAY_ACTION_STRIP_REPAIR,
-            target_lane: lane,
-            state_key: sanitize_for_log(&target.state_key),
-            source_schemes: plan.source_schemes().to_vec(),
-            reason: REPLAY_REASON_UPSTREAM_REJECTION,
-            artifact_count: plan.artifact_count(),
-            repair_attempted: true,
-            repair_succeeded: false,
-            learned: false,
-        };
+        let degradation = plan.strip(rejection, &target.state_key, attempt_req, meta);
         self.replay_repair = Some(record_replay_repair(meta, degradation));
-        strip_replay_artifacts_recalibrating(attempt_req, lane, meta);
         self.skip_replay_backoff = true;
         true
     }

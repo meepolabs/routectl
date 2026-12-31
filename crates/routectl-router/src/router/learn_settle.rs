@@ -16,8 +16,8 @@ use super::super::{DispatchMeta, DispatchTarget};
 use super::{AttemptLearning, Rejection, RejectionSite};
 
 impl AttemptLearning<'_> {
-    /// A stripped repair that reached success confirms the negative
-    /// (commit); a carried variant that succeeded outright proves the pair
+    /// A stripped repair that reached success confirms the negative of every
+    /// pair the plan still holds (commit); a carried variant that succeeded outright proves the pair
     /// works, so any resident (lapsed) negative clears.
     ///
     /// A token count settles by drop: dropping the plan releases its slots

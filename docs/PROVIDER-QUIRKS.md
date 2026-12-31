@@ -602,8 +602,18 @@ Consequences an operator can observe:
   expected behavior, not a bug.
 - Within a family, replay is portable: an artifact captured on
   `chatgpt-oauth` replays onto an `api-key` lane and vice versa.
+- On `bedrock-mantle`, reasoning also belongs to the AWS account that
+  made it: another account refuses it with a 400 whose message starts
+  with `encrypted reasoning was created for a different account or
+  provider`. routectl then asks the same target once more without the
+  reasoning items of earlier turns, their summaries included, whichever
+  client sent them, and changes nothing else. It learns nothing from this
+  refusal, because the account does accept its own reasoning. **As long
+  as a conversation still holds the other account's reasoning, each
+  turn costs one refused call before it is served.**
 - Artifacts that name no lane (older histories carrying the
-  compatibility tag `openai-responses-v1`, or a tag this build does not
+  compatibility tag `openai-responses-v1`, which is also how reasoning
+  from a Responses client arrives, or a tag this build does not
   recognize) are not established either way. They are carried
   optimistically ONCE -- that is how an unproven pair gets settled from
   a real upstream verdict. If the upstream rejects the carry, recovery
@@ -615,7 +625,7 @@ Consequences an operator can observe:
 If you route the same conversation across lanes from different
 families, expect prior-turn reasoning to be dropped on the crossing hop.
 Keeping a conversation's fallback chain inside one family preserves
-replay.
+replay, except between two Bedrock Mantle accounts.
 
 **What each lane stamps on the reasoning it produces:**
 

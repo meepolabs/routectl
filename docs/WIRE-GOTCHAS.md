@@ -1550,7 +1550,11 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   (`rsn_` / `smry_`) and ignores the id, 400ing with
   `encrypted content missing recognized prefix` on a foreign blob, and
   with `encrypted reasoning was created for a different account or
-  provider` on a blob minted under another account. Both
+  provider` on a blob minted under another account. So a `Carry` pair can
+  still be refused on Mantle: the tag names the family, not the account.
+  The router answers that refusal once per target by removing every
+  Responses-family artifact the egress sends, `redacted_thinking`
+  envelopes included, and learns nothing from it. Both
   lanes mint `rs_`-prefixed ids, so id shape can never discriminate --
   only the tag can. `openai-responses-v1` maps to `ReplayScheme::Gray`
   because both lanes emitted it, so a detail bearing it is genuinely

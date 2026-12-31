@@ -354,6 +354,8 @@ mod replay {
     /// the same tokens read out of the body's own error envelope -- see
     /// [`Envelope`] for why the canonical fields alone are not enough.
     /// `message_anchor` is matched against the normalized `error.message`.
+    /// `rejection` names what the shape says, and with it what the attempt
+    /// must have carried for the row to apply.
     /// A `None` field is "don't care", so a row carrying only structured
     /// tokens matches on those alone -- but no such row exists today,
     /// because every token the captured envelope carries is generic on its
@@ -370,6 +372,17 @@ mod replay {
         /// a parenthesized list of accepted prefixes) does not silently
         /// stop matching.
         message_anchor: Option<&'static str>,
+        rejection: ReplayRejection,
+    }
+
+    /// What a proven replay rejection says about the reasoning it refused.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum ReplayRejection {
+        /// The lane does not read reasoning of this kind, whoever sends it.
+        UnrecognizedContent,
+        /// Another account made this reasoning. It says nothing about the
+        /// lane, which accepts the same kind of reasoning from its own account.
+        OtherAccount,
     }
 
     /// GATE 4: every proven replay-rejection shape. Grounded in captured
@@ -383,6 +396,7 @@ mod replay {
             upstream_type: Some("invalid_request_error"),
             upstream_code: Some("validation_error"),
             message_anchor: Some("encrypted content missing recognized prefix"),
+            rejection: ReplayRejection::UnrecognizedContent,
         },
         ReplaySignature {
             upstream_type: Some("invalid_request_error"),
@@ -390,16 +404,19 @@ mod replay {
             message_anchor: Some(
                 "encrypted reasoning was created for a different account or provider",
             ),
+            rejection: ReplayRejection::OtherAccount,
         },
     ];
 
     /// What the attempted request carried, supplied by the DISPATCHER.
     ///
-    /// GATE 2 lives here. The signal is passed in rather than sniffed out
-    /// of the rejection body because only the caller knows what it actually
-    /// put on the wire: a rejection arriving after every replay artifact
-    /// was already stripped is an ordinary failure, and no property of the
-    /// body distinguishes it from one that carried artifacts.
+    /// GATE 2 lives here: a refusal of the content needs an artifact whose
+    /// replay onto the lane was not established, a refusal of the account needs
+    /// encrypted reasoning on the wire, the lane's own kind included. The
+    /// signal is passed in rather than sniffed out of the rejection body
+    /// because only the caller knows what it actually put on the wire: a
+    /// rejection of a request that carried none is an ordinary failure, and no
+    /// property of the body distinguishes the two.
     ///
     /// [`ReplayAttempt::none`] is the default and reproduces exactly the
     /// pre-existing classification for every caller that does not replay
@@ -407,6 +424,7 @@ mod replay {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
     pub struct ReplayAttempt {
         gray_artifacts: usize,
+        sends_encrypted_reasoning: bool,
     }
 
     impl ReplayAttempt {
@@ -415,7 +433,7 @@ mod replay {
         /// dispatch.
         #[must_use]
         pub const fn none() -> Self {
-            Self { gray_artifacts: 0 }
+            Self::with_gray_artifacts(0)
         }
 
         /// The attempt carried `count` reasoning artifacts whose replay
@@ -424,40 +442,54 @@ mod replay {
         pub const fn with_gray_artifacts(count: usize) -> Self {
             Self {
                 gray_artifacts: count,
+                sends_encrypted_reasoning: false,
             }
         }
 
-        /// Whether the attempt carried at least one such artifact.
+        /// This attempt, with whether it put encrypted reasoning of any
+        /// accepted or unestablished scheme on the wire.
         #[must_use]
-        pub const fn carried_gray_artifact(self) -> bool {
-            self.gray_artifacts > 0
+        pub const fn sending_encrypted_reasoning(self, sends: bool) -> Self {
+            Self {
+                sends_encrypted_reasoning: sends,
+                ..self
+            }
+        }
+
+        const fn could_draw(self, rejection: ReplayRejection) -> bool {
+            match rejection {
+                ReplayRejection::UnrecognizedContent => self.gray_artifacts > 0,
+                ReplayRejection::OtherAccount => self.sends_encrypted_reasoning,
+            }
         }
     }
 
-    /// Whether all four gates hold for this rejection.
+    /// The proven rejection for which all four gates hold.
     ///
     /// Pure in its inputs: no clock, no registry, no provider handle, so it
     /// is exercisable without a live upstream. Ordered cheapest-first, so
     /// the carried parse is read only for a rejection that already passed
     /// the status, artifact, and family gates.
-    pub fn is_replay_rejection(
+    pub fn recognize(
         status: u16,
         upstream_type: Option<&str>,
         upstream_code: Option<&str>,
         parsed: Option<&ParsedErrorBody>,
         provider_kind: Option<&str>,
         attempt: ReplayAttempt,
-    ) -> bool {
-        if !REJECTION_STATUSES.contains(&status) || !attempt.carried_gray_artifact() {
-            return false;
+    ) -> Option<ReplayRejection> {
+        if !REJECTION_STATUSES.contains(&status) || attempt == ReplayAttempt::none() {
+            return None;
         }
         if !matches!(provider_kind, Some(kind) if FIXTURE_BACKED_KINDS.contains(&kind)) {
-            return false;
+            return None;
         }
         let envelope = Envelope::read(parsed);
         PROVEN_REJECTIONS
             .iter()
-            .any(|sig| signature_matches(sig, upstream_type, upstream_code, &envelope))
+            .filter(|sig| attempt.could_draw(sig.rejection))
+            .find(|sig| signature_matches(sig, upstream_type, upstream_code, &envelope))
+            .map(|sig| sig.rejection)
     }
 
     /// The `type`, `code`, and normalized `message` of a JSON error
@@ -542,7 +574,33 @@ mod replay {
     }
 }
 
-pub use replay::ReplayAttempt;
+pub use replay::{ReplayAttempt, ReplayRejection};
+
+/// Which proven replay rejection `err` is for `attempt`, by the gates
+/// [`classify_with_attempt`] lifts it through.
+pub fn replay_rejection_of(
+    err: &Error,
+    provider_kind: Option<&str>,
+    attempt: ReplayAttempt,
+) -> Option<ReplayRejection> {
+    let Error::Upstream {
+        status,
+        upstream_type,
+        upstream_code,
+        ..
+    } = err
+    else {
+        return None;
+    };
+    replay::recognize(
+        *status,
+        upstream_type.as_deref(),
+        upstream_code.as_deref(),
+        err.parsed_body(),
+        provider_kind,
+        attempt,
+    )
+}
 
 /// Classify a canonical [`Error`] into a [`ClassifiedFailure`].
 ///
@@ -565,8 +623,7 @@ pub fn classify(err: &Error, provider_kind: Option<&str>) -> ClassifiedFailure {
 
 /// Classify a canonical [`Error`], additionally recognizing a proven
 /// reasoning-replay rejection when the dispatched request carried
-/// reasoning artifacts whose replay onto the target lane was not
-/// established.
+/// reasoning that could have drawn it.
 ///
 /// `attempt` is the dispatcher's own record of what it put on the wire;
 /// see [`ReplayAttempt`] for why the signal cannot be recovered from the
@@ -664,7 +721,7 @@ fn replay_rejection(
     provider_kind: Option<&str>,
     attempt: ReplayAttempt,
 ) -> Option<ClassifiedFailure> {
-    replay::is_replay_rejection(
+    replay::recognize(
         status,
         upstream_type,
         upstream_code,
@@ -672,7 +729,7 @@ fn replay_rejection(
         provider_kind,
         attempt,
     )
-    .then(|| {
+    .map(|_| {
         by_type(FailureClass::FeatureUnsupported {
             capability: replay::CAPABILITY.to_string(),
         })

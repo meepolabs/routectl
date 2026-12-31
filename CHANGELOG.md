@@ -780,6 +780,13 @@ standalone release tags; their changes are folded into the 0.4.0 and
   `header_extras` entry still replaces it on requests. See `codex_version` in `docs/CONFIGURATION.md`. For Rust users:
   `RESIDENCY_HEADER_VALUE` is gone, `login_residency` reads the region, and `codex_default_headers`,
   `default_identity_headers` and `CodexIdentity::identity_headers` no longer hold it.
+- **A fallback between two Bedrock Mantle accounts recovers when the second refuses the first one's reasoning.** Mantle
+  answers `encrypted reasoning was created for a different account or provider` to encrypted reasoning another account
+  made. routectl now asks the same target once more without the reasoning items of earlier turns, for Messages and Chat
+  clients too, whole and streamed; until now only Responses clients got that retry. It no longer remembers the refusal: until now
+  later requests of Responses clients to that account lost all their encrypted reasoning, the account's own included.
+  The price is one refused call per turn as long as the conversation holds the other account's reasoning. A refusal an
+  earlier version remembered still applies until it expires (`decay_hours`, 48 by default).
 - **Every Claude Code request on a Claude login begins with an identity line.** Claude accepts the line only as a block
   of its own at the start of `system`. Unless the first `system` block, or the whole `system` string, is exactly one of
   the three lines Claude Code uses, routectl adds "You are Claude Code, Anthropic's official CLI for Claude." as the

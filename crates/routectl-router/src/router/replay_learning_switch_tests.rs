@@ -529,6 +529,24 @@ async fn disabled_learning_never_strips_an_overlapping_carry_as_a_peer_probe() {
 }
 
 #[tokio::test]
+async fn overlapping_requests_both_carry_reasoning_the_lane_accepts() {
+    // Arrange: an upstream that holds every call until both are in flight.
+    let gate = Arc::new(tokio::sync::Barrier::new(2));
+    let provider = Arc::new(RecordingReplayProvider::gated(ReplayScheme::Codex, gate));
+    let router = router_with(&config_toml(ON, None), provider.clone());
+
+    // Act
+    let (first, second) = tokio::join!(
+        router.complete_with_options(req_carrying_codex(), RouterOptions::default()),
+        router.complete_with_options(req_carrying_codex(), RouterOptions::default()),
+    );
+
+    // Assert
+    assert!(first.result.is_ok() && second.result.is_ok());
+    assert_eq!(provider.carried(), vec![true, true]);
+}
+
+#[tokio::test]
 async fn disabled_learning_does_not_apply_or_commit_replay_across_requests_and_rebuild() {
     // Mutation check: drop the switch guard in `plan_replay_carry` -> red on
     // the OFF row (the first repair commits, so the second request strips).

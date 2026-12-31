@@ -24,8 +24,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use futures::stream::{self, BoxStream, StreamExt};
 use parking_lot::Mutex;
 use routectl_core::{
-    CODEX_OAUTH, ChatChunk, ChatRequest, ChatResponse, Choice, ChunkChoice, ChunkDelta, Error,
-    Message, MessageContent, Provider, ReasoningDetail, ReasoningDetailKind, Result, Role,
+    BEDROCK_MANTLE, CODEX_OAUTH, ChatChunk, ChatRequest, ChatResponse, Choice, ChunkChoice,
+    ChunkDelta, Error, Message, MessageContent, Provider, ReasoningDetail, ReasoningDetailKind,
+    Result, Role,
 };
 use serde_json::json;
 
@@ -38,6 +39,9 @@ use crate::token_estimate::estimate_total_tokens;
 /// so this is an inline constant; it carries no secret.
 const REPLAY_REJECT_BODY: &str = r#"{"error":{"code":"validation_error","message":"encrypted content missing recognized prefix (expected `rsn_` or `smry_`)","param":null,"type":"invalid_request_error"}}"#;
 
+/// The cross-account rejection, byte-exact.
+const CROSS_ACCOUNT_REJECT_BODY: &str = r#"{"error":{"code":"validation_error","message":"encrypted reasoning was created for a different account or provider","param":null,"type":"invalid_request_error"}}"#;
+
 /// A mantle-lane mock that REMEMBERS every request it was handed, so a test
 /// can estimate the exact payload the upstream priced. It rejects any request
 /// still carrying a reasoning artifact and serves a stripped one, on both the
@@ -45,6 +49,7 @@ const REPLAY_REJECT_BODY: &str = r#"{"error":{"code":"validation_error","message
 struct RecordingReplayMock {
     calls: AtomicUsize,
     seen: Mutex<Vec<ChatRequest>>,
+    reject_body: &'static str,
 }
 
 impl RecordingReplayMock {
@@ -52,6 +57,7 @@ impl RecordingReplayMock {
         Self {
             calls: AtomicUsize::new(0),
             seen: Mutex::new(Vec::new()),
+            reject_body: REPLAY_REJECT_BODY,
         }
     }
 
@@ -69,7 +75,7 @@ impl RecordingReplayMock {
             .iter()
             .any(|message| !message.reasoning_details.is_empty());
         if carries_artifact {
-            return Err(Error::upstream("replay-mock", 400, REPLAY_REJECT_BODY));
+            return Err(Error::upstream("replay-mock", 400, self.reject_body));
         }
         Ok(())
     }
@@ -230,6 +236,32 @@ async fn a_strip_repair_restamps_the_estimate_on_the_unary_path() {
         2,
         "sanity: one carried attempt plus one stripped repair",
     );
+    assert_estimate_describes_dispatched_payload(
+        dispatched.meta.calib_estimated_tokens,
+        &provider.last_dispatched(),
+        &carried,
+    );
+}
+
+#[tokio::test]
+async fn a_cross_account_strip_restamps_the_estimate() {
+    // Arrange: an artifact the lane accepts, refused for its account.
+    let provider = Arc::new(RecordingReplayMock {
+        reject_body: CROSS_ACCOUNT_REJECT_BODY,
+        ..RecordingReplayMock::new()
+    });
+    let router = router_with(provider.clone());
+    let mut carried = req_carrying_bulky_artifact();
+    Arc::make_mut(&mut carried.messages)[0].reasoning_details[0].format =
+        Some(BEDROCK_MANTLE.to_string());
+
+    // Act
+    let dispatched = router
+        .complete_with_options(carried.clone(), RouterOptions::default())
+        .await;
+
+    // Assert
+    assert!(dispatched.result.is_ok(), "the stripped repair succeeds");
     assert_estimate_describes_dispatched_payload(
         dispatched.meta.calib_estimated_tokens,
         &provider.last_dispatched(),

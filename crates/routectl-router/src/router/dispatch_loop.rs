@@ -660,11 +660,11 @@ impl Router {
 
             // Reasoning-replay carry admission: claim the single-flight slot
             // for every non-portable artifact scheme this request carries
-            // toward the target lane. `Some` holds the guards and leaves the
-            // carried variant intact; `None` either found nothing to repair or
-            // already stripped `attempt_req` proactively (an acting negative or
-            // a peer probe). Runs after every request-shaping step so the
-            // gray-artifact count reflects the exact carried bytes. A proactive
+            // toward the target lane, or strip those artifacts off
+            // `attempt_req` proactively (an acting negative or a peer probe).
+            // Reasoning the lane accepts claims no slot. Runs after every
+            // request-shaping step so the plan reflects the exact carried
+            // bytes. A proactive
             // strip re-stamps the calibration estimate, so the evidence
             // numerator describes the stripped payload the upstream will price.
             //

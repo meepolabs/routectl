@@ -388,6 +388,10 @@ license.
   CLIENT-CONTROLLED and is a HINT, never an authorization -- carry-vs-strip
   policy lives in the callers. `SEPARATOR_ABSENT_FROM_PROBED_BLOBS` pins the
   observed blob prefixes the `.` separator choice rests on
+- `src/replayed_reasoning.rs` -- which reasoning of a message a Responses lane
+  is sent (`is_replayed_format`, `replayed_envelope`, `sent_signature`,
+  `sends_encrypted_reasoning`) and its removal (`remove_replayed_reasoning`),
+  read by the Responses egress and by the router's replay repair
 - `src/reasoning_format.rs` -- forever `ReasoningDetail.format` tag vocabulary
   (`OPENAI_RESPONSES_V1` recognized-but-never-emitted, plus lane-faithful
   `CODEX_OAUTH`/`OPENAI_APIKEY`/`BEDROCK_MANTLE`) + the pure predicates every
@@ -6597,6 +6601,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   against mock upstreams: an in-stream context-window `response.failed` skips
   every later chain entry on the same upstream id, another id serves, and
   when every entry fails the context-window refusal is returned
+- `tests/cross_account_replay_strip.rs` -- the real Responses provider on the
+  Mantle lane against mock upstreams: a refusal of another account's encrypted
+  reasoning is answered once without it, whole and streamed, and teaches
+  nothing
 - `tests/precontent_carriage.rs` -- the real Responses and Anthropic providers
   against mock upstreams: a stream with more carriage-only chunks before first
   content than the metadata cap commits for a same-dialect client as it does

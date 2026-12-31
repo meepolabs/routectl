@@ -1688,12 +1688,11 @@ pub struct ReplayDegradation {
     pub target_lane: ReplayScheme,
     /// Sanitized `[providers]` state key of the repaired target.
     pub state_key: String,
-    /// Distinct source schemes of the stripped non-portable artifacts,
-    /// first-seen order.
+    /// Distinct source schemes of the stripped artifacts, first-seen order.
     pub source_schemes: Vec<ReplayScheme>,
     /// Why the strip fired (closed token).
     pub reason: &'static str,
-    /// Count of non-portable reasoning artifacts stripped.
+    /// Count of reasoning artifacts stripped: details and content parts.
     pub artifact_count: usize,
     /// The strip-repair branch fired.
     pub repair_attempted: bool,

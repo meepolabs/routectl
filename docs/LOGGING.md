@@ -675,10 +675,10 @@ upstream body:
 | `state_key` | Sanitized `[providers]` state key of the repaired target |
 | `source_schemes` | Distinct source schemes of the stripped artifacts, comma-joined |
 | `reason` | Why the strip fired (`upstream_replay_rejection`) |
-| `artifact_count` | Count of non-portable artifacts stripped |
+| `artifact_count` | Count of artifacts stripped: `reasoning_details` entries and `redacted_thinking` parts |
 | `repair_attempted` | The strip-repair branch fired |
 | `repair_succeeded` | The stripped re-dispatch reached success / first chunk |
-| `learned` | The confirmed negative was persisted to the learned registry |
+| `learned` | The confirmed negative was persisted to the learned registry; always `false` when the upstream said another account made the reasoning |
 | `repair_count` | Strip-repairs this request made, the same on every line |
 
 Correlate across the retry/fallback hops with the request span's
@@ -3556,7 +3556,7 @@ not ready to use.
 
 | Level | Target | Message prefix | Why actionable / operator action |
 |---|---|---|---|
-| WARN | `routectl_router::router::replay_repair` | `reasoning_replay_degraded` (once per repair) | Carried reasoning was stripped for `target_lane`. If frequent, pin the session to one lane or scheme. |
+| WARN | `routectl_router::router::replay_repair` | `reasoning_replay_degraded` (once per repair) | Carried reasoning was stripped for `target_lane`. If frequent, pin the session to one lane or scheme, and on Bedrock Mantle to one account. |
 | WARN | `routectl_router::router::dispatch` | `cache_volatile_in_caller_prefix` (once per process per kind) | The client marks volatile content cacheable, so each request writes a cache entry nothing reads: fix the client's breakpoint placement. |
 | WARN | `routectl_router::router::dispatch` | `reasoning context/mode dropped ...` (once per request) | The client's `reasoning.context` / `mode` cannot be represented on `provider`: route Responses-dialect clients to an OpenAI Responses target. |
 | WARN | `routectl_router::router::credential_park` | `gate blocked` (completions and streams), `count_tokens gate blocked` (token counts); fields `provider`, `model`, `gate_kind`, `error` | `provider` is rate-limited or its breaker is open: check upstream health or raise `rpm_limit`. A refusal by a credential park (`gate_kind = credential_parked`) or by an unusable seat credential (`gate_kind = credential_unusable`) logs at DEBUG instead: the park and the `seat_unusable` transition each already warned once. |
