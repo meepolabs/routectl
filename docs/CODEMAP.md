@@ -10531,6 +10531,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   characters (`needs_escape`, per `routectl_core::is_hidden_or_control`).
   Span close lines are written only when the filter lets some target log at
   DEBUG or finer
+- `src/nodelay.rs` -- `send_at_once`: sets `TCP_NODELAY` on a connection, for
+  the main listener, the proxy's accepted connections and a tunnel's outgoing side
 - `src/test_child_tests.rs` -- (`cfg(test)`) re-exports `in_child` /
   `is_child` from `routectl-testkit::child_process`; `current_thread` drives
   an async body

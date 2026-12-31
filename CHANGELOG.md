@@ -779,6 +779,10 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Fixed
 
+- **Each part of a streamed reply reaches the client at once.** A client that is slow to acknowledge what it has
+  received, such as a plain Python HTTP client, got some parts of a streamed reply about 40 ms late. In a test with a
+  part every 3 ms that was about one part in four. Claude Code and Node were not affected. routectl now sends each part
+  without waiting (`TCP_NODELAY`), on its own port and, when `[mitm]` is on, on the proxy's port and through its tunnels.
 - **A Codex login sends its own region.** Every request, usage reading and token renewal of an `oauth://codex` login
   said `us` in the `x-openai-internal-codex-residency` header, whatever the login's region. The header now carries the
   region the login's access token names, and is left out when it names none. A new sign-in sends none, and a

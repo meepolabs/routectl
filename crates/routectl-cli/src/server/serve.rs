@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use arc_swap::ArcSwap;
 use axum::Router as AxumRouter;
+use axum::serve::ListenerExt as _;
 use routectl_auth::{MemoryStore, OAuthStore, SecretRef, SecretRefProblem, SecretStore};
 use routectl_core::{Error, Result, sanitize_for_log};
 use routectl_router::{ActivationState, Config, Router};
@@ -22,6 +23,7 @@ use tokio::net::TcpListener;
 use tokio::sync::watch;
 
 use crate::handlers;
+use crate::nodelay::send_at_once;
 
 use super::auth::{self, TokenSet};
 use super::config_load::compute_max_body_bytes;
@@ -947,7 +949,7 @@ async fn serve_with_bounded_drain(
     // is only reachable through this extension. Every other route ignores it;
     // it costs one extension insert per connection.
     let graceful = axum::serve(
-        listener,
+        listener.tap_io(|stream| send_at_once(stream)),
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
     .with_graceful_shutdown(async move {
@@ -1585,6 +1587,10 @@ mod serve_drain_tests;
 #[cfg(test)]
 #[path = "serve_renewal_drain_tests.rs"]
 mod serve_renewal_drain_tests;
+
+#[cfg(test)]
+#[path = "serve_nodelay_tests.rs"]
+mod serve_nodelay_tests;
 
 /// ASSEMBLED-DAEMON verification of the pre-flight pipeline.
 ///

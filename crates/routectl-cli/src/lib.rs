@@ -24,6 +24,7 @@ pub mod ingress;
 pub(crate) mod lane_cell;
 pub mod local_time;
 pub mod log_sink;
+pub(crate) mod nodelay;
 #[doc(hidden)]
 pub mod proxy;
 pub mod server;

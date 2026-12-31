@@ -40,6 +40,7 @@ use super::forward::{DEFAULT_MAX_CONCURRENT_STREAMS, ForwardState, STREAM_IDLE_W
 use super::metrics::{Leg, PathClass, ProxyMetrics, ResultClass, VendorRefusals, WarnOnce};
 use super::mitm::handle_mitm_connection;
 use super::pin::{MITM_HOST, MITM_UPSTREAM_ORIGIN};
+use crate::nodelay::send_at_once;
 
 /// Upper bound on the size of a CONNECT request's request-line + header
 /// block this listener will buffer while looking for the terminating
@@ -364,6 +365,7 @@ async fn handle_connection(
             return;
         }
     };
+    send_at_once(&upstream);
 
     if let Err(error) = respond_connect_established(&mut stream).await {
         tracing::debug!(
@@ -420,6 +422,7 @@ async fn run_listener(
             accepted = listener.accept() => {
                 match accepted {
                     Ok((stream, peer)) => {
+                        send_at_once(&stream);
                         let acceptor = acceptor.clone();
                         let ctx = Arc::clone(&ctx);
                         let connection_semaphore = Arc::clone(&connection_semaphore);
@@ -705,6 +708,10 @@ mod unreachable_vendor_tests;
 #[cfg(test)]
 #[path = "connect_host_log_tests.rs"]
 mod connect_host_log_tests;
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "listener_nodelay_tests.rs"]
+mod listener_nodelay_tests;
 
 #[cfg(test)]
 mod tests {
