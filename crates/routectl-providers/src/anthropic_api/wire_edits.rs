@@ -7,6 +7,7 @@
 //! name the location in the body the site operates on.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 
 use serde_json::Value;
 
@@ -40,6 +41,28 @@ pub fn declare_scalar_rewrite(tap: Option<&WireTap>, site: EditSite, path: &'sta
         return;
     };
     match DeclaredEdit::scalar_rewrite(site, path) {
+        Ok(edit) => tap.declare(edit),
+        Err(e) => tracing::debug!(
+            site = site.label(),
+            error = %e,
+            "wire-check edit declaration refused"
+        ),
+    }
+}
+
+/// Declare element `from` of the client's array at `array` sent as element
+/// `to`.
+fn declare_element_move(
+    tap: Option<&WireTap>,
+    site: EditSite,
+    array: &str,
+    from: usize,
+    to: usize,
+) {
+    let Some(tap) = tap else {
+        return;
+    };
+    match DeclaredEdit::relocate_element(site, array, from, to) {
         Ok(edit) => tap.declare(edit),
         Err(e) => tracing::debug!(
             site = site.label(),
@@ -187,7 +210,8 @@ pub(super) fn declare_tool_id_sanitize(
 /// the one lane whose diff reads them), and `lifted_block`, the index of the
 /// block the lifted text was appended as after a client `system` array.
 /// Lifted text that replaces an absent `system` names no element, so that
-/// change still surfaces. With `into_string`, the lift turned the client's
+/// change still surfaces, unless the cloak then puts its line ahead of it (see
+/// [`declare_cloak_identity_line`]). With `into_string`, the lift turned the client's
 /// `system` string into an array led by that string; the shape change is
 /// declared only when every lifted turn's text landed in it.
 ///
@@ -404,46 +428,80 @@ pub(super) fn declare_cloak_billing_strip(tap: Option<&WireTap>, before: Option<
 /// added at the head of the array, or, for a client string, the string
 /// replaced by an array. The replacement is declared only when the sent
 /// `system` is exactly the line and a text block holding the client's own
-/// string, taken from the request and not from the body the step found.
+/// string, taken from the request and not from the body the step found. For a
+/// client without a `system` of its own that sent leading system turns, the
+/// line and the block after it are declared only when that block holds exactly
+/// the text of those turns: their removal is declared where it is made, so
+/// text lost on the way shows nowhere else.
 ///
 /// The replacement covers the whole field, so a change made to `system`
 /// after this step is not reported for a client string.
-pub(super) fn declare_cloak_identity_line(
-    tap: Option<&WireTap>,
-    client_system: Option<&SystemContent>,
-    body: &Value,
-) {
+pub(super) fn declare_cloak_identity_line(tap: Option<&WireTap>, req: &ChatRequest, body: &Value) {
     if tap.is_none() {
         return;
     }
-    let client_text = match client_system {
-        Some(SystemContent::Text(text)) if !text.trim().is_empty() => text,
-        _ => {
-            declare(tap, EditSite::Cloak, "/system/0", EditKind::Add);
+    if let Some(SystemContent::Text(text)) = &req.system
+        && !text.trim().is_empty()
+    {
+        if is_line_then_text(body, text) {
+            declare_scalar_rewrite(tap, EditSite::Cloak, "/system");
+        }
+        return;
+    }
+    if let Some(text) = leading_turn_text(req) {
+        if !is_line_then_text(body, &text) {
             return;
         }
-    };
+        declare(tap, EditSite::SystemMessageLift, "/system/1", EditKind::Add);
+    }
+    declare(tap, EditSite::Cloak, "/system/0", EditKind::Add);
+}
+
+/// Whether the `system` of `body` is the added line, then `text` in a block of
+/// its own, and nothing else.
+fn is_line_then_text(body: &Value, text: &str) -> bool {
     let expected = [
         serde_json::json!({"type": "text", "text": super::cloak::INTERACTIVE_IDENTITY_LINE}),
-        serde_json::json!({"type": "text", "text": client_text}),
+        serde_json::json!({"type": "text", "text": text}),
     ];
-    if body
-        .get("system")
+    body.get("system")
         .and_then(Value::as_array)
         .is_some_and(|sent| *sent == expected)
-    {
-        declare_scalar_rewrite(tap, EditSite::Cloak, "/system");
+}
+
+/// The system text the assembly lifts from the leading system turns of `req`;
+/// `None` when the request has a `system` of its own, which keeps them in
+/// place.
+fn leading_turn_text(req: &ChatRequest) -> Option<String> {
+    let mut withheld = false;
+    let has_own_system = req.system.as_ref().is_some_and(|system| {
+        !system.is_blank()
+            && crate::system_filter::strip_billing_attribution(system, &mut withheld).is_some()
+    });
+    if has_own_system {
+        return None;
+    }
+    let leading = routectl_core::leading_system_turn_count(&req.messages);
+    let turns = req.messages.get(..leading)?;
+    match super::system::lift_legacy_system_stripped(turns, &mut withheld)? {
+        SystemContent::Text(text) => Some(text),
+        SystemContent::Blocks(_) => None,
     }
 }
 
 /// Declare the client-system relocation: the `system` array replaced by the
-/// identity line, the `role: "system"` turns removed, and the relocated
-/// blocks in each user message they `landed` in, or in a synthetic leading
-/// one. Each message is named at the client's index through `origins` (see
-/// [`client_message`]).
+/// identity line, or the line added where the client sent no `system`, the
+/// `role: "system"` turns removed, and the relocated blocks in each user
+/// message they `landed` in, or in a synthetic leading one. Each message is
+/// named at the client's index through `origins` (see [`client_message`]).
+///
+/// A string the assembly lifted from the leading system turns of `req` is not
+/// the client's `system`: the line is then an addition, declared only when
+/// that text is whole and relocated.
 pub(super) fn declare_cloak_relocation(
     tap: Option<&WireTap>,
     before: Option<&CloakView>,
+    req: &ChatRequest,
     body: &Value,
     landed: &[super::cloak::Landed],
     origins: Option<&WireOrigins>,
@@ -459,15 +517,13 @@ pub(super) fn declare_cloak_relocation(
             EditKind::Remove,
         );
     }
-    if before.system_blocks.is_some() {
-        declare(tap, EditSite::Cloak, "/system/0", EditKind::Add);
-    }
-    if before
-        .system_text
-        .as_deref()
-        .is_some_and(|text| string_system_relocated(text, body))
-    {
-        declare_scalar_rewrite(tap, EditSite::Cloak, "/system");
+    let sent = before.system_text.as_deref();
+    let is_relocated = sent.is_some_and(|text| string_system_relocated(text, body));
+    match leading_turn_text(req).as_deref() {
+        Some(lifted) if sent != Some(lifted) || !is_relocated => {}
+        None if is_relocated => declare_scalar_rewrite(tap, EditSite::Cloak, "/system"),
+        None if sent.is_some() => {}
+        _ => declare(tap, EditSite::Cloak, "/system/0", EditKind::Add),
     }
     for &turn in &before.system_turns {
         if let Some(index) = client_message(origins, turn) {
@@ -615,20 +671,31 @@ impl ToolNames {
     }
 }
 
+/// The client's index of tool `index` of the body the cloak ran on, looked up
+/// in `places` (see [`super::tools::client_places_of_sent`]); the same index
+/// when that body is the client's own (`places` is `None`).
+fn client_tool(places: Option<&[usize]>, index: usize) -> Option<usize> {
+    places.map_or(Some(index), |places| places.get(index).copied())
+}
+
 /// Declare the tool-name rewrites: each renamed `tools[]` entry and the
 /// forced `tool_choice` name concretely, and the tool-name fields inside
-/// message content by pattern when anything was renamed at all.
+/// message content by pattern when anything was renamed at all. An entry is
+/// named at the client's index through `places` (see [`client_tool`]).
 pub(super) fn declare_cloak_tool_names(
     tap: Option<&WireTap>,
     before: Option<&ToolNames>,
     after: Option<&ToolNames>,
     renamed_any: bool,
+    places: Option<&[usize]>,
 ) {
     let (Some(before), Some(after)) = (before, after) else {
         return;
     };
     for (index, (was, now)) in before.tools.iter().zip(&after.tools).enumerate() {
-        if was != now {
+        if was != now
+            && let Some(index) = client_tool(places, index)
+        {
             declare(
                 tap,
                 EditSite::Cloak,
@@ -652,23 +719,35 @@ pub(super) fn declare_cloak_tool_names(
     }
 }
 
-/// Declare every `tools[]` position the tool sort moved an entry out of.
+/// Declare every `tools[]` entry the tool sort moved and the position it moved
+/// to, so the check compares the entry with itself. The sort runs only when no
+/// two names are equal, so a name tells where its entry went. The entry is
+/// named at the client's index through `places` (see [`client_tool`]), its
+/// destination at the index it is sent at.
 pub(super) fn declare_cloak_tool_sort(
     tap: Option<&WireTap>,
     before: Option<&ToolNames>,
     after: Option<&ToolNames>,
+    places: Option<&[usize]>,
 ) {
     let (Some(before), Some(after)) = (before, after) else {
         return;
     };
-    for (index, (was, now)) in before.tools.iter().zip(&after.tools).enumerate() {
-        if was != now {
-            declare(
-                tap,
-                EditSite::Cloak,
-                format!("/tools/{index}"),
-                EditKind::Relocate,
-            );
+    if before.tools == after.tools {
+        return;
+    }
+    let positions: HashMap<Option<&str>, usize> = after
+        .tools
+        .iter()
+        .enumerate()
+        .map(|(index, name)| (name.as_deref(), index))
+        .collect();
+    for (from, name) in before.tools.iter().enumerate() {
+        if let Some(&to) = positions.get(&name.as_deref())
+            && to != from
+            && let Some(from) = client_tool(places, from)
+        {
+            declare_element_move(tap, EditSite::Cloak, "/tools", from, to);
         }
     }
 }

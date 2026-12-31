@@ -28,7 +28,8 @@ pub enum EditKind {
     Add,
     /// The value at the path is replaced.
     Rewrite,
-    /// The value at the path is moved to another location.
+    /// The value at the path is moved to another location: anywhere, or to the
+    /// one place [`DeclaredEdit::relocate_element`] names.
     Relocate,
 }
 
@@ -375,6 +376,7 @@ pub struct DeclaredEdit {
     path: Cow<'static, str>,
     kind: EditKind,
     scalar_only: bool,
+    destination: Option<usize>,
 }
 
 impl DeclaredEdit {
@@ -395,6 +397,7 @@ impl DeclaredEdit {
             path,
             kind,
             scalar_only: false,
+            destination: None,
         })
     }
 
@@ -415,6 +418,28 @@ impl DeclaredEdit {
             path,
             kind: EditKind::Rewrite,
             scalar_only: true,
+            destination: None,
+        })
+    }
+
+    /// Declare a Relocate of element `from` of the array at `array` to index
+    /// `to` of the same array as it was sent. Such moves explain only the new
+    /// order: each moved element is compared with the one at its destination,
+    /// and any other difference between them is still reported.
+    ///
+    /// They count only when `array` names one array and all its moves together
+    /// are one reordering of its elements. Otherwise each one means what a
+    /// Relocate without a destination does.
+    pub fn relocate_element(
+        site: EditSite,
+        array: &str,
+        from: usize,
+        to: usize,
+    ) -> Result<Self, EditPatternError> {
+        let edit = Self::new(site, format!("{array}/{from}"), EditKind::Relocate)?;
+        Ok(Self {
+            destination: Some(to),
+            ..edit
         })
     }
 
@@ -436,6 +461,11 @@ impl DeclaredEdit {
     /// True for a [`Self::scalar_rewrite`] declaration.
     pub const fn is_scalar_only(&self) -> bool {
         self.scalar_only
+    }
+
+    /// The index a [`Self::relocate_element`] declaration moves its element to.
+    pub(super) const fn destination(&self) -> Option<usize> {
+        self.destination
     }
 
     /// True if the pattern matches `path`: the same number of segments, each
@@ -472,6 +502,18 @@ pub(super) fn is_concrete_pattern(pattern: &str) -> bool {
     !pattern
         .split('/')
         .any(|segment| segment == WILDCARD_SEGMENT)
+}
+
+/// The array and the index a concrete pattern names an element by. No key
+/// renders as digits, so a last segment of digits is an index.
+pub(super) fn element_of(pattern: &str) -> Option<(&str, usize)> {
+    let (array, element) = pattern.rsplit_once('/')?;
+    let is_index = !element.is_empty() && element.bytes().all(|b| b.is_ascii_digit());
+    let is_element = is_index && is_concrete_pattern(array);
+    is_element
+        .then(|| element.parse().ok())
+        .flatten()
+        .map(|index| (array, index))
 }
 
 fn validate_pattern(pattern: &str) -> Result<(), EditPatternError> {

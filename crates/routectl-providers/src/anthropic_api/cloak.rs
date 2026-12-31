@@ -292,7 +292,8 @@ impl CloakPolicyTally {
 ///
 /// `origins` names the client message each message of `body` started from
 /// when `body` was assembled from `req`, so a move is declared at the
-/// client's index; `None` when `body` is the client's own message array.
+/// client's index, and a tool's likewise; `None` when `body` is the client's
+/// own.
 pub fn cloak_oauth_egress(
     body: &mut Value,
     req: &ChatRequest,
@@ -327,6 +328,7 @@ pub fn cloak_oauth_egress(
         wire_edits::declare_cloak_relocation(
             tap,
             before.as_ref(),
+            req,
             body,
             &relocated.landed,
             origins,
@@ -334,8 +336,11 @@ pub fn cloak_oauth_egress(
         mint_metadata_user_id(body, identity);
         wire_edits::declare_cloak_user_id(tap, before.as_ref(), body);
     } else if add_missing_identity_line(body) {
-        wire_edits::declare_cloak_identity_line(tap, req.system.as_ref(), body);
+        wire_edits::declare_cloak_identity_line(tap, req, body);
     }
+    let tool_places = tap
+        .and(origins)
+        .map(|_| super::tools::client_places_of_sent(req));
     let names_before = wire_edits::ToolNames::capture(tap, body);
     let tool_reverse = normalize_tool_names_to_mcp(body);
     let names_after = wire_edits::ToolNames::capture(tap, body);
@@ -344,6 +349,7 @@ pub fn cloak_oauth_egress(
         names_before.as_ref(),
         names_after.as_ref(),
         !tool_reverse.is_empty(),
+        tool_places.as_deref(),
     );
     // Tool-array canonicalization: stable-sort `tools[]` by name so a non-CC
     // client that shuffles tool order request-to-request presents a stable
@@ -360,7 +366,12 @@ pub fn cloak_oauth_egress(
     if is_non_cc && config.normalize_tools {
         tally.absorb_tool_sort(sort_custom_tools_by_name(body));
         let sorted = wire_edits::ToolNames::capture(tap, body);
-        wire_edits::declare_cloak_tool_sort(tap, names_after.as_ref(), sorted.as_ref());
+        wire_edits::declare_cloak_tool_sort(
+            tap,
+            names_after.as_ref(),
+            sorted.as_ref(),
+            tool_places.as_deref(),
+        );
     }
     tally.flush(req);
     Ok(CloakResult { tool_reverse })

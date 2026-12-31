@@ -300,6 +300,10 @@ mod address_change_tests;
 mod wire_loss_daemon_tests;
 
 #[cfg(test)]
+#[path = "managed_login_wire_daemon_tests.rs"]
+mod managed_login_wire_daemon_tests;
+
+#[cfg(test)]
 #[path = "responses_store_daemon_tests.rs"]
 mod responses_store_daemon_tests;
 

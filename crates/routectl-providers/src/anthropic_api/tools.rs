@@ -19,6 +19,8 @@
 //! `translate_tool_choice` maps OpenAI / Anthropic tool_choice shapes
 //! onto the Anthropic `{type:auto|any|tool}` form.
 
+use std::collections::HashSet;
+
 use serde_json::{Value, json};
 
 pub use routectl_core::tool_def::is_hosted_search_type;
@@ -89,6 +91,31 @@ fn hosted_tool_of_type(tool_type: &str) -> Option<HostedTool> {
 /// `tool_choice`: the bare OpenAI `"none"`, which has no Anthropic form.
 pub(super) fn choice_suppresses_tools(tool_choice: Option<&Value>) -> bool {
     matches!(tool_choice, Some(Value::String(s)) if s == "none")
+}
+
+/// The client's index of each tool in `req.tools`, in order: the places no
+/// earlier step declared a tool removed from. The tools a Responses client
+/// declares inside a namespace have no place of their own, so only an
+/// Anthropic client's are named exactly.
+fn client_places(req: &ChatRequest) -> impl Iterator<Item = usize> {
+    let removed: HashSet<usize> = req
+        .routectl_internal
+        .declared_edits
+        .iter()
+        .filter(|edit| edit.kind() == EditKind::Remove)
+        .filter_map(|edit| edit.path().strip_prefix("/tools/")?.parse().ok())
+        .collect();
+    (0..).filter(move |place| !removed.contains(place))
+}
+
+/// The client's index of each tool in the body assembled from `req`, in the
+/// body's order.
+pub(super) fn client_places_of_sent(req: &ChatRequest) -> Vec<usize> {
+    client_places(req)
+        .zip(req.tools.iter().flatten())
+        .filter(|(_, td)| carries_tool(req, td))
+        .map(|(place, _)| place)
+        .collect()
 }
 
 /// Whether an Anthropic-shaped body carries `td`, one of `req.tools`.
@@ -333,7 +360,7 @@ pub(super) fn translate_tools(
 ) -> Vec<AnthropicTool> {
     let tools = req.tools.as_deref().unwrap_or_default();
     let mut out = Vec::with_capacity(tools.len());
-    for (index, td) in tools.iter().enumerate() {
+    for (index, td) in client_places(req).zip(tools) {
         match withhold_of(req, td) {
             None => {
                 out.push(translate_tool_carrying(td, carriers));

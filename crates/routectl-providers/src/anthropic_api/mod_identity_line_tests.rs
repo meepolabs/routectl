@@ -504,44 +504,243 @@ async fn a_real_loss_beside_the_added_line_is_still_reported() {
     }
 }
 
+/// `client` as a request of a client that is not Claude Code.
+fn other_client_request(client: &Value) -> (ChatRequest, WireTap) {
+    let (mut req, tap) = claude_code_request(client);
+    req.routectl_internal.claude_code_headers.clear();
+    (req, tap)
+}
+
+/// What a client without a usable `system` sends.
+fn rows_without_a_system() -> [(&'static str, Option<Value>); 5] {
+    [
+        ("no system", None),
+        ("null", Some(Value::Null)),
+        ("empty string", Some(json!(""))),
+        ("blank string", Some(json!(" \n"))),
+        ("empty array", Some(json!([]))),
+    ]
+}
+
+fn reported(client: &Value, wire: &Value, edits: &[DeclaredEdit]) -> Vec<String> {
+    system_findings(client, wire, edits)
+        .into_iter()
+        .map(|(path, class)| format!("{class} {path}"))
+        .collect()
+}
+
+#[tokio::test]
+async fn the_line_sent_for_another_client_leaves_no_undeclared_difference_on_system() {
+    let own_systems = [
+        ("string", Some(json!("rules"))),
+        (
+            "blocks",
+            Some(json!([text_block("rules"), text_block("more")])),
+        ),
+    ];
+    for (name, system) in rows_without_a_system().into_iter().chain(own_systems) {
+        for path in PATHS {
+            let client = client_body(system.clone(), path);
+            let (req, tap) = other_client_request(&client);
+
+            let wire = parsed(&sent_bytes_on(cloak_lane_provider, req, path).await);
+
+            let edits = tap.take_request().edits(Leg::Request).to_vec();
+            assert_eq!(wire["system"], json!([line_block()]), "{name} {path:?}");
+            assert_eq!(
+                reported(&client, &wire, &edits),
+                Vec::<String>::new(),
+                "{name} {path:?}"
+            );
+            assert_ne!(
+                reported(&client, &wire, &[]),
+                Vec::<String>::new(),
+                "{name} {path:?}: the positive control"
+            );
+        }
+    }
+}
+
+/// The line is declared at its own place only: whatever else stands in the
+/// sent `system`, or took the line's client neighbor away, is reported.
+#[tokio::test]
+async fn an_undeclared_change_beside_the_line_sent_for_another_client_is_reported() {
+    for (name, system) in rows_without_a_system() {
+        let client = client_body(system, SendPath::Complete);
+        let (req, tap) = other_client_request(&client);
+        let bytes = sent_bytes_on(cloak_lane_provider, req, SendPath::Complete).await;
+        let edits = tap.take_request().edits(Leg::Request).to_vec();
+        let mut wire = parsed(&bytes);
+
+        wire["system"] = json!([line_block(), text_block("x")]);
+
+        assert_eq!(
+            reported(&client, &wire, &edits),
+            ["added /system/1"],
+            "{name}"
+        );
+    }
+}
+
+fn system_turn(content: Value) -> Value {
+    json!({"role": "system", "content": content})
+}
+
+/// A client without a `system`, whose messages begin with `turns`.
+fn led_by(turns: &[Value], system: Option<Value>) -> Value {
+    let mut client = client_body(system, SendPath::Complete);
+    let user = json!({"role": "user", "content": "state?"});
+    client["messages"] = turns.iter().cloned().chain([user]).collect();
+    client
+}
+
+/// Every finding of the wire check, as `<class> <path>`.
+fn all_reported(client: &Value, wire: &Value, edits: &[DeclaredEdit]) -> Vec<String> {
+    let outcome = diff(client, wire, LaneClass::Fidelity, edits);
+    assert!(!outcome.truncated);
+    let findings = outcome.findings.iter();
+    findings
+        .map(|f| format!("{} {}", f.class.label(), f.path.as_str()))
+        .collect()
+}
+
+/// Without a client `system`, the text of the leading system turns is lifted
+/// into the field, whichever way the client left it empty.
+#[test]
+fn a_lifted_system_turn_beside_the_added_line_is_no_finding_when_its_text_is_whole() {
+    let marked = system_turn(json!([cached_block("rules")]));
+    let rows: [(&str, Vec<Value>, &str, &[&str]); 4] = [
+        ("one turn", vec![system_turn(json!("rules"))], "rules", &[]),
+        (
+            "several turns",
+            vec![system_turn(json!("rules")), system_turn(json!("more"))],
+            "rules\nmore",
+            &[],
+        ),
+        (
+            "a turn of blocks",
+            vec![system_turn(json!([
+                text_block("rules"),
+                text_block("more")
+            ]))],
+            "rules\nmore",
+            &[],
+        ),
+        // The lifted text cannot keep the marker, so the turn stays reported.
+        (
+            "a turn with a cache marker",
+            vec![marked],
+            "rules",
+            &["missing /messages/0"],
+        ),
+    ];
+    for (name, turns, text, expected) in rows {
+        for system in [None, Some(Value::Null), Some(json!("")), Some(json!(" "))] {
+            let client = led_by(&turns, system.clone());
+
+            let (wire, edits) = cloaked_after(&client, |_| {});
+
+            assert_eq!(wire["system"], json!([line_block(), text_block(text)]));
+            assert_eq!(
+                all_reported(&client, &wire, &edits),
+                expected,
+                "{name}, {system:?}"
+            );
+        }
+    }
+}
+
+/// A case name and the change made to the assembled body before the step.
+type DamageRow = (&'static str, fn(&mut Value));
+
+/// How the lifted text can go wrong between the lift and the cloak.
+const LIFTED_TEXT_DAMAGE: [DamageRow; 5] = [
+    ("shortened", |body| body["system"] = json!("rules")),
+    ("extended", |body| {
+        body["system"] = json!("rules\nmore\nx");
+    }),
+    ("reordered", |body| body["system"] = json!("more\nrules")),
+    ("lost", |body| {
+        body.as_object_mut().and_then(|body| body.remove("system"));
+    }),
+    ("emptied", |body| body["system"] = json!("")),
+];
+
+#[test]
+fn lifted_text_that_is_not_whole_is_reported_for_every_client() {
+    let turns = [system_turn(json!("rules")), system_turn(json!("more"))];
+    let extra_rows: [DamageRow; 2] = [
+        ("a member beside the text", |body| {
+            body["system"] = json!([cached_block("rules\nmore")]);
+        }),
+        ("a block beside the text", |body| {
+            body["system"] = json!([text_block("rules\nmore"), text_block("x")]);
+        }),
+    ];
+    for (system, expected) in [
+        (None, "added /system"),
+        (Some(Value::Null), "changed /system"),
+        (Some(json!(" ")), "changed /system"),
+    ] {
+        let client = led_by(&turns, system);
+        for (name, damage) in LIFTED_TEXT_DAMAGE.into_iter().chain(extra_rows) {
+            let (wire, edits) = cloaked_after(&client, damage);
+
+            assert_eq!(wire["system"][0], line_block(), "{name}: premise");
+            assert_eq!(reported(&client, &wire, &edits), [expected], "{name}");
+        }
+        for (name, damage) in LIFTED_TEXT_DAMAGE {
+            let (req, tap) = other_client_request(&client);
+
+            let wire = cloak_after(&req, damage);
+
+            let edits = tap.take_request().edits(Leg::Request).to_vec();
+            assert_eq!(wire["system"], json!([line_block()]), "{name}: premise");
+            assert_eq!(
+                reported(&client, &wire, &edits),
+                [expected],
+                "{name}, another client"
+            );
+        }
+    }
+}
+
+/// A client with a `system` of its own keeps its leading turns in place, so
+/// text equal to theirs is its own block and none is declared added.
+#[test]
+fn a_client_block_equal_to_a_leading_turn_is_not_declared_added() {
+    let mut client = client_body(Some(json!([text_block("rules")])), SendPath::Complete);
+    client["messages"] = json!([
+        {"role": "system", "content": "rules"},
+        {"role": "user", "content": "state?"}
+    ]);
+
+    let (wire, edits) = cloaked_after(&client, |_| {});
+
+    assert_eq!(wire["system"], json!([line_block(), text_block("rules")]));
+    assert_eq!(reported(&client, &wire, &edits), Vec::<String>::new());
+}
+
 /// The body the cloak step makes of `client` when `damage` changed the
 /// assembled body before the step ran, and the declared edits.
 fn cloaked_after(client: &Value, damage: fn(&mut Value)) -> (Value, Vec<DeclaredEdit>) {
+    let (req, tap) = claude_code_request(client);
+    let body = cloak_after(&req, damage);
+    (body, tap.take_request().edits(Leg::Request).to_vec())
+}
+
+/// The body the cloak step makes of `req` when `damage` changed the assembled
+/// body before the step ran.
+fn cloak_after(req: &ChatRequest, damage: fn(&mut Value)) -> Value {
     let mut cfg = AnthropicApiConfig::new("identity-line-test", "oat-token");
     cfg.base_url = "https://api.anthropic.com".into();
     cfg.auth_kind = AuthKind::OauthBearer;
     cfg.client_identity = true;
     let provider = AnthropicApiProvider::new(cfg);
-    let (req, tap) = claude_code_request(client);
-    let mut body = provider.normalize_request(&req).expect("assembles");
-
+    let mut body = provider.normalize_request(req).expect("assembles");
     damage(&mut body);
-    provider.cloak_body(&mut body, &req, None).expect("cloaks");
-
-    (body, tap.take_request().edits(Leg::Request).to_vec())
-}
-
-/// Without a client `system`, the text of a leading system turn is lifted
-/// into the field. It is reported there beside the declared line, whichever
-/// way the client left the field empty.
-#[test]
-fn a_lifted_system_turn_beside_the_added_line_is_reported_at_its_block() {
-    for system in [None, Some(Value::Null), Some(json!(" "))] {
-        let mut client = client_body(system.clone(), SendPath::Complete);
-        client["messages"] = json!([
-            {"role": "system", "content": "lead"},
-            {"role": "user", "content": "state?"},
-        ]);
-
-        let (wire, edits) = cloaked_after(&client, |_| {});
-
-        assert_eq!(wire["system"], json!([line_block(), text_block("lead")]));
-        assert_eq!(
-            system_findings(&client, &wire, &edits),
-            [("/system/1".to_string(), "added".to_string())],
-            "{system:?}"
-        );
-    }
+    provider.cloak_body(&mut body, req, None).expect("cloaks");
+    body
 }
 
 /// Off the login lane, and with the cloak switched off, no line is added.

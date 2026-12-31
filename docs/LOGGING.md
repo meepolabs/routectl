@@ -900,6 +900,12 @@ token of the closed refusal vocabulary (`cache-breakpoint-cap`,
 not ready to use). The same rows, with a last-seen time, are
 listed under `wire_check.local_refusals` in `/status/health`.
 
+`path` names the place in the body the check started from, the client's on
+the request leg, except that an `added` value is named where it stands in the
+other body. So when routectl sorts a tool list, a change inside a tool is
+reported at the index the client sent that tool at; the sort and the renamed
+tools are not reported themselves.
+
 `path` is a sanitized RFC 6901 pointer, never a body value. An object
 key renders verbatim only when it is a short ASCII identifier outside an
 object whose keys a client, its user or a tool chooses. Any other key

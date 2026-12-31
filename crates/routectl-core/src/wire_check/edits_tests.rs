@@ -352,6 +352,22 @@ fn scalar_rewrite_constructor_refuses_a_pattern_that_cannot_match() {
 }
 
 #[test]
+fn a_move_within_an_array_is_a_relocate_of_the_element_it_starts_from() {
+    let edit = DeclaredEdit::relocate_element(EditSite::Cloak, "/tools", 3, 1)
+        .unwrap_or_else(|e| panic!("refused: {e}"));
+
+    assert_eq!((edit.kind(), edit.path()), (EditKind::Relocate, "/tools/3"));
+    assert_ne!(
+        Ok(edit),
+        DeclaredEdit::new(EditSite::Cloak, "/tools/3", EditKind::Relocate)
+    );
+    assert_eq!(
+        DeclaredEdit::relocate_element(EditSite::Cloak, "tools", 3, 1),
+        Err(EditPatternError::NotAPointer)
+    );
+}
+
+#[test]
 fn closed_label_sets_spell_the_contract_vocabulary() {
     let classes: Vec<&str> = PathClass::ALL.iter().map(|c| c.label()).collect();
     let provenances: Vec<&str> = RejectionProvenance::ALL.iter().map(|p| p.label()).collect();

@@ -335,7 +335,7 @@ impl Daemon {
             .expect("the daemon answers")
     }
 
-    async fn wire_check_rows(&self) -> Value {
+    pub(super) async fn wire_check_rows(&self) -> Value {
         let resp = reqwest::get(format!("{}/status/health", self.base_url))
             .await
             .expect("GET /status/health");

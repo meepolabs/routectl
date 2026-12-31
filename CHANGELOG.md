@@ -1082,6 +1082,13 @@ standalone release tags; their changes are folded into the 0.4.0 and
   All of them now follow the pool's members. A missing or expired login behind such a pool is therefore a warning in
   the doctor's `inventory` section, with the `routectl login` command to run. Which logins are used, and in which
   order, does not change.
+- **The wire check no longer reports two of routectl's own edits on a Claude login.** On a stored Claude login, a tool
+  list that routectl renames and sorts for a client other than Claude Code was logged and listed in `/status/problems`
+  as many unexplained changes. So was the identity line routectl adds when the client sent no `system`, and the text of
+  a leading system turn it moves there. Neither is reported now. Each sorted tool is compared with itself, so a real
+  change inside one is still reported, at the place the client sent it. That holds too
+  when routectl leaves another tool of the list out. For Rust users, `DeclaredEdit::relocate_element`
+  is new.
 
 ## [0.10.0] - 2026-12-17
 
