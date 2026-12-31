@@ -183,6 +183,7 @@ impl Rig {
                 .await
                 .unwrap(),
         );
+        store.keep_running();
         store.require_request_record_for_tests();
         let login = SecretRef::parse(LOGIN).unwrap();
         let provider = Arc::new(ScriptedLogin {

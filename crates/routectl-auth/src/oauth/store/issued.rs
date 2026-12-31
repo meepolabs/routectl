@@ -29,9 +29,6 @@ struct Standing {
     /// How often the token endpoint finally refused to renew the token.
     refusals: u64,
     unheard_refusal: Option<UnheardRefusal>,
-    /// The token endpoint renewed the token and the new one was lost, so the
-    /// refresh token beside this one may be spent.
-    is_successor_lost: bool,
     /// An upstream rejected the token, and it has served nothing since.
     is_rejected: bool,
 }
@@ -148,21 +145,12 @@ impl IssuedToken {
         self.standing().is_rejected
     }
 
-    pub(super) fn note_lost_successor(&self) {
-        self.standing().is_successor_lost = true;
-    }
-
-    pub(super) fn is_successor_lost(&self) -> bool {
-        self.standing().is_successor_lost
-    }
-
     /// Forget what was about the refresh token beside this token, which was
     /// replaced or has worked since.
     pub(super) fn forget_renewals(&self) {
         let mut standing = self.standing();
         standing.refusals = 0;
         standing.unheard_refusal = None;
-        standing.is_successor_lost = false;
     }
 
     fn mark_replaced(&self) {
@@ -170,7 +158,8 @@ impl IssuedToken {
     }
 }
 
-/// The credentials file as last read or written, with the [`IssuedToken`] of
+/// The credentials file as last read or written, with the renewed logins that
+/// are not saved yet in it ([`OAuthStore::meet`]), and the [`IssuedToken`] of
 /// each login. Only [`OAuthStore::cache_file`] changes it.
 pub(super) struct TokenCache {
     file: CredentialsFile,
@@ -228,7 +217,7 @@ impl TokenCache {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-utils"))]
 impl TokenCache {
     /// Let `seconds` of `seat`'s token pass. The clock does this without a
     /// write of the cache, so nothing the store remembers changes.
@@ -252,11 +241,13 @@ impl OAuthStore {
     /// `next` replaces or removes has its [`IssuedToken`] marked replaced and
     /// its refresh cooldown cleared, since that was about the old token. So is
     /// the failure of its renewal, for a login changed in any way that a token
-    /// endpoint decides.
+    /// endpoint decides, and an unsaved login ends where `next` holds
+    /// another one or none.
     pub(super) fn cache_file(&self, cache: &mut TokenCache, next: CredentialsFile) {
         for (seat, held) in &cache.file.providers {
             if !next.get(seat).is_some_and(|new| same_grant(held, new)) {
                 self.forget_renewal_failure(seat);
+                self.inner.unsaved.forget_unless(seat, next.get(seat));
             }
         }
         for seat in cache.replace(next) {

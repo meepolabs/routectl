@@ -70,8 +70,6 @@ pub(super) enum End {
 pub(super) enum Event {
     /// This many seconds of the stored token's life pass.
     Ages(u64),
-    /// The same, and the credentials file can be written again.
-    AgesAndCanBeSaved(u64),
     /// Another client that shares the login renews it and writes the file;
     /// the reload follows after `reload_after`.
     RotatedElsewhere { reload_after: Duration },
@@ -606,6 +604,7 @@ impl Rig {
                 .await
                 .unwrap(),
         );
+        oauth.keep_running();
         let mut config = routectl_router::parse_config(&config_text(&server)).unwrap();
         let usage_dir = isolate_usage_db(&mut config);
         if let Some(attempts) = timing.attempts {
@@ -682,25 +681,23 @@ impl Rig {
         std::fs::write(&self.creds, serde_json::to_vec(&doc).unwrap()).unwrap();
     }
 
-    /// Take `seconds` off the stored token's life. A token's expiry follows
-    /// the wall clock, so this stands in for time that passes.
+    /// Take `seconds` off the token's life, in the file and in memory. A
+    /// token's expiry follows the wall clock, so this stands in for time that
+    /// passes.
     async fn age(&self, seconds: u64) {
         self.edit_login(|login| {
             for field in ["expires_at_unix", "obtained_at_unix"] {
                 login[field] = (login[field].as_u64().unwrap() - seconds).into();
             }
         });
-        self.oauth.reload_from_disk().await.unwrap();
+        self.oauth
+            .age_login_for_tests("test-loopback#seat-a", seconds)
+            .await;
     }
 
     pub(super) async fn happen(&self, event: Event) {
         match event {
             Event::Ages(seconds) => self.age(seconds).await,
-            Event::AgesAndCanBeSaved(seconds) => {
-                let lock = self.creds.with_file_name("credentials.json.lock");
-                std::fs::remove_dir(lock).unwrap();
-                self.age(seconds).await;
-            }
             Event::RotatedElsewhere { .. } | Event::RotatedAndRebuilt => {
                 *self.world.unspent.lock().unwrap() = "rt-shared".into();
                 self.edit_login(|login| {
@@ -720,6 +717,7 @@ impl Rig {
 
     /// One pass of the background check over login a, counted as `number`.
     async fn check_in_background(&self, number: usize) {
+        self.world.clock.get().unwrap().advance();
         let job = LoginA(RefreshJob::new(self.oauth.clone()));
         numbered(number, seat_driver::sweep(&job, &self.swap.load_full())).await;
     }
@@ -760,7 +758,15 @@ impl SeatJob for LoginA {
     const KIND: &'static str = RefreshJob::KIND;
     type Outcome = <RefreshJob as SeatJob>::Outcome;
 
-    fn due(&self, _router: &Router) -> Vec<ManagedSeat> {
+    /// As the real job, not a login that only a sign-in readmits.
+    fn due(&self, router: &Router) -> Vec<ManagedSeat> {
+        use routectl_router::runtime_state::UnusableCause::{NotLoggedIn, Revoked};
+        let targets = router.status_targets(Instant::now());
+        let login_a = targets.into_iter().find(|t| t.nickname == "first").unwrap();
+        let mark = login_a.gate.credential_unusable;
+        if mark.is_some_and(|mark| matches!(mark.cause, NotLoggedIn | Revoked)) {
+            return Vec::new();
+        }
         vec![ManagedSeat {
             entry: "seat-a".into(),
             provider: "test-loopback".into(),

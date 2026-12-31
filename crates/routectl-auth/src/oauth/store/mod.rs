@@ -215,6 +215,8 @@ struct Inner {
     /// the next `reload_from_disk` reports them changed from here and empties
     /// the set, however long ago that was.
     adopted_seats: std::sync::Mutex<BTreeSet<String>>,
+    /// The cached logins that are not in the file yet.
+    unsaved: UnsavedLogins,
     /// Test seam: when set, `renew` uses this flow instead
     /// of `providers::lookup`. Lets the unit tests inject a counting
     /// fake without standing up the real token endpoint. Compiled only
@@ -333,6 +335,7 @@ impl OAuthStore {
                 reload_gen: std::sync::atomic::AtomicU64::new(0),
                 refresh_cooldowns: std::sync::Mutex::new(BTreeMap::new()),
                 adopted_seats: std::sync::Mutex::default(),
+                unsaved: UnsavedLogins::default(),
                 #[cfg(any(test, feature = "test-utils"))]
                 refresh_flow: None,
                 #[cfg(any(test, feature = "test-utils"))]
@@ -373,6 +376,7 @@ impl OAuthStore {
                 reload_gen: std::sync::atomic::AtomicU64::new(0),
                 refresh_cooldowns: std::sync::Mutex::new(BTreeMap::new()),
                 adopted_seats: std::sync::Mutex::default(),
+                unsaved: UnsavedLogins::default(),
                 #[cfg(any(test, feature = "test-utils"))]
                 refresh_flow: None,
                 #[cfg(any(test, feature = "test-utils"))]
@@ -502,11 +506,27 @@ impl OAuthStore {
         }
     }
 
-    /// [`file_io::update_under_lock`] on this store's file. The caller caches
-    /// the file it gets under the guard it gets. A degraded store writes
-    /// nothing, also when it became one while the update waited.
+    /// [`file_io::update_under_lock`] on this store's file, which an unsaved
+    /// login is merged into first ([`Self::meet`]). The caller caches the file
+    /// it gets under the guard it gets. A degraded store writes nothing, also
+    /// when it became one while the update waited.
     async fn update_file<F, R>(
         &self,
+        on_locked: impl Fn() + Send + 'static,
+        mutate: F,
+    ) -> OAuthResult<(OwnedRwLockWriteGuard<TokenCache>, CredentialsFile, R)>
+    where
+        F: FnOnce(&mut CredentialsFile) -> file_io::Mutation<R> + Send + 'static,
+        R: Send + 'static,
+    {
+        self.update_file_within(self.lock_wait(), on_locked, mutate)
+            .await
+    }
+
+    /// [`Self::update_file`] that waits `lock_wait` at most for the lock.
+    async fn update_file_within<F, R>(
+        &self,
+        lock_wait: std::time::Duration,
         on_locked: impl Fn() + Send + 'static,
         mutate: F,
     ) -> OAuthResult<(OwnedRwLockWriteGuard<TokenCache>, CredentialsFile, R)>
@@ -520,15 +540,28 @@ impl OAuthStore {
             None => Ok(()),
         };
         let inner = &self.inner;
-        file_io::update_under_lock(
+        let store = self.clone();
+        let (cache, file, (report, is_written)) = file_io::update_under_lock(
             &inner.path,
-            self.lock_wait(),
+            lock_wait,
             &inner.file,
             may_write,
             on_locked,
-            mutate,
+            move |file| {
+                store.meet(file);
+                let file_io::Mutation { directive, report } = mutate(file);
+                let is_written = matches!(directive, file_io::WriteDirective::Write);
+                file_io::Mutation {
+                    directive,
+                    report: (report, is_written),
+                }
+            },
         )
-        .await
+        .await?;
+        if is_written {
+            self.note_saved_in(&file);
+        }
+        Ok((cache, file, report))
     }
 
     #[cfg(any(test, feature = "test-utils"))]
@@ -559,6 +592,9 @@ impl OAuthStore {
             return Err(OAuthError::Degraded(cause));
         }
         let guard = self.inner.file.read().await;
+        if !self.is_kept_running() && self.inner.unsaved.contains(provider) {
+            return Err(OAuthError::RenewalNotSaved);
+        }
         guard
             .login(provider)
             .ok_or_else(|| OAuthError::NotLoggedIn(provider.to_string()))
@@ -593,12 +629,14 @@ mod renewal_failure;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod scripted;
 mod seat;
+mod unsaved;
 
 pub use issued::IssuedToken;
 use issued::TokenCache;
 pub use refresh::{DefinitiveCause, ForcedRefreshError, RefreshOutcome};
 use renewal_failure::FailedRenewal;
 pub use renewal_failure::{RenewalFailure, RenewalFailureReason};
+use unsaved::UnsavedLogins;
 
 #[cfg(test)]
 #[path = "peek_token_tests.rs"]

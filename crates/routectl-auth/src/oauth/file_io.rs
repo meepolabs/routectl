@@ -364,11 +364,19 @@ where
         WriteDirective::Write => {
             let json = serde_json::to_vec_pretty(&fresh)
                 .map_err(|e| OAuthError::Internal(format!("serialize: {e}")))?;
-            crate::atomic_write::write_0600_atomic(path, &json).map_err(OAuthError::Io)?;
+            write_file(path, &json).map_err(OAuthError::Io)?;
         }
         WriteDirective::Skip => {}
     }
     Ok((fresh, report))
+}
+
+fn write_file(path: &Path, json: &[u8]) -> Result<(), String> {
+    #[cfg(test)]
+    if let Some(fault) = write_fault::of(path) {
+        return fault.write(path, json);
+    }
+    crate::atomic_write::write_0600_atomic(path, json)
 }
 
 /// Path to the sibling advisory-lock file for `path`, e.g.
@@ -393,6 +401,68 @@ fn open_lock_file(lock_path: &Path) -> std::io::Result<std::fs::File> {
         .create(true)
         .truncate(false)
         .open(lock_path)
+}
+
+/// Test seam: writes of one file that fail as a disk makes them fail.
+#[cfg(test)]
+pub mod write_fault {
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+
+    #[derive(Clone, Copy, Debug)]
+    pub enum WriteFault {
+        /// The disk is full: nothing is written.
+        DiskFull,
+        /// The new file is in place and its folder cannot be synced.
+        LandsUnsynced,
+        /// The disk does not answer until the fault is taken away.
+        Stalls,
+    }
+
+    /// By path, with the writes that failed.
+    static FAULTS: Mutex<BTreeMap<PathBuf, (Option<WriteFault>, u32)>> =
+        Mutex::new(BTreeMap::new());
+
+    fn faults() -> MutexGuard<'static, BTreeMap<PathBuf, (Option<WriteFault>, u32)>> {
+        FAULTS.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Have every write of `path` fail with `fault`, or none with `None`.
+    pub fn set(path: &Path, fault: Option<WriteFault>) {
+        faults().entry(path.to_path_buf()).or_default().0 = fault;
+    }
+
+    /// How many writes of `path` have failed.
+    pub fn attempts(path: &Path) -> u32 {
+        faults().get(path).map_or(0, |(_, attempts)| *attempts)
+    }
+
+    pub(super) fn of(path: &Path) -> Option<WriteFault> {
+        let mut faults = faults();
+        let (fault, attempts) = faults.get_mut(path)?;
+        *attempts += u32::from(fault.is_some());
+        *fault
+    }
+
+    impl WriteFault {
+        pub(super) fn write(self, path: &Path, json: &[u8]) -> Result<(), String> {
+            match self {
+                Self::DiskFull => Err("write tempfile: No space left on device".into()),
+                Self::Stalls => {
+                    let stalls = || matches!(faults().get(path), Some((Some(Self::Stalls), _)));
+                    while stalls() {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    crate::atomic_write::write_0600_atomic(path, json)
+                }
+                Self::LandsUnsynced => {
+                    crate::atomic_write::write_0600_atomic(path, json)?;
+                    Err("fsync parent: Input/output error".into())
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]

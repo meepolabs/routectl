@@ -53,8 +53,9 @@ pub enum FsyncPolicy {
 /// [`write_0600_atomic_with_policy`] with [`FsyncPolicy::BestEffort`].
 ///
 /// Returns a human-readable error string on failure; callers map it to
-/// their own error type. On any error nothing is persisted at `path`
-/// (the temp file is cleaned up by its `Drop`).
+/// their own error type. After an error `path` holds the old content, or the
+/// new one when only the flush of the parent directory failed: the rename
+/// comes before it. The temp file is cleaned up by its `Drop`.
 pub fn write_0600_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     write_0600_atomic_with_policy(path, bytes, FsyncPolicy::Strict)
 }
@@ -74,8 +75,9 @@ pub fn write_0600_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 ///      [`FsyncPolicy::BestEffort`]. Elsewhere this step is skipped.
 ///
 /// Returns a human-readable error string on failure; callers map it to
-/// their own error type. On any error nothing is persisted at `path`
-/// (the temp file is cleaned up by its `Drop`).
+/// their own error type. After an error `path` holds the old content, or the
+/// new one when only the flush of the parent directory failed: the rename
+/// comes before it. The temp file is cleaned up by its `Drop`.
 pub fn write_0600_atomic_with_policy(
     path: &Path,
     bytes: &[u8],

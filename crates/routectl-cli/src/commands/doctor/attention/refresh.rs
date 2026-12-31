@@ -1,7 +1,7 @@
 //! A login whose token refresh fails: the words for each reason, what to do
 //! about it, and where a credential mark leaves the explaining to it.
 
-use routectl_auth::RenewalFailureReason;
+use routectl_auth::{RenewalFailureReason, UnreadableLogins};
 use routectl_router::runtime_state::UnusableCause;
 
 use super::super::served::SeatFix;
@@ -43,15 +43,15 @@ impl Remedy {
         let remediation = match failure.reason {
             RenewalFailureReason::Refused => return Self::own(fix),
             RenewalFailureReason::Network => network_advice(failure).to_string(),
-            RenewalFailureReason::TokenEndpoint => {
-                and_sign_in(retry_advice(failure), "; if this goes on, run", fix)
-            }
+            RenewalFailureReason::TokenEndpoint => and_sign_in(retry_advice(failure), fix),
             RenewalFailureReason::CredentialsLocked => END_THE_HOLDER.to_string(),
-            RenewalFailureReason::NotSaved => and_sign_in(MAKE_WRITABLE, ", then run", fix),
-            RenewalFailureReason::CredentialsDamaged if matches!(fix, SeatFix::LoginsFile(_)) => {
-                return Self::own(fix);
+            RenewalFailureReason::NotSaved => then_saved(MAKE_WRITABLE),
+            RenewalFailureReason::CredentialsDamaged => {
+                then_saved(UnreadableLogins::Damaged.repair())
             }
-            RenewalFailureReason::CredentialsDamaged => and_sign_in(REPAIR, ", then run", fix),
+            RenewalFailureReason::CredentialsUnreadable => {
+                then_saved(UnreadableLogins::NotPermitted.repair())
+            }
         };
         Self {
             fix: None,
@@ -69,10 +69,15 @@ impl Remedy {
 
 const END_THE_HOLDER: &str = "end the other routectl process that is suspended or hangs; the \
      login is then saved by itself";
-const MAKE_WRITABLE: &str = "make sure credentials.json can be written (free disk space, write \
-     permission)";
+const MAKE_WRITABLE: &str =
+    "make sure credentials.json can be written (free disk space, write permission)";
 
-const REPAIR: &str = "repair credentials.json";
+fn then_saved(repair: &str) -> String {
+    format!(
+        "{repair}; routectl then saves the login by itself, usually within a minute. Do not \
+         restart routectl before that"
+    )
+}
 
 const fn network_advice(failure: &RefreshFailure) -> &'static str {
     if failure.is_retried {
@@ -90,12 +95,12 @@ const fn retry_advice(failure: &RefreshFailure) -> &'static str {
     }
 }
 
-/// `advice`, then `joint` and the login command, or the sentence for a seat
-/// whose command cannot be quoted.
-fn and_sign_in(advice: &str, joint: &str, fix: &SeatFix) -> String {
+/// `advice`, then the login command if that does not help, or the sentence for
+/// a seat whose command cannot be quoted.
+fn and_sign_in(advice: &str, fix: &SeatFix) -> String {
     backtick_quotable(fix.bare_command()).map_or_else(
         || format!("{advice}; {}", fix.remediation()),
-        |command| format!("{advice}{joint} `{command}`"),
+        |command| format!("{advice}; if this goes on, run `{command}`"),
     )
 }
 
@@ -124,8 +129,18 @@ pub(super) fn in_brackets(failure: &RefreshFailure) -> String {
         RenewalFailureReason::CredentialsDamaged => {
             "the renewed login could not be saved: credentials.json is damaged or from another routectl version"
         }
+        RenewalFailureReason::CredentialsUnreadable => unreadable_words(cfg!(unix)),
     };
     format!(" ({words})")
+}
+
+const fn unreadable_words(has_modes: bool) -> &'static str {
+    if has_modes {
+        "the renewed login could not be saved: credentials.json cannot be read by routectl or is \
+         open to other users"
+    } else {
+        "the renewed login could not be saved: credentials.json cannot be read by routectl"
+    }
 }
 
 /// `failure` where it explains why a credential in `state` does not work, or

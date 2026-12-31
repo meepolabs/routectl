@@ -192,14 +192,15 @@ standalone release tags; their changes are folded into the 0.4.0 and
 - **"Needs attention" says at once that a login cannot be renewed, and why.** When the renewal of a stored login fails,
   for a request or for the background check and for every login provider, the dashboard and `routectl doctor` list it
   right away with the reason: no answer from the provider's login server, no renewal by it, a refused login, a
-  credentials file another routectl process has locked, one that cannot be written, or a damaged one. Until now doctor
-  could say "All routes healthy" for up to a minute, and for good for providers the background check does not cover.
+  credentials file another routectl process has locked, one that cannot be written, one that cannot be read or is open to
+  other users, or a damaged one. Until now doctor could say "All routes healthy" for up to a minute, and for good for
+  providers the background check does not cover.
   The advice follows the reason, so an outage or a locked file no longer tells you to sign in again. A login whose
   renewal failed while routectl started is no longer shown as "Credential cannot be read". The item goes when the
   login is renewed, signed in again or logged out. The same cause and advice are in `/status/accounts`, and the advice
   in `/status/health` and `/status/doctor`. For scripts: the word in `refresh_failing (...)` of `raw_token` is now
-  `network`, `token_endpoint`, `refresh_expired`, `credentials_locked`, `credentials_file` or `credentials_damaged`,
-  in place of `transient`, `transient_access_expired`, `revoked` and `not_logged_in`. For Rust users:
+  `network`, `token_endpoint`, `refresh_expired`, `credentials_locked`, `credentials_file`, `credentials_damaged` or
+  `credentials_unreadable`, in place of `transient`, `transient_access_expired`, `revoked` and `not_logged_in`. For Rust users:
   `OAuthStore::renewal_failures` is new, and `RefreshFailures` in `server::seat_driver` is gone. See "Needs-attention
   list on `/status/attention`" in `docs/CONFIGURATION.md`.
 - **Requests routectl did not send to a provider no longer count as errors.** These are the ones it held back (a rate
@@ -831,8 +832,7 @@ standalone release tags; their changes are folded into the 0.4.0 and
   returns an `AuthRecovery`.
 - **A login that cannot be renewed right now no longer ends the request.** When a provider rejected a stored login's
   token and the renewal then failed for a passing reason (no connection, a timeout, an error status, an answer without a
-  token, a login that could not be saved), the client got the login error at once. The pool's next login now answers,
-  then the next model: whole, streamed and on token counts, which now also move on when the token had to be renewed
+  token), the client got the login error at once. The pool's next login now answers, then the next model: whole, streamed and on token counts, which now also move on when the token had to be renewed
   before sending. The same holds for a login that is missing or cannot be read. The login stays in service and later
   requests try it again. When every target fails, the client gets the error that says the most about the request, for
   example the next model's 429, and the log names the login's failure. A request waits for a renewal as long as an
@@ -842,12 +842,22 @@ standalone release tags; their changes are folded into the 0.4.0 and
   ends the request.
 - **A login keeps working until its token expires when the early renewal fails.** routectl renews a stored login's token
   before it expires. When that failed without the provider refusing the login (no connection, a timeout, an error status,
-  an answer without a token, or a credentials file that could not be written), requests on the login failed although the
-  stored token still worked. They now go out with it while it has at least 10 seconds left, and a routectl that starts
+  or an answer without a token), requests on the login failed although the stored token still worked. They now go out with it while it has at least 10 seconds left, and a routectl that starts
   or reloads in such a moment keeps the login in service. Every such failure now starts the pause of 5 to 60 seconds
-  before the next try; some started none, so each request asked the provider again. After a renewed login could not be
-  written, the stored token is used until it runs out or is rejected before routectl asks again, since a refresh token
-  may work only once. A final refusal and an expired token are handled as before.
+  before the next try; some started none, so each request asked the provider again. A final refusal and an expired
+  token are handled as before.
+- **A renewed login that cannot be saved is no longer lost.** When `credentials.json` could not be written after a
+  renewal (a full disk, missing write permission, a damaged file), routectl dropped the new token. Where a refresh
+  token works only once, the login then needed a new sign-in. The running routectl now uses the renewed login from
+  memory and saves it by itself once the file can be written: at the background check each minute for Anthropic and
+  Codex, and when a request uses the login, for every provider. A sign-in, a logout or another routectl's renewal
+  meanwhile wins. "Needs attention" lists the login until it is saved, and the log says when it is. A stop tries once
+  more to save it; if that fails too, it is lost.
+- **`routectl test` no longer hides a lost login.** When it renews a login that then cannot be saved, it fails with a
+  non-zero exit code, also while the stored token has minutes left and also when another model answered; that answer is
+  still printed. It used to succeed, although the stored refresh token can be spent by then. While another routectl
+  process keeps `credentials.json` locked it now waits until the renewed login is saved, as `routectl refresh` does,
+  and says so after 5 seconds.
 - **A locked credentials file no longer holds up other logins.** While another routectl process kept `credentials.json`
   locked, requests on every login waited with the one being written, the background check stopped at it, and a start or
   reload waited without end. Requests on other logins now go on at once, one whose own token still works does too, and
@@ -857,16 +867,15 @@ standalone release tags; their changes are folded into the 0.4.0 and
   request. A new token the provider had already issued was never stored, and where a refresh token works only once, the
   login needed a new sign-in. A renewal that has begun is now finished and stored whatever happens to the request, and
   other requests on that login wait for it instead of starting their own. One that fails after its client left also
-  starts the usual pause. A renewed login that cannot be saved is named in the log. Stopping routectl during a renewal
-  can still lose the new token, as before.
+  starts the usual pause. Stopping routectl during a renewal can still lose the new token, as before.
 - **A locked credentials file no longer holds routectl up without end.** `routectl login` and `routectl logout` waited
   for as long as another routectl process kept `credentials.json` locked. They now give up after 5 seconds and say so,
   and a sign-in that could not be stored says that the login was not saved. A renewed token is not given up: it is
   saved as soon as the file is free, requests on other logins go on meanwhile, and the log names the wait. Stopping
   routectl waits for the file for 5 seconds at most.
 - **The systemd unit in the guide gives a stop 45 seconds.** A stop can take up to 20 seconds for the requests in
-  progress, 12 for saving what routectl has learned about models, 5 for the usage records and 5 for a locked
-  credentials file, 42 together; a background task that hangs can add to it.
+  progress, 12 for saving what routectl has learned about models, 5 for the usage records, 5 for a locked credentials
+  file and 1 for a last try to save a renewed login, 43 together; a background task that hangs can add to it.
   A unit with `TimeoutStopSec=30` can be killed before the usage records are written, which was already so. To change
   yours, set 45 and run `systemctl --user daemon-reload`. See `docs/RUN-IN-BACKGROUND.md`.
 - **A streamed reply that was refused, blocked or cut before any content reaches the client with that ending.** The

@@ -165,6 +165,11 @@ pub enum OAuthError {
     #[error("the login was not saved: {0}")]
     LoginNotSaved(#[source] Box<Self>),
 
+    /// The login was renewed in a process that does not go on, and the renewed
+    /// login could not be saved. The one in the file may not work any more.
+    #[error("the renewed login could not be saved")]
+    RenewalNotSaved,
+
     /// A network error occurred during the flow.
     #[error("network error during oauth flow: {0}")]
     Network(String),

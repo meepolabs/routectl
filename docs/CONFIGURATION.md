@@ -2954,7 +2954,7 @@ dialed target wins over it.
 A managed login that cannot be used for any other reason is an `auth`
 failure of that login alone, rank 3. Its token could not be renewed (no
 connection, a timeout, an error answer of the token endpoint, the pause
-after such a failure, a renewed login that could not be saved), or the
+after such a failure), or the
 login is missing or cannot be read. The walk goes on to the pool's next
 login, then to the next model, whole, streamed and on token counts, both
 when the upstream answered 401 and when the token had to be renewed
@@ -7298,13 +7298,14 @@ live one hour from its issue. Otherwise the check sends nothing.
   seat unusable at once: every model on it answers `credential_unusable` and is
   skipped. It rejoins after `routectl login <provider> [--label <label>]`, with
   no restart. Until then the driver does not retry it.
-- Any other failure (a network error, an error status that is no refusal, a
-  login that could not be saved) keeps the seat in service until its access
+- Any other failure (a network error, an error status that is no refusal) keeps the seat in service until its access
   token actually expires; then it is marked `expired` until a later refresh
   succeeds or a later check finds the token renewed, by a request for example.
 - A refreshed login that waits because another routectl process keeps
   `credentials.json` locked is not marked, even when its old token has expired.
   The check waits for it for 5 seconds at most and goes on to the next login.
+- A renewed login that could not be saved for another reason stays in service
+  from memory. Each check tries to save it first, which sends nothing.
 - A revocation is only seen when a refresh is attempted, so it can surface up to
   one access-token lifetime after it happened.
 - The driver's health (running, last sweep, last sweep with no failure, sweep
@@ -7673,15 +7674,17 @@ failure of the current run. The reason is in `cause` and, as one word, in
 | `token_endpoint` | The login server answered without renewing the login. | Wait. If it goes on, sign in again. |
 | `refresh_expired` | The provider refused the stored login. | Sign in again. |
 | `credentials_locked` | The renewed login has waited over 5 seconds for `credentials.json`, which another routectl process keeps locked. | End that process; the login is then saved by itself. |
-| `credentials_file` | The renewed login could not be written to `credentials.json`. | Make sure the file can be written, then sign in again. |
-| `credentials_damaged` | The renewed login could not be saved because `credentials.json` is damaged or from another routectl version. | Repair the file, then sign in again. |
+| `credentials_file` | The renewed login could not be written to `credentials.json`. It is used from memory. | Make sure the file can be written; routectl then saves the login by itself. Do not restart routectl before that. |
+| `credentials_damaged` | The renewed login could not be saved because `credentials.json` is damaged or from another routectl version. It is used from memory. | Repair the file; routectl then saves the login by itself. Do not restart routectl before that. |
+| `credentials_unreadable` | The renewed login could not be saved because routectl cannot read `credentials.json`, or, on Unix, because other users can. It is used from memory. | Make the file readable for the user routectl runs as and no one else (mode 0600 on Unix); routectl then saves the login by itself. Do not restart routectl before that. |
 
 `fix` or `remediation` says the same for the login in question. The item
 goes once the login is renewed, replaced or logged out. After a renewal that
 a provider's rejection asked for, it also goes when the provider accepts the
-stored token after all, unless the renewed login was lost: the stored refresh
-token may then be spent, so the item stays until the login is renewed or
-replaced. A login that is out of service for this reason is an
+stored token after all. The item of a renewed login that is not saved stays
+while the login serves, until it is saved, replaced or logged out. The
+background check, each minute for Anthropic and Codex, tries to save it, and
+so does a request that uses the login, for every provider. A login that is out of service for this reason is an
 `account_unusable` item with the same words. A login that is not stored, or a
 credentials file that cannot be read, is no failed renewal. The state is in
 memory, so after a restart an item returns with the next renewal that fails.

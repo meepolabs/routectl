@@ -52,19 +52,31 @@ impl UnreadableLogins {
         self.advice_for(cfg!(unix), ", then start routectl again")
     }
 
-    fn advice_for(self, has_modes: bool, then: &str) -> String {
-        let (repair, file) = match self {
-            Self::Damaged => ("repair credentials.json", "it"),
-            Self::NotPermitted if has_modes => (
+    /// What makes the file readable again, as the start of a sentence.
+    #[must_use]
+    pub const fn repair(self) -> &'static str {
+        self.repair_for(cfg!(unix))
+    }
+
+    const fn repair_for(self, has_modes: bool) -> &'static str {
+        match self {
+            Self::Damaged => "repair credentials.json",
+            Self::NotPermitted if has_modes => {
                 "make credentials.json readable for the user routectl runs as and no one else \
-                 (mode 0600)",
-                "it",
-            ),
-            Self::NotPermitted => (
-                "make credentials.json readable for the user routectl runs as and no one else",
-                "it",
-            ),
-            Self::OtherVersion => ("upgrade routectl", "credentials.json"),
+                 (mode 0600)"
+            }
+            Self::NotPermitted => {
+                "make credentials.json readable for the user routectl runs as and no one else"
+            }
+            Self::OtherVersion => "upgrade routectl",
+        }
+    }
+
+    fn advice_for(self, has_modes: bool, then: &str) -> String {
+        let repair = self.repair_for(has_modes);
+        let file = match self {
+            Self::Damaged | Self::NotPermitted => "it",
+            Self::OtherVersion => "credentials.json",
         };
         format!(
             "{repair}{then}; if you remove {file} instead, every stored login is gone and each \

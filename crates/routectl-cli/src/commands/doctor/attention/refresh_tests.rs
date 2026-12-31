@@ -2,7 +2,8 @@
 //! tells the operator to do, by reason.
 
 use routectl_auth::RenewalFailureReason::{
-    self, CredentialsDamaged, CredentialsLocked, Network, NotSaved, Refused, TokenEndpoint,
+    self, CredentialsDamaged, CredentialsLocked, CredentialsUnreadable, Network, NotSaved, Refused,
+    TokenEndpoint,
 };
 use routectl_core::UpstreamReason;
 use routectl_router::Billing;
@@ -16,13 +17,14 @@ use crate::commands::doctor::daemon_attention::{DaemonAttention, parse, render};
 
 const NOW: i64 = 1_800_000_000_000;
 const MIN: i64 = 60_000;
-const REASONS: [RenewalFailureReason; 6] = [
+const REASONS: [RenewalFailureReason; 7] = [
     Network,
     TokenEndpoint,
     Refused,
     CredentialsLocked,
     NotSaved,
     CredentialsDamaged,
+    CredentialsUnreadable,
 ];
 
 fn login(provider: &str, label: Option<&str>) -> SeatFix {
@@ -83,6 +85,13 @@ fn only_item(credential: CredentialState, failure: RefreshFailure) -> AttentionI
     items.remove(0)
 }
 
+#[cfg(unix)]
+const UNREADABLE_WORDS: &str = "the renewed login could not be saved: credentials.json cannot be \
+     read by routectl or is open to other users";
+#[cfg(not(unix))]
+const UNREADABLE_WORDS: &str =
+    "the renewed login could not be saved: credentials.json cannot be read by routectl";
+
 const fn words(reason: RenewalFailureReason) -> (&'static str, &'static str) {
     match reason {
         Network => ("no answer from the provider's login server", "network"),
@@ -102,6 +111,7 @@ const fn words(reason: RenewalFailureReason) -> (&'static str, &'static str) {
              routectl version",
             "credentials_damaged",
         ),
+        CredentialsUnreadable => (UNREADABLE_WORDS, "credentials_unreadable"),
     }
 }
 
@@ -174,7 +184,18 @@ fn a_mark_is_worded_by_the_failing_refresh_behind_it() {
 }
 
 const SAVE_ADVICE: &str = "make sure credentials.json can be written (free disk space, write \
-     permission)";
+     permission); routectl then saves the login by itself, usually within a minute. Do not \
+     restart routectl before that";
+const REPAIR_ADVICE: &str = "repair credentials.json; routectl then saves the login by itself, \
+     usually within a minute. Do not restart routectl before that";
+#[cfg(unix)]
+const OPEN_ADVICE: &str = "make credentials.json readable for the user routectl runs as and no \
+     one else (mode 0600); routectl then saves the login by itself, usually within a minute. Do \
+     not restart routectl before that";
+#[cfg(not(unix))]
+const OPEN_ADVICE: &str = "make credentials.json readable for the user routectl runs as and no \
+     one else; routectl then saves the login by itself, usually within a minute. Do not restart \
+     routectl before that";
 
 /// A sign-in is advised only where one helps, and waiting only where
 /// something tries again.
@@ -225,22 +246,14 @@ fn the_advice_follows_the_reason() {
         (Refused, false, &bare, command("routectl login xai")),
         (CredentialsLocked, true, &work, text(lock)),
         (CredentialsLocked, false, &bare, text(lock)),
-        (
-            NotSaved,
-            true,
-            &work,
-            text(&format!("{SAVE_ADVICE}, then run `{work_command}`")),
-        ),
-        (
-            NotSaved,
-            false,
-            &bare,
-            text(&format!("{SAVE_ADVICE}, then run `routectl login xai`")),
-        ),
+        (NotSaved, true, &work, text(SAVE_ADVICE)),
+        (NotSaved, false, &bare, text(SAVE_ADVICE)),
     ];
-    let repairs = [(&work, work_command), (&bare, "routectl login xai")].map(|(fix, command)| {
-        let advice = text(&format!("repair credentials.json, then run `{command}`"));
-        (CredentialsDamaged, true, fix, advice)
+    let repairs = [&work, &bare].into_iter().flat_map(|fix| {
+        [
+            (CredentialsDamaged, true, fix, text(REPAIR_ADVICE)),
+            (CredentialsUnreadable, true, fix, text(OPEN_ADVICE)),
+        ]
     });
     for (reason, is_retried, fix, expected) in rows.into_iter().chain(repairs) {
         let failure = RefreshFailure {
@@ -276,8 +289,6 @@ fn the_advice_for_a_login_without_a_printable_command_names_none() {
         for (reason, is_retried, start) in [
             (TokenEndpoint, true, "routectl tries again by itself"),
             (TokenEndpoint, false, "restart routectl"),
-            (NotSaved, true, SAVE_ADVICE),
-            (CredentialsDamaged, true, "repair credentials.json"),
         ] {
             let failure = RefreshFailure {
                 is_retried,
@@ -352,20 +363,4 @@ fn the_verdict_goes_on_after_the_reason() {
         "acct-entry (work): Token refresh failing, for 3 min (no answer from the provider's \
          login server), and 1 more"
     );
-}
-
-/// The file is why the login could not be saved, so its advice is given once.
-#[test]
-fn a_login_that_cannot_be_saved_in_an_unreadable_file_gets_the_file_s_advice_alone() {
-    use crate::commands::doctor::UnreadableFile;
-    use routectl_auth::UnreadableLogins::Damaged;
-    let fix = login("xai", None).under(Some(UnreadableFile {
-        cause: Damaged,
-        was_read_before: true,
-    }));
-
-    let remedy = Remedy::of(&fix, Some(&failing(CredentialsDamaged)));
-
-    assert_eq!(remedy.fix, None);
-    assert_eq!(remedy.remediation, Some(Damaged.advice()));
 }

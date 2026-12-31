@@ -280,54 +280,200 @@ async fn a_failed_background_check_is_listed_with_its_reason() {
     }
 }
 
-/// The endpoint takes the refresh token each time, or only once: the stored
-/// login serves in both and says why it is not renewed.
-#[tokio::test]
-async fn a_renewed_login_that_cannot_be_saved_is_listed_while_the_stored_one_serves() {
-    for refresh in ["rtok-synthetic", "rtok-synthetic-rotated"] {
-        // Arrange
-        let daemon = Daemon::with_login(
-            MINUTES_LEFT,
-            ScriptedRefresh::MintPair {
-                access: RENEWED.into(),
-                refresh: refresh.into(),
-                expires_in: Some(3600),
-            },
-        )
-        .await;
+const SAVED_LATER: &str = "remediation: make sure credentials.json can be written (free disk space, \
+     write permission); routectl then saves the login by itself, usually within a minute. Do not \
+     restart routectl before that";
+
+/// The access token the credentials file holds for the login.
+fn token_in(creds: &Path) -> String {
+    let text = std::fs::read(creds).expect("read the credentials file");
+    let doc: Value = serde_json::from_slice(&text).expect("credentials are JSON");
+    let token = &doc["providers"]["codex#a"]["access_token"];
+    token.as_str().expect("a token").to_string()
+}
+
+impl Daemon {
+    fn in_file(&self) -> String {
+        token_in(self.store.path())
+    }
+
+    /// A daemon that has renewed the login and cannot write the file.
+    async fn with_unsaved_login() -> Self {
+        let renews = ScriptedRefresh::MintWithAccount(RENEWED.into(), ACCOUNT.into());
+        let daemon = Self::with_login(MINUTES_LEFT, renews).await;
         std::fs::create_dir(daemon.lock_file()).expect("block the lock file");
-
-        // Act
-        let answer = daemon.ask("direct").await;
-        let printed = daemon.printed().await;
-        daemon.sweep(1).await;
-        let after_a_check = daemon.printed().await;
-
-        // Assert
-        let expected = failing(
-            LOGIN,
-            "the renewed login could not be saved",
-            "credentials_file",
-            "remediation: make sure credentials.json can be written (free disk space, write \
-             permission), then run `routectl login codex --label a`",
-        );
-        assert_eq!(answer, (200, String::new()), "{refresh}");
-        assert_eq!(printed, expected, "{refresh}");
-        assert_eq!(after_a_check, expected, "{refresh}");
-        assert_eq!(daemon.token_endpoint.post_count(), 1, "{refresh}");
-        daemon.stop().await;
+        assert_eq!(daemon.ask("direct").await, (200, String::new()));
+        assert_ne!(daemon.in_file(), RENEWED, "premise: not saved");
+        daemon
     }
 }
 
+/// The renewed login serves from memory and is listed until it is saved, which
+/// the next background check does: no request comes for it.
 #[tokio::test]
-async fn a_renewed_login_that_meets_a_damaged_file_is_listed_with_the_repair() {
+async fn a_renewed_login_that_cannot_be_saved_serves_and_is_saved_by_the_next_check() {
+    // Arrange
+    let daemon = Daemon::with_unsaved_login().await;
+
+    // Act
+    let printed = daemon.printed().await;
+    daemon.sweep(1).await;
+    let after_a_check = daemon.printed().await;
+    std::fs::remove_dir(daemon.lock_file()).expect("free the lock file");
+    let requests = daemon.upstream.received_requests().await.map(|r| r.len());
+    daemon.sweep(2).await;
+
+    // Assert
+    let expected = failing(
+        LOGIN,
+        "the renewed login could not be saved",
+        "credentials_file",
+        SAVED_LATER,
+    );
+    assert_eq!(printed, expected);
+    assert_eq!(after_a_check, expected);
+    assert_eq!(daemon.in_file(), RENEWED);
+    assert!(!daemon.is_failing().await);
+    let requests_since = daemon.upstream.received_requests().await.map(|r| r.len());
+    assert_eq!(requests_since, requests, "premise: no request came");
+    assert!(daemon.only_the_renewed_token_was_sent().await);
+    assert_eq!(daemon.token_endpoint.post_count(), 1);
+    daemon.stop().await;
+}
+
+/// No check and no request comes between the cure and the stop. A file that
+/// another process keeps locked holds the stop up for less than an update of
+/// the file waits otherwise.
+#[tokio::test]
+async fn a_stop_saves_a_renewed_login_once_more_and_waits_for_no_locked_file() {
+    for is_locked in [false, true] {
+        // Arrange
+        let daemon = Daemon::with_unsaved_login().await;
+        daemon.store.set_lock_wait_for_tests(WAIT * 6);
+        std::fs::remove_dir(daemon.lock_file()).expect("free the lock file");
+        let lock = std::fs::File::create(daemon.lock_file()).expect("the lock file");
+        if is_locked {
+            lock.lock().expect("lock");
+        }
+
+        // Act
+        let dir = daemon.stop().await;
+
+        // Assert
+        let saved = token_in(&dir.path().join("credentials.json")) == RENEWED;
+        assert_eq!(saved, !is_locked, "locked: {is_locked}");
+    }
+}
+
+/// The error of a daemon that does not start with `config_text` on `address`,
+/// over the logins of `store`.
+async fn refused_start(config_text: &str, address: &str, store: &OAuthStore) -> String {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut config = parse_config(config_text).expect("fixture parses");
+    let _usage_dir = isolate_usage_db(&mut config);
+    let options = BuildOptions::new()
+        .with_mint_installation_id(false)
+        .with_cookie_path_for_tests(dir.path().join("cookies.json"))
+        .with_persist_cookie_jar(false);
+    let seams = DaemonTestSeams {
+        managed_store: Some(CompositeStore::with_oauth(
+            MemoryStore::new(),
+            store.clone(),
+        )),
+        ..DaemonTestSeams::default()
+    };
+    let listener = TcpListener::bind(address).await.expect("bind");
+    let serve = Box::pin(serve_on_listener_with_injected_router(
+        Arc::new(config),
+        listener,
+        None,
+        None,
+        seams,
+    ));
+    let start = test_build_options::OPTIONS.scope(options, serve);
+    let ended = tokio::time::timeout(WAIT, start).await;
+    let refused = ended.expect("the start ends");
+    refused.expect_err("the start is refused").to_string()
+}
+
+async fn store_that_renews(creds: &Path) -> (OAuthStore, Arc<ScriptedRefreshFlow>) {
+    write_login(creds, MINUTES_LEFT);
+    let renews = ScriptedRefresh::MintWithAccount(RENEWED.into(), ACCOUNT.into());
+    let endpoint = Arc::new(ScriptedRefreshFlow::new(renews));
+    let store = OAuthStore::open_with_scripted_refresh_for_tests(creds, endpoint.clone());
+    (store.await.expect("open the scripted store"), endpoint)
+}
+
+/// The pool login is due, and building the router would renew it.
+#[tokio::test]
+async fn a_start_refused_for_its_listener_renews_no_login() {
+    let tokens = "[server.auth]\ntokens = [\"env://ROUTECTL_TEST_UNSET_LISTENER_TOKEN\"]\n";
+    for (address, extra, refusal) in [
+        ("0.0.0.0:0", "", "without [server.auth].tokens"),
+        ("127.0.0.1:0", tokens, "[server.auth].tokens entry #1"),
+    ] {
+        // Arrange
+        let dir = tempfile::tempdir().expect("tempdir");
+        let creds = dir.path().join("credentials.json");
+        let (store, endpoint) = store_that_renews(&creds).await;
+        let before = std::fs::read(&creds).expect("read the credentials file");
+        let text = Layout::PoolAndDirect.config_text() + extra;
+
+        // Act
+        let error = refused_start(&text, address, &store).await;
+
+        // Assert
+        assert!(error.contains(refusal), "{address}: {error}");
+        assert_eq!(endpoint.post_count(), 0, "{address}");
+        let after = std::fs::read(&creds).expect("read the credentials file");
+        assert!(after == before, "{address}: the file is unchanged");
+    }
+}
+
+/// An alias names a model that cannot load, which only the build finds out: a
+/// login renewed by then can be unsaved.
+#[tokio::test]
+async fn a_start_whose_router_cannot_be_built_saves_a_renewed_login_once_more() {
+    // Arrange
+    let dir = tempfile::tempdir().expect("tempdir");
+    let creds = dir.path().join("credentials.json");
+    let (store, endpoint) = store_that_renews(&creds).await;
+    store.keep_running();
+    let lock = creds.with_file_name("credentials.json.lock");
+    std::fs::create_dir(&lock).expect("block the lock file");
+    store.refresh_if_due("codex", Some("a")).await;
+    std::fs::remove_dir(&lock).expect("free the lock file");
+    assert_ne!(token_in(&creds), RENEWED, "premise: not saved");
+    let text = format!(
+        "version = {CURRENT_CONFIG_VERSION}\n[usage]\npoll = false\n\n\
+         [providers.p]\nformat = \"openai-chat\"\nbase_url = \"http://127.0.0.1:1\"\n\
+         credential = \"env://ROUTECTL_TEST_UNSET_KEY\"\nauth = \"bearer\"\n\n\
+         [models.m]\nprovider = \"p\"\nupstream = \"model-synthetic\"\n\n\
+         [aliases]\ndefault = \"m\"\n"
+    );
+
+    // Act
+    let error = refused_start(&text, "127.0.0.1:0", &store).await;
+
+    // Assert
+    assert!(error.contains("failed to build"), "{error}");
+    assert_eq!(token_in(&creds), RENEWED);
+    assert_eq!(endpoint.post_count(), 1);
+}
+
+#[tokio::test]
+async fn a_renewed_login_that_meets_a_damaged_file_is_saved_once_the_file_is_repaired() {
     // Arrange
     let renews = ScriptedRefresh::MintWithAccount(RENEWED.into(), ACCOUNT.into());
     let daemon = Daemon::with_login(MINUTES_LEFT, renews).await;
+    let intact = std::fs::read(daemon.store.path()).expect("read the credentials file");
     std::fs::write(daemon.store.path(), "not json").expect("damage the credentials file");
 
     // Act
     let answer = daemon.ask("direct").await;
+    let printed = daemon.printed().await;
+    std::fs::write(daemon.store.path(), intact).expect("repair the credentials file");
+    daemon.sweep(1).await;
 
     // Assert
     let expected = failing(
@@ -335,26 +481,74 @@ async fn a_renewed_login_that_meets_a_damaged_file_is_listed_with_the_repair() {
         "the renewed login could not be saved: credentials.json is damaged or from another \
          routectl version",
         "credentials_damaged",
-        "remediation: repair credentials.json; if you remove it instead, every stored login is gone \
-         and each needs a new `routectl login`",
+        "remediation: repair credentials.json; routectl then saves the login by itself, usually \
+         within a minute. Do not restart routectl before that",
     );
     assert_eq!(answer, (200, String::new()));
-    let reloaded = async {
-        while daemon.store.unreadable_logins().is_none() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    };
-    tokio::time::timeout(WAIT, reloaded)
-        .await
-        .expect("the damage is noticed");
-    assert_eq!(daemon.printed().await, expected);
-    write_login(daemon.store.path(), 3600);
-    edit_login(daemon.store.path(), "codex#a", |login| {
-        login["access_token"] = "tok-synthetic-new-login".into();
-    });
-    daemon.until("the advice is followed", false).await;
-    assert_eq!(daemon.ask("direct").await, (200, String::new()));
+    assert_eq!(printed, expected);
+    assert_eq!(daemon.in_file(), RENEWED);
+    assert!(!daemon.is_failing().await);
     daemon.stop().await;
+}
+
+/// The daemon started with a file it could read. Nothing says to restart it
+/// now: the renewed login is in its memory alone.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_login_renewed_while_the_file_is_unreadable_is_saved_once_it_can_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+    for (mode, is_noticed) in [(0o644, false), (0o644, true), (0o000, false), (0o000, true)] {
+        // Arrange
+        let case = format!("mode {mode:o}, noticed by a reload: {is_noticed}");
+        let renews = ScriptedRefresh::MintWithAccount(RENEWED.into(), ACCOUNT.into());
+        let daemon = Daemon::with_login(MINUTES_LEFT, renews).await;
+        let creds = daemon.store.path().to_path_buf();
+        let set_mode = |mode| {
+            let mode = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(&creds, mode).expect("change the mode");
+        };
+        set_mode(mode);
+        if mode == 0 && std::fs::read(&creds).is_ok() {
+            daemon.stop().await;
+            continue;
+        }
+        if is_noticed {
+            daemon.store.reload_from_disk().await.expect_err("a read");
+        }
+
+        // Act
+        let answer = daemon.ask("direct").await;
+        let printed = daemon.printed().await;
+        let accounts = daemon.get("/status/accounts").await;
+        daemon.sweep(1).await;
+        let after_a_check = daemon.printed().await;
+        set_mode(0o600);
+        daemon.sweep(2).await;
+
+        // Assert
+        let expected = failing(
+            LOGIN,
+            "the renewed login could not be saved: credentials.json cannot be read by routectl or \
+             is open to other users",
+            "credentials_unreadable",
+            "remediation: make credentials.json readable for the user routectl runs as and no one \
+             else (mode 0600); routectl then saves the login by itself, usually within a minute. \
+             Do not restart routectl before that",
+        );
+        assert_eq!(answer, (200, String::new()), "{case}");
+        assert_eq!([&printed, &after_a_check], [&expected; 2], "{case}");
+        let credential = &accounts["data"]["accounts"][0]["credential"];
+        assert_eq!(credential["state"], "usable", "{case}: {accounts}");
+        let accounts = accounts.to_string();
+        let names_a_restart = accounts
+            .replace("Do not restart routectl", "")
+            .contains("restart routectl");
+        assert!(!names_a_restart, "{case}: {accounts}");
+        assert_eq!(daemon.in_file(), RENEWED, "{case}");
+        assert!(!daemon.is_failing().await, "{case}");
+        assert_eq!(daemon.token_endpoint.post_count(), 1, "{case}");
+        daemon.stop().await;
+    }
 }
 
 #[tokio::test]
@@ -367,7 +561,8 @@ async fn a_renewed_login_that_waits_for_the_locked_file_is_listed_until_it_is_sa
     lock.lock().expect("lock");
 
     // Act
-    let answer = daemon.ask("direct").await;
+    let answer = tokio::time::timeout(Duration::from_secs(30), daemon.ask("direct"));
+    let answer = answer.await.expect("no request waits for the lock");
     let at_first = daemon.printed().await;
     daemon.until("the save is overdue", true).await;
     let overdue = daemon.printed().await;

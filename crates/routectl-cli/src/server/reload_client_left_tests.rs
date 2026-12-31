@@ -118,6 +118,7 @@ impl Daemon {
         let endpoint = HeldEndpoint::new(reply);
         let flow = ScriptedRefreshFlow::answered_by(endpoint.clone());
         let rig = Rig::with_token_endpoint(dir, REFRESH_TOKEN, INVALID_CREDENTIAL, flow).await;
+        rig.oauth.keep_running();
         Mock::given(header("authorization", format!("Bearer {MINTED}")))
             .and(body_partial_json(serde_json::json!({"stream": true})))
             .respond_with(ResponseTemplate::new(200).set_body_raw(sse_reply(), "text/event-stream"))

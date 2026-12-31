@@ -395,10 +395,10 @@ async fn a_token_renewed_for_a_requester_that_left_ends_its_trial_when_it_serves
     assert_eq!(rig.calls(), 2);
 }
 
-/// The lock file cannot be opened, so the new record is not saved. It is
-/// dropped, and the next request goes out with the stored token.
+/// The lock file cannot be opened, so the new record is not saved. It is kept,
+/// and the next request goes out with it.
 #[tokio::test(start_paused = true)]
-async fn a_renewed_token_that_cannot_be_saved_is_dropped_and_logged_once() {
+async fn a_renewed_token_that_cannot_be_saved_is_kept_and_logged_once() {
     for leaves in [true, false] {
         // Arrange
         let rig = Rig::new(Caller::AheadOfExpiry, Answer::MintsOnce).await;
@@ -412,7 +412,7 @@ async fn a_renewed_token_that_cannot_be_saved_is_dropped_and_logged_once() {
                 rig.ask_and_leave(Caller::AheadOfExpiry, DURING).await;
             } else {
                 let answer = rig.ask(Caller::AheadOfExpiry).await;
-                assert_eq!(answer.as_deref().ok(), Some(STORED));
+                assert_eq!(answer.as_deref().ok(), Some(MINTED));
             }
             tokio::time::sleep(SETTLED).await;
         })
@@ -421,9 +421,8 @@ async fn a_renewed_token_that_cannot_be_saved_is_dropped_and_logged_once() {
         let next = rig.ask(Caller::AheadOfExpiry).await;
 
         // Assert
-        let stored = || Some(STORED.to_string());
-        assert_eq!(held, [stored(), stored()]);
-        assert_eq!(next.ok(), stored());
+        assert_eq!(held, [Some(STORED.to_string()), Some(MINTED.to_string())]);
+        assert_eq!(next.as_deref().ok(), Some(MINTED));
         assert_eq!(rig.calls(), 1);
         let lines: Vec<_> = warnings(&events)
             .into_iter()
@@ -432,8 +431,8 @@ async fn a_renewed_token_that_cannot_be_saved_is_dropped_and_logged_once() {
         assert_eq!(
             lines,
             [(
-                "renewed login could not be saved; its new token is dropped, the stored one is \
-                 still used",
+                "renewed login could not be saved; it is used from memory and saved once \
+                 credentials.json can be written",
                 Some(SEAT)
             )],
             "leaves: {leaves}"
@@ -669,13 +668,15 @@ async fn a_final_refusal_nobody_heard_ends_with_the_tokens_it_was_about() {
     }
 }
 
-/// The credentials file cannot be read when the renewed login is saved. Its
-/// path names the home directory: the operator is shown it, a request is not.
+/// The credentials file cannot be read when a command saves the renewed login.
+/// Its path names the home directory: the operator's own refresh shows it, a
+/// request does not.
 #[tokio::test(start_paused = true)]
 async fn only_the_operator_is_told_which_file_could_not_be_written() {
     for (caller, is_told) in [(Caller::AfterA401, false), (Caller::Operator, true)] {
         // Arrange
         let rig = Rig::new(caller, Answer::MintsOnce).await;
+        rig.store.inner.unsaved.end_soon_for_tests();
         std::fs::write(&rig.path, "{").unwrap();
 
         // Act

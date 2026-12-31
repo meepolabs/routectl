@@ -6772,6 +6772,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   renewal task and by a caller that takes a refusal without a call, and read
   by the status surfaces through
   `OAuthStore::renewal_failures`
+- `src/oauth/store/unsaved.rs` -- the renewed logins the file does not hold yet:
+  `OAuthStore::keep_running` (set by `serve` alone), `meet` (the one rule for
+  who wins where the file meets the cache), and the later save
 - `src/oauth/store/scripted.rs` -- scripted refresh seam, compiled only under
   `cfg(any(test, feature = "test-utils"))`: `ScriptedRefresh`,
   `ScriptedRefreshFlow` (re-exported from `oauth::testing`),

@@ -120,70 +120,80 @@ async fn a_rejected_token_makes_no_second_token_call_while_it_cannot_be_renewed(
     assert_cases(rejected_cases(), Clock::Held).await;
 }
 
-/// A request a second for 20 s, and a renewed login that cannot be saved. The
-/// refresh token may be spent then, so it is not tried again while the stored
-/// token is accepted. In two rows the token has 5 s left after 10 s and the
-/// file can be written again: a refresh token that works again renews the
-/// login, one that works once is refused for good and sets it aside.
-#[tokio::test(start_paused = true)]
-#[serial_test::serial]
-async fn a_login_whose_renewal_was_not_saved_serves_until_its_token_runs_out() {
-    let dir = tempfile::tempdir().unwrap();
-    let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", dir.path());
-    let fresh = Stored::new(HOUR);
-    let runs_out = Some(Event::AgesAndCanBeSaved(235));
-    let accepted = Rejects::Nothing;
-    let rejected = Rejects::EveryToken;
-    let rows = [
-        (DUE, accepted, true, None, 20, 1, End::Served),
-        (DUE, accepted, false, None, 20, 1, End::Served),
-        (DUE, accepted, true, runs_out, 20, 2, End::Served),
-        (DUE, accepted, false, runs_out, 11, 2, End::Paused),
-        (fresh, rejected, true, None, 0, 3, End::Failing),
-        (fresh, rejected, false, None, 0, 2, End::NeedsLogin),
-    ];
-    let mut faults = Vec::new();
-    for (stored, rejects, is_reusable, event, served_first, calls, end) in rows {
-        for streamed in [false, true] {
-            // Arrange
+/// A renewed login cannot be saved and serves from memory. For each lifetime of
+/// the stored and the new token: one request, 8 parallel and 60 requests on a
+/// login that is due, or whose token is rejected, and five minutes with the
+/// background check, whose requests come 10 s apart.
+///
+/// Such a login is renewed as often as one that is saved, never more.
+fn unsaved_cases() -> Vec<Case> {
+    const FIVE_MINUTES: Traffic = Traffic::WithBackgroundCheck { minutes: 5 };
+    let unsaved = Row {
+        endpoint: Endpoint::MintsUnsaved,
+        ..ROW
+    };
+    let mut cases = Vec::new();
+    for (lifetime, left) in [(HOUR, 240), (SHORT, 60), (70, 30), (NO_EXPIRY, 0)] {
+        for is_reusable in [false, true] {
             let row = Row {
-                stored,
-                endpoint: Endpoint::MintsUnsaved,
-                rejects,
+                lifetime,
                 is_reusable,
-                traffic: Traffic::Spaced {
-                    requests: 20,
-                    gap_ms: 1000,
-                },
-                ..ROW
+                ..unsaved
             };
-            let rig = Rig::new(&row, Clock::Held).await;
-
-            // Act
-            let answers = row.traffic.run(&rig, row.model, streamed);
-            let (answers, ()) = tokio::join!(answers, async {
-                if let Some(event) = event {
-                    tokio::time::sleep(Duration::from_millis(10_500)).await;
-                    rig.happen(event).await;
-                }
-            });
-
-            // Assert
-            assert!(!rig.world.wire.is_stuck(), "the clock was held");
-            let served: Vec<usize> = (0..answers.len())
-                .filter(|n| answers[*n].as_deref() == Some("served"))
-                .collect();
-            let outcome = (
-                served,
-                rig.world.token_calls.load(Ordering::SeqCst),
-                rig.end(answers.iter().flatten().all(|answer| answer == "served")),
-            );
-            if outcome != ((0..served_first).collect(), calls, end) {
-                faults.push(format!(
-                    "streamed {streamed}, {event:?}, {row:?}: {outcome:?}"
-                ));
+            let due = Row {
+                stored: Stored { lifetime, left },
+                rejects: Rejects::Nothing,
+                end: End::Served,
+                ..row
+            };
+            for traffic in [ONE, PARALLEL, SIXTY] {
+                let is_due = usize::from(lifetime != NO_EXPIRY);
+                let row = Row { traffic, ..due };
+                cases.extend(whole_and_streamed(row, &limits([is_due; 2], is_due)));
+                let rejected = Row {
+                    stored: Stored::new(lifetime),
+                    traffic,
+                    end: End::Paused,
+                    ..row
+                };
+                let rejected = Row {
+                    rejects: Rejects::EveryToken,
+                    ..rejected
+                };
+                cases.extend(whole_and_streamed(rejected, &limits([1, 1], 1)));
             }
+            let calls = match lifetime {
+                HOUR => 1,
+                SHORT => 4,
+                NO_EXPIRY => 0,
+                _ => 8,
+            };
+            let row = Row {
+                traffic: FIVE_MINUTES,
+                ..due
+            };
+            cases.extend(whole_and_streamed(row, &limits([calls; 2], 1)));
         }
     }
-    assert!(faults.is_empty(), "\n{}", faults.join("\n"));
+    cases
+}
+
+#[tokio::test(start_paused = true)]
+#[serial_test::serial]
+async fn a_login_that_cannot_be_saved_serves_and_is_renewed_no_more_often_than_one_that_can() {
+    let no_more_than_saved = |case: Case| async move {
+        let saved = Case {
+            row: Row {
+                endpoint: Endpoint::Mints,
+                ..case.row
+            },
+            ..case
+        };
+        let (calls_when_saved, _) = saved.fault(Clock::Held).await;
+        let (calls, fault) = case.fault(Clock::Held).await;
+        let is_over = calls > calls_when_saved;
+        let over = || format!("{calls} token calls, {calls_when_saved} when saved: {case:?}");
+        (calls, fault.or_else(|| is_over.then(over)))
+    };
+    assert_no_faults(unsaved_cases(), Clock::Held, no_more_than_saved).await;
 }

@@ -112,6 +112,8 @@ pub trait TokenEndpoint: std::fmt::Debug + Send + Sync {
 #[derive(Debug)]
 pub struct ScriptedRefreshFlow {
     script: Mutex<ScriptedRefresh>,
+    /// Answers one POST in the place of the script or endpoint.
+    next: Mutex<Option<ScriptedRefresh>>,
     endpoint: Option<Arc<dyn TokenEndpoint>>,
     posts: AtomicU32,
 }
@@ -122,6 +124,7 @@ impl ScriptedRefreshFlow {
     pub const fn new(script: ScriptedRefresh) -> Self {
         Self {
             script: Mutex::new(script),
+            next: Mutex::new(None),
             endpoint: None,
             posts: AtomicU32::new(0),
         }
@@ -139,6 +142,11 @@ impl ScriptedRefreshFlow {
     /// Replace the answer for every later refresh POST.
     pub fn set_script(&self, script: ScriptedRefresh) {
         *self.script.lock().expect("script mutex poisoned") = script;
+    }
+
+    /// Answer the next refresh POST, and only that one, with `script`.
+    pub fn answer_next_with(&self, script: ScriptedRefresh) {
+        *self.next.lock().expect("next mutex poisoned") = Some(script);
     }
 
     /// Refresh POSTs received so far.
@@ -177,6 +185,10 @@ impl OAuthFlow for ScriptedRefreshFlow {
         spent: &TokenRecord,
     ) -> OAuthResult<TokenRecord> {
         self.posts.fetch_add(1, Ordering::SeqCst);
+        let next = self.next.lock().expect("next mutex poisoned").take();
+        if let Some(script) = next {
+            return script.to_result();
+        }
         if let Some(endpoint) = &self.endpoint {
             return endpoint
                 .answer(spent.refresh_token.expose())
@@ -211,6 +223,7 @@ impl OAuthStore {
                 reload_gen: AtomicU64::new(0),
                 refresh_cooldowns: std::sync::Mutex::new(BTreeMap::new()),
                 adopted_seats: std::sync::Mutex::default(),
+                unsaved: super::unsaved::UnsavedLogins::default(),
                 refresh_flow: Some(flow),
                 now_override: AtomicU64::new(0),
                 lock_wait_override_ms: AtomicU64::new(0),
@@ -242,6 +255,16 @@ impl OAuthStore {
     #[doc(hidden)]
     pub fn set_cooldown_clock_for_tests(&self, now: u64) {
         self.inner.now_override.store(now, Ordering::SeqCst);
+    }
+
+    /// Let `seconds` of the life of `seat`'s token pass in memory. The caller
+    /// changes the file alike. Nothing the store remembers changes, unlike with
+    /// a reload, which ends every pause.
+    #[doc(hidden)]
+    pub async fn age_login_for_tests(&self, seat: &str, seconds: u64) {
+        let mut cache = self.inner.file.write().await;
+        cache.age_for_tests(seat, seconds);
+        self.inner.unsaved.age_for_tests(seat, seconds);
     }
 
     /// Have every later update of the credentials file wait `wait` at most for

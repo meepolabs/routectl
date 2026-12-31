@@ -20,7 +20,7 @@ pub(super) struct Case {
 impl Case {
     /// The token calls of one run, and what it did beyond its limits, if
     /// anything.
-    async fn fault(self, clock: Clock) -> (usize, Option<String>) {
+    pub(super) async fn fault(self, clock: Clock) -> (usize, Option<String>) {
         let row = self.row;
         let rig = Rig::timed(self.timing, &row, clock).await;
         let event = async {

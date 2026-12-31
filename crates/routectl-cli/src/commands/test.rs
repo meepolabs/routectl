@@ -13,12 +13,22 @@ use routectl_router::{
 use crate::server::CompositeStore;
 
 pub async fn run(config: Config, target: &str, prompt: &str) -> Result<()> {
-    let config = Arc::new(config);
     // Same composite resolver as `serve`: oauth:// goes to OAuthStore,
     // env/file/literal to MemoryStore. Lets `routectl test` exercise
     // the same secret-resolution path the server uses.
-    let secrets: Arc<dyn routectl_auth::SecretStore> =
-        Arc::new(CompositeStore::open_default().await?);
+    run_with(
+        config,
+        CompositeStore::open_default().await?,
+        target,
+        prompt,
+    )
+    .await
+}
+
+/// [`run`] over an already-open store.
+async fn run_with(config: Config, store: CompositeStore, target: &str, prompt: &str) -> Result<()> {
+    let config = Arc::new(config);
+    let secrets: Arc<dyn routectl_auth::SecretStore> = Arc::new(store.clone());
     let mut router = Router::new(config.clone());
 
     // Run the shared startup-validation suite before building providers,
@@ -61,10 +71,12 @@ pub async fn run(config: Config, target: &str, prompt: &str) -> Result<()> {
         ..Default::default()
     };
 
-    let mut resp = router.complete(req).await?;
+    let answer = router.complete(req).await;
+    let saved = store.finish_renewals().await;
+    let mut resp = answer?;
     crate::ingress::join_text_kept_apart(&mut resp);
     print_response(&resp);
-    Ok(())
+    saved
 }
 
 /// Name on stderr the models of `target`'s chain that could not be built, so
@@ -171,3 +183,7 @@ fn print_answer(message: &Message) {
         println!("[refusal] {refusal}");
     }
 }
+
+#[cfg(test)]
+#[path = "test_unsaved_login_tests.rs"]
+mod unsaved_login_tests;

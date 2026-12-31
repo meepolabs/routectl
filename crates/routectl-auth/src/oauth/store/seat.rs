@@ -66,6 +66,7 @@ impl OAuthStore {
             };
         }
         token_scope::note_given(&seat, &token);
+        self.start_save(&seat);
         Ok(record)
     }
 

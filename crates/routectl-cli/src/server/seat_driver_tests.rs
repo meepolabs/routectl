@@ -124,6 +124,7 @@ impl Rig {
                 .await
                 .expect("open the scripted store"),
         );
+        store.keep_running();
         let mut config = routectl_router::parse_config(&rig_config_text()).expect("fixture parses");
         let usage_dir = isolate_usage_db(&mut config);
         let config = Arc::new(config);

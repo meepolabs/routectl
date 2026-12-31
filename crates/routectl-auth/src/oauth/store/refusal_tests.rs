@@ -372,7 +372,7 @@ async fn a_noted_refusal_shows_a_count_and_nothing_of_the_answer_or_the_login() 
     assert_eq!(
         format!("{tag:?}").split("data: ").nth(1),
         Some(
-            "Standing { trial: None, is_replaced: false, refusals: 1, unheard_refusal: None, is_successor_lost: false, is_rejected: false }, poisoned: false, .. })"
+            "Standing { trial: None, is_replaced: false, refusals: 1, unheard_refusal: None, is_rejected: false }, poisoned: false, .. })"
         )
     );
 }

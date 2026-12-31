@@ -39,7 +39,7 @@ impl Daemon {
             .to_string()
     }
 
-    async fn get(&self, route: &str) -> Value {
+    pub(super) async fn get(&self, route: &str) -> Value {
         let reply = reqwest::get(format!("{}{route}", self.base_url))
             .await
             .expect("the daemon answers");

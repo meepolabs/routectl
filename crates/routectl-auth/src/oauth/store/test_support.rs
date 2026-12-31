@@ -231,7 +231,8 @@ impl OAuthFlow for CountingFlow {
 }
 
 /// Build an `OAuthStore` whose refresh path goes through `flow`.
-/// Loads any existing credentials at `path` so callers can seed a
+/// It keeps running, as the one of `serve`. Loads any existing credentials at
+/// `path` so callers can seed a
 /// record via `write_record` before flipping the flow on.
 pub(super) async fn open_with_flow<P: Into<PathBuf>>(
     path: P,
@@ -255,7 +256,7 @@ pub(super) async fn open_with_flow_and_reload_gate<P: Into<PathBuf>>(
     // intentionally omitted. If a future test path leaks into a
     // real HTTP call, mirror the chain from `OAuthStore::open()`.
     let http = reqwest::Client::builder().build().unwrap();
-    OAuthStore {
+    let store = OAuthStore {
         inner: Arc::new(Inner {
             path,
             file: Arc::new(RwLock::new(TokenCache::new(cf))),
@@ -266,13 +267,16 @@ pub(super) async fn open_with_flow_and_reload_gate<P: Into<PathBuf>>(
             reload_gen: std::sync::atomic::AtomicU64::new(0),
             refresh_cooldowns: std::sync::Mutex::new(BTreeMap::new()),
             adopted_seats: std::sync::Mutex::default(),
+            unsaved: super::unsaved::UnsavedLogins::default(),
             refresh_flow: Some(flow),
             now_override: std::sync::atomic::AtomicU64::new(0),
             lock_wait_override_ms: std::sync::atomic::AtomicU64::new(0),
             requires_request_record: std::sync::atomic::AtomicBool::new(false),
             reload_read_gate,
         }),
-    }
+    };
+    store.keep_running();
+    store
 }
 
 // ---- probe_local ----

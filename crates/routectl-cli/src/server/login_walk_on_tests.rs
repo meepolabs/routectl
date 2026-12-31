@@ -44,6 +44,8 @@ enum Upstream {
     /// Rejects the token stored at the start and serves every later one.
     RejectsTheFirst,
     RejectsAll,
+    /// Rejects every token and names it as the cause.
+    RejectsAllByName,
     Fails(u16),
 }
 
@@ -53,6 +55,8 @@ enum Renewal {
     Answers(ScriptedRefresh),
     /// Issues a new token that cannot be written to the credentials file.
     IsNotSaved,
+    /// The same in a command, which ends before a later save.
+    IsNotSavedByACommand,
     /// Issues a new token. The first call is answered once it is let go.
     Hangs,
     /// Finally refuses the login. The first call is answered once it is let go.
@@ -69,7 +73,7 @@ fn passing_failures() -> [Renewal; 8] {
         Renewal::Answers(ScriptedRefresh::TokenEndpoint(403)),
         Renewal::Answers(ScriptedRefresh::TokenEndpoint(429)),
         Renewal::Answers(ScriptedRefresh::TokenEndpoint(503)),
-        Renewal::IsNotSaved,
+        Renewal::IsNotSavedByACommand,
     ]
 }
 
@@ -112,9 +116,10 @@ impl TokenEndpoint for World {
             expires_in: Some(3600),
         };
         match &self.renewal[login] {
-            Renewal::Answers(ScriptedRefresh::Mint(_)) | Renewal::IsNotSaved | Renewal::Hangs => {
-                minted()
-            }
+            Renewal::Answers(ScriptedRefresh::Mint(_))
+            | Renewal::IsNotSaved
+            | Renewal::IsNotSavedByACommand
+            | Renewal::Hangs => minted(),
             Renewal::Answers(answer) => answer.clone(),
             Renewal::HangsAndRefuses => ScriptedRefresh::RefreshExpired,
         }
@@ -174,6 +179,11 @@ async fn answer(
     match world.upstream[login] {
         Upstream::Fails(status) => return refusal(status, format!("{login} fails")),
         Upstream::RejectsAll => return refusal(401, format!("{login} is rejected")),
+        Upstream::RejectsAllByName => {
+            let body = json!({"type": "error", "error": {
+                "type": "authentication_error", "message": "OAuth access token is invalid."}});
+            return (StatusCode::UNAUTHORIZED, axum::Json(body)).into_response();
+        }
         Upstream::RejectsTheFirst if number == "0" => {
             return refusal(401, format!("{login} is rejected"));
         }
@@ -320,7 +330,8 @@ impl Rig {
         let dir = tempfile::tempdir().unwrap();
         let creds = dir.path().join("credentials.json");
         write_logins(&creds, 3600);
-        let is_unsaved = matches!(case.renewal_a, Renewal::IsNotSaved);
+        let is_command = matches!(case.renewal_a, Renewal::IsNotSavedByACommand);
+        let is_unsaved = is_command || matches!(case.renewal_a, Renewal::IsNotSaved);
         let world = Arc::new(World {
             upstream: BTreeMap::from([("a", case.a), ("b", case.b)]),
             renewal: BTreeMap::from([("a", case.renewal_a), ("b", case.renewal_b)]),
@@ -340,6 +351,9 @@ impl Rig {
         let store = OAuthStore::open_with_scripted_refresh_for_tests(&creds, Arc::new(flow))
             .await
             .unwrap();
+        if !is_command {
+            store.keep_running();
+        }
         let store = Arc::new(store);
         let mut config =
             routectl_router::parse_config(&config_text(&address, case.deadline)).unwrap();
@@ -538,7 +552,9 @@ async fn a_request_that_has_spent_its_token_call_goes_on_to_the_next_login() {
 }
 
 /// The chain names login a again on a second model. It is offered once more
-/// there, for no second token call, and its error is the last of three equals.
+/// there, for no second token call, and its error is the last of three equals. A
+/// command that renewed the login and could not save it does not send the
+/// spent login again.
 #[tokio::test]
 async fn a_chain_that_comes_back_to_the_login_makes_one_token_call_and_ends() {
     for surface in [Surface::Whole, Surface::Streamed] {
@@ -559,8 +575,61 @@ async fn a_chain_that_comes_back_to_the_login_makes_one_token_call_and_ends() {
                 matches!(answer, Err(Error::StoredLogin(_))),
                 "{case}: {answer:?}"
             );
-            assert_eq!(rig.sent(), ["a-0", "b-0", "a-0"], "{case}");
+            let sent: &[&str] = match failure {
+                Renewal::IsNotSavedByACommand => &["a-0", "b-0"],
+                _ => &["a-0", "b-0", "a-0"],
+            };
+            assert_eq!(rig.sent(), sent, "{case}");
             assert_eq!(rig.calls(), [1, 0], "{case}");
+        }
+    }
+}
+
+/// The gateway goes on with a renewed login that it could not save as with one
+/// that it could: the new token goes out, and one that is rejected as well
+/// costs no second token call, in this request or the next. Only a rejection
+/// that names the token pauses the login.
+#[tokio::test]
+async fn a_chain_walks_an_unsaved_login_as_a_saved_one() {
+    let rows = [
+        (Upstream::RejectsTheFirst, true, false),
+        (Upstream::RejectsAll, false, false),
+        (Upstream::RejectsAllByName, false, true),
+    ];
+    for surface in [Surface::Whole, Surface::Streamed] {
+        for (a, is_served, is_paused) in rows {
+            let mut walks = Vec::new();
+            for renewal in [
+                Renewal::Answers(ScriptedRefresh::Mint(String::new())),
+                Renewal::IsNotSaved,
+            ] {
+                // Arrange
+                let rig = Rig::new(Case {
+                    a,
+                    b: Upstream::Fails(503),
+                    ..Case::rejected(renewal)
+                })
+                .await;
+
+                // Act
+                let mut walk = Vec::new();
+                for _ in 0..2 {
+                    let answer = rig.send("back", surface).await;
+                    let answer = answer.map_err(|err| err.to_string());
+                    walk.push((answer, rig.sent(), rig.calls(), rig.state_of_a()));
+                }
+                walks.push(walk);
+            }
+
+            // Assert
+            let case = format!("{surface:?} {a:?}");
+            assert_eq!(walks[0], walks[1], "{case}");
+            for (answer, sent, calls, state) in &walks[1] {
+                assert_eq!(sent[..2], ["a-0", "a-1"], "{case}");
+                assert_eq!(answer.is_ok(), is_served, "{case}: {answer:?}");
+                assert_eq!(*calls, [1, 0], "{case}");
+                assert_eq!(*state, (false, is_paused), "{case}");
+            }
         }
     }
 }
@@ -741,31 +810,44 @@ async fn a_probe_that_hears_the_refusal_of_its_own_call_leaves_none() {
     }
 }
 
-/// The renewed login could not be saved, and the request goes on. The log names
-/// the cause without the file's path, which holds the home directory.
+/// The renewed login could not be saved, and the request goes on: with the
+/// next login in a command, with the renewed login in the gateway. The log says
+/// so without the file's path, which holds the home directory.
 #[tokio::test]
-async fn the_walk_on_line_of_a_failed_save_holds_no_path() {
+async fn the_log_of_a_failed_save_holds_no_path() {
+    let kept = "renewed login could not be saved; it is used from memory and saved once \
+                credentials.json can be written";
+    let dropped = "renewed login could not be saved; its new token is dropped";
+    let walks_on = r#"StoredLogin("the renewed login could not be saved")"#;
     for surface in SURFACES {
-        // Arrange
-        let mints = Renewal::Answers(ScriptedRefresh::Mint(String::new()));
-        let rig = Rig::new(Case::rejected(mints)).await;
-        std::fs::write(&rig.world.creds, "{").unwrap();
+        for (renewal, warning, walk_on) in [
+            (Renewal::IsNotSaved, kept, None),
+            (Renewal::IsNotSavedByACommand, dropped, Some(walks_on)),
+        ] {
+            // Arrange: the error of a damaged file names its path.
+            let case = format!("{surface:?} {renewal:?}");
+            let rig = Rig::new(Case::rejected(renewal)).await;
+            let lock = rig.world.creds.with_file_name("credentials.json.lock");
+            std::fs::remove_dir(lock).unwrap();
+            std::fs::write(&rig.world.creds, "{").unwrap();
 
-        // Act
-        let request = Box::pin(rig.send("pooled", surface));
-        let (answer, events) = routectl_testkit::with_capture(request).await;
+            // Act
+            let request = Box::pin(rig.send("pooled", surface));
+            let (answer, events) = routectl_testkit::with_capture(request).await;
 
-        // Assert
-        assert!(answer.is_ok(), "{surface:?}: {answer:?}");
-        let lines: Vec<_> = events
-            .iter()
-            .filter(|event| event.message == "fallback to next")
-            .map(|event| event.field("error"))
-            .collect();
-        let error = r#"StoredLogin("the renewed login could not be saved")"#;
-        assert_eq!(lines, [Some(error)], "{surface:?}");
-        let folder = rig.world.creds.parent().unwrap().display().to_string();
-        assert!(!format!("{events:?}").contains(&folder), "{surface:?}");
+            // Assert
+            assert!(answer.is_ok(), "{case}: {answer:?}");
+            let warnings = events.iter().filter(|event| event.message == warning);
+            assert_eq!(warnings.count(), 1, "{case}");
+            let lines: Vec<_> = events
+                .iter()
+                .filter(|event| event.message == "fallback to next")
+                .map(|event| event.field("error"))
+                .collect();
+            assert_eq!(lines, Vec::from_iter(walk_on.map(Some)), "{case}");
+            let folder = rig.world.creds.parent().unwrap().display().to_string();
+            assert!(!format!("{events:?}").contains(&folder), "{case}");
+        }
     }
 }
 

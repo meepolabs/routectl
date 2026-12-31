@@ -3,7 +3,8 @@
 
 use super::*;
 use crate::RenewalFailureReason::{
-    self, CredentialsDamaged, CredentialsLocked, Network, NotSaved, Refused, TokenEndpoint,
+    self, CredentialsDamaged, CredentialsLocked, CredentialsUnreadable, Network, NotSaved, Refused,
+    TokenEndpoint,
 };
 use crate::oauth::token_scope::{mark_probe, mark_token_served};
 
@@ -22,7 +23,7 @@ impl Rig {
             .map(|failure| failure.reason)
     }
 
-    fn since_ms(&self) -> Option<i64> {
+    pub(super) fn since_ms(&self) -> Option<i64> {
         self.store
             .renewal_failures()
             .get(SEAT)
@@ -43,7 +44,7 @@ impl Rig {
     }
 
     /// A request whose token is rejected, and which asks for a new one.
-    async fn rejected(&self) {
+    pub(super) async fn rejected(&self) {
         per_request(async {
             self.store.get(&anthropic_ref()).await.unwrap();
             let _ = self.store.on_auth_failure(&anthropic_ref()).await;
@@ -52,7 +53,7 @@ impl Rig {
     }
 
     /// Wait until token call number `call` has begun.
-    async fn until_token_call(&self, call: u32) {
+    pub(super) async fn until_token_call(&self, call: u32) {
         let begun = async {
             while self.flow.post_count() < call {
                 tokio::time::sleep(Duration::from_millis(1)).await;
@@ -62,7 +63,7 @@ impl Rig {
         begun.unwrap_or_else(|_| panic!("token call {call} did not begin"));
     }
 
-    async fn served(&self) {
+    pub(super) async fn served(&self) {
         per_request(async {
             self.store.get(&anthropic_ref()).await.unwrap();
             mark_token_served(SEAT);
@@ -290,10 +291,10 @@ async fn a_failed_call_is_known_for_a_login_stored_meanwhile_only_when_it_pauses
 }
 
 /// The token was rejected with an hour to go. It is a failing login until an
-/// upstream takes that token after all, unless its new token was lost: the
-/// refresh token may be spent, which another one ends.
+/// upstream takes that token after all, unless it was renewed and is not saved:
+/// that lasts until the login is saved or another one is stored.
 #[tokio::test]
-async fn a_failure_after_a_rejection_ends_once_the_token_serves_unless_the_new_one_was_lost() {
+async fn a_failure_after_a_rejection_ends_once_the_token_serves_unless_it_is_not_saved() {
     let mints = ScriptedRefresh::Mint(MINTED.into());
     let rows = [
         ("no connection", ScriptedRefresh::Transient, Network, None),
@@ -326,39 +327,11 @@ async fn a_failure_after_a_rejection_ends_once_the_token_serves_unless_the_new_o
     }
 }
 
-/// The new token is lost and the stored one goes on serving, without another
-/// call before its last seconds.
-#[tokio::test]
-async fn a_failed_save_is_known_for_as_long_as_the_stored_token_is_used() {
-    // Arrange
-    let mints = ScriptedRefresh::Mint(MINTED.into());
-    let rig = Rig::new(login(STORED, MINUTES_LEFT), mints).await;
-    rig.break_saves();
-
-    // Act
-    rig.token().await.unwrap();
-    let at_once = (rig.failure(), rig.since_ms());
-    rig.repair_saves();
-    rig.store.set_cooldown_clock_for_tests(START + 60);
-    rig.served().await;
-    let _ = rig.store.refresh_if_due(SEAT, None).await;
-    let later = (rig.failure(), rig.since_ms());
-    let calls = rig.flow.post_count();
-    rig.store_elsewhere(login(NEW_LOGIN, 3600)).await;
-
-    // Assert
-    assert_eq!(at_once.0, Some(NotSaved));
-    assert_eq!(later, at_once);
-    assert_eq!(calls, 1);
-    assert_eq!(rig.failure(), None);
-}
-
-/// A file that cannot be parsed is not cured by making it writable. One that
-/// is not read at all, here for its permissions, is told apart from neither a
-/// full disk nor a read-only folder.
+/// Making the file writable cures neither one that cannot be parsed nor one
+/// that is refused for its permissions, whatever it holds.
 #[cfg(unix)]
 #[tokio::test]
-async fn a_failed_save_names_a_damaged_file_apart_from_one_that_cannot_be_written() {
+async fn a_failed_save_names_a_damaged_or_unreadable_file_apart_from_one_that_cannot_be_written() {
     use std::os::unix::fs::PermissionsExt;
     let rows = [
         ("damaged", "not json", 0o600, CredentialsDamaged),
@@ -368,7 +341,7 @@ async fn a_failed_save_names_a_damaged_file_apart_from_one_that_cannot_be_writte
             0o600,
             CredentialsDamaged,
         ),
-        ("open to others", "not json", 0o644, NotSaved),
+        ("open to others", "not json", 0o644, CredentialsUnreadable),
     ];
     for (name, text, mode, reason) in rows {
         // Arrange
@@ -381,7 +354,7 @@ async fn a_failed_save_names_a_damaged_file_apart_from_one_that_cannot_be_writte
         let sent = rig.token().await;
 
         // Assert
-        assert_eq!(sent.ok().as_deref(), Some(STORED), "{name}");
+        assert_eq!(sent.ok().as_deref(), Some(MINTED), "{name}");
         assert_eq!(rig.failure(), Some(reason), "{name}");
     }
 }

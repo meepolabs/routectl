@@ -389,9 +389,9 @@ async fn an_unreadable_file_does_not_keep_a_rejected_login_from_being_asked_for(
     })
     .await;
 
-    // Assert: the call is made as before; its result cannot be saved.
+    // Assert: the call is made as before; its result is used from memory.
     assert_eq!(fixture.calls(), 1);
-    assert!(recovery.is_err());
+    assert_eq!(recovery.ok(), Some(Renewed));
 }
 
 /// A write that leaves the access token as it is leaves the refresh cooldown

@@ -11,9 +11,9 @@ use std::sync::Arc;
 
 use arc_swap::ArcSwap;
 use axum::Router as AxumRouter;
-use routectl_auth::{MemoryStore, SecretRef, SecretRefProblem, SecretStore};
+use routectl_auth::{MemoryStore, OAuthStore, SecretRef, SecretRefProblem, SecretStore};
 use routectl_core::{Error, Result};
-use routectl_router::{ActivationState, Config};
+use routectl_router::{ActivationState, Config, Router};
 use routectl_usage::{
     CHANNEL_CAPACITY, OpenError, QueueAtDeadline, ShutdownOutcome, UsageDb, UsageHandle,
     UsageWriter,
@@ -309,35 +309,21 @@ async fn serve_inner(
             #[cfg(not(test))]
             let composite = CompositeStore::open_default().await?;
             let oauth_store = composite.oauth_store();
+            if let Some(store) = &oauth_store {
+                store.keep_running();
+            }
             let secrets: Arc<dyn SecretStore> = Arc::new(composite);
             (secrets, oauth_store)
         }
     };
 
-    // An injected Router replaces the BUILD only. Everything downstream -- the
-    // warms, the writer, the layer stack, the listener, the reload wiring -- runs
-    // exactly as it does in production, which is what makes a test over it a test of
-    // the assembled daemon rather than of a harness.
-    #[cfg(test)]
-    let router = match injected_router {
-        Some(injected) => injected,
-        None => build_router_from_config(config.clone(), secrets.clone()).await?,
-    };
-    #[cfg(not(test))]
-    let router = {
-        let _ = _seams;
-        build_router_from_config(config.clone(), secrets.clone()).await?
-    };
-    let router = router.with_wire_check_sample_one_in(wire_check.sample_one_in);
-    log_advisory_warnings(&config);
-    router.log_unusable_seats();
-
-    // Both security refuses below run BEFORE the ledger-reading warms and
-    // before the usage writer starts, so a boot that is going to be refused
-    // never opens the ledger, never migrates it, and never enqueues a boot
-    // tombstone into it. Neither refusal reads anything the warms produce:
-    // one turns on the bound address, the other on the bound address plus the
-    // resolved listener tokens.
+    // Both security refuses below run BEFORE the router build, which can renew
+    // a stored login, and before the ledger-reading warms and the usage writer,
+    // so a boot that is going to be refused spends no refresh token, never
+    // opens the ledger, never migrates it, and never enqueues a boot tombstone
+    // into it. Neither refusal reads anything those produce: one turns on the
+    // bound address, the other on the bound address plus the resolved listener
+    // tokens.
     let bound = listener
         .local_addr()
         .map_err(|e| Error::Internal(format!("local_addr: {e}")))?;
@@ -376,6 +362,24 @@ async fn serve_inner(
              configure listener auth before exposing routectl on a non-loopback address"
         )));
     }
+
+    // An injected Router replaces the BUILD only. Everything downstream -- the
+    // warms, the writer, the layer stack, the listener, the reload wiring -- runs
+    // exactly as it does in production, which is what makes a test over it a test of
+    // the assembled daemon rather than of a harness.
+    #[cfg(test)]
+    let router = match injected_router {
+        Some(injected) => injected,
+        None => build_first_router(&config, &secrets, oauth_store.as_deref()).await?,
+    };
+    #[cfg(not(test))]
+    let router = {
+        let _ = _seams;
+        build_first_router(&config, &secrets, oauth_store.as_deref()).await?
+    };
+    let router = router.with_wire_check_sample_one_in(wire_check.sample_one_in);
+    log_advisory_warnings(&config);
+    router.log_unusable_seats();
 
     // The one writable open of this start, which also upgrades the schema. It can
     // wait a minute for another process and then copy and rebuild for longer, so
@@ -640,6 +644,7 @@ async fn serve_inner(
         None => None,
     };
 
+    let saved_at_the_end = oauth_store.clone();
     #[cfg(test)]
     if let Some(before_watch) = before_watch {
         before_watch();
@@ -725,6 +730,11 @@ async fn serve_inner(
     await_reload_tasks(reload_handles).await;
     drop(router_swap);
 
+    // After the background check, whose save would otherwise compete with it.
+    if let Some(store) = saved_at_the_end {
+        store.save_before_exit().await;
+    }
+
     // Purge settlements are awaited HERE: after the server stopped accepting (so
     // no new ones start) and BEFORE the writer drains (because each in-flight
     // settlement is waiting on a commit that needs the writer alive). Draining
@@ -757,6 +767,20 @@ async fn serve_inner(
     drain_usage_writer(usage_writer).await;
 
     serve_result
+}
+
+/// The router the daemon starts with. A build that fails ends the start, and
+/// can have renewed a login by then.
+async fn build_first_router(
+    config: &Arc<Config>,
+    secrets: &Arc<dyn SecretStore>,
+    store: Option<&OAuthStore>,
+) -> Result<Router> {
+    let built = build_router_from_config(config.clone(), secrets.clone()).await;
+    if let (Err(_), Some(store)) = (&built, store) {
+        store.save_before_exit().await;
+    }
+    built
 }
 
 /// Build and spawn the MITM front-proxy listener from the operator's

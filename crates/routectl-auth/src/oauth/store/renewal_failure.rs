@@ -27,6 +27,9 @@ pub enum RenewalFailureReason {
     /// The renewed login could not be saved, because the credentials file does
     /// not parse or has another schema version.
     CredentialsDamaged,
+    /// The renewed login could not be saved, because the credentials file may
+    /// not be read, or other users can read it.
+    CredentialsUnreadable,
 }
 
 impl RenewalFailureReason {
@@ -45,6 +48,7 @@ impl RenewalFailureReason {
             | OAuthError::StateMismatch(_)
             | OAuthError::Locked
             | OAuthError::LoginNotSaved(_)
+            | OAuthError::RenewalNotSaved
             | OAuthError::Io(_)
             | OAuthError::NotPermitted(_)
             | OAuthError::Internal(_) => Self::TokenEndpoint,
@@ -57,10 +61,10 @@ impl RenewalFailureReason {
             OAuthError::CorruptedFile { .. } | OAuthError::SchemaMismatch { .. } => {
                 Self::CredentialsDamaged
             }
+            OAuthError::Locked => Self::CredentialsLocked,
+            OAuthError::NotPermitted(_) => Self::CredentialsUnreadable,
             OAuthError::Io(_)
-            | OAuthError::NotPermitted(_)
             | OAuthError::Internal(_)
-            | OAuthError::Locked
             | OAuthError::Degraded(_)
             | OAuthError::NotLoggedIn(_)
             | OAuthError::UnknownProvider(_)
@@ -69,6 +73,7 @@ impl RenewalFailureReason {
             | OAuthError::TokenEndpoint(_)
             | OAuthError::RefreshExpired(_)
             | OAuthError::LoginNotSaved(_)
+            | OAuthError::RenewalNotSaved
             | OAuthError::Network(_) => Self::NotSaved,
         }
     }
@@ -83,6 +88,7 @@ impl RenewalFailureReason {
             Self::CredentialsLocked => "credentials_locked",
             Self::NotSaved => "credentials_file",
             Self::CredentialsDamaged => "credentials_damaged",
+            Self::CredentialsUnreadable => "credentials_unreadable",
         }
     }
 }
@@ -110,11 +116,9 @@ pub(super) struct FailedRenewal {
 impl FailedRenewal {
     /// Whether the login still fails to renew. A token that was not due was
     /// renewed because an upstream rejected it, and that is over once it
-    /// serves, unless its successor was lost: then the refresh token beside it
-    /// may be spent.
+    /// serves.
     fn holds(&self) -> bool {
-        !self.is_over
-            && (self.was_due || self.token.is_rejected() || self.token.is_successor_lost())
+        !self.is_over && (self.was_due || self.token.is_rejected())
     }
 }
 
@@ -145,19 +149,22 @@ impl SeatRefresh {
         }
     }
 
-    /// Note that the renewal of `login` failed. The run of failures goes on
-    /// from the one before, or began when its new token started to wait for
-    /// the credentials file.
-    pub(super) fn note_failure(&self, (record, token): &Login, reason: RenewalFailureReason) {
+    /// When a failure of now began: with the run of failures it goes on from,
+    /// or when a new token started to wait for the credentials file.
+    pub(super) fn failing_since_ms(&self) -> i64 {
         let waits_since = self.waiting_save.borrow().as_ref().map(|w| w.since_ms);
-        let mut failure = self.failure();
-        let since_ms = failure
+        self.failure()
             .as_ref()
             .filter(|failed| failed.holds())
             .map(|failed| failed.failure.since_ms)
             .or(waits_since)
-            .unwrap_or_else(epoch_ms_now);
-        *failure = Some(FailedRenewal {
+            .unwrap_or_else(epoch_ms_now)
+    }
+
+    /// Note that the renewal of `login` failed.
+    pub(super) fn note_failure(&self, (record, token): &Login, reason: RenewalFailureReason) {
+        let since_ms = self.failing_since_ms();
+        *self.failure() = Some(FailedRenewal {
             failure: RenewalFailure { since_ms, reason },
             token: token.clone(),
             was_due: record.is_due(unix_now()),
@@ -184,8 +191,10 @@ impl SeatRefresh {
 }
 
 impl OAuthStore {
-    /// Every login whose renewal fails at present, by seat key. Waits for no
-    /// token call, no write of the credentials file and no reader of it.
+    /// Every login whose renewal fails at present or whose renewed login is not
+    /// saved, by seat key. A refused refresh token comes first, because no save
+    /// cures it. Waits for no token call, no write of the credentials file and
+    /// no reader of it.
     #[must_use]
     pub fn renewal_failures(&self) -> BTreeMap<String, RenewalFailure> {
         let seats: Vec<(String, Arc<SeatRefresh>)> = self
@@ -196,10 +205,16 @@ impl OAuthStore {
             .iter()
             .map(|(seat, refresh)| (seat.clone(), refresh.clone()))
             .collect();
-        seats
-            .into_iter()
-            .filter_map(|(seat, refresh)| Some((seat, refresh.current_failure()?)))
-            .collect()
+        let mut failures = self.inner.unsaved.failures();
+        for (seat, refresh) in seats {
+            if let Some(failure) = refresh.current_failure()
+                && (failure.reason == RenewalFailureReason::Refused
+                    || !failures.contains_key(&seat))
+            {
+                failures.insert(seat, failure);
+            }
+        }
+        failures
     }
 
     pub(super) fn forget_renewal_failure(&self, seat: &str) {

@@ -60,6 +60,7 @@ impl Rig {
                 .await
                 .expect("open the scripted credentials store"),
         );
+        oauth.keep_running();
         let secrets: Arc<dyn SecretStore> = Arc::new(CompositeStore::with_oauth(
             MemoryStore::new(),
             (*oauth).clone(),
@@ -850,6 +851,7 @@ async fn a_build_waits_one_attempt_for_a_login_that_cannot_be_saved() {
                 .await
                 .expect("open the scripted store"),
             );
+            oauth.keep_running();
             oauth.set_lock_wait_for_tests(ATTEMPT);
             let lock = std::fs::File::create(creds.with_file_name("credentials.json.lock"))
                 .expect("the lock file");
@@ -962,6 +964,7 @@ impl LockedStart {
                 .await
                 .expect("open the scripted store"),
         );
+        oauth.keep_running();
         oauth.set_cooldown_clock_for_tests(1_000);
         oauth.set_lock_wait_for_tests(Duration::from_millis(300));
         let lock = std::fs::File::create(creds.with_file_name("credentials.json.lock"))

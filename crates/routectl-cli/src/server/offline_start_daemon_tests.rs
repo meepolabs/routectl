@@ -331,7 +331,8 @@ impl Daemon {
         })
     }
 
-    async fn stop(self) {
+    /// Stop the daemon and return the folder of its credentials file.
+    async fn stop(self) -> tempfile::TempDir {
         // It holds a usage handle, for which the stop would wait.
         drop(self.router);
         self.stop.send(()).expect("the daemon holds the trigger");
@@ -340,6 +341,7 @@ impl Daemon {
             .expect("the daemon stops")
             .expect("the daemon does not panic")
             .expect("the daemon stops cleanly");
+        self._dir
     }
 }
 

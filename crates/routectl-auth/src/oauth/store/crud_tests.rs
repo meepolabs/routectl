@@ -131,6 +131,7 @@ async fn write_record_failure_does_not_corrupt_memory_cache() {
             reload_gen: std::sync::atomic::AtomicU64::new(0),
             refresh_cooldowns: std::sync::Mutex::new(BTreeMap::new()),
             adopted_seats: std::sync::Mutex::default(),
+            unsaved: Default::default(),
             refresh_flow: None,
             now_override: std::sync::atomic::AtomicU64::new(0),
             lock_wait_override_ms: std::sync::atomic::AtomicU64::new(0),

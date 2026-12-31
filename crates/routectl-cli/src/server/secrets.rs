@@ -85,7 +85,7 @@ impl CompositeStore {
 
     /// Build a CompositeStore from an already-constructed memory store
     /// + OAuth store. The common construction path.
-    pub(super) const fn with_oauth(fallback: MemoryStore, oauth: OAuthStore) -> Self {
+    pub(crate) const fn with_oauth(fallback: MemoryStore, oauth: OAuthStore) -> Self {
         Self {
             oauth: Some(oauth),
             fallback,
@@ -109,6 +109,15 @@ impl CompositeStore {
     /// because neither `HOME` nor `XDG_CONFIG_HOME` was set.
     pub const fn oauth(&self) -> Option<&OAuthStore> {
         self.oauth.as_ref()
+    }
+
+    /// [`OAuthStore::finish_renewals`] for a command that may have renewed a
+    /// login.
+    pub async fn finish_renewals(&self) -> Result<()> {
+        match &self.oauth {
+            Some(oauth) => oauth.finish_renewals().await.map_err(Into::into),
+            None => Ok(()),
+        }
     }
 
     /// Owned `Arc<OAuthStore>` handle for the inner OAuth store, if
