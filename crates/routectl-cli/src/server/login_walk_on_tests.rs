@@ -28,11 +28,14 @@ use super::router_build::build_router_from_config;
 use super::test_support::isolate_usage_db;
 
 /// How long a test that hangs goes on.
-const WAIT: Duration = Duration::from_mins(2);
+const WAIT: Duration = Duration::from_mins(1);
 /// The attempt deadline of the tests that let it pass. They run on tokio's
 /// paused clock, which [`hold_clock`] keeps from moving by itself, so a slow
 /// machine does not use the deadline up.
 const DEADLINE: Duration = Duration::from_millis(300);
+
+/// How many times [`pause`] waits for a request that should not come.
+const EARLY_PAUSES: usize = 25;
 
 /// What the upstream answers the tokens of one login.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -140,11 +143,11 @@ async fn pause() {
 /// Keep tokio's paused clock where it is until the sender is dropped. Tokio
 /// takes a runtime that only waits for a socket as idle and would move the
 /// clock to the next timer, past an answer already on its way; it never does
-/// while a blocking task runs. A test that hangs gets its clock back after a
-/// while, and its own timeout then ends it.
+/// while a blocking task runs. A test that hangs gets its clock back after
+/// [`WAIT`], and the timeout of its request then ends it.
 fn hold_clock() -> mpsc::Sender<()> {
     let (hold, released) = mpsc::channel::<()>();
-    tokio::task::spawn_blocking(move || released.recv_timeout(WAIT * 2));
+    tokio::task::spawn_blocking(move || released.recv_timeout(WAIT));
     hold
 }
 
@@ -384,14 +387,19 @@ impl Rig {
             "model": model, "max_tokens": max_tokens,
             "messages": [{"role": "user", "content": "hi"}]}))
         .unwrap();
-        match surface {
-            Surface::Whole => self.router.complete(request).await.map(drop),
-            Surface::Count => self.router.count_tokens(request).await.map(drop),
-            Surface::Streamed => {
-                let chunks = self.router.stream(request).await?;
-                chunks.try_for_each(|_| async { Ok(()) }).await
+        let answer = async {
+            match surface {
+                Surface::Whole => self.router.complete(request).await.map(drop),
+                Surface::Count => self.router.count_tokens(request).await.map(drop),
+                Surface::Streamed => {
+                    let chunks = self.router.stream(request).await?;
+                    chunks.try_for_each(|_| async { Ok(()) }).await
+                }
             }
-        }
+        };
+        tokio::time::timeout(WAIT, Box::pin(answer))
+            .await
+            .expect("the request ends")
     }
 
     async fn await_token_call(&self) {
@@ -597,7 +605,7 @@ async fn a_hanging_renewal_is_left_at_the_deadline_and_finished_for_the_next_req
         let rig = Rig::new(Case::left_waiting(Renewal::Hangs)).await;
 
         // Act
-        let request = tokio::time::timeout(WAIT, rig.send("pooled", surface));
+        let request = rig.send("pooled", surface);
         let (left, ()) = tokio::join!(request, rig.pass_deadline());
         let untouched = rig.is_untouched();
         rig.world.let_go.notify_one();
@@ -605,7 +613,7 @@ async fn a_hanging_renewal_is_left_at_the_deadline_and_finished_for_the_next_req
         let next = rig.send("pooled", surface).await;
 
         // Assert
-        assert!(matches!(left, Ok(Ok(()))), "{surface:?}: {left:?}");
+        assert!(left.is_ok(), "{surface:?}: {left:?}");
         assert!(next.is_ok(), "{surface:?}: {next:?}");
         assert!(untouched, "{surface:?}");
         assert_eq!(rig.sent(), ["a-0", "b-0", "a-1"], "{surface:?}");
@@ -775,11 +783,11 @@ async fn a_renewal_that_ends_during_the_walk_serves_when_the_chain_comes_back() 
         rig.world.b_lets_go.store(true, Ordering::SeqCst);
 
         // Act
-        let request = tokio::time::timeout(WAIT, rig.send("back", surface));
+        let request = rig.send("back", surface);
         let (answer, ()) = tokio::join!(request, rig.pass_deadline());
 
         // Assert
-        assert!(matches!(answer, Ok(Ok(()))), "{surface:?}: {answer:?}");
+        assert!(answer.is_ok(), "{surface:?}: {answer:?}");
         assert_eq!(rig.sent(), ["a-0", "b-0", "a-1"], "{surface:?}");
         assert_eq!(rig.calls(), [1, 0], "{surface:?}");
     }
@@ -804,14 +812,14 @@ async fn a_login_that_waits_for_the_locked_file_leaves_the_request_to_the_next_a
             lock.lock().unwrap();
 
             // Act
-            let request = tokio::time::timeout(WAIT, rig.send("pooled", surface));
+            let request = rig.send("pooled", surface);
             let deadline = async {
                 let last = Duration::from_millis(1);
                 rig.await_token_call().await;
                 tokio::time::advance(DEADLINE.saturating_sub(last)).await;
-                // Far more turns than the way to login b takes.
-                for _ in 0..1000 {
-                    tokio::task::yield_now().await;
+                // Real time for a request to login b that is on its way too early.
+                for _ in 0..EARLY_PAUSES {
+                    pause().await;
                 }
                 let early = rig.sent();
                 tokio::time::advance(last).await;
@@ -826,7 +834,7 @@ async fn a_login_that_waits_for_the_locked_file_leaves_the_request_to_the_next_a
             // Assert
             let case = format!("{surface:?}, {left_a} s left");
             assert!(!early.contains(&"b-0".to_string()), "{case}: {early:?}");
-            assert!(matches!(left, Ok(Ok(()))), "{case}: {left:?}");
+            assert!(left.is_ok(), "{case}: {left:?}");
             assert!(untouched, "{case}");
             assert!(next.is_ok(), "{case}: {next:?}");
             assert_eq!(rig.sent(), sent, "{case}");
