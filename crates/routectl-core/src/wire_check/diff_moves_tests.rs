@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-use super::{DiffOutcome, MAX_DIFF_DEPTH, Walker, diff};
+use super::{DiffOutcome, MAX_DIFF_DEPTH, MAX_DIFF_NODES, Walker, diff};
 use crate::wire_check::edits::{DeclaredEdit, EditKind, EditSite, PathClass};
 use crate::wire_check::lane::LaneClass;
 use crate::wire_check::path::WirePath;
@@ -70,7 +70,9 @@ fn sort_edits() -> Vec<DeclaredEdit> {
 }
 
 /// A row name, the change made to the sent tools, and what is reported.
-type Planted = (&'static str, fn(&mut Vec<Value>), &'static [&'static str]);
+type Planted = (&'static str, Plant, &'static [&'static str]);
+
+type Plant = fn(&mut Vec<Value>);
 
 #[test]
 fn a_difference_beside_declared_moves_is_reported_once_at_its_own_element() {
@@ -283,8 +285,10 @@ fn reversed(count: usize) -> (Value, Value, Vec<DeclaredEdit>) {
     (body(input.collect()), body(output.collect()), edits)
 }
 
+/// Every element is charged before the array is put in order, and every edit
+/// when the register is indexed, so the order itself costs nothing more.
 #[test]
-fn each_move_and_each_moved_element_is_charged_to_the_node_budget() {
+fn putting_an_array_in_order_costs_no_more_than_its_elements_and_edits() {
     let count = 1_000;
     let numbers: Vec<usize> = (0..count).collect();
     let input = json!({"tools": numbers});
@@ -297,9 +301,207 @@ fn each_move_and_each_moved_element_is_charged_to_the_node_budget() {
 
     assert!(!walker.truncated);
     assert!(walker.findings.is_empty());
-    // The root and the list, the elements of both arrays, the moves, and one
-    // comparison per element.
-    assert_eq!(walker.visited - indexed, 2 + 2 * count + count + count);
+    assert_eq!(indexed, count);
+    // The root and the list, the elements of both arrays, and one comparison
+    // per element.
+    assert_eq!(walker.visited - indexed, 2 + 2 * count + count);
+}
+
+/// The changed element is met from both ends of the list and again by the walk
+/// between them, and compared once.
+#[test]
+fn a_changed_element_of_an_ordered_array_is_compared_once() {
+    let input = json!({"tools": ["a", "b", "c"]});
+    let output = json!({"tools": ["c", "other", "a"]});
+    let edits = [moved(0, 2), moved(2, 0)];
+    let mut walker = Walker::new(&edits);
+    let indexed = walker.visited;
+
+    walker.compare(&input, &output, &WirePath::root(), 0);
+
+    // The root and the list, six elements, three comparisons, one finding, and
+    // a fingerprint of the changed element on each side.
+    assert_eq!(walker.visited - indexed, 2 + 6 + 3 + 1 + 2);
+    assert_eq!(found(&walker.finish()), ["changed /tools/1"]);
+}
+
+type Declare = fn(usize) -> DeclaredEdit;
+
+/// Moves that put nothing in order leave the whole budget to the rest of the
+/// body: this list and its moves alone use all but a few nodes of it.
+#[test]
+fn moves_that_are_no_reordering_leave_a_later_change_within_the_budget() {
+    let count = MAX_DIFF_NODES / 6 - 1;
+    let input = json!({"tools": (0..count).collect::<Vec<_>>(), "z": 0});
+    let output = json!({"tools": (1..count).chain([0]).collect::<Vec<_>>(), "z": 1});
+    let rows: [(&str, Declare); 2] = [
+        ("no destinations", moved_somewhere),
+        ("one place for all", |from| moved(from, 0)),
+    ];
+    for (name, declare) in rows {
+        let edits: Vec<DeclaredEdit> = (0..count).map(declare).collect();
+
+        let outcome = fidelity(&input, &output, &edits);
+
+        assert_eq!(found(&outcome), ["changed /z"], "row {name}");
+        assert!(!outcome.truncated, "row {name}");
+    }
+}
+
+/// The outcome when `left` nodes of the budget remain for the bodies.
+fn within(left: usize, input: &Value, output: &Value, edits: &[DeclaredEdit]) -> DiffOutcome {
+    let mut walker = Walker::new(edits);
+    walker.visited = MAX_DIFF_NODES - left;
+    walker.compare(input, output, &WirePath::root(), 0);
+    walker.pair_relocations();
+    walker.finish()
+}
+
+/// The outcome at every budget up to the first that lets the check finish.
+fn at_every_budget(input: &Value, output: &Value, edits: &[DeclaredEdit]) -> Vec<DiffOutcome> {
+    let mut outcomes = Vec::new();
+    while outcomes.last().is_none_or(|o: &DiffOutcome| o.truncated) {
+        outcomes.push(within(outcomes.len(), input, output, edits));
+    }
+    outcomes
+}
+
+fn without_destinations(edits: &[DeclaredEdit]) -> Vec<DeclaredEdit> {
+    let plain = |e: &DeclaredEdit| declared(e.path().to_string(), e.kind());
+    edits.iter().map(plain).collect()
+}
+
+/// The budget that finishes the check of the unchanged body, and one node to
+/// record a finding, are enough to name a change. A finding made with some
+/// budget is there with every larger one.
+#[test]
+fn a_change_in_a_moved_element_is_named_by_every_budget_that_reaches_it() {
+    let unchanged = at_every_budget(&client(), &body(sent()), &sort_edits()).len() - 1;
+    let rows: [Planted; 4] = [
+        (
+            "one change",
+            |t| t[0]["description"] = json!("other"),
+            &["changed /tools/2/description"],
+        ),
+        (
+            "the last member",
+            |t| t[2]["strict"] = json!(true),
+            &["added /tools/0/strict"],
+        ),
+        (
+            "both ends",
+            |t| {
+                t[0]["description"] = json!("other");
+                t[3]["description"] = json!("another");
+            },
+            &[
+                "changed /tools/2/description",
+                "changed /tools/3/description",
+            ],
+        ),
+        (
+            "every element",
+            |t| t.iter_mut().for_each(|t| t["description"] = json!("other")),
+            &[
+                "changed /tools/2/description",
+                "changed /tools/1/description",
+                "changed /tools/0/description",
+                "changed /tools/3/description",
+            ],
+        ),
+    ];
+    for (name, plant, expected) in rows {
+        let mut tools = sent();
+        plant(&mut tools);
+
+        let outcomes = at_every_budget(&client(), &body(tools), &sort_edits());
+
+        let mut known: Vec<String> = Vec::new();
+        for (left, outcome) in outcomes.iter().enumerate() {
+            let now = found(outcome);
+            let lost: Vec<_> = known.iter().filter(|f| !now.contains(f)).collect();
+            assert!(lost.is_empty(), "row {name}, {left} nodes left: {lost:?}");
+            assert!(now.len() <= expected.len(), "row {name}, {left}: {now:?}");
+            assert!(
+                left <= unchanged || !now.is_empty(),
+                "row {name}, {left} nodes left: nothing is named"
+            );
+            known = now;
+        }
+        assert_eq!(known, expected, "row {name}");
+    }
+}
+
+/// True when two findings are at one path, or one is inside the other. An
+/// added element is named where it was sent, every other one where the client
+/// had it, so the two kinds are told apart.
+fn names_one_twice(outcome: &DiffOutcome) -> bool {
+    let places: Vec<(bool, &str)> = outcome
+        .findings
+        .iter()
+        .map(|f| {
+            let path = f.path.as_str();
+            let is_element = path.matches('/').count() == 2;
+            (f.class == PathClass::Added && is_element, path)
+        })
+        .collect();
+    let holds = |outer: &(bool, &str), inner: &(bool, &str)| {
+        let rest = inner.1.strip_prefix(outer.1);
+        outer.0 == inner.0 && rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    };
+    places.iter().enumerate().any(|(at, inner)| {
+        let mut others = places.iter().enumerate().filter(|&(other, _)| other != at);
+        others.any(|(_, outer)| holds(outer, inner))
+    })
+}
+
+/// Where the sent elements do not stand at their declared places, a check cut
+/// short may name members of an element that a finished one calls missing. It
+/// names something from the first difference it met, and wherever moves without
+/// destinations would, and nothing twice.
+#[test]
+fn a_difference_in_the_order_once_met_is_never_left_unnamed_or_named_twice() {
+    let rows: [(&str, Plant); 8] = [
+        ("one more first", |t| t.insert(0, tool("x-0", "extra"))),
+        ("one more last", |t| t.push(tool("x-e", "extra"))),
+        ("first lost", |t| {
+            t.remove(0);
+        }),
+        ("last lost", |t| {
+            t.pop();
+        }),
+        ("last sent first", |t| t.rotate_right(1)),
+        ("one more at both ends", |t| {
+            t.insert(0, tool("x-0", "extra"));
+            t.push(tool("x-e", "extra"));
+        }),
+        ("one more first, next changed", |t| {
+            t.insert(0, tool("x-0", "extra"));
+            t[1]["description"] = json!("other");
+        }),
+        ("one more first, last changed", |t| {
+            t.insert(0, tool("x-0", "extra"));
+            t[4]["description"] = json!("other");
+        }),
+    ];
+    for (name, plant) in rows {
+        let mut tools = sent();
+        plant(&mut tools);
+        let output = body(tools);
+        let plain = without_destinations(&sort_edits());
+
+        let outcomes = at_every_budget(&client(), &output, &sort_edits());
+
+        let mut is_named = false;
+        for (left, outcome) in outcomes.iter().enumerate() {
+            let now = found(outcome);
+            assert!(!names_one_twice(outcome), "row {name}, {left}: {now:?}");
+            is_named |= !within(left, &client(), &output, &plain).findings.is_empty();
+            is_named |= !now.is_empty();
+            assert_eq!(!now.is_empty(), is_named, "row {name}, {left} nodes left");
+        }
+        assert!(is_named, "row {name}");
+    }
 }
 
 #[test]

@@ -31,9 +31,9 @@ const CONVERSE_FIELD_BAG: &str = "additionalModelRequestFields";
 /// finding touches counts once per touch, every element of an array pair is
 /// charged before the pair is aligned, every declared edit is charged once
 /// when the register is indexed, every wildcard pattern tried against a
-/// path counts once per try, every move an array is put in order by counts
-/// once, and a changed scalar counts once more when scalar-only rewrites are
-/// declared.
+/// path counts once per try, and a changed scalar counts once more when
+/// scalar-only rewrites are declared. Putting an array in its declared order
+/// is one pass over elements already charged and counts nothing.
 pub const MAX_DIFF_NODES: usize = 200_000;
 
 /// One difference between the two bodies.
@@ -116,6 +116,13 @@ struct Recorded<'v> {
     class: PathClass,
     value: Option<&'v Value>,
     relocation_end: bool,
+}
+
+/// Two elements compared to see whether they are one, by their original
+/// indices, and the undeclared differences that say they are not.
+struct Trial<'v> {
+    pair: (usize, usize),
+    differences: Vec<Recorded<'v>>,
 }
 
 enum Explanation {
@@ -631,33 +638,41 @@ impl<'v, 'e> Walker<'v, 'e> {
         if self.truncated {
             return;
         }
-        let alignment = self.align(&sides);
-        if self.truncated {
-            return;
-        }
+        let mut trials = Vec::new();
+        let alignment = self.align(&sides, &mut trials);
         let end = (sides.input.len(), sides.output.len());
         let mut start = (0, 0);
         for &(i, j) in alignment.anchors.iter().chain(once(&end)) {
-            self.walk_gap(&sides, &alignment, start.0..i, start.1..j);
+            if self.truncated {
+                break;
+            }
+            self.walk_gap(&sides, &alignment, &mut trials, start.0..i, start.1..j);
             start = (i + 1, j + 1);
+        }
+        if self.truncated {
+            self.keep_differences(trials);
+        }
+    }
+
+    /// Records what the `trials` a cut walk did not settle had found, once per
+    /// input element.
+    fn keep_differences(&mut self, trials: Vec<Trial<'v>>) {
+        let mut named = HashSet::new();
+        for trial in trials {
+            if !trial.differences.is_empty() && named.insert(trial.pair.0) {
+                self.findings.extend(trial.differences);
+            }
         }
     }
 
     /// Puts the input side in the order its declared moves name, when they are
     /// one reordering of it; see [`reordered`].
-    fn apply_moves(&mut self, sides: &mut Sides<'_, 'v>) {
+    fn apply_moves(&self, sides: &mut Sides<'_, 'v>) {
         if sides.path.is_coarsened() {
             return;
         }
         let moves = self.register.moves.get(sides.path.as_str());
-        let count = moves.map_or(0, HashMap::len);
-        let input = moves
-            .filter(|_| count <= MAX_DIFF_NODES - self.visited)
-            .and_then(|moves| reordered(&sides.input, moves));
-        if !self.charge_elements(count) {
-            return;
-        }
-        if let Some(input) = input {
+        if let Some(input) = moves.and_then(|moves| reordered(&sides.input, moves)) {
             sides.input = input;
             sides.is_reordered = true;
         }
@@ -692,13 +707,13 @@ impl<'v, 'e> Walker<'v, 'e> {
         kept
     }
 
-    fn align(&mut self, sides: &Sides<'_, 'v>) -> Alignment {
+    fn align(&mut self, sides: &Sides<'_, 'v>, trials: &mut Vec<Trial<'v>>) -> Alignment {
         let (input, output) = (&sides.input, &sides.output);
         let mut alignment = Alignment::new(input.len(), output.len());
         let prefix = input
             .iter()
             .zip(output)
-            .take_while(|(a, b)| self.belong_together(sides, **a, **b))
+            .take_while(|(a, b)| self.belong_together(sides, trials, **a, **b))
             .count();
         let room = input.len().min(output.len()) - prefix;
         let suffix = input
@@ -706,7 +721,7 @@ impl<'v, 'e> Walker<'v, 'e> {
             .rev()
             .zip(output.iter().rev())
             .take(room)
-            .take_while(|(a, b)| self.belong_together(sides, **a, **b))
+            .take_while(|(a, b)| self.belong_together(sides, trials, **a, **b))
             .count();
         for k in 0..prefix {
             alignment.pair(k, k, true);
@@ -722,10 +737,12 @@ impl<'v, 'e> Walker<'v, 'e> {
 
     /// Whether `input` and `output` are one element. In a reordered array the
     /// order is declared, so they are when every difference between them is:
-    /// an edit such as a rename leaves no two of them equal.
+    /// an edit such as a rename leaves no two of them equal. A pair that is not
+    /// one element is kept in `trials` with its differences.
     fn belong_together(
         &mut self,
         sides: &Sides<'_, 'v>,
+        trials: &mut Vec<Trial<'v>>,
         input: Element<'v>,
         output: Element<'v>,
     ) -> bool {
@@ -733,10 +750,17 @@ impl<'v, 'e> Walker<'v, 'e> {
         if !sides.is_reordered {
             return self.same(input.1, output.1, depth);
         }
+        let pair = (input.0, output.0);
+        if trials.iter().any(|t| t.pair == pair) {
+            return false;
+        }
         let known = self.findings.len();
         self.compare(input.1, output.1, &sides.path.index(input.0), depth);
-        let is_explained = !self.truncated && self.findings.len() == known;
-        self.findings.truncate(known);
+        let differences = self.findings.split_off(known);
+        let is_explained = !self.truncated && differences.is_empty();
+        if !is_explained {
+            trials.push(Trial { pair, differences });
+        }
         is_explained
     }
 
@@ -790,11 +814,13 @@ impl<'v, 'e> Walker<'v, 'e> {
 
     /// Between two anchors: a matched input element moved; an unmatched one
     /// is compared with the next unused output element, or is missing when
-    /// none is left; unused output elements left over are added.
+    /// none is left; unused output elements left over are added. A pair among
+    /// the `trials` was compared already.
     fn walk_gap(
         &mut self,
         sides: &Sides<'_, 'v>,
         alignment: &Alignment,
+        trials: &mut Vec<Trial<'v>>,
         gap_in: Range<usize>,
         gap_out: Range<usize>,
     ) {
@@ -808,15 +834,19 @@ impl<'v, 'e> Walker<'v, 'e> {
             let Some(&(index, value)) = sides.input.get(i) else {
                 continue;
             };
+            let known = self.findings.len();
             if alignment.is_matched(i) {
                 self.record_element(sides, index, PathClass::Moved, None);
-                continue;
-            }
-            match unmatched_out.next() {
-                Some((_, other)) => {
-                    self.compare(value, other, &sides.path.index(index), sides.depth + 1);
+            } else if let Some((at, other)) = unmatched_out.next() {
+                match trials.iter_mut().find(|t| t.pair == (index, at)) {
+                    Some(trial) => self.findings.append(&mut trial.differences),
+                    None => self.compare(value, other, &sides.path.index(index), sides.depth + 1),
                 }
-                None => self.record_element(sides, index, PathClass::Missing, Some(value)),
+            } else {
+                self.record_element(sides, index, PathClass::Missing, Some(value));
+            }
+            if !self.truncated || self.findings.len() > known {
+                trials.retain(|t| t.pair.0 != index);
             }
         }
         for (index, value) in unmatched_out {
