@@ -639,21 +639,23 @@ Consequences an operator can observe:
   made it: another account refuses it with a 400 whose message starts
   with `encrypted reasoning was created for a different account or
   provider`. routectl then asks the same target once more without the
-  reasoning items of earlier turns, their summaries included, whichever
-  client sent them, and changes nothing else. It learns nothing from this
-  refusal, because the account does accept its own reasoning. **As long
-  as a conversation still holds the other account's reasoning, each
-  turn costs one refused call before it is served.**
+  reasoning items of earlier turns, their summaries and the account's own
+  items included, whichever client sent them, and changes nothing else.
+  It learns nothing from this refusal, because the account does accept
+  its own reasoning. **As long as a conversation still holds the other
+  account's reasoning, each turn costs one refused call before it is
+  served.**
 - Artifacts that name no lane (older histories carrying the
   compatibility tag `openai-responses-v1`, which is also how reasoning
   from a Responses client arrives, or a tag this build does not
   recognize) are not established either way. They are carried
   optimistically ONCE -- that is how an unproven pair gets settled from
   a real upstream verdict. If the upstream rejects the carry, recovery
-  is the router's job, not the provider's. Newly captured reasoning never
-  joins that population: each lane now stamps its own tag on both the
-  streaming and non-streaming paths, and no lane emits the shared
-  compatibility tag any more.
+  is the router's job, not the provider's. A refusal of another account's
+  reasoning settles nothing, so they are carried again on the next turn.
+  Each lane stamps its own tag on the reasoning it produces, streamed or
+  not, so new reasoning joins that population only when a Responses
+  client sends it back.
 
 If you route the same conversation across lanes from different
 families, expect prior-turn reasoning to be dropped on the crossing hop.

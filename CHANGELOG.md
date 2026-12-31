@@ -790,10 +790,11 @@ standalone release tags; their changes are folded into the 0.4.0 and
   follows it. A limit of 1024 or less leaves no room for a budget and is not applied beside one: the provider's error
   stands. A budget the client sent is never changed by a lowered limit.
 - **A fallback between two Bedrock Mantle accounts no longer fails on the first account's reasoning.** Mantle refuses
-  encrypted reasoning that another account made. routectl now asks the same target once more without it, for every
-  client, and remembers nothing, so an account still gets its own reasoning back. As long as the conversation holds the
-  other account's reasoning, each turn costs one extra refused call. See "Reasoning replay is per-LANE" in
-  `docs/PROVIDER-QUIRKS.md`.
+  encrypted reasoning that another account made. routectl now asks the same target once more without any earlier
+  reasoning, the account's own included, for every client, and remembers nothing. A conversation that holds only an
+  account's own reasoning keeps it. As long as it holds the other account's too, each turn on this account costs one
+  extra refused call. A Responses client was refused once before; after that its reasoning was left out there without
+  notice. See "Reasoning replay is per-LANE" in `docs/PROVIDER-QUIRKS.md`.
 - **On Windows, a learned restriction keeps its deadline when the machine restarts.** Before, everything learned before
   the machine's last start was read as learned just now and got a full new `decay_hours`. Linux and macOS were not
   affected.
