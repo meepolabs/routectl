@@ -151,24 +151,20 @@ pub struct AppState {
 }
 
 impl AppState {
-    /// Test-only constructor: wraps `router` with a usage handle backed
-    /// by a writer pointed at an isolated test DB, so handler unit tests
-    /// that build `AppState` directly never touch the real
-    /// `~/.config/routectl/usage.db`. The owning `UsageWriter` is
-    /// detached (dropped) -- the handle stays usable (it accepts-and-drops
-    /// once the channel closes), which is all a non-usage handler test
-    /// needs. The detached writer opens its DB after this returns, so the
-    /// dir is a reaped per-process one rather than a scoped guard.
+    /// Test-only constructor over a usage handle with no writer behind it, so
+    /// it starts no thread and opens no ledger.
     ///
-    /// That dropped writer is exempt from the strict drain the usage tests
-    /// run: nothing reads its ledger, and its non-blocking `Drop` is the
-    /// fallback that stands in for an explicit shutdown.
+    /// The channel stays open and is never read: a record counts as enqueued,
+    /// as with a live writer, where a closed channel would warn and count a
+    /// loss. Nothing is ever persisted and an acknowledged write never
+    /// resolves, so a test that needs either starts a writer and passes its
+    /// handle to [`Self::for_test_with_usage`].
     #[cfg(test)]
     pub fn for_test(router: Arc<ArcSwap<Router>>) -> Arc<Self> {
-        let dir = crate::test_usage_dir::usage_dir();
-        let (usage, _writer) =
-            routectl_usage::test_support::start_writer(dir.join("usage.db"), CHANNEL_CAPACITY, 0);
-        Self::for_test_with_usage(router, usage)
+        let (sender, receiver) = tokio::sync::mpsc::channel(CHANNEL_CAPACITY);
+        // Leaked, because dropping the receiver closes the channel.
+        std::mem::forget(receiver);
+        Self::for_test_with_usage(router, routectl_usage::handle_over_channel(sender))
     }
 
     /// Test-only constructor over a caller-owned usage handle, for a test
