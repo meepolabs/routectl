@@ -235,9 +235,10 @@ standalone release tags; their changes are folded into the 0.4.0 and
   line, the table and the valid keys, and show no value from the file.
 - **A config value of the wrong type gets the same message in every table.** The message names the key when it looks
   like a setting name or is one. Otherwise it names the built-in table, when there is one, and says that the key is not
-  shown, in case it is a secret. A wrong value under `[aliases]`, or a number, boolean or array for a setting that takes
-  one word from a list, used to give only the line and column. The warning `config reload failed; keeping previous
-  config` carries the same text, so its `reasons` is 2 instead of 1 for those errors.
+  shown, in case it is a secret; for a line without a key it names the table alone. A wrong value under `[aliases]`, or
+  a number, boolean or array for a setting that takes one word from a list, used to give only the line and column. The
+  warning `config reload failed; keeping previous config` carries the same text, so its `reasons` is 2 instead of 1 for
+  those errors.
 - **`config show` prints an `oauth://` reference only when it is well formed and names a known login provider.** Any
   other one is shown as `oauth://[REDACTED]`.
 - **With prompt redaction on, the log gives the length of a provider's error text.** With
@@ -900,10 +901,10 @@ standalone release tags; their changes are folded into the 0.4.0 and
 - **Prompt redaction covers documents on Bedrock Converse.** With `ROUTECTL_LOG_REDACT_PROMPTS=1`, traces of a Converse
   request hide document names, document and image data of any length and the titles of search results. Search locations
   and quoted text are hidden in camel case spelling too.
-- **Prompt redaction covers media given as a data URI under any name.** With `ROUTECTL_LOG_REDACT_PROMPTS=1`, traces
-  show the length of a `data:` URI over 256 bytes in `url` and in every member whose name ends in `_url`, such as
-  `image_url`, `file_url` and `audio_url` of a Responses client. Plain addresses stay visible, and "Redaction" in
-  `docs/LOGGING.md` lists what stays readable on purpose.
+- **Prompt redaction covers media given as a data URI in `url` or any `*_url` member.** With
+  `ROUTECTL_LOG_REDACT_PROMPTS=1`, traces show the length of a `data:` URI over 256 bytes in `url` and in every member
+  whose name ends in `_url`, such as `image_url`, `file_url` and `audio_url` of a Responses client. Plain addresses stay
+  visible, and "Redaction" in `docs/LOGGING.md` lists what stays readable on purpose.
 - **Prompt redaction covers web search places and cited text.** With `ROUTECTL_LOG_REDACT_PROMPTS=1`, TRACE bodies hide
   `user_location`, every member of `web_search_options` but `search_context_size` and `type`, and `cited_text`,
   `encrypted_index` and `citation` wherever they stand. A Bedrock stream frame that does not decode is logged as a byte

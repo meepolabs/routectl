@@ -1013,11 +1013,11 @@ impl AnthropicApiProvider {
     /// Anthropic-only structured WARN emitted on a 400 from the own-token
     /// OauthBearer + api.anthropic.com lane, adjacent to (never replacing)
     /// the shared `upstream_log::warn_upstream_failure` call. Carries just
-    /// the beta-decision context plus the upstream message, passed raw and
-    /// rendered here through `upstream_text_for_log` (scrubbed, then
-    /// filtered and capped) -- no tokens, credentials, or request/response
-    /// content -- so a
-    /// beta-caused 400 recurrence is diagnosable without enabling header
+    /// the beta-decision context plus what the shared log rule shows of the
+    /// upstream error: its message, or with prompt redaction on its labels
+    /// and lengths. `upstream_text_for_log` renders it here: scrubbed of the
+    /// credential shapes it knows, then filtered and capped. A beta-caused
+    /// 400 recurrence is diagnosable without enabling header
     /// tracing. Every beta field is a BOUNDED boolean: the composed beta
     /// strings themselves are caller-influenced and are never logged.
     /// Callers gate this to the own-token OAuth-anthropic lane

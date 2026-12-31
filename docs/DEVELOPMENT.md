@@ -2070,6 +2070,9 @@ handles a raw upstream body.
    line, the only per-attempt record of the lifted error type; without it
    the fixture carries no `lifted_type`.
 
+   Leave `ROUTECTL_LOG_REDACT_PROMPTS` unset: with it on, the line holds
+   the length of the provider's message in place of the text.
+
    Use a scratch `XDG_CONFIG_HOME` for a one-off capture daemon.
 
 2. Send the request that draws the rejection and note its request id
