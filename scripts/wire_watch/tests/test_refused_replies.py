@@ -143,6 +143,29 @@ class ReaderTests(unittest.TestCase):
                         fields = f'provider="p" model=m state_key=s error={error.format(**held, defect=defect)}{tail}'
                         self.assertEqual(rows_of(line(refused_replies.ROUTER_TARGET, message, fields)), want)
 
+    def test_an_error_whose_text_is_shown_as_lengths_is_read(self) -> None:
+        """The lines of a daemon run with ROUTECTL_LOG_REDACT_PROMPTS on, for
+        an error with a type and a code that are no labels; the control is the
+        same line with a defect."""
+        body = json.dumps(json.dumps({"error": {"code": "<redacted len=13>", "message": "<redacted len=40>",
+                                                "type": "<redacted len=13>"}}, separators=(",", ":")))
+        error = ('Upstream { provider: "openai-compat:p", status: 503, body_excerpt: %s, body_len: 116, '
+                 'retry_after: None, upstream_type: Some("<redacted len=13>"), '
+                 'upstream_code: Some("<redacted len=13>"), upstream_request_id: None, upstream_reason: None, '
+                 'scope_row: None%%s }') % body
+        walked = 'provider="p" model=m state_key=s error=' + error
+        ended = ' returned_class="server_error" returned_status=Some(503) returned_from="this_attempt"'
+        for target, message, fields, defect in (
+            (refused_replies.ROUTER_TARGET, refused_replies.WALKED_ON_MESSAGE, walked, ", reply_defect: id: missing"),
+            (refused_replies.ROUTER_TARGET, refused_replies.EXHAUSTED_MESSAGE, walked + ended,
+             ", reply_defect: id: missing"),
+            (refused_replies.HANDLER_TARGET, refused_replies.SANITIZED_MESSAGE,
+             'provider=openai-compat:p status=503 upstream_type=Some("<redacted len=13>")%s', " reason=id: missing"),
+        ):
+            for held, want in (("", []), (defect, [{"reason": "id: missing", "count": 1}])):
+                with self.subTest(message=message, defect=held):
+                    self.assertEqual(rows_of(sent() + line(target, message, fields % held)), want)
+
     def test_a_member_name_that_spells_a_field_stays_in_the_path(self) -> None:
         stream = 'kind="rejected_chunk" reason=%s detail=upstream stream error' + self.CLASS
         for message, fields, reason in (
@@ -174,6 +197,8 @@ class ReaderTests(unittest.TestCase):
             (refused_replies.NOT_NORMALIZED_MESSAGE, "provider=p detail=id: missing", "id: missing"),
             (refused_replies.SANITIZED_MESSAGE, 'kind="rejected_chunk" reason=id: missing', "id: missing"),
             (refused_replies.SANITIZED_MESSAGE, "provider=p status=502 upstream_type=None reason=missing", "missing"),
+            (refused_replies.SANITIZED_MESSAGE,
+             'provider=p status=503 upstream_type=Some("server_error") reason=missing', "missing"),
             (refused_replies.SANITIZED_MESSAGE, 'provider=p status=502 upstream_type=Some("x reason=missing")', None),
             (refused_replies.SANITIZED_MESSAGE,
              "provider=p status=0 upstream_type=None error=connect failed reason=missing", None),
@@ -274,7 +299,8 @@ class WeldTests(unittest.TestCase):
         self.assertEqual(router.count('"fallback to next"'), 2)
         self.assertRegex(router, r"error = \?error,\s+returned_class = [^\n]+\s+returned_status = \?[^\n]+"
                                  r"\s+returned_from = [^\n]+\s+refusal = [^\n]+\s+\"chain exhausted")
-        self.assertRegex(handler, r"status = \*status,\s+upstream_type = \?upstream_type,\s+(//[^\n]+\s+)*error = ")
+        self.assertRegex(handler, r"status = \*status,\s+upstream_type = \?upstream_type\.as_deref\(\)"
+                                  r"\.map\(routectl_core::upstream_label_for_log\),\s+(//[^\n]+\s+)*error = ")
         self.assertRegex(self.source("routectl-core", "src", "error.rs"),
                          r'\.field\("scope_row", [^\n]+;\s+if let Some\(defect\) = self\.reply_defect\(\) \{'
                          r'\s+out\.field\("reply_defect", [^\n]+;\s+\}\s+out\.finish\(\)')
