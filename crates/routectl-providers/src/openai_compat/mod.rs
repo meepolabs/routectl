@@ -898,7 +898,8 @@ impl Provider for OpenAiCompatProvider {
                             }
                         }
                         had_output = true;
-                        if dialect == ReasoningDialect::OpenAi
+                        if dialect.lifts_reasoning_content()
+                            && dialect::reads_typed_reasoning_only(client)
                             && let Some(opening) = sse::take_leading_reasoning(&mut chunk)
                         {
                             yield Ok(opening);

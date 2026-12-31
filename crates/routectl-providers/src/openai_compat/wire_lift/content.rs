@@ -289,6 +289,9 @@ pub fn assistant_turns(obj: &Map<String, Value>, counts_reasoning: bool) -> Vec<
 /// after the reasoning step: a turn whose reasoning was stripped has none
 /// left. A request written for this wire keeps every turn.
 ///
+/// `moved` holds the place, among the assistant turns, of each one whose
+/// reasoning went out on a later turn: it held something too.
+///
 /// `received` is what [`assistant_turns`] read before the lifts. No lift and
 /// no reasoning step adds, removes or reorders assistant turns, so the two
 /// match in order, and each removal is declared at the index the turn had
@@ -297,6 +300,7 @@ pub fn remove_emptied_turns(
     obj: &mut Map<String, Value>,
     req: &ChatRequest,
     received: &[AssistantTurn],
+    moved: &[usize],
 ) {
     if matches!(UnmodeledBlocks::for_request(req), UnmodeledBlocks::Forward) {
         return;
@@ -305,18 +309,19 @@ pub fn remove_emptied_turns(
         return;
     };
     let tap = crate::wire_declare::tap(req);
-    let mut received = received.iter();
+    let mut received = received.iter().enumerate();
     messages.retain(|msg| {
         if !is_assistant(msg) {
             return true;
         }
-        let Some(turn) = received.next() else {
+        let Some((place, turn)) = received.next() else {
             return true;
         };
         // TRANSLATION-DROP: structural -- a turn with nothing left to read is
         // removed; the loss is its blocks and reasoning, already counted where
         // they were dropped.
-        if !turn.held_something || !has_nothing_to_read(msg) {
+        let held_something = turn.held_something || moved.contains(&place);
+        if !held_something || !has_nothing_to_read(msg) {
             return true;
         }
         if let Some(tap) = tap {

@@ -54,8 +54,7 @@ use uuid::Uuid;
 use routectl_core::{
     ChatChunk, ChatResponse, ChunkDelta, Message, MessageContent, OpaqueSseEvent, ReasoningDetail,
     ReasoningDetailKind, ResponsesEnvelope, ResponsesItemMembers, Result, Role, UpstreamMeta,
-    Usage, UsageDelta, is_responses_family, renders_reasoning_format, renders_unknowns,
-    schema::Choice,
+    Usage, UsageDelta, renders_reasoning_format, renders_unknowns, schema::Choice,
 };
 
 use routectl_core::wire_check::{EditKind, EditSite, IngressDialect};
@@ -733,10 +732,9 @@ fn emit_reasoning_detail(
     // building it).
     accumulate_reasoning(&mut state.reasoning_accumulator, d);
 
-    // Only Responses-family reasoning participates in the streamed
-    // lifecycle. A foreign-format detail (normal when the turn went to a
-    // non-Responses upstream) must NOT open an item or emit a delta:
-    // gating only the delta would still leak an `output_index` gap via
+    // Only reasoning this render has a place for participates in the streamed
+    // lifecycle. A detail of any other format must NOT open an item or
+    // emit a delta: gating only the delta would still leak an `output_index` gap via
     // `ensure_reasoning_item` and absent it from the completed body.
     if !renders_reasoning_format(IngressDialect::Responses, d.format.as_deref()) {
         return;
@@ -776,14 +774,14 @@ fn emit_reasoning_detail(
     push_event(state, events, event_name, data);
 }
 
-/// Add `d` to the accumulated `details`. Responses-family text that
+/// Add `d` to the accumulated `details`. Text this render shows that
 /// continues the last part of its item joins that part's detail, as the item
 /// render joins them, so an item's id is kept once per part and not once per
 /// delta. Any other detail renders no item here and may have an id of its
 /// own per delta, so none is searched for.
 fn accumulate_reasoning(details: &mut Vec<ReasoningDetail>, d: &ReasoningDetail) {
     let part = ReasoningPartKey::of(d);
-    if is_responses_family(d.format.as_deref())
+    if renders_reasoning_format(IngressDialect::Responses, d.format.as_deref())
         && part.is_some()
         && let Some(text) = d.payload.get("text").and_then(Value::as_str)
         && let Some(last) = details.iter_mut().rev().find(|last| last.id == d.id)
@@ -1365,7 +1363,8 @@ fn reasoning_done_item(detail_id: Option<String>, details: &[ReasoningDetail]) -
     let mut group = ReasoningItemBuilder::default();
     for d in details
         .iter()
-        .filter(|d| d.id == detail_id && is_responses_family(d.format.as_deref()))
+        .filter(|d| d.id == detail_id)
+        .filter(|d| renders_reasoning_format(IngressDialect::Responses, d.format.as_deref()))
     {
         accumulate_reasoning_detail(&mut group, d);
     }

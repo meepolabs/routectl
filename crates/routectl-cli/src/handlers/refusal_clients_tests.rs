@@ -397,18 +397,16 @@ fn read_responses(body: &[u8], streamed: bool) -> (Said, Value) {
     (said, response["status"].clone())
 }
 
-/// What `client` must be shown of `reply` from `upstream`: a Messages client
-/// reads refusal text as text, in a block of its own, and a Responses client
-/// is not sent reasoning in the format of another provider kind.
-fn owed(client: Ingress, upstream: Upstream, reply: Reply) -> Said {
-    let is_foreign = client == Ingress::Responses && upstream == Upstream::Chat;
+/// What `client` must be shown of `reply`: a Messages client reads refusal
+/// text as text, in a block of its own.
+fn owed(client: Ingress, reply: Reply) -> Said {
     let refusal = if client == Ingress::Anthropic {
         "text"
     } else {
         "refusal"
     };
     [
-        ("reasoning", reply.reasoning.filter(|_| !is_foreign)),
+        ("reasoning", reply.reasoning),
         ("text", reply.text),
         (refusal, reply.refusal.then_some(REFUSAL)),
     ]
@@ -464,10 +462,7 @@ async fn a_refusal_is_shown_once_and_is_the_answer_for_every_client() {
                             continue;
                         }
                         let seen = read(client, &got.body, streamed);
-                        let want = (
-                            owed(client, upstream, reply),
-                            closing(client, reply.refusal, ending),
-                        );
+                        let want = (owed(client, reply), closing(client, reply.refusal, ending));
                         if seen != want {
                             failures.push(format!("{name}: {seen:?}, want {want:?}"));
                         }
@@ -500,7 +495,7 @@ async fn a_refusal_with_a_stop_sequence_configured_names_none() {
                 // Assert
                 let name = format!("{upstream:?} to {client:?}, streamed {streamed}");
                 let want = (
-                    owed(client, upstream, TEXT_THEN_REFUSAL),
+                    owed(client, TEXT_THEN_REFUSAL),
                     closing(client, true, Ending::Stop),
                 );
                 assert_eq!(read(client, &got.body, streamed), want, "{name}");
@@ -682,11 +677,7 @@ async fn a_chat_client_gets_a_refusal_and_the_call_beside_it() {
             // Assert
             let name = format!("{upstream:?}, streamed {streamed}");
             let (said, _) = read(Ingress::Chat, &body, streamed);
-            assert_eq!(
-                said,
-                owed(Ingress::Chat, upstream, TEXT_THEN_REFUSAL),
-                "{name}"
-            );
+            assert_eq!(said, owed(Ingress::Chat, TEXT_THEN_REFUSAL), "{name}");
             assert_eq!(
                 chat_reply(&body, streamed).calls,
                 [(
@@ -934,13 +925,11 @@ async fn a_refusal_from_a_think_tag_model_reaches_every_client() {
             // Assert
             let name = format!("{client:?}, {} frames", deltas.len());
             let reply = Reply {
-                reasoning: Some(THOUGHT),
+                // This dialect's reasoning is not shown to a Responses client.
+                reasoning: (client != Ingress::Responses).then_some(THOUGHT),
                 ..TEXT_THEN_REFUSAL
             };
-            let want = (
-                owed(client, Upstream::Chat, reply),
-                closing(client, true, Ending::Stop),
-            );
+            let want = (owed(client, reply), closing(client, true, Ending::Stop));
             assert_eq!(read(client, &got.body, true), want, "{name}");
         }
     }

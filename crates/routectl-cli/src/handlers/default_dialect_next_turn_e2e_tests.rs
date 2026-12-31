@@ -28,7 +28,7 @@ use crate::server::AppState;
 
 /// What a client that was shown `reply` sends next: its whole answer back,
 /// then the call's result or another question.
-fn next_history(client: Ingress, reply: &[u8], streamed: bool, calls: bool) -> Value {
+pub(super) fn next_history(client: Ingress, reply: &[u8], streamed: bool, calls: bool) -> Value {
     let mut turns = vec![user(client)];
     match client {
         Ingress::Anthropic => {

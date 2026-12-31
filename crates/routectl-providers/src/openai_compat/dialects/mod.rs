@@ -19,7 +19,7 @@ pub(crate) mod util;
 pub mod vllm;
 
 use std::borrow::Cow;
-use std::cell::Cell;
+use std::cell::{Cell, Ref, RefCell};
 
 use serde_json::Value;
 
@@ -140,6 +140,7 @@ pub struct HistoryReplay<'a> {
     tap: Option<&'a WireTap>,
     indices: MessageIndices<'a>,
     stripped: Cell<bool>,
+    moved: RefCell<Vec<usize>>,
 }
 
 /// How a wire message index becomes the index the wire check names it by.
@@ -182,6 +183,7 @@ impl<'a> HistoryReplay<'a> {
             tap: crate::wire_declare::tap(req),
             indices,
             stripped: Cell::new(false),
+            moved: RefCell::default(),
         }
     }
 
@@ -189,6 +191,25 @@ impl<'a> HistoryReplay<'a> {
     /// sending it under another name.
     pub(in crate::openai_compat) const fn stripped(&self) -> bool {
         self.stripped.get()
+    }
+
+    /// Whether the client's format sends a reply back as separate items, so its
+    /// reasoning and its answer arrive as two assistant turns.
+    pub(crate) fn splits_replies(&self) -> bool {
+        self.req.is_some_and(|req| {
+            req.routectl_internal.provenance == RequestProvenance::ResponsesIngress
+        })
+    }
+
+    /// Note that the reasoning of an assistant turn, named by its place among
+    /// them, goes out on a later turn.
+    pub(crate) fn note_moved(&self, place: usize) {
+        self.moved.borrow_mut().push(place);
+    }
+
+    /// The turns [`Self::note_moved`] noted.
+    pub(in crate::openai_compat) fn moved(&self) -> Ref<'_, Vec<usize>> {
+        self.moved.borrow()
     }
 
     /// Declare every reasoning slot of the message at wire index `wire`

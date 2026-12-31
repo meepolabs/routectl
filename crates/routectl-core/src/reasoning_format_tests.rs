@@ -27,6 +27,21 @@ fn is_responses_family_rejects_absent_and_foreign_tags() {
     assert!(!is_responses_family(Some("OPENAI-RESPONSES-V1")));
 }
 
+/// A Responses client is shown the reasoning lifted from a Chat provider, and
+/// that makes it no Responses artifact: it is in no replay family.
+#[test]
+fn lifted_chat_reasoning_is_shown_to_a_responses_client_and_not_replayable() {
+    let shown = |format| renders_reasoning_format(IngressDialect::Responses, Some(format));
+    for format in [DEEPSEEK_V1, VLLM_REASONING_V1] {
+        assert!(shown(format), "{format}");
+        assert!(!is_responses_family(Some(format)), "{format}");
+        assert_eq!(scheme_of(Some(format)), ReplayScheme::Gray, "{format}");
+    }
+    for format in ["raw-think-tag-v1", "passthrough-v1", ANTHROPIC_CLAUDE_V1] {
+        assert!(!shown(format), "{format}");
+    }
+}
+
 #[test]
 fn scheme_of_maps_both_openai_lanes_to_codex() {
     assert_eq!(scheme_of(Some(CODEX_OAUTH)), ReplayScheme::Codex);

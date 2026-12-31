@@ -19,7 +19,7 @@ use crate::ingress::openai_responses::ResponsesIngress;
 
 pub(super) const TYPED: [Ingress; 2] = [Ingress::Anthropic, Ingress::Responses];
 
-fn weather_call() -> Value {
+pub(super) fn weather_call() -> Value {
     json!({"id": "call_a", "type": "function",
            "function": {"name": "weather", "arguments": PARIS}})
 }
@@ -593,10 +593,10 @@ async fn a_chat_client_gets_the_plain_reasoning_alone() {
     }
 }
 
-fn deepseek() -> ModelEntry {
+pub(super) fn deepseek() -> ModelEntry {
     default_model().with_reasoning_dialect(ReasoningDialect::Deepseek)
 }
-fn vllm() -> ModelEntry {
+pub(super) fn vllm() -> ModelEntry {
     default_model().with_reasoning_dialect(ReasoningDialect::Vllm)
 }
 fn passthrough() -> ModelEntry {
@@ -612,13 +612,13 @@ fn raw_think_tag() -> ModelEntry {
 /// A dialect's name, a model on it, and whether it lifts plain reasoning.
 type DialectRow = (&'static str, fn() -> ModelEntry, bool);
 
-/// The other dialects show what they showed: `deepseek` and `vllm` a block
-/// per delta to a Messages client and none to a Responses client, the rest
-/// nothing of a plain member. A Chat client gets a typed copy on the first
+/// What each client is shown on the other dialects: `deepseek` and `vllm` one
+/// block to a Messages or Responses client, the rest nothing of a plain
+/// member. A Chat client gets a typed copy on the first
 /// two alone, beside the plain text on a stream and in its place in a whole
 /// reply; `raw-think-tag` streams it no plain member.
 #[tokio::test]
-async fn the_other_dialects_show_what_they_showed() {
+async fn what_the_other_dialects_show() {
     let answer = format!("text:{TEXT}");
     let rows: [DialectRow; 5] = [
         ("deepseek", deepseek, true),
@@ -639,12 +639,10 @@ async fn the_other_dialects_show_what_they_showed() {
 
             // Assert
             let name = format!("{dialect} streamed={streamed}");
-            let thinking: &[&str] = match (lifts, streamed) {
-                (false, _) => &[],
-                (true, false) => &["reasoning:compare them"],
-                (true, true) => &["reasoning:compare", "reasoning: them"],
-            };
-            let mut expected: Vec<&str> = thinking.to_vec();
+            let mut expected: Vec<&str> = Vec::new();
+            if lifts {
+                expected.push("reasoning:compare them");
+            }
             expected.push(&answer);
             assert_eq!(
                 shown(Ingress::Anthropic, &messages, streamed).0,
@@ -653,11 +651,16 @@ async fn the_other_dialects_show_what_they_showed() {
             );
             assert_eq!(
                 shown(Ingress::Responses, &responses, streamed).0,
-                [&*answer],
+                expected,
                 "{name}"
             );
             let chat = chat_reply(&chat, streamed);
-            assert_eq!(chat.details.len(), thinking.len(), "{name}");
+            let typed_copies = match (lifts, streamed) {
+                (false, _) => 0,
+                (true, false) => 1,
+                (true, true) => 2,
+            };
+            assert_eq!(chat.details.len(), typed_copies, "{name}");
             let has_plain = if streamed {
                 dialect != "raw-think-tag"
             } else {

@@ -233,7 +233,8 @@ pub(super) fn normalize_for_upstream(
     // make both modes blind to anything cc echoed as content blocks.
     let keeps_back_plain = history_reasoning == HistoryReasoning::Auto
         && dialect.keeps_back_plain_reasoning(req.routectl_internal.provenance);
-    let assistant_turns = super::wire_lift::assistant_turns(obj, keeps_back_plain);
+    let strips_reasoning = resolved_strip || keeps_back_plain;
+    let assistant_turns = super::wire_lift::assistant_turns(obj, strips_reasoning);
     super::wire_lift::lift_all(id, obj, req)?;
 
     let wire_messages = obj
@@ -250,7 +251,7 @@ pub(super) fn normalize_for_upstream(
         dyn_dialect.preserve_history_reasoning(id, obj, &replay)?;
     }
     count_history_reasoning_strip(&replay);
-    super::wire_lift::remove_emptied_turns(obj, req, &assistant_turns);
+    super::wire_lift::remove_emptied_turns(obj, req, &assistant_turns, &replay.moved());
 
     // payload_extras (provider-level) then req.provider_extras
     // (canonical, post-dispatch merge of provider + model). Both

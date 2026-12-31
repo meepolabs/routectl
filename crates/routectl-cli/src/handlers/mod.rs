@@ -77,6 +77,9 @@ mod freeform_reply_e2e_tests;
 #[path = "image_by_file_id_e2e_tests.rs"]
 mod image_by_file_id_e2e_tests;
 #[cfg(test)]
+#[path = "lifting_dialects_e2e_tests.rs"]
+mod lifting_dialects_e2e_tests;
+#[cfg(test)]
 #[path = "one_tool_call_e2e_tests.rs"]
 mod one_tool_call_e2e_tests;
 #[cfg(test)]

@@ -40,11 +40,12 @@ impl ReasoningDialect {
         match self {
             // Deliberately the Gray-mapped compatibility tag: no lane-faithful
             // tag is proven for this dialect. A Responses client is rendered
-            // only Responses-family tags, so another tag would hide the text
-            // from it. Unsigned, the text is no replay artifact on any lane.
+            // only the tags `renders_reasoning_format` names, so another tag
+            // would hide the text from it. Unsigned, the text is no replay
+            // artifact on any lane.
             Self::OpenAi => "openai-responses-v1",
-            Self::DeepSeek => "deepseek-v1",
-            Self::Vllm => "vllm-reasoning-v1",
+            Self::DeepSeek => routectl_core::DEEPSEEK_V1,
+            Self::Vllm => routectl_core::VLLM_REASONING_V1,
             Self::RawThinkTag => "raw-think-tag-v1",
             Self::OpenRouter => "openrouter-passthrough-v1",
             Self::Passthrough => "passthrough-v1",
@@ -87,7 +88,7 @@ impl ReasoningDialect {
 /// Whether the client is shown reasoning only from `reasoning_details`: a
 /// Messages or Responses client. A Chat client and a library caller get the
 /// plain `reasoning` member as well.
-const fn reads_typed_reasoning_only(provenance: RequestProvenance) -> bool {
+pub(super) const fn reads_typed_reasoning_only(provenance: RequestProvenance) -> bool {
     matches!(
         provenance,
         RequestProvenance::AnthropicIngress | RequestProvenance::ResponsesIngress

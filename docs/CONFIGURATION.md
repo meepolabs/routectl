@@ -3848,6 +3848,10 @@ wants its reasoning back, set `history_reasoning = "preserve"` on the model: it
 goes out as `reasoning_details` (see
 [history_reasoning](#history_reasoning-reasoning-echo-back)).
 
+On `deepseek` and `vllm` such reasoning is shown to Messages and Responses
+clients the same way. A Chat client gets it as `reasoning_details`, and in a
+stream under `reasoning` too.
+
 ## history_reasoning (reasoning echo-back)
 
 `history_reasoning` on `[models.X]` controls whether routectl echoes a
@@ -3902,7 +3906,9 @@ follows the client and the dialect:
 - `openrouter`: `reasoning_details`, under `auto` too. Plain-text
   reasoning goes out as one `reasoning.text` entry; an array the client
   sent goes out as it came.
-- `deepseek`, `vllm` (under `preserve`): `reasoning_content`.
+- `deepseek`, `vllm` (under `preserve`): `reasoning_content`. A Responses
+  client sends its reasoning back as an item before the answer; the two go out
+  as one assistant turn, unless the answer has reasoning of its own.
 
 The `auto` default strips on `deepseek` and `vllm`, and `strip` strips on
 every dialect. On `openai`, `auto` strips the plain, unsigned reasoning of a

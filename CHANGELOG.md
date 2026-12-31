@@ -162,6 +162,11 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Changed
 
+- **Responses clients are shown the reasoning of models on the `deepseek` and `vllm` dialects.** It arrives as a
+  reasoning item before the answer, whole and streamed; until now it was left out. By default the next request to the
+  provider is the same as before. With `history_reasoning = "preserve"` on the model, that reasoning now goes back as
+  `reasoning_content` on the assistant turn it belongs to. A reasoning item in the history of a Responses client no
+  longer leaves an empty assistant turn behind when its reasoning is stripped. Chat clients get the same reply as before.
 - **Breaking: latency leaves out requests that were not sent to a provider.** A request routectl held back or refused
   ends almost at once, so it made a provider look faster than it is. The latency in an opened Traffic row, the
   `latency_*` figures of `/status/query` (now schema 10) and the end-to-end line of `routectl usage --detail` are now
@@ -804,6 +809,13 @@ standalone release tags; their changes are folded into the 0.4.0 and
   results, whole and streamed; until now a stream left them out. Citations of web pages are left out and counted as
   `citation_unrepresentable`. A Messages client now gets the text blocks of a Converse reply apart, as Converse sent
   them, where they used to be joined. See "Citations in a reply" in `docs/PROVIDER-QUIRKS.md`.
+- **A Responses client is shown a Chat provider's reasoning once when redacted Claude reasoning comes late.** When a
+  provider streams its reasoning both as plain text and as a signed Claude entry, and a redacted Claude entry follows,
+  the text could appear a second time after the signed item had gone out, or not at all when it had not.
+- **Streamed reasoning on the `deepseek` and `vllm` dialects is one thinking block.** A Messages client got a thinking
+  block for every piece the provider streamed. It now gets one block per unbroken run of reasoning, and text the
+  provider also sends in `reasoning_details` is shown once, as on the default dialect. Chat clients get the same reply
+  as before.
 - **Every Claude Code request on a Claude login begins with an identity line.** Claude accepts the line only as a block
   of its own at the start of `system`. Unless the first `system` block, or the whole `system` string, is exactly one of
   the three lines Claude Code uses, routectl adds "You are Claude Code, Anthropic's official CLI for Claude." as the

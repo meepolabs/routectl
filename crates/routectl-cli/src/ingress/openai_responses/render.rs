@@ -869,17 +869,17 @@ impl ReasoningPartKey {
     }
 }
 
-/// One `reasoning` output item in first-seen order: a Responses-family
-/// group still collecting details under its `id`, or a Claude thinking
-/// item already rendered.
+/// One `reasoning` output item in first-seen order: a group still
+/// collecting details under its `id`, or a Claude thinking item already
+/// rendered.
 enum ReasoningSlot {
     Group(Option<String>),
     Claude(Value),
 }
 
 /// Reconstruct `reasoning` output items from canonical `reasoning_details`.
-/// Responses-family details group by `id` (preserving first-seen order);
-/// a signed Claude thinking detail renders as an item of its own (see
+/// Details of a format this render takes (`renders_reasoning_format`) group by
+/// `id`, preserving first-seen order; a signed Claude thinking detail renders as an item of its own (see
 /// `claude_reasoning`), unless the reply carries redacted thinking. Any
 /// other foreign-format detail is skipped: it would not deserialize into
 /// the Responses reasoning shape.
@@ -927,7 +927,7 @@ fn build_reasoning_items(details: &[ReasoningDetail]) -> Vec<Value> {
         .collect()
 }
 
-/// The text of `d`, of the Responses family, that a Responses client is shown
+/// The text of `d`, of a format this render takes, that the client is shown
 /// in a reasoning item. Claude details render through `claude_reasoning`.
 pub(super) fn shown_text(d: &ReasoningDetail) -> Option<&str> {
     let client = IngressDialect::Responses;

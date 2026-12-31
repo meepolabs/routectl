@@ -8,13 +8,14 @@ use std::collections::BTreeMap;
 use routectl_core::wire_check::IngressDialect;
 use routectl_core::{
     ReasoningDetail, ReasoningDetailKind, RequestProvenance, is_redacted_claude_thinking,
-    renders_reasoning_format, shown_reasoning_text,
+    renders_reasoning_format, shown_reasoning_text, signed_claude_thinking,
 };
 use serde::Deserialize as _;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use super::super::MAX_STREAM_CHOICES;
+use super::super::dialect::reads_typed_reasoning_only;
 use super::util::is_unsigned_text_entry;
 
 /// Where the indexes of joined runs start, away from those a host gives its
@@ -23,6 +24,11 @@ use super::util::is_unsigned_text_entry;
 const RUN_INDEX_BASE: u32 = 1 << 31;
 
 /// Per-stream state of the reasoning lifts, owned by the streaming caller.
+///
+/// Runs are joined and repeats left out for a client that is shown typed
+/// reasoning alone. Any other client reads the plain member too, so each
+/// delta is lifted under an id of its own and the next index, and the host's
+/// entries stay as sent.
 #[derive(Debug, Default)]
 pub struct StreamedReasoning {
     client: RequestProvenance,
@@ -40,6 +46,32 @@ struct ChoiceReasoning {
     claude_withheld: bool,
     /// Plain text left out as a repeat of entries that are withheld now.
     owed: String,
+    items: ItemsSent,
+}
+
+/// What the Responses render has sent of a choice, as far as it decides
+/// whether a redacted Claude entry still withholds the signed ones. The render
+/// holds a signed entry's item back until another item opens.
+#[derive(Debug, Default)]
+struct ItemsSent {
+    open: Option<OpenItem>,
+    claude_held: bool,
+    claude_sent: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum OpenItem {
+    Answer,
+    Reasoning(Option<String>),
+}
+
+impl ItemsSent {
+    fn open(&mut self, item: OpenItem) {
+        if self.open.as_ref() != Some(&item) {
+            self.claude_sent |= std::mem::take(&mut self.claude_held);
+            self.open = Some(item);
+        }
+    }
 }
 
 /// The two places a host puts the same reasoning.
@@ -77,6 +109,9 @@ impl ShownOnce {
             before: String::new(),
             start: 0,
         };
+        if text.is_empty() {
+            return unshown;
+        }
         let kept = &self.text[self.repeated..];
         if self.form == Some(form) {
             self.text.push_str(text);
@@ -115,7 +150,7 @@ impl ShownOnce {
 }
 
 /// The part of `plain` that `details`, the host's own entries of a whole
-/// message, do not already show `client`.
+/// message, do not already show `client`, which reads typed reasoning alone.
 pub(in crate::openai_compat) fn unshown_plain<'t>(
     plain: &'t str,
     details: &[ReasoningDetail],
@@ -175,6 +210,29 @@ fn leave_run_indexes(entry: &mut Value) {
     }
 }
 
+impl ChoiceReasoning {
+    /// Note a Claude entry a Responses client gets as an item of its own, or a
+    /// redacted one. That client is shown no Claude entry after a redacted one
+    /// unless an item already went out, so plain text left out for one is owed.
+    fn note_claude(
+        &mut self,
+        client: IngressDialect,
+        kind: &ReasoningDetailKind,
+        format: Option<&str>,
+        entry: &Value,
+    ) {
+        if client != IngressDialect::Responses || self.claude_withheld {
+            return;
+        }
+        if signed_claude_thinking(kind, format, entry).is_some() {
+            self.items.claude_held = true;
+        } else if is_redacted_claude_thinking(kind, format) && !self.items.claude_sent {
+            self.claude_withheld = true;
+            self.owed = self.shown.withdraw_details();
+        }
+    }
+}
+
 impl StreamedReasoning {
     /// State for the stream of a reply to `client`.
     pub(in crate::openai_compat) fn for_client(client: RequestProvenance) -> Self {
@@ -198,7 +256,7 @@ impl StreamedReasoning {
 
     /// The index of a new block. Saturates, so a stream of 4B+ blocks stays
     /// on the last index rather than panicking on overflow.
-    pub(super) const fn take_index(&mut self) -> u32 {
+    const fn take_index(&mut self) -> u32 {
         let index = self.next_index;
         self.next_index = index.saturating_add(1);
         index
@@ -214,11 +272,13 @@ impl StreamedReasoning {
         delta: &mut Map<String, Value>,
         format_tag: &str,
     ) {
+        if !reads_typed_reasoning_only(self.client) {
+            return;
+        }
         let Some(Value::Array(entries)) = delta.get_mut("reasoning_details") else {
             return;
         };
         let client = dialect_of(self.client);
-        self.withhold_claude(choice, client, entries);
         for mut entry in std::mem::take(entries) {
             leave_run_indexes(&mut entry);
             let before_index = RUN_INDEX_BASE.saturating_add(self.next_index);
@@ -228,6 +288,9 @@ impl StreamedReasoning {
             };
             let kind = entry_kind(&entry);
             let format = entry.get("format").and_then(Value::as_str);
+            if let Some(kind) = &kind {
+                state.note_claude(client, kind, format, &entry);
+            }
             let is_rendered = renders_reasoning_format(client, format);
             let withheld = state.claude_withheld;
             let text = kind
@@ -238,6 +301,7 @@ impl StreamedReasoning {
                 if !is_unsigned_text_entry(&entry) {
                     if !unshown.before.is_empty() {
                         let id = Uuid::new_v4().to_string();
+                        state.items.open(OpenItem::Reasoning(Some(id.clone())));
                         entries.push(json!({"type": "reasoning.text", "id": id,
                                             "format": format_tag, "index": before_index,
                                             "text": unshown.before}));
@@ -253,25 +317,10 @@ impl StreamedReasoning {
             if is_rendered && let Some(state) = self.choice(choice) {
                 // The host's entry stands between two parts of the lifted text.
                 state.run = None;
+                let id = entry.get("id").and_then(Value::as_str);
+                state.items.open(OpenItem::Reasoning(id.map(str::to_owned)));
             }
             entries.push(entry);
-        }
-    }
-
-    /// Note a redacted Claude entry among `entries`: a Responses client is
-    /// shown no Claude entry then, so plain text left out for one is owed.
-    fn withhold_claude(&mut self, choice: u32, client: IngressDialect, entries: &[Value]) {
-        let is_redacted = |entry: &Value| {
-            let format = entry.get("format").and_then(Value::as_str);
-            entry_kind(entry).is_some_and(|kind| is_redacted_claude_thinking(&kind, format))
-        };
-        if client == IngressDialect::Responses
-            && entries.iter().any(is_redacted)
-            && let Some(state) = self.choice(choice)
-            && !state.claude_withheld
-        {
-            state.claude_withheld = true;
-            state.owed = state.shown.withdraw_details();
         }
     }
 
@@ -283,6 +332,10 @@ impl StreamedReasoning {
         choice: u32,
         text: &'t str,
     ) -> Option<(Cow<'t, str>, String, u32)> {
+        if !reads_typed_reasoning_only(self.client) {
+            let id = Uuid::new_v4().to_string();
+            return (!text.is_empty()).then(|| (Cow::Borrowed(text), id, self.take_index()));
+        }
         let state = self.choice(choice)?;
         let owed = std::mem::take(&mut state.owed);
         if !owed.is_empty() {
@@ -304,7 +357,9 @@ impl StreamedReasoning {
         }
         let index = RUN_INDEX_BASE.saturating_add(self.take_index());
         let id = Uuid::new_v4().to_string();
-        self.choice(choice)?.run = Some((id.clone(), index));
+        let state = self.choice(choice)?;
+        state.run = Some((id.clone(), index));
+        state.items.open(OpenItem::Reasoning(Some(id.clone())));
         Some((lifted, id, index))
     }
 
@@ -314,6 +369,14 @@ impl StreamedReasoning {
     pub(super) fn end_run(&mut self, choice: u32) {
         if let Some(state) = self.choices.get_mut(&choice) {
             state.run = None;
+        }
+    }
+
+    /// Note that a delta of `choice` holds text of the answer, which goes out
+    /// at once. A call does not: the Responses render sends those at the end.
+    pub(super) fn note_answer_text(&mut self, choice: u32) {
+        if let Some(state) = self.choice(choice) {
+            state.items.open(OpenItem::Answer);
         }
     }
 

@@ -48,6 +48,12 @@ pub const BEDROCK_MANTLE: &str = "bedrock-mantle";
 /// Format tag of reasoning produced by an Anthropic-format lane.
 pub const ANTHROPIC_CLAUDE_V1: &str = "anthropic-claude-v1";
 
+/// Format tag of plain reasoning lifted on the `deepseek` dialect.
+pub const DEEPSEEK_V1: &str = "deepseek-v1";
+
+/// Format tag of plain reasoning lifted on the `vllm` dialect.
+pub const VLLM_REASONING_V1: &str = "vllm-reasoning-v1";
+
 /// Every recognized Responses-family tag, oldest first.
 const RESPONSES_FAMILY_TAGS: &[&str] = &[
     OPENAI_RESPONSES_V1,
@@ -68,12 +74,15 @@ pub fn is_responses_family(format: Option<&str>) -> bool {
 }
 
 /// Whether the reasoning render for a client of `client` has a place for a
-/// detail tagged `format`. The Responses render takes its own family alone
-/// (it renders a signed Claude detail through a conversion of its own); the
-/// others take any.
+/// detail tagged `format`. The Responses render takes its own family and the
+/// plain reasoning lifted from a Chat provider (it renders a signed Claude
+/// detail through a conversion of its own); the others take any. Being shown
+/// says nothing about replay: see [`is_responses_family`] and [`scheme_of`].
 #[must_use]
 pub fn renders_reasoning_format(client: IngressDialect, format: Option<&str>) -> bool {
-    client != IngressDialect::Responses || is_responses_family(format)
+    client != IngressDialect::Responses
+        || is_responses_family(format)
+        || matches!(format, Some(DEEPSEEK_V1 | VLLM_REASONING_V1))
 }
 
 /// The text and signature of a signed Claude thinking detail, given its kind,

@@ -314,8 +314,8 @@ fn set_tool_call_id(tool_call: &mut Value, id: &str) {
 /// `reasoning_index` is a per-stream, monotonically incrementing counter
 /// owned by the streaming caller (see `stream()`); dialects that lift
 /// streamed reasoning thread it into each emitted detail's `index`. It is
-/// all this entry point carries between calls, so on the default dialect a
-/// run of reasoning is joined into one block only by `stream()`.
+/// all this entry point carries between calls: each delta is a block of its
+/// own here, and `stream()` alone joins a run, for the clients it does so for.
 pub fn parse_event(
     id: &str,
     raw: &str,

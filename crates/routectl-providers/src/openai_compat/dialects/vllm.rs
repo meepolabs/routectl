@@ -20,8 +20,8 @@ use routectl_core::{ChatRequest, Message, RequestProvenance, Result};
 
 use super::super::dialect::ReasoningDialect;
 use super::util::{
-    derive_reasoning_effort, insert_reasoning_effort, lift_delta_reasoning_content,
-    lift_reasoning_content_field, preserve_history_reasoning_content, reasoning_enabled_for_wire,
+    derive_reasoning_effort, insert_reasoning_effort, lift_reasoning_runs, lift_unshown_reasoning,
+    preserve_history_reasoning_content, reasoning_enabled_for_wire,
 };
 use super::{Dialect, HistoryReplay, StreamedReasoning};
 use crate::effort::wire_effort;
@@ -98,9 +98,9 @@ impl Dialect for VllmDialect {
         &self,
         _id: &str,
         msg: &mut Message,
-        _client: RequestProvenance,
+        client: RequestProvenance,
     ) -> Result<()> {
-        lift_reasoning_content_field(msg, self.format_tag());
+        lift_unshown_reasoning(msg, self.format_tag(), client);
         Ok(())
     }
 
@@ -110,7 +110,7 @@ impl Dialect for VllmDialect {
         val: &mut Value,
         reasoning: &mut StreamedReasoning,
     ) -> Result<()> {
-        lift_delta_reasoning_content(id, val, self.format_tag(), reasoning)
+        lift_reasoning_runs(id, val, self.format_tag(), reasoning)
     }
 }
 

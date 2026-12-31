@@ -120,9 +120,10 @@ pub use reasoning_dialect::{
     HistoryReasoning as CoreHistoryReasoning, ReasoningDialect as CoreReasoningDialect,
 };
 pub use reasoning_format::{
-    ANTHROPIC_CLAUDE_V1, BEDROCK_MANTLE, CODEX_OAUTH, OPENAI_APIKEY, OPENAI_RESPONSES_V1,
-    ReplayScheme, Replayability, is_redacted_claude_thinking, is_replayable, is_responses_family,
-    renders_reasoning_format, scheme_of, shown_reasoning_text, signed_claude_thinking,
+    ANTHROPIC_CLAUDE_V1, BEDROCK_MANTLE, CODEX_OAUTH, DEEPSEEK_V1, OPENAI_APIKEY,
+    OPENAI_RESPONSES_V1, ReplayScheme, Replayability, VLLM_REASONING_V1,
+    is_redacted_claude_thinking, is_replayable, is_responses_family, renders_reasoning_format,
+    scheme_of, shown_reasoning_text, signed_claude_thinking,
 };
 pub use reasoning_ingest::normalize_reasoning_detail_payloads;
 pub use refusal_reason::RefusalReason;

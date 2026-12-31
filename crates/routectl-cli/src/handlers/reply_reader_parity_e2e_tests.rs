@@ -436,10 +436,11 @@ async fn a_whole_and_a_streamed_answer_leave_every_client_with_the_same_reply() 
             // Assert
             let row = format!("{format:?} to {client:?}");
             assert_answer(&whole, client, &row);
-            // A Responses client is sent reasoning it can send back: OpenAI's
-            // own, and Claude's with a signature.
-            let is_sent =
-                client != Ingress::Responses || format.is_claude() || format == Format::Responses;
+            // A Responses client is sent OpenAI's own reasoning, Claude's with
+            // a signature, and what a Chat provider's dialect lifts.
+            let is_sent = client != Ingress::Responses
+                || format.is_claude()
+                || matches!(format, Format::Responses | Format::Chat);
             assert_eq!(whole.thinking, if is_sent { THOUGHT } else { "" }, "{row}");
             assert_eq!(whole, streamed, "{row}");
         }
