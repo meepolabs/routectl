@@ -3197,6 +3197,169 @@ fn redact_openai_image_url_https_passes_through() {
     );
 }
 
+/// A string `url`, or a string member whose name ends in `_url`, that holds a
+/// data URI is hidden past 256 bytes, however its scheme is spelled and
+/// whatever blanks stand before it. An address stays at any length.
+#[test]
+fn redact_a_data_uri_under_a_member_that_names_an_address() {
+    let uri = |len: usize| format!("{:A<len$}", "data:image/png;base64,");
+    let address = format!("https://example.com/{}/report.pdf", "a".repeat(400));
+    let values = [
+        ("data uri at the limit", uri(256), uri(256)),
+        (
+            "data uri past the limit",
+            uri(257),
+            "<redacted len=257>".into(),
+        ),
+        (
+            "scheme in another case",
+            uri(257).replace("data:", "DaTA:"),
+            "<redacted len=257>".into(),
+        ),
+        (
+            "blanks before a scheme in another case",
+            format!("{:A<257}", "\u{1} \t\nDaTA:image/png;base64,"),
+            "<redacted len=257>".into(),
+        ),
+        (
+            "blanks before a long address",
+            format!(" \t{address}"),
+            format!(" \t{address}"),
+        ),
+        ("long address", address.clone(), address),
+    ];
+    type Body = fn(&str) -> serde_json::Value;
+    let bodies: [(&str, Body); 9] = [
+        ("chat image", |v| {
+            json!({"messages": [{"role": "user", "content": [
+                {"type": "image_url", "image_url": {"url": v, "detail": "low"}}]}]})
+        }),
+        ("responses image", |v| {
+            json!({"input": [{"type": "message", "role": "user", "content": [
+                {"type": "input_image", "image_url": v, "detail": "low"}]}]})
+        }),
+        ("responses file", |v| {
+            json!({"input": [{"type": "message", "role": "user", "content": [
+                {"type": "input_file", "file_url": v}]}]})
+        }),
+        ("responses audio", |v| {
+            json!({"input": [{"type": "message", "role": "user", "content": [
+                {"type": "input_audio", "audio_url": v}]}]})
+        }),
+        ("document", |v| {
+            json!({"messages": [{"role": "user", "content": [
+                {"type": "document_url", "document_url": v}]}]})
+        }),
+        ("image in a responses tool output", |v| {
+            json!({"input": [{"type": "function_call_output", "call_id": "call_1", "output": [
+                {"type": "input_image", "image_url": v}]}]})
+        }),
+        ("image in the content of a tool result", |v| {
+            json!({"messages": [{"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "toolu_1", "content": [
+                    {"type": "input_image", "image_url": v}]}]}]})
+        }),
+        ("screenshot", |v| {
+            json!({"input": [{"type": "computer_call_output", "call_id": "call_1",
+                "output": {"type": "computer_screenshot", "image_url": v}}]})
+        }),
+        (
+            "mask of an image tool",
+            |v| json!({"tools": [{"type": "image_generation", "input_image_mask": {"image_url": v}}]}),
+        ),
+    ];
+    for (body_name, body) in bodies {
+        for (value_name, value, shown) in &values {
+            let sent = body(value);
+
+            assert_eq!(
+                redact_prompts_with_flag(&sent, true),
+                body(shown),
+                "{body_name}: {value_name}"
+            );
+            assert_eq!(
+                redact_prompts_with_flag(&sent, false),
+                sent,
+                "{body_name}: {value_name}, redaction off"
+            );
+        }
+    }
+}
+
+#[test]
+fn redact_the_data_of_an_audio_block() {
+    let body = |data: &str| {
+        json!({"messages": [{"role": "user", "content": [
+            {"type": "input_audio", "input_audio": {"data": data, "format": "wav"}}]}]})
+    };
+    let sent = body(&"A".repeat(256));
+
+    assert_eq!(
+        redact_prompts_with_flag(&sent, true),
+        body("<redacted len=256>")
+    );
+    assert_eq!(redact_prompts_with_flag(&sent, false), sent);
+}
+
+/// An argument the model gives a tool goes with the rest of them, whatever its
+/// name.
+#[test]
+fn redact_a_tool_argument_named_like_an_address_with_the_others() {
+    let body = |input: serde_json::Value| {
+        json!({"messages": [{"role": "assistant", "content": [
+            {"type": "tool_use", "id": "toolu_1", "name": "attach", "input": input}]}]})
+    };
+
+    for value in ["https://example.com/a.wav", "data:audio/wav;base64,QUJD"] {
+        assert_eq!(
+            redact_prompts_with_flag(&body(json!({"audio_url": value})), true),
+            body(json!({"redacted": true}))
+        );
+    }
+}
+
+/// What says which file, image or page a request means, and in which form,
+/// stays, and so does the schema of a property named like an address.
+#[test]
+fn redact_leaves_addresses_ids_and_formats_visible() {
+    let text = json!({"type": "string", "description": "d"});
+    let schema = json!({"type": "object", "required": ["image_url", "audio_url"],
+        "properties": {"image_url": text, "file_url": text, "audio_url": text,
+            "document_url": text}});
+    for body in [
+        json!({"messages": [{"role": "user", "content": [
+            {"type": "image", "source": {"type": "url", "url": "https://example.com/a.png"}},
+            {"type": "document", "source": {"type": "url",
+                "url": "https://example.com/a.pdf?sig=abc"}},
+            {"type": "image", "source": {"type": "file", "file_id": "file_1"}},
+            {"type": "search_result", "source": "https://example.com/page"}]}]}),
+        json!({"input": [{"type": "message", "role": "user", "content": [
+            {"type": "input_file", "file_id": "file_1"},
+            {"type": "input_image", "file_id": "file_2", "detail": "high"}]}]}),
+        json!({"contents": [{"parts": [{"fileData": {
+            "mimeType": "application/pdf", "fileUri": "https://example.com/a.pdf"}}]}]}),
+        json!({"output": [{"type": "image_generation_call", "id": "ig_1",
+            "output_format": "png", "size": "1024x1024"}]}),
+        json!({"tools": [{"type": "file_search", "vector_store_ids": ["vs_1"], "filters": {
+            "type": "and", "filters": [
+                {"type": "eq", "key": "region", "value": "north"},
+                {"type": "in", "key": "year", "value": ["2024", "2025"]}]}}]}),
+        json!({"messages": [{"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "toolu_1", "content": [
+                {"type": "resource_link", "uri": "file:///docs/a.pdf", "name": "a.pdf",
+                    "title": "A", "description": "d", "mimeType": "application/pdf",
+                    "size": 9}]}]}]}),
+        json!({"tools": [{"type": "mcp", "server_label": "docs",
+            "server_url": "https://example.com/mcp"}]}),
+        json!({"messages": [{"role": "user", "content": [
+            {"type": "page", "citation_url": "https://example.com/page"}]}]}),
+        json!({"tools": [{"name": "attach", "input_schema": schema}]}),
+        json!({"tools": [{"type": "function", "name": "attach", "parameters": schema}]}),
+    ] {
+        assert_eq!(redact_prompts_with_flag(&body, true), body);
+    }
+}
+
 #[test]
 fn truncate_handles_utf8_char_boundary_safely() {
     // serde_json preserves non-ASCII codepoints as multi-byte UTF-8

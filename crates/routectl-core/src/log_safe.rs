@@ -1689,14 +1689,16 @@ fn redact_value(v: &mut serde_json::Value, place: Place) {
                             redact_value(entry, below);
                         }
                     }
-                    // OpenAI Chat Completions / Responses
-                    // `image_url.url` carries either an `https://...`
-                    // reference (safe) or a `data:image/<mime>;base64,
-                    // <data>` URI (sensitive). Redact only the data
-                    // URI form so plain URLs flow through unchanged.
-                    "url" => {
+                    // Media is named by `url` (Chat `image_url.url`) or by a
+                    // string `*_url` member (Responses `image_url`,
+                    // `file_url`, `audio_url`). Each carries either an
+                    // `https://...` reference (safe) or a
+                    // `data:<mime>;base64,<data>` URI (sensitive). Redact
+                    // only the data URI form so plain URLs flow through
+                    // unchanged.
+                    key if key == "url" || key.ends_with("_url") => {
                         if let serde_json::Value::String(s) = entry {
-                            if s.starts_with("data:") && s.len() > 256 {
+                            if is_data_uri(s) && s.len() > 256 {
                                 *entry = serde_json::Value::String(redacted_text(s));
                             }
                         } else {
@@ -1738,6 +1740,15 @@ fn redact_value(v: &mut serde_json::Value, place: Place) {
         }
         _ => {}
     }
+}
+
+/// Whether `s` is a `data:` URI. A URI scheme has no case, and a URL parser
+/// skips the control characters and spaces before it.
+fn is_data_uri(s: &str) -> bool {
+    s.trim_start_matches(|c| c <= ' ')
+        .as_bytes()
+        .get(..5)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case(b"data:"))
 }
 
 /// `key` in snake case, so a member reads the same in either spelling.

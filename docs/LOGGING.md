@@ -382,7 +382,8 @@ The covered fields:
 - payloads: image and document source `data` of 256 bytes or more, a Bedrock
   `source.bytes` at any length (whole when it is a list or an object),
   `file_data` (whole in a `file` or `input_file` block when it is a list or an
-  object), image_url data URIs over 256 bytes, Bedrock Converse
+  object), a `data:` URI over 256 bytes that is the value of `url` or of
+  any member whose name ends in `_url`, Bedrock Converse
   `reasoningContent.redactedContent`, and the reasoning-replay carry artifacts (`encrypted_content`, a
   `thinking` block's `signature`, the `redacted_thinking` `data` blob and
   a `reasoning` item's `id`), which are redacted with the knob off too.
@@ -406,6 +407,16 @@ recognized by the name. A rule tied to any other `type` (`custom`, `thinking`,
 `redacted_thinking`, `reasoning`) needs the `type`. The kinds in the list
 above, and the names of members that hold a place or quoted text, are read in
 snake case and in camel case (`user_location`, `userLocation`).
+
+These stay readable on purpose, unless a rule above hides them or what holds
+them:
+
+- the plain address of a file, an image or a page (`url`, a member whose name
+  ends in `_url`, a Gemini `fileUri`), which can end in a file's name, with its
+  query string, which can hold a signature that gives access;
+- file ids, media types, formats and sizes;
+- the `filters` of a `file_search` tool, with their values;
+- the `name`, `title`, `description` and `uri` of an MCP `resource_link` block.
 
 A body, or a traced part of one, that is a single bare string is replaced
 whole. A Bedrock stream frame that does not decode has no fields to walk: its
