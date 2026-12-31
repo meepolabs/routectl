@@ -328,6 +328,12 @@ pub(super) fn write_creds_0600(path: &Path, bytes: &[u8]) {
     }
 }
 
+#[cfg(unix)]
+pub(super) fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
 /// Helper: seed a record on disk whose token is too close to its expiry to
 /// be sent, then open a store whose refresh path is the injected counting
 /// fake. Returns the store.

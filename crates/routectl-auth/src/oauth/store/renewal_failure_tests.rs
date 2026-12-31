@@ -3,8 +3,7 @@
 
 use super::*;
 use crate::RenewalFailureReason::{
-    self, CredentialsDamaged, CredentialsLocked, CredentialsUnreadable, Network, NotSaved, Refused,
-    TokenEndpoint,
+    self, CredentialsDamaged, CredentialsLocked, Network, NotSaved, Refused, TokenEndpoint,
 };
 use crate::oauth::token_scope::{mark_probe, mark_token_served};
 
@@ -329,26 +328,35 @@ async fn a_failure_after_a_rejection_ends_once_the_token_serves_unless_it_is_not
 
 /// Making the file writable cures neither one that cannot be parsed nor one
 /// that is refused for its permissions, whatever it holds.
-#[cfg(unix)]
 #[tokio::test]
 async fn a_failed_save_names_a_damaged_or_unreadable_file_apart_from_one_that_cannot_be_written() {
-    use std::os::unix::fs::PermissionsExt;
-    let rows = [
-        ("damaged", "not json", 0o600, CredentialsDamaged),
+    type Spoil = fn(&std::path::Path);
+    let rows: Vec<(&str, Spoil, RenewalFailureReason)> = vec![
         (
-            "another version",
-            r#"{"schema_version":99,"providers":{}}"#,
-            0o600,
+            "damaged",
+            |path| write_creds_0600(path, b"not json"),
             CredentialsDamaged,
         ),
-        ("open to others", "not json", 0o644, CredentialsUnreadable),
+        (
+            "another version",
+            |path| write_creds_0600(path, br#"{"schema_version":99,"providers":{}}"#),
+            CredentialsDamaged,
+        ),
+        #[cfg(unix)]
+        (
+            "open to others",
+            |path| {
+                write_creds_0600(path, b"not json");
+                set_mode(path, 0o644);
+            },
+            RenewalFailureReason::CredentialsUnreadable,
+        ),
     ];
-    for (name, text, mode, reason) in rows {
+    for (name, spoil, reason) in rows {
         // Arrange
         let mints = ScriptedRefresh::Mint(MINTED.into());
         let rig = Rig::new(login(STORED, MINUTES_LEFT), mints).await;
-        std::fs::write(&rig.path, text).unwrap();
-        std::fs::set_permissions(&rig.path, std::fs::Permissions::from_mode(mode)).unwrap();
+        spoil(&rig.path);
 
         // Act
         let sent = rig.token().await;

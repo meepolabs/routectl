@@ -3,9 +3,9 @@
 //! Every refresh token works once.
 
 use super::*;
-use crate::RenewalFailureReason::{
-    self, CredentialsDamaged, CredentialsLocked, CredentialsUnreadable, NotSaved, Refused,
-};
+#[cfg(unix)]
+use crate::RenewalFailureReason::CredentialsUnreadable;
+use crate::RenewalFailureReason::{self, CredentialsDamaged, CredentialsLocked, NotSaved, Refused};
 use crate::oauth::file_io::held_lock;
 use crate::oauth::file_io::write_fault::{self, WriteFault};
 
@@ -49,25 +49,23 @@ enum Obstacle {
     /// file system mounted read-only.
     Folder,
     /// The file is refused before it is parsed, as one of another owner is.
+    #[cfg(unix)]
     Unreadable,
     /// The system refuses to open the file.
+    #[cfg(unix)]
     Denied,
     Damaged,
 }
 
-const OBSTACLES: [(Obstacle, RenewalFailureReason); 5] = [
+const OBSTACLES: &[(Obstacle, RenewalFailureReason)] = &[
     (Obstacle::DiskFull, NotSaved),
     (Obstacle::Folder, NotSaved),
+    #[cfg(unix)]
     (Obstacle::Unreadable, CredentialsUnreadable),
+    #[cfg(unix)]
     (Obstacle::Denied, CredentialsUnreadable),
     (Obstacle::Damaged, CredentialsDamaged),
 ];
-
-#[cfg(unix)]
-fn set_mode(path: &std::path::Path, mode: u32) {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
-}
 
 impl Rig {
     async fn renewing_once(left: u64, life: u64) -> Self {
@@ -80,7 +78,9 @@ impl Rig {
         match obstacle {
             Obstacle::DiskFull => write_fault::set(&self.path, Some(WriteFault::DiskFull)),
             Obstacle::Folder => self.break_saves(),
+            #[cfg(unix)]
             Obstacle::Unreadable => set_mode(&self.path, 0o644),
+            #[cfg(unix)]
             Obstacle::Denied => {
                 set_mode(&self.path, 0o000);
                 let refused = std::fs::File::open(&self.path).map_err(|err| err.kind());
@@ -96,6 +96,7 @@ impl Rig {
         match obstacle {
             Obstacle::DiskFull => write_fault::set(&self.path, None),
             Obstacle::Folder => self.repair_saves(),
+            #[cfg(unix)]
             Obstacle::Unreadable | Obstacle::Denied => set_mode(&self.path, 0o600),
             Obstacle::Damaged => std::fs::write(&self.path, before).unwrap(),
         }
@@ -147,10 +148,9 @@ impl Rig {
     }
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn a_renewed_login_that_cannot_be_saved_serves_and_is_saved_later() {
-    for (obstacle, reason) in OBSTACLES {
+    for &(obstacle, reason) in OBSTACLES {
         for left in [MINUTES_LEFT, TOO_LITTLE, 0] {
             // Arrange
             let case = format!("{obstacle:?}, {left} s left");

@@ -3,7 +3,6 @@
 //! file event of that save costs login a.
 
 use super::*;
-use std::os::unix::fs::PermissionsExt as _;
 
 /// Why login b cannot be saved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -12,17 +11,32 @@ enum Fault {
     NoLockFile,
     /// Other users can read the file when the daemon starts, so the read when
     /// its watch starts is refused.
+    #[cfg(unix)]
     ReadableByOthersAtTheStart,
     /// The same once the daemon runs. Nothing but the save meets it.
+    #[cfg(unix)]
     ReadableByOthersLater,
 }
 
 impl Fault {
+    const fn is_set_later(self) -> bool {
+        match self {
+            Self::NoLockFile => false,
+            #[cfg(unix)]
+            Self::ReadableByOthersAtTheStart => false,
+            #[cfg(unix)]
+            Self::ReadableByOthersLater => true,
+        }
+    }
+
     fn set(self, creds: &Path) {
         let lock = creds.with_file_name("credentials.json.lock");
         match self {
             Self::NoLockFile => std::fs::create_dir(lock).expect("block the lock file"),
-            _ => set_mode(creds, 0o644),
+            #[cfg(unix)]
+            Self::ReadableByOthersAtTheStart | Self::ReadableByOthersLater => {
+                set_mode(creds, 0o644);
+            }
         }
     }
 
@@ -30,12 +44,17 @@ impl Fault {
         let lock = creds.with_file_name("credentials.json.lock");
         match self {
             Self::NoLockFile => std::fs::remove_dir(lock).expect("free the lock file"),
-            _ => set_mode(creds, 0o600),
+            #[cfg(unix)]
+            Self::ReadableByOthersAtTheStart | Self::ReadableByOthersLater => {
+                set_mode(creds, 0o600);
+            }
         }
     }
 }
 
+#[cfg(unix)]
 fn set_mode(creds: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt as _;
     let mode = std::fs::Permissions::from_mode(mode);
     std::fs::set_permissions(creds, mode).expect("chmod");
 }
@@ -44,7 +63,7 @@ fn set_mode(creds: &Path, mode: u32) {
 /// background check and after further requests.
 async fn calls_beside_a_late_save(fault: Fault) -> [usize; 4] {
     // Arrange
-    let is_later = fault == Fault::ReadableByOthersLater;
+    let is_later = fault.is_set_later();
     let at_open = if is_later {
         File::Holds(&[A_DUE, ("codex#b", STORED, HOUR)])
     } else {
@@ -116,6 +135,7 @@ async fn a_late_save_costs_another_login_that_fails_no_token_call() {
 /// Corrected permissions raise no file event, so the save is the first one
 /// after them. It tells that the file can be read again, and that ends every
 /// pause: whoever corrected the file may have cured more than login b.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_late_save_after_a_refused_read_has_every_login_that_fails_tried_again() {
     let calls = calls_beside_a_late_save(Fault::ReadableByOthersAtTheStart).await;
@@ -123,6 +143,7 @@ async fn a_late_save_after_a_refused_read_has_every_login_that_fails_tried_again
 }
 
 /// No read failed, so nothing was repaired.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_file_closed_while_the_daemon_runs_that_only_a_save_met_ends_no_pause() {
     let calls = calls_beside_a_late_save(Fault::ReadableByOthersLater).await;

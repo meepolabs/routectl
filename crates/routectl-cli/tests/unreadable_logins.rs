@@ -2,23 +2,23 @@
 //! daemon and `routectl doctor` say, and what brings the logins back. The
 //! daemon is a child process with its own config folder, so SIGHUP is a real
 //! signal. Its upstream is on loopback and every token is synthetic.
-#![cfg(unix)]
+//!
+//! Off Unix there are no file modes and no SIGHUP, so what needs them is left
+//! out there.
 
 use std::io::{BufRead, BufReader};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use nix::sys::signal::{Signal, kill};
-use nix::unistd::Pid;
 use routectl_router::CURRENT_CONFIG_VERSION;
 use serde_json::{Value, json};
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const WAIT: Duration = Duration::from_secs(30);
+#[cfg(unix)]
 /// Several times what the file watch takes to pass a change on.
 const WATCH_WOULD_HAVE_FIRED: Duration = Duration::from_secs(2);
 /// Found wherever the location of the credentials file leaks.
@@ -29,9 +29,11 @@ const DAMAGED: &str = "repair credentials.json; if you remove it instead, every 
 const DAMAGED_TEXT: &str = "{\"schema_version\": 1,";
 const OTHER_VERSION: &str = "upgrade routectl; if you remove credentials.json instead, every \
                              stored login is gone and each needs a new `routectl login`";
+#[cfg(unix)]
 const NOT_PERMITTED: &str = "make credentials.json readable for the user routectl runs as and no \
                              one else (mode 0600); if you remove it instead, every stored login \
                              is gone and each needs a new `routectl login`";
+#[cfg(unix)]
 const NOT_PERMITTED_SINCE_START: &str = "make credentials.json readable for the user routectl runs as and no one else (mode 0600), \
      then restart routectl; if you remove it instead, every stored login is gone and each needs \
      a new `routectl login`";
@@ -76,9 +78,14 @@ fn replace(path: &Path, text: &str, mode: u32) {
     std::fs::rename(&new, path).expect("put it in place");
 }
 
+#[cfg(unix)]
 fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("chmod");
 }
+
+#[cfg(not(unix))]
+const fn set_mode(_path: &Path, _mode: u32) {}
 
 fn write_logins(path: &Path, text: &str) {
     std::fs::write(path, text).expect("write the credentials file");
@@ -285,6 +292,7 @@ impl Gateway {
         }
     }
 
+    #[cfg(unix)]
     /// The first log line after the first `from` that holds `text`.
     async fn until_line(&self, from: usize, text: &str) -> String {
         let until = Instant::now() + WAIT;
@@ -298,7 +306,11 @@ impl Gateway {
         }
     }
 
+    #[cfg(unix)]
     fn hang_up(&self) {
+        use nix::sys::signal::{Signal, kill};
+        use nix::unistd::Pid;
+
         kill(Pid::from_raw(self.child.id().cast_signed()), Signal::SIGHUP).expect("SIGHUP");
     }
 
@@ -336,24 +348,31 @@ struct Spoiled {
     /// Shown by the daemon, and by doctor's own check.
     advice: [&'static str; 2],
     class: &'static str,
+    /// Only the mode of the file is wrong.
+    is_closed: bool,
 }
 
+#[cfg(unix)]
 const COULD_NOT_READ: &str = "oauth credentials file (credentials.json) could not be read";
 
-fn spoiled() -> [Spoiled; 5] {
-    [
+fn spoiled() -> Vec<Spoiled> {
+    vec![
         Spoiled {
             case: "damaged",
             spoil: |path| write_logins(path, "{\"schema_version\": 1,"),
             advice: [DAMAGED; 2],
             class: "oauth credentials file (credentials.json) is corrupted",
+            is_closed: false,
         },
         Spoiled {
             case: "another version",
             spoil: |path| write_logins(path, "{\"schema_version\": 99, \"providers\": {}}"),
             advice: [OTHER_VERSION; 2],
             class: "credentials store schema is v99; this binary expects v1",
+            is_closed: false,
         },
+        // Windows refuses to open a folder, as it does a closed file.
+        #[cfg(unix)]
         Spoiled {
             case: "no regular file",
             spoil: |path| {
@@ -362,18 +381,23 @@ fn spoiled() -> [Spoiled; 5] {
             },
             advice: [DAMAGED; 2],
             class: COULD_NOT_READ,
+            is_closed: false,
         },
+        #[cfg(unix)]
         Spoiled {
             case: "open to others",
             spoil: |path| set_mode(path, 0o644),
             advice: [NOT_PERMITTED_SINCE_START, NOT_PERMITTED],
             class: COULD_NOT_READ,
+            is_closed: true,
         },
+        #[cfg(unix)]
         Spoiled {
             case: "open denied",
             spoil: |path| set_mode(path, 0),
             advice: [NOT_PERMITTED_SINCE_START, NOT_PERMITTED],
             class: COULD_NOT_READ,
+            is_closed: true,
         },
     ]
 }
@@ -458,7 +482,7 @@ async fn every_place_gives_the_advice_of_the_cause_and_only_doctor_s_terminal_th
 #[tokio::test]
 async fn a_repaired_file_brings_every_login_back_without_a_restart() {
     for row in spoiled() {
-        if row.advice[0] == NOT_PERMITTED_SINCE_START {
+        if row.is_closed {
             continue;
         }
         // Arrange
@@ -478,6 +502,7 @@ async fn a_repaired_file_brings_every_login_back_without_a_restart() {
 }
 
 /// A change of the permissions alone is no change of the content.
+#[cfg(unix)]
 #[tokio::test]
 async fn corrected_permissions_are_noticed_at_a_restart_or_sighup_only() {
     for mode in [0o644, 0] {
@@ -502,6 +527,7 @@ async fn corrected_permissions_are_noticed_at_a_restart_or_sighup_only() {
     }
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_file_closed_to_a_running_gateway_leaves_its_logins_serving_and_asks_for_no_restart() {
     // Arrange
@@ -535,6 +561,7 @@ async fn a_file_closed_to_a_running_gateway_leaves_its_logins_serving_and_asks_f
     assert!(!doctor.contains("restart routectl"), "{doctor}");
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_gateway_that_never_read_its_file_gives_the_advice_of_the_file_that_is_there_now() {
     // Damaged at the start, then a good file that others can read.
@@ -580,6 +607,7 @@ async fn a_missing_login_is_no_reason_to_sign_in_while_the_file_cannot_be_read()
     let sign_in = missing("routectl login xai", "routectl login codex");
     for (case, text, mode, advice) in [
         ("damaged", DAMAGED_TEXT.to_string(), 0o600, DAMAGED),
+        #[cfg(unix)]
         ("closed", logins_with_two_missing(), 0o644, NOT_PERMITTED),
     ] {
         // Arrange

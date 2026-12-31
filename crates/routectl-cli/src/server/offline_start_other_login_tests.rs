@@ -670,7 +670,6 @@ async fn a_login_renewed_during_the_start_leaves_the_pause_of_another_one_that_f
     }
 }
 
-#[cfg(unix)]
 #[path = "offline_start_own_save_tests.rs"]
 mod own_save;
 
