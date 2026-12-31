@@ -11,6 +11,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use futures::stream::BoxStream;
 use routectl_auth::SecretRef;
+use routectl_auth::atomic_write::write_0600_atomic;
 use routectl_core::failure_class::LastOutcome;
 use routectl_core::{
     ChatChunk, ChatRequest, ChatResponse, Error, Message, MessageContent, Provider, Role,
@@ -240,7 +241,7 @@ async fn doctor_coverage_names_whether_a_report_was_built() {
     std::fs::write(&config_path, seats_config()).expect("write config");
     let creds = dir.path().join("routectl").join("credentials.json");
     std::fs::create_dir_all(creds.parent().expect("parent")).expect("mkdir");
-    std::fs::write(&creds, "not json").expect("write a malformed credential store");
+    write_0600_atomic(&creds, b"not json").expect("write a malformed credential store");
     let marked = || {
         let router = seats_router();
         assert!(router.mark_credential_unusable_for_tests("m-b", UnusableCause::Revoked));

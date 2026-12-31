@@ -655,7 +655,7 @@ async fn stored_login_tells_stored_missing_and_unreadable_apart_without_refreshi
         .await
         .unwrap();
     let broken_path = dir.path().join("broken.json");
-    std::fs::write(&broken_path, "{").unwrap();
+    write_creds_0600(&broken_path, b"{");
     let broken = OAuthStore::open_or_degraded(&broken_path).await.unwrap();
     let rows = [
         (&store, "oauth://codex", StoredLogin::Present),

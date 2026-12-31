@@ -11,6 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
+use routectl_auth::atomic_write::write_0600_atomic;
 use routectl_router::runtime_state::UnusableCause;
 use routectl_testkit::ScopedEnv;
 use serde_json::Value;
@@ -70,7 +71,7 @@ impl Daemon {
 
     /// The doctor fails its auth section.
     fn break_store(&self) {
-        std::fs::write(&self.creds, "not json").expect("write a malformed credential store");
+        write_0600_atomic(&self.creds, b"not json").expect("write a malformed credential store");
     }
 
     /// The doctor passes again.

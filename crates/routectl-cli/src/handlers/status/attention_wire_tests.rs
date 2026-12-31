@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use arc_swap::ArcSwap;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
+use routectl_auth::atomic_write::write_0600_atomic;
 use routectl_router::{CURRENT_CONFIG_VERSION, Config, Router};
 use routectl_testkit::ScopedEnv;
 use serde::Serialize;
@@ -37,7 +38,7 @@ struct Home {
 impl Home {
     /// Make the credential store unparseable, which the doctor fails.
     fn break_store(&self) {
-        std::fs::write(&self.creds, "not json").expect("write a malformed credential store");
+        write_0600_atomic(&self.creds, b"not json").expect("write a malformed credential store");
     }
 
     /// Remove the credential store, which the doctor passes on a config
