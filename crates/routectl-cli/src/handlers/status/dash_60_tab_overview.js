@@ -354,12 +354,18 @@
     renderActiveTab();
   }
 
-  // The reset affordance of last resort: shown only when a provider-scoped
-  // query is unavailable or refused. The state card that replaces the content
-  // then carries no provider card, so without it the scope would be
-  // irreversible.
+  // The reset affordance of last resort: shown only when a scoped query has
+  // nothing to draw: still out, unavailable or refused. The state card that
+  // replaces the content then carries no provider card, so without it the
+  // scope would be irreversible. The sentence waits until the read has ended
+  // without data, and stands after the button so that its arrival does not
+  // move it.
   function scopeRecovery() {
-    return scopeStrip('overview', 'No data for this scope');
+    var isWaiting = SOURCES[QUERY_SERIES_SOURCE].state === 'loading';
+    var strip = scopeStrip('overview', isWaiting ? null : 'No data for this scope');
+    var hint = strip.querySelector('.card-hint');
+    if (hint) { hint.parentNode.appendChild(hint); }
+    return strip;
   }
 
   // A scoped header naming the provider and model scope, carrying the

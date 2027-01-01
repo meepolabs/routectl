@@ -8,7 +8,8 @@
   //            only when one of ITS sources lands, so a dead QUERY degrades
   //            the query-backed views and leaves the GET-backed ones alone.
   //            The FIRST entry is the view's primary source: it drives the
-  //            freshness line, the tab badge (unless `badge` names another
+  //            freshness line (a QUERY's own section says it instead), the
+  //            tab badge (unless `badge` names another
   //            source) and the whole-view state card, so a multi-source view
   //            names the source that owns its subject first (Traffic leads
   //            with the QUERY its usage cards read; the routing sections

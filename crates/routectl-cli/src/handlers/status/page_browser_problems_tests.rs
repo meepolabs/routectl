@@ -656,7 +656,7 @@ fn page_browser_problems_a_row_of_the_report_leads_to_the_list() {
     let out = problems_scenario("problems-pointer", "doctor", &populated_panel());
 
     let full = &out["full"];
-    let four = "routectl's own errors4 since start See the list";
+    let four = "routectl's own errors4 entries since start See the list";
     assert_eq!(full["line"], four, "{out:#}");
     assert_eq!(full["source"], "problems");
     assert_eq!(full["stale"], false);
@@ -669,7 +669,7 @@ fn page_browser_problems_a_row_of_the_report_leads_to_the_list() {
     assert!(px(landed, "top") >= px(landed, "bar"), "{landed:#}");
     assert_eq!(out["kept_focus"], landed["id"]);
 
-    let one = "routectl's own errors1 since start See the list";
+    let one = "routectl's own errors1 entry since start See the list";
     assert_eq!(out["one"]["line"], one);
     for state in ["limits_only", "unavailable", "malformed"] {
         assert_eq!(out[state]["line"], Value::Null, "{state}: {out:#}");

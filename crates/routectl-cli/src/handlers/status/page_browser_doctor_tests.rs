@@ -289,7 +289,7 @@ fn assert_stacked(what: &str, boxes: &[&Value]) {
 ///
 /// Mutation checks: append the findings section after the card in
 /// buildDoctorView -> red; draw a zero tally in attentionCounts -> red; drop
-/// ` since start` from problemsPointer -> red; drop the grid of
+/// ` entries since start` from problemsPointer -> red; drop the grid of
 /// `.deflist .def` -> red (a value under its name).
 #[test]
 #[ignore = "drives a system headless Chrome"]
@@ -332,7 +332,7 @@ fn page_browser_doctor_reads_from_what_needs_attention_to_the_problem_list() {
             "{window}: {out:#}"
         );
         assert_eq!(
-            healthy["rows"][3]["value"], "4 since start See the list",
+            healthy["rows"][3]["value"], "4 entries since start See the list",
             "{out:#}"
         );
 

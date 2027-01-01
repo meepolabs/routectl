@@ -650,9 +650,9 @@ main { display: block; }
   font-size: var(--fs-small);
   color: var(--faint);
 }
-/* Per-pane line for a source that is NOT current (loading / stale / no current
-   data / invalid payload). A live source says nothing here -- the verdict strip
-   carries the as_of age. */
+/* Per-pane line for a source other than a usage query that is NOT current
+   (stale / no current data / invalid payload). A live source says nothing
+   here -- the verdict strip carries the as_of age. */
 .section-status {
   font-family: var(--font-ui);
   font-size: var(--fs-small);
@@ -739,6 +739,12 @@ main { display: block; }
 }
 /* Retained values after a failed refresh: still readable, visibly not current. */
 .section--stale { opacity: var(--stale-section-opacity); }
+/* The words that say so in the section's own head are themselves current, so
+   only what stands around them is dimmed. */
+.section--stale:has(.stale-note) { opacity: 1; }
+.section--stale:has(.stale-note) .ovsection:not(:has(.stale-note)),
+.section--stale .ovsection:has(.stale-note) > :not(.card-head),
+.section--stale .card-head:has(.stale-note) > :not(.stale-note) { opacity: var(--stale-section-opacity); }
 /* Waiting on the answer for a selection the operator just changed. */
 .pane--pending { cursor: progress; }
 .section--pending { opacity: 0.55; }

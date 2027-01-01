@@ -2505,6 +2505,11 @@ mod tests {
         include!("page_browser_busy_tests.rs");
     }
 
+    mod browser_stale {
+        use super::*;
+        include!("page_browser_stale_tests.rs");
+    }
+
     mod browser_verdict {
         use super::*;
         include!("page_browser_verdict_tests.rs");

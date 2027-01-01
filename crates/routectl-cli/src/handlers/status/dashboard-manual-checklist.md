@@ -30,6 +30,12 @@ has not verified the failure that matters most.
   that lasts past the limit shows its card and recovers, a new range or view
   starts its own count, a 5 s round leaves an armed retry alone, and the real
   route refusing reads while another holds the ledger).
+- **The words while a read is out or failed** (`dash_40_render.js`,
+  `dash_60_tab_overview.js`, `dash_base.css`): `page_browser_stale_tests.rs`
+  (kept usage figures say `Stale` once, readably, in their own head; nothing on
+  Now or Traffic moves while one usage query fails and recovers; a picked scope
+  says `No data` only once its read has ended; the technical code of a failed
+  read keeps 4.5:1).
 - **The host-owned section boundary** (`dash_40_render.js`):
   `page_browser_host_tests.rs` (a section with no guard of its own gets the
   loading, unavailable, error and recovered states from `viewSection`).
@@ -203,8 +209,10 @@ banner, no retry signal -- silently mislabeled data.
 - Force an unavailable ledger (stop the source of the usage database, or
   point the daemon at a path it cannot read) while the page polls. Expected:
   a source that had rendered keeps its last values, dimmed and marked stale
-  (a source that never rendered shows its error card), the pane status line
-  names the not-current source, the verdict line and favicon keep the
+  (a source that never rendered shows its error card), the head of that
+  section reads `Stale: last success at <HH:MM>` in place of its hint and
+  nothing moves (Accounts, which has no section for that query, only mutes
+  its traffic cells), the verdict line and favicon keep the
   daemon's verdict (a ledger fault is not a routing fault), and
   the data age stays visible rather than the last-good numbers reading as
   current.
@@ -445,8 +453,8 @@ banner, no retry signal -- silently mislabeled data.
   outline is whole. Stop the daemon: the last list stays, dimmed, under
   `Last read at` and its time, which is not dimmed.
 - With a problem in the list, the report card ends with the row `routectl's
-  own errors`, `<n> since start` and `See the list`. Enter on its link scrolls to the list's
-  title, just under the top bar, and focuses it; the address does not change.
+  own errors`, `<n> entries since start` (`1 entry since start` for one) and
+  `See the list`. Enter on its link scrolls to the list's title, just under the top bar, and focuses it; the address does not change.
   The Doctor badge and the `Needs attention` count do not include it.
 - Report opens a window over the page with the focus on its title, which has
   the blue outline when opened by keyboard, and the row's words under it. The

@@ -613,6 +613,8 @@
 
   // ---- a stale section reports its own source's last success -------------
 
+  var TRAFFIC_HINT = '#body-traffic [data-source="query"] .card-hint';
+
   d.scenario('states-query-stale-time', function () {
     var failing = false;
     rules.push(function (entry) {
@@ -622,19 +624,18 @@
     return d.waitUntil('traffic figures', function () { return query(TRAFFIC_FIGURES); })
       .then(function () {
         failing = true;
-        return d.waitUntil('a stale traffic status line', function () {
-          return (textOf('#status-traffic') || '').indexOf('Stale: ') === 0;
+        return d.waitUntil('a stale traffic head', function () {
+          return (textOf(TRAFFIC_HINT) || '').indexOf('Stale: ') === 0;
         }, 15000);
       })
       .then(function () {
-        out.first = textOf('#status-traffic');
+        out.first = textOf(TRAFFIC_HINT);
         out.rounds_at_first = answers('/status');
-        return nextAnswer('/status', 10000);
+        // Past a minute, the finest step the time is written in.
+        return d.sleep(65000);
       })
-      .then(function () { return nextAnswer('/status', 10000); })
-      .then(function () { return d.sleep(200); })
       .then(function () {
-        out.later = textOf('#status-traffic');
+        out.later = textOf(TRAFFIC_HINT);
         out.rounds_later = answers('/status');
         out.figures = textOf(TRAFFIC_FIGURES);
         return out;
@@ -653,7 +654,7 @@
       same_figure_node: !!figures && figures === query(TRAFFIC_FIGURES),
       connected: !!figures && figures.isConnected,
       section_stale: !!section && section.classList.contains('section--stale'),
-      status: textOf('#status-traffic'),
+      hint: textOf(TRAFFIC_HINT),
       verdict: textOf('#verdict-text'),
       verdict_note: textOf('#verdict-note'),
       banner: bannerShown(),

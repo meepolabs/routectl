@@ -60,6 +60,14 @@
 
   function section() { return document.querySelector(SECTIONS[watched]); }
 
+  // The section's text without its head's hint, which says when the figures
+  // are stale and is not one of them.
+  function figuresText(node) {
+    var copy = node.cloneNode(true);
+    copy.querySelectorAll('.card-hint').forEach(function (hint) { hint.remove(); });
+    return copy.textContent;
+  }
+
   function shown() {
     var node = section();
     if (!node || node.hidden) { return null; }
@@ -70,7 +78,7 @@
       loading: isLoading,
       card: card ? card.textContent : null,
       card_title: card ? card.title : null,
-      figures: (card || isLoading) ? null : node.textContent
+      figures: (card || isLoading) ? null : figuresText(node)
     };
   }
 

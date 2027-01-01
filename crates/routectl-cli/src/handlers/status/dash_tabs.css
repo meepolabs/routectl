@@ -6,13 +6,12 @@
    prices are blocks of its detail panel, one thing per row, so a chain
    reads top to bottom in step order. A glob step's faint
    hint says what its trailing "*" matches. */
-/* A failed read's technical code, a faint line under its plain sentence. */
+/* A failed read's technical code, a small line under its plain sentence. */
 .unavailable-code {
   display: block;
   margin-top: var(--sp-1);
   font-family: var(--font-mono);
   font-size: var(--fs-small);
-  opacity: 0.85;
 }
 /* A head of two words takes a second line where the table is short of room,
    before the table scrolls inside its card. */

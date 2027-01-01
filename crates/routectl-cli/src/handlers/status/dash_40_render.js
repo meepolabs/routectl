@@ -106,7 +106,8 @@
   // A failed background refresh (503, timeout, network, a database still busy
   // after the short retries) never closes what the
   // source last rendered: a source holding a payload keeps it and its DOM,
-  // marked stale (the section dims, the status line says since when), and
+  // marked stale (the section dims, and its head or the view's status line
+  // says since when), and
   // its badge keeps its last number, dimmed: amber on a badge means a
   // problem, and old data is not one. A source with nothing rendered yet has
   // nothing to keep, so it shows the transport error state and no badge:
@@ -148,8 +149,8 @@
   var aggregateFailureKind = null;
 
   // A failed round puts up no banner: the verdict strip's note names the
-  // failure (an overload, a timeout, no answer), and the view's status line
-  // says since when its figures are kept.
+  // failure (an overload, a timeout, no answer), and the view's status line,
+  // or the head of a section of usage figures, says since when they are kept.
   function markTransport(kind) {
     aggregateFailureKind = kind;
     GET_SOURCES.forEach(function (n) { markSourceTransport(n); });
@@ -460,6 +461,8 @@
   // A section that passes `failedText` leads its failed-read card with that
   // plain sentence, the technical code under it; `retryingText` is as in
   // stateCard.
+  // Kept figures of a usage QUERY say in the section's own head that they are
+  // stale (sayStale); a view's other sources leave that to its status line.
   //
   // A section whose source has had no answer yet, under another such
   // section, is built hidden: the loading card above cannot know the height
@@ -485,21 +488,55 @@
     var content = guardedContent(rec, build, failedText, retryingText);
     if (title && content.isCard) { wrap.appendChild(sectionHead(title, null)); }
     wrap.appendChild(content.node);
+    var keepsFigures = rec.state === 'stale' && !content.isCard;
+    if (keepsFigures && isQuerySource(name) && !saidOnStatusLine(rec)) { sayStale(wrap, rec); }
     return wrap;
   }
 
+  function isQuerySource(name) { return QUERY_SOURCES.indexOf(name) >= 0; }
+
+  // Put the stale words into the section's first head, in the place of its
+  // hint, so no line comes or goes. A section with no head is showing a card
+  // that speaks for itself.
+  function sayStale(wrap, rec) {
+    var head = wrap.querySelector('.card-head');
+    if (!head) { return; }
+    var note = head.querySelector('.card-hint');
+    if (!note) {
+      note = document.createElement('span');
+      head.appendChild(note);
+    }
+    note.className = 'card-hint stale-note';
+    note.textContent = notCurrentText('stale', rec.liveAt);
+  }
+
+  // The most two sources' last answers lie apart while both are being
+  // refreshed: a QUERY is asked again each round and may take its whole budget.
+  var SAME_OUTAGE_MS = BASE_MS + QUERY_TIMEOUT_MS;
+
+  // Whether the view's status line says the same of `rec`: its own source went
+  // stale too, and was last read at about the same time. Figures that are
+  // older or newer than that carry their own time.
+  function saidOnStatusLine(rec) {
+    var primary = SOURCES[viewFor(activeTab).sources[0]];
+    if (isQuerySource(primary.name) || effectiveState(primary) !== 'stale') { return false; }
+    return Math.abs(primary.liveAt - rec.liveAt) <= SAME_OUTAGE_MS;
+  }
+
   // The pane's status line reports a source that WAS live and is not now, and
-  // nothing else. A live source says nothing here: the verdict strip already
-  // carries the as_of age of the visible tab's data, and repeating it per pane
-  // would show the same fact twice. A source loading or never live says
-  // nothing here either: its section cards say it, and the pending dim and
-  // aria-busy mark a selection still on its way, so the line never comes and
-  // goes above a view that is waiting.
+  // nothing else. A usage QUERY is never reported here: its section says it in
+  // its head or on its card, and a line above the view would push the controls
+  // over that section down and back. A live source says nothing here: the
+  // verdict strip already carries the as_of age of the visible tab's data, and
+  // repeating it per pane would show the same fact twice. A source loading or
+  // never live says nothing here either: its section cards say it, and the
+  // pending dim and aria-busy mark a selection still on its way, so the line
+  // never comes and goes above a view that is waiting.
   function renderSectionStatus(status, rec) {
     if (!status) { return; }
     var state = effectiveState(rec);
     status.replaceChildren();
-    if (!rec.liveAt) { return; }
+    if (!rec.liveAt || isQuerySource(rec.name)) { return; }
     if (state === 'stale' || state === 'dead') {
       status.appendChild(makeLiveDot());
       status.appendChild(document.createTextNode(notCurrentText(state, rec.liveAt)));
@@ -511,7 +548,7 @@
     }
   }
 
-  // A stale source still shows what it last read, so its line says when
+  // A stale source still shows what it last read, so its words say when
   // that was; a dead one shows nothing.
   function notCurrentText(state, liveAt) {
     var success = liveAt ? 'last success at ' + clockText(liveAt.getTime(), Date.now()) : null;
@@ -562,7 +599,7 @@
 
   // The plain sentence, what happens next, and the time of the source's last
   // good read when it had one, above the technical code, which stays as a
-  // faint second line. A failing read backs off rather than keeping the 5 s
+  // small second line. A failing read backs off rather than keeping the 5 s
   // cadence, so the card promises a retry, not its interval; a page that
   // stopped polling promises none.
   function failedReadCard(failedText, retryingText, rec, code) {

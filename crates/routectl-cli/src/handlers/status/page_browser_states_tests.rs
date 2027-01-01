@@ -71,7 +71,7 @@ fn page_browser_a_failure_on_the_first_round_shows_the_error_card() {
 
     assert_eq!(
         result["card"], "Not answering; retryingtransport failure",
-        "the plain lead, then the faint code line: {result:#}"
+        "the plain lead, then the code line: {result:#}"
     );
     assert_eq!(result["error_cards"], 1, "{result:#}");
     assert_eq!(result["status"], "", "no status line: {result:#}");
@@ -601,15 +601,15 @@ fn page_browser_a_malformed_query_payload_is_an_error_never_a_zero() {
 }
 
 /// A QUERY that keeps failing while the aggregate rounds keep landing reports
-/// its own last success: the stale time on the status line does not advance
+/// its own last success: the stale time in its section's head does not advance
 /// with the aggregate.
 ///
-/// Mutation check: read the aggregate's lastSuccess in renderSectionStatus
+/// Mutation check: read the aggregate's lastSuccess in sayStale
 /// -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_a_stale_query_reports_its_own_last_success() {
-    let result = states_scenario("states-query-stale-time", "traffic", 60_000);
+    let result = states_scenario("states-query-stale-time", "traffic", 120_000);
     let first = text(&result["first"], "the first stale line");
 
     assert!(first.starts_with("Stale: last success at "), "{result:#}");
@@ -628,7 +628,7 @@ fn page_browser_a_stale_query_reports_its_own_last_success() {
 
 /// After a good round with Now and Traffic populated, the daemon goes
 /// unreachable for both the aggregate and the QUERY: the Traffic section
-/// keeps its figure node, marked stale with its own status line, the
+/// keeps its figure node, marked stale with the words in its head, the
 /// verdict keeps its last sentence and nothing reads 0; once the daemon answers again
 /// the query is refetched and the stale mark clears.
 ///
@@ -657,7 +657,7 @@ fn page_browser_an_unreachable_daemon_marks_the_query_section_stale() {
     );
     assert_eq!(down["banner"], Value::Null, "{down:#}");
     assert!(
-        text(&down["status"], "the status line").starts_with("Stale: last success at "),
+        text(&down["hint"], "the section's hint").starts_with("Stale: last success at "),
         "{down:#}"
     );
 
