@@ -314,11 +314,12 @@ jobs:
             exit 1
           fi
 
-  # The only per-PR check of the shipped profile. Every test leg builds with
-  # test-release (opt-level "z", no LTO, unwind, symbols kept), so a failure
-  # that only opt-level 3, thin LTO, codegen-units = 1, panic = "abort" or
-  # strip produces -- a link error, a binary that dies at startup -- would
-  # otherwise surface first in the release workflow.
+  # The only per-PR check of the shipped profile. No test leg builds with it:
+  # the workspace suite uses test-release (opt-level "z", no LTO, unwind,
+  # symbols kept), the debug lanes and the Windows tests plain debug. So a
+  # failure that only opt-level 3, thin LTO, codegen-units = 1,
+  # panic = "abort" or strip produces -- a link error, a binary that dies at
+  # startup -- would otherwise surface first in the release workflow.
   # The smoke needs no network and no credential:
   # HOME and XDG_CONFIG_HOME point at a fresh temp dir, `config check`
   # validates the shipped example config (its unresolved credential
