@@ -558,8 +558,8 @@ async fn reload_stored_logins(
         Ok(changed) => changed,
         Err(e) => {
             tracing::warn!(
-                path = %store.path().display(),
-                error = %e,
+                file = %store.path().file_name().unwrap_or_default().display(),
+                error = %e.store_open_class(),
                 "credentials reload failed; keeping previous in-memory cache",
             );
             if cause != ReadCause::WatchStart {
@@ -577,7 +577,7 @@ async fn reload_stored_logins(
     let is_asked_for = matches!(cause, ReadCause::FileEvent | ReadCause::Signal);
     if is_asked_for || !changed.records.is_empty() {
         tracing::info!(
-            path = %store.path().display(),
+            file = %store.path().file_name().unwrap_or_default().display(),
             "credentials reloaded from disk",
         );
     }

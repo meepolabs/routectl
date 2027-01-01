@@ -258,7 +258,10 @@ impl SecretStore for OAuthStore {
         };
         Self::set_cloud_project_id(self, &seat_key(provider, label.as_deref()), project_id)
             .await
-            .map_err(|err| resolve_error(err, provider, label.is_none()))
+            .map_err(|err| {
+                let err = err.for_request(OAuthError::ProjectIdNotUpdated);
+                resolve_error(err, provider, label.is_none())
+            })
     }
 
     async fn clear_cloud_project_id_if_matches(
@@ -276,7 +279,7 @@ impl SecretStore for OAuthStore {
             expected,
         )
         .await
-        .map_err(Error::from)
+        .map_err(|err| Error::from(err.for_request(OAuthError::ProjectIdNotUpdated)))
     }
 
     async fn list_seats(&self, secret_ref: &SecretRef) -> Result<Vec<SecretRef>> {

@@ -367,6 +367,89 @@ async fn set_cloud_project_id_via_secret_store_trait_non_oauth_ref_is_noop() {
     );
 }
 
+/// Both project id updates through the trait, each with its error.
+async fn failed_project_id_updates(
+    store: &OAuthStore,
+    login: &SecretRef,
+) -> [routectl_core::Error; 2] {
+    let set = SecretStore::set_cloud_project_id(store, login, "projects/p").await;
+    let cleared = SecretStore::clear_cloud_project_id_if_matches(store, login, "projects/p").await;
+    [
+        set.expect_err("nothing was stored"),
+        cleared.expect_err("nothing was cleared"),
+    ]
+}
+
+#[tokio::test]
+async fn a_project_id_update_that_the_file_fails_names_no_path() {
+    type Spoil = fn(&std::path::Path);
+    let rows: [(&str, Spoil); 3] = [
+        ("damaged", |path| write_creds_0600(path, b"{ not json")),
+        ("other version", |path| {
+            write_creds_0600(path, br#"{"schema_version":999,"providers":{}}"#);
+        }),
+        ("not a file", |path| {
+            std::fs::remove_file(path).unwrap();
+            std::fs::create_dir(path).unwrap();
+        }),
+    ];
+    for (row, spoil) in rows {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().file_name().unwrap().to_str().unwrap();
+        let path = dir.path().join("credentials.json");
+        let store = OAuthStore::open(&path).await.unwrap();
+        let record = rec_at(unix_now() + 3600);
+        store.write_record("anthropic", record).await.unwrap();
+        spoil(&path);
+        let in_full = OAuthStore::set_cloud_project_id(&store, "anthropic", "projects/p").await;
+        let in_full = in_full.unwrap_err().to_string();
+        assert!(in_full.contains(folder), "{row}: control: {in_full}");
+
+        // Act
+        let failed = failed_project_id_updates(&store, &oauth_ref("anthropic", None)).await;
+
+        // Assert
+        for err in failed {
+            assert!(
+                matches!(&err, routectl_core::Error::StoredLogin(text)
+                    if text == "the stored Cloud Code project id could not be updated"),
+                "{row}: {err:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_project_id_update_keeps_the_text_of_a_failure_that_names_no_path() {
+    // Arrange
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("credentials.json");
+    let store = OAuthStore::open(&path).await.unwrap();
+    let record = rec_at(unix_now() + 3600);
+    store.write_record("anthropic", record).await.unwrap();
+    store.set_lock_wait_for_tests(std::time::Duration::from_millis(1));
+    let lock = std::fs::File::options()
+        .write(true)
+        .open(path.with_file_name("credentials.json.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+
+    // Act
+    let locked = failed_project_id_updates(&store, &oauth_ref("anthropic", None)).await;
+    drop(lock);
+    store.logout("anthropic").await.unwrap();
+    let login = oauth_ref("anthropic", None);
+    let missing = SecretStore::set_cloud_project_id(&store, &login, "projects/p").await;
+
+    // Assert
+    for err in locked {
+        assert!(err.to_string().contains("is locked by another"), "{err}");
+    }
+    let missing = missing.unwrap_err().to_string();
+    assert!(missing.contains("routectl login anthropic"), "{missing}");
+}
+
 fn oauth_ref(provider: &str, label: Option<&str>) -> SecretRef {
     SecretRef::OAuth {
         provider: provider.into(),

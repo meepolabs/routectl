@@ -1073,16 +1073,10 @@ pub(super) enum RefreshFailure {
 }
 
 impl RefreshFailure {
-    /// [`Self::into_error`] for a request. The text of a file failure can name
-    /// the home directory, and a request's error is logged.
+    /// [`Self::into_error`] for a request ([`OAuthError::for_request`]).
     pub(super) fn into_request_error(self, provider: &str, seat: &str) -> Error {
         match self {
-            Self::Store(
-                OAuthError::Io(_)
-                | OAuthError::NotPermitted(_)
-                | OAuthError::CorruptedFile { .. }
-                | OAuthError::SchemaMismatch { .. },
-            ) => Error::from(OAuthError::RenewalNotSaved),
+            Self::Store(err) => Error::from(err.for_request(OAuthError::RenewalNotSaved)),
             failure => failure.into_error(provider, seat),
         }
     }

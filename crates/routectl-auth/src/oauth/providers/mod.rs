@@ -493,7 +493,8 @@ pub(super) async fn decode_token_response<R>(
 }
 
 /// [`decode_payload`] parsed into `T`: untrusted hints (refresh timing,
-/// display-only identity), never an authorization decision. `token_label` names the token in the not-a-JWT error.
+/// display-only identity), never an authorization decision. `token_label` names
+/// the token in the error for one that cannot be decoded.
 pub(super) fn decode_jwt_payload<T: DeserializeOwned>(
     jwt: &str,
     token_label: &str,
@@ -501,7 +502,7 @@ pub(super) fn decode_jwt_payload<T: DeserializeOwned>(
     let bytes = decode_payload(jwt).map_err(|e| {
         OAuthError::TokenEndpoint(match e {
             JwtPayloadError::NotAJwt => format!("{token_label} is not a JWT"),
-            JwtPayloadError::Base64(_) => e.to_string(),
+            JwtPayloadError::Base64(_) => format!("{token_label} payload is not base64url"),
         })
     })?;
     serde_json::from_slice(&bytes).map_err(|e| {
@@ -683,24 +684,15 @@ mod tests {
     }
 
     #[test]
-    fn jwt_payload_decode_keeps_base64_and_json_messages() {
-        let not_json = URL_SAFE_NO_PAD.encode(b"not json");
-        let rows = [
-            (
-                "base64",
-                "h.!!!.s".to_string(),
-                "JWT payload base64 decode: ",
-            ),
-            (
-                "json",
-                format!("h.{not_json}.s"),
-                "JWT payload JSON parse: ",
-            ),
-        ];
-        for (row, jwt, prefix) in rows {
-            match decode_jwt_payload::<serde_json::Value>(&jwt, "id_token") {
-                Err(OAuthError::TokenEndpoint(m)) => assert!(m.starts_with(prefix), "{row}: {m}"),
-                other => panic!("{row}: expected TokenEndpoint, got {other:?}"),
+    fn jwt_payload_decode_names_the_token_label_when_not_base64url() {
+        for label in ["access_token", "id_token"] {
+            for jwt in ["h.ab!d.s", "h.abcde.s", "h.YWI=.s"] {
+                match decode_jwt_payload::<serde_json::Value>(jwt, label) {
+                    Err(OAuthError::TokenEndpoint(m)) => {
+                        assert_eq!(m, format!("{label} payload is not base64url"), "{jwt}");
+                    }
+                    other => panic!("{label}/{jwt}: expected TokenEndpoint, got {other:?}"),
+                }
             }
         }
     }
@@ -723,7 +715,10 @@ mod tests {
 
         let msg = err.to_string();
         assert!(!msg.contains(&marker), "value leaked: {msg}");
-        assert!(msg.contains("data error at line 1 column"), "{msg}");
+        assert!(
+            msg.contains("JWT payload JSON parse: data error at line 1 column"),
+            "{msg}"
+        );
     }
 
     #[test]

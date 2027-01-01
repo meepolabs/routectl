@@ -170,6 +170,11 @@ pub enum OAuthError {
     #[error("the renewed login could not be saved")]
     RenewalNotSaved,
 
+    /// The Cloud Code project id stored with a login could not be set or
+    /// cleared.
+    #[error("the stored Cloud Code project id could not be updated")]
+    ProjectIdNotUpdated,
+
     /// A network error occurred during the flow.
     #[error("network error during oauth flow: {0}")]
     Network(String),
@@ -196,6 +201,18 @@ impl OAuthError {
             Self::NotPermitted(_) => UnreadableLogins::NotPermitted,
             Self::SchemaMismatch { .. } => UnreadableLogins::OtherVersion,
             _ => UnreadableLogins::Damaged,
+        }
+    }
+
+    /// This error for a request: `instead` in place of a failure of the
+    /// credentials file, any other error as it is.
+    pub(crate) fn for_request(self, instead: Self) -> Self {
+        match self {
+            Self::Io(_)
+            | Self::NotPermitted(_)
+            | Self::CorruptedFile { .. }
+            | Self::SchemaMismatch { .. } => instead,
+            err => err,
         }
     }
 

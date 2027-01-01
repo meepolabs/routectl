@@ -49,6 +49,7 @@ impl RenewalFailureReason {
             | OAuthError::Locked
             | OAuthError::LoginNotSaved(_)
             | OAuthError::RenewalNotSaved
+            | OAuthError::ProjectIdNotUpdated
             | OAuthError::Io(_)
             | OAuthError::NotPermitted(_)
             | OAuthError::Internal(_) => Self::TokenEndpoint,
@@ -74,6 +75,7 @@ impl RenewalFailureReason {
             | OAuthError::RefreshExpired(_)
             | OAuthError::LoginNotSaved(_)
             | OAuthError::RenewalNotSaved
+            | OAuthError::ProjectIdNotUpdated
             | OAuthError::Network(_) => Self::NotSaved,
         }
     }

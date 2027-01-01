@@ -286,6 +286,67 @@ async fn credentials_reload_rebuild_failure_keeps_previous_router() {
     );
 }
 
+/// The two lines on the outcome of a read name the file and, for a failure,
+/// its class.
+#[tokio::test]
+async fn credentials_reload_lines_name_the_file_without_its_folder() {
+    const FAILED: &str = "credentials reload failed; keeping previous in-memory cache";
+    const RELOADED: &str = "credentials reloaded from disk";
+    let healthy = br#"{"schema_version":1,"providers":{}}"#.as_slice();
+    let other_version = br#"{"schema_version":999,"providers":{}}"#.as_slice();
+    let rows = [
+        ("healthy", healthy, RELOADED, None),
+        (
+            "damaged",
+            b"<<corrupt-json>>".as_slice(),
+            FAILED,
+            Some("oauth credentials file (credentials.json) is corrupted"),
+        ),
+        (
+            "other version",
+            other_version,
+            FAILED,
+            Some("credentials store schema is v999; this binary expects v1"),
+        ),
+    ];
+    for (row, content, message, class) in rows {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().file_name().unwrap().to_str().unwrap();
+        let creds = dir.path().join("credentials.json");
+        write_pool_credentials(&creds, &[("anthropic", "tok-default")]);
+        let config = pooled_oauth_config();
+        let (oauth, secrets, swap) = coordinator_rig(&creds, &config).await;
+        // Written in place, which keeps the mode of the file.
+        std::fs::write(&creds, content).unwrap();
+
+        // Act
+        let activation = Arc::new(ArcSwap::from_pointee(ActivationState::default()));
+        let store = Some(oauth);
+        let reload = handle_credentials_reload(
+            &store,
+            &config,
+            secrets,
+            &swap,
+            &activation,
+            ReadCause::FileEvent,
+        );
+        let ((), events) = routectl_testkit::with_capture(Box::pin(reload)).await;
+
+        // Assert
+        let lines: Vec<_> = events
+            .iter()
+            .filter(|event| [FAILED, RELOADED].contains(&event.message.as_str()))
+            .collect();
+        assert_eq!(lines.len(), 1, "{row}: {events:?}");
+        let line = lines[0];
+        assert_eq!(line.message, message, "{row}");
+        assert!(!format!("{line:?}").contains(folder), "{row}: {line:?}");
+        assert_eq!(line.field("file"), Some("credentials.json"), "{row}");
+        assert_eq!(line.field("error"), class, "{row}");
+    }
+}
+
 // ---- Usage writer: boot, hot-reload, shutdown drain ----
 
 /// Minimal on-disk config text with the usage block's `db_path` pointed

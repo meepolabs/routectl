@@ -425,9 +425,17 @@ struct CallbackState {
     rate_limit: std::sync::Mutex<RateLimitTracker>,
 }
 
-#[derive(Debug)]
 struct CallbackResult {
     code: OAuthResult<String>,
+}
+
+impl std::fmt::Debug for CallbackResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CallbackResult")
+            .field("has_code", &self.code.is_ok())
+            .field("error", &self.code.as_ref().err())
+            .finish()
+    }
 }
 
 #[derive(Deserialize)]
@@ -763,6 +771,25 @@ mod tests {
         };
         let code = decode_callback("anthropic", "S", q).unwrap();
         assert_eq!(code, "CODE");
+    }
+
+    #[test]
+    fn callback_result_debug_shows_the_error_but_only_the_presence_of_a_code() {
+        let received = CallbackResult {
+            code: Ok("GOODCODE".into()),
+        };
+        let failed = CallbackResult {
+            code: Err(OAuthError::StateMismatch("anthropic".into())),
+        };
+
+        assert_eq!(
+            format!("{received:?}"),
+            "CallbackResult { has_code: true, error: None }"
+        );
+        assert_eq!(
+            format!("{failed:?}"),
+            r#"CallbackResult { has_code: false, error: Some(StateMismatch("anthropic")) }"#
+        );
     }
 
     #[test]
