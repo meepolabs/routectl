@@ -640,23 +640,23 @@ fn page_browser_problems_a_late_copy_leaves_another_report_alone() {
     }
 }
 
-/// While the list has rows, a line beside the model problems says how many and
-/// links there: the link leaves the address and the history alone, puts focus
+/// While the list has rows, a row under the model problems says how many since
+/// the start and links there: the link leaves the address and the history alone, puts focus
 /// on the list's heading clear of the top bar, and a refresh leaves it there.
-/// Known limits alone, or a list that is not on the page, draw no line; a list
+/// Known limits alone, or a list that is not on the page, draw no row; a list
 /// that stopped answering dims it with itself. Nothing else on the page
 /// follows the list: the badges, the counts, the banner and Now stay.
 ///
-/// Mutation checks: count the known limits too -> red; draw the line at zero
+/// Mutation checks: count the known limits too -> red; draw the row at zero
 /// -> red; badge Doctor from this list -> red; leave the focus call out -> red;
 /// let the browser follow the link to an address of its own -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
-fn page_browser_problems_a_line_at_the_top_leads_to_the_list() {
+fn page_browser_problems_a_row_of_the_report_leads_to_the_list() {
     let out = problems_scenario("problems-pointer", "doctor", &populated_panel());
 
     let full = &out["full"];
-    let four = "4 errors of routectl's own - See the list";
+    let four = "routectl's own errors4 since start See the list";
     assert_eq!(full["line"], four, "{out:#}");
     assert_eq!(full["source"], "problems");
     assert_eq!(full["stale"], false);
@@ -669,7 +669,7 @@ fn page_browser_problems_a_line_at_the_top_leads_to_the_list() {
     assert!(px(landed, "top") >= px(landed, "bar"), "{landed:#}");
     assert_eq!(out["kept_focus"], landed["id"]);
 
-    let one = "1 error of routectl's own - See the list";
+    let one = "routectl's own errors1 since start See the list";
     assert_eq!(out["one"]["line"], one);
     for state in ["limits_only", "unavailable", "malformed"] {
         assert_eq!(out[state]["line"], Value::Null, "{state}: {out:#}");

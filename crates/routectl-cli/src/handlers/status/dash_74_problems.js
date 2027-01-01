@@ -157,16 +157,18 @@
     return !stateCard(rec) && hasProblemLists(rec.data) && rec.data.problems.length > 0;
   }
 
-  // How many problems the list further down holds, and the way there. Its
-  // address is the view's own: one of the list alone would be read as another
-  // view.
+  // How many problems the list further down holds, and the way there. The
+  // count is of everything since the start, and says so: none of it need be
+  // wrong now. The link's address is the view's own: one of the list alone
+  // would be read as another view.
+  var OWN_ERRORS_TITLE = 'routectl\'s own errors';
+
   function problemsPointer(rec) {
-    var count = rec.data.problems.length;
     var link = viewLink(viewFor('doctor'));
     link.textContent = 'See the list';
     setAction(link, 'see-problems');
-    return doctorCountLine('docproblems', count,
-      phrase(count, ' error', ' errors') + ' of routectl\'s own', link);
+    return doctorCountRow('errors', OWN_ERRORS_TITLE, 'docproblems',
+      humanCount(rec.data.problems.length) + ' since start', link);
   }
 
   function onSeeProblems() {

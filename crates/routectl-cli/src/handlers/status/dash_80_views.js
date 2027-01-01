@@ -123,18 +123,27 @@
   }
 
   // What needs attention, from the daemon's list (the same items Now shows),
-  // how many model problems the Models view lists and how many errors of
-  // routectl's own the list at the end holds, then the doctor report's own
-  // checks and counters, then that list.
+  // what the doctor report found, then one card with a fact per row: the
+  // report's own, how many model problems the Models view lists and how many
+  // errors of routectl's own the list at the end holds. Each of those rows
+  // reads its own source, so a failed read costs its row and not the card.
   function buildDoctorView() {
     var stack = tabStack();
     stack.appendChild(viewSection('attention', doctorAttentionSection, 'Needs attention'));
-    var notes = document.createElement('div');
-    notes.className = 'docnotes';
-    notes.appendChild(viewSection('models', doctorModelProblemsSection, 'Model problems'));
-    if (listsProblems()) { notes.appendChild(viewSection(PROBLEMS_SOURCE, problemsPointer)); }
-    stack.appendChild(notes);
-    stack.appendChild(viewSection('doctor', buildDoctor, DOCTOR_REPORT_TITLE));
+    if (hasDoctorFindings()) {
+      stack.appendChild(viewSection('doctor', doctorFindingsSection, FINDINGS_TITLE));
+    }
+    var rows = [
+      viewSection('doctor', doctorReportRows),
+      viewSection('models', doctorModelProblemsSection, MODEL_PROBLEMS_TITLE)
+    ];
+    if (listsProblems()) {
+      rows.push(viewSection(PROBLEMS_SOURCE, problemsPointer, OWN_ERRORS_TITLE));
+    }
+    stack.appendChild(doctorReportCard(rows));
+    if (hasWriteFailures(readableDoctor())) {
+      stack.appendChild(viewSection('doctor', doctorWriteFailures, CAP_WRITES_TITLE));
+    }
     stack.appendChild(viewSection(PROBLEMS_SOURCE, problemsSection, PROBLEMS_TITLE,
       'The problem list did not answer'));
     return stack;

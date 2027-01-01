@@ -320,7 +320,7 @@ fn assert_recovered_line(case: &Value, item: &Value) {
 /// `.attn-item` its own border again -> red; append rawTokenText to the
 /// active item again -> red (the spoken name carries the token); drop the
 /// cause line's title -> red (no tooltip); append `lead` to the
-/// section rather than to the list in attentionSectionWith -> red (two
+/// section rather than to the list in attentionSection -> red (two
 /// blocks); drop the `.attn-clear + .attn-item--recovered` spacing rule ->
 /// red (the gap widens to the list gap); join the age to the cause with a
 /// bare space in recoveredLine -> red (shown and spoken run together).
@@ -413,9 +413,8 @@ const TALLY_BUDGET_MS: u64 = 60_000;
 
 /// Now and Doctor head the needs-attention list one way: "Needs attention",
 /// then per active severity a plain figure and its state word as its own
-/// element in that state's color (never a pill), and the figure 0 alone in
-/// the faint color on Doctor when nothing is active (Now says so in its
-/// all-clear line instead). Every row shows its severity word only while the
+/// element in that state's color (never a pill), and no figure when nothing
+/// is active. Every row shows its severity word only while the
 /// rows hold more than one severity, or one the tally does not count (that
 /// severity as the daemon wrote it). Each case is read on both views.
 ///
@@ -490,7 +489,7 @@ fn page_browser_needs_attention_heads_one_way_on_now_and_doctor() {
         let n = unknown["active_rows"].as_u64().expect("rows");
         assert!(n >= 2, "{view}: premise, several rows: {out:#}");
         assert!(
-            tally_parts(unknown).iter().all(|p| p.0 == "none"),
+            tally_parts(unknown).is_empty(),
             "{view}: premise, the tally counts none of them: {out:#}"
         );
         assert_eq!(
@@ -499,17 +498,9 @@ fn page_browser_needs_attention_heads_one_way_on_now_and_doctor() {
             "{view}: a severity the tally does not count is said per row: {out:#}"
         );
     }
-    let clear = &out["clear"];
-    assert_eq!(clear["now"]["parts"], json!([]), "{out:#}");
-    assert_eq!(
-        tally_parts(&clear["doctor"]),
-        vec![("none".to_owned(), "0".to_owned(), "0".to_owned())],
-        "{out:#}"
-    );
-    assert_eq!(
-        clear["doctor"]["parts"][0]["color"], out["faint"],
-        "{out:#}"
-    );
+    for view in ["now", "doctor"] {
+        assert_eq!(out["clear"][view]["parts"], json!([]), "{view}: {out:#}");
+    }
 }
 
 /// The empty ledger's card on Now starts its title and text where a card's

@@ -408,46 +408,51 @@
   color: var(--faint);
 }
 
-/* ---- doctor: headline card, findings, collapsed passes ----
+/* ---- doctor: findings, the report card, collapsed passes ----
 
-   The headline is ONE reading, so it is one card with no internal hairline;
-   each finding is a separate object an operator acts on, so each gets its
-   own card. State color rides the severity pill and (for a failure only)
-   the card border -- a card never floods with it. */
-.docverdict-sub {
-  font-family: var(--font-ui);
-  font-size: var(--fs-small);
-  color: var(--faint);
-  overflow-wrap: anywhere;
-}
-/* The counts that point elsewhere share a row: the one read on its own lands
-   last, and beside the other it moves nothing below. A card drawn in place of
-   either takes the row's width. */
-.docnotes {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--sp-1) var(--sp-6);
-  min-width: 0;
-}
-.docnotes > .view-section:not(:has(> .docverdict-sub)) { flex: 1 0 100%; }
-.docnotes > .view-section:empty { display: none; }
-.docreach, .docchecks, .doccapwrites {
-  margin: 0;
-  font-family: var(--font-ui);
-}
-/* Lanes since start: a muted lead over one verdict per row, each count in a
-   right-aligned figure column. */
-.docreach {
+   The report is ONE reading, so it is one card with one fact per row and no
+   internal hairline; each finding is a separate object an operator acts on,
+   so each gets its own card. State color rides the severity pill and (for a
+   failure only) the card border -- a card never floods with it. */
+.docrows, .docrows .deflist {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-1);
+  gap: var(--sp-3);
   min-width: 0;
 }
-.docreach-lead, .docreach-none {
-  font-size: var(--fs-small);
-  color: var(--muted);
+.docrows > .view-section:empty { display: none; }
+/* A card never nests a second card border: the loading form stands bare. */
+.docrows .card {
+  padding: 0;
+  border: 0;
 }
-.docreach-list {
+/* A row whose source failed: its name stays in the name column and the
+   host's card takes the value's place. */
+.docrows > .view-section:has(> .card-head) {
+  display: grid;
+  grid-template-columns: min(var(--col-detail-key), 35%) minmax(0, 1fr);
+  column-gap: var(--sp-3);
+  align-items: baseline;
+}
+.docrows .card-head { margin: 0; }
+.docrows .card-title {
+  font-size: var(--fs-small);
+  font-weight: 400;
+  color: var(--faint);
+}
+.docrows #doctor-passes > summary { padding: 0; font-size: var(--fs-base); }
+.docrows #doctor-passes > .docpass-kinds { margin-top: var(--sp-3); }
+.docvalue {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1) var(--sp-3);
+  min-width: 0;
+}
+.docnone { margin: 0; }
+.docnone-why { font-size: var(--fs-small); color: var(--muted); }
+/* Lanes since start: one verdict per row, each count in a right-aligned
+   figure column. */
+.docreach {
   display: grid;
   grid-template-columns: minmax(0, max-content) max-content;
   gap: var(--sp-1) var(--sp-5);
@@ -486,7 +491,6 @@
   letter-spacing: -0.02em;
   color: var(--fg);
 }
-.doccount-value--warn { color: var(--warn); }
 .doccount-value--bad { color: var(--neg); }
 
 /* Findings by kind: each kind's name heads its own list of cards, set as

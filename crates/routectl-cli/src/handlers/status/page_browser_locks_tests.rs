@@ -319,14 +319,18 @@ fn section_wrappers_mark_themselves_as_refresh_units() {
             .contains("markrefreshunit(document.createelement('div'),'models-lanes')")
     );
     assert!(
-        compact(&function_body("doctorAttentionHead"))
-            .contains("markrefreshunit(attentionhead(counts,true),'attention-head')"),
-        "doctorAttentionHead marks its head"
+        compact(&function_body("doctorAttentionSection"))
+            .contains("markrefreshunit(section.queryselector('.card-head'),'attention-head')"),
+        "doctorAttentionSection marks its head"
     );
-    for name in ["doctorFindings", "doctorPasses"] {
-        assert!(
-            function_body(name).contains("markRefreshUnit(document.createElement('div'), '"),
-            "{name} marks its wrapper"
-        );
-    }
+    assert!(
+        compact(&function_body("doctorRows"))
+            .contains("markrefreshunit(list.childnodes[i],'row-'+row.key)"),
+        "each row of the report card marks itself"
+    );
+    assert!(
+        function_body("doctorFindings")
+            .contains("markRefreshUnit(document.createElement('div'), '"),
+        "doctorFindings marks its wrapper"
+    );
 }

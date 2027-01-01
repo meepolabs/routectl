@@ -14,33 +14,23 @@
 
   function attentionSection(rec, idPrefix) {
     var items = attentionItems(rec);
-    var head = attentionHead(attentionTally(rec.data.counts), false);
+    var head = attentionHead(attentionTally(rec.data.counts));
     var active = items.filter(function (item) { return item.state !== 'recovered'; });
-    return attentionSectionWith(rec, idPrefix, head, active.length ? null : attentionClear());
-  }
-
-  // The section head every view draws over the list: the title, then the
-  // daemon's active tally beside it. `zeroShown` draws a zero as the figure
-  // 0; without it a zero draws nothing, for a view that says so in a line.
-  function attentionHead(counts, zeroShown) {
-    var head = sectionHead('Needs attention', null);
-    head.appendChild(document.createTextNode(' '));
-    head.appendChild(attentionCounts(counts, zeroShown));
-    return head;
-  }
-
-  // The section shell a view heads its own way: `head`, then the list with
-  // `lead`, when given, as its first line, so the lead and the recovered
-  // lines under it share one spacing.
-  function attentionSectionWith(rec, idPrefix, head, lead) {
-    var items = attentionItems(rec);
     var wrap = document.createElement('div');
     wrap.className = 'ovsection attn';
     wrap.appendChild(head);
-    if (lead || items.length) {
-      wrap.appendChild(attentionList(lead, items, idPrefix, panelNowMs(rec)));
-    }
+    wrap.appendChild(attentionList(active.length ? null : attentionClear(), items, idPrefix, panelNowMs(rec)));
     return wrap;
+  }
+
+  // The section head every view draws over the list: the title, then the
+  // daemon's active tally beside it. A zero draws nothing: the line under the
+  // head says it in words.
+  function attentionHead(counts) {
+    var head = sectionHead('Needs attention', null);
+    head.appendChild(document.createTextNode(' '));
+    head.appendChild(attentionCounts(counts));
+    return head;
   }
 
   function attentionItems(rec) {
@@ -54,7 +44,7 @@
   // The tally of what is active now, as the daemon counted it: one figure
   // and its state word per state that has any, each its own element in its
   // state color. Recovered items are listed below but are not part of it.
-  function attentionCounts(counts, zeroShown) {
+  function attentionCounts(counts) {
     var strip = document.createElement('span');
     strip.className = 'attn-counts';
     [['broken', counts.broken], ['degraded', counts.degraded]].forEach(function (c) {
@@ -62,7 +52,6 @@
       if (strip.childNodes.length) { strip.appendChild(document.createTextNode(' ')); }
       strip.appendChild(attentionCount(c[0], c[1]));
     });
-    if (zeroShown && !strip.childNodes.length) { strip.appendChild(attentionCount('none', 0)); }
     return strip;
   }
 
@@ -71,7 +60,7 @@
     part.className = 'attn-count attn-count--' + severity;
     part.setAttribute('data-severity', severity);
     part.appendChild(attentionText('span', 'attn-count-n', String(n)));
-    if (n > 0) { part.appendChild(document.createTextNode(' ' + severity)); }
+    part.appendChild(document.createTextNode(' ' + severity));
     return part;
   }
 

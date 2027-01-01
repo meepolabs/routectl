@@ -75,10 +75,11 @@ has not verified the failure that matters most.
 - **The Doctor view** (`dash_73_tab_doctor.js`):
   `page_browser_doctor_tests.rs` (the same attention items as Now under
   their own ids, the "Needs attention" head's count equal to the tab badge
-  with and without active items, the "Every check passed" card shrunk to one
-  line while anything needs attention, the reachability line's plain words
-  with `unknown` read as "not used yet", the model-problem and
-  capability-write lines shown only when they matter, quoted fix commands
+  while there are active items and a line in words with none, the order of
+  the sections and of the report card's rows, a failed read that costs only
+  its own row, the checks row in each state, the lane counts' plain words
+  with `unknown` read as "not used yet", the model-problem row and the
+  capability-write card shown only when they matter, quoted fix commands
   drawn as bare focusable code, and the passed checks grouped by kind with
   a shared sentence shown once).
 - **Models that could not load** (`dash_55_attention.js`):
@@ -96,7 +97,7 @@ has not verified the failure that matters most.
 - **The problem list and its report** (`dash_74_problems.js`,
   `dash_85_report.js`): `page_browser_problems_tests.rs` (both groups with
   words for every kind, read from the sources, and an unknown kind shown by
-  its token; the line at the top that counts the problems and leads to them,
+  its token; the row of the report card that counts the problems and leads to them,
   with the badges and counts unmoved; the list read only while Doctor is open, with every state of a
   source and none of them touching the rest of the view; the shown report
   equal to its link field by field with the reproduction details on, off and
@@ -394,9 +395,9 @@ banner, no retry signal -- silently mislabeled data.
   "Needs attention" head followed by `1 degraded` in amber (the figure and
   its state word, no dot), the same number as the tab badge, and no separate
   count card above it; the head reads the same way as on Now. When every
-  item shares one state, the rows do not repeat the state word. The doctor checks read as
-  one line, `No check reported a problem.`, not as the large "Every check
-  passed" card. A finding's fix reads under the label `Fix`, as on Now and
+  item shares one state, the rows do not repeat the state word. Findings, when
+  there are any, come next, then one card, `Doctor report`, with one fact
+  per row, and the problem list last. A finding's fix reads under the label `Fix`, as on Now and
   Accounts. Findings sit under their kind's name (Logins, Prices, ...), in
   the same order as the passed checks' kinds, each kind name set in the
   same size and weight as the passed checks' kind names, with no rule under
@@ -407,10 +408,12 @@ banner, no retry signal -- silently mislabeled data.
   command under `Fix` and a link to Accounts; the line at the top of the page
   reads `Degraded` in amber with the same words, never `All routes healthy`.
   Log in with that command: the item turns into its faint recovered line.
-- On a healthy daemon the head reads `Needs attention` with a faint `0` and
-  nothing under it; the "Every check passed" card shows, its
-  title alone. No model-problem line shows while the Models badge is empty.
-- Opening `N checks passed` shows one closed line per kind (Providers,
+- On a healthy daemon the head reads `Needs attention` with no figure, over
+  `Nothing needs attention now.`; the card's `Checks` row reads `All <n>
+  checks passed`. No `Model problems` row shows while the Models badge is
+  empty.
+- Opening the `Checks` row (`All <n> checks passed`, or `<n> checks passed`
+  beside findings) shows one closed line per kind (Providers,
   Config, Logins, Prices, Output limits, ...) with its count. Opening Output
   limits shows every check's name on one left edge: a single check as its
   name, then its sentence beside it, no wider than a line of prose; a
@@ -430,15 +433,14 @@ banner, no retry signal -- silently mislabeled data.
   one refresh `Known limits` counts 1, stays closed, and opened shows `A
   built-in tool was left out` over
   `openai-compat/non_custom_tool_unrepresentable`. Left open, it stays open
-  across refreshes, and no line at the top of the tab counts it. At 720 px the
+  across refreshes, and no row of the report card counts it. At 720 px the
   table scrolls inside its card and the Report buttons stay at its right edge,
   behind a vertical line; at 1024 px it fits while model names are short, and
   scrolls for a dated one. Tab to the table: its blue
   outline is whole. Stop the daemon: the last list stays, dimmed, under
   `Last read at` and its time, which is not dimmed.
-- With a problem in the list, `<n> errors of routectl's own - See the list`
-  stands beside the model-problem line and moves nothing below it when it
-  appears. Enter on its link scrolls to the list's
+- With a problem in the list, the report card ends with the row `routectl's
+  own errors`, `<n> since start` and `See the list`. Enter on its link scrolls to the list's
   title, just under the top bar, and focuses it; the address does not change.
   The Doctor badge and the `Needs attention` count do not include it.
 - Report opens a window over the page with the focus on its title, which has
@@ -452,12 +454,12 @@ banner, no retry signal -- silently mislabeled data.
   outline too long for the link, the notice and `Copy` stand right under the
   option without scrolling, and pasting comes first in that list. Close with Escape
   and with Close: the focus is back on the row's button each time.
-- `Lanes since start` heads three rows, `Reachable`, `Degraded` and `Not
+- The card's `Lanes since start` row holds three counts, `Reachable`, `Degraded` and `Not
   used yet`, each with its count in a right-aligned figure column (a zero
-  faint); hovering the block (or a screen reader) gives `from real traffic;
+  faint); hovering the row's name (or a screen reader) gives `from real traffic;
   Doctor sends no test requests`. Right after a restart every lane counts
   under `Not used yet`; a lane whose request succeeds moves to `Reachable`.
-  These counts and the one-line checks all-clear are set in
+  These counts and the checks row are set in
   the page's sans text font, not monospace.
 - Every label and column head on all six views reads in sentence case
   (`Error rate`, `Members`, `Fix`, `Placement`), never in capitals and never
@@ -471,9 +473,9 @@ banner, no retry signal -- silently mislabeled data.
 
 ### Capability writes
 
-- On a healthy daemon capability writes are one line, `Capability writes: no
-  failures since start`. Once any counter is not zero the card shows its
-  three separate counters with `a learned verdict may not survive a
+- On a healthy daemon capability writes are one row of the report card, `No
+  failures since start`. Once any counter is not zero a card of its own in
+  place of the row shows three separate counters with `a learned verdict may not survive a
   restart`. The Doctor tab shows no capability matrix: what each lane has
   learned is on the Models tab.
 

@@ -705,7 +705,7 @@
     });
   });
 
-  // Every model's pane, then the Models badge and Doctor's model-problem line.
+  // Every model's pane, then the Models badge and Doctor's model-problem row.
   d.scenario('models-fleet', function () {
     var out = null;
     return settled().then(function () {

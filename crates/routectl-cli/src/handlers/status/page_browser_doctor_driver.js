@@ -42,6 +42,12 @@
     return node ? node.textContent : null;
   }
 
+  // A row of the report card as `name: value`, or null when it is not drawn.
+  function rowText(key) {
+    var row = document.getElementById('doctor-row-' + key);
+    return row ? row.querySelector('dt').textContent + ': ' + row.querySelector('dd').textContent : null;
+  }
+
   // Every /status answer carries the attention panel of the first one, so
   // both views draw their lists from one payload whichever round each read.
   // Setting `clear` serves that panel with nothing in it from then on.
@@ -100,17 +106,6 @@
     });
   });
 
-  // Every /status answer's doctor report carries only its passing checks.
-  function passesOnly() {
-    d.rewrite(function (url, text) {
-      if (url.pathname !== '/status') { return text; }
-      var agg = JSON.parse(text);
-      var report = agg.panels.doctor.data.report;
-      report.findings = report.findings.filter(function (f) { return f.status === 'Pass'; });
-      return JSON.stringify(agg);
-    });
-  }
-
   function attentionSectionNode() {
     return document.querySelector('#body-doctor [data-source="attention"]');
   }
@@ -159,8 +154,7 @@
       out.old_headline_unit = !!document.querySelector('#body-doctor [data-unit="headline"]');
       frozen.clear = true;
       return d.waitUntil('the doctor attention list emptied', function () {
-        return itemsIn('body-doctor').length === 0 &&
-          textOrNull('#body-doctor [data-source="attention"] .attn-count-n') === '0';
+        return itemsIn('body-doctor').length === 0;
       });
     }).then(function () {
       out.healthy = doctorHead();
@@ -170,40 +164,55 @@
   });
 
   // The report's checks all pass while the attention list has items, then
-  // the attention panel is served empty: the checks' all-clear is read in
-  // both states.
-  d.scenario('doctor-checks-card', function () {
+  // the attention panel is served empty, then a finding joins them, then the
+  // report holds no passed check, then none at all: the card's checks row is
+  // read each time.
+  d.scenario('doctor-checks-row', function () {
     var frozen = freezeAttention();
-    passesOnly();
-    function checksState() {
-      var body = document.getElementById('body-doctor');
-      var doctor = body.querySelector('[data-source="doctor"]');
-      var line = doctor.querySelector('.docchecks');
+    var findings = null;
+    d.rewrite(function (url, text) {
+      if (url.pathname !== '/status') { return text; }
+      var agg = JSON.parse(text);
+      agg.panels.doctor.data.report.findings = findings;
+      return JSON.stringify(agg);
+    });
+    var pass = window.routectlDoctorRow.pass;
+    var warn = window.routectlDoctorRow.warn;
+    findings = pass;
+    function checks() {
+      var value = document.querySelector('#doctor-row-checks dd');
+      var passes = value.querySelector('#doctor-passes > summary');
       return {
         badge: doctorHead().badge,
-        line: line ? line.textContent : null,
-        line_font: line ? getComputedStyle(line).fontFamily : null,
+        name: textOrNull('#doctor-row-checks dt'),
+        said: passes ? passes.textContent : value.textContent,
+        opens: !!passes,
+        font: getComputedStyle(value).fontFamily,
         ui_font: getComputedStyle(document.body).fontFamily,
-        cards: Array.prototype.map.call(doctor.querySelectorAll('.card.empty .empty-title'),
-          function (n) { return n.textContent; }),
-        card_text: doctor.querySelector('.card.empty') ? doctor.querySelector('.card.empty').textContent : null,
-        findings: doctor.querySelectorAll('.docfinding').length,
-        passes: textOrNull('#doctor-passes summary')
+        findings: document.querySelectorAll('#body-doctor .docfinding').length
       };
     }
+    function serve(list, label, test) {
+      findings = list;
+      return d.waitUntil(label, test).then(checks);
+    }
     var out = {};
-    return d.waitUntil('doctor checks drawn beside attention items', function () {
-      return itemsIn('body-doctor').length > 0 && document.querySelector('#doctor-passes');
+    return d.waitUntil('checks beside attention items', function () {
+      return itemsIn('body-doctor').length > 0 && document.querySelector('#doctor-row-checks');
     }).then(function () {
-      out.active = checksState();
+      out.active = checks();
       frozen.clear = true;
-      return d.waitUntil('the full all-clear card', function () {
-        return document.querySelector('#body-doctor [data-source="doctor"] .card.empty');
-      });
+      return d.waitUntil('no attention item', function () { return itemsIn('body-doctor').length === 0; });
     }).then(function () {
-      out.healthy = checksState();
-      return out;
-    });
+      out.healthy = checks();
+      return serve(pass.concat(warn), 'a finding', function () { return checks().findings === 1; });
+    }).then(function (r) {
+      out.some = r;
+      return serve(warn, 'no passed check', function () { return !checks().opens; });
+    }).then(function (r) {
+      out.none_passed = r;
+      return serve([], 'no check', function () { return checks().findings === 0; });
+    }).then(function (r) { out.no_checks = r; return out; });
   });
 
   // The doctor panel's reachability replaced by the row's list, then by the
@@ -220,10 +229,11 @@
     });
     var out = {};
     return d.waitUntil('the reachability rows', function () {
-      return document.querySelector('#body-doctor .docreach');
+      return document.querySelector('#body-doctor .docreach') && document.getElementById('doctor-row-lanes');
     }).then(function (block) {
+      var name = block.querySelector('dt');
       var values = block.querySelectorAll('.docreach-value');
-      out.lead = textOrNull('#body-doctor .docreach-lead');
+      out.lead = name.firstChild.nodeValue;
       out.rows = Array.prototype.map.call(block.querySelectorAll('.docreach-label'),
         function (label, i) {
           var value = values[i];
@@ -237,8 +247,8 @@
             value_right: Math.round(value.getBoundingClientRect().right)
           };
         });
-      out.title = block.title;
-      out.name = d.accessibleName(block);
+      out.title = name.title;
+      out.name = d.accessibleName(name);
       out.line_font = values.length ? getComputedStyle(values[0]).fontFamily : null;
       out.figures = values.length ? getComputedStyle(values[0]).fontVariantNumeric : null;
       out.ui_font = getComputedStyle(document.body).fontFamily;
@@ -247,7 +257,7 @@
         return !document.querySelector('#body-doctor .docreach');
       });
     }).then(function () {
-      var section = document.querySelector('#body-doctor [data-source="doctor"]');
+      var section = document.querySelector('#doctor-report [data-source="doctor"]');
       out.after = section.textContent;
       out.after_error = !!section.querySelector('.unavailable-msg');
       return out;
@@ -478,7 +488,7 @@
         models_badge: badge.hidden ? null : badge.textContent,
         doctor_count: document.querySelector('#body-doctor .docmodels-count').textContent,
         doctor_lanes: textOrNull('#body-doctor .docmodels-lanes'),
-        doctor_line: document.querySelector('#body-doctor .docmodels').textContent,
+        doctor_line: rowText('models'),
         link_action: link ? link.getAttribute('data-arg') : null,
         served_rows: served.rows
       };
@@ -511,25 +521,249 @@
         return t && t.textContent === 'Capability writes';
       })[0];
       return {
-        model_line: textOrNull('#body-doctor .docmodels'),
-        writes_line: textOrNull('#body-doctor .doccapwrites'),
+        model_line: rowText('models'),
+        writes_line: rowText('writes'),
         writes_hint: writesCard ? writesCard.querySelector('.card-hint').textContent : null,
         writes_counters: writesCard ? writesCard.querySelectorAll('.doccount').length : 0
       };
     }
     var out = {};
     return d.waitUntil('the calm doctor lines', function () {
-      return document.querySelector('#body-doctor .doccapwrites');
+      return document.querySelector('#doctor-row-writes');
     }).then(function () {
       out.calm = quiet();
       state.calm = false;
       return d.waitUntil('the doctor lines after a failure', function () {
         return document.querySelector('#body-doctor .docmodels') &&
-          !document.querySelector('#body-doctor .doccapwrites');
+          !document.querySelector('#doctor-row-writes');
       });
     }).then(function () {
       out.failing = quiet();
       return out;
+    });
+  });
+
+  // ---- the whole view, state by state --------------------------------------
+
+  // What every /status and /status/problems answer is rewritten to: `panels`
+  // changes the aggregate's panels, `problems` the problem list, `refused`
+  // answers 503 on the paths it names.
+  var served = { panels: null, problems: null, refused: [] };
+
+  function serveStates() {
+    d.rewrite(function (url, text) {
+      if (url.pathname === '/status' && served.panels) {
+        var agg = JSON.parse(text);
+        served.panels(agg.panels);
+        return JSON.stringify(agg);
+      }
+      if (url.pathname === '/status/problems' && served.problems) {
+        var env = JSON.parse(text);
+        return JSON.stringify(served.problems(env) || env);
+      }
+      return text;
+    });
+    var pageFetch = window.fetch;
+    window.fetch = function (input, init) {
+      var path = new URL(String(input), location.href).pathname;
+      return pageFetch(input, init).then(function (resp) {
+        return served.refused.indexOf(path) >= 0 ? new Response('', { status: 503 }) : resp;
+      });
+    };
+  }
+
+  function calmAttention(panels) { panels.attention = clearedAttention(panels.attention); }
+
+  function calmWrites(panels) {
+    var writes = panels.doctor.data.capability_writes;
+    Object.keys(writes).forEach(function (k) { writes[k] = 0; });
+  }
+
+  function passedOnly(panels) {
+    var report = panels.doctor.data.report;
+    report.findings = report.findings.filter(function (f) { return f.status === 'Pass'; });
+  }
+
+  function oneModelProblem(panels) {
+    panels.models.data.rows.forEach(function (row, i) {
+      row.state = i ? 'ok' : 'breaker_open';
+      row.cause_key = i ? null : 'route_circuit_open:' + row.provider;
+    });
+  }
+
+  function endPaneEntrance() {
+    document.getElementById('pane-doctor').getAnimations().forEach(function (a) { a.finish(); });
+  }
+
+  function shownBox(node) {
+    var r = node.getBoundingClientRect();
+    return { left: Math.round(r.left), top: Math.round(r.top), bottom: Math.round(r.bottom) };
+  }
+
+  // The view as drawn: each section's title and place, each row's name, value
+  // and place, in document order, and what a failed read drew where.
+  function drawnView() {
+    endPaneEntrance();
+    var body = document.getElementById('body-doctor');
+    function seen(node) { return node.getClientRects().length > 0; }
+    var titles = Array.prototype.filter.call(body.querySelectorAll('h2.card-title'), function (n) {
+      return seen(n) && !n.closest('.docrows');
+    });
+    var rows = Array.prototype.filter.call(body.querySelectorAll('.docrows .def'), seen);
+    var head = body.querySelector('[data-source="attention"] .card-head');
+    return {
+      titles: titles.map(function (n) { return n.textContent; }),
+      title_boxes: titles.map(shownBox),
+      rows: rows.map(function (row) {
+        var dd = row.querySelector('dd');
+        return { id: row.id, name: row.querySelector('dt').firstChild.nodeValue, value: dd.textContent,
+          name_box: shownBox(row.querySelector('dt')), value_box: shownBox(dd),
+          box: shownBox(row) };
+      }),
+      attention_head: head ? head.textContent.trim() : null,
+      attention_clear: textOrNull('#body-doctor .attn-clear'),
+      attention_items: itemsIn('body-doctor').length,
+      errors: Array.prototype.map.call(body.querySelectorAll('.unavailable-msg'), function (n) {
+        var section = n.closest('[data-source]');
+        var title = section.querySelector('.card-title');
+        return { source: section.getAttribute('data-source'), in_card: !!n.closest('#doctor-report'),
+          title: title ? title.textContent : null };
+      }),
+      stale: Array.prototype.map.call(body.querySelectorAll('.section--stale'), function (n) {
+        return n.getAttribute('data-source');
+      }),
+      skeletons: body.querySelectorAll('.skeleton').length,
+      report_shown: !!document.querySelector('#doctor-report') &&
+        seen(document.getElementById('doctor-report')),
+      problem_rows: document.querySelectorAll('#doctor-problems tbody tr').length,
+      scrolls_sideways: document.documentElement.scrollWidth > document.documentElement.clientWidth
+    };
+  }
+
+  function whenDrawn(label, test) {
+    return d.waitUntil(label, test, 60000).then(drawnView);
+  }
+
+  function wholeView() {
+    return document.getElementById('doctor-passes') && document.getElementById('doctor-problems') &&
+      document.querySelector('#body-doctor .docproblems');
+  }
+
+  // Healthy but for errors of routectl's own; then findings, an item, a model
+  // problem and failed capability writes at once.
+  d.scenario('doctor-layout', function () {
+    var out = {};
+    serveStates();
+    served.panels = function (panels) {
+      calmAttention(panels);
+      calmWrites(panels);
+      passedOnly(panels);
+      panels.models.data.rows.forEach(function (row) { row.state = 'ok'; row.cause_key = null; });
+    };
+    return whenDrawn('the healthy view', wholeView).then(function (r) {
+      out.healthy = r;
+      served.panels = oneModelProblem;
+      return whenDrawn('the view with everything', function () {
+        return document.querySelector('#body-doctor .docfinding') &&
+          document.querySelector('#body-doctor .docmodels');
+      });
+    }).then(function (r) { out.busy = r; return out; });
+  });
+
+  // One source at a time reports it is unavailable while the others answer;
+  // then nothing answers, with the last figures kept.
+  d.scenario('doctor-failed-reads', function () {
+    var out = {};
+    var calm = function (panels) {
+      calmWrites(panels);
+      passedOnly(panels);
+      oneModelProblem(panels);
+    };
+    function unavailable(env) {
+      return { schema_version: env.schema_version, as_of: env.as_of, unavailable: 'probe_down' };
+    }
+    function failed(source) {
+      return function () {
+        return document.querySelector('#body-doctor [data-source="' + source + '"] .unavailable-msg');
+      };
+    }
+    function whole() {
+      return wholeView() && itemsIn('body-doctor').length > 0 && document.querySelector('#body-doctor .docmodels') &&
+        !document.querySelector('#body-doctor .unavailable-msg');
+    }
+    serveStates();
+    served.panels = calm;
+    var step = whenDrawn('the whole view', whole).then(function (r) { out.whole = r; });
+    ['attention', 'doctor', 'models', 'problems'].forEach(function (source) {
+      step = step.then(function () {
+        if (source === 'problems') { served.problems = unavailable; }
+        else {
+          served.panels = function (panels) { calm(panels); panels[source] = unavailable(panels[source]); };
+        }
+        return whenDrawn(source + ' unavailable', failed(source));
+      }).then(function (r) {
+        out[source] = r;
+        served.panels = calm;
+        served.problems = null;
+        return whenDrawn('the whole view after ' + source, whole);
+      });
+    });
+    return step.then(function () {
+      served.refused = ['/status', '/status/problems'];
+      return whenDrawn('kept figures', function () {
+        return document.querySelector('#body-doctor .section--stale[data-source="doctor"]') &&
+          document.querySelector('#body-doctor .problems-stale');
+      });
+    }).then(function (r) { out.stale = r; return out; });
+  });
+
+  // Nothing has answered yet, then nothing ever does.
+  d.scenario('doctor-first-read-fails', function () {
+    var out = {};
+    var open = null;
+    var gate = new Promise(function (resolve) { open = resolve; });
+    var pageFetch = window.fetch;
+    window.fetch = function (input, init) {
+      return gate.then(function () { return pageFetch(input, init); })
+        .then(function () { return new Response('', { status: 503 }); });
+    };
+    return whenDrawn('the loading form', function () {
+      return document.querySelector('#body-doctor .skeleton');
+    }).then(function (r) {
+      out.loading = r;
+      open();
+      return whenDrawn('every read failed', function () {
+        return ['attention', 'doctor', 'models'].every(function (source) {
+          return document.querySelector('#body-doctor [data-source="' + source + '"] .unavailable-msg');
+        });
+      });
+    }).then(function (r) { out.failed = r; window.fetch = pageFetch; return out; });
+  });
+
+  // A selection in the lanes row while the lanes, the model problems and the
+  // checks all change.
+  d.scenario('doctor-row-selection', function () {
+    var n = 0;
+    serveStates();
+    served.panels = function (panels) {
+      oneModelProblem(panels);
+      calmWrites(panels);
+      panels.doctor.data.reachability = [];
+      for (var i = 0; i <= n; i++) {
+        panels.doctor.data.reachability.push({ state_key: 's' + i, reachability: 'reachable' });
+        panels.models.data.rows[i].state = 'breaker_open';
+      }
+      n = Math.min(n + 1, panels.models.data.rows.length - 1);
+    };
+    function read() {
+      return { lanes: textOrNull('#doctor-row-lanes .docreach-value'),
+        models: textOrNull('#doctor-row-models .docmodels-lanes') };
+    }
+    return d.waitUntil('the rows', function () {
+      return document.getElementById('doctor-row-lanes') && document.getElementById('doctor-row-models');
+    }).then(function () {
+      window.getSelection().selectAllChildren(document.querySelector('#doctor-row-lanes .docreach-label'));
+      return d.acrossRounds('/status', 2, read);
     });
   });
 })(window.routectlDriver);

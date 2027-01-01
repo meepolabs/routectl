@@ -453,8 +453,7 @@
   d.scenario('now-attention-tally', function () {
     var current = { which: 'one' };
     rewriteAttention(function (panel) { servedSeverities(panel, TALLY_CASES[current.which]); });
-    var out = { warn: resolvedColor('var(--warn)'), neg: resolvedColor('var(--neg)'),
-      faint: resolvedColor('var(--faint)') };
+    var out = { warn: resolvedColor('var(--warn)'), neg: resolvedColor('var(--neg)') };
     var doctor = '#body-doctor [data-source="attention"]';
     var step = d.waitUntil('the attention items', function () {
       return document.querySelector(SECTION + ' .attn-item');

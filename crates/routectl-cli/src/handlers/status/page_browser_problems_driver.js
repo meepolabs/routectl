@@ -360,7 +360,7 @@
     }).then(function (all) { return { cases: all }; });
   });
 
-  function pointer() { return document.querySelector('#body-doctor .docproblems'); }
+  function pointer() { return byId('doctor-row-errors'); }
 
   // What the rest of the page counts and says: none of it may follow the
   // list of routectl's own errors.
@@ -381,7 +381,7 @@
     return out;
   }
 
-  // The line at the top of Doctor over a list with rows, one with a single
+  // The row of Doctor's report card over a list with rows, one with a single
   // row, one with known limits alone, one that stopped answering and one that
   // is unavailable; then where its link leads.
   d.scenario('problems-pointer', function () {

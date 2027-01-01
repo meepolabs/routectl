@@ -1,11 +1,11 @@
 // The Doctor view in a real headless Chrome: the daemon's needs-attention
 // list drawn as Now draws it under its own id prefix, its section head
-// carrying the one number that is the tab badge's, the checks' all-clear
-// shrunk to a line while anything needs attention, the reachability line in
-// plain words, finding remediations whose backtick-quoted
-// commands are copyable code with the backticks left out, and a
-// model-problem number equal to the Models view's cause lines beside a lane
-// number equal to the Models tab badge. `include!`d into a
+// carrying the one number that is the tab badge's and a line in words when
+// there is none; the order of the view's sections and of the report card's
+// rows, and a failed read that costs only what reads it; finding remediations
+// whose backtick-quoted commands are copyable code with the backticks left
+// out; and a model-problem number equal to the Models view's cause lines
+// beside a lane number equal to the Models tab badge. `include!`d into a
 // child module of `page::tests` beside `browser`; the scenarios live in
 // page_browser_doctor_driver.js.
 
@@ -18,6 +18,8 @@ use crate::handlers::status::ui_case_fixtures::{CaseSource, UiCase};
 const DOCTOR_DRIVER: &str = include_str!("page_browser_doctor_driver.js");
 
 const DOCTOR_BUDGET_MS: u64 = 40_000;
+/// For the scenarios that wait out the page's retries of a failed read.
+const FAILED_READS_BUDGET_MS: u64 = 180_000;
 
 fn doctor_scenario(name: &'static str, hash: &'static str, row: Option<Value>) -> Value {
     let snippets: &'static [&'static str] = match row {
@@ -67,16 +69,16 @@ fn id_key(raw: &str) -> String {
 /// active tally (broken + degraded); no headline card is drawn
 /// above it, and the Fail/Warn/Pass headline is gone while the report's
 /// findings still render (positive control). Served an empty panel, the head
-/// reads the figure 0 beside a hidden badge, as one line with no "Nothing needs
-/// attention now." under it. The page draws a zero count as no badge at all,
-/// so the hidden badge's own text is empty: a hidden badge still holding the
-/// earlier count would disagree with the head.
+/// carries no figure and the line under it reads as Now's does, beside a
+/// hidden badge. The page draws a zero count as no badge at all, so the
+/// hidden badge's own text is empty: a hidden badge still holding the earlier
+/// count would disagree with the head.
 ///
 /// Mutation checks: pass 'now' as the Doctor prefix -> red (duplicate ids);
-/// add `counts.recovered` to the head count -> red; pass attentionClear() as
-/// the Doctor section's lead -> red (the healthy case is two lines); keep the
-/// label when `setTabBadge` hides a badge -> red (the hidden badge still
-/// reads the earlier count).
+/// add `counts.recovered` to the head count -> red; draw a zero tally in
+/// attentionCounts -> red (a bare 0 in the head); keep the label when
+/// `setTabBadge` hides a badge -> red (the hidden badge still reads the
+/// earlier count).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_doctor_lists_now_items_under_its_own_ids_and_heads_them_with_the_badge() {
@@ -140,17 +142,13 @@ fn page_browser_doctor_lists_now_items_under_its_own_ids_and_heads_them_with_the
         healthy["badge_text"], "",
         "a zero count is no badge, with no earlier count left in it: {out:#}"
     );
-    assert_eq!(healthy["name"], "Needs attention 0", "{out:#}");
-    assert_eq!(
-        healthy["parts"],
-        json!([{ "severity": "none", "figure": "0" }]),
-        "{out:#}"
-    );
+    assert_eq!(healthy["name"], "Needs attention", "{out:#}");
+    assert_eq!(healthy["parts"], json!([]), "no bare 0: {out:#}");
     assert_eq!(healthy["head_lines"], 1, "{out:#}");
-    assert_eq!(healthy["clear_line"], 0, "{out:#}");
+    assert_eq!(healthy["clear_line"], 1, "{out:#}");
     assert_eq!(
-        out["healthy_text"], "Needs attention 0",
-        "one line: {out:#}"
+        out["healthy_text"], "Needs attention Nothing needs attention now.",
+        "{out:#}"
     );
 }
 
@@ -205,43 +203,322 @@ fn page_browser_doctor_draws_a_recovered_item_as_one_line() {
     );
 }
 
-/// While the attention list has items and every check passed, the checks'
-/// all-clear is one line about Doctor's own checks and no all-clear card is
-/// drawn; once nothing needs attention, the "Every check passed" card is
-/// back, its title alone, and the line is gone. The passing checks stay
-/// behind their disclosure in both states.
+/// The report card's checks row says how the checks went, whatever the
+/// attention list holds: all passed, or how many did, opening to them; that
+/// none passed; or that none was reported, which is no all-clear. It is set
+/// in the page's UI sans, not monospace.
 ///
-/// The line is prose, so it is set in the page's UI sans, not monospace.
-///
-/// Mutation checks: drop the doctorChecksLine return from doctorAllClear
-/// (always draw the card) -> red (the active case draws the card); drop the
-/// `font-family` from `.docchecks` -> red (the line is mono).
+/// Mutation checks: drop `isAll` from doctorPasses -> red (the healthy row
+/// does not say all); pass true for it -> red (all, beside a finding); draw
+/// doctorNoChecks for a report with findings alone -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
-fn page_browser_doctor_shrinks_the_checks_all_clear_while_anything_needs_attention() {
-    let out = doctor_scenario("doctor-checks-card", "doctor", None);
+fn page_browser_doctor_checks_row_says_how_the_checks_went() {
+    let row = json!({
+        "pass": [
+            check("auth", "a", "Pass", "logged in"),
+            check("auth", "b", "Pass", "logged in"),
+        ],
+        "warn": [check("auth", "c", "Warn", "access token expired")],
+    });
+    let out = doctor_scenario("doctor-checks-row", "doctor", Some(row));
 
-    let active = &out["active"];
     assert!(
-        active["badge"].as_str().is_some_and(|b| b != "0"),
+        out["active"]["badge"].as_str().is_some_and(|b| b != "0"),
         "premise: something needs attention: {out:#}"
     );
-    assert_eq!(active["findings"], 0, "premise: no failing check: {out:#}");
-    assert_eq!(active["line"], "No check reported a problem.", "{out:#}");
-    assert_prose_font(active);
-    assert_eq!(active["cards"], json!([]), "{out:#}");
-    assert_eq!(active["passes"], "1 check passed", "{out:#}");
-
-    let healthy = &out["healthy"];
     assert_eq!(
-        healthy["badge"],
+        out["healthy"]["badge"],
         Value::Null,
         "premise: nothing active: {out:#}"
     );
-    assert_eq!(healthy["line"], Value::Null, "{out:#}");
-    assert_eq!(healthy["cards"], json!(["Every check passed"]), "{out:#}");
-    assert_eq!(healthy["card_text"], "Every check passed", "{out:#}");
-    assert_eq!(healthy["passes"], "1 check passed", "{out:#}");
+    for (state, said, opens) in [
+        ("active", "All 2 checks passed", true),
+        ("healthy", "All 2 checks passed", true),
+        ("some", "2 checks passed", true),
+        ("none_passed", "No check passed", false),
+        (
+            "no_checks",
+            "No checks reportedNothing is known to be wrong, and nothing is confirmed healthy.",
+            false,
+        ),
+    ] {
+        let read = &out[state];
+        assert_eq!(read["name"], "Checks", "{state}: {out:#}");
+        assert_eq!(read["said"], said, "{state}: {out:#}");
+        assert_eq!(read["opens"], opens, "{state}: {out:#}");
+        assert_eq!(read["font"], read["ui_font"], "{state}: {out:#}");
+    }
+}
+
+fn strings<'a>(value: &'a Value, key: &str) -> Vec<&'a str> {
+    value
+        .as_array()
+        .unwrap_or_else(|| panic!("a list: {value:#}"))
+        .iter()
+        .map(|entry| {
+            let text = if key.is_empty() { entry } else { &entry[key] };
+            text.as_str().expect("text")
+        })
+        .collect()
+}
+
+/// Each box starts under the one before it, and the boxes share a left edge.
+fn assert_stacked(what: &str, boxes: &[&Value]) {
+    let edge = |b: &Value, key: &str| b[key].as_i64().expect("an edge");
+    for pair in boxes.windows(2) {
+        assert!(
+            edge(pair[1], "top") >= edge(pair[0], "bottom"),
+            "{what}: {pair:#?}"
+        );
+        assert_eq!(
+            edge(pair[1], "left"),
+            edge(pair[0], "left"),
+            "{what}: {pair:#?}"
+        );
+    }
+}
+
+/// From top to bottom, in the document as on the screen: what needs
+/// attention, the findings when there are any, one card for the report, and
+/// the problem list. In the card each fact is one row, its name in one column
+/// and its value in the next. With nothing active the head carries no figure
+/// beside routectl's own errors, whose row says its count is since the start.
+/// A model problem gets a row and failed capability writes a card of their
+/// own in place of theirs.
+///
+/// Mutation checks: append the findings section after the card in
+/// buildDoctorView -> red; draw a zero tally in attentionCounts -> red; drop
+/// ` since start` from problemsPointer -> red; drop the grid of
+/// `.deflist .def` -> red (a value under its name).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_doctor_reads_from_what_needs_attention_to_the_problem_list() {
+    for window in ["--window-size=1440,900", "--window-size=760,900"] {
+        let out = browser::run_scenario_with(
+            &browser::Scenario {
+                name: "doctor-layout",
+                hash: "doctor",
+                snippets: &[DOCTOR_DRIVER],
+                budget_ms: DOCTOR_BUDGET_MS,
+            },
+            &[window],
+        )
+        .result;
+
+        let healthy = &out["healthy"];
+        assert_eq!(
+            strings(&healthy["titles"], ""),
+            [
+                "Needs attention",
+                "Doctor report",
+                "Problems since routectl started"
+            ],
+            "{window}: {out:#}"
+        );
+        assert_eq!(healthy["attention_head"], "Needs attention", "{out:#}");
+        assert_eq!(
+            healthy["attention_clear"], "Nothing needs attention now.",
+            "{out:#}"
+        );
+        assert_eq!(
+            strings(&healthy["rows"], "name"),
+            [
+                "Checks",
+                "Lanes since start",
+                "Capability writes",
+                "routectl's own errors"
+            ],
+            "{window}: {out:#}"
+        );
+        assert_eq!(
+            healthy["rows"][3]["value"], "4 since start See the list",
+            "{out:#}"
+        );
+
+        let busy = &out["busy"];
+        assert_eq!(
+            strings(&busy["titles"], ""),
+            [
+                "Needs attention",
+                "Findings",
+                "Doctor report",
+                "Capability writes",
+                "Problems since routectl started"
+            ],
+            "{window}: {out:#}"
+        );
+        assert!(busy["attention_items"].as_u64() > Some(0), "{out:#}");
+        assert_eq!(
+            strings(&busy["rows"], "name"),
+            [
+                "Checks",
+                "Lanes since start",
+                "Model problems",
+                "routectl's own errors"
+            ],
+            "{window}: {out:#}"
+        );
+
+        for state in [healthy, busy] {
+            assert_eq!(state["errors"], json!([]), "{out:#}");
+            assert_eq!(state["scrolls_sideways"], false, "{window}: {out:#}");
+            let titles = state["title_boxes"].as_array().expect("title boxes");
+            for pair in titles.windows(2) {
+                assert!(pair[0]["top"].as_i64() < pair[1]["top"].as_i64(), "{out:#}");
+            }
+            let rows = state["rows"].as_array().expect("rows");
+            let column = |key: &str| rows.iter().map(|r| &r[key]).collect::<Vec<_>>();
+            assert_stacked(window, &column("box"));
+            let values = column("value_box");
+            assert_stacked(window, &values);
+            for (name, value) in column("name_box").iter().zip(values) {
+                assert!(name["left"].as_i64() < value["left"].as_i64(), "{out:#}");
+                assert!(value["top"].as_i64() < name["bottom"].as_i64(), "{out:#}");
+            }
+        }
+    }
+}
+
+/// A source that is unavailable takes its own row, or its own section, and
+/// nothing else: the other rows and sections stay as they were, and the
+/// failure is under the name of what is missing. When nothing answers, every
+/// figure is kept and dimmed.
+///
+/// Mutation checks: build the report card inside one
+/// viewSection('doctor', ..) -> red (the other rows go with the report); drop
+/// the models section's title -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_doctor_a_failed_read_costs_only_its_own_row() {
+    let out = browser::run_scenario(&browser::Scenario {
+        name: "doctor-failed-reads",
+        hash: "doctor",
+        snippets: &[DOCTOR_DRIVER],
+        budget_ms: FAILED_READS_BUDGET_MS,
+    })
+    .result;
+
+    let whole = strings(&out["whole"]["rows"], "id");
+    assert_eq!(
+        whole,
+        [
+            "doctor-row-checks",
+            "doctor-row-lanes",
+            "doctor-row-writes",
+            "doctor-row-models",
+            "doctor-row-errors"
+        ],
+        "{out:#}"
+    );
+    let own = |source: &str, title: Value, in_card: bool| json!([{ "source": source, "title": title, "in_card": in_card }]);
+    for (source, lost, errors) in [
+        (
+            "attention",
+            &[][..],
+            own("attention", json!("Needs attention"), false),
+        ),
+        (
+            "doctor",
+            &["doctor-row-checks", "doctor-row-lanes", "doctor-row-writes"],
+            own("doctor", Value::Null, true),
+        ),
+        (
+            "models",
+            &["doctor-row-models"],
+            own("models", json!("Model problems"), true),
+        ),
+        (
+            "problems",
+            &["doctor-row-errors"],
+            own("problems", json!("Problems since routectl started"), false),
+        ),
+    ] {
+        let read = &out[source];
+        let kept: Vec<&str> = whole
+            .iter()
+            .copied()
+            .filter(|id| !lost.contains(id))
+            .collect();
+        assert_eq!(strings(&read["rows"], "id"), kept, "{source}: {out:#}");
+        assert_eq!(read["errors"], errors, "{source}: {out:#}");
+        assert_eq!(read["titles"], out["whole"]["titles"], "{source}: {out:#}");
+        let items = if source == "attention" {
+            &json!(0)
+        } else {
+            &out["whole"]["attention_items"]
+        };
+        assert_eq!(&read["attention_items"], items, "{source}: {out:#}");
+        let listed = if source == "problems" { 0 } else { 4 };
+        assert_eq!(read["problem_rows"], listed, "{source}: {out:#}");
+    }
+
+    let stale = &out["stale"];
+    assert_eq!(strings(&stale["rows"], "id"), whole, "{out:#}");
+    assert_eq!(stale["errors"], json!([]), "{out:#}");
+    assert_eq!(
+        stale["stale"],
+        json!(["attention", "doctor", "models", "problems", "problems"]),
+        "{out:#}"
+    );
+}
+
+/// Before the first answer the view shows one loading form, under the title
+/// of its first section, and no empty report card. When no read answers at
+/// all, each reading says so under its own name.
+///
+/// Mutation check: leave `shell.hidden` out of doctorReportCard -> red (an
+/// empty titled card while loading).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_doctor_loads_as_one_form_and_says_when_nothing_answers() {
+    let out = browser::run_scenario(&browser::Scenario {
+        name: "doctor-first-read-fails",
+        hash: "doctor",
+        snippets: &[DOCTOR_DRIVER],
+        budget_ms: FAILED_READS_BUDGET_MS,
+    })
+    .result;
+
+    let loading = &out["loading"];
+    assert_eq!(loading["titles"], json!(["Needs attention"]), "{out:#}");
+    assert_eq!(loading["skeletons"], 1, "{out:#}");
+    assert_eq!(loading["report_shown"], false, "{out:#}");
+
+    let failed = &out["failed"];
+    assert_eq!(failed["report_shown"], true, "{out:#}");
+    assert_eq!(failed["rows"], json!([]), "{out:#}");
+    let errors = failed["errors"].as_array().expect("error cards");
+    let under: Vec<(&str, &Value)> = errors
+        .iter()
+        .map(|e| (e["source"].as_str().expect("a source"), &e["title"]))
+        .collect();
+    assert_eq!(
+        under[..3],
+        [
+            ("attention", &json!("Needs attention")),
+            ("doctor", &Value::Null),
+            ("models", &json!("Model problems")),
+        ],
+        "{out:#}"
+    );
+}
+
+/// A selection inside one row of the report card holds that row alone: the
+/// row above or below it goes on updating.
+///
+/// Mutation check: mark the card itself as the refresh unit in place of its
+/// rows -> red (the model problems stand still).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_doctor_a_selection_in_one_row_leaves_the_others_updating() {
+    let out = doctor_scenario("doctor-row-selection", "doctor", None);
+
+    let before = &out["baseline"];
+    for round in out["rounds"].as_array().expect("rounds") {
+        assert_eq!(round["lanes"], before["lanes"], "{out:#}");
+        assert_ne!(round["models"], before["models"], "{out:#}");
+    }
 }
 
 /// A Doctor prose line computes to the page's UI font family, which is a
@@ -264,7 +541,7 @@ fn reach(state_key: &str, verdict: &str) -> Value {
 /// order, each label beside its count on one line, the counts right-aligned
 /// on one edge. A verdict no lane holds keeps its row at a faint zero. That
 /// the verdicts come from real traffic, with no test request sent, is the
-/// block's title and is spoken with it. A verdict this build does not know is
+/// row name's title and is spoken with it. A verdict this build does not know is
 /// not dropped from the count: the doctor section stops drawing and says it
 /// could not read the payload. The counts are figures in the page's UI sans
 /// with tabular digits, not monospace.
@@ -274,7 +551,7 @@ fn reach(state_key: &str, verdict: &str) -> Value {
 /// red (two rows); let validatedReport accept any reachability token -> red
 /// (the unknown verdict is drawn past); drop `font-variant-numeric` from
 /// `.docreach-value` -> red (the figures are proportional); drop the
-/// `.docreach-list` grid -> red (the labels and counts stack).
+/// `.docreach` grid -> red (the labels and counts stack).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_doctor_reachability_reads_one_count_per_row() {
@@ -461,7 +738,7 @@ fn page_browser_doctor_remediations_show_quoted_commands_bare() {
 /// number of cause lines the Models view draws, and the lane number beside
 /// it is the Models tab badge. The passthrough hop case carries three lanes
 /// under one cause, so the two numbers differ there (premise asserted on the
-/// served rows), and the line names both units, each in its own number.
+/// served rows), and the row gives both, each in its own number.
 ///
 /// Mutation checks: count rows with a cause_key instead of distinct cause
 /// groups in doctorModelProblemsSection -> red (3 against 1); draw the cause
@@ -509,7 +786,7 @@ fn page_browser_doctor_model_problems_equal_the_models_cause_lines_and_badge() {
     assert_eq!(out["doctor_lanes"], out["models_badge"], "{out:#}");
     assert_eq!(
         out["doctor_line"],
-        format!("{lines} model problem ({not_ok} lanes) - See Models"),
+        format!("Model problems: {lines} ({not_ok} lanes) See Models"),
         "{out:#}"
     );
     assert_eq!(out["link_action"], "models", "{out:#}");
@@ -1131,16 +1408,15 @@ fn page_browser_doctor_prices_are_one_line_pointing_at_config() {
     );
 }
 
-/// Two lines show only when they matter. The model-problem line is left out
-/// at zero (the empty Models badge already says so) and back, "N model
-/// problem (N lanes) - See Models", once a lane carries a cause. The
-/// capability-write counters are one line, "Capability writes: no failures
-/// since start", while all are zero, and the three counters with what a
-/// failure means once any is not.
+/// Two facts take room only when they matter. The model-problem row is left
+/// out at zero (the empty Models badge already says so) and back, with its
+/// lanes and the link to Models, once a lane carries a cause. The
+/// capability-write counters are one row of the report while all are zero,
+/// and a card of three counters with what a failure means once any is not.
 ///
 /// Mutation checks: drop the zero test in doctorModelProblemsSection -> red
-/// (a "0 model problems" line when calm); drop the `failed` test in
-/// doctorCapWrites -> red (the calm state draws the counters).
+/// (a row reading 0 when calm); let hasWriteFailures always hold -> red (the
+/// calm state draws the counters).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_doctor_quiet_lines_show_only_when_they_matter() {
@@ -1149,13 +1425,13 @@ fn page_browser_doctor_quiet_lines_show_only_when_they_matter() {
 
     assert_eq!(calm["model_line"], Value::Null, "{out:#}");
     assert_eq!(
-        calm["writes_line"], "Capability writes: no failures since start",
+        calm["writes_line"], "Capability writes: No failures since start",
         "{out:#}"
     );
     assert_eq!(calm["writes_counters"], 0, "{out:#}");
 
     assert_eq!(
-        failing["model_line"], "1 model problem (1 lane) - See Models",
+        failing["model_line"], "Model problems: 1 (1 lane) See Models",
         "{out:#}"
     );
     assert_eq!(failing["writes_line"], Value::Null, "{out:#}");

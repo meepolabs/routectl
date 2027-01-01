@@ -13,69 +13,101 @@
   var REACHABILITY_TOKENS = ['reachable', 'degraded', 'unknown'];
   var REACH_LABELS = { reachable: 'Reachable', degraded: 'Degraded', unknown: 'Not used yet' };
 
-  // The needs-attention part of the view, from the attention source: the
-  // shared list under the shared head, which carries the daemon's own active
-  // tally. It is the number the tab badge shows, so the view never shows a
-  // second problem count beside it; the head alone says when nothing is
-  // active, as the figure 0.
+  // The needs-attention part of the view: the list Now draws, under this
+  // view's id prefix. Its head carries the number the tab badge shows, so the
+  // view never shows a second problem count beside it.
   function doctorAttentionSection(rec) {
-    var counts = attentionTally(rec.data.counts);
-    return attentionSectionWith(rec, 'doctor', doctorAttentionHead(counts), null);
+    var section = attentionSection(rec, 'doctor');
+    markRefreshUnit(section.querySelector('.card-head'), 'attention-head');
+    return section;
   }
 
-  function doctorAttentionHead(counts) {
-    return markRefreshUnit(attentionHead(counts, true), 'attention-head');
-  }
+  // ---- doctor: the report ----------------------------------------------
 
-  // Whether the attention source holds a readable answer with nothing
-  // active, or null while it holds none: its own section reports why.
-  function attentionAllClear() {
-    var rec = SOURCES.attention;
+  // The report FAILS CLOSED as a whole: an unrecognized severity would have
+  // to be guessed at to be placed, and a diagnostic that guesses is worse
+  // than one that says it cannot read the report. Three sections are drawn
+  // from it (the findings, the card's own rows, the capability-write
+  // failures). The card's rows are always drawn, so they say why a report
+  // cannot be read; the other two are then left out.
+  //
+  // The report's structured panel, the capability matrix, does not render
+  // here: what each lane has learned is the Models view's subject.
+  var DOCTOR_REPORT_TITLE = 'Doctor report';
+
+  // The doctor payload when it can be read whole, or null.
+  function readableDoctor() {
+    var rec = SOURCES.doctor;
     if (stateCard(rec)) { return null; }
     try {
-      var counts = attentionTally(rec.data.counts);
-      return counts.broken + counts.degraded === 0;
+      validatedReport(rec.data);
+      return rec.data;
     } catch (e) {
       return null;
     }
   }
 
-  // The head over the report, and over the card the host draws in its place
-  // while the report is loading or failing.
-  var DOCTOR_REPORT_TITLE = 'Doctor report';
-
-  // The doctor section FAILS CLOSED as a whole: an unrecognized severity
-  // would have to be guessed at to be placed, and a diagnostic that guesses
-  // is worse than one that says it cannot read the report. The section reads
-  // one source, so its `safeSection` IS that posture -- the whole payload is
-  // validated below before any part is built.
-  //
-  // The report's structured panel, the capability matrix, does not render
-  // here: what each lane has learned is the Models view's subject. Below the
-  // checks sit the daemon's live capability-write failure counters, which say
-  // whether what it learns can survive a restart.
-  function buildDoctor(rec) {
-    return safeSection(rec, buildDoctorLive);
+  function hasDoctorFindings() {
+    var data = readableDoctor();
+    return !!data && doctorProblems(data.report).length > 0;
   }
 
-  function buildDoctorLive(rec) {
+  // The failures, then the warnings.
+  function doctorProblems(report) {
+    return findingsWith(report.findings, 'Fail').concat(findingsWith(report.findings, 'Warn'));
+  }
+
+  function doctorFindingsSection(rec) {
+    return doctorFindings(doctorProblems(validatedReport(rec.data)));
+  }
+
+  // The card over `sections`, the hosted sections whose rows it holds. Each
+  // row is a refresh unit of its own and the card is none, so a selection in
+  // one row leaves the others updating. With every section still waiting for
+  // its first answer the card is not drawn.
+  function doctorReportCard(sections) {
+    var shell = document.createElement('div');
+    shell.id = 'doctor-report';
+    shell.className = 'card';
+    shell.hidden = sections.every(function (section) { return section.hidden; });
+    shell.appendChild(markRefreshUnit(sectionHead(DOCTOR_REPORT_TITLE, null), 'report-head'));
+    var body = document.createElement('div');
+    body.className = 'docrows';
+    sections.forEach(function (section) { body.appendChild(section); });
+    shell.appendChild(body);
+    return shell;
+  }
+
+  // Rows of the card, one fact each: `key` names the row, and `hint`, when
+  // given, is its name's title and hidden text.
+  function doctorRows(rows) {
+    var list = buildDefList(rows.map(function (row) { return [row.label, row.value, row.hint]; }));
+    rows.forEach(function (row, i) {
+      var line = markRefreshUnit(list.childNodes[i], 'row-' + row.key);
+      line.id = 'doctor-row-' + row.key;
+    });
+    return list;
+  }
+
+  function doctorReportRows(rec) {
     var report = validatedReport(rec.data);
-    var fails = findingsWith(report.findings, 'Fail');
-    var warns = findingsWith(report.findings, 'Warn');
-    var passes = findingsWith(report.findings, 'Pass');
-    var attention = fails.concat(warns);
-    var stack = tabStack();
-    var lead = document.createElement('div');
-    lead.className = 'ovsection';
-    lead.appendChild(sectionHead(DOCTOR_REPORT_TITLE, null));
-    lead.appendChild(doctorReach(rec.data.reachability));
-    stack.appendChild(lead);
-    if (attention.length) { stack.appendChild(doctorFindings(attention)); }
-    else if (passes.length) { stack.appendChild(doctorAllClear(attentionAllClear() === false)); }
-    else { stack.appendChild(doctorNoChecks()); }
-    if (passes.length) { stack.appendChild(doctorPasses(passes)); }
-    stack.appendChild(doctorCapWrites(rec.data.capability_writes));
-    return stack;
+    var rows = [
+      { key: 'checks', label: 'Checks', value: doctorChecks(report.findings) },
+      { key: 'lanes', label: REACH_LEAD, value: doctorReach(rec.data.reachability), hint: REACH_SOURCE }
+    ];
+    if (!hasWriteFailures(rec.data)) {
+      rows.push({ key: 'writes', label: CAP_WRITES_TITLE, value: 'No failures since start' });
+    }
+    return doctorRows(rows);
+  }
+
+  // How many checks passed, opening to them. A report with no check at all
+  // is said in words rather than as an all-clear: nothing is known to be
+  // wrong, and nothing has been verified either.
+  function doctorChecks(findings) {
+    var passes = findingsWith(findings, 'Pass');
+    if (passes.length) { return doctorPasses(passes, passes.length === findings.length); }
+    return findings.length ? 'No check passed' : doctorNoChecks();
   }
 
   // Validate the WHOLE payload before a section is built, INCLUDING every
@@ -118,29 +150,19 @@
   // neither credit nor debit a lane. A lane stays `unknown` until a request
   // ends in success or in a failure that counts against its circuit, so a
   // lane that only ever saw a 400 still reads "not used yet". Where the
-  // verdicts come from is the block's title and visually hidden text.
+  // verdicts come from is the row name's title and visually hidden text.
   var REACH_LEAD = 'Lanes since start';
   var REACH_SOURCE = 'from real traffic; Doctor sends no test requests';
 
   function doctorReach(reachability) {
-    var block = markRefreshUnit(document.createElement('div'), 'reach');
-    block.className = 'docreach';
-    block.title = REACH_SOURCE;
-    block.appendChild(docText('docreach-lead', REACH_LEAD));
-    if (!reachability.length) {
-      block.appendChild(docText('docreach-none', 'no lanes yet'));
-    } else {
-      block.appendChild(reachRows(reachability));
-    }
-    block.appendChild(srOnlyText(' (' + REACH_SOURCE + ')'));
-    return block;
+    return reachability.length ? reachRows(reachability) : 'No lanes yet';
   }
 
   // One verdict per row, its count in a figure column; a verdict no lane
   // holds keeps its row at a faint zero, so the rows hold still as lanes move.
   function reachRows(reachability) {
     var list = document.createElement('div');
-    list.className = 'docreach-list';
+    list.className = 'docreach';
     REACHABILITY_TOKENS.forEach(function (token) {
       var n = reachability.filter(function (t) { return t.reachability === token; }).length;
       list.appendChild(docText('docreach-label', REACH_LABELS[token]));
@@ -166,13 +188,15 @@
 
   // ---- doctor: model problems ------------------------------------------
 
+  var MODEL_PROBLEMS_TITLE = 'Model problems';
+
   // How many model problems the Models view lists: one per distinct cause
   // key over the raw lanes, which is one per cause line Models draws, so the
   // two views read one number from one models payload. A model with a
   // problem lane never collapses into the unused table, so every cause line
   // sits in the main one. One cause can cover several lanes and one model
   // several causes, and the Models tab badge counts lanes, so the lanes ride
-  // beside the problems in the badge's own count. With no problem the line
+  // beside the problems in the badge's own count. With no problem the row
   // is left out: the empty Models badge already says so.
   function doctorModelProblemsSection(rec) {
     var rows = rec.data.rows;
@@ -183,30 +207,34 @@
     var lanes = modelProblemLanes(rows);
     if (count === 0 && lanes === 0) { return document.createDocumentFragment(); }
     var words = document.createDocumentFragment();
-    words.append(phrase(count, ' model problem', ' model problems'));
+    words.append(docText('docmodels-count', String(count)));
     if (lanes > 0) {
       words.append(' (', docText('docmodels-lanes', String(lanes)), phrase(lanes, ' lane)', ' lanes)'));
     }
-    return doctorCountLine('docmodels', count, words, viewLink(viewFor('models')));
+    return doctorCountRow('models', MODEL_PROBLEMS_TITLE, 'docmodels', words, viewLink(viewFor('models')));
   }
 
-  // One quiet line: how many of something there are, in `words` (text or a
-  // node), and the link to where they are listed.
-  function doctorCountLine(cls, count, words, link) {
-    var line = markRefreshUnit(document.createElement('div'), cls);
-    line.className = 'docverdict-sub ' + cls;
-    line.append(docText(cls + '-count', String(count)), words, ' - ', link);
-    return line;
+  // One row counting something listed elsewhere: the count in `words`, and
+  // the link to the list.
+  function doctorCountRow(key, label, cls, words, link) {
+    var value = document.createElement('div');
+    value.className = 'docvalue ' + cls;
+    var said = document.createElement('span');
+    said.append(words);
+    value.append(said, ' ', link);
+    return doctorRows([{ key: key, label: label, value: value }]);
   }
 
   // ---- doctor: findings + passes ---------------------------------------
+
+  var FINDINGS_TITLE = 'Findings';
 
   // The findings by kind, under the passed checks' kind names and in their
   // order; inside a kind, failures stay ahead of warnings.
   function doctorFindings(findings) {
     var wrap = markRefreshUnit(document.createElement('div'), 'findings');
     wrap.className = 'ovsection';
-    wrap.appendChild(sectionHead('Findings', null));
+    wrap.appendChild(sectionHead(FINDINGS_TITLE, null));
     var seen = Object.create(null);
     findingKindGroups(findings).forEach(function (group) {
       var list = doctorFindingKind(wrap, group.section);
@@ -315,9 +343,7 @@
   // disclosure: they are the report's bulk and none of them is something to
   // act on, so they must not push the findings off the screen. Inside, one
   // closed line per check kind with its count; a kind opens to its checks.
-  function doctorPasses(passes) {
-    var wrap = markRefreshUnit(document.createElement('div'), 'passes');
-    wrap.className = 'card';
+  function doctorPasses(passes, isAll) {
     var kinds = document.createElement('div');
     kinds.className = 'docpass-kinds';
     passKindGroups(passes).forEach(function (group) {
@@ -325,9 +351,8 @@
         ? doctorPricesLine(group)
         : doctorPassKind(group));
     });
-    wrap.appendChild(buildExpander('doctor-passes',
-      countText(passes.length, ' check passed', ' checks passed'), kinds));
-    return wrap;
+    var said = countText(passes.length, ' check passed', ' checks passed');
+    return buildExpander('doctor-passes', isAll && passes.length > 1 ? 'All ' + said : said, kinds);
   }
 
   // Each report section's name on the page, in the order the kinds of
@@ -503,58 +528,42 @@
     return node;
   }
 
-  // No check to act on, titled for the checks alone: the needs-attention
-  // list above can still carry items the checks do not cover. While it
-  // does, the checks' all-clear is one quiet line, so it never outweighs
-  // that list. The count is left to the passes disclosure right below.
-  function doctorAllClear(isAttentionActive) {
-    if (isAttentionActive) { return doctorChecksLine(); }
-    return emptyCard('Every check passed', null);
-  }
-
-  function doctorChecksLine() {
-    var line = document.createElement('p');
-    line.className = 'docverdict-sub docchecks';
-    line.textContent = 'No check reported a problem.';
-    return line;
-  }
-
-  // A report with no check at all: nothing is known to be wrong, and nothing
-  // has been verified either. Said in those words rather than as an all-clear.
   function doctorNoChecks() {
-    return emptyCard('No checks reported',
-      'Nothing is known to be wrong, and nothing is confirmed healthy.');
+    var said = document.createElement('div');
+    said.appendChild(attentionText('p', 'docnone', 'No checks reported'));
+    said.appendChild(attentionText('p', 'docnone docnone-why',
+      'Nothing is known to be wrong, and nothing is confirmed healthy.'));
+    return said;
   }
 
   // ---- doctor: capability-write counters -------------------------------
 
   // Three counters, never summed: a full channel is load, a write error is a
   // store fault, an unavailable writer is teardown -- each sends an operator
-  // somewhere different. All three at zero is one quiet line; once any is
-  // not, the counters show with what that means. A zero reads faint; a
-  // nonzero one carries the attention tone, because any of them means a
-  // learned verdict may not survive a restart.
+  // somewhere different. All three at zero is one row of the report; once any
+  // is not, the counters show in a card of their own with what that means. A
+  // zero reads faint; a nonzero one carries the attention tone, because any
+  // of them means a learned verdict may not survive a restart.
+  var CAP_WRITES_TITLE = 'Capability writes';
   var CAP_WRITE_COUNTERS = [
     ['capability_events_dropped_full', 'Dropped (channel full)'],
     ['write_errors', 'Write errors'],
     ['capability_writer_unavailable', 'Writer unavailable']
   ];
 
-  function doctorCapWrites(writes) {
-    var w = writes || {};
-    var failed = CAP_WRITE_COUNTERS.some(function (c) { return num0(w[c[0]]) > 0; });
-    if (!failed) {
-      var line = markRefreshUnit(document.createElement('p'), 'Capability writes');
-      line.className = 'docverdict-sub doccapwrites';
-      line.textContent = 'Capability writes: no failures since start';
-      return line;
-    }
+  function hasWriteFailures(data) {
+    var writes = (data || {}).capability_writes || {};
+    return CAP_WRITE_COUNTERS.some(function (c) { return num0(writes[c[0]]) > 0; });
+  }
+
+  function doctorWriteFailures(rec) {
+    var writes = rec.data.capability_writes;
     var row = document.createElement('div');
     row.className = 'doccounts';
     CAP_WRITE_COUNTERS.forEach(function (c) {
-      row.appendChild(doctorCount(c[1], num0(w[c[0]]), 'bad'));
+      row.appendChild(doctorCount(c[1], num0(writes[c[0]]), 'bad'));
     });
-    return card('Capability writes', 'A learned verdict may not survive a restart', row);
+    return card(CAP_WRITES_TITLE, 'A learned verdict may not survive a restart', row);
   }
 
   function docText(cls, value) {
