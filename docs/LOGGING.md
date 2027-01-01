@@ -308,8 +308,11 @@ The covered fields:
 - text blocks and any `text` leaf, message `content` and `output` when a
   string, `system`, `instructions`, refusal blocks, audio `transcript`,
   and a Responses request's `input` when it is one bare string;
+- stop sequences: `stop`, `stop_sequence` and `stop_sequences` under any
+  parent, a string or each string of a list (an object collapses whole). The
+  `stop_reason` and `finish_reason` of a reply stay visible;
 - identity fields: the top-level `prompt_cache_key` and `user`, and a
-  `user_id` or `session_id` key at any depth;
+  `user_id`, `session_id` or `safety_identifier` key at any depth;
 - model reasoning: thinking text, Responses reasoning `summary[*].text`,
   Chat `reasoning` and `reasoning_content` (on `choices[].message`, on
   an assembled stream document and on assistant history turns), and the
@@ -325,9 +328,10 @@ The covered fields:
   action `command` / `commands` / `working_directory` / `env`,
   `apply_patch_call` operation `diff` and `path`,
   `code_interpreter_call` `code` and `outputs[].logs`,
-  `file_search_call` `queries` and, of each of its `results`, the
-  `filename`, `text` and `attributes` (the `file_id` and `score` stay
-  visible), the whole `computer_call` action
+  `file_search_call` `queries` and, of each of its `results` (one object, or
+  lists of them at any depth), the `filename`, `text` and `attributes` (the
+  `file_id` and `score` stay visible) and any bare string there, the whole
+  `computer_call` action
   (`action` and each of `actions`, keeping its `type`),
   `web_search_call` action `query` / `queries` / `pattern` / `url` /
   `sources`, and every string of its `results` but types and ids that
@@ -347,7 +351,10 @@ The covered fields:
   a Responses `input_file` block, where a document's title goes on its way to
   a Responses provider; the `document_name` of a `document_url` block; and the
   `displayName` of a Gemini `inlineData` or `fileData`. A name that is a list
-  or an object collapses whole. File ids, media types, `format`, `detail` and
+  or an object collapses whole. The `file` member of a `file` block can also be
+  a list, with the same fields covered in each file; a bare string in place of
+  a file is hidden, since it can be a name or an id. File ids under `file_id`,
+  media types, `format`, `detail` and
   the address of a file stay visible, and an address can end in a file's name.
   So does a member named `filename` anywhere else, such as in a tool's
   schema, unless another rule of this list hides what holds it;
@@ -372,7 +379,8 @@ The covered fields:
   like a label, as for the pages above (its positions stay visible too). A
   `cited_text` or `encrypted_index` that is not a string collapses whole. In
   the JSON schema of a tool or of a structured answer a property with one of
-  these names, or named `user_location`, `latLng` or `web_search_options`,
+  these names, or named `user_location`, `latLng`, `web_search_options`,
+  `stop`, `stop_sequence`, `stop_sequences` or `safety_identifier`,
   stays readable but for its values (`default`, `examples`, `example`, `enum`,
   `const`), here and in the schemas below it. Data that only reads like a
   schema (a tool's `input_examples`, a tool result, an unknown member) gets no
@@ -382,8 +390,10 @@ The covered fields:
 - payloads: image and document source `data` of 256 bytes or more, a Bedrock
   `source.bytes` at any length (whole when it is a list or an object),
   `file_data` (whole in a `file` or `input_file` block when it is a list or an
-  object), a `data:` URI over 256 bytes that is the value of `url` or of
-  any member whose name ends in `_url`, Bedrock Converse
+  object), the `blob` of an MCP embedded `resource` at any length (its `uri`
+  and `mimeType` stay visible), a `data:` URI over 256 bytes that is the value
+  of `url` or of any member whose name ends in `_url` or `Url` (tabs and line
+  breaks inside `data:` are ignored, as a URL parser does), Bedrock Converse
   `reasoningContent.redactedContent`, and the reasoning-replay carry artifacts (`encrypted_content`, a
   `thinking` block's `signature`, the `redacted_thinking` `data` blob and
   a `reasoning` item's `id`), which are redacted with the knob off too.
@@ -394,7 +404,8 @@ Converse body, by the name of the member that holds it
 covered either way:
 
 - `document`, `search_result`, `web_search_result`, `web_fetch_result`;
-- `file`, `input_file`, `document_url`, `inline_data`, `file_data`;
+- `file`, `input_file`, `document_url`, `inline_data`, `file_data`,
+  `resource`;
 - `tool_use`, `server_tool_use`, `mcp_tool_use`, `custom_tool_call`;
 - `local_shell_call`, `shell_call`, `apply_patch_call`,
   `code_interpreter_call`, `file_search_call`, `computer_call`, `mcp_call`,
@@ -405,15 +416,19 @@ covered either way:
 The member must hold an object: a list of blocks under such a name is not
 recognized by the name. A rule tied to any other `type` (`custom`, `thinking`,
 `redacted_thinking`, `reasoning`) needs the `type`. The kinds in the list
-above, and the names of members that hold a place or quoted text, are read in
-snake case and in camel case (`user_location`, `userLocation`).
+above, and the names of members that hold a place, quoted text, a stop sequence
+or the `safety_identifier`, are read in snake case and in camel case
+(`user_location`, `userLocation`).
 
 These stay readable on purpose, unless a rule above hides them or what holds
 them:
 
 - the plain address of a file, an image or a page (`url`, a member whose name
-  ends in `_url`, a Gemini `fileUri`), which can end in a file's name, with its
+  ends in `_url` or `Url`, a Gemini `fileUri`, a Bedrock
+  `source.s3Location.uri`), which can end in a file's name, with its
   query string, which can hold a signature that gives access;
+- the `allowed_websites` and `links` of each of the `sources` of a
+  `search_parameters`;
 - file ids, media types, formats and sizes;
 - the `filters` of a `file_search` tool, with their values;
 - the `name`, `title`, `description` and `uri` of an MCP `resource_link` block.

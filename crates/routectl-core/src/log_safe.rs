@@ -1446,7 +1446,7 @@ fn redact_value(v: &mut serde_json::Value, place: Place) {
             redact_reasoning_artifact_fields(map);
             redact_credential_fields(map);
             redact_encoded_request(map);
-            redact_search_members(map, place);
+            redact_named_members(map, place);
             // Whole-object replacements first.
             //
             redact_blocks(map, place);
@@ -1691,12 +1691,12 @@ fn redact_value(v: &mut serde_json::Value, place: Place) {
                     }
                     // Media is named by `url` (Chat `image_url.url`) or by a
                     // string `*_url` member (Responses `image_url`,
-                    // `file_url`, `audio_url`). Each carries either an
-                    // `https://...` reference (safe) or a
+                    // `file_url`, `audio_url`), in either spelling. Each
+                    // carries either an `https://...` reference (safe) or a
                     // `data:<mime>;base64,<data>` URI (sensitive). Redact
                     // only the data URI form so plain URLs flow through
                     // unchanged.
-                    key if key == "url" || key.ends_with("_url") => {
+                    key if names_an_address(key) => {
                         if let serde_json::Value::String(s) = entry {
                             if is_data_uri(s) && s.len() > 256 {
                                 *entry = serde_json::Value::String(redacted_text(s));
@@ -1742,13 +1742,22 @@ fn redact_value(v: &mut serde_json::Value, place: Place) {
     }
 }
 
+/// Whether a member named `key` holds an address, in either spelling.
+fn names_an_address(key: &str) -> bool {
+    let key = snake_case(key);
+    key == "url" || key.ends_with("_url")
+}
+
 /// Whether `s` is a `data:` URI. A URI scheme has no case, and a URL parser
-/// skips the control characters and spaces before it.
+/// skips the control characters and spaces before it and every tab and line
+/// break.
 fn is_data_uri(s: &str) -> bool {
     s.trim_start_matches(|c| c <= ' ')
-        .as_bytes()
-        .get(..5)
-        .is_some_and(|scheme| scheme.eq_ignore_ascii_case(b"data:"))
+        .bytes()
+        .filter(|b| !matches!(b, b'\t' | b'\n' | b'\r'))
+        .take(5)
+        .map(|b| b.to_ascii_lowercase())
+        .eq(*b"data:")
 }
 
 /// `key` in snake case, so a member reads the same in either spelling.
@@ -1797,7 +1806,16 @@ fn redact_block_fields(map: &mut serde_json::Map<String, serde_json::Value>, kin
             }
         }
         "document" => redact_block_texts(map, &["title", "context", "name"]),
-        "file" | "input_file" => redact_block_texts(map, &["filename", "file_data"]),
+        "file" => {
+            redact_block_texts(map, &["filename", "file_data"]);
+            if let Some(file) = map.get_mut("file") {
+                redact_files(file, &["filename", "file_data"]);
+            }
+        }
+        "input_file" => redact_block_texts(map, &["filename", "file_data"]),
+        // The base64 content of an MCP embedded resource; its `text` is covered
+        // by its key.
+        "resource" => redact_block_texts(map, &["blob"]),
         "document_url" => redact_block_texts(map, &["document_name"]),
         "inline_data" | "file_data" => redact_block_texts(map, &["displayName", "display_name"]),
         // The `source` of a `search_result` is the client's own and stays.
@@ -1814,6 +1832,20 @@ fn redact_block_texts(map: &mut serde_json::Map<String, serde_json::Value>, keys
         if let Some(entry) = map.get_mut(*key) {
             redact_text_value(entry);
         }
+    }
+}
+
+/// [`redact_block_texts`] on a file or on each of a list. A bare string in
+/// place of one can be its name, so it is hidden.
+fn redact_files(entry: &mut serde_json::Value, keys: &[&str]) {
+    match entry {
+        serde_json::Value::Object(file) => redact_block_texts(file, keys),
+        serde_json::Value::Array(files) => {
+            for file in files {
+                redact_files(file, keys);
+            }
+        }
+        _ => redact_text_value(entry),
     }
 }
 
@@ -1870,17 +1902,19 @@ fn redact_tool_item_fields(map: &mut serde_json::Map<String, serde_json::Value>,
 }
 
 /// The place a client gives a search, the text a reply quotes and the index
-/// that points at it, under any parent and in either spelling. Among the
-/// names of a schema, a member that reads as a schema is the client's property
-/// of that name: it stays, but for the values it gives.
-fn redact_search_members(map: &mut serde_json::Map<String, serde_json::Value>, place: Place) {
+/// that points at it, the texts a reply stops at and the client's id for its
+/// user, under any parent and in either spelling. Among the names of a schema,
+/// a member that reads as a schema is the client's property of that name: it
+/// stays, but for the values it gives.
+fn redact_named_members(map: &mut serde_json::Map<String, serde_json::Value>, place: Place) {
     for (key, entry) in map.iter_mut() {
         if entry.is_null() {
             continue;
         }
         match snake_case(key).as_ref() {
             "user_location" | "lat_lng" | "web_search_options" | "cited_text"
-            | "encrypted_index" | "citation"
+            | "encrypted_index" | "citation" | "stop" | "stop_sequence" | "stop_sequences"
+            | "safety_identifier"
                 if place == Place::SchemaNames && reads_as_a_schema(entry) =>
             {
                 redact_schema_values(entry);
@@ -1890,8 +1924,20 @@ fn redact_search_members(map: &mut serde_json::Map<String, serde_json::Value>, p
             "web_search_options" => redact_search_options(entry),
             "cited_text" | "encrypted_index" => redact_whole_value(entry),
             "citation" => redact_citation(entry),
+            "stop" | "stop_sequence" | "stop_sequences" | "safety_identifier" => {
+                redact_texts(entry);
+            }
             _ => {}
         }
+    }
+}
+
+/// Hide a text or each text of a list. An object collapses whole; a value that
+/// can hold no text stays.
+fn redact_texts(entry: &mut serde_json::Value) {
+    match entry {
+        serde_json::Value::Array(elems) => elems.iter_mut().for_each(redact_texts),
+        _ => redact_text_value(entry),
     }
 }
 
@@ -2080,10 +2126,8 @@ fn redact_code_interpreter_call(map: &mut serde_json::Map<String, serde_json::Va
 /// each file it found. The found `text` is covered by its key.
 fn redact_file_search_call(map: &mut serde_json::Map<String, serde_json::Value>) {
     redact_keys(map, &["queries"]);
-    if let Some(results) = map.get_mut("results").and_then(|r| r.as_array_mut()) {
-        for result in results.iter_mut().filter_map(|r| r.as_object_mut()) {
-            redact_block_texts(result, &["filename", "attributes"]);
-        }
+    if let Some(results) = map.get_mut("results") {
+        redact_files(results, &["filename", "attributes"]);
     }
 }
 

@@ -1500,6 +1500,7 @@ fn redact_the_text_of_a_block_given_in_another_form() {
         ("inline_data", "display_name"),
         ("file_data", "displayName"),
         ("file_data", "display_name"),
+        ("resource", "blob"),
     ] {
         for (value, expected) in &values {
             let typed = json!({"type": kind, "format": "pdf", member: value});
@@ -1620,6 +1621,155 @@ fn redact_file_names_and_keep_ids_and_formats() {
     ]);
 }
 
+/// For each row, the body sent and what is left of it with redaction on. With
+/// redaction off it is shown as sent.
+fn assert_shown_with_redaction_on(rows: Vec<(&str, serde_json::Value, serde_json::Value)>) {
+    let mut wrong = Vec::new();
+    for (row, sent, shown) in rows {
+        assert_eq!(redact_prompts_with_flag(&sent, false), sent, "{row}: off");
+        let got = redact_prompts_with_flag(&sent, true);
+        if got != shown {
+            wrong.push(format!("{row}: {got}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The files a search found are hidden in whatever form the item lists them.
+#[test]
+fn redact_the_files_a_search_found_given_in_another_form() {
+    let found = json!({"file_id": "file_1", "filename": "a.txt", "score": 0.5, "text": "abc",
+        "attributes": {"k": "v"}});
+    let left = json!({"file_id": "file_1", "filename": "<redacted len=5>", "score": 0.5,
+        "text": "<redacted len=3>", "attributes": {"redacted": true}});
+    let item = |results: &serde_json::Value| {
+        json!({"output": [{"type": "file_search_call", "id": "fs_1", "status": "completed",
+            "results": results}]})
+    };
+    let rows = [
+        ("one object", found.clone(), left.clone()),
+        ("nested list", json!([[found, 7]]), json!([[left, 7]])),
+        ("string", json!("a.txt"), json!("<redacted len=5>")),
+        (
+            "list of strings",
+            json!(["a.txt"]),
+            json!(["<redacted len=5>"]),
+        ),
+        ("no results", json!(null), json!(null)),
+    ];
+    assert_shown_with_redaction_on(
+        rows.iter()
+            .map(|(row, sent, shown)| (*row, item(sent), item(shown)))
+            .collect(),
+    );
+}
+
+/// A bare string in place of a file cannot be told from its name, so it goes;
+/// an id under its own key stays.
+#[test]
+fn redact_the_file_of_a_block_given_in_another_form() {
+    let block = |file: &serde_json::Value| {
+        json!({"messages": [{"role": "user", "content": [
+            {"type": "file", "id": "b_1", "file": file}]}]})
+    };
+    let file = json!({"file_id": "file_1", "filename": "a.txt", "file_data": "QUJD",
+        "format": "text/plain"});
+    let left = json!({"file_id": "file_1", "filename": "<redacted len=5>",
+        "file_data": "<redacted len=4>", "format": "text/plain"});
+    let rows = [
+        ("string", json!("a.txt"), json!("<redacted len=5>")),
+        (
+            "list",
+            json!(["a.txt", file, 7]),
+            json!(["<redacted len=5>", left, 7]),
+        ),
+        (
+            "nested list",
+            json!([["a.txt", file]]),
+            json!([["<redacted len=5>", left]]),
+        ),
+        ("no file", json!(null), json!(null)),
+    ];
+    assert_shown_with_redaction_on(
+        rows.iter()
+            .map(|(row, sent, shown)| (*row, block(sent), block(shown)))
+            .collect(),
+    );
+}
+
+#[test]
+fn redact_the_blob_of_an_embedded_resource() {
+    let result = |blob: &str| {
+        json!({"messages": [{"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "toolu_1", "content": [
+                {"type": "resource", "resource": {"uri": "file:///docs/a.pdf",
+                    "mimeType": "application/pdf", "blob": blob}}]}]}]})
+    };
+    assert_shown_with_redaction_on(vec![(
+        "resource in a tool result",
+        result("QUJD"),
+        result("<redacted len=4>"),
+    )]);
+}
+
+/// The texts a client asks a reply to stop at, the one a reply stopped at, and
+/// the client's id for its user. The reason a reply ended stays.
+#[test]
+fn redact_stop_sequences_and_the_safety_identifier() {
+    assert_shown_with_redaction_on(vec![
+        (
+            "chat request, one stop",
+            json!({"model": "m", "temperature": 0.5, "stop": "END", "safety_identifier": "user-7"}),
+            json!({"model": "m", "temperature": 0.5, "stop": "<redacted len=3>",
+                "safety_identifier": "<redacted len=6>"}),
+        ),
+        (
+            "chat request, listed stops",
+            json!({"max_tokens": 9, "stop": ["END", "a", 7]}),
+            json!({"max_tokens": 9, "stop": ["<redacted len=3>", "<redacted len=1>", 7]}),
+        ),
+        (
+            "a stop that is an object",
+            json!({"max_tokens": 9, "stop": {"END": 1}, "safety_identifier": ["user-7"]}),
+            json!({"max_tokens": 9, "stop": {"redacted": true},
+                "safety_identifier": ["<redacted len=6>"]}),
+        ),
+        (
+            "no stop",
+            json!({"stop": null, "stop_sequence": null, "safety_identifier": null}),
+            json!({"stop": null, "stop_sequence": null, "safety_identifier": null}),
+        ),
+        (
+            "messages request",
+            json!({"max_tokens": 9, "stop_sequences": ["END"]}),
+            json!({"max_tokens": 9, "stop_sequences": ["<redacted len=3>"]}),
+        ),
+        (
+            "converse request",
+            json!({"inferenceConfig": {"maxTokens": 9, "stopSequences": ["END"]}}),
+            json!({"inferenceConfig": {"maxTokens": 9, "stopSequences": ["<redacted len=3>"]}}),
+        ),
+        (
+            "messages reply",
+            json!({"id": "msg_1", "stop_reason": "stop_sequence", "stop_sequence": "END"}),
+            json!({"id": "msg_1", "stop_reason": "stop_sequence",
+                "stop_sequence": "<redacted len=3>"}),
+        ),
+        (
+            "stream event",
+            json!({"type": "message_delta", "delta": {"stop_reason": "stop_sequence",
+                "stop_sequence": "END"}, "usage": {"output_tokens": 3}}),
+            json!({"type": "message_delta", "delta": {"stop_reason": "stop_sequence",
+                "stop_sequence": "<redacted len=3>"}, "usage": {"output_tokens": 3}}),
+        ),
+        (
+            "chat reply",
+            json!({"choices": [{"index": 0, "finish_reason": "stop"}]}),
+            json!({"choices": [{"index": 0, "finish_reason": "stop"}]}),
+        ),
+    ]);
+}
+
 /// A name of a file is hidden for the block it stands in, not for its key: a
 /// tool, its parameters and a tool's structured result keep theirs.
 #[test]
@@ -1638,6 +1788,12 @@ fn redact_leaves_file_name_members_of_no_file_block_visible() {
         json!({"input": [{"type": "function_call_output", "call_id": "call_1",
             "output": {"filename": "a.txt"}}]}),
         json!({"results": [{"filename": "a.txt", "attributes": {"k": "v"}}]}),
+        json!({"results": {"filename": "a.txt", "attributes": {"k": "v"}}}),
+        json!({"file": "a.txt"}),
+        json!({"file": ["a.txt"]}),
+        json!({"tools": [{"name": "f", "input_schema": {"type": "object",
+            "properties": {"file": text, "resource": {"type": "object",
+                "properties": {"blob": text, "uri": text}}}}}]}),
     ] {
         assert_eq!(redact_prompts_with_flag(&body, true), body);
     }
@@ -2256,6 +2412,11 @@ fn redact_leaves_a_tool_schema_naming_search_members_visible() {
         "citedText": named("string"),
         "encryptedIndex": named("string"),
         "latLng": named("object"),
+        "stop": named("boolean"),
+        "stop_sequence": named("string"),
+        "stop_sequences": named("array"),
+        "stopSequences": named("array"),
+        "safety_identifier": named("string"),
         "search_parameters": {"type": "object", "default": {"mode": "on"},
             "enum": [{"mode": "on"}], "example": {"mode": "on"}},
     }}}]});
@@ -2543,6 +2704,8 @@ fn redact_the_values_a_schema_gives_for_a_hidden_member() {
         "web_search_options",
         "cited_text",
         "citation",
+        "stop",
+        "safety_identifier",
     ] {
         for (keyword, value) in [
             ("default", json!({"city": s})),
@@ -2969,7 +3132,6 @@ fn redact_does_not_touch_string_array_under_non_content_key() {
     let body = json!({
         "models": ["gpt-5", "claude-sonnet-4-5", "gemini-2.5-pro"],
         "anthropic_beta": ["context-1m-2025-08-07", "prompt-cache-1h"],
-        "stop": ["END", "STOP"],
         "tags": ["a", "b", "c"],
     });
     let got = redact_prompts_with_flag(&body, true);
@@ -3197,9 +3359,9 @@ fn redact_openai_image_url_https_passes_through() {
     );
 }
 
-/// A string `url`, or a string member whose name ends in `_url`, that holds a
-/// data URI is hidden past 256 bytes, however its scheme is spelled and
-/// whatever blanks stand before it. An address stays at any length.
+/// A string `url`, or a string member whose name ends in `_url` or `Url`, that
+/// holds a data URI is hidden past 256 bytes, however its scheme is spelled and
+/// whatever blanks a URL parser drops from it. An address stays at any length.
 #[test]
 fn redact_a_data_uri_under_a_member_that_names_an_address() {
     let uri = |len: usize| format!("{:A<len$}", "data:image/png;base64,");
@@ -3222,6 +3384,16 @@ fn redact_a_data_uri_under_a_member_that_names_an_address() {
             "<redacted len=257>".into(),
         ),
         (
+            "tab and line breaks inside the scheme, at the limit",
+            format!("{:A<256}", "d\ta\rt\na\t:image/png;base64,"),
+            format!("{:A<256}", "d\ta\rt\na\t:image/png;base64,"),
+        ),
+        (
+            "tab and line breaks inside the scheme, past the limit",
+            format!("{:A<257}", "d\ta\rt\na\t:image/png;base64,"),
+            "<redacted len=257>".into(),
+        ),
+        (
             "blanks before a long address",
             format!(" \t{address}"),
             format!(" \t{address}"),
@@ -3229,7 +3401,7 @@ fn redact_a_data_uri_under_a_member_that_names_an_address() {
         ("long address", address.clone(), address),
     ];
     type Body = fn(&str) -> serde_json::Value;
-    let bodies: [(&str, Body); 9] = [
+    let bodies: [(&str, Body); 10] = [
         ("chat image", |v| {
             json!({"messages": [{"role": "user", "content": [
                 {"type": "image_url", "image_url": {"url": v, "detail": "low"}}]}]})
@@ -3237,6 +3409,10 @@ fn redact_a_data_uri_under_a_member_that_names_an_address() {
         ("responses image", |v| {
             json!({"input": [{"type": "message", "role": "user", "content": [
                 {"type": "input_image", "image_url": v, "detail": "low"}]}]})
+        }),
+        ("image, camel case", |v| {
+            json!({"messages": [{"role": "user", "content": [
+                {"type": "image", "imageUrl": v, "detail": "low"}]}]})
         }),
         ("responses file", |v| {
             json!({"input": [{"type": "message", "role": "user", "content": [
@@ -3349,6 +3525,12 @@ fn redact_leaves_addresses_ids_and_formats_visible() {
                 {"type": "resource_link", "uri": "file:///docs/a.pdf", "name": "a.pdf",
                     "title": "A", "description": "d", "mimeType": "application/pdf",
                     "size": 9}]}]}]}),
+        json!({"messages": [{"role": "user", "content": [
+            {"document": {"format": "pdf", "source": {"s3Location": {
+                "uri": "s3://example/a.pdf"}}}}]}]}),
+        json!({"search_parameters": {"mode": "on", "sources": [
+            {"type": "web", "allowed_websites": ["example.com"]},
+            {"type": "rss", "links": ["https://example.com/feed"]}]}}),
         json!({"tools": [{"type": "mcp", "server_label": "docs",
             "server_url": "https://example.com/mcp"}]}),
         json!({"messages": [{"role": "user", "content": [
