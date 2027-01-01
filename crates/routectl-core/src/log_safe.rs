@@ -1252,9 +1252,9 @@ fn redact_encoded_request(map: &mut serde_json::Map<String, serde_json::Value>) 
     }
 }
 
-/// Whether [`redact_credential_fields`] covers a member anywhere in `v`,
-/// whatever its value.
-fn holds_credential_key(v: &serde_json::Value) -> bool {
+/// Whether `v` holds, at any depth, a member whose value a body trace always
+/// hides because of its name, whatever that value is.
+pub fn holds_credential_key(v: &serde_json::Value) -> bool {
     match v {
         serde_json::Value::Array(elems) => elems.iter().any(holds_credential_key),
         serde_json::Value::Object(map) => map.iter().any(|(key, entry)| {
@@ -2532,18 +2532,18 @@ const X_RATELIMIT_TOKENS_VISIBLE: &[&str] = &[
 /// trace MUST redact, in either direction. Case-insensitive --
 /// `Authorization`, `AUTHORIZATION`, and `authorization` all match.
 ///
-/// Fail-CLOSED: beyond the fixed [`REDACT_HEADER_NAMES`] set and the
+/// Fail-CLOSED: beyond the fixed `REDACT_HEADER_NAMES` set and the
 /// `x-amz-` prefix rule, any header whose name matches the
-/// credential-shaped pattern in [`header_name_looks_credential`] also
+/// credential-shaped pattern of `header_name_looks_credential` also
 /// redacts, so an unlisted vendor credential (`x-vendor-secret`,
 /// `x-foo-token`, a `-key`-suffixed api key, a `*-jwt-*` / `*-assertion`
 /// identity assertion) never flows verbatim into a trace. Two
 /// visible-allowlists are checked FIRST and win over every redaction rule
-/// -- including the pattern: the non-secret [`X_AMZ_VISIBLE`] signing
+/// -- including the pattern: the non-secret `X_AMZ_VISIBLE` signing
 /// metadata (`x-amz-date`, `x-amz-content-sha256`) and the
-/// [`X_RATELIMIT_TOKENS_VISIBLE`] operational quota headers, both of which
+/// `X_RATELIMIT_TOKENS_VISIBLE` operational quota headers, both of which
 /// stay operator-visible.
-fn is_redact_header(name: &str) -> bool {
+pub fn is_redact_header(name: &str) -> bool {
     let lc = name.to_ascii_lowercase();
     if X_AMZ_VISIBLE.contains(&lc.as_str()) {
         return false;

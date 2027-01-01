@@ -193,9 +193,8 @@ async fn oauth_codex_complete_via_seeded_record() {
         .await
         .expect("open OAuthStore over tempdir");
     let peek = oauth.peek_account_id("codex").await;
-    assert_eq!(
-        peek.as_deref(),
-        Some(account_id.as_str()),
+    assert!(
+        peek.as_deref() == Some(account_id.as_str()),
         "OAuthStore::peek_account_id must return the JWT-derived account id",
     );
     drop(oauth);
@@ -226,9 +225,6 @@ async fn oauth_codex_complete_via_seeded_record() {
         })
         .unwrap_or_default();
     let tokens = resp.usage.as_ref().map_or(0, |u| u.total_tokens);
-    eprintln!(
-        "PASS oauth-codex complete model={MODEL} account_id={account_id} \
-         tokens={tokens} content={preview:?}"
-    );
+    eprintln!("PASS oauth-codex complete model={MODEL} tokens={tokens} content={preview:?}");
     assert!(!preview.is_empty(), "expected non-empty completion text");
 }

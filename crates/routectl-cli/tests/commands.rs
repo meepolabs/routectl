@@ -267,56 +267,45 @@ async fn config_check_passes_for_clean_forwarded_provider() {
         .expect("clean forwarded provider alongside an own-credential provider must check ok");
 }
 
+/// The literal sits in `account_id_ref`: a literal `credential` is refused
+/// before `show` prints anything.
 #[test]
 fn config_show_redacts_literal_secrets() {
-    let mut config = Config {
-        server: ServerConfig::default(),
-        providers: BTreeMap::new(),
-        aliases: BTreeMap::new(),
-        retry: RetryPolicy::default(),
-        ..Default::default()
-    };
-    config.providers.insert(
-        "secret".into(),
-        ProviderEntry::openai_compat("https://api.example.com/v1", "literal:sk-very-secret"),
+    let text = format!(
+        "version = {CURRENT}\n[providers.c]\nformat = \"openai-responses\"\n\
+         base_url = \"https://chatgpt.com/backend-api/codex\"\n\
+         credential = \"oauth://codex\"\nauth = \"bearer\"\n\
+         account_id_ref = \"literal:sk-very-secret\"\n"
     );
 
-    // Capture stdout via a wrapping function. Easiest: write our own
-    // serializer instead. Use `toml::to_string_pretty` ourselves to verify
-    // the redaction logic.
-    commands::config::show(&config).expect("show ok");
+    let (code, stdout, stderr) = config_show(&text, &[]);
 
-    // Render again to a string we can inspect.
-    let mut redacted = config.clone();
-    let entry = redacted.providers.get_mut("secret").unwrap();
-    // Simulate what show() does -- this confirms the redaction logic
-    // we wrote in commands/config.rs is exposed via behavior.
-    if entry.credential.starts_with("literal:") {
-        entry.credential = "literal:[REDACTED]".into();
-    }
-    let s = toml::to_string_pretty(&redacted).unwrap();
-    assert!(s.contains("[REDACTED]"));
-    assert!(!s.contains("sk-very-secret"));
+    assert_eq!(code, 0, "{stdout} / {stderr}");
+    assert!(
+        stdout.contains("account_id_ref = \"literal:[REDACTED]\""),
+        "{stdout}"
+    );
+    assert!(
+        !format!("{stdout}{stderr}").contains("sk-very-secret"),
+        "{stdout} / {stderr}"
+    );
 }
 
 #[test]
 fn config_show_keeps_env_uris_intact() {
-    let mut config = Config {
-        server: ServerConfig::default(),
-        providers: BTreeMap::new(),
-        aliases: BTreeMap::new(),
-        retry: RetryPolicy::default(),
-        ..Default::default()
-    };
-    config.providers.insert(
-        "kc".into(),
-        ProviderEntry::openai_compat(
-            "https://api.example.com/v1",
-            "env://ROUTECTL_TEST_ANTHROPIC",
-        ),
+    let text = format!(
+        "version = {CURRENT}\n[providers.p]\nformat = \"openai-chat\"\n\
+         base_url = \"https://api.example.com\"\n\
+         credential = \"env://ROUTECTL_TEST_ANTHROPIC\"\nauth = \"bearer\"\n"
     );
 
-    commands::config::show(&config).expect("show ok");
+    let (code, stdout, stderr) = config_show(&text, &[]);
+
+    assert_eq!(code, 0, "{stdout} / {stderr}");
+    assert!(
+        stdout.contains("credential = \"env://ROUTECTL_TEST_ANTHROPIC\""),
+        "{stdout}"
+    );
 }
 
 #[test]

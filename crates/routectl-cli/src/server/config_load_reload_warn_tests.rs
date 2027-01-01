@@ -1,5 +1,6 @@
-//! A declined hot reload logs its loader error as one line: a log shipper
-//! splits a field carrying a newline into separate records.
+//! The WARNs a hot reload logs while it loads the config. A declined reload
+//! logs its loader error as one line: a log shipper splits a field carrying a
+//! newline into separate records.
 
 use routectl_router::CURRENT_CONFIG_VERSION;
 use routectl_testkit::{CapturedEvent, ScopedEnv};
@@ -188,4 +189,82 @@ fn a_reload_warn_strips_esc_and_newline_from_a_provider_name() {
     let error = warn.field("error").expect("the WARN carries `error`");
     assert!(error.contains("provider `badname`"), "{error}");
     assert!(!error.chars().any(char::is_control), "{error:?}");
+}
+
+/// The world-readable WARN a reload of `extras`, added to one provider and
+/// model config, emits at file mode `mode`.
+#[cfg(unix)]
+fn readable_by_others_warn(extras: &str, mode: u32) -> Option<CapturedEvent> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", dir.path());
+    let path = dir.path().join("config.toml");
+    let body = format!("{}{extras}", config_with_model_keys(""));
+    std::fs::write(&path, body).expect("write config.toml");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).expect("chmod");
+
+    let mut loaded = None;
+    let events = routectl_testkit::capture_events(|| {
+        loaded = Some(read_parse_validate_config(&path));
+    });
+
+    assert!(loaded.expect("the loader ran").is_ok(), "{extras}");
+    events.into_iter().find(|e| {
+        e.level == tracing::Level::WARN
+            && e.message
+                .starts_with("config file is group/world-readable and carries secrets")
+    })
+}
+
+#[cfg(unix)]
+#[test]
+#[serial_test::serial]
+fn a_config_readable_by_others_warns_for_a_credential_named_extra() {
+    let rows = [
+        (
+            "provider header",
+            "[providers.fast.header_extras]\nX-Vendor-Token = \"sk-FAKE\"\n",
+        ),
+        (
+            "model header",
+            "[models.gpt.header_extras]\ncookie = \"sk-FAKE\"\n",
+        ),
+        (
+            "provider payload, nested",
+            "[providers.fast.payload_extras.mcp.auth]\napi_key = \"sk-FAKE\"\n",
+        ),
+        (
+            "model payload, headers in a list",
+            "[[models.gpt.payload_extras.servers]]\nheaders = { cookie = \"sk-FAKE\" }\n",
+        ),
+    ];
+    for (row, extras) in rows {
+        let warn = readable_by_others_warn(extras, 0o644)
+            .unwrap_or_else(|| panic!("row `{row}` gave no warning"));
+
+        let printed = format!("{warn:?}").to_ascii_lowercase();
+        for hidden in ["sk-fake", "x-vendor-token", "cookie"] {
+            assert!(!printed.contains(hidden), "row `{row}`: {printed}");
+        }
+        assert!(
+            readable_by_others_warn(extras, 0o600).is_none(),
+            "row `{row}`: mode 0600"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+#[serial_test::serial]
+fn a_config_readable_by_others_does_not_warn_for_harmless_extras() {
+    let extras = "[providers.fast.header_extras]\nx-app = \"cli\"\n\
+                  anthropic-beta = \"token-efficient-tools-2025-02-19\"\n\
+                  [models.gpt.header_extras]\nhttp-referer = \"https://example.com\"\n\
+                  [providers.fast.payload_extras]\nmax_tokens = 5\n\
+                  [models.gpt.payload_extras.metadata]\ntier = \"flex\"\n";
+
+    let warn = readable_by_others_warn(extras, 0o644);
+
+    assert!(warn.is_none(), "{warn:?}");
 }

@@ -164,7 +164,8 @@ fn single_line_reasons(error: &str) -> (String, usize) {
 }
 
 /// Emit a one-time WARN when `path` is group/world-readable AND the
-/// config text carries listener auth tokens or `literal:` secrets.
+/// config carries listener auth tokens, `literal:` secrets or a
+/// credential-named key in `header_extras` or `payload_extras`.
 /// Non-fatal: the caller keeps the config regardless so dev setups
 /// that store credentials in plain TOML still start. Operators running
 /// in shared environments should restrict the file to `0600`.
@@ -186,15 +187,39 @@ fn warn_if_config_world_readable(path: &Path, config: &Config, raw_text: &str) {
         .as_ref()
         .is_some_and(|a| !a.tokens.is_empty());
     let has_literal_secret = raw_text.contains("literal:");
-    if has_server_tokens || has_literal_secret {
+    if has_server_tokens || has_literal_secret || has_credential_extras(config) {
         tracing::warn!(
             path = %path.display(),
             mode = format!("{:04o}", mode & 0o777),
             "config file is group/world-readable and carries secrets \
-             ([server.auth].tokens or literal: values); restrict to 0600 \
+             ([server.auth].tokens, literal: values, or credential-named keys \
+             in header_extras or payload_extras); restrict to 0600 \
              to prevent credential exposure",
         );
     }
+}
+
+/// Whether a provider or a model has a `header_extras` or `payload_extras`
+/// key whose name says it holds a credential, as the header and body traces
+/// judge names.
+#[cfg(unix)]
+fn has_credential_extras(config: &Config) -> bool {
+    let providers = config
+        .providers
+        .values()
+        .map(|entry| (&entry.header_extras, &entry.payload_extras));
+    let models = config
+        .models
+        .values()
+        .map(|entry| (&entry.header_extras, &entry.payload_extras));
+    providers.chain(models).any(|(headers, payload)| {
+        headers
+            .keys()
+            .any(|name| routectl_core::is_redact_header(name))
+            || payload
+                .as_ref()
+                .is_some_and(routectl_core::holds_credential_key)
+    })
 }
 
 #[cfg(test)]

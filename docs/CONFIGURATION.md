@@ -4513,9 +4513,10 @@ to `routectl prices refresh` and `[models.X.pricing]` and exits 2.
 
 - every secret reference (a provider's `credential` and `account_id_ref`,
   and each `[server.auth] tokens` entry) prints as written only when it
-  is an `env://` or `file://` pointer, or an `oauth://` pointer to a login
-  provider routectl knows; any other `oauth://` text prints as
-  `oauth://[REDACTED]`; a provider
+  is an `env://` pointer, a `file://` pointer with an absolute path, or an
+  `oauth://` pointer to a login provider routectl knows; any other `file://`
+  or `oauth://` text prints as `file://[REDACTED]` or `oauth://[REDACTED]`; a
+  provider
   `credential` of `aws://profile/<name>`, `aws://chain` or `forwarded`
   also prints as written (it names no secret); a `literal:` value prints
   as `literal:[REDACTED]` and any other value as `[REDACTED]`;
@@ -5437,7 +5438,9 @@ What it does and does not do:
 - **It is loopback-only, on the daemon's existing auth.** The control
   route sits on the same server, the same port, and the same
   `[server.auth]` gate as `/v1/*` -- it introduces no credential scheme
-  of its own. Three checks narrow it further, none of them
+  of its own. [What `routectl doctor` says about the token it
+  sends](#the-needs-attention-block-and-the-attention-member) holds for this
+  command too. Three checks narrow it further, none of them
   authentication, and each buying a DIFFERENT property (no one of them
   substitutes for another):
   - **a non-loopback caller is refused outright**, even on an
@@ -6249,6 +6252,12 @@ its own. See
 [Needs-attention list on `/status/attention`](#needs-attention-list-on-statusattention)
 for what the list contains.
 
+Like every client that has the token, it sends it to whatever program listens
+on that port. If something other than routectl may have been listening there,
+replace the token. The same holds for the
+[`[Model access]` read](#the-model-access-block-and-the-model_access-member) and
+for `routectl capability purge`, which send the token the same way.
+
 When no list can be read, the block is one line naming the reason and
 saying the current-conditions list needs the running daemon. No reduced
 list and no verdict are printed. The reasons are a closed set:
@@ -6941,7 +6950,8 @@ log lines:
 pointers, not credential values), except that an `env://` reference
 whose text is not an environment variable name (ASCII letters, digits
 and `_`, not starting with a digit) prints as
-`env://<a value that is not an environment variable name>`, and an
+`env://<a value that is not an environment variable name>`, a `file://`
+reference without an absolute path prints as `file://[REDACTED]`, and an
 `oauth://` reference that is malformed or names an unknown login provider
 prints as `oauth://[REDACTED]`; defaults
 are filled in; layered overlays NOT yet applied (those compose per

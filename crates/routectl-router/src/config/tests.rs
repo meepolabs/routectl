@@ -1386,3 +1386,35 @@ fn redact_secrets_shows_an_oauth_ref_only_when_it_names_a_known_login() {
         assert_eq!(auth.tokens, [expected], "listener token `{reference}`");
     }
 }
+
+/// The `file://` row of [`redact_secrets_withholds_a_ref_off_the_pointer_schemes`]
+/// for every slot that holds a reference: it prints as written only when it
+/// parses.
+#[test]
+fn redact_secrets_shows_a_file_ref_only_when_it_parses() {
+    let rows = [
+        ("file:///run/keys/a", "file:///run/keys/a"),
+        ("file://sk-live-FAKE", "file://[REDACTED]"),
+        ("file://sk-live-FAKE/key", "file://[REDACTED]"),
+        ("file://./sk-live-FAKE", "file://[REDACTED]"),
+        ("file://", "file://[REDACTED]"),
+    ];
+    for (reference, expected) in rows {
+        let mut entry = ProviderEntry::openai_compat("https://example.com/v1", reference);
+        entry.account_id_ref = Some(reference.to_string());
+        let mut auth = ServerAuth {
+            tokens: vec![reference.to_string()],
+        };
+
+        entry.redact_secrets();
+        auth.redact_secrets();
+
+        assert_eq!(entry.credential, expected, "credential `{reference}`");
+        assert_eq!(
+            entry.account_id_ref.as_deref(),
+            Some(expected),
+            "account_id_ref `{reference}`"
+        );
+        assert_eq!(auth.tokens, [expected], "listener token `{reference}`");
+    }
+}
