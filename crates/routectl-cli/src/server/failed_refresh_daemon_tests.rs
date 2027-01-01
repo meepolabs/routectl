@@ -158,7 +158,7 @@ fn unusable(entry: &str, cause: &str, raw: &str, advice: &str) -> Vec<[String; 3
     ]]
 }
 
-const LOGIN: &str = "login-a (a)";
+const LOGIN: &str = "login-a";
 
 #[tokio::test]
 async fn a_failed_request_and_doctor_agree_at_once_on_the_login() {
