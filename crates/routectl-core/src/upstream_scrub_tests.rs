@@ -3,7 +3,8 @@ use std::cell::Cell;
 use std::path::{Path, PathBuf};
 
 use super::{
-    names_aws_principal, scrub_upstream_text, scrub_upstream_value, upstream_text_for_log,
+    escaped_blank_len, names_aws_principal, scrub_upstream_text, scrub_upstream_value,
+    upstream_text_for_log,
 };
 
 /// A key-shaped value assembled at runtime so the source holds no literal
@@ -1656,10 +1657,26 @@ fn a_blank_surrogate_pair_keeps_the_redactions_of_the_text_after_it() {
             r#"password\udb40\udc20='a token="b' c""#.to_owned(),
             r#"password\udb40\udc20='[redacted]""#,
         ),
+        (
+            "word starting in the last digit of a pair",
+            r"password\udb40\udc20='\udb40\udc2account' 123456789012".to_owned(),
+            r"password\udb40\udc20='[redacted]' [redacted]",
+        ),
     ];
     for (name, input, expected) in &rows {
         assert_eq!(scrub_upstream_text(input), *expected, "{name}");
     }
+}
+
+#[test]
+fn a_low_surrogate_after_the_lone_one_is_no_blank() {
+    for low in 0xdc00..=0xdfff {
+        for pair in [format!(r"\ud800\u{low:x}"), format!(r"\ud800\u{low:X}")] {
+            assert_eq!(escaped_blank_len(pair.as_bytes(), 0), 0, "{pair}");
+        }
+    }
+    let blank = br"\udb40\udc20";
+    assert_eq!(escaped_blank_len(blank, 0), blank.len());
 }
 
 #[test]

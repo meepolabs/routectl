@@ -128,15 +128,19 @@ fn redaction_spans(bytes: &[u8]) -> Vec<Range<usize>> {
     if !blank_pairs.is_empty() {
         let mut unpaired = bytes.to_vec();
         for at in blank_pairs {
-            unpaired[at..at + LONE_SURROGATES.len()].copy_from_slice(LONE_SURROGATES);
+            unpaired[at..at + LONE_SURROGATE.len()].copy_from_slice(LONE_SURROGATE);
         }
         found.extend(probe_spans(&unpaired).0);
     }
     merge_overlapping(found)
 }
 
-/// Two escapes as long as a surrogate pair, neither of them a blank.
-const LONE_SURROGATES: &[u8] = br"\ud800\ud800";
+/// An escape no surrogate pair of a blank starts with. It replaces the first
+/// escape of such a pair alone: the digits of the second can begin a word.
+const LONE_SURROGATE: &[u8] = br"\ud800";
+
+/// Byte length of a surrogate pair of escapes.
+const BLANK_PAIR_LEN: usize = 2 * UNICODE_ESCAPE_LEN;
 
 /// The spans one reading of `bytes` finds, in no order, and where each
 /// surrogate pair that is a blank starts, those inside a span included. Every
@@ -178,9 +182,10 @@ fn probe_spans(bytes: &[u8]) -> (Vec<Range<usize>>, Vec<usize>) {
                 found.push(span.range());
             }
         }
-        blank_pairs.extend((at..next).filter(|&at| {
-            bytes[at] == b'\\' && escaped_blank_len(bytes, at) == LONE_SURROGATES.len()
-        }));
+        blank_pairs
+            .extend((at..next).filter(|&at| {
+                bytes[at] == b'\\' && escaped_blank_len(bytes, at) == BLANK_PAIR_LEN
+            }));
         at = next;
     }
     found.extend(ahead.into_iter().map(|Reverse(span)| span.range()));
