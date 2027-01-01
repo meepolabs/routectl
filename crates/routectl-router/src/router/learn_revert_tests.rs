@@ -729,3 +729,6 @@ mod learn_revert_warning_tests;
 
 #[path = "learn_revert_masked_map_tests.rs"]
 mod learn_revert_masked_map_tests;
+
+#[path = "learn_revert_left_out_tools_tests.rs"]
+mod learn_revert_left_out_tools_tests;

@@ -25,10 +25,12 @@ use routectl_core::wire_check::{
     DeclaredEdit, EditKind, EditSite, Lane, LaneClass, RejectionProvenance, WirePath,
 };
 use routectl_core::{CacheControl, ChatRequest, SystemContent, ToolDef, sanitize_for_log};
+use routectl_providers::anthropic_api::place_of_sent_tool;
 use serde_json::Value;
 
 use super::field_repair::is_chosen_region;
 use super::learn_engine::RejectionSite;
+use super::rejection_parser::RawPath;
 use super::repair_budget::RepairBudget;
 use super::wire_rejection::locate;
 use super::{DispatchMeta, Router};
@@ -209,11 +211,15 @@ impl Router {
 /// undoing changes nothing, or the undone slot would not hold exactly what
 /// the client's wire body holds at `locator`.
 ///
+/// A tool is at `locator` where the upstream counted it. A tool left out of the
+/// body or of the request shifts that index, so the request's slot and the
+/// client's value are each read at the tool's own place in them.
+///
 /// Revertible: cache placement (the placed marker is removed). A value of the
 /// config is undone by [`undo_setting`]; every other site is not undone.
 pub(super) fn revert(
     edit: &DeclaredEdit,
-    locator: &[String],
+    locator: &RawPath,
     sent: &SentSlot,
     client_req: &ChatRequest,
     attempt_req: &ChatRequest,
@@ -222,10 +228,20 @@ pub(super) fn revert(
     if edit.site() != EditSite::CachePlacement {
         return None;
     }
-    *cache_marker_mut(&mut candidate, locator)? = None;
-    let before = cache_slot(attempt_req, locator)?;
-    let after = cache_slot(&candidate, locator)?;
-    let client_wire = client_wire_value(client_req, locator)?;
+    let (slot, client) = match locator.tool_index() {
+        Some(sent) => {
+            let place = place_of_sent_tool(attempt_req, sent)?;
+            (
+                locator.with_tool_index(place.canonical),
+                locator.with_tool_index(place.client),
+            )
+        }
+        None => (locator.clone(), locator.clone()),
+    };
+    *cache_marker_mut(&mut candidate, slot.as_slice())? = None;
+    let before = cache_slot(attempt_req, slot.as_slice())?;
+    let after = cache_slot(&candidate, slot.as_slice())?;
+    let client_wire = client_wire_value(client_req, client.as_slice())?;
     let corresponds = before.is_some() && sent.0.as_ref() == Some(&before);
     (corresponds && before != after && after == client_wire).then_some(candidate)
 }
@@ -476,13 +492,9 @@ impl TargetRevert {
         let setting = site.setting();
         let undone = match (setting, edit, &site.locator) {
             (Some(path), _, _) => undo_setting(path.as_slice(), client_req, attempt_req),
-            (None, Some(edit), Some(locator)) if !self.attempted => revert(
-                edit,
-                locator.as_slice(),
-                &site.sent,
-                client_req,
-                attempt_req,
-            ),
+            (None, Some(edit), Some(locator)) if !self.attempted => {
+                revert(edit, locator, &site.sent, client_req, attempt_req)
+            }
             _ => None,
         };
         let Some(mut reverted) = undone else {

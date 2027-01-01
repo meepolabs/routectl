@@ -58,7 +58,8 @@ impl MemberStrip<'_> {
 pub fn marker_members(req: &ChatRequest) -> Vec<(Option<String>, Vec<&str>)> {
     let mut found = Vec::new();
     let mut push = |pointer: Option<String>, control| push_marker(&mut found, pointer, control);
-    for (index, tool) in req.tools.iter().flatten().enumerate() {
+    let tools = req.tools.iter().flatten();
+    for (index, tool) in crate::anthropic_api::client_places(req).zip(tools) {
         if let ToolDef::Custom(custom) = tool
             && let Some(control) = &custom.cache_control
         {

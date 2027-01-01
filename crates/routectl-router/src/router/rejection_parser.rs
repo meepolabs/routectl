@@ -498,6 +498,28 @@ impl RawPath {
     pub(super) fn segments(&self) -> impl Iterator<Item = &str> {
         self.0.iter().map(String::as_str)
     }
+
+    /// The index of the tool this path names or leads into.
+    pub(super) fn tool_index(&self) -> Option<usize> {
+        match self.as_slice() {
+            [tools, index, ..] if tools == "tools" => index.parse().ok(),
+            _ => None,
+        }
+    }
+
+    /// This path, one that names a tool, with that tool at `index`.
+    pub(super) fn with_tool_index(&self, index: usize) -> Self {
+        let mut segments = self.0.clone();
+        if let Some(at) = segments.get_mut(1) {
+            *at = index.to_string();
+        }
+        Self(segments)
+    }
+
+    /// This path as a masked pointer.
+    pub(super) fn to_wire(&self) -> WirePath {
+        rendered(self.segments())
+    }
 }
 
 impl fmt::Debug for RawPath {
@@ -526,9 +548,7 @@ pub(super) fn rejected_wire_path(
             .and_then(|echoed| serde_json::from_str(echoed).ok()),
         is_output_limit_value: localized.echoed.is_some()
             && localized.segments == [MAX_TOKENS_PATH],
-        wire: raw_segments
-            .iter()
-            .fold(WirePath::root(), |path, name| push_raw_name(path, name)),
+        wire: rendered(raw_segments.iter().copied()),
         locator: RawPath::new(raw_segments.iter().copied()),
         field: RawPath::new(localized.segments.iter().copied()),
         presupposes_presence: localized.presupposes_presence,
@@ -714,6 +734,11 @@ fn split_brackets(segment: &str) -> impl Iterator<Item = &str> {
                 .filter_map(|bracket| bracket.strip_suffix(']')),
         )
         .filter(|name| !name.is_empty())
+}
+
+/// The masked pointer of a location named by raw `segments`.
+fn rendered<'s>(segments: impl IntoIterator<Item = &'s str>) -> WirePath {
+    segments.into_iter().fold(WirePath::root(), push_raw_name)
 }
 
 fn push_raw_name(path: WirePath, name: &str) -> WirePath {

@@ -23,10 +23,11 @@
 
 use routectl_core::failure_class::classify;
 use routectl_core::wire_check::{
-    AttemptRecord, EditSite, EgressKind, Lane, LaneClass, Leg, RejectionProvenance, WirePath,
-    WireTap,
+    AttemptRecord, EditSite, EgressKind, IngressDialect, Lane, LaneClass, Leg, RejectionProvenance,
+    WirePath, WireTap,
 };
 use routectl_core::{ChatRequest, Error, sanitize_for_log};
+use routectl_providers::anthropic_api::place_of_sent_tool;
 use serde_json::{Map, Value};
 
 use super::class_observe::upstream_facts;
@@ -291,7 +292,8 @@ fn read_site(
         .filter(|&carried| carried || absence_is_evidence(rejected));
     let matched_edit = match rejected {
         Some(named) if named.may_name_an_edit && attributable(provenance, in_egress) => {
-            MatchedEdit::among(record.edits(Leg::Request), &named.wire, provenance)
+            let path = declared_path(lane, record.canonical(), named);
+            MatchedEdit::among(record.edits(Leg::Request), &path, provenance)
         }
         _ => MatchedEdit::None,
     };
@@ -318,6 +320,21 @@ fn read_site(
             .iter()
             .any(|edit| edit.site() == EditSite::SearchSourcesInclude),
     }
+}
+
+/// The path a declared edit names the location `named` by. An upstream counts
+/// the tools it was sent; a declaration on an Anthropic body counts the
+/// client's, which may include tools that were left out.
+fn declared_path(lane: Lane, attempt_req: &ChatRequest, named: &RejectedWirePath) -> WirePath {
+    named
+        .locator
+        .tool_index()
+        .filter(|_| lane.ingress() == IngressDialect::Anthropic)
+        .and_then(|sent| place_of_sent_tool(attempt_req, sent))
+        .map_or_else(
+            || named.wire.clone(),
+            |place| named.locator.with_tool_index(place.client).to_wire(),
+        )
 }
 
 /// Whether the location `rejected` names may be laid to a routectl edit, so

@@ -93,7 +93,7 @@ pub(crate) const PROVIDER_KIND: &str = routectl_core::provider_kind::trace::ANTH
 pub(crate) const LANE: &str = PROVIDER_KIND;
 
 pub(crate) use crate::skipped_format::ANTHROPIC_FORMAT;
-pub(crate) use tools::{PARALLEL_TOOL_CALLS_KEY, forcing_type};
+pub(crate) use tools::{PARALLEL_TOOL_CALLS_KEY, client_places, forcing_type};
 
 use crate::hosted_search::ClaudeSearches;
 use crate::stream_completion::StreamCompletion;
@@ -259,6 +259,9 @@ pub use extras::legacy_thinking_budget;
 pub use extras::resolve_max_tokens;
 /// Whether a tool type is a provider-run web search tool.
 pub use tools::is_hosted_search_type;
+/// Where a tool of the body this egress sends comes from, for a caller that
+/// reads an index an upstream named.
+pub use tools::{SentToolPlace, place_of_sent_tool};
 
 #[async_trait]
 impl Provider for AnthropicApiProvider {

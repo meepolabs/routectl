@@ -97,7 +97,7 @@ pub(super) fn choice_suppresses_tools(tool_choice: Option<&Value>) -> bool {
 /// earlier step declared a tool removed from. The tools a Responses client
 /// declares inside a namespace have no place of their own, so only an
 /// Anthropic client's are named exactly.
-fn client_places(req: &ChatRequest) -> impl Iterator<Item = usize> {
+pub fn client_places(req: &ChatRequest) -> impl Iterator<Item = usize> {
     let removed: HashSet<usize> = req
         .routectl_internal
         .declared_edits
@@ -108,14 +108,36 @@ fn client_places(req: &ChatRequest) -> impl Iterator<Item = usize> {
     (0..).filter(move |place| !removed.contains(place))
 }
 
+/// Where a tool of an assembled Anthropic-shaped body comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SentToolPlace {
+    /// Its index in `req.tools`.
+    pub canonical: usize,
+    /// Its index in the client's own list.
+    pub client: usize,
+}
+
+/// The place of each tool in the body assembled from `req`, in the body's
+/// order.
+fn places_of_sent(req: &ChatRequest) -> impl Iterator<Item = SentToolPlace> {
+    client_places(req)
+        .zip(req.tools.iter().flatten().enumerate())
+        .filter(|(_, (_, td))| carries_tool(req, td))
+        .map(|(client, (canonical, _))| SentToolPlace { canonical, client })
+}
+
+/// The place of tool `index` of the body assembled from `req`, or `None` when
+/// that body has no such tool. A cloak that sorts the tools runs on that body
+/// later, so its order is not known here.
+#[must_use]
+pub fn place_of_sent_tool(req: &ChatRequest, index: usize) -> Option<SentToolPlace> {
+    places_of_sent(req).nth(index)
+}
+
 /// The client's index of each tool in the body assembled from `req`, in the
 /// body's order.
 pub(super) fn client_places_of_sent(req: &ChatRequest) -> Vec<usize> {
-    client_places(req)
-        .zip(req.tools.iter().flatten())
-        .filter(|(_, td)| carries_tool(req, td))
-        .map(|(place, _)| place)
-        .collect()
+    places_of_sent(req).map(|place| place.client).collect()
 }
 
 /// Whether an Anthropic-shaped body carries `td`, one of `req.tools`.
