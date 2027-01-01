@@ -974,7 +974,7 @@
       });
   });
 
-  // ---- a busy ledger after a switch away is not the page's own abort ------
+  // ---- a busy ledger after the page left a read of its own ---------------
 
   function busyEnvelope(json) {
     return { schema_version: json.schema_version, as_of: null, data: null, unavailable: 'db_busy' };
@@ -986,14 +986,14 @@
   }
 
   // From a held Traffic QUERY, `leave` moves the selection while the QUERY is
-  // still out; every QUERY answered after it is a busy ledger. Reports how
-  // many QUERYs the page sent in the 2.5 s after the first busy answer, and
-  // what Traffic shows then.
+  // still out; every QUERY answered after it is a busy ledger until five have
+  // been. Reports what Traffic shows then, and once the ledger answers.
   function busyAfterScenario(name, leave) {
     d.scenario(name, function () {
       var out = {};
       var holding = false;
       var busy = false;
+      var atBusy = 0;
       rules.push(function (entry) {
         return (holding && isTrafficQuery(entry)) ? { ms: 2000 } : null;
       });
@@ -1007,25 +1007,23 @@
           return d.sleep(200);
         })
         .then(function () {
-          out.week_held = requestsIssued('/status/query');
           holding = false;
           busy = true;
           return leave();
         })
         .then(function () {
-          out.answers_before_busy = answers('/status/query');
-          return d.waitUntil('the first busy answer', function () {
-            return answers('/status/query') > out.answers_before_busy;
-          }, 15000);
+          atBusy = answers('/status/query');
+          return d.waitUntil('five busy answers', function () {
+            return answers('/status/query') >= atBusy + 5;
+          }, 120000);
         })
         .then(function () {
-          out.queries_at_busy = requestsIssued('/status/query');
-          return d.sleep(2500);
+          out.waiting = heldTrafficObservation();
+          busy = false;
+          return d.waitUntil('the figures', function () { return query(TRAFFIC_FIGURES); }, 60000);
         })
         .then(function () {
-          out.queries_after = requestsIssued('/status/query') - out.queries_at_busy;
-          out.traffic = heldTrafficObservation();
-          out.card = textOf('#body-traffic [data-source="query"] .unavailable-msg');
+          out.answered = heldTrafficObservation();
           return out;
         });
     });
@@ -1042,8 +1040,7 @@
     });
   });
 
-  // The control: Month supersedes the held Week QUERY, so a busy answer to
-  // Month is the page's own abandoned read still holding the ledger.
+  // Month supersedes the held Week QUERY.
   busyAfterScenario('states-busy-after-superseding', function () {
     d.pickWindow('month');
     return Promise.resolve();

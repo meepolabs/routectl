@@ -1999,6 +1999,10 @@ mod tests {
             include_str!("page_browser_states_tests.rs"),
         ),
         (
+            "page_browser_busy_tests.rs",
+            include_str!("page_browser_busy_tests.rs"),
+        ),
+        (
             "page_browser_accounts_tests.rs",
             include_str!("page_browser_accounts_tests.rs"),
         ),
@@ -2378,92 +2382,33 @@ mod tests {
         }
     }
 
-    /// A `db_busy` answer to a QUERY that superseded the page's own aborted
-    /// read is the server still releasing the permit that read held, not an
-    /// outage: the round must take the short retry schedule and never reach
-    /// the outcome renderer or the backoff ladder. Read from the wiring: the
-    /// round must hand its answer to `retrySupersededBusy` and return before
-    /// `applyQueryOutcome`, and that function must re-arm `queryRound` from
-    /// its own short schedule, gated on the page's own abort and the server's
-    /// own busy code. That the panel stays in Loading is on the manual
-    /// checklist.
+    /// The page's busy schedule against the server it waits for: it knows the
+    /// answer by the server's own code, its short steps end long before the
+    /// limit, and the limit outlasts one read's whole budget, so a single
+    /// slow read elsewhere is never shown as a problem.
     #[test]
-    fn a_busy_answer_after_the_pages_own_abort_retries_briefly_outside_the_backoff_ladder() {
+    fn the_busy_schedule_outlasts_one_read_and_names_the_servers_code() {
         use crate::handlers::status::types::vocabulary::codes;
 
-        let compact_code =
-            |body: String| -> String { body.chars().filter(|c| !c.is_whitespace()).collect() };
-        let round = compact_code(function_body("queryRound"));
-        let diverted = round
-            .find("if(retrySupersededBusy(out,revision)){return;}")
-            .expect("queryRound must return early when retrySupersededBusy takes the answer");
-        let rendered = round
-            .find("applyQueryOutcome(")
-            .expect("queryRound renders through applyQueryOutcome");
-        assert!(
-            diverted < rendered,
-            "queryRound must divert a superseded busy answer BEFORE applyQueryOutcome, or it \
-             renders the red unavailable panel and enters the backoff ladder"
-        );
+        let limit_ms = script_ms("BUSY_LIMIT_MS");
+        let steady_ms = script_ms("BUSY_STEADY_RETRY_MS");
+        let short_ms: u64 = literal_body("BUSY_RETRY_MS", '[', ']')
+            .split(',')
+            .map(|step| step.trim().parse::<u64>().expect("a u64 ms delay"))
+            .sum();
 
-        let retry = compact_code(function_body("retrySupersededBusy"));
         assert!(
-            retry.contains("setTimeout(queryRound,SUPERSEDED_BUSY_RETRY_MS["),
-            "retrySupersededBusy must re-arm queryRound on SUPERSEDED_BUSY_RETRY_MS: {retry}"
-        );
-        for backoff in ["scheduleNextQuery", "BACKOFF_STEPS_MS", "queryBackoffIndex"] {
-            assert!(
-                !retry.contains(backoff),
-                "retrySupersededBusy names `{backoff}`; a superseded busy answer must not \
-                 enter the backoff ladder"
-            );
-        }
-        assert!(
-            retry.contains("queryOwnAbortRevision!==revision")
-                && retry.contains(&format!("'{}'", codes::DB_BUSY)),
-            "retrySupersededBusy must be gated on a page abort at the round's own selection \
-             revision AND the server's `{}` code; any other failure keeps the error and \
-             backoff path",
+            function_body("isBusyAnswer").contains(&format!("'{}'", codes::DB_BUSY)),
+            "isBusyAnswer must test for the server's `{}`",
             codes::DB_BUSY
         );
-        let status = compact_code(function_body("queryStatus"));
         assert!(
-            status.contains("queryCtrl.abort();queryOwnAbortRevision=querySelectionRevision;"),
-            "queryStatus must record the selection revision it aborted its own read at"
+            limit_ms > crate::server::status_gate::QUERY_BUDGET_MS + steady_ms,
+            "BUSY_LIMIT_MS = {limit_ms}ms must outlast one read's budget and the retry after it"
         );
         assert!(
-            round.contains("varrevision=querySelectionRevision;")
-                && round.contains("retrySupersededBusy(out,revision)"),
-            "queryRound must hand retrySupersededBusy the revision the round was issued at"
-        );
-        assert!(
-            compact_code(function_body("queryInputChanged"))
-                .starts_with("querySelectionRevision+=1;"),
-            "every selection change must move the selection revision first"
-        );
-
-        let schedule: Vec<u64> = literal_body("SUPERSEDED_BUSY_RETRY_MS", '[', ']')
-            .split(',')
-            .map(str::trim)
-            .filter(|step| !step.is_empty())
-            .map(|step| {
-                step.parse()
-                    .expect("SUPERSEDED_BUSY_RETRY_MS entry is a u64 ms delay")
-            })
-            .collect();
-        let first_backoff = literal_body("BACKOFF_STEPS_MS", '[', ']')
-            .split(',')
-            .next()
-            .and_then(|step| step.trim().parse::<u64>().ok())
-            .expect("BACKOFF_STEPS_MS has a first step");
-        assert!(
-            (1..=4).contains(&schedule.len()),
-            "SUPERSEDED_BUSY_RETRY_MS must be a short bounded schedule: {schedule:?}"
-        );
-        assert!(
-            schedule.iter().sum::<u64>() < first_backoff,
-            "the whole short busy schedule {schedule:?} must finish before the first \
-             backoff step ({first_backoff}ms), or it is no faster than backing off"
+            short_ms + steady_ms < limit_ms,
+            "the short steps ({short_ms}ms) must leave room for steady ones inside {limit_ms}ms"
         );
     }
 
@@ -2553,6 +2498,11 @@ mod tests {
     mod browser_states {
         use super::*;
         include!("page_browser_states_tests.rs");
+    }
+
+    mod browser_busy {
+        use super::*;
+        include!("page_browser_busy_tests.rs");
     }
 
     mod browser_verdict {

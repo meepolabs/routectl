@@ -103,7 +103,8 @@
     renderSourceChanged(name);
   }
 
-  // A failed background refresh (503, timeout, network) never closes what the
+  // A failed background refresh (503, timeout, network, a database still busy
+  // after the short retries) never closes what the
   // source last rendered: a source holding a payload keeps it and its DOM,
   // marked stale (the section dims, the status line says since when), and
   // its badge keeps its last number, dimmed: amber on a badge means a
@@ -537,6 +538,7 @@
   function stateCard(rec, failedText, retryingText) {
     var state = rec.state;
     if (state === 'loading') { return skeletonCard(); }
+    if (state === 'unavailable' && rec.code === 'db_busy') { return busyReadCard(rec); }
     if (state === 'unavailable') { return failedReadCard(failedText, retryingText, rec, rec.code); }
     if (state === 'incompatible') { return incompatibleCard(rec.code); }
     if (state === 'invalid_payload') { return invalidPayloadCard(); }
@@ -545,6 +547,7 @@
   }
 
   var FAILED_READ_TEXT = 'Not answering';
+  var BUSY_READ_TEXT = 'The usage database is still busy; retrying';
 
   // The one wording for a payload the page could not draw, on the card and
   // on the section's status line alike.
@@ -565,7 +568,7 @@
   function failedReadCard(failedText, retryingText, rec, code) {
     var failed = failedText || FAILED_READ_TEXT;
     var lead = terminal ? failed + '; polling has stopped' : (retryingText || failed + '; retrying');
-    if (rec.liveAt) { lead += ' - last good read ' + clockText(rec.liveAt.getTime(), Date.now()); }
+    lead += lastGoodReadText(rec);
     var codeLine = document.createElement('span');
     codeLine.className = 'unavailable-code';
     codeLine.textContent = String(code);
@@ -574,6 +577,20 @@
     div.appendChild(document.createTextNode(lead));
     div.appendChild(codeLine);
     return div;
+  }
+
+  // A database that stayed busy past the page's short retries. The words say
+  // all of it, so the code is the card's tooltip, not a line under them.
+  function busyReadCard(rec) {
+    var div = document.createElement('div');
+    div.className = 'unavailable-msg';
+    div.title = rec.code;
+    div.textContent = BUSY_READ_TEXT + lastGoodReadText(rec);
+    return div;
+  }
+
+  function lastGoodReadText(rec) {
+    return rec.liveAt ? ' - last good read ' + clockText(rec.liveAt.getTime(), Date.now()) : '';
   }
 
   function skeletonCard() {

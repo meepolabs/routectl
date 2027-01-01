@@ -719,39 +719,27 @@ fn page_browser_an_outage_while_a_query_is_held_leaves_it_to_its_answer() {
     );
 }
 
-/// A Traffic QUERY is held, the operator goes to Config and back, and the
-/// ledger answers the round sent on return with `db_busy`. That round
-/// superseded nothing (the held read was abandoned by a switch to a view that
-/// sends no QUERY), so the busy answer is the ledger's own: it is shown and
-/// backed off on the ladder, and no short superseded-busy retry is sent.
+/// A busy answer is waited out the same way whether the page left a read of
+/// its own (Month picked over a held Week read) or not (away to Config and
+/// back): the section stays pending in its loading form past the short
+/// retries, with no card, and fills once the ledger answers.
 ///
-/// Mutation check: record the abort in queryInputChanged's no-body arm at the
-/// revision the return will carry (or drop the revision check in
-/// retrySupersededBusy) -> red (three short retries follow within 1.05 s).
+/// Mutation check: hand a busy answer to applyQueryOutcome once the short
+/// retries are spent -> red (the card shows).
 #[test]
 #[ignore = "drives a system headless Chrome"]
-fn page_browser_a_busy_ledger_after_switching_away_backs_off() {
-    let result = states_scenario("states-busy-after-switch-away", "traffic", 60_000);
+fn page_browser_a_busy_ledger_is_waited_out_whoever_holds_it() {
+    for name in [
+        "states-busy-after-switch-away",
+        "states-busy-after-superseding",
+    ] {
+        let result = states_scenario(name, "traffic", 300_000);
+        let (waiting, answered) = (&result["waiting"], &result["answered"]);
 
-    assert_eq!(
-        result["queries_after"], 0,
-        "a genuine busy answer takes the backoff ladder: {result:#}"
-    );
-    let card = text(&result["card"], "the Traffic unavailable card");
-    assert!(!card.is_empty(), "{result:#}");
-    assert_eq!(result["traffic"]["busy"], Value::Null, "{result:#}");
-}
-
-/// The control for the case above: Month supersedes the held Week QUERY, so a
-/// busy answer to Month is the page's own abandoned read still holding the
-/// ledger, and it is retried on the short schedule.
-#[test]
-#[ignore = "drives a system headless Chrome"]
-fn page_browser_a_busy_ledger_after_superseding_retries_briefly() {
-    let result = states_scenario("states-busy-after-superseding", "traffic", 60_000);
-
-    assert_eq!(
-        result["queries_after"], 3,
-        "the short superseded-busy schedule runs out: {result:#}"
-    );
+        assert_eq!(waiting["error_cards"], 0, "{name}: {result:#}");
+        assert_eq!(waiting["figures"], Value::Null, "{name}: {result:#}");
+        assert_eq!(waiting["busy"], "true", "{name}: {result:#}");
+        assert!(answered["figures"].is_string(), "{name}: {result:#}");
+        assert_eq!(answered["busy"], Value::Null, "{name}: {result:#}");
+    }
 }

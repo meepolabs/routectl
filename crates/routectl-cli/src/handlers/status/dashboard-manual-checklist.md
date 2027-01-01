@@ -24,6 +24,12 @@ has not verified the failure that matters most.
   sections while polling continues, a failed refresh keeps the section marked
   stale, a pending selection ends on its answer) and
   `page_browser_verdict_tests.rs` (the verdict and favicon each fault drives).
+- **A busy usage database** (`dash_30_transport.js`, `dash_40_render.js`):
+  `page_browser_busy_tests.rs` (a short busy spell changes nothing on screen, a
+  longer one marks the kept figures stale or stays in the loading form, one
+  that lasts past the limit shows its card and recovers, a new range or view
+  starts its own count, a 5 s round leaves an armed retry alone, and the real
+  route refusing reads while another holds the ledger).
 - **The host-owned section boundary** (`dash_40_render.js`):
   `page_browser_host_tests.rs` (a section with no guard of its own gets the
   loading, unavailable, error and recovered states from `viewSection`).
@@ -186,8 +192,7 @@ banner, no retry signal -- silently mislabeled data.
   group-by) while that read is still running. The server answers the new QUERY
   `db_busy` until the aborted read lets go of its permit. The panel must stay
   in Loading and fill with the new selection within about a second: no red
-  "unavailable: db_busy" card, no "n/a" tab badge, no "query unavailable" in
-  the verdict, and no 10 s wait for a backoff retry.
+  card, no "n/a" tab badge, and no 10 s wait for a backoff retry.
 
 ## 3. Hidden-tab and failure recovery
 

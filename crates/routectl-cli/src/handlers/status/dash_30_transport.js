@@ -110,21 +110,20 @@
   // this interval is not fetched again the instant its round lands.
   var queryLastAttemptKey = null;
   var queryLastAttemptAtMs = 0;
-  // The server holds its one read permit until an aborted read notices the
-  // cancel, so the QUERY that superseded the page's own aborted read can meet
-  // `db_busy` from that abandoned read: that answer is retried on the short
-  // schedule below, never rendered as an outage. Provenance is tracked by
-  // selection revision: every selection change (queryInputChanged) moves
-  // querySelectionRevision, an abort records the revision it happened at, and
-  // only a round issued at that same revision can have been superseded by it.
-  // A view switch away from a query view aborts with no successor, and the
-  // switch back moves the revision, so a busy answer met then is the ledger's
-  // own and takes the backoff ladder. Reset to -1 once a later QUERY gets an
-  // answer it renders.
-  var querySelectionRevision = 0;
-  var queryOwnAbortRevision = -1;
-  var queryBusyRetryIndex = -1;    // -1 = no short busy retry armed
-  var SUPERSEDED_BUSY_RETRY_MS = [150, 300, 600];
+  // The server reads for one QUERY at a time and answers `db_busy` at once
+  // while it does, so another open page, or an aborted read that has not let
+  // go yet, is enough to meet one. The same round is then asked again on
+  // BUSY_RETRY_MS, and every BUSY_STEADY_RETRY_MS after that, outside the
+  // backoff ladder. BUSY_LIMIT_MS after the first busy answer the database is
+  // a problem to show: one read may take 10 s (the server's budget), so by
+  // then more than one has held it. The count belongs to one selection:
+  // queryInputChanged and any other answer end it.
+  var BUSY_RETRY_MS = [150, 300, 600];
+  var BUSY_STEADY_RETRY_MS = 1000;
+  var BUSY_LIMIT_MS = 15000;
+  var queryBusySinceMs = null;     // first busy answer in a row, null = none
+  var queryBusyRetries = 0;        // retries armed since then
+  var queryBusyRetryArmed = false; // queryTimer holds the next one
 
   // The transport-level unavailable codes a 200 QUERY can carry. These are
   // the SAME failure families the HTTP-level arms cover (a busy or
@@ -216,7 +215,7 @@
   // rather than rendered). Never reuses a consumed Request; the body is
   // stringified per logical key.
   function queryStatus(source, body) {
-    if (queryCtrl) { queryCtrl.abort(); queryOwnAbortRevision = querySelectionRevision; }
+    if (queryCtrl) { queryCtrl.abort(); }
     var ticket = issueFetchTicket(source, queryBodyKey(body));
     var ctrl = new AbortController();
     queryCtrl = ctrl;
@@ -247,6 +246,7 @@
   function queryRound() {
     var body = queryBodyFor(activeTab);
     var source = querySourceFor(activeTab);
+    queryBusyRetryArmed = false;
     if (terminal || !body || !source) { return Promise.resolve(); }
     var key = queryBodyKey(body);
     if (queryRejectedKeyBySource[source] === key) {
@@ -256,12 +256,13 @@
     }
     queryLastAttemptKey = key;
     queryLastAttemptAtMs = Date.now();
-    var revision = querySelectionRevision;
     return queryStatus(source, body).then(function (out) {
       if (!out || out.stale) { return; }
-      if (retrySupersededBusy(out, revision)) { return; }
-      queryOwnAbortRevision = -1;
-      queryBusyRetryIndex = -1;
+      if (isBusyAnswer(out)) {
+        if (retryBusy(source)) { return; }
+      } else {
+        endBusyCount();
+      }
       scheduleNextQuery(applyQueryOutcome(source, out, key));
       noteLedgerProviders(source, body);
     }).catch(function () {
@@ -271,32 +272,48 @@
     });
   }
 
-  // A short busy retry counts as in flight: it is the same selection's round,
-  // still waiting for the permit its aborted predecessor holds.
+  // An armed busy retry counts as in flight: it is the same selection's
+  // round, still waiting for the database.
   function queryInFlight() {
-    return queryCtrl !== null || queryBusyRetryIndex >= 0;
+    return queryCtrl !== null || queryBusyRetryArmed;
   }
 
   // Whether `source`'s own request is out: issued and not yet answered, or
-  // waiting on a short busy retry for the active view's round.
+  // waiting on a busy retry for the active view's round.
   function queryInFlightFor(source) {
     if (queryCtrl !== null) { return queryCtrlSource === source; }
-    return queryBusyRetryIndex >= 0 && querySourceFor(activeTab) === source;
+    return queryBusyRetryArmed && querySourceFor(activeTab) === source;
   }
 
-  // A `db_busy` answer to a QUERY issued at the selection revision the page
-  // aborted its own previous read at. The panel stays in its loading state and
-  // the same round is retried on SUPERSEDED_BUSY_RETRY_MS, outside the backoff
-  // ladder. Returns false, leaving the answer to the normal path, for any
-  // other outcome, for a busy gate the page did not cause, and once the short
-  // schedule is spent.
-  function retrySupersededBusy(out, revision) {
-    if (queryOwnAbortRevision !== revision || out.kind !== 'ok' || !out.json) { return false; }
-    if (out.json.unavailable !== 'db_busy') { return false; }
-    if (queryBusyRetryIndex + 1 >= SUPERSEDED_BUSY_RETRY_MS.length) { return false; }
-    queryBusyRetryIndex += 1;
+  function isBusyAnswer(out) {
+    return out.kind === 'ok' && !!out.json && out.json.unavailable === 'db_busy';
+  }
+
+  function endBusyCount() {
+    queryBusySinceMs = null;
+    queryBusyRetries = 0;
+    queryBusyRetryArmed = false;
+  }
+
+  // Ask again after a busy answer. The BUSY_RETRY_MS steps change nothing on
+  // screen; past them the figures `source` holds are marked stale, and a
+  // source with none keeps its loading form. Returns false, leaving the
+  // answer to be shown and backed off, once the limit has passed; the short
+  // steps are always taken first, however slowly their answers came.
+  function retryBusy(source) {
+    var now = Date.now();
+    if (queryBusySinceMs === null) { queryBusySinceMs = now; }
+    var isShortStep = queryBusyRetries < BUSY_RETRY_MS.length;
+    if (!isShortStep) {
+      if (now - queryBusySinceMs >= BUSY_LIMIT_MS) { return false; }
+      var rec = SOURCES[source];
+      if (rec.data !== null && rec.state !== 'stale') { markSourceTransport(source); }
+    }
     clearTimeout(queryTimer);
-    queryTimer = setTimeout(queryRound, SUPERSEDED_BUSY_RETRY_MS[queryBusyRetryIndex]);
+    queryTimer = setTimeout(queryRound,
+      isShortStep ? BUSY_RETRY_MS[queryBusyRetries] : BUSY_STEADY_RETRY_MS);
+    queryBusyRetries += 1;
+    queryBusyRetryArmed = true;
     return true;
   }
 
@@ -412,7 +429,7 @@
   // source whose key did not move still holds the answer for this same
   // request, so a failed refresh of it reads as stale, not as a first failure.
   function queryInputChanged() {
-    querySelectionRevision += 1;
+    endBusyCount();
     var body = queryBodyFor(activeTab);
     if (!body) {
       clearTimeout(queryTimer);
@@ -422,9 +439,7 @@
         queryCtrl.abort();
         queryCtrl = null;
         queryCtrlSource = null;
-        queryOwnAbortRevision = querySelectionRevision;
       }
-      queryBusyRetryIndex = -1;
       return;
     }
     // Each source's refusal marker is checked against ITS OWN shape, not the
@@ -444,7 +459,6 @@
     });
     clearTimeout(queryTimer);
     queryBackoffIndex = -1;
-    queryBusyRetryIndex = -1;
     queryRound();
   }
 
