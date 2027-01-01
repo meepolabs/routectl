@@ -220,14 +220,11 @@ banner, no retry signal -- silently mislabeled data.
   advances once per interval, not twice).
 - Force an unavailable ledger (stop the source of the usage database, or
   point the daemon at a path it cannot read) while the page polls. Expected:
-  a source that had rendered keeps its last values, dimmed and marked stale
-  (a source that never rendered shows its error card), the head of that
-  section reads `Stale: last success at <HH:MM>` in place of its hint and
-  nothing moves (Accounts, which has no section for that query, mutes its
-  traffic cells, and their tooltip says the same), the verdict line and
-  favicon keep the daemon's verdict (a ledger fault is not a routing fault), and
-  the data age stays visible rather than the last-good numbers reading as
-  current.
+  the usage figures go, and a red card in their section says that the read
+  failed and when the last good one was (Accounts, which has no section for
+  that query, reads "not available" in its traffic cells). No last-good number
+  stays on screen as if it were current, and the verdict line and favicon keep
+  the daemon's verdict (a ledger fault is not a routing fault).
 - Restore the ledger. Recovery returns to live cadence with no duplicate
   timers and no leftover error card.
 

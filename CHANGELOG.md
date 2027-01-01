@@ -96,7 +96,7 @@ standalone release tags; their changes are folded into the 0.4.0 and
   The list is kept in memory, is gone after a restart and writes no log line. See "Problems and known limits on
   `/status/problems`" in `docs/CONFIGURATION.md`.
 - **Report a problem from the dashboard.** The Doctor tab lists the problems above in plain words, with "Known limits"
-  closed below them and a line near the top that says how many there are, and each row has a Report button. It shows
+  closed below them and a row of the report above that says how many there are, and each entry has a Report button. It shows
   the whole text of a report and then, on a click, opens the GitHub bug form with it filled in. An outline of the
   request can be left out, and is offered for copying when it is too long for a link. routectl sends nothing by
   itself: the text goes to GitHub when you open the link, and the window says so. See "Report a problem routectl
@@ -833,9 +833,9 @@ standalone release tags; their changes are folded into the 0.4.0 and
   once; it stays dimmed until that read has ended.
 - **Refresh on the dashboard keeps the keyboard focus.** Pressed by keyboard it lost the focus, and the next Tab started
   from the top of the page. Its focus ring stays clear while the button is dimmed.
-- **Old usage figures on the dashboard say so where they stand, and nothing on the page moves for it.** When the figures
-  could not be refreshed, Now only dimmed them, and Traffic put a line above its buttons that pushed them down. The words
-  are now in the head of the section, and in the tooltip of the greyed cells on Accounts. A provider chosen on Now no
+- **Old usage figures on the dashboard say so where they stand.** When the figures could not be refreshed, Now only
+  dimmed them, and Traffic put a line above its buttons that pushed them down. The words are now in the head of the
+  section, where they push nothing down, and in the tooltip of the greyed cells on Accounts. A provider chosen on Now no
   longer reads "No data for this scope" before its figures were read.
 - **A "Needs attention" item that recovers shows it at once, also while its fix command is selected.** The old card used to
   stay, beside "Nothing needs attention now.", until the selection ended.

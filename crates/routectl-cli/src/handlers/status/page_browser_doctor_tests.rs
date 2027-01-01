@@ -208,8 +208,9 @@ fn page_browser_doctor_draws_a_recovered_item_as_one_line() {
 /// those; that none passed; or that none was reported, which is no all-clear. It is set
 /// in the page's UI sans, not monospace.
 ///
-/// Mutation checks: drop `isAll` from doctorPasses -> red (the healthy row
-/// does not say all); pass true for it -> red (all, beside a finding); draw
+/// Mutation checks: make the `passed < total` test of passedText always true
+/// -> red (the healthy row does not say all); always false -> red (all, beside
+/// a finding); draw
 /// doctorNoChecks for a report with findings alone -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
