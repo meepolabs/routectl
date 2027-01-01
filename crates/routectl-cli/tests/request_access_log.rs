@@ -111,7 +111,7 @@ fn access_log(directive: &str, method: &str, path: &str) -> String {
         .uri(path)
         .body(Body::empty())
         .expect("request");
-    tracing::subscriber::with_default(subscriber, || {
+    routectl_testkit::with_subscriber(subscriber, || {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
             .expect("runtime");
@@ -227,10 +227,7 @@ fn config_for(upstream: &MockServer) -> Arc<Config> {
 fn served_log(directive: &str) -> String {
     let buffer = Buffer::default();
     let subscriber = production_subscriber(directive, &buffer);
-    // A second live dispatch keeps callsite registration off the
-    // single-dispatch shortcut, which can cache a sibling thread's "never".
-    let _keepalive = tracing::Dispatch::new(tracing_subscriber::registry());
-    tracing::subscriber::with_default(subscriber, || {
+    routectl_testkit::with_subscriber(subscriber, || {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -330,7 +327,7 @@ fn a_warn_inside_a_request_carries_no_span_fields_at_the_warn_directive() {
 fn drive_at_info(app: Router, request: Request<Body>) -> (Response<Body>, String) {
     let buffer = Buffer::default();
     let subscriber = production_subscriber("info", &buffer);
-    let response = tracing::subscriber::with_default(subscriber, || {
+    let response = routectl_testkit::with_subscriber(subscriber, || {
         tokio::runtime::Builder::new_current_thread()
             .build()
             .expect("runtime")
@@ -447,7 +444,7 @@ fn overload_shed_names_the_request_id_once_at_info() {
     let subscriber = production_subscriber("info", &buffer);
 
     // Act
-    let response = tracing::subscriber::with_default(subscriber, || {
+    let response = routectl_testkit::with_subscriber(subscriber, || {
         tokio::runtime::Builder::new_current_thread()
             .build()
             .expect("runtime")

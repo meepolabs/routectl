@@ -15,7 +15,7 @@ use tracing::metadata::Kind;
 use tracing::subscriber::Interest;
 use tracing::{Level, Metadata};
 
-use super::{CaptureSubscriber, PERMANENT_DISPATCH, capture_events};
+use super::{CaptureSubscriber, PERMANENT_DISPATCH, capture_events, with_subscriber};
 use crate::child_process::in_child;
 
 /// A log line that can hold the thread registering it just before "nobody
@@ -174,6 +174,35 @@ fn a_line_a_sibling_reaches_just_before_the_first_capture_is_captured() {
 
             // Assert
             assert_eq!(events.len(), 1);
+        },
+    );
+}
+
+#[test]
+fn a_line_a_sibling_reaches_just_before_a_given_subscriber_runs_reaches_it() {
+    in_child(
+        module_path!(),
+        "a_line_a_sibling_reaches_just_before_a_given_subscriber_runs_reaches_it",
+        &[],
+        |_| {
+            // Arrange: one run has come and gone, and another test's own
+            // subscriber is the only one alive.
+            with_subscriber(WarnOnly::default(), || {});
+            let _other_test = tracing::Dispatch::new(CaptureSubscriber::default());
+            let sibling = Sibling::reaches_line();
+            let own = WarnOnly::default();
+            let received = Arc::clone(&own.received);
+
+            // Act
+            let out = with_subscriber(own, || {
+                sibling.finish();
+                emit_line();
+                "out"
+            });
+
+            // Assert
+            assert_eq!(out, "out");
+            assert_eq!(*received.lock().expect("received"), [Level::WARN]);
         },
     );
 }

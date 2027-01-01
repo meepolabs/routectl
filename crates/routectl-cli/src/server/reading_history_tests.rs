@@ -463,12 +463,9 @@ fn a_refused_reading_is_logged_with_the_recorders_lock_free() {
         false,
         crate::log_sink::Clock::Off,
     );
-    // A second live dispatch keeps callsite registration off the
-    // single-dispatch shortcut, which can cache a sibling thread's "never".
-    let _keepalive = tracing::Dispatch::new(tracing_subscriber::registry());
 
     // Act: refused by the full queue, then by the closed one.
-    tracing::subscriber::with_default(subscriber, || {
+    routectl_testkit::with_subscriber(subscriber, || {
         for _ in 0..REFUSED {
             recorder.record(ACCOUNT, &five_hour(START, 0.5, RESET));
         }

@@ -15,11 +15,14 @@
 //!   assertions that want to grep rendered output rather than inspect
 //!   structured fields).
 //!
+//! [`with_subscriber`] runs a closure under a subscriber the caller brings,
+//! for tests that check what a real log sink writes.
+//!
 //! [`block_on_with_capture`] is the one exception to the rule below: it
 //! owns its runtime and also captures events emitted on that runtime's
 //! `spawn_blocking` pool.
 //!
-//! The three above install the capture subscriber as the THREAD-LOCAL
+//! All the others install their subscriber as the THREAD-LOCAL
 //! default (`tracing::subscriber::set_default`) for the duration of
 //! the captured closure/future, then restore the prior default. None
 //! of them capture events emitted on a spawned thread or a spawned
@@ -262,6 +265,20 @@ where
     S: tracing::Subscriber + Send + Sync + 'static,
 {
     tracing::dispatcher::set_default(&capture_dispatch(subscriber))
+}
+
+/// Run `body` with `subscriber` installed as the thread-local default and
+/// return its output. For a test that needs a subscriber of its own, such as
+/// one that checks rendered log text: a line another thread reaches first is
+/// kept as it is for [`capture_events`], which a bare
+/// `tracing::subscriber::with_default` does not ensure. Same single-thread
+/// caveat as `capture_events`.
+pub fn with_subscriber<S, R>(subscriber: S, body: impl FnOnce() -> R) -> R
+where
+    S: tracing::Subscriber + Send + Sync + 'static,
+{
+    let _guard = install(subscriber);
+    body()
 }
 
 /// Run `f` with the capture subscriber installed as the thread-local

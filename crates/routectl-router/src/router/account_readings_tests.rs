@@ -405,11 +405,7 @@ impl LockProbe {
             accounts: Arc::clone(&router.credential_accounts),
             free_at_event: Arc::clone(&free_at_event),
         };
-        // A second live dispatch keeps callsite registration off the
-        // single-dispatch fast path, which another thread could otherwise
-        // resolve as never-interested before this probe is installed.
-        let _keepalive = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
-        let out = tracing::subscriber::with_default(probe, act);
+        let out = routectl_testkit::with_subscriber(probe, act);
         let free = free_at_event.lock().expect("probe lock").clone();
         (out, free)
     }

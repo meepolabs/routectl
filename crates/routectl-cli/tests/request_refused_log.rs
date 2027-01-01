@@ -232,10 +232,7 @@ fn log_while(client: impl Future<Output = ()>, complete: impl Fn(&str) -> bool) 
         false,
         Clock::Off,
     );
-    // A second live dispatch keeps callsite registration off the
-    // single-dispatch shortcut, which can cache a sibling thread's "never".
-    let _keepalive = tracing::Dispatch::new(tracing_subscriber::registry());
-    tracing::subscriber::with_default(subscriber, || {
+    routectl_testkit::with_subscriber(subscriber, || {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

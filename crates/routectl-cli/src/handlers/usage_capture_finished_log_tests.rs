@@ -375,10 +375,7 @@ fn production_log(emit: impl FnOnce()) -> String {
         false,
         Clock::Off,
     );
-    // A second live dispatch keeps callsite registration off the
-    // single-dispatch shortcut, which can cache a sibling thread's "never".
-    let _keepalive = tracing::Dispatch::new(tracing_subscriber::registry());
-    tracing::subscriber::with_default(subscriber, emit);
+    routectl_testkit::with_subscriber(subscriber, emit);
     let bytes = buffer.0.lock().expect("buffer lock").clone();
     String::from_utf8(bytes).expect("sink wrote UTF-8")
 }

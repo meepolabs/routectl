@@ -78,10 +78,7 @@ where
         false,
         Clock::Off,
     );
-    // A second live dispatch keeps callsite registration off the
-    // single-dispatch shortcut, which can cache a sibling thread's "never".
-    let _keepalive = tracing::Dispatch::new(tracing_subscriber::registry());
-    let out = tracing::subscriber::with_default(subscriber, || {
+    let out = routectl_testkit::with_subscriber(subscriber, || {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
