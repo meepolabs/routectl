@@ -360,7 +360,7 @@ class RefusalTests(BaselineCase):
 
                 self.assertEqual(done.returncode, report.EXIT_USAGE, done.stderr)
                 self.assertEqual(sorted(os.listdir(run_dir)), before)
-                self.assertIn(f"event=baseline-refused reason={token} ", done.stderr)
+                self.assertIn(f"event=baseline-refused reason={token}\n", done.stderr)
                 self.assertEqual(done.stdout, "")
 
     def test_a_finding_transplanted_onto_a_pass_record_is_refused_not_compared(self) -> None:
@@ -385,8 +385,10 @@ class RefusalTests(BaselineCase):
                               capture_output=True, text=True, timeout=300, check=False)
 
         self.assertEqual(done.returncode, report.EXIT_USAGE, done.stderr)
-        self.assertIn(f"event=baseline-refused reason={baseline.SCHEMA} ", done.stderr)
-        self.assertIn("PASS record carries findings, markers or learned verdicts", done.stderr)
+        self.assertIn(f"event=baseline-refused reason={baseline.SCHEMA}\n", done.stderr)
+        with self.assertRaisesRegex(baseline.BaselineRefused,
+                                    "PASS record carries findings, markers or learned verdicts"):
+            baseline.load(kept)
         self.assertEqual(done.stdout, "")
         self.assertEqual(sorted(os.listdir(run_dir)), before)
 
@@ -401,6 +403,29 @@ class RefusalTests(BaselineCase):
         self.assertEqual(sorted(os.listdir(run_dir)), before)
         return done
 
+    def test_a_refused_baseline_file_is_not_quoted_in_the_log(self) -> None:
+        planted = "unlisted-member-name"
+
+        def in_run_json(data: bytes) -> bytes:
+            return json.dumps({**json.loads(data), planted: 1}).encode("ascii")
+
+        def in_cells(data: bytes) -> bytes:
+            head, _, rest = data.partition(b"\n")
+            return json.dumps({**json.loads(head), planted: 1}).encode("ascii") + b"\n" + rest
+
+        for name, edit in ((report.RUN_JSON, in_run_json), (report.CELLS_JSONL, in_cells)):
+            with self.subTest(name):
+                self.fresh()
+                kept, run_dir = self.eligible(), self.plain_current()
+                _edit(os.path.join(kept, name), edit)
+                with self.assertRaisesRegex(baseline.BaselineRefused, planted):
+                    baseline.load(kept)
+
+                done = self.run_refused(kept, run_dir)
+
+                self.assertIn(f"event=baseline-refused reason={baseline.SCHEMA}\n", done.stderr)
+                self.assertNotIn(planted, done.stderr)
+
     def test_inputs_compare_cannot_read_are_refused_after_the_baseline_is_accepted(self) -> None:
         inputs = matrix.run_inputs(rc.PATHS)
         assert inputs.models is not None
@@ -411,8 +436,8 @@ class RefusalTests(BaselineCase):
 
         done = self.run_refused(kept, run_dir)
 
-        self.assertIn(f"event=compare-refused error=current inputs list lane {extra.lane} "
-                      f"nickname {extra.nickname} twice", done.stderr)
+        self.assertIn("event=compare-refused reason=current-model-twice\n", done.stderr)
+        self.assertNotIn(extra.nickname, done.stderr)
         self.assertNotIn("event=baseline-refused", done.stderr)
 
     def test_an_unreadable_current_run_shares_no_cell_with_an_eligible_baseline(self) -> None:
@@ -430,7 +455,7 @@ class RefusalTests(BaselineCase):
 
                 done = self.run_refused(kept, run_dir)
 
-                self.assertIn(f"event=baseline-refused reason={baseline.NO_SHARED_CELLS} ", done.stderr)
+                self.assertIn(f"event=baseline-refused reason={baseline.NO_SHARED_CELLS}\n", done.stderr)
 
     def test_an_eligible_baseline_publishes(self) -> None:
         kept, run_dir = self.eligible(), self.plain_current()

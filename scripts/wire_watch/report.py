@@ -96,8 +96,9 @@ exit 2 and nothing is published, so no harness drops out of the table.
 
 The report is staged under a temp name and checked with
 scripts/scrub-fixture.sh --check, together with a scratch copy of every
-container-sourced string it shows in raw form (escaping can split a
-key-shaped string past the check's patterns); the scratch copy is removed
+container-sourced string it shows, and of the text a refused run.json is
+refused with, in raw form (escaping can split a key-shaped string past the
+check's patterns); the scratch copy is removed
 and only a clean check renames the report into place, so a reader never
 sees a half-made report or one carrying a key-shaped string.
 
@@ -107,6 +108,10 @@ Usage
     key (refusal.py); without it a Bedrock 403 is NOT_RUN(model-access).
     A --key-dir the key reader would refuse (matrix.key_dir_problem) is a
     usage error.
+
+A refused input is logged by a fixed word (a reason token or an error class).
+A driver with no harness family is logged by its name, a refused --key-dir
+with its reason.
 
 Exit: 0 COMPLETE, 1 INCOMPLETE (report published), 2 usage, a driver
 with no harness family, a refused baseline or runs that cannot be
@@ -187,6 +192,9 @@ class Run:
     planned: Optional[Tuple[CellSpec, ...]] = None
     # The run.json bytes as read, ASCII-decoded; None when unreadable.
     run_json: Optional[str] = None
+    # Refusal texts shown among `problems` that can quote the refused file,
+    # unescaped.
+    quoted: Tuple[str, ...] = ()
 
 
 # --- inputs ----------------------------------------------------------------
@@ -213,13 +221,14 @@ def _read_run_json(run_dir: str, problems: List[Md]) -> Optional[str]:
         return None
 
 
-def _load_ledger(text: Optional[str], problems: List[Md]) -> Optional[RunLedger]:
+def _load_ledger(text: Optional[str], problems: List[Md], quoted: List[str]) -> Optional[RunLedger]:
     if text is None:
         return None
     try:
         led = ledger.RunLedger.from_json(text)
     except ledger.LedgerError as exc:
         problems.append(cat(lit("`run.json` refused: "), esc(str(exc))))
+        quoted.append(str(exc))
         return None
     refused = _unrenderable(led)
     if refused is not None:
@@ -251,10 +260,11 @@ def _digest_drift(path: str, recorded: str, name: str) -> Optional[Md]:
 
 def load_run(run_dir: str, paths: matrix.Paths) -> Run:
     problems: List[Md] = []
+    quoted: List[str] = []
     rows: Tuple[matrix.CellRow, ...] = ()
     drifts: List[Md] = []
     run_json = _read_run_json(run_dir, problems)
-    led = _load_ledger(run_json, problems)
+    led = _load_ledger(run_json, problems, quoted)
     try:
         rows = matrix.load_rows(paths)
     except matrix.MatrixError as exc:
@@ -274,7 +284,8 @@ def load_run(run_dir: str, paths: matrix.Paths) -> Run:
     planned = _load_planned(paths, rows, problems)
     if led is not None and planned is not None and not drifts:
         problems += left_out.missing_reasons(led, planned)
-    return Run(led=led, rows=rows, problems=tuple(problems), paid=paid, planned=planned, run_json=run_json)
+    return Run(led=led, rows=rows, problems=tuple(problems), paid=paid, planned=planned, run_json=run_json,
+               quoted=tuple(quoted))
 
 
 def _load_planned(paths: matrix.Paths, rows: Tuple[matrix.CellRow, ...],
@@ -768,7 +779,7 @@ def build(run_dir: str, paths: matrix.Paths, ctx: Context, generated: str,
     cmp = compare_run(run.led, kept, results, set_apart.classifier)
     text = render(not why, why, generated, run, cmp, results)
     files = published_files(run, not why, results, text)
-    raw = container_texts(results) + recorded_texts(run.led)
+    raw = container_texts(results) + recorded_texts(run.led) + list(run.quoted)
     if kept is not None:
         raw += recorded_texts(kept.ledger) + [t for r in kept.records for t in learned_texts(r.learned)]
     return Built(not why, files, tuple(raw), tuple(results))
@@ -801,8 +812,9 @@ def main(argv: Sequence[str]) -> int:
     except KeyDirRefused as refused:
         LOG.error("event=key-dir-refused detail=%s", refused.detail)
         return EXIT_USAGE
-    except (OSError, refusal.RefusalError, matrix.lane_configs.ParseError) as exc:
-        LOG.error("event=inputs-refused error=%s", exc)
+    except (OSError, UnicodeDecodeError, refusal.RefusalError, matrix.MatrixError,
+            matrix.lane_configs.ParseError) as exc:
+        LOG.error("event=inputs-refused error=%s", exc.__class__.__name__)
         return EXIT_USAGE
     now = datetime.now(timezone.utc)
     try:
@@ -812,10 +824,10 @@ def main(argv: Sequence[str]) -> int:
         LOG.error("event=unmapped-driver drivers=%s", ",".join(exc.drivers))
         return EXIT_USAGE
     except baseline_mod.BaselineRefused as refused:
-        LOG.error("event=baseline-refused reason=%s detail=%s", refused.token, refused.detail)
+        LOG.error("event=baseline-refused reason=%s", refused.token)
         return EXIT_USAGE
     except compare.CompareError as exc:
-        LOG.error("event=compare-refused error=%s", exc)
+        LOG.error("event=compare-refused reason=%s", exc.reason)
         return EXIT_USAGE
     except Unpublishable as exc:
         LOG.error("event=publish-refused error=%s", exc)

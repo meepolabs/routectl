@@ -351,6 +351,83 @@ class ScrubTests(unittest.TestCase):
                 self.assertEqual(got, {cell_evidence.EXCERPT_OMITTED: 1, "id: missing": 1})
 
 
+class HeldValueTests(unittest.TestCase):
+    """A held value an error body carries escaped. No shape rule knows it."""
+
+    HELD = r"plain/held+value%2F01\n23456789"
+    FORMS = {
+        "raw": r"plain/held+value%2F01\n23456789",
+        "percent, upper case": "plain%2Fheld%2Bvalue%252F01%5Cn23456789",
+        "percent, lower case": "plain%2fheld%2bvalue%252F01%5cn23456789",
+        "percent, its own escape left": r"plain/held%2Bvalue%2F01\n23456789",
+        "percent, a letter": "%70lain%2Fheld%2Bvalue%252F01%5Cn23456789",
+        "json, slash escaped": r"plain\/held+value%2F01\\n23456789",
+        "json, slash plain": r"plain/held+value%2F01\\n23456789",
+        "json, upper case": r"plain\u002Fheld\u002Bvalue%2F01\u005Cn23456789",
+        "json, lower case": r"plain\u002fheld\u002bvalue%2F01\u005cn23456789",
+        "json, a letter": r"\u0070lain/held+value%2F01\\n23456789",
+        "json in json": r"plain\\\/held+value%2F01\\\\n23456789",
+        "percent in json": r"plain\u00252Fheld%2Bvalue%252F01%5Cn23456789",
+        "json in percent": r"plain%5C%2Fheld%2Bvalue%252F01%5C%5Cn23456789",
+    }
+
+    def excerpts(self, bodies: List[str], held: str) -> List[object]:
+        found = [({"excerpt": body}, cell_evidence.ErrorBody(body, body)) for body in bodies]
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(os.environ, {"ROUTECTL_DRIVER_OLLAMA_API_KEY": held}, clear=False):
+                return [row["excerpt"] for row in cell_evidence.scrub_excerpts(found, tmp)]
+
+    def test_a_held_value_is_omitted_in_every_spelling(self) -> None:
+        bodies = ['{"message":"key ' + form + ' refused"}' for form in self.FORMS.values()]
+
+        omitted = self.excerpts(bodies, self.HELD)
+        control = self.excerpts(bodies, "another/held+value%2F0123456789")
+
+        for name, body, got, unheld in zip(self.FORMS, bodies, omitted, control):
+            with self.subTest(name):
+                self.assertEqual(unheld, body)
+                self.assertEqual(got, cell_evidence.EXCERPT_OMITTED)
+
+    def test_percent_escapes_are_undone_only_where_they_are_whole(self) -> None:
+        rows = {
+            "lone percent": ("100% of", "100% of"), "percent at the end": ("a%", "a%"),
+            "truncated": ("a%4", "a%4"), "truncated before a whole one": ("%4%41", "%4A"),
+            "not hex": ("%zz%4g%g4", "%zz%4g%g4"), "percent before a whole one": ("%%41", "%A"),
+            "upper case": ("%2F%5C", "/\\"), "lower case": ("%2f%5c", "/\\"), "one layer": ("%2541", "%41"),
+            "two bytes": ("%C3%a9", "\u00e9"), "not utf-8": ("a%ffb%C3", "a\ufffdb\ufffd"),
+            "raw text beside": ("\u00e9%41\ud83d", "\u00e9A\ud83d"),
+        }
+        for name, (text, expected) in rows.items():
+            with self.subTest(name):
+                self.assertEqual(cell_evidence._percent_unescaped(text), expected)
+
+    def test_a_held_value_beside_broken_percent_escapes_is_omitted(self) -> None:
+        for name, before, after in (("lone", "100% ", "%"), ("truncated", "%4 ", "%4"), ("not hex", "%zz", "%zz"),
+                                    ("not utf-8", "%ff", "%C3")):
+            with self.subTest(name):
+                body = before + "plain%2Fvalue0123456789" + after
+                self.assertEqual(self.excerpts([body], "plain/value0123456789"), [cell_evidence.EXCERPT_OMITTED])
+
+    def test_a_held_value_after_an_escaped_backslash_or_percent_is_omitted(self) -> None:
+        for name, held, body in (("backslash", "nplain/value0123456789", r"C:\\nplain\/value0123456789"),
+                                 ("percent", "41plain/value0123456789", "100%2541plain%2Fvalue0123456789")):
+            with self.subTest(name):
+                self.assertNotIn(held, body)
+                self.assertEqual(self.excerpts([body], held), [cell_evidence.EXCERPT_OMITTED])
+
+    def test_a_body_with_more_layers_than_are_undone_is_omitted(self) -> None:
+        within = "%" + "25" * (cell_evidence.UNESCAPE_MAX_ROUNDS - 1)
+        past = "%" + "25" * (cell_evidence.UNESCAPE_MAX_ROUNDS + 1)
+
+        self.assertEqual(self.excerpts([within, past], self.HELD), [within, cell_evidence.EXCERPT_OMITTED])
+
+    def test_an_escaped_body_without_the_held_value_is_kept_as_traced(self) -> None:
+        bodies = [r'{"message":"see https:\/\/a.example\/x%2Fy, 100% of \u0022plain\/held\u0022"}',
+                  r"cut short plain%2Fheld%2Bvalue%252F01%5Cn2345678", r"C:\dir\new %zz %2 \u00 \x1b", ""]
+
+        self.assertEqual(self.excerpts(bodies, self.HELD), bodies)
+
+
 class ResultReaderTests(unittest.TestCase):
     def read(self, **edit: object) -> object:
         with tempfile.TemporaryDirectory() as tmp:

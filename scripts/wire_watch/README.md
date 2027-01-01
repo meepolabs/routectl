@@ -573,8 +573,9 @@ from; it defaults to the checkout holding the script.
 Baseline); it is never looked up. It is loaded and checked against the
 run before anything is classified or staged. A refused baseline logs
 `event=baseline-refused reason=<token>`, exits 2 and publishes nothing:
-re-run with a right baseline or none. Without `--baseline` the header
-reads `Baseline: none (every finding not set apart is new)`; with one it reads
+re-run with a right baseline or none. `baseline.py --check` prints the
+detail of a refusal that does not depend on the run being reported.
+Without `--baseline` the header reads `Baseline: none (every finding not set apart is new)`; with one it reads
 `Baseline: report-<stamp> (commit <c>)`, never a path. Under a baseline
 whose `cells.jsonl` has an earlier schema the header also says what that
 schema could not record. When the `run.json` of the run or of the baseline
@@ -992,7 +993,8 @@ each value is length-capped, so an escape sequence, a pipe, a backtick, a
 newline, a domain, a URL or a mail address in an excerpt renders as inert
 text. `WIRE_WATCH_GH_RENDER=1` runs an opt-in test that renders the hostile
 rows through GitHub's markdown API (`gh api markdown`) and expects no link. The report is staged and checked with `scripts/scrub-fixture.sh
---check` (the raw container strings and the `run.json` copy included)
+--check` (the raw container strings, the text a refused `run.json` is refused
+with and the `run.json` copy included)
 before it is renamed into place; a key-shaped string anywhere means
 nothing is published (exit 3).
 

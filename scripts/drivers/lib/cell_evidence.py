@@ -154,6 +154,59 @@ def _held_credentials() -> list[str]:
         if HELD_CREDENTIAL_NAME.match(name) and len(value) >= HELD_CREDENTIAL_MIN_CHARS
     ]
 
+
+PERCENT_RUN = re.compile(r"(?:%[0-9a-fA-F]{2})+")
+JSON_ESCAPE = re.compile(r'\\(?:u([0-9a-fA-F]{4})|(["\\/bfnrt]))')
+JSON_CONTROLS = {"b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
+# Rounds of undoing one percent and one JSON layer. A body that still changes
+# after this many counts as one that could not be checked.
+UNESCAPE_MAX_ROUNDS = 8
+
+
+def _percent_unescaped(text: str) -> str:
+    """`text` with one layer of percent escapes undone; a `%` without two hex
+    digits stays, and bytes that are not UTF-8 become U+FFFD."""
+    return PERCENT_RUN.sub(lambda m: bytes.fromhex(m.group().replace("%", "")).decode("utf-8", "replace"), text)
+
+
+def _json_unescaped(text: str) -> str:
+    """`text` with one layer of JSON string escapes undone, wherever they are:
+    an error body need not be JSON."""
+    return JSON_ESCAPE.sub(
+        lambda m: chr(int(m.group(1), 16)) if m.group(1) else JSON_CONTROLS.get(m.group(2), m.group(2)), text
+    )
+
+
+def _unescaped_forms(text: str) -> list[str] | None:
+    """`text`, then every form undoing its percent and JSON escapes layer by
+    layer goes through, the last with none left; None past the round limit."""
+    forms = [text]
+    for _ in range(UNESCAPE_MAX_ROUNDS):
+        percent = _percent_unescaped(forms[-1])
+        plain = _json_unescaped(percent)
+        if plain == percent == forms[-1]:
+            return forms
+        forms += [percent, plain]
+    return None
+
+
+def _holds_credential(body: str, held: list[str]) -> bool:
+    """True when `body` holds one of `held` in any mix of raw, percent- and
+    JSON-escaped characters, or has too many layers of escapes to say. The
+    last forms are compared too: a value that itself holds an escape is
+    unescaped further than its raw form when only its other characters were
+    escaped."""
+    if not held:
+        return False
+    forms = _unescaped_forms(body)
+    if forms is None:
+        return True
+    return any(
+        any(value in form for form in forms) or (_unescaped_forms(value) or [value])[-1] in forms[-1]
+        for value in held
+    )
+
+
 TRACE_ARTIFACTS = ("fidelity.log", "ingress_kinds.txt", "upstream_errors.jsonl")
 SNAPSHOT_ARTIFACTS = ("health.json", "usage.json")
 
@@ -367,9 +420,10 @@ def _flagged_rows(bodies: list[ErrorBody], scratch_parent: str) -> set[int] | No
 def scrub_excerpts(found: list[tuple[dict, ErrorBody]], scratch_parent: str) -> list[dict]:
     """The rows with every excerpt whose body is credential-shaped, carries a
     credential value this run holds, or could not be checked, replaced by
-    EXCERPT_OMITTED. Held values are looked for in the original body in
-    their raw form only: an echo the upstream percent- or JSON-escaped is
-    not matched. Credential shapes are checked on both forms of the body."""
+    EXCERPT_OMITTED. Held values are looked for in the original body as
+    traced and with its percent and JSON escapes undone; another encoding,
+    such as base64, is not matched. Credential shapes are checked on both
+    forms of the body."""
     if not found:
         return []
     try:
@@ -379,7 +433,7 @@ def scrub_excerpts(found: list[tuple[dict, ErrorBody]], scratch_parent: str) -> 
     held = _held_credentials()
 
     def omitted(i: int, body: ErrorBody) -> bool:
-        return flagged is None or i in flagged or any(value in body.original for value in held)
+        return flagged is None or i in flagged or _holds_credential(body.original, held)
 
     return [
         {**row, "excerpt": EXCERPT_OMITTED} if omitted(i, body) else row

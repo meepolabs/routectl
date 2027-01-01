@@ -168,7 +168,11 @@ _X = TypeVar("_X")
 
 
 class CompareError(Exception):
-    pass
+    """`reason` is a fixed word for a log; the message can quote an input."""
+
+    def __init__(self, reason: str, message: str) -> None:
+        super().__init__(message)
+        self.reason = reason
 
 
 @dataclass(frozen=True)
@@ -206,12 +210,13 @@ class InputsDiff:
 
 def _models_by_key(inputs: RunInputs, side: str) -> Dict[ModelKey, ModelRow]:
     if inputs.models is None:
-        raise CompareError(f"{side} inputs record no models (schema 1)")
+        raise CompareError(f"{side}-no-models", f"{side} inputs record no models (schema 1)")
     by_key: Dict[ModelKey, ModelRow] = {}
     for row in inputs.models:
         key = (row.lane, row.nickname)
         if key in by_key:
-            raise CompareError(f"{side} inputs list lane {row.lane} nickname {row.nickname} twice")
+            raise CompareError(f"{side}-model-twice",
+                               f"{side} inputs list lane {row.lane} nickname {row.nickname} twice")
         by_key[key] = row
     return by_key
 
@@ -240,13 +245,13 @@ def _changed_versions(
 
 def _harness(inputs: RunInputs, side: str) -> HarnessPins:
     if inputs.harness is None:
-        raise CompareError(f"{side} inputs record no harness pins (schema 1)")
+        raise CompareError(f"{side}-no-harness-pins", f"{side} inputs record no harness pins (schema 1)")
     return inputs.harness
 
 
 def _compiled(inputs: RunInputs, side: str) -> CompiledClients:
     if inputs.compiled_clients is None:
-        raise CompareError(f"{side} inputs record no compiled clients (schema 1)")
+        raise CompareError(f"{side}-no-compiled-clients", f"{side} inputs record no compiled clients (schema 1)")
     return inputs.compiled_clients
 
 
@@ -440,7 +445,7 @@ def cell_model(cell_id: str) -> ModelKey:
     Only the lane may hold a dot, so the mode is found from the right."""
     parts = cell_id.split(".")
     if len(parts) not in (5, 6) or parts[-3] not in CONNECTION_MODES or not all(parts):
-        raise CompareError(f"cell id {cell_id!r} is not driver.lane.mode.nickname.case")
+        raise CompareError("cell-id", f"cell id {cell_id!r} is not driver.lane.mode.nickname.case")
     return ".".join(parts[1:-3]), parts[-2]
 
 
@@ -528,7 +533,7 @@ def _by_id(records: Sequence[Record], side: str) -> Dict[str, Record]:
     out: Dict[str, Record] = {}
     for record in records:
         if record.id in out:
-            raise CompareError(f"{side} cells list {record.id} twice")
+            raise CompareError(f"{side}-cell-twice", f"{side} cells list {record.id} twice")
         out[record.id] = record
     return out
 

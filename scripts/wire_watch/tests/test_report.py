@@ -1448,6 +1448,34 @@ class PublishTests(RunCase):
                 self.assertEqual(os.listdir(published), [report.REPORT_MD])
                 self.assertIn(problem, self.read(os.path.join(published, report.REPORT_MD)).decode("ascii"))
 
+    def add_run_json_key(self, key: str) -> None:
+        path = os.path.join(self.run_dir, report.RUN_JSON)
+        doc = json.loads(self.read(path))
+        doc[key] = 1
+        with open(path, "w", encoding="ascii") as handle:
+            json.dump(doc, handle)
+
+    def test_the_text_a_run_json_is_refused_with_is_scrub_checked(self) -> None:
+        planted = "sk-" + "ant-api03-" + "Q" * 40
+        for name, key, expected in (("plain", "extrakey", report.EXIT_INCOMPLETE),
+                                    ("key-shaped", planted, report.EXIT_PUBLISH)):
+            with self.subTest(name):
+                self.fresh()
+                rc.build_run(self.run_dir, [plant("clean-control")])
+                self.add_run_json_key(key)
+
+                with self.assertLogs(report.LOG, "INFO") as logs, mock.patch("builtins.print") as printed:
+                    code = report.main(["--report-dir", self.run_dir])
+
+                self.assertEqual(code, expected)
+                self.assertNotIn(key, "\n".join(logs.output))
+                self.assertEqual(printed.called, expected == report.EXIT_INCOMPLETE)
+                if printed.called:
+                    text = self.read(os.path.join(printed.call_args.args[0], report.REPORT_MD)).decode("ascii")
+                    self.assertIn(key, text)
+                else:
+                    self.assertEqual([n for n in os.listdir(self.run_dir) if n.startswith((".report-", "report-"))], [])
+
     def test_main_exits_incomplete_for_an_incomplete_run(self) -> None:
         rc.build_run(self.run_dir, [plant("clean-control", health_status="http 500")])
 

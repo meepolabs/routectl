@@ -360,6 +360,25 @@ class UnmappedDriverTests(VerdictCase):
                 self.assertIn(f"event=unmapped-driver drivers={EXTERNAL}", done.stderr)
                 self.assertEqual(done.stdout, "")
 
+    def test_a_refused_matrix_table_is_not_quoted_in_the_log(self) -> None:
+        planted = "unlisted-column-name"
+        cells = ("cells.tsv", report.EXIT_USAGE)
+        for name, encoding, (table, code) in (("header", "utf-8", cells), ("not utf-8", "utf-16", cells),
+                                              ("models header", "utf-8", ("models.tsv", report.EXIT_INCOMPLETE))):
+            with self.subTest(name):
+                self.fresh()
+                root = BrokenRoot(self._tmp.name)
+                path = os.path.join(root.root, "scripts", "wire_watch", table)
+                with open(path, "w", encoding=encoding) as handle:
+                    handle.write(planted + "\n")
+                rc.build_run(self.run_dir, front_proxy_passing())
+
+                done = self.report_main(root.root)
+
+                self.assertEqual(done.returncode, code, done.stderr)
+                self.assertNotIn(planted, done.stdout + done.stderr)
+                self.assertNotIn("Traceback", done.stderr)
+
     def test_mapped_drivers_publish(self) -> None:
         rc.build_run(self.run_dir, front_proxy_passing())
 
