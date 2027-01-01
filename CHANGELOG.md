@@ -170,6 +170,19 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Changed
 
+- **The top of the dashboard's Doctor tab has one order.** It reads from what needs attention through the findings to
+  one report card with one fact per row, then the problem list. "Nothing needs attention now." stands where a bare 0
+  stood above a count of routectl's own errors, and that count now says that it is of entries since the start. When not
+  every check passed, the card says so, for example "31 of 32 checks passed". A failed read now affects only the rows
+  that use it.
+- **An account has the same name on every dashboard tab.** Now, Accounts, Config, Traffic grouped by Seat and the "Needs
+  attention" items, also in `routectl doctor`, leave out the login label when the provider entry equals it or ends in it
+  after a `-`, `_` or `.`: `anthropic-home (home)` is now `anthropic-home`. Two accounts never read the same: an entry
+  whose own name holds ` (` or starts with a quote mark is shown in quotes, and a name that would read like another row
+  of Traffic is left out there, so that row shows its account key. The account key is the tooltip on Accounts and
+  Traffic. `/status/accounts`, the pool members of `/status/config` and the `seat` groups of `/status/query` carry the
+  name as `display_name`; no schema version changes. See `docs/CONFIGURATION.md`. Breaking for Rust users:
+  `routectl_router`'s `PoolMemberCell` gains the public field `display_name`.
 - **The two credentials reload lines name the login file, not its folder.** `credentials reload failed` and `credentials
   reloaded from disk` log `file`, the file name, in place of `path`, and the first gives the class of the failure in
   `error`; `routectl doctor` shows the details. When a Cloud Code project id cannot be stored or cleared because of the
@@ -813,6 +826,17 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Fixed
 
+- **A busy usage database no longer looks like a failure on the dashboard.** routectl reads the database for one dashboard
+  query at a time, so a second open page was enough to replace the figures with a red "Not answering; retrying". The page
+  now asks again on its own. The last figures stay, and when the wait is longer they are dimmed and say since when they
+  are old. After 15 seconds an amber message above them says that the database is still busy, and Refresh asks again at
+  once.
+- **Old usage figures on the dashboard say so where they stand, and nothing on the page moves for it.** When the figures
+  could not be refreshed, Now only dimmed them, and Traffic put a line above its buttons that pushed them down. The words
+  are now in the head of the section, and in the tooltip of the greyed cells on Accounts. A provider chosen on Now no
+  longer reads "No data for this scope" before its figures were read.
+- **A "Needs attention" item that recovers shows it at once, also while its fix command is selected.** The old card used to
+  stay, beside "Nothing needs attention now.", until the selection ended.
 - **Temporary files of an interrupted login save are removed.** routectl removes them at the next login, logout or
   renewal. While `credentials.json` cannot be read, they stay. Files left by earlier versions stay.
 - **The wire check names the right tool when one was left out.** When routectl left a tool out of a Messages request and
