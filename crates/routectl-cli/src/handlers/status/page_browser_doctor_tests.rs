@@ -204,8 +204,8 @@ fn page_browser_doctor_draws_a_recovered_item_as_one_line() {
 }
 
 /// The report card's checks row says how the checks went, whatever the
-/// attention list holds: all passed, or how many did, opening to them; that
-/// none passed; or that none was reported, which is no all-clear. It is set
+/// attention list holds: all passed, or how many of them did, opening to
+/// those; that none passed; or that none was reported, which is no all-clear. It is set
 /// in the page's UI sans, not monospace.
 ///
 /// Mutation checks: drop `isAll` from doctorPasses -> red (the healthy row
@@ -235,7 +235,7 @@ fn page_browser_doctor_checks_row_says_how_the_checks_went() {
     for (state, said, opens) in [
         ("active", "All 2 checks passed", true),
         ("healthy", "All 2 checks passed", true),
-        ("some", "2 checks passed", true),
+        ("some", "2 of 3 checks passed", true),
         ("none_passed", "No check passed", false),
         (
             "no_checks",
@@ -1087,7 +1087,7 @@ fn page_browser_doctor_passed_checks_group_by_kind_and_state_a_shared_sentence_o
     let passes: Vec<&Value> = rows.iter().filter(|f| f["status"] == "Pass").collect();
     assert_eq!(
         out["summary"],
-        format!("{} checks passed", passes.len()),
+        format!("{} of {} checks passed", passes.len(), rows.len()),
         "{out:#}"
     );
 

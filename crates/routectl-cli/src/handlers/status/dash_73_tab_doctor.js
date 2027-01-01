@@ -101,12 +101,12 @@
     return doctorRows(rows);
   }
 
-  // How many checks passed, opening to them. A report with no check at all
-  // is said in words rather than as an all-clear: nothing is known to be
-  // wrong, and nothing has been verified either.
+  // How many of the report's checks passed, opening to them. A report with
+  // no check at all is said in words rather than as an all-clear: nothing is
+  // known to be wrong, and nothing has been verified either.
   function doctorChecks(findings) {
     var passes = findingsWith(findings, 'Pass');
-    if (passes.length) { return doctorPasses(passes, passes.length === findings.length); }
+    if (passes.length) { return doctorPasses(passes, findings.length); }
     return findings.length ? 'No check passed' : doctorNoChecks();
   }
 
@@ -343,7 +343,7 @@
   // disclosure: they are the report's bulk and none of them is something to
   // act on, so they must not push the findings off the screen. Inside, one
   // closed line per check kind with its count; a kind opens to its checks.
-  function doctorPasses(passes, isAll) {
+  function doctorPasses(passes, total) {
     var kinds = document.createElement('div');
     kinds.className = 'docpass-kinds';
     passKindGroups(passes).forEach(function (group) {
@@ -351,8 +351,12 @@
         ? doctorPricesLine(group)
         : doctorPassKind(group));
     });
-    var said = countText(passes.length, ' check passed', ' checks passed');
-    return buildExpander('doctor-passes', isAll && passes.length > 1 ? 'All ' + said : said, kinds);
+    return buildExpander('doctor-passes', passedText(passes.length, total), kinds);
+  }
+
+  function passedText(passed, total) {
+    if (passed < total) { return passed + ' of ' + total + ' checks passed'; }
+    return (total > 1 ? 'All ' : '') + countText(total, ' check passed', ' checks passed');
   }
 
   // Each report section's name on the page, in the order the kinds of

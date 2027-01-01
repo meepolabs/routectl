@@ -34,6 +34,7 @@
     return resp.json().then(function (json) {
       var body = { schema_version: json.schema_version, as_of: null, data: null };
       if (fault === 'busy') { body.unavailable = 'db_busy'; }
+      if (fault === 'unreadable') { body.unavailable = 'db_unavailable'; }
       return new Response(JSON.stringify(body), { status: 200, headers: resp.headers });
     });
   }
@@ -109,6 +110,44 @@
     return out;
   }
 
+  // A box's text and border color and its background, null for no box; `inkAs`
+  // reads the same of a probe painted in two custom properties.
+  function inkOf(node) {
+    if (!node) { return null; }
+    var cs = getComputedStyle(node);
+    return [cs.color, cs.borderTopColor, cs.backgroundColor];
+  }
+
+  function inkAs(fg, bg) {
+    var probe = document.createElement('div');
+    probe.style.cssText = 'border: 1px solid var(' + fg + '); color: var(' + fg +
+      '); background: var(' + bg + ')';
+    document.body.appendChild(probe);
+    var ink = inkOf(probe);
+    probe.remove();
+    return ink;
+  }
+
+  // The busy message of `section`: its words, look and place. Null for none.
+  function messageSeen(section, figures) {
+    var node = section.querySelector('.busy-msg');
+    if (!node) { return null; }
+    var box = node.getBoundingClientRect();
+    var head = section.querySelector('.card-head').getBoundingClientRect();
+    var under = query(figures);
+    return {
+      text: node.textContent,
+      title: node.title,
+      count: document.querySelectorAll('.busy-msg').length,
+      ink: inkOf(node),
+      amber: inkAs('--pill-warn-fg', '--pill-warn-bg'),
+      contrast: drawnContrast(node),
+      opacity: shownOpacity(node),
+      under_head: box.top >= head.bottom,
+      over_figures: under ? box.bottom <= under.getBoundingClientRect().top : null
+    };
+  }
+
   function reading(view) {
     endPaneEntrance(view);
     var parts = PARTS[view];
@@ -122,6 +161,8 @@
       hint_hidden: !!hint && !!hint.closest('[hidden], [aria-hidden="true"]'),
       status: textOf('#status-' + view),
       card: textOf(parts.section + ' .unavailable-msg'),
+      card_ink: inkOf(query(parts.section + ' .unavailable-msg')),
+      message: messageSeen(section, parts.figures[0]),
       stale: section.classList.contains('section--stale'),
       figure_opacity: parts.figures.map(function (sel) {
         return query(sel) ? shownOpacity(query(sel)) : null;
@@ -171,7 +212,7 @@
     });
   });
 
-  // Traffic's read stays busy until its card, then gets no answer, then an
+  // Traffic's database cannot be read, then its read gets no answer, then an
   // answer the page cannot read.
   d.scenario('stale-past-the-figures', function () {
     var out = {};
@@ -182,10 +223,11 @@
     }
     return whenCurrent('traffic').then(function () {
       out.before = reading('traffic');
-      faults.query = 'busy';
-      return cardWith('busy');
+      faults.query = 'unreadable';
+      return cardWith('db_unavailable');
     }).then(function (r) {
-      out.busy = r;
+      out.unreadable = r;
+      out.red = inkAs('--pill-err-fg', '--pill-err-bg');
       faults.query = 'unreachable';
       return cardWith('transport failure');
     }).then(function (r) {
@@ -194,6 +236,189 @@
       return cardWith('invalid_payload');
     }).then(function (r) {
       out.malformed = r;
+      return out;
+    });
+  });
+
+  // ---- a database that stays busy past the limit -------------------------
+
+  function hasMessage(view) { return !!query(PARTS[view].section + ' .busy-msg'); }
+
+  function whenMessage(view) {
+    return d.waitUntil('the busy message on ' + view, function () { return hasMessage(view); }, LIMIT_MS);
+  }
+
+  // From figures to the message, to a lost connection, to the message again
+  // and to an answer. `same_figures` is whether the figures are the nodes
+  // they were at the start.
+  Object.keys(PARTS).forEach(function (view) {
+    d.scenario('stale-message-' + view, function () {
+      var out = {};
+      var first = null;
+      function seen() {
+        var r = reading(view);
+        r.same_figures = query(PARTS[view].figures[0]) === first;
+        return r;
+      }
+      return whenCurrent(view).then(function () {
+        first = query(PARTS[view].figures[0]);
+        out.before = seen();
+        faults.query = 'busy';
+        return whenStale(view);
+      }).then(function () {
+        out.stale = seen();
+        return whenMessage(view);
+      }).then(function () {
+        out.message = seen();
+        faults.query = 'unreachable';
+        return d.waitUntil('the message to go', function () { return !hasMessage(view); }, LIMIT_MS);
+      }).then(function () {
+        out.unreachable = seen();
+        faults.query = 'busy';
+        return whenMessage(view);
+      }).then(function () {
+        out.again = seen();
+        faults.query = null;
+        return whenCurrent(view);
+      }).then(function () {
+        out.after = seen();
+        return out;
+      });
+    });
+
+    // No figures: none yet, then none left after a failure that took them.
+    d.scenario('stale-message-alone-' + view, function () {
+      var out = {};
+      faults.query = 'busy';
+      return whenMessage(view).then(function () {
+        out.never_read = reading(view);
+        faults.query = null;
+        return whenCurrent(view);
+      }).then(function () {
+        faults.query = 'unreadable';
+        return d.waitUntil('the failed read', function () {
+          return query(PARTS[view].section + ' .unavailable-msg');
+        }, LIMIT_MS);
+      }).then(function () {
+        faults.query = 'busy';
+        return whenMessage(view);
+      }).then(function () {
+        out.read_before = reading(view);
+        return out;
+      });
+    });
+  });
+
+  // Away from Traffic and back while its message is up, over figures and
+  // then without any: what Traffic shows on return, before any limit passes.
+  d.scenario('stale-message-left', function () {
+    var out = {};
+    function awayAndBack() {
+      document.getElementById('tab-doctor').click();
+      return d.sleep(200).then(function () {
+        document.getElementById('tab-traffic').click();
+        return d.sleep(200);
+      }).then(function () {
+        var r = reading('traffic');
+        r.loading = !!query(PARTS.traffic.section + ' .skeleton');
+        return r;
+      });
+    }
+    return whenCurrent('traffic').then(function () {
+      faults.query = 'busy';
+      return whenMessage('traffic');
+    }).then(awayAndBack).then(function (r) {
+      out.with_figures = r;
+      faults.query = 'unreadable';
+      return d.waitUntil('the failed read', function () {
+        return query(PARTS.traffic.section + ' .unavailable-msg');
+      }, LIMIT_MS);
+    }).then(function () {
+      faults.query = 'busy';
+      return whenMessage('traffic');
+    }).then(awayAndBack).then(function (r) {
+      out.without_figures = r;
+      return out;
+    });
+  });
+
+  // ---- Accounts and Models, which draw a usage query without a section ----
+
+  // Each account's traffic cells, in the order drawn.
+  function trafficRows() {
+    return Array.prototype.map.call(document.querySelectorAll('#body-accounts td.acct-traffic'), function (first) {
+      var cells = Array.prototype.slice.call(first.parentElement.querySelectorAll('.acct-traffic, .acct-cost'));
+      var box = first.getBoundingClientRect();
+      var hidden = [];
+      var inner = [];
+      cells.forEach(function (cell) {
+        Array.prototype.forEach.call(cell.querySelectorAll('.sr-only'), function (n) {
+          if (/Stale/.test(n.textContent)) { hidden.push(n.textContent); }
+        });
+        Array.prototype.forEach.call(cell.querySelectorAll('[title]'), function (n) { inner.push(n.title); });
+      });
+      return {
+        shown: cells.map(d.shownText),
+        titles: cells.map(function (cell) { return cell.title; }),
+        greyed: cells.map(function (cell) { return cell.classList.contains('acct-traffic--stale'); }),
+        hidden: hidden,
+        inner_titles: inner,
+        box: { left: box.left, top: box.top, width: box.width, height: box.height }
+      };
+    });
+  }
+
+  function accountsSeen() {
+    endPaneEntrance('accounts');
+    return { rows: trafficRows(), status: textOf('#status-accounts'),
+      messages: document.querySelectorAll('#body-accounts .busy-msg').length };
+  }
+
+  function cellsGreyed(isGreyed) {
+    return d.waitUntil('the traffic cells to change', function () {
+      var rows = trafficRows();
+      return rows.length && !!query('#body-accounts .acct-traffic-req') &&
+        rows.every(function (r) { return r.greyed[0] === isGreyed; });
+    }, LIMIT_MS);
+  }
+
+  d.scenario('stale-accounts', function () {
+    var out = {};
+    return cellsGreyed(false).then(function () {
+      out.before = accountsSeen();
+      faults.query = 'busy';
+      return d.sleep(25000);
+    }).then(function () {
+      out.busy = accountsSeen();
+      faults.query = null;
+      return cellsGreyed(false);
+    }).then(function () {
+      out.after = accountsSeen();
+      faults.query = 'overloaded';
+      return cellsGreyed(true);
+    }).then(function () {
+      out.overloaded = accountsSeen();
+      return out;
+    });
+  });
+
+  d.scenario('stale-accounts-outage', function () {
+    return cellsGreyed(false).then(allDown).then(function () { return cellsGreyed(true); })
+      .then(function () { return d.sleep(500); })
+      .then(accountsSeen);
+  });
+
+  d.scenario('stale-models', function () {
+    var out = {};
+    function folded() { return textOf('#models-unused'); }
+    return d.waitUntil('the folded models', folded, LIMIT_MS).then(function () {
+      out.before = folded();
+      faults.query = 'busy';
+      return d.sleep(25000);
+    }).then(function () {
+      out.busy = folded();
+      out.messages = document.querySelectorAll('#body-models .busy-msg, #body-models .unavailable-msg').length;
+      out.query_answers = queryAnswers;
       return out;
     });
   });

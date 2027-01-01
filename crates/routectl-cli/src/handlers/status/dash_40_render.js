@@ -48,6 +48,9 @@
       return setInvalidPayload(name);
     }
     if (hasUnavailable) {
+      if (env.unavailable === BUSY_CODE && isQuerySource(name) && SOURCES[name].data !== null) {
+        return setBusyOverFigures(name);
+      }
       return setUnavailable(name, env.unavailable, null);
     }
     var data = env.data;
@@ -91,6 +94,32 @@
       badge: extra ? { label: 'n/a', kind: 'muted', title: extra } : { label: 'n/a', kind: 'muted' }
     });
     renderSourceChanged(name);
+  }
+
+  // A usage source whose database stayed busy past the page's short retries
+  // keeps the figures it holds: they are stale, and the code says why, so the
+  // section can. Without figures the same answer is an unavailable source.
+  function setBusyOverFigures(name) {
+    setSource(name, {
+      state: 'stale',
+      code: BUSY_CODE,
+      badge: dimmedBadge(SOURCES[name].badge)
+    });
+    renderSourceChanged(name);
+  }
+
+  // Whether the page says of this source that its database is busy. Every
+  // other state a source can take clears or replaces the code.
+  function isBusySource(rec) {
+    return rec.code === BUSY_CODE && (rec.state === 'stale' || rec.state === 'unavailable');
+  }
+
+  // A new selection or view has not met the busy database yet: kept figures
+  // stay stale without the reason, and a source with none waits again.
+  function endBusyReason(name) {
+    var rec = SOURCES[name];
+    if (!isBusySource(rec)) { return; }
+    setSource(name, { state: rec.data === null ? 'loading' : 'stale', code: null });
   }
 
   function setIncompatible(name, received) {
@@ -463,6 +492,8 @@
   // stateCard.
   // Kept figures of a usage QUERY say in the section's own head that they are
   // stale (sayStale); a view's other sources leave that to its status line.
+  // While a busy database is the reason, a message under that head says so
+  // (sayBusy).
   //
   // A section whose source has had no answer yet, under another such
   // section, is built hidden: the loading card above cannot know the height
@@ -490,6 +521,7 @@
     wrap.appendChild(content.node);
     var keepsFigures = rec.state === 'stale' && !content.isCard;
     if (keepsFigures && isQuerySource(name) && !saidOnStatusLine(rec)) { sayStale(wrap, rec); }
+    if (keepsFigures && isBusySource(rec)) { sayBusy(wrap, rec); }
     return wrap;
   }
 
@@ -508,6 +540,12 @@
     }
     note.className = 'card-hint stale-note';
     note.textContent = notCurrentText('stale', rec.liveAt);
+  }
+
+  // Put the busy message between the section's first head and its figures.
+  function sayBusy(wrap, rec) {
+    var head = wrap.querySelector('.card-head');
+    if (head) { head.parentNode.insertBefore(busyMessage(rec), head.nextSibling); }
   }
 
   // The most two sources' last answers lie apart while both are being
@@ -575,7 +613,7 @@
   function stateCard(rec, failedText, retryingText) {
     var state = rec.state;
     if (state === 'loading') { return skeletonCard(); }
-    if (state === 'unavailable' && rec.code === 'db_busy') { return busyReadCard(rec); }
+    if (state === 'unavailable' && isBusySource(rec)) { return busyMessage(rec); }
     if (state === 'unavailable') { return failedReadCard(failedText, retryingText, rec, rec.code); }
     if (state === 'incompatible') { return incompatibleCard(rec.code); }
     if (state === 'invalid_payload') { return invalidPayloadCard(); }
@@ -616,13 +654,15 @@
     return div;
   }
 
-  // A database that stayed busy past the page's short retries. The words say
-  // all of it, so the code is the card's tooltip, not a line under them.
-  function busyReadCard(rec) {
+  // A database that stayed busy past the page's short retries: a wait, not a
+  // failure, so it has the warning look. The words say all of it, so the code
+  // is the tooltip, not a line under them. Over kept figures the section's
+  // head says when they were read; standing alone the message does.
+  function busyMessage(rec) {
     var div = document.createElement('div');
-    div.className = 'unavailable-msg';
+    div.className = 'busy-msg';
     div.title = rec.code;
-    div.textContent = BUSY_READ_TEXT + lastGoodReadText(rec);
+    div.textContent = BUSY_READ_TEXT + (rec.data === null ? lastGoodReadText(rec) : '');
     return div;
   }
 

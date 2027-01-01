@@ -147,14 +147,17 @@ fn page_browser_a_busy_first_load_stays_in_its_loading_form() {
 }
 
 /// A database that stays busy becomes a visible problem once the limit has
-/// passed since the first busy answer: plain words, the raw code only as the
-/// card's tooltip. The page sends one read at a time throughout, follows the
-/// ordinary backoff after the limit, and draws figures again when the
-/// database answers; a collision after that is a new one and stays silent.
+/// passed since the first busy answer: a message in plain words over the
+/// kept figures, the raw code only as its tooltip. The head above it says
+/// since when, so the message does not. The page sends one read at a time
+/// throughout, follows the ordinary backoff after the limit, and draws
+/// current figures again when the database answers; a collision after that is
+/// a new one and stays silent.
 ///
-/// Mutation checks: never give up in retryBusy -> red (no card); keep the
-/// first busy answer's time over a good answer -> red (the later collision
-/// shows a card).
+/// Mutation checks: never give up in retryBusy -> red (no message); drop the
+/// figures in setBusyOverFigures -> red; add the last good read to the message over
+/// figures -> red; keep the first busy answer's time over a good answer -> red
+/// (the later collision shows a message).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_a_database_that_stays_busy_becomes_a_problem_and_recovers() {
@@ -170,17 +173,17 @@ fn page_browser_a_database_that_stays_busy_becomes_a_problem_and_recovers() {
             .map(page_ms)
             .collect();
         let (before, problem) = split_at_card(states, name);
-        let card = problem["shown"]["card"].as_str().expect("card text");
-        assert!(
-            card.starts_with(&format!("{BUSY_WORDS} - last good read ")),
-            "{name}: {card}"
-        );
-        assert!(!card.contains("db_busy"), "{name}: {card}");
+        assert_eq!(problem["shown"]["card"], BUSY_WORDS, "{name}: {out:#}");
         assert_eq!(problem["shown"]["card_title"], "db_busy", "{name}");
+        assert_eq!(problem["shown"]["stale"], true, "{name}: {out:#}");
         assert!(
-            before.iter().all(|s| s["shown"]["figures"].is_string()),
-            "{name}: the figures stay until then: {out:#}"
+            states
+                .iter()
+                .all(|s| s["shown"]["figures"] == states[0]["shown"]["figures"]),
+            "{name}: the figures stay throughout: {out:#}"
         );
+        assert!(!before.is_empty(), "{name}: {out:#}");
+        assert!(states[0]["shown"]["figures"].is_string(), "{name}: {out:#}");
         let waited = page_ms(problem) - sent[0];
         let limit = limit_ms();
         assert!(
@@ -277,6 +280,137 @@ fn page_browser_a_round_landing_on_an_armed_busy_retry_leaves_it_alone() {
         );
         assert!(last["shown"]["figures"].is_string(), "{name}: {out:#}");
     }
+}
+
+fn page_times(out: &Value, key: &str) -> Vec<u64> {
+    list(&out[key], key)
+        .iter()
+        .map(|at| at.as_u64().expect("a page time"))
+        .collect()
+}
+
+fn page_time(out: &Value, key: &str) -> u64 {
+    out[key]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{key} is a page time: {out:#}"))
+}
+
+/// Whether `at` is `ms` after `from`, give or take the driver's own polling
+/// and the page's short answers.
+fn is_after(at: u64, from: u64, ms: u64) -> bool {
+    (from + ms..=from + ms + 400).contains(&at)
+}
+
+/// While the message is up, a click on Refresh asks the database at once
+/// beside the status round it starts, on Now and Traffic, over figures and
+/// without any. The round that lands after the answer does not ask again.
+///
+/// Mutation checks: drop the askBusyDatabase call in kickRefresh -> red; drop
+/// the last attempt's time from queryNudgeDue -> red (the round asks again).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_refresh_asks_a_busy_database_again_at_once() {
+    for (name, hash) in [
+        ("busy-refresh-free-now", "now"),
+        ("busy-refresh-free-traffic", "traffic"),
+        ("busy-refresh-free-first-load", "traffic"),
+    ] {
+        let out = busy_scenario(name, hash);
+
+        let clicked = page_time(&out, "clicked_at");
+        assert!(
+            clicked < page_time(&out, "message_at") + 5_000,
+            "premise: the page's own try is not due yet: {out:#}"
+        );
+        assert_eq!(page_times(&out, "sent"), [clicked], "{name}: {out:#}");
+        assert_eq!(out["rounds"], 1, "{name}: {out:#}");
+        assert!(
+            is_after(page_time(&out, "current_at"), clicked, 0),
+            "{name}: {out:#}"
+        );
+        assert_eq!(out["card"], Value::Null, "{name}: {out:#}");
+    }
+}
+
+/// Each click that finds the database still busy sends one read and leaves
+/// the page's own schedule as it was: its next try comes 10 s after the
+/// message, as without a click, and the one after that a single step later.
+///
+/// Mutation checks: step the backoff on a click's answer -> red; count the
+/// wait from the click -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_refresh_clicks_do_not_put_off_the_pages_own_tries() {
+    let out = busy_scenario("busy-refresh-clicks", "traffic");
+
+    let sent = page_times(&out, "sent");
+    let clicks = page_times(&out, "clicks");
+    let message = page_time(&out, "message_at");
+    assert_eq!(sent.len(), 5, "{out:#}");
+    assert_eq!(sent[..3], clicks[..], "one read for each click: {out:#}");
+    assert!(is_after(sent[3], message, 10_000), "{out:#}");
+    assert!(is_after(sent[4], sent[3], 20_000), "{out:#}");
+    assert_eq!(out["figures_kept"], true, "{out:#}");
+}
+
+/// A click never adds a second read: two more clicks while the first one's
+/// read is out send nothing, and nor does the page's own try that falls due
+/// meanwhile. That try then comes one step after the click.
+///
+/// Mutation checks: drop queryInFlight from askBusyDatabase -> red; leave the
+/// page's own timer running over a click's read -> red; count the step from
+/// the answer -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_refresh_never_sends_a_second_read_beside_one_that_is_out() {
+    let out = busy_scenario("busy-refresh-slow-read", "traffic");
+
+    let clicks = page_times(&out, "clicks");
+    assert_eq!(clicks.len(), 3, "{out:#}");
+    let due = page_time(&out, "message_at") + 10_000;
+    assert!(
+        clicks[0] < due && due < clicks[0] + 4_000,
+        "premise: the page's own try falls due while the read is out: {out:#}"
+    );
+    assert_eq!(page_times(&out, "sent_while_out"), [clicks[0]], "{out:#}");
+    let sent = page_times(&out, "sent");
+    assert!(is_after(sent[1], clicks[0], 10_000), "{out:#}");
+}
+
+/// Before the message a retry is already armed, so a click sends none of its
+/// own: the reads stay a second apart.
+///
+/// Mutation check: ask in askBusyDatabase whenever no request is out, whatever
+/// the source's state -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_refresh_leaves_an_armed_busy_retry_alone() {
+    let out = busy_scenario("busy-refresh-armed", "traffic");
+
+    assert_eq!(out["card"], Value::Null, "premise: no message yet: {out:#}");
+    let sent = page_times(&out, "sent");
+    let clicked = page_time(&out, "clicked_at");
+    assert!(
+        sent[0] < clicked && clicked < sent[1],
+        "premise: the click fell between two retries: {out:#}"
+    );
+    assert!(
+        sent.windows(2).all(|w| is_after(w[1], w[0], 1_000)),
+        "{out:#}"
+    );
+}
+
+/// A read that failed for another reason keeps its own schedule: Refresh
+/// starts the status round alone.
+///
+/// Mutation check: drop the busy test from askBusyDatabase -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_refresh_leaves_other_failed_reads_to_their_schedule() {
+    let out = busy_scenario("busy-refresh-overloaded", "traffic");
+
+    assert_eq!(page_times(&out, "sent"), [0_u64; 0], "{out:#}");
+    assert_eq!(out["rounds"], 1, "positive control: {out:#}");
 }
 
 /// The real query route refuses the page's reads while another read holds

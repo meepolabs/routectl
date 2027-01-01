@@ -2398,8 +2398,9 @@ mod tests {
             .sum();
 
         assert!(
-            function_body("isBusyAnswer").contains(&format!("'{}'", codes::DB_BUSY)),
-            "isBusyAnswer must test for the server's `{}`",
+            strip_js_comments(&script())
+                .contains(&format!("var BUSY_CODE = '{}';", codes::DB_BUSY)),
+            "BUSY_CODE must be the server's `{}`",
             codes::DB_BUSY
         );
         assert!(

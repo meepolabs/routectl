@@ -878,11 +878,13 @@
   // there is none. A group whose account is null (the unattributed rows) or
   // names no configured account (a retired login) has no row to land on.
   // Guarded as acctPoolCounts guards health: an answer that is not current,
-  // or not grouped by seat, costs the traffic cells alone.
+  // or not grouped by seat, costs the traffic cells alone. `stale` is the
+  // words for figures that are kept and not current, null for current ones;
+  // `isStaleSaid` is whether the view's status line says the same already.
   function acctSeatTraffic(rec) {
-    if (rec.state === 'loading') { return { note: 'Loading', byAccount: null, stale: false }; }
+    if (rec.state === 'loading') { return acctNoTraffic('Loading'); }
     var view = queryViewOf(rec.name);
-    if (!view) { return { note: 'not available', byAccount: null, stale: false }; }
+    if (!view) { return acctNoTraffic('not available'); }
     try {
       var byAccount = Object.create(null);
       rec.data.groups.forEach(function (g, i) {
@@ -892,38 +894,54 @@
         if (typeof g.account === 'string') { byAccount[g.account] = view.groups[i].metrics; }
       });
       markRenderAttempt(rec.name);
-      return { note: null, byAccount: byAccount, stale: rec.state === 'stale' };
+      return {
+        note: null,
+        byAccount: byAccount,
+        stale: rec.state === 'stale' ? notCurrentText('stale', rec.liveAt) : null,
+        isStaleSaid: saidOnStatusLine(rec)
+      };
     } catch (e) {
       recordRenderFault(rec.name);
-      return { note: 'not available', byAccount: null, stale: false };
+      return acctNoTraffic('not available');
     }
+  }
+
+  function acctNoTraffic(note) {
+    return { note: note, byAccount: null, stale: null, isStaleSaid: false };
   }
 
   // The account's requests and cost in the range, each in its own
   // right-aligned column; with no group in range, one cell across both
-  // says why in words, never a zero.
+  // says why in words, never a zero. Cells that are not current say since
+  // when in their tooltip, and the first one in hidden text, once a row.
   function acctTrafficCells(row, traffic, id) {
     var m = traffic.byAccount ? traffic.byAccount[row.account] : null;
-    var stale = traffic.stale ? ' acct-traffic--stale' : '';
+    var first = acctTrafficCell(id, 'acct-traffic', traffic);
+    var cells = [first];
     if (!m) {
-      var note = document.createElement('td');
-      note.id = id;
-      note.className = 'num acct-traffic' + stale;
-      note.colSpan = ACCT_TRAFFIC_COLS;
-      note.appendChild(acctText('span', 'acct-traffic-note', traffic.note || acctNoTrafficText()));
-      return [note];
+      first.colSpan = ACCT_TRAFFIC_COLS;
+      first.appendChild(acctText('span', 'acct-traffic-note', traffic.note || acctNoTrafficText()));
+    } else {
+      var count = acctText('span', 'acct-traffic-req', null);
+      count.appendChild(figure(humanCount(m.requests), null, null));
+      first.appendChild(count);
+      var cost = acctTrafficCell(id + '-cost', 'acct-cost', traffic);
+      cost.appendChild(acctCostNode(m));
+      cells.push(cost);
     }
-    var req = document.createElement('td');
-    req.id = id;
-    req.className = 'num acct-traffic' + stale;
-    var count = acctText('span', 'acct-traffic-req', null);
-    count.appendChild(figure(humanCount(m.requests), null, null));
-    req.appendChild(count);
-    var cost = document.createElement('td');
-    cost.id = id + '-cost';
-    cost.className = 'num acct-cost' + stale;
-    cost.appendChild(acctCostNode(m));
-    return [req, cost];
+    if (traffic.stale && !traffic.isStaleSaid) { first.appendChild(srOnlyText(' - ' + traffic.stale)); }
+    return cells;
+  }
+
+  function acctTrafficCell(id, cls, traffic) {
+    var cell = document.createElement('td');
+    cell.id = id;
+    cell.className = 'num ' + cls;
+    if (traffic.stale) {
+      cell.classList.add('acct-traffic--stale');
+      cell.title = traffic.stale;
+    }
+    return cell;
   }
 
   // A configured account with no seat group carried nothing in the range,

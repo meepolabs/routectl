@@ -101,7 +101,7 @@
   }
 
   function errorCards(root) {
-    return root.querySelectorAll('.unavailable-msg, .incompatible-msg').length;
+    return root.querySelectorAll('.unavailable-msg, .incompatible-msg, .busy-msg').length;
   }
 
   var UNREACHABLE = 'the daemon cannot be reached';

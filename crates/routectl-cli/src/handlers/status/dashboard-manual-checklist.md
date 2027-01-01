@@ -27,15 +27,19 @@ has not verified the failure that matters most.
 - **A busy usage database** (`dash_30_transport.js`, `dash_40_render.js`):
   `page_browser_busy_tests.rs` (a short busy spell changes nothing on screen, a
   longer one marks the kept figures stale or stays in the loading form, one
-  that lasts past the limit shows its card and recovers, a new range or view
-  starts its own count, a 5 s round leaves an armed retry alone, and the real
-  route refusing reads while another holds the ledger).
+  that lasts past the limit puts its message over the kept figures and
+  recovers, a new range or view starts its own count, a 5 s round leaves an
+  armed retry alone, Refresh asks once and at once while the message is up
+  without putting off the page's own tries, and the real route refusing reads
+  while another holds the ledger).
 - **The words while a read is out or failed** (`dash_40_render.js`,
   `dash_60_tab_overview.js`, `dash_base.css`): `page_browser_stale_tests.rs`
   (kept usage figures say `Stale` once, readably, in their own head; nothing on
   Now or Traffic moves while one usage query fails and recovers; a picked scope
-  says `No data` only once its read has ended; the technical code of a failed
-  read keeps 4.5:1).
+  says `No data` only once its read has ended; the busy message is amber,
+  undimmed and between the head and the figures, and goes on a lost connection
+  or a change of view; greyed traffic cells on Accounts say since when; Models
+  keeps its fold; the technical code of a failed read keeps 4.5:1).
 - **The host-owned section boundary** (`dash_40_render.js`):
   `page_browser_host_tests.rs` (a section with no guard of its own gets the
   loading, unavailable, error and recovered states from `viewSection`).
@@ -211,9 +215,9 @@ banner, no retry signal -- silently mislabeled data.
   a source that had rendered keeps its last values, dimmed and marked stale
   (a source that never rendered shows its error card), the head of that
   section reads `Stale: last success at <HH:MM>` in place of its hint and
-  nothing moves (Accounts, which has no section for that query, only mutes
-  its traffic cells), the verdict line and favicon keep the
-  daemon's verdict (a ledger fault is not a routing fault), and
+  nothing moves (Accounts, which has no section for that query, mutes its
+  traffic cells, and their tooltip says the same), the verdict line and
+  favicon keep the daemon's verdict (a ledger fault is not a routing fault), and
   the data age stays visible rather than the last-good numbers reading as
   current.
 - Restore the ledger. Recovery returns to live cadence with no duplicate
@@ -425,8 +429,8 @@ banner, no retry signal -- silently mislabeled data.
   `Nothing needs attention now.`; the card's `Checks` row reads `All <n>
   checks passed`. No `Model problems` row shows while the Models badge is
   empty.
-- Opening the `Checks` row (`All <n> checks passed`, or `<n> checks passed`
-  beside findings) shows one closed line per kind (Providers,
+- Opening the `Checks` row (`All <n> checks passed`, or `<n> of <total>
+  checks passed` beside findings) shows one closed line per kind (Providers,
   Config, Logins, Prices, Output limits, ...) with its count. Opening Output
   limits shows every check's name on one left edge: a single check as its
   name, then its sentence beside it, no wider than a line of prose; a

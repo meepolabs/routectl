@@ -722,9 +722,11 @@ main { display: block; }
   padding: var(--sp-3) var(--sp-4);
   font-size: var(--fs-base);
 }
-/* A schema mismatch is a build/cache fault, not a broken daemon: it reads
-   as a neutral notice with a reload hint, never as a red failure. */
-.incompatible-msg {
+/* Neither is a broken daemon, so neither reads as a red failure: a schema
+   mismatch is a build/cache fault with a reload hint, and a busy usage
+   database is a wait. */
+.incompatible-msg,
+.busy-msg {
   color: var(--pill-warn-fg);
   background: var(--pill-warn-bg);
   border: 1px solid var(--pill-warn-fg);
@@ -739,11 +741,12 @@ main { display: block; }
 }
 /* Retained values after a failed refresh: still readable, visibly not current. */
 .section--stale { opacity: var(--stale-section-opacity); }
-/* The words that say so in the section's own head are themselves current, so
-   only what stands around them is dimmed. */
-.section--stale:has(.stale-note) { opacity: 1; }
-.section--stale:has(.stale-note) .ovsection:not(:has(.stale-note)),
-.section--stale .ovsection:has(.stale-note) > :not(.card-head),
+/* The words that say so in the section's own head, and the message under it,
+   are themselves current, so only what stands around them is dimmed. */
+.section--stale:has(.stale-note, .busy-msg) { opacity: 1; }
+.section--stale:has(.stale-note, .busy-msg) .ovsection:not(:has(.stale-note, .busy-msg)),
+.section--stale .ovsection:has(.stale-note, .busy-msg) > :not(.card-head, .busy-msg),
+.section--stale .ovsection:has(.busy-msg) > .card-head:not(:has(.stale-note)),
 .section--stale .card-head:has(.stale-note) > :not(.stale-note) { opacity: var(--stale-section-opacity); }
 /* Waiting on the answer for a selection the operator just changed. */
 .pane--pending { cursor: progress; }

@@ -786,6 +786,8 @@
 }
 .acct-table td.acct-traffic,
 .acct-table td.acct-cost { white-space: nowrap; }
+/* Holds the cell's hidden text, which would else widen a scrolling table. */
+.acct-table td.acct-traffic { position: relative; }
 .acct-traffic-note {
   display: inline-block;
   white-space: normal;

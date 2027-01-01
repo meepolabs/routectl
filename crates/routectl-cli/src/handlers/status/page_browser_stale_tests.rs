@@ -134,7 +134,11 @@ fn page_browser_a_stale_spell_moves_nothing() {
 fn page_browser_a_read_that_loses_its_figures_leaves_the_controls_in_place() {
     let out = stale_scenario("stale-past-the-figures", "traffic", DARK);
 
-    for state in ["busy", "unreachable", "malformed"] {
+    assert_eq!(
+        out["unreadable"]["card_ink"], out["red"],
+        "a failed read is red: {out:#}"
+    );
+    for state in ["unreadable", "unreachable", "malformed"] {
         for button in ["#usage-groupby-kmodel", "#usage-groupby-kprovider"] {
             assert_eq!(
                 out[state]["places"][button], out["before"]["places"][button],
@@ -145,6 +149,254 @@ fn page_browser_a_read_that_loses_its_figures_leaves_the_controls_in_place() {
     }
     let card = out["unreachable"]["card"].as_str().expect("a card");
     assert!(card.contains(" - last good read "), "{card}");
+}
+
+const BUSY_MESSAGE: &str = "The usage database is still busy; retrying";
+
+/// The busy message in `reading`, checked for what holds wherever it stands:
+/// one of it, amber, at full strength and 4.5:1 or more, under its head, with
+/// the code as its tooltip.
+fn busy_message<'a>(reading: &'a Value, label: &str) -> &'a str {
+    let message = &reading["message"];
+    assert_eq!(message["count"], 1, "{label}: {reading:#}");
+    assert_eq!(message["ink"], message["amber"], "{label}: {reading:#}");
+    assert!(ratio(&message["contrast"]) >= 4.5, "{label}: {reading:#}");
+    assert_eq!(message["opacity"], 1, "{label}: {reading:#}");
+    assert_eq!(message["under_head"], true, "{label}: {reading:#}");
+    assert_eq!(message["title"], "db_busy", "{label}: {reading:#}");
+    message["text"].as_str().expect("the message's words")
+}
+
+/// A database still busy past the limit puts one amber message between the
+/// section's head and its dimmed figures, in both themes. The head keeps its
+/// words, which are the only place the time is said, and nothing above the
+/// message moves; the figures are the same nodes, lower by the message, and
+/// come back up when it goes. A lost connection takes the message away and
+/// leaves the figures, and a busy database brings it back.
+///
+/// Mutation checks: paint `.busy-msg` in the error colors -> red; drop it from
+/// the `:has` rules -> red (the message is dimmed); keep the code in
+/// markSourceTransport -> red (the message stays over a lost connection); put
+/// the message before the head -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_a_busy_message_stands_over_the_kept_figures() {
+    for (view, scheme) in [
+        ("now", DARK),
+        ("now", LIGHT),
+        ("traffic", DARK),
+        ("traffic", LIGHT),
+    ] {
+        let name: &'static str = if view == "now" {
+            "stale-message-now"
+        } else {
+            "stale-message-traffic"
+        };
+        let out = stale_scenario(name, view, scheme);
+        let label = format!("{name} {scheme}");
+
+        for state in ["message", "again"] {
+            let shown = &out[state];
+            assert_eq!(busy_message(shown, &label), BUSY_MESSAGE, "{label}");
+            assert_eq!(shown["message"]["over_figures"], true, "{label}: {out:#}");
+            assert_eq!(shown["hint"], out["stale"]["hint"], "{label}: {out:#}");
+            assert_eq!(said(shown), 1, "{label}: {out:#}");
+            assert!(
+                shown["figure_opacity"]
+                    .as_array()
+                    .expect("opacities")
+                    .iter()
+                    .all(|o| (ratio(o) - 0.45).abs() < 0.001),
+                "{label}: {out:#}"
+            );
+        }
+        assert_eq!(out["unreachable"]["message"], Value::Null, "{label}");
+        assert_eq!(out["unreachable"]["card"], Value::Null, "{label}");
+        assert_eq!(out["unreachable"]["stale"], true, "{label}: {out:#}");
+        for state in ["stale", "message", "unreachable", "again", "after"] {
+            assert_eq!(out[state]["same_figures"], true, "{label}: {state}");
+        }
+        for state in ["stale", "unreachable", "after"] {
+            assert_eq!(
+                out[state]["places"], out["before"]["places"],
+                "{label}, {state}: {out:#}"
+            );
+        }
+        if view == "traffic" {
+            for button in ["#usage-groupby-kmodel", "#usage-groupby-kprovider"] {
+                assert_eq!(
+                    out["message"]["places"][button], out["before"]["places"][button],
+                    "{label}: {out:#}"
+                );
+            }
+        }
+    }
+}
+
+/// With no figures the same amber message stands alone under the head. It
+/// says when the last good read was if there has been one.
+///
+/// Mutation check: drop lastGoodReadText from busyMessage -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_a_busy_message_without_figures_says_the_last_good_read() {
+    for (name, view, scheme) in [
+        ("stale-message-alone-now", "now", DARK),
+        ("stale-message-alone-traffic", "traffic", LIGHT),
+    ] {
+        let out = stale_scenario(name, view, scheme);
+
+        assert_eq!(busy_message(&out["never_read"], name), BUSY_MESSAGE);
+        let after_a_read = busy_message(&out["read_before"], name);
+        assert!(
+            after_a_read.starts_with(&format!("{BUSY_MESSAGE} - last good read ")),
+            "{name}: {after_a_read}"
+        );
+        for state in ["never_read", "read_before"] {
+            let figures = out[state]["figure_opacity"].as_array().expect("figures");
+            assert!(figures.iter().all(Value::is_null), "{name}: {out:#}");
+        }
+    }
+}
+
+/// Leaving the view ends the busy reason: on return the kept figures are
+/// stale without the message, and a section with none is loading again.
+///
+/// Mutation check: drop the endBusyReason call in queryInputChanged -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_a_busy_message_does_not_outlive_its_view() {
+    let out = stale_scenario("stale-message-left", "traffic", DARK);
+    let (kept, none) = (&out["with_figures"], &out["without_figures"]);
+
+    assert_eq!(kept["message"], Value::Null, "{out:#}");
+    assert_eq!(kept["stale"], true, "{out:#}");
+    assert!(hint(kept).starts_with(STALE_WORDS), "{out:#}");
+    assert_eq!(none["message"], Value::Null, "{out:#}");
+    assert_eq!(none["loading"], true, "{out:#}");
+}
+
+fn traffic_rows(reading: &Value) -> &[Value] {
+    let rows = reading["rows"].as_array().expect("account rows");
+    assert!(!rows.is_empty(), "{reading:#}");
+    rows
+}
+
+/// Accounts keeps its traffic figures when their query fails, past the busy
+/// limit too, and each greyed cell's tooltip says since when they are kept;
+/// hidden text says it once a row. Nothing moves, a cost that leaves something
+/// out keeps its own tooltip inside the cell, and a good answer takes all of
+/// it away.
+///
+/// Mutation checks: drop the figures in setBusyOverFigures -> red; drop the
+/// cell's title, or its hidden text -> red; add the hidden text to both
+/// cells -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_greyed_account_traffic_says_since_when() {
+    let out = stale_scenario("stale-accounts", "accounts", DARK);
+    let before = traffic_rows(&out["before"]);
+
+    assert!(
+        before
+            .iter()
+            .any(|r| r["titles"].as_array().map(Vec::len) == Some(1))
+            && before
+                .iter()
+                .any(|r| r["titles"].as_array().map(Vec::len) == Some(2)),
+        "premise: an account with traffic and one without: {out:#}"
+    );
+    assert!(
+        before
+            .iter()
+            .any(|r| r["inner_titles"].as_array().is_some_and(|t| !t.is_empty())),
+        "premise: a cost that leaves something out: {out:#}"
+    );
+    for state in ["busy", "overloaded"] {
+        let rows = traffic_rows(&out[state]);
+        assert_eq!(rows.len(), before.len(), "{state}: {out:#}");
+        for (row, was) in rows.iter().zip(before) {
+            if state == "busy" {
+                assert_eq!(row["shown"], was["shown"], "{state}: {out:#}");
+            }
+            assert_eq!(row["box"], was["box"], "{state}: {out:#}");
+            assert_eq!(row["inner_titles"], was["inner_titles"], "{state}");
+            let titles = row["titles"].as_array().expect("titles");
+            for (title, greyed) in titles.iter().zip(row["greyed"].as_array().expect("marks")) {
+                assert_eq!(greyed, true, "{state}: {out:#}");
+                assert!(
+                    title.as_str().is_some_and(|t| t.starts_with(STALE_WORDS)),
+                    "{state}: {row:#}"
+                );
+            }
+            let hidden = row["hidden"].as_array().expect("hidden words");
+            assert_eq!(hidden.len(), 1, "{state}: once a row: {row:#}");
+            assert_eq!(
+                hidden[0].as_str().map(|h| h.trim_start_matches(" - ")),
+                titles[0].as_str(),
+                "{state}: {row:#}"
+            );
+        }
+        assert_eq!(out[state]["messages"], 0, "{state}: {out:#}");
+    }
+    for state in ["before", "after"] {
+        for row in traffic_rows(&out[state]) {
+            assert_eq!(row["hidden"], serde_json::json!([]), "{state}: {row:#}");
+            for title in row["titles"].as_array().expect("titles") {
+                assert_eq!(title, "", "{state}: {row:#}");
+            }
+        }
+    }
+}
+
+/// When nothing answers, Accounts' status line says since when, so the
+/// cells' hidden text does not say it again; their tooltips still do.
+///
+/// Mutation check: drop `isStaleSaid` from acctTrafficCells -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_an_outage_is_spoken_once_on_accounts() {
+    let out = stale_scenario("stale-accounts-outage", "accounts", DARK);
+
+    let line = out["status"].as_str().expect("the status line");
+    assert!(line.starts_with(STALE_WORDS), "{out:#}");
+    for row in traffic_rows(&out) {
+        assert_eq!(row["hidden"], serde_json::json!([]), "{row:#}");
+        assert!(
+            row["titles"][0]
+                .as_str()
+                .is_some_and(|t| t.starts_with(STALE_WORDS)),
+            "{row:#}"
+        );
+    }
+}
+
+/// Models keeps its unused models folded through a busy spell of any length,
+/// without a message.
+///
+/// Mutation check: drop the figures in setBusyOverFigures -> red (they unfold).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_a_busy_database_leaves_the_unused_models_folded() {
+    let out = browser::run_scenario(&browser::Scenario {
+        name: "stale-models",
+        hash: "models",
+        snippets: &[
+            "window.routectlModels = { fleet: true };",
+            include_str!("page_browser_models_driver.js"),
+            STALE_DRIVER,
+        ],
+        budget_ms: STALE_BUDGET_MS,
+    })
+    .result;
+
+    assert!(out["before"].is_string(), "{out:#}");
+    assert_eq!(out["busy"], out["before"], "{out:#}");
+    assert_eq!(out["messages"], 0, "{out:#}");
+    assert!(
+        out["query_answers"].as_u64().is_some_and(|n| n > 15),
+        "positive control: the read was busy past the limit: {out:#}"
+    );
 }
 
 /// When nothing answers, one line per view says since when: Now's status line,

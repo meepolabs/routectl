@@ -4,7 +4,8 @@
 // into busy ones and logs every QUERY with its page time. A mutation observer
 // keeps every distinct state the watched section was in, each with the number
 // of busy answers given by then, so a card that showed for one frame is seen
-// and a test can count answers instead of reading a clock.
+// and a test can count answers instead of reading a clock. `card` is the busy
+// message too, whether it stands alone or over kept figures.
 (function (d) {
   'use strict';
 
@@ -15,8 +16,10 @@
   var busyAnswers = 0;
   var busyDelayMs = 0;
   var goodDelayMs = 0;
+  var isOverloaded = false;
   var answers = 0;
   var queries = [];
+  var rounds = 0;
   var states = [];
   var heldRound = null;
   var watched = null;
@@ -34,14 +37,16 @@
 
   window.fetch = function (input, init) {
     if (!init || init.method !== 'QUERY') {
+      var isRound = new URL(String(input), location.href).pathname === '/status';
+      if (isRound) { rounds += 1; }
       return inner(input, init).then(function (resp) {
-        var isHeld = heldRound && new URL(String(input), location.href).pathname === '/status';
-        return isHeld ? heldRound(resp) : resp;
+        return (heldRound && isRound) ? heldRound(resp) : resp;
       });
     }
     var body = JSON.parse(init.body);
     queries.push({ window: body.window, bucketed: !!body.bucket, at: Date.now() });
     return inner(input, init).then(function (resp) {
+      if (isOverloaded) { return new Response('', { status: 503 }); }
       return resp.text().then(function (text) {
         answers += 1;
         if (busyLeft > 0) {
@@ -60,25 +65,26 @@
 
   function section() { return document.querySelector(SECTIONS[watched]); }
 
-  // The section's text without its head's hint, which says when the figures
-  // are stale and is not one of them.
+  // The section's text without its head's hint and the message over the
+  // figures, which speak about them and are none. Null when the section waits,
+  // or a card or the message stands in the place of its content.
   function figuresText(node) {
+    if (node.querySelector('.skeleton, .unavailable-msg, :scope > .busy-msg')) { return null; }
     var copy = node.cloneNode(true);
-    copy.querySelectorAll('.card-hint').forEach(function (hint) { hint.remove(); });
+    copy.querySelectorAll('.card-hint, .busy-msg').forEach(function (words) { words.remove(); });
     return copy.textContent;
   }
 
   function shown() {
     var node = section();
     if (!node || node.hidden) { return null; }
-    var card = node.querySelector('.unavailable-msg');
-    var isLoading = !!node.querySelector('.skeleton');
+    var card = node.querySelector('.unavailable-msg, .busy-msg');
     return {
       stale: node.classList.contains('section--stale'),
-      loading: isLoading,
+      loading: !!node.querySelector('.skeleton'),
       card: card ? card.textContent : null,
       card_title: card ? card.title : null,
-      figures: (card || isLoading) ? null : figuresText(node)
+      figures: figuresText(node)
     };
   }
 
@@ -108,6 +114,8 @@
     return !!now && now.figures !== null;
   }
 
+  function figuresCurrent() { return figuresShown() && !shown().stale; }
+
   function cardShown() {
     var now = shown();
     return !!now && now.card !== null;
@@ -120,7 +128,7 @@
       .then(function () {
         var target = answers + 1;
         return d.waitUntil('a good answer', function () {
-          return answers >= target && figuresShown() && !shown().stale;
+          return answers >= target && figuresCurrent();
         }, SPELL_LIMIT_MS);
       });
   }
@@ -173,7 +181,7 @@
         out.busy_states = states.slice();
         out.busy_queries = queries.slice(out.queries_before);
         busyLeft = 0;
-        return d.waitUntil('the figures to return', figuresShown, 60000);
+        return d.waitUntil('current figures', figuresCurrent, 60000);
       }).then(function () {
         watch(view);
         out.recovered = states.slice();
@@ -243,6 +251,165 @@
         out.states = states;
         return out;
       });
+    });
+  });
+
+  // ---- Refresh -------------------------------------------------------------
+
+  function refreshButton() { return document.getElementById('refresh'); }
+
+  // Click Refresh as soon as it can be clicked; resolves to the click's time.
+  function clickRefresh() {
+    return until('Refresh to be enabled', function () { return !refreshButton().disabled; })
+      .then(function () {
+        refreshButton().click();
+        return Date.now();
+      });
+  }
+
+  // d.waitUntil without its settling time, for a scenario that reads clocks.
+  function until(label, test) {
+    return new Promise(function (resolve, reject) {
+      var left = SPELL_LIMIT_MS;
+      (function poll() {
+        if (test()) { resolve(); return; }
+        if (left <= 0) { reject(new Error('waited for ' + label)); return; }
+        left -= 10;
+        setTimeout(poll, 10);
+      })();
+    });
+  }
+
+  function sentSince(count) { return queries.slice(count).map(function (q) { return q.at; }); }
+
+  // Busy from the start or once figures are drawn, up to the message. `out`
+  // takes the time of the busy answer that brought it, from which the page
+  // counts its own next try.
+  function busyUntilMessage(view, hasFigures, out) {
+    var opened = hasFigures ? openWithFigures(view) : Promise.resolve(watch(view));
+    return opened.then(function () {
+      busyLeft = Infinity;
+      return until('the message', cardShown);
+    }).then(function () { out.message_at = states[states.length - 1].at; });
+  }
+
+  // One click that finds the database free. The status round it starts lands
+  // after the answer.
+  function freeClick(name, view, hasFigures) {
+    d.scenario(name, function () {
+      var out = {};
+      var sent = 0;
+      var roundsBefore = 0;
+      return busyUntilMessage(view, hasFigures, out).then(function () {
+        return d.sleep(2000);
+      }).then(function () {
+        heldRound = function (resp) { return d.sleep(1000).then(function () { return resp; }); };
+        busyLeft = 0;
+        sent = queries.length;
+        roundsBefore = rounds;
+        return clickRefresh();
+      }).then(function (at) {
+        out.clicked_at = at;
+        return until('current figures', figuresCurrent);
+      }).then(function () {
+        out.current_at = Date.now();
+        out.card = shown().card;
+        return until('the round to land', function () { return !refreshButton().disabled; });
+      }).then(function () {
+        return d.sleep(500);
+      }).then(function () {
+        out.sent = sentSince(sent);
+        out.rounds = rounds - roundsBefore;
+        return out;
+      });
+    });
+  }
+
+  freeClick('busy-refresh-free-now', 'now', true);
+  freeClick('busy-refresh-free-traffic', 'traffic', true);
+  freeClick('busy-refresh-free-first-load', 'traffic', false);
+
+  // Three clicks that each find the database still busy, then no click until
+  // the page has asked twice more by itself.
+  d.scenario('busy-refresh-clicks', function () {
+    var out = { clicks: [] };
+    var sent = 0;
+    function click() {
+      return d.sleep(2000).then(clickRefresh).then(function (at) { out.clicks.push(at); });
+    }
+    return busyUntilMessage('traffic', true, out).then(function () {
+      sent = queries.length;
+      return click().then(click).then(click);
+    }).then(function () {
+      return until('two tries of its own', function () { return queries.length >= sent + 5; });
+    }).then(function () {
+      out.sent = sentSince(sent);
+      out.figures_kept = figuresShown();
+      return out;
+    });
+  });
+
+  // A click just before the page's own next try, whose read is still out when
+  // that try falls due, and two clicks more while it is.
+  d.scenario('busy-refresh-slow-read', function () {
+    var out = { clicks: [] };
+    var sent = 0;
+    function click() { return clickRefresh().then(function (at) { out.clicks.push(at); }); }
+    return busyUntilMessage('traffic', true, out).then(function () {
+      busyDelayMs = 4000;
+      sent = queries.length;
+      return d.sleep(out.message_at + 8500 - Date.now());
+    }).then(click).then(function () {
+      return d.sleep(500);
+    }).then(click).then(function () {
+      return d.sleep(1500);
+    }).then(click).then(function () {
+      out.answers_at_last_click = busyAnswers;
+      return until('the read to end', function () { return busyAnswers > out.answers_at_last_click; });
+    }).then(function () {
+      out.sent_while_out = sentSince(sent);
+      return until('a try of its own', function () { return queries.length >= sent + 2; });
+    }).then(function () {
+      out.sent = sentSince(sent);
+      return out;
+    });
+  });
+
+  // A click while the page is in its 1 s retries, before the message.
+  d.scenario('busy-refresh-armed', function () {
+    var out = {};
+    return openWithFigures('traffic').then(function () {
+      busyLeft = Infinity;
+      return until('the sixth busy answer', function () { return busyAnswers >= 6; });
+    }).then(clickRefresh).then(function (at) {
+      out.clicked_at = at;
+      out.card = shown().card;
+      var sent = queries.length;
+      return until('the next retries', function () { return queries.length >= sent + 2; })
+        .then(function () { out.sent = sentSince(sent - 1); });
+    }).then(function () { return out; });
+  });
+
+  // The same click when the read failed for another reason.
+  d.scenario('busy-refresh-overloaded', function () {
+    var out = {};
+    var sent = 0;
+    var roundsBefore = 0;
+    return openWithFigures('traffic').then(function () {
+      isOverloaded = true;
+      return until('stale figures', function () { return shown().stale; });
+    }).then(function () {
+      return d.sleep(500);
+    }).then(function () {
+      sent = queries.length;
+      roundsBefore = rounds;
+      return clickRefresh();
+    }).then(function () {
+      return d.sleep(2000);
+    }).then(function () {
+      out.sent = sentSince(sent);
+      out.rounds = rounds - roundsBefore;
+      return out;
     });
   });
 

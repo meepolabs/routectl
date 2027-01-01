@@ -95,6 +95,7 @@
   // badly the ledger aggregate is doing.
   var queryBackoffIndex = -1;      // -1 = follow the GET cadence; 0..n = index
   var queryTimer = null;
+  var queryDueAtMs = 0;            // when the ladder's armed try falls due
   var queryCtrl = null;            // in-flight controller, for single-flight
   var queryCtrlSource = null;      // the query source queryCtrl was issued for
   // The body key a 400/405 refused, PER QUERY SOURCE. Overview and Usage
@@ -116,8 +117,11 @@
   // BUSY_RETRY_MS, and every BUSY_STEADY_RETRY_MS after that, outside the
   // backoff ladder. BUSY_LIMIT_MS after the first busy answer the database is
   // a problem to show: one read may take 10 s (the server's budget), so by
-  // then more than one has held it. The count belongs to one selection:
-  // queryInputChanged and any other answer end it.
+  // then more than one has held it. From there the source is `isBusySource`,
+  // its reads follow the ladder, and Refresh asks at once (askBusyDatabase).
+  // The count belongs to one selection: queryInputChanged and any other answer
+  // end it.
+  var BUSY_CODE = 'db_busy';
   var BUSY_RETRY_MS = [150, 300, 600];
   var BUSY_STEADY_RETRY_MS = 1000;
   var BUSY_LIMIT_MS = 15000;
@@ -243,7 +247,10 @@
   // supersede a hung request -- exactly the case the ticket check exists
   // for -- so callers that must NOT supersede (the 5s nudge) check
   // queryInFlight() instead.
-  function queryRound() {
+  //
+  // `clickedAtMs` is set for a round the operator asked for (askBusyDatabase):
+  // when it fails, the page's own schedule goes on as it was.
+  function queryRound(clickedAtMs) {
     var body = queryBodyFor(activeTab);
     var source = querySourceFor(activeTab);
     queryBusyRetryArmed = false;
@@ -263,13 +270,24 @@
       } else {
         endBusyCount();
       }
-      scheduleNextQuery(applyQueryOutcome(source, out, key));
+      scheduleNextQuery(applyQueryOutcome(source, out, key), clickedAtMs);
       noteLedgerProviders(source, body);
     }).catch(function () {
       // A render throw must not wedge the QUERY loop; treat it as a failed
       // round and keep the GET loop untouched.
-      scheduleNextQuery(false);
+      scheduleNextQuery(false, clickedAtMs);
     });
+  }
+
+  // The operator's Refresh while the active view says the database is busy:
+  // ask now rather than at the ladder's next step. A read already out, or a
+  // short retry about to send one, is left to answer. The ladder's own try is
+  // disarmed meanwhile, so that it cannot abort this read.
+  function askBusyDatabase() {
+    var source = querySourceFor(activeTab);
+    if (!source || !isBusySource(SOURCES[source]) || queryInFlight()) { return; }
+    clearTimeout(queryTimer);
+    queryRound(Date.now());
   }
 
   // An armed busy retry counts as in flight: it is the same selection's
@@ -286,7 +304,7 @@
   }
 
   function isBusyAnswer(out) {
-    return out.kind === 'ok' && !!out.json && out.json.unavailable === 'db_busy';
+    return out.kind === 'ok' && !!out.json && out.json.unavailable === BUSY_CODE;
   }
 
   function endBusyCount() {
@@ -357,19 +375,33 @@
     var rec = SOURCES[source];
     // A retryable data-source failure that arrived over a 200. A malformed
     // payload is NOT one: the source answered, so it earns no backoff.
-    return !(rec.state === 'unavailable' && QUERY_RETRY_CODES[rec.code]);
+    return !(isBusySource(rec) || (rec.state === 'unavailable' && QUERY_RETRY_CODES[rec.code]));
   }
 
-  function scheduleNextQuery(ok) {
+  function scheduleNextQuery(ok, clickedAtMs) {
     clearTimeout(queryTimer);
     if (terminal || !queryBodyFor(activeTab)) { return; }
+    if (!ok && clickedAtMs) { resumeQueryLadder(clickedAtMs); return; }
     queryBackoffIndex = ok ? -1 : Math.min(queryBackoffIndex + 1, BACKOFF_STEPS_MS.length - 1);
     // A healthy QUERY rides the GET cadence -- runRound nudges it once per
     // 5s round -- so it arms NO timer of its own here; a second timer would
     // double-fire it against that nudge. A failing one owns its own clock
     // and backs off on it, without ever touching the GET schedule.
     if (queryBackoffIndex < 0) { return; }
-    queryTimer = setTimeout(queryRound, BACKOFF_STEPS_MS[queryBackoffIndex]);
+    armQueryLadder(Date.now() + BACKOFF_STEPS_MS[queryBackoffIndex]);
+  }
+
+  function armQueryLadder(dueAtMs) {
+    queryDueAtMs = dueAtMs;
+    queryTimer = setTimeout(queryRound, Math.max(0, dueAtMs - Date.now()));
+  }
+
+  // A read the operator asked for failed. The ladder keeps its step and its
+  // due time; a try that fell due while that read was out comes one step
+  // after the click.
+  function resumeQueryLadder(clickedAtMs) {
+    var isStillDue = queryDueAtMs > Date.now();
+    armQueryLadder(isStillDue ? queryDueAtMs : clickedAtMs + BACKOFF_STEPS_MS[queryBackoffIndex]);
   }
 
   // The aggregate failed on transport. A healthy QUERY is only re-requested
@@ -430,6 +462,7 @@
   // request, so a failed refresh of it reads as stale, not as a first failure.
   function queryInputChanged() {
     endBusyCount();
+    QUERY_SOURCES.forEach(endBusyReason);
     var body = queryBodyFor(activeTab);
     if (!body) {
       clearTimeout(queryTimer);
@@ -500,8 +533,11 @@
   // Refresh). Shares the single-in-flight / terminal gate; the Refresh
   // button is additionally disabled during backoff (see syncRefreshBtn), so
   // a manual click is an edge trigger with no queue and no backoff reset.
+  // A usage read that failed waits for its own next try, save one the page
+  // says is waiting on a busy database: that is asked again beside the round.
   function kickRefresh() {
     if (terminal || running) { return; }
+    askBusyDatabase();
     clearTimeout(timer);
     tick();
   }
