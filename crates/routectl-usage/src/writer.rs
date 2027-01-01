@@ -381,7 +381,15 @@ impl UsageWriter {
     /// The drain finishes only once every producer handle is dropped too: a
     /// [`UsageHandle`] still alive keeps the channel open, and the drain then
     /// waits out its deadline and reports [`ShutdownOutcome::TimedOut`].
-    pub fn shutdown(mut self) -> ShutdownOutcome {
+    pub fn shutdown(self) -> ShutdownOutcome {
+        self.shutdown_with(std::sync::mpsc::Receiver::recv_timeout)
+    }
+
+    /// [`Self::shutdown`], with `wait` as the wait for the drain's end.
+    fn shutdown_with(
+        mut self,
+        wait: impl Fn(&std::sync::mpsc::Receiver<()>, Duration) -> Result<(), RecvTimeoutError>,
+    ) -> ShutdownOutcome {
         self.sender.take();
         // A degraded writer (no thread) has nothing to drain or join.
         let Some(done) = self.done.take() else {
@@ -389,7 +397,7 @@ impl UsageWriter {
         };
         let persisted_before = self.counters.persisted();
 
-        match done.recv_timeout(self.drain_deadline) {
+        match wait(&done, self.drain_deadline) {
             Ok(()) => {
                 self.join_once();
                 tracing::info!(
@@ -2288,27 +2296,85 @@ mod tests {
         assert_eq!(row_count(&path), n as i64);
     }
 
+    /// What `call` returns. It runs on a thread of its own, so that one that
+    /// waits for good fails the test instead of hanging it.
+    fn returned_by<T: Send + 'static>(call: impl FnOnce() -> T + Send + 'static) -> T {
+        let (returns, returned) = std::sync::mpsc::channel();
+        std::thread::spawn(move || returns.send(call()));
+        returned
+            .recv_timeout(WRITER_HANG_LIMIT)
+            .expect("the call returns and does not block")
+    }
+
     #[tokio::test]
     async fn drop_without_shutdown_is_non_blocking() {
-        // Arrange: a live writer with rows queued behind it.
+        // Arrange: a writer with rows queued behind it that stands still until
+        // the test ends, and whose drain has no deadline to give up at.
         let (_dir, path) = temp_path();
-        let (handle, writer) = UsageWriter::start(path, CHANNEL_CAPACITY, 0);
+        let (_lets_go, stands_still) = std::sync::mpsc::channel::<()>();
+        let opened = db::open(&path);
+        let open = move || {
+            let _ = stands_still.recv();
+            opened
+        };
+        let (handle, writer) = UsageWriter::spawn(open, CHANNEL_CAPACITY, 0);
+        let writer = writer.with_drain_deadline(Duration::MAX);
         for i in 0..100 {
             handle.try_send(record(&format!("drop-{i}")));
         }
 
-        // Act: drop the writer instead of calling shutdown. Drop must
-        // signal-and-detach, never run the 5s drain.
-        let start = std::time::Instant::now();
-        drop(writer);
-        let elapsed = start.elapsed();
+        // Act: drop the writer on a runtime instead of calling shutdown. Drop
+        // must signal-and-detach, never drain or join: either would wait for
+        // the writer for good.
+        let runtime = tokio::runtime::Handle::current();
+        returned_by(move || runtime.block_on(async move { drop(writer) }));
 
-        // Assert: returns effectively instantly (well under the 5s drain
-        // deadline); at-most-once durability means queued rows may be lost.
-        assert!(
-            elapsed < Duration::from_millis(500),
-            "Drop blocked: took {elapsed:?}"
-        );
+        // Assert: every row was still queued; at-most-once durability means
+        // they may be lost.
+        assert_eq!(handle.counters().enqueued(), 100);
+        assert_eq!(handle.counters().persisted(), 0);
+    }
+
+    /// A writer as the daemon starts it. It goes on until the handle is dropped.
+    fn running_writer() -> (TempDir, UsageHandle, UsageWriter) {
+        let (dir, path) = temp_path();
+        let (handle, writer) = UsageWriter::start_opened(db::open(&path), CHANNEL_CAPACITY, 0);
+        (dir, handle, writer)
+    }
+
+    #[test]
+    fn shutdown_waits_once_for_five_seconds_and_leaves_a_writer_that_goes_on() {
+        // Arrange
+        let (_dir, _handle, writer) = running_writer();
+        let (asks, asked) = std::sync::mpsc::channel();
+
+        // Act: every wait ends at once, as if its limit had passed.
+        let outcome = returned_by(move || {
+            writer.shutdown_with(|_, limit| {
+                let _ = asks.send(limit);
+                Err(RecvTimeoutError::Timeout)
+            })
+        });
+
+        // Assert
+        let limits: Vec<Duration> = asked.iter().collect();
+        assert_eq!(limits, [Duration::from_secs(5)]);
+        let queue = QueueAtDeadline::Empty;
+        assert_eq!(outcome, ShutdownOutcome::TimedOut { queue });
+    }
+
+    #[test]
+    fn shutdown_ends_at_its_deadline_while_the_writer_goes_on() {
+        // Arrange
+        let (_dir, _handle, writer) = running_writer();
+        let writer = writer.with_drain_deadline(Duration::ZERO);
+
+        // Act
+        let outcome = returned_by(move || writer.shutdown());
+
+        // Assert
+        let queue = QueueAtDeadline::Empty;
+        assert_eq!(outcome, ShutdownOutcome::TimedOut { queue });
     }
 
     #[test]
@@ -2336,15 +2402,16 @@ mod tests {
         drop(rx);
         let counters = Arc::new(UsageCounters::default());
         let (handle, writer) = UsageWriter::degraded(tx, counters);
+        let writer = writer.with_drain_deadline(Duration::MAX);
 
         // Act: try_send accepts-and-drops (channel closed, not full);
-        // shutdown returns immediately with no thread to join.
+        // shutdown has no thread to join and no drain to wait for, which
+        // would never reach its deadline.
         handle.try_send(record("degraded"));
-        let start = std::time::Instant::now();
-        writer.shutdown();
+        let outcome = returned_by(move || writer.shutdown());
 
         // Assert
-        assert!(start.elapsed() < Duration::from_millis(100));
+        assert_eq!(outcome, ShutdownOutcome::Drained);
         assert_eq!(handle.counters().dropped_closed(), 1);
         assert_eq!(handle.counters().dropped_full(), 0);
     }
@@ -2529,22 +2596,21 @@ mod tests {
         let counters = Arc::new(UsageCounters::default());
         let handle = UsageHandle::new(tx, Arc::clone(&counters));
 
-        // Act: send well past capacity, timing the loop to prove the enqueue
-        // never blocks.
+        // Act: send well past capacity on a runtime. An enqueue that waited for
+        // a free slot would wait for good.
         let sends = 50usize;
-        let start = std::time::Instant::now();
-        for i in 0..sends {
-            handle
-                .try_send_capability_event_in_generation(capability_event(&format!("cap-{i}")), 1);
-        }
-        let elapsed = start.elapsed();
+        let runtime = tokio::runtime::Handle::current();
+        returned_by(move || {
+            runtime.block_on(async move {
+                for i in 0..sends {
+                    let event = capability_event(&format!("cap-{i}"));
+                    handle.try_send_capability_event_in_generation(event, 1);
+                }
+            });
+        });
 
-        // Assert: no blocking; exact split of enqueued (capacity) vs overflow
-        // drops (the rest), tracked on the capability-event counters.
-        assert!(
-            elapsed < Duration::from_millis(100),
-            "capability-event send loop blocked: took {elapsed:?} for {sends} sends"
-        );
+        // Assert: exact split of enqueued (capacity) vs overflow drops (the
+        // rest), tracked on the capability-event counters.
         assert_eq!(counters.capability_events_enqueued(), capacity as u64);
         assert_eq!(
             counters.capability_events_dropped_full(),

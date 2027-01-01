@@ -297,7 +297,7 @@ where
                     return Ok((guard, fresh, report));
                 }
                 Err(e) if e.kind() == ErrorKind::WouldBlock => {
-                    #[cfg(test)]
+                    #[cfg(any(test, feature = "test-utils"))]
                     held_lock::note(&path);
                     on_locked();
                 }
@@ -487,7 +487,7 @@ fn open_lock_file(lock_path: &Path) -> std::io::Result<std::fs::File> {
 }
 
 /// Test seam: the attempts at the lock of one file that found it held.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-utils"))]
 pub mod held_lock {
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
@@ -500,6 +500,7 @@ pub mod held_lock {
         *attempts.entry(path.to_path_buf()).or_default() += 1;
     }
 
+    /// How many tries of the lock of `path` have found it held.
     pub fn attempts(path: &Path) -> u32 {
         let attempts = ATTEMPTS.lock().unwrap_or_else(PoisonError::into_inner);
         attempts.get(path).copied().unwrap_or_default()

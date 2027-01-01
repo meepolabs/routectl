@@ -386,11 +386,27 @@ async fn a_store_that_becomes_unreadable_ends_the_wait_of_a_renewed_token() {
     assert_eq!(rig.flow.post_count(), 1);
 }
 
+/// Tells how often the lock of this file had been tried when it is dropped.
+struct TriesWhenDropped(PathBuf, std::sync::mpsc::Sender<u32>);
+
+impl Drop for TriesWhenDropped {
+    fn drop(&mut self) {
+        let _ = self.1.send(file_io::held_lock::attempts(&self.0));
+    }
+}
+
 /// The runtime ends while a renewed token waits, in its first attempt and
 /// after the first one gave up: it waits for the attempt and no further.
 #[test]
 fn the_end_of_the_runtime_waits_for_one_attempt_at_most() {
-    for waited in [LIMIT / 2, LIMIT + LIMIT / 10, LONG] {
+    /// The most tries an attempt of [`LIMIT`] has time for: one at its start
+    /// and one after each pause. A pause lasts 20 ms or what is left of the
+    /// attempt, so five of them use up its 100 ms, and the try after the fifth
+    /// is the last. A slow machine makes it fewer.
+    const TRIES: u32 = 1 + 100 / 20;
+    /// How long a runtime that does not end is waited for.
+    const HANG: Duration = Duration::from_mins(1);
+    for tried in [1, TRIES + 1, 3 * TRIES + 1] {
         // Arrange
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -398,19 +414,41 @@ fn the_end_of_the_runtime_waits_for_one_attempt_at_most() {
             .build()
             .unwrap();
         let rig = runtime.block_on(Rig::new(UNSENDABLE));
-        let _held = release_too_late(rig.hold());
+        let _held = rig.hold();
+        let tries = || file_io::held_lock::attempts(&rig.path);
         runtime.block_on(async {
-            let _ = tokio::time::timeout(waited, rig.token()).await;
+            let has_tried = async {
+                while tries() < tried {
+                    tokio::task::yield_now().await;
+                }
+            };
+            tokio::select! {
+                _ = rig.token() => panic!("premise: the token waits"),
+                waits = tokio::time::timeout(HANG, has_tried) => waits.unwrap(),
+            }
         });
         let before = rig.on_disk();
+        let (tells, tries_at_the_end) = std::sync::mpsc::channel();
+        let ends_with_the_runtime = TriesWhenDropped(rig.path.clone(), tells);
+        runtime.spawn(async move {
+            let _ends_with_the_runtime = ends_with_the_runtime;
+            std::future::pending::<()>().await;
+        });
 
         // Act
-        let started = Instant::now();
-        drop(runtime);
+        let (ends, ended) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drop(runtime);
+            let _ = ends.send(());
+        });
+        let has_ended = ended.recv_timeout(HANG).is_ok();
 
         // Assert
-        let took = started.elapsed();
-        assert!(took < LIMIT * 5, "after {waited:?}: {took:?}");
+        assert!(has_ended, "after {tried} tries: it waits for the lock");
+        // The attempt that runs ends, and a worker can begin one more before
+        // it sees the end.
+        let further = tries() - tries_at_the_end.recv().unwrap();
+        assert!(further <= 2 * TRIES, "after {tried} tries: {further}");
         assert_eq!(rig.flow.post_count(), 1, "premise: a token waited");
         assert!(before == rig.on_disk());
     }

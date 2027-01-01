@@ -1410,11 +1410,29 @@ mod tests {
         let proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let proxy_addr = proxy_listener.local_addr().unwrap();
         let (_shutdown_tx, shutdown_rx) = watch::channel(());
-        tokio::spawn(run_listener(proxy_listener, acceptor, ctx, shutdown_rx));
+        tokio::spawn(run_listener(
+            proxy_listener,
+            acceptor,
+            Arc::clone(&ctx),
+            shutdown_rx,
+        ));
+        let holders_before_the_accept = Arc::strong_count(&ctx);
 
         let mut stalled = TcpStream::connect(proxy_addr).await.unwrap();
         stalled.write_all(b"CONNECT api.anthropic").await.unwrap();
         // Never send the CRLFCRLF terminator.
+
+        // The paused clock jumps to the next timer whenever the runtime is
+        // idle, also past a connection not accepted yet. A task that yields
+        // keeps it from being idle until the connection holds the context.
+        let waiting_since = std::time::Instant::now();
+        while Arc::strong_count(&ctx) == holders_before_the_accept {
+            assert!(
+                waiting_since.elapsed() < Duration::from_mins(1),
+                "the listener never accepted the connection"
+            );
+            tokio::task::yield_now().await;
+        }
 
         let mut buf = [0u8; 1];
         let n = tokio::time::timeout(Duration::from_secs(30), stalled.read(&mut buf))

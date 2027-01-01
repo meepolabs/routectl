@@ -72,6 +72,8 @@ pub use types::{
 #[doc(hidden)]
 pub mod testing {
     #[cfg(any(test, feature = "test-utils"))]
+    pub use super::file_io::held_lock;
+    #[cfg(any(test, feature = "test-utils"))]
     pub use super::network_fence::{fence, refused_hosts};
     pub use super::providers::testing::*;
     #[cfg(any(test, feature = "test-utils"))]

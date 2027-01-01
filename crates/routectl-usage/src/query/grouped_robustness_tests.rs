@@ -62,13 +62,13 @@ fn seed_bulk(db: &UsageDb, count: i64) {
 #[test]
 fn a_panicking_price_closure_still_detaches_the_progress_handler() {
     // Arrange: a ledger big enough that a full scan runs past a progress
-    // callback interval, plus a deadline the price closure outlasts before it
-    // panics, so the handler left behind would hold an EXPIRED deadline. The
-    // panicking query is windowed down to a single row, so its own statement
-    // finishes inside one interval and the handler never gets to fire on it.
+    // callback interval, plus a limit the price closure ends before it panics,
+    // so the handler left behind would hold a limit that stops every
+    // statement. The panicking query is windowed down to a single row.
     let (_dir, mut db) = open_db();
     seed_bulk(&db, 4000);
-    let deadline = Instant::now() + Duration::from_millis(200);
+    let limit = ReadLimit::from(no_deadline());
+    let cancel = limit.cancel.clone();
     let one_row = QuerySpec {
         from_ms: 100,
         to_ms: 101,
@@ -80,19 +80,17 @@ fn a_panicking_price_closure_still_detaches_the_progress_handler() {
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
     let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let outlast_then_panic = |_row: &AggRow| -> RowCost {
-            while Instant::now() <= deadline {
-                std::thread::sleep(Duration::from_millis(5));
-            }
+        let end_the_limit_then_panic = |_row: &AggRow| -> RowCost {
+            cancel.cancel();
             panic!("pricing blew up")
         };
-        query(&mut db, &one_row, outlast_then_panic, deadline)
+        query(&mut db, &one_row, end_the_limit_then_panic, limit)
     }));
     std::panic::set_hook(hook);
 
     // Assert: the connection is left clean, so a following full scan by a
     // caller that installs NO handler of its own still completes. A retained
-    // expired handler would interrupt it -- `query` itself cannot show this,
+    // handler would interrupt it -- `query` itself cannot show this,
     // since it overwrites the stale handler with its own on entry.
     assert!(panicked.is_err(), "expected the price panic to propagate");
     let scanned = crate::query::aggregate(&db, 0, 10_000).expect("aggregate after the panic");

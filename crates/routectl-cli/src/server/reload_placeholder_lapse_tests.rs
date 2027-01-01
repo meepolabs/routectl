@@ -10,8 +10,10 @@ use crate::server::router_build::test_build_options;
 use crate::server::seat_driver::{RefreshJob, SeatJob as _, managed_seats, sweep};
 use routectl_auth::oauth::testing::{ScriptedRefresh, ScriptedRefreshFlow};
 use routectl_router::runtime_state::UnusableCause;
+use std::sync::OnceLock;
 use std::sync::atomic::AtomicU64;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
 
 const KEY_ENV: &str = "ROUTECTL_PLACEHOLDER_LAPSE_TEST_KEY";
 
@@ -854,17 +856,48 @@ enum Builds {
     Reload,
 }
 
+/// Notes how often the lock of `creds` had been tried when the first attempt
+/// to save ended. The store logs that before it begins the second one.
+struct FirstAttempt {
+    creds: PathBuf,
+    tries: Arc<OnceLock<u32>>,
+}
+
+impl<S: tracing::Subscriber> Layer<S> for FirstAttempt {
+    fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+        event.record(
+            &mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
+                let has_ended =
+                    format!("{value:?}").starts_with("renewed login is waiting to be saved");
+                if field.name() == "message" && has_ended {
+                    let tries = routectl_auth::oauth::testing::held_lock::attempts(&self.creds);
+                    let _ = self.tries.set(tries);
+                }
+            },
+        );
+    }
+}
+
 /// Another process keeps the credentials file locked for longer than two
 /// attempts to save. The build gives the login up after one, and the reload
 /// that follows the save brings it back.
 #[tokio::test]
 #[serial_test::serial]
 async fn a_build_waits_one_attempt_for_a_login_that_cannot_be_saved() {
-    const ATTEMPT: Duration = Duration::from_millis(400);
+    const ATTEMPT: Duration = Duration::from_millis(200);
+    /// The most tries one [`ATTEMPT`] has time for: one at its start and one
+    /// after each pause. A pause lasts 20 ms or what is left of the attempt,
+    /// so ten of them use up its 200 ms, and the try after the tenth is the
+    /// last. A slow machine makes it fewer.
+    const TRIES: u32 = 1 + 200 / 20;
+    /// A build that waited for an attempt of this length would never end.
+    const ENDLESS: Duration = Duration::from_hours(1);
+    /// How long a build that hangs goes on.
+    const HANG: Duration = Duration::from_mins(1);
     for builds in [Builds::Start, Builds::Reload] {
-        for left in [0, 8] {
+        for (left, next_attempts) in [(0, ATTEMPT), (0, ENDLESS), (8, ATTEMPT), (8, ENDLESS)] {
             // Arrange
-            let case = format!("{builds:?}, {left} s left");
+            let case = format!("{builds:?}, {left} s left, then {next_attempts:?}");
             let dir = tempfile::tempdir().unwrap();
             let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", dir.path());
             let creds = dir.path().join("routectl").join("credentials.json");
@@ -892,29 +925,52 @@ async fn a_build_waits_one_attempt_for_a_login_that_cannot_be_saved() {
                 let (creds, oauth, dir) = (creds.clone(), oauth.clone(), dir.path());
                 async move { Rig::over(dir, &text, creds, oauth, secrets).await }
             };
-            let expires_soon = || rewrite_login(&creds, "anthropic#a", "tok-a", now + left);
+            // Counted from here, so the setup before it uses up none of it.
+            let expires_soon = || {
+                let expires_at = routectl_auth::oauth::unix_now() + left;
+                rewrite_login(&creds, "anthropic#a", "tok-a", expires_at);
+            };
+            let tries = Arc::new(OnceLock::new());
+            let first_attempt = FirstAttempt {
+                creds: creds.clone(),
+                tries: tries.clone(),
+            };
+            // A capture first, so that no other test can turn the line off.
+            routectl_testkit::capture_events(|| {});
+            let _log = tracing::subscriber::set_default(
+                tracing_subscriber::registry().with(first_attempt),
+            );
+            // The runtime has one thread, and the token call and the start of
+            // the first attempt are one step on it.
+            let after_the_first_attempt_began = async {
+                while flow.post_count() == 0 {
+                    tokio::task::yield_now().await;
+                }
+                oauth.set_lock_wait_for_tests(next_attempts);
+            };
 
             // Act
-            let (rig, took) = match builds {
+            let rig = match builds {
                 Builds::Start => {
                     expires_soon();
                     oauth.reload_from_disk().await.expect("reload");
                     lock.lock().expect("lock");
-                    let started = Instant::now();
-                    {
-                        let built = tokio::time::timeout(ATTEMPT * 5, rig(&oauth)).await;
-                        (built.expect("the start goes on"), started.elapsed())
-                    }
+                    let build =
+                        async { tokio::join!(rig(&oauth), after_the_first_attempt_began).0 };
+                    let built = tokio::time::timeout(HANG, build).await;
+                    built.unwrap_or_else(|_| panic!("{case}: the start goes on"))
                 }
                 Builds::Reload => {
                     let rig = rig(&oauth).await;
                     expires_soon();
                     store_codex_login(&creds, "codex#new", now, None);
                     lock.lock().expect("lock");
-                    let started = Instant::now();
-                    let reload = tokio::time::timeout(ATTEMPT * 5, rig.reload_credentials());
-                    reload.await.expect("the reload goes on");
-                    (rig, started.elapsed())
+                    let reload = async {
+                        tokio::join!(rig.reload_credentials(), after_the_first_attempt_began)
+                    };
+                    let reloaded = tokio::time::timeout(HANG, reload).await;
+                    assert!(reloaded.is_ok(), "{case}: the reload goes on");
+                    rig
                 }
             };
             let without_it = rig.seat("claude#seat_a");
@@ -926,7 +982,11 @@ async fn a_build_waits_one_attempt_for_a_login_that_cannot_be_saved() {
             rig.reload_credentials().await;
 
             // Assert
-            assert!(took < ATTEMPT + ATTEMPT / 2, "{case}: {took:?}");
+            let tries = tries.get().copied();
+            assert!(
+                tries.is_some_and(|tries| (1..=TRIES).contains(&tries)),
+                "{case}: the first attempt made {tries:?} tries"
+            );
             assert_eq!(
                 without_it,
                 (Some(UnusableCause::Unreadable), false),
