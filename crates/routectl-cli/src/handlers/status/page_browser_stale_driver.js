@@ -64,42 +64,6 @@
     document.getElementById('pane-' + view).getAnimations().forEach(function (a) { a.finish(); });
   }
 
-  function shownOpacity(node) {
-    var shown = 1;
-    for (var n = node; n; n = n.parentElement) { shown *= parseFloat(getComputedStyle(n).opacity); }
-    return shown;
-  }
-
-  var canvas = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
-
-  function luminance() {
-    var px = canvas.getImageData(0, 0, 1, 1).data;
-    var part = [px[0], px[1], px[2]].map(function (n) {
-      var c = n / 255;
-      return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
-    });
-    return 0.2126 * part[0] + 0.7152 * part[1] + 0.0722 * part[2] + 0.05;
-  }
-
-  function paint(color, alpha) {
-    canvas.globalAlpha = alpha;
-    canvas.fillStyle = color;
-    canvas.fillRect(0, 0, 1, 1);
-  }
-
-  // The WCAG contrast of `node`'s text as drawn: its color over every
-  // background under it, each with the opacity it is shown at.
-  function drawnContrast(node) {
-    var chain = [];
-    for (var n = node; n; n = n.parentElement) { chain.unshift(n); }
-    paint('#fff', 1);
-    chain.forEach(function (n) { paint(getComputedStyle(n).backgroundColor, shownOpacity(n)); });
-    var behind = luminance();
-    paint(getComputedStyle(node).color, shownOpacity(node));
-    var text = luminance();
-    return Math.max(text, behind) / Math.min(text, behind);
-  }
-
   function places(view) {
     var out = {};
     PARTS[view].placed.forEach(function (sel) {
@@ -141,8 +105,8 @@
       count: document.querySelectorAll('.busy-msg').length,
       ink: inkOf(node),
       amber: inkAs('--pill-warn-fg', '--pill-warn-bg'),
-      contrast: drawnContrast(node),
-      opacity: shownOpacity(node),
+      contrast: d.drawnContrast(node),
+      opacity: d.shownOpacity(node),
       under_head: box.top >= head.bottom,
       over_figures: under ? box.bottom <= under.getBoundingClientRect().top : null
     };
@@ -157,7 +121,7 @@
     return {
       said: document.getElementById('pane-' + view).textContent.match(/Stale: last success at \d\d:\d\d/g) || [],
       hint: hint ? hint.textContent : null,
-      hint_contrast: hint ? drawnContrast(hint) : null,
+      hint_contrast: hint ? d.drawnContrast(hint) : null,
       hint_hidden: !!hint && !!hint.closest('[hidden], [aria-hidden="true"]'),
       status: textOf('#status-' + view),
       card: textOf(parts.section + ' .unavailable-msg'),
@@ -165,7 +129,7 @@
       message: messageSeen(section, parts.figures[0]),
       stale: section.classList.contains('section--stale'),
       figure_opacity: parts.figures.map(function (sel) {
-        return query(sel) ? shownOpacity(query(sel)) : null;
+        return query(sel) ? d.shownOpacity(query(sel)) : null;
       }),
       places: places(view)
     };
@@ -541,7 +505,7 @@
         endPaneEntrance('doctor');
         return Array.prototype.map.call(lines(), function (line) {
           return { text: line.textContent, in_card: !!line.closest('#doctor-report'),
-            contrast: drawnContrast(line) };
+            contrast: d.drawnContrast(line) };
         });
       });
   });

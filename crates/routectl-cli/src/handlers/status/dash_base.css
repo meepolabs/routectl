@@ -145,6 +145,10 @@
   --fg: #eef1f4;
   --muted: #b4bdc6;
   --faint: #8895a1;
+  /* The text and border of a blocked control on --surface. Colors, not an
+     opacity: one would fade the focus ring the control can still hold. */
+  --blocked-fg: color-mix(in srgb, var(--muted) 45%, var(--surface));
+  --blocked-border: color-mix(in srgb, var(--border) 45%, var(--surface));
 
   /* One accent (blue) plus ONE non-semantic second data hue (violet) for
      two-series charts. Nothing else earns a hue unless it is a state. */
@@ -222,6 +226,8 @@
     /* At least 4.5:1 on --bg, --surface and --surface-2, and on
        --accent-soft over each (a selected provider card). */
     --faint: #5f6974;
+    --blocked-fg: color-mix(in srgb, var(--muted) 45%, var(--surface));
+    --blocked-border: color-mix(in srgb, var(--border) 45%, var(--surface));
 
     --accent: oklch(0.55 0.14 248);
     --accent-soft: rgba(40, 100, 200, 0.07);
@@ -500,7 +506,13 @@ body {
 }
 .refresh:hover { background: var(--hover); color: var(--fg); }
 .refresh:focus-visible { outline: 2px solid var(--accent); outline-offset: calc(-1 * var(--sp-half)); }
-.refresh[aria-disabled="true"] { opacity: 0.45; cursor: default; }
+/* After the hover rule and as specific, so a pointer changes nothing. */
+.refresh[aria-disabled="true"] {
+  border-color: var(--blocked-border);
+  background: var(--surface);
+  color: var(--blocked-fg);
+  cursor: default;
+}
 
 /* ---- the tabs row: six tabs, then the view controls ----
    One line at every width: the tabs on the left, the controls at the right

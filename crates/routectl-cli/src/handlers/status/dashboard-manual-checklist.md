@@ -36,8 +36,10 @@ has not verified the failure that matters most.
   `dash_40_render.js`, `dash_90_chrome.js`): `page_browser_reads_tests.rs` (a
   system clock set back puts off no wait, a late answer for an earlier
   provider, grouping or range changes nothing, a failing status request hides
-  the busy message once and a good one brings it back, and Refresh stays
-  dimmed and keeps the keyboard focus until the read it asked for has ended).
+  the busy message over kept figures once and a good one brings it back, the
+  message without figures stays through both, and Refresh stays dimmed and
+  keeps the keyboard focus, its ring undimmed, until the read it asked for has
+  ended).
 - **The words while a read is out or failed** (`dash_40_render.js`,
   `dash_60_tab_overview.js`, `dash_base.css`): `page_browser_stale_tests.rs`
   (kept usage figures say `Stale` once, readably, in their own head; nothing on

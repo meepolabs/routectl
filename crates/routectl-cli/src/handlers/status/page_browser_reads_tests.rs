@@ -14,13 +14,34 @@ const READS_DRIVER: &str = include_str!("page_browser_reads_driver.js");
 const READS_BUDGET_MS: u64 = 500_000;
 
 fn reads_scenario(name: &'static str, hash: &'static str) -> Value {
-    browser::run_scenario(&browser::Scenario {
-        name,
-        hash,
-        snippets: &[READS_DRIVER],
-        budget_ms: READS_BUDGET_MS,
-    })
+    reads_scenario_with(name, hash, &[])
+}
+
+fn reads_scenario_with(name: &'static str, hash: &'static str, switches: &[&str]) -> Value {
+    browser::run_scenario_with(
+        &browser::Scenario {
+            name,
+            hash,
+            snippets: &[READS_DRIVER],
+            budget_ms: READS_BUDGET_MS,
+        },
+        switches,
+    )
     .result
+}
+
+/// Whether two looks of the button are drawn alike: the contrasts of its
+/// text, border and background, within the rounding of a color channel.
+fn is_same_look(a: &Value, b: &Value) -> bool {
+    ["text", "border", "background"]
+        .iter()
+        .all(|part| (ratio(&a[part]) - ratio(&b[part])).abs() < 0.06)
+}
+
+fn ratio(value: &Value) -> f64 {
+    value
+        .as_f64()
+        .unwrap_or_else(|| panic!("a contrast: {value:#}"))
 }
 
 fn ms(value: &Value) -> f64 {
@@ -162,15 +183,13 @@ fn page_browser_a_dropped_clicks_late_failure_changes_nothing() {
     }
 }
 
-/// While only the status request fails, or times out, the busy message goes
-/// once and comes back once, with the first good round, over three failed
-/// rounds and more; over figures they move with it and at no other time.
-/// Without figures the ordinary failed-read card stands meanwhile.
+/// While only the status request fails, or times out, the busy message over
+/// kept figures goes once and comes back once, with the first good round, over
+/// three failed rounds and more; the figures move with it and at no other time.
 ///
-/// Mutation checks: mark a busy source in markQuerySourcesTransport -> the
-/// rows without figures red (their card changes); draw the message
-/// whatever the status reads do -> red (it never goes); leave isStatusFailing
-/// set after a good round -> red (it never comes back).
+/// Mutation checks: draw the message whatever the status reads do -> red (it
+/// never goes); leave isStatusFailing set after a good round -> red (it never
+/// comes back).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_a_failing_status_read_hides_the_busy_message_once() {
@@ -179,13 +198,8 @@ fn page_browser_a_failing_status_read_hides_the_busy_message_once() {
         ("reads-status-fails-traffic", "traffic"),
         ("reads-status-hangs-now", "now"),
         ("reads-status-hangs-traffic", "traffic"),
-        ("reads-status-fails-now-empty", "now"),
-        ("reads-status-fails-traffic-empty", "traffic"),
-        ("reads-status-hangs-now-empty", "now"),
-        ("reads-status-hangs-traffic-empty", "traffic"),
     ] {
         let out = reads_scenario(name, hash);
-        let has_figures = !name.ends_with("-empty");
 
         assert!(
             out["failed_rounds"].as_u64().is_some_and(|n| n >= 3),
@@ -204,17 +218,41 @@ fn page_browser_a_failing_status_read_hides_the_busy_message_once() {
             states[2]["shown"], states[0]["shown"],
             "{name}: everything is back in its place: {out:#}"
         );
-        assert_eq!(
-            states[1]["shown"]["card"].is_null(),
-            has_figures,
-            "{name}: {out:#}"
-        );
+        assert_eq!(states[1]["shown"]["card"], json!(null), "{name}: {out:#}");
         assert!(
             ms(&out["message_at"]) - ms(&out["good_round_at"]) < 1_000.0,
             "{name}: back with the good round, not with a later read: {out:#}"
         );
-        assert_eq!(out["during"]["figures"].is_string(), has_figures, "{out:#}");
-        assert_eq!(out["during"]["stale"], has_figures, "{name}: {out:#}");
+        assert!(out["during"]["figures"].is_string(), "{name}: {out:#}");
+        assert_eq!(out["during"]["stale"], true, "{name}: {out:#}");
+    }
+}
+
+/// Without figures the busy message stands, in its words and its place, while
+/// the status request fails or times out and after it works again.
+///
+/// Mutation check: read saysBusy in stateCard -> red (the failed-read card
+/// takes its place).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_a_failing_status_read_leaves_a_busy_message_without_figures() {
+    for (name, hash) in [
+        ("reads-status-fails-now-empty", "now"),
+        ("reads-status-fails-traffic-empty", "traffic"),
+        ("reads-status-hangs-now-empty", "now"),
+        ("reads-status-hangs-traffic-empty", "traffic"),
+    ] {
+        let out = reads_scenario(name, hash);
+
+        assert!(
+            out["failed_rounds"].as_u64().is_some_and(|n| n >= 3),
+            "premise: {name}: {out:#}"
+        );
+        assert_eq!(out["figures"], json!(null), "premise: {name}: {out:#}");
+        let states = rows(&out, "states");
+        assert_eq!(states[0]["shown"]["message"], true, "{name}: {out:#}");
+        assert_eq!(states[0]["shown"]["card"], json!(null), "{name}: {out:#}");
+        assert_eq!(states.len(), 1, "{name}: nothing changes: {out:#}");
     }
 }
 
@@ -257,8 +295,8 @@ fn page_browser_a_cut_connection_ends_the_busy_reason() {
     }
 }
 
-/// A limit that passes while the status reads are failing shows nothing
-/// until the first good round.
+/// Over kept figures, a limit that passes while the status reads are failing
+/// shows nothing until the first good round.
 ///
 /// Mutation check: draw the message whatever the status reads do -> red.
 #[test]
@@ -306,11 +344,11 @@ fn page_browser_refresh_is_blocked_while_its_read_is_out() {
     ] {
         let out = reads_scenario(name, "now");
 
-        assert_eq!(
-            out["look"],
-            json!({ "opacity": "0.45", "cursor": "default" }),
+        assert!(
+            is_same_look(&out["look"], &out["dimmed"]),
             "{name}: {out:#}"
         );
+        assert_eq!(out["look"]["cursor"], "default", "{name}: {out:#}");
         assert_eq!(out["opened_while_out"], 0, "{name}: {out:#}");
         assert_eq!(out["blocked_while_out"], true, "{name}: {out:#}");
         if name == "reads-button-forbidden" {
@@ -318,7 +356,10 @@ fn page_browser_refresh_is_blocked_while_its_read_is_out() {
             continue;
         }
         assert_eq!(out["blocked_after"], false, "{name}: {out:#}");
-        assert_eq!(out["look_after"], "1", "{name}: {out:#}");
+        assert!(
+            is_same_look(&out["look_after"], &out["open"]),
+            "{name}: {out:#}"
+        );
         assert!(
             ms(&out["open_at"]) - ms(&out["ended_at"]) < 2_000.0,
             "{name}: {out:#}"
@@ -394,5 +435,35 @@ fn page_browser_refresh_keeps_the_keyboard_focus() {
         assert_eq!(out["still_out"], true, "{name}: {out:#}");
         assert_eq!(out["before_answer"], focused, "{name}: {out:#}");
         assert_eq!(out["after"], focused, "{name}: {out:#}");
+    }
+}
+
+/// Blocked with the keyboard focus on it, Refresh draws its focus ring at 3:1
+/// or more against the button and the bar, in both themes, while its text and
+/// border are as faint as at 45% opacity; a pointer over it changes nothing.
+///
+/// Mutation check: give the blocked rule `opacity: 0.45` in place of its
+/// colors -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_a_blocked_refresh_keeps_its_focus_ring() {
+    for (is_dark, scheme) in [
+        (true, "--blink-settings=preferredColorScheme=0"),
+        (false, "--blink-settings=preferredColorScheme=1"),
+    ] {
+        let out = reads_scenario_with("reads-focus-ring", "traffic", &[scheme]);
+
+        assert_eq!(out["dark"], is_dark, "premise: {out:#}");
+        assert_eq!(out["still_out"], true, "premise: {out:#}");
+        assert!(
+            !is_same_look(&out["open"]["look"], &out["open"]["hovered"]),
+            "premise: an open button answers the pointer: {out:#}"
+        );
+        assert_eq!(out["ring"]["is_drawn"], true, "{out:#}");
+        for side in ["inside", "outside"] {
+            assert!(ratio(&out["ring"][side]) >= 3.0, "{side}: {out:#}");
+        }
+        assert!(is_same_look(&out["look"], &out["dimmed"]), "{out:#}");
+        assert!(is_same_look(&out["hovered"], &out["look"]), "{out:#}");
     }
 }

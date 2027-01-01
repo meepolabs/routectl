@@ -114,8 +114,10 @@
     return rec.code === BUSY_CODE && (rec.state === 'stale' || rec.state === 'unavailable');
   }
 
-  // Whether the page says so. While the status reads fail the top bar names
-  // that failure, so the busy message is left out until one succeeds.
+  // Whether the page says so over kept figures. While the status reads fail
+  // the top bar names that failure, so the message is left out until one
+  // succeeds. Without figures it is all the section has, so it stays
+  // (stateCard).
   function saysBusy(rec) {
     return isBusySource(rec) && !isStatusFailing;
   }
@@ -627,7 +629,7 @@
   function stateCard(rec, failedText, retryingText) {
     var state = rec.state;
     if (state === 'loading') { return skeletonCard(); }
-    if (state === 'unavailable' && saysBusy(rec)) { return busyMessage(rec); }
+    if (state === 'unavailable' && isBusySource(rec)) { return busyMessage(rec); }
     if (state === 'unavailable') { return failedReadCard(failedText, retryingText, rec, rec.code); }
     if (state === 'incompatible') { return incompatibleCard(rec.code); }
     if (state === 'invalid_payload') { return invalidPayloadCard(); }

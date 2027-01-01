@@ -423,6 +423,52 @@
     return btn;
   }
 
+  // ---- what is drawn -------------------------------------------------------
+
+  function shownOpacity(node) {
+    var shown = 1;
+    for (var n = node; n; n = n.parentElement) { shown *= parseFloat(getComputedStyle(n).opacity); }
+    return shown;
+  }
+
+  var canvas = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+
+  function luminance() {
+    var px = canvas.getImageData(0, 0, 1, 1).data;
+    var part = [px[0], px[1], px[2]].map(function (n) {
+      var c = n / 255;
+      return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * part[0] + 0.7152 * part[1] + 0.0722 * part[2] + 0.05;
+  }
+
+  function paint(color, alpha) {
+    canvas.globalAlpha = alpha;
+    canvas.fillStyle = color;
+    canvas.fillRect(0, 0, 1, 1);
+  }
+
+  // Every background under `node`'s content, each with the opacity it is
+  // shown at.
+  function paintBehind(node) {
+    var chain = [];
+    for (var n = node; n; n = n.parentElement) { chain.unshift(n); }
+    paint('#fff', 1);
+    chain.forEach(function (n) { paint(getComputedStyle(n).backgroundColor, shownOpacity(n)); });
+  }
+
+  // The WCAG contrast of one color `node` draws over its own background (its
+  // text, or the computed color `prop`) against the background of `beside`:
+  // the node itself, or one it stands on.
+  function drawnContrast(node, prop, beside) {
+    paintBehind(beside || node);
+    var behind = luminance();
+    paintBehind(node);
+    paint(getComputedStyle(node)[prop || 'color'], shownOpacity(node));
+    var ink = luminance();
+    return Math.max(ink, behind) / Math.min(ink, behind);
+  }
+
   var api = {
     scenario: function (name, fn) { scenarios[name] = fn; },
     hold: function (rule) { holdRules.push(rule); },
@@ -445,7 +491,9 @@
     barEdges: barEdges,
     approxType: approxType,
     rangeButton: rangeButton,
-    pickWindow: pickWindow
+    pickWindow: pickWindow,
+    shownOpacity: shownOpacity,
+    drawnContrast: drawnContrast
   };
   window.routectlDriver = api;
 })();

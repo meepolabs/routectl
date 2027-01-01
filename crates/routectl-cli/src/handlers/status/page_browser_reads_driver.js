@@ -209,6 +209,30 @@
     return button().disabled || button().getAttribute('aria-disabled') === 'true';
   }
 
+  // How strongly `btn` draws its text and border against what they stand on,
+  // once any fade between two looks has ended.
+  function lookOf(btn) {
+    btn.getAnimations().forEach(function (a) { a.finish(); });
+    return {
+      text: d.drawnContrast(btn),
+      border: d.drawnContrast(btn, 'borderTopColor'),
+      background: d.drawnContrast(btn, 'backgroundColor', btn.parentElement),
+      cursor: getComputedStyle(btn).cursor
+    };
+  }
+
+  // The look of an open button in the same place, the whole of it at `opacity`.
+  function openLookAt(opacity) {
+    var twin = button().cloneNode(true);
+    twin.removeAttribute('id');
+    twin.removeAttribute('aria-disabled');
+    twin.style.opacity = opacity;
+    button().parentElement.appendChild(twin);
+    var look = lookOf(twin);
+    twin.remove();
+    return look;
+  }
+
   function whenOpen() { return until('Refresh to open', function () { return !isBlocked(); }); }
 
   // A click once the button is open, whose read stays out until told; one that
@@ -390,10 +414,10 @@
   // ---- the status reads fail while the database is busy --------------------
 
   // `cut` fails the usage reads too, until the page's own next one has.
-  function outage(name, view, hasFigures, how, isCut) {
+  function outage(name, view, how, isCut) {
     d.scenario(name, function () {
       var out = {};
-      return busyUntilMessage(view, hasFigures).then(function () {
+      return busyUntilMessage(view, true).then(function () {
         out.states = watch(view, function (s) { return { message: s.message, card: s.card, top: s.top }; });
         mode.status = how;
         if (isCut) { mode.read = 'fails'; }
@@ -420,16 +444,47 @@
     });
   }
 
+  // The section's words, height and place in its view, through three failed
+  // rounds, a usage read among them, and the good round after. The view's own
+  // status line comes and goes above all of it, so the place is not the page's.
+  function outageWithoutFigures(name, view, how) {
+    d.scenario(name, function () {
+      var out = {};
+      var sent = 0;
+      return busyUntilMessage(view, false).then(function () {
+        out.states = watch(view, function (s) {
+          var box = section(view).getBoundingClientRect();
+          var stack = section(view).parentElement.getBoundingClientRect();
+          return { message: s.message, card: s.card, loading: s.loading,
+            text: section(view).textContent, top: box.top - stack.top, height: box.height };
+        });
+        mode.status = how;
+        sent = reads.length;
+        return until('three failed rounds', function () {
+          return failedRounds >= 3 && saysFailed() && reads.length > sent;
+        });
+      }).then(function () {
+        out.failed_rounds = failedRounds;
+        mode.status = 'good';
+        var from = performance.now();
+        return until('a good round', function () { return goodRoundAt > from && !saysFailed(); });
+      }).then(function () { return d.sleep(1000); }).then(function () {
+        out.figures = shown(view).figures;
+        return out;
+      });
+    });
+  }
+
   function saysFailed() {
     return (byId('verdict-note').textContent || '').indexOf(' - ') >= 0;
   }
 
   Object.keys(SECTIONS).forEach(function (view) {
     ['fails', 'hangs'].forEach(function (how) {
-      outage('reads-status-' + how + '-' + view, view, true, how, false);
-      outage('reads-status-' + how + '-' + view + '-empty', view, false, how, false);
+      outage('reads-status-' + how + '-' + view, view, how, false);
+      outageWithoutFigures('reads-status-' + how + '-' + view + '-empty', view, how);
     });
-    outage('reads-cut-' + view, view, true, 'fails', true);
+    outage('reads-cut-' + view, view, 'fails', true);
   });
 
   // One failed round between two usage reads: after the page's first try of its
@@ -501,7 +556,8 @@
         return heldClick(how === 'timeout' ? 'hangs' : 'held');
       }).then(function (read) {
         click = read;
-        out.look = { opacity: getComputedStyle(button()).opacity, cursor: getComputedStyle(button()).cursor };
+        out.look = lookOf(button());
+        out.dimmed = openLookAt(0.45);
         new MutationObserver(function () { if (!isBlocked()) { opened.push(performance.now()); } })
           .observe(button(), { attributes: true });
         // A status round of the page's own lands in this time.
@@ -519,7 +575,8 @@
       }).then(function () {
         out.open_at = performance.now();
         out.blocked_after = isBlocked();
-        out.look_after = getComputedStyle(button()).opacity;
+        out.look_after = lookOf(button());
+        out.open = openLookAt(1);
         return out;
       });
     });
@@ -629,6 +686,50 @@
         out.after = focusName();
         return out;
       });
+    });
+  });
+
+  // No pointer exists here, so the page's own hover rule is given a class as
+  // well, at its own place in the sheet and with its own weight.
+  function hoverByClass() {
+    Array.prototype.forEach.call(document.styleSheets, function (sheet) {
+      for (var i = sheet.cssRules.length - 1; i >= 0; i--) {
+        var rule = sheet.cssRules[i];
+        if (rule.selectorText !== '.refresh:hover') { continue; }
+        sheet.insertRule(rule.cssText.replace(':hover', '.is-hovered'), i + 1);
+      }
+    });
+  }
+
+  function hoveredLook() {
+    button().classList.add('is-hovered');
+    var look = lookOf(button());
+    button().classList.remove('is-hovered');
+    return look;
+  }
+
+  d.scenario('reads-focus-ring', function () {
+    var out = {};
+    hoverByClass();
+    return busyUntilMessage('traffic', true).then(whenOpen).then(function () {
+      button().focus();
+      out.open = { look: lookOf(button()), hovered: hoveredLook() };
+      mode.read = 'held';
+      pressEnter();
+      return d.sleep(1000);
+    }).then(function () {
+      var cs = getComputedStyle(button());
+      out.still_out = lastRead().ended_at === null && isBlocked();
+      out.ring = {
+        is_drawn: button().matches(':focus-visible') && cs.outlineStyle === 'solid',
+        inside: d.drawnContrast(button(), 'outlineColor'),
+        outside: d.drawnContrast(button(), 'outlineColor', button().parentElement)
+      };
+      out.look = lookOf(button());
+      out.hovered = hoveredLook();
+      out.dimmed = openLookAt(0.45);
+      out.dark = matchMedia('(prefers-color-scheme: dark)').matches;
+      return out;
     });
   });
 
