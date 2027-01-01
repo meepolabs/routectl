@@ -73,7 +73,7 @@ assert_pass() {
     local desc="$1" toml="$2" rustc_out="$3" rustfmt_out="$4"
     local out
     if out="$(run_probe "$toml" "$rustc_out" "$rustfmt_out")"; then
-        if printf '%s' "$out" | grep -q 'toolchain: PASS'; then
+        if grep -q 'toolchain: PASS' <<<"$out"; then
             echo "PASS: accepted -- $desc"
         else
             echo "FAIL: exited 0 without a PASS line -- $desc"
@@ -97,7 +97,7 @@ assert_reject() {
         echo "FAIL: expected rejection but passed -- $desc"
         printf '%s\n' "$out"
         fails=$((fails + 1))
-    elif printf '%s' "$out" | grep -qF "$expect"; then
+    elif grep -qF "$expect" <<<"$out"; then
         echo "PASS: rejected -- $desc"
     else
         echo "FAIL: rejected for the WRONG reason (no '$expect') -- $desc"

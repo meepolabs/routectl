@@ -57,7 +57,7 @@ named_workflow() {
 
 assert_pass() {
     local desc="$1" path="$2" out
-    if out="$(bash "$CHECKER" "$path" 2>&1)" && printf '%s' "$out" | grep -q 'aws-lc-pin: PASS'; then
+    if out="$(bash "$CHECKER" "$path" 2>&1)" && grep -q 'aws-lc-pin: PASS' <<<"$out"; then
         echo "PASS: accepted -- $desc"
     else
         echo "FAIL: expected PASS -- $desc"
@@ -72,7 +72,7 @@ assert_reject() {
         echo "FAIL: expected rejection but passed -- $desc"
         printf '%s\n' "$out"
         fails=$((fails + 1))
-    elif printf '%s' "$out" | grep -qF "$expect"; then
+    elif grep -qF "$expect" <<<"$out"; then
         echo "PASS: rejected -- $desc"
     else
         echo "FAIL: rejected for the WRONG reason (no '$expect') -- $desc"

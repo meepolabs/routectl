@@ -47,7 +47,7 @@ if [[ ! -f "$PIN_FILE" ]]; then
     exit 1
 fi
 
-PINNED="$(sed -n 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$PIN_FILE" | head -1)"
+PINNED="$(sed -n 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$PIN_FILE" | sed -n 1p)"
 if [[ -z "$PINNED" ]]; then
     echo "toolchain: FAIL no 'channel = \"...\"' line in $PIN_FILE -- refusing to pass" >&2
     echo "toolchain: while blind to the pin." >&2

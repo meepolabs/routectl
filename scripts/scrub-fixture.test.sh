@@ -489,12 +489,12 @@ assert_clean "a user_identity mentioned in prose with no value is accepted" \
 
 assert_write "a user_identity login is rewritten to the neutral placeholder" \
     ingress_request.json "$(identity_body_with '"jsmith"')" \
-    '! printf "%s" "$WRITTEN" | grep -qF "jsmith" && printf "%s" "$WRITTEN" | grep -qF "\"user_identity\":\"user\",\"v\":1"'
+    '! grep -qF "jsmith" <<<"$WRITTEN" && grep -qF "\"user_identity\":\"user\",\"v\":1" <<<"$WRITTEN"'
 
 assert_write "an escaped user_identity login is rewritten at its own escape level" \
     ingress_request.json \
     "$(body_with '{\"user_identity\":\"jsmith\"}')" \
-    'printf "%s" "$WRITTEN" | grep -qF "{\\\"user_identity\\\":\\\"user\\\"}"'
+    'grep -qF "{\\\"user_identity\\\":\\\"user\\\"}" <<<"$WRITTEN"'
 
 # Only the value moves: every other byte of the body is preserved.
 assert_write "the user_identity rewrite leaves the rest of the body byte-identical" \
@@ -1085,8 +1085,8 @@ assert_shape_table_rule_ids_exist() {
 
     # Non-vacuity: without these the loop below iterates zero rows and
     # reports coverage it never checked.
-    if ! printf '%s\n' "$block" | grep -q '^PROVIDER_SHAPE_KINDS=($' ||
-        ! printf '%s\n' "$block" | grep -q '^PROVIDER_SHAPE_EXCLUDED=($'; then
+    if ! grep -q '^PROVIDER_SHAPE_KINDS=($' <<<"$block" ||
+        ! grep -q '^PROVIDER_SHAPE_EXCLUDED=($' <<<"$block"; then
         echo "FAIL: the shape-coverage block is not two closed array literals between the sentinels"
         fails=$((fails + 1))
         return
@@ -1108,7 +1108,7 @@ assert_shape_table_rule_ids_exist() {
         ids="${ids%\"}"
         while IFS= read -r id; do
             [ -n "$id" ] || continue
-            printf '%s\n' "$regexes" | grep -qF -- "$id" ||
+            grep -qF -- "$id" <<<"$regexes" ||
                 missing+=" $id"
         done < <(printf '%s\n' "${ids//,/$'\n'}")
     done < <(printf '%s\n' "$rows")
@@ -1131,7 +1131,7 @@ assert_shape_table_rule_ids_exist() {
     local bad_kind=""
     while IFS= read -r k; do
         [ -n "$k" ] || continue
-        printf '%s\n' "$lane_tokens" | grep -qx -- "$k" || bad_kind="$bad_kind $k"
+        grep -qx -- "$k" <<<"$lane_tokens" || bad_kind="$bad_kind $k"
     done <<KINDS
 $(printf '%s\n' "$block" | grep -E '^  "[a-z0-9-]+=' | sed 's/^  "//; s/=.*//')
 $(printf '%s\n' "$block" | grep -E '^  "[a-z0-9-]+"$' | sed 's/^  "//; s/"$//')
@@ -1354,9 +1354,9 @@ ACCOUNT_HEADERS_RAW="[[\"anthropic-organization-id\",\"$ACCOUNT_ORG_ID_RAW\"],[\
 
 assert_write "no account-scoped raw value survives the write pass" \
     upstream_response.headers.json "$ACCOUNT_HEADERS_RAW" \
-    '! printf "%s" "$WRITTEN" | grep -qF "$ACCOUNT_ORG_ID_RAW" &&
-     ! printf "%s" "$WRITTEN" | grep -qF "$ACCOUNT_WORKSPACE_ID_RAW" &&
-     ! printf "%s" "$WRITTEN" | grep -qF "$ACCOUNT_SESSION_ID_RAW"'
+    '! grep -qF "$ACCOUNT_ORG_ID_RAW" <<<"$WRITTEN" &&
+     ! grep -qF "$ACCOUNT_WORKSPACE_ID_RAW" <<<"$WRITTEN" &&
+     ! grep -qF "$ACCOUNT_SESSION_ID_RAW" <<<"$WRITTEN"'
 
 assert_write "each account-scoped name maps to exactly the bare placeholder" \
     upstream_response.headers.json "$ACCOUNT_HEADERS_RAW" \
@@ -1389,62 +1389,62 @@ assert_caught "an unparseable headers file is refused rather than skipped" \
 # deletion would destroy the wire shape the fixture exists to pin.
 assert_write "a live bearer token does not survive into the written fixture" \
     ingress_request.headers.json "$HEADERS_LIVE" \
-    '! printf "%s" "$WRITTEN" | grep -q "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9"'
+    '! grep -q "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9" <<<"$WRITTEN"'
 
 assert_write "the authorization header NAME survives redaction" \
     ingress_request.headers.json "$HEADERS_LIVE" \
-    'printf "%s" "$WRITTEN" | grep -q "\"authorization\""'
+    'grep -q "\"authorization\"" <<<"$WRITTEN"'
 
 assert_write "the bearer scheme survives as a placeholder" \
     ingress_request.headers.json "$HEADERS_LIVE" \
-    'printf "%s" "$WRITTEN" | grep -qF "Bearer [REDACTED]"'
+    'grep -qF "Bearer [REDACTED]" <<<"$WRITTEN"'
 
 assert_write "a raw api key collapses to the bare placeholder" \
     ingress_request.headers.json "$HEADERS_APIKEY" \
-    '! printf "%s" "$WRITTEN" | grep -q "sk-ant-api03"'
+    '! grep -q "sk-ant-api03" <<<"$WRITTEN"'
 
 assert_write "a non-credential header value survives redaction untouched" \
     ingress_request.headers.json "$HEADERS_LIVE" \
-    'printf "%s" "$WRITTEN" | grep -qF "claude-cli/2.1.167"'
+    'grep -qF "claude-cli/2.1.167" <<<"$WRITTEN"'
 
 # --write must redact the three drifted names too, not merely refuse them:
 # a session cookie reaching a promoted fixture is the failure this closes.
 assert_write "a set-cookie session credential does not survive the write pass" \
     egress_response.headers.json \
     '[["set-cookie","__Secure-session=abcdefghijklmnopqrstuvwxyz012345; HttpOnly"]]' \
-    '! printf "%s" "$WRITTEN" | grep -q "abcdefghijklmnopqrstuvwxyz012345"'
+    '! grep -q "abcdefghijklmnopqrstuvwxyz012345" <<<"$WRITTEN"'
 
 assert_write "the set-cookie header NAME survives redaction" \
     egress_response.headers.json \
     '[["set-cookie","__Secure-session=abcdefghijklmnopqrstuvwxyz012345; HttpOnly"]]' \
-    'printf "%s" "$WRITTEN" | grep -q "\"set-cookie\""'
+    'grep -q "\"set-cookie\"" <<<"$WRITTEN"'
 
 assert_write "the mitm seam nonce does not survive the write pass" \
     ingress_request.headers.json \
     '[["x-routectl-mitm-proxied","d41d8cd98f00b204e9800998ecf8427e"]]' \
-    '! printf "%s" "$WRITTEN" | grep -q "d41d8cd98f00b204e9800998ecf8427e"'
+    '! grep -q "d41d8cd98f00b204e9800998ecf8427e" <<<"$WRITTEN"'
 
 # Behavior preservation: the HOME rewrite moved out of the capture rig,
 # both forms.
 assert_write "the plain home path rewrite still lands on the placeholder" \
     ingress_request.json \
     "$(body_with "cat @HOME@/.config/routectl/config.toml")" \
-    'printf "%s" "$WRITTEN" | grep -qF -- "/home/user/.config/routectl/config.toml"'
+    'grep -qF -- "/home/user/.config/routectl/config.toml" <<<"$WRITTEN"'
 
 assert_write "the plain home path does not survive the rewrite" \
     ingress_request.json \
     "$(body_with "cat @HOME@/.config/routectl/config.toml")" \
-    '! printf "%s" "$WRITTEN" | grep -qF -- "$FAKEHOME"'
+    '! grep -qF -- "$FAKEHOME" <<<"$WRITTEN"'
 
 assert_write "the dash-encoded home path rewrite still lands on the placeholder" \
     ingress_request.json \
     "$(body_with "session at @HOMEENC@-Desktop-build-routectl")" \
-    'printf "%s" "$WRITTEN" | grep -qF -- "-home-user-Desktop-build-routectl"'
+    'grep -qF -- "-home-user-Desktop-build-routectl" <<<"$WRITTEN"'
 
 assert_write "the dash-encoded home path does not survive the rewrite" \
     ingress_request.json \
     "$(body_with "session at @HOMEENC@-Desktop-build-routectl")" \
-    '! printf "%s" "$WRITTEN" | grep -qF -- "$FAKEHOMEENC"'
+    '! grep -qF -- "$FAKEHOMEENC" <<<"$WRITTEN"'
 
 # --write followed by --check is the landing path a capture pipeline runs:
 # what the writer scrubbed, the checker must accept.
@@ -1519,7 +1519,7 @@ assert_help_lists_new_classes() {
         fails=$((fails + 1))
         return
     fi
-    if printf '%s\n' "$out" | grep -qF -- "END USAGE"; then
+    if grep -qF -- "END USAGE" <<<"$out"; then
         echo "FAIL: --help leaked the END USAGE sentinel into its output"
         fails=$((fails + 1))
         return
@@ -1527,7 +1527,7 @@ assert_help_lists_new_classes() {
     for class in google-oauth-token google-api-key jwt aws-temp-key-id nvidia-api-key seat-session-id \
         anthropic-account-id claude-session-header chatgpt-account-id \
         anthropic-quota-header codex-region-header user-identity upstream-request-id; do
-        printf '%s\n' "$out" | grep -qF -- "$class" || missing+=" $class"
+        grep -qF -- "$class" <<<"$out" || missing+=" $class"
     done
     if [ -n "$missing" ]; then
         echo "FAIL: the --help class list omits --$missing"
@@ -1592,7 +1592,7 @@ assert_lane_known_performs_no_scan() {
         fails=$((fails + 1))
         return
     fi
-    if printf '%s\n' "$out" | grep -q "WARN deny class"; then
+    if grep -q "WARN deny class" <<<"$out"; then
         echo "FAIL: --lane-known derived a deny set it never uses"
         printf '%s\n' "$out"
         fails=$((fails + 1))
@@ -1608,8 +1608,8 @@ assert_help_documents_lane_known() {
     local out rc=0
     out="$(bash "$SCRUB" --help 2>&1)" || rc=$?
     if [ "$rc" = "0" ] &&
-        printf '%s\n' "$out" | grep -qF -- "--lane-known" &&
-        ! printf '%s\n' "$out" | grep -qF -- "END USAGE"; then
+        grep -qF -- "--lane-known" <<<"$out" &&
+        ! grep -qF -- "END USAGE" <<<"$out"; then
         echo "PASS: --help documents --lane-known and leaks no sentinel"
     else
         echo "FAIL: --help omits --lane-known or leaks the sentinel (exit $rc)"
@@ -1697,7 +1697,7 @@ assert_seat_warns() {
         echo "FAIL: the surrounding scan was not clean (exit $rc) -- $desc"
         cat "$log"
         fails=$((fails + 1))
-    elif grep -F "WARN deny class 'seat-session-id' inactive" "$log" | grep -qF -- "$needle"; then
+    elif grep -F "WARN deny class 'seat-session-id' inactive" "$log" | grep -F -- "$needle" >/dev/null; then
         echo "PASS: seat-session-id warns rather than silently dropping -- $desc"
     else
         echo "FAIL: seat-session-id was dropped silently -- $desc"

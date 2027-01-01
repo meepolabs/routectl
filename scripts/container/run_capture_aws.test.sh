@@ -122,7 +122,7 @@ check "both AWS mounts are read-only" "2" \
     "$(grep -cE '^.*:/etc/routectl-aws/(config|credential):ro$' "$AWS_ROOT.argv" || true)"
 AWS_CRED_REAL="$(realpath "$AWS_CRED")"
 check "the credential mount's source is the credential file itself" "yes" \
-    "$(aws_mount_sources "$AWS_ROOT" | grep -qxF -- "$AWS_CRED_REAL" && echo yes || echo no)"
+    "$(aws_mount_sources "$AWS_ROOT" | grep -xF -- "$AWS_CRED_REAL" >/dev/null && echo yes || echo no)"
 # The operator's AWS directory never crosses: no mount source is that
 # directory, the operator's config, its shared-credentials file, or any
 # other file in it. The one file allowed out of it is the credential.

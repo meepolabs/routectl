@@ -48,7 +48,7 @@ driver_processes_matching() {
   for dir in /proc/[0-9]*; do
     pid="${dir#/proc/}"
     [ -r "$dir/cmdline" ] || continue
-    if tr '\0' ' ' <"$dir/cmdline" 2>/dev/null | grep -qF -- "$needle"; then
+    if tr '\0' ' ' <"$dir/cmdline" 2>/dev/null | grep -F -- "$needle" >/dev/null; then
       printf '%s\n' "$pid"
     fi
   done

@@ -1619,8 +1619,8 @@ rm -f "$lit_control" "$case_control"
 
 # --- Case 11: --help renders the header, sentinel included ------------
 help_out="$(bash "$RUNNER" --help 2>&1 || true)"
-if printf '%s' "$help_out" | grep -q 'ROUTECTL_FIXTURE_CONFIG_SHA' &&
-    ! printf '%s' "$help_out" | grep -q 'END USAGE'; then
+if grep -q 'ROUTECTL_FIXTURE_CONFIG_SHA' <<<"$help_out" &&
+    ! grep -q 'END USAGE' <<<"$help_out"; then
     echo "PASS: --help renders the driver contract without leaking the sentinel"
 else
     echo "FAIL: --help output is truncated or leaks the sentinel"
@@ -1701,11 +1701,11 @@ check "every classified name is one the scripts read" "" \
 # credential the client holds locally is the documented on-ramp, and the
 # port window exists only so a self-test can boot without a daemon.
 check "the local-client credential is STABLE" "yes" \
-    "$(printf '%s\n' "$STABLE_NAMES" | grep -qx ROUTECTL_DRIVER_CLIENT_API_KEY && echo yes || echo no)"
+    "$(grep -qx ROUTECTL_DRIVER_CLIENT_API_KEY <<<"$STABLE_NAMES" && echo yes || echo no)"
 check "the port window is INTERNAL" "yes" \
-    "$(printf '%s\n' "$INTERNAL_NAMES" | grep -qx ROUTECTL_DRIVER_PORT_MIN && echo yes || echo no)"
+    "$(grep -qx ROUTECTL_DRIVER_PORT_MIN <<<"$INTERNAL_NAMES" && echo yes || echo no)"
 check "the port window is not also STABLE" "no" \
-    "$(printf '%s\n' "$STABLE_NAMES" | grep -qx ROUTECTL_DRIVER_PORT_MIN && echo yes || echo no)"
+    "$(grep -qx ROUTECTL_DRIVER_PORT_MIN <<<"$STABLE_NAMES" && echo yes || echo no)"
 
 # The split reaches a driver author through `--help`, not only by reading
 # the file: the header is the runner's own usage output. Asserted on a name
@@ -1713,9 +1713,9 @@ check "the port window is not also STABLE" "no" \
 # the header's own introduction and would pass on a header whose lists were
 # gone.
 check "--help renders a name from the STABLE list" "yes" \
-    "$(printf '%s' "$help_out" | grep -q 'ROUTECTL_DRIVER_CLIENT_BEARER' && echo yes || echo no)"
+    "$(grep -q 'ROUTECTL_DRIVER_CLIENT_BEARER' <<<"$help_out" && echo yes || echo no)"
 check "--help renders a name from the INTERNAL list" "yes" \
-    "$(printf '%s' "$help_out" | grep -q 'ROUTECTL_DRIVER_SESSION_ID' && echo yes || echo no)"
+    "$(grep -q 'ROUTECTL_DRIVER_SESSION_ID' <<<"$help_out" && echo yes || echo no)"
 
 # The fixture pins are the THIRD stable list, and the one most likely to
 # gain a member: every new pin is another mandatory export. Same derivation
@@ -3603,7 +3603,7 @@ if [ -f "$LOG_SAFE_SRC" ] && [ -f "$FIDELITY_SRC" ]; then
     check "the fidelity target names the emitting module" "yes" \
         "$(grep -qF 'FIDELITY_TARGET = "routectl_cli::handlers::status::field_verdict_log"' "$CELL_EVIDENCE" && echo yes || echo no)"
     check "the ingress body trace records its dialect as the first field" "yes" \
-        "$(grep -A3 'tracing::trace!(' "$LOG_SAFE_SRC" | grep -B1 -A1 '^        ingress,$' | grep -qF 'body = %truncated' && echo yes || echo no)"
+        "$(grep -A3 'tracing::trace!(' "$LOG_SAFE_SRC" | grep -B1 -A1 '^        ingress,$' | grep -F 'body = %truncated' >/dev/null && echo yes || echo no)"
 else
     echo "PASS: no crates tree in this checkout; the extractor weld is not asserted"
 fi
@@ -3630,11 +3630,11 @@ if [ -f "$FINISHED_SRC" ] && [ -f "$RECORD_SRC" ]; then
         "$([ -n "$message" ] && grep -qF "pub const REQUEST_FINISHED: &str = $message;" "$FINISHED_SRC" && echo yes || echo no)"
     check "the line's first two fields are request_id then operation" "yes" \
         "$(grep -A2 'tracing::info!(' "$FINISHED_SRC" | sed -n 2,3p | tr -d ' ' | tr '\n' '|' |
-            grep -qxF 'request_id=?quoted(Some(&record.request_id)),|operation=%record.operation.as_str(),|' && echo yes || echo no)"
+            grep -xF 'request_id=?quoted(Some(&record.request_id)),|operation=%record.operation.as_str(),|' >/dev/null && echo yes || echo no)"
     check "the extractor's uncounted operation is the CountTokens token" "yes" \
         "$([ -n "$uncounted" ] && grep -qF "Self::CountTokens => $uncounted," "$RECORD_SRC" && echo yes || echo no)"
     check "the usage totals leave out that operation and no other" "yes" \
-        "$(grep -A2 'macro_rules! count_tokens_operation' "$USAGE_QUERY_SRC" | grep -qxF "        $uncounted" && echo yes || echo no)"
+        "$(grep -A2 'macro_rules! count_tokens_operation' "$USAGE_QUERY_SRC" | grep -xF "        $uncounted" >/dev/null && echo yes || echo no)"
 else
     echo "PASS: no crates tree in this checkout; the request-row weld is not asserted"
 fi
@@ -3694,13 +3694,13 @@ if [ -s "$work/daemon.env" ] && [ -s "$work/driver.env" ]; then
     driver_names="$(env_names "$work/driver.env")"
     for name in "${STRIPPED_NAMES[@]}"; do
         check "the daemon env still holds $name" "yes" \
-            "$(printf '%s\n' "$daemon_names" | grep -qxF -- "$name" && echo yes || echo no)"
+            "$(grep -qxF -- "$name" <<<"$daemon_names" && echo yes || echo no)"
         check "the driven client env does not hold $name" "no" \
-            "$(printf '%s\n' "$driver_names" | grep -qxF -- "$name" && echo yes || echo no)"
+            "$(grep -qxF -- "$name" <<<"$driver_names" && echo yes || echo no)"
     done
     for name in "${KEPT_NAMES[@]}"; do
         check "the driven client env keeps $name" "yes" \
-            "$(printf '%s\n' "$driver_names" | grep -qxF -- "$name" && echo yes || echo no)"
+            "$(grep -qxF -- "$name" <<<"$driver_names" && echo yes || echo no)"
     done
     # Counted over VALUES, not names: a stripped value copied under some
     # other name would survive every per-name row above.
@@ -3732,9 +3732,9 @@ env AWS_DEFAULT_PROFILE=selftest-planted AWS_REGION=selftest-planted \
 check "a run given --aws-config exits 0" "0" "$rc"
 if [ -s "$work/daemon.env" ] && [ -s "$work/driver.env" ]; then
     check "the daemon env holds AWS_CONFIG_FILE at the given path" "yes" \
-        "$(tr '\0' '\n' <"$work/daemon.env" | grep -qxF "AWS_CONFIG_FILE=$AWS_CELL_CONFIG" && echo yes || echo no)"
+        "$(tr '\0' '\n' <"$work/daemon.env" | grep -xF "AWS_CONFIG_FILE=$AWS_CELL_CONFIG" >/dev/null && echo yes || echo no)"
     check "the daemon env points AWS_SHARED_CREDENTIALS_FILE at /dev/null" "yes" \
-        "$(tr '\0' '\n' <"$work/daemon.env" | grep -qxF "AWS_SHARED_CREDENTIALS_FILE=/dev/null" && echo yes || echo no)"
+        "$(tr '\0' '\n' <"$work/daemon.env" | grep -xF "AWS_SHARED_CREDENTIALS_FILE=/dev/null" >/dev/null && echo yes || echo no)"
     check "the driven client env holds no AWS_* name" "0" \
         "$(tr '\0' '\n' <"$work/driver.env" | grep -c '^AWS_' || true)"
     check "the driven client env does not hold the daemon's AWS config path" "0" \
@@ -3769,7 +3769,7 @@ for lane_case in "anthropic-api base-url" "anthropic-api.front-proxy front-proxy
         _ "$work" "$wc_lane" "$wc_mode" || rc=$?
     check "$wc_lane: a run exits 0" "0" "$rc"
     check "$wc_lane: the daemon env holds ROUTECTL_WIRE_CHECK_SAMPLE_ONE_IN=1 over the caller's 100" "yes" \
-        "$(tr '\0' '\n' <"$work/daemon.env" 2>/dev/null | grep -qxF 'ROUTECTL_WIRE_CHECK_SAMPLE_ONE_IN=1' && echo yes || echo no)"
+        "$(tr '\0' '\n' <"$work/daemon.env" 2>/dev/null | grep -xF 'ROUTECTL_WIRE_CHECK_SAMPLE_ONE_IN=1' >/dev/null && echo yes || echo no)"
     check "$wc_lane: the daemon env carries no other ROUTECTL_WIRE_CHECK_SAMPLE_ONE_IN" "1" \
         "$(tr '\0' '\n' <"$work/daemon.env" 2>/dev/null | grep -c '^ROUTECTL_WIRE_CHECK_SAMPLE_ONE_IN=' || true)"
     check "$wc_lane: the driven client env does not hold the daemon's rate" "0" \

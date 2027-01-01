@@ -122,7 +122,7 @@ refuses() {
     out="$(python3 "$VALIDATOR" --check "$path" 2>&1)" || rc=$?
     if [ "$rc" = 0 ]; then
         fail "$label -- the validator ACCEPTED it"
-    elif ! printf '%s' "$out" | grep -qF -- "$needle"; then
+    elif ! grep -qF -- "$needle" <<<"$out"; then
         fail "$label -- refused, but the reason did not mention '$needle': $out"
     else
         echo "PASS: $label"
@@ -173,7 +173,7 @@ check "every case id is unique" "$id_count" "$uniq_count"
 # corpus root and is scanned by the scrub gate as part of meta.json.
 for path in "${case_files[@]}"; do
     id="$(python3 "$VALIDATOR" --field case_id "$path")"
-    if printf '%s' "$id" | grep -qE '^[a-z0-9]+(-[a-z0-9]+)*$'; then
+    if grep -qE '^[a-z0-9]+(-[a-z0-9]+)*$' <<<"$id"; then
         echo "PASS: case id '$id' is path-safe and neutral"
     else
         fail "case id '$id' is outside the documented charset"
@@ -189,7 +189,7 @@ patterns="$(
     done | sort -u
 )"
 for pattern in tool-use-multiturn cache-breakpoints thinking large-context mcp-tools effort model-switch; do
-    if printf '%s\n' "$patterns" | grep -qx "$pattern"; then
+    if grep -qx "$pattern" <<<"$patterns"; then
         echo "PASS: the set covers the $pattern wire pattern"
     else
         fail "no case covers the $pattern wire pattern"
@@ -498,7 +498,7 @@ denies() {
     out="$(python3 "$VERIFIER" "$dir" "$pattern" 2>&1)" || rc=$?
     if [ "$rc" = 0 ]; then
         fail "$label -- the verifier ACCEPTED it"
-    elif ! printf '%s' "$out" | grep -qF -- "$needle"; then
+    elif ! grep -qF -- "$needle" <<<"$out"; then
         fail "$label -- refused, but the reason did not mention '$needle': $out"
     else
         echo "PASS: $label"
@@ -632,7 +632,7 @@ for dialect in openai openai-responses; do
     # Every other baseline clause is satisfied on that line, so a reason
     # blaming the tool count would mean the scope check never fired.
     out="$(python3 "$VERIFIER" "$pat/baseline-$dialect" baseline 2>&1)" || true
-    if printf '%s' "$out" | grep -qF "tools_len"; then
+    if grep -qF "tools_len" <<<"$out"; then
         fail "the $dialect refusal blames a tool count instead of the scope: $out"
     else
         echo "PASS: the $dialect refusal does not blame a tool count"
@@ -1039,7 +1039,7 @@ denies "a body carrying only the prompt and the client preamble is refused" \
 uncovered=0
 while IFS= read -r token; do
     out="$(python3 "$VERIFIER" "$pat/baseline-disabled" "$token" 2>&1)" || true
-    if printf '%s' "$out" | grep -qF "no predicate"; then
+    if grep -qF "no predicate" <<<"$out"; then
         uncovered=$((uncovered + 1))
         echo "  uncovered wire pattern: $token"
     fi
@@ -1131,7 +1131,7 @@ eff_denies() {
     out="$(python3 -B "$EFF_VERIFIER" "$dir" effort 2>&1)" || rc=$?
     if [ "$rc" = 0 ]; then
         fail "$label -- the verifier ACCEPTED it"
-    elif ! printf '%s' "$out" | grep -qF -- "$needle"; then
+    elif ! grep -qF -- "$needle" <<<"$out"; then
         fail "$label -- refused, but the reason did not mention '$needle': $out"
     else
         echo "PASS: $label"
@@ -1448,7 +1448,7 @@ denies "model-switch refuses history with no model" \
 # rather than as a fixed line count: a needle pinned to `head -N` passes or
 # fails on where the sentence sits rather than on whether it is there.
 class_header="$(sed -n '/^[^#]/q;p' "$CLASSIFICATION")"
-if printf '%s' "$class_header" | grep -qF "baseline, thinking,"; then
+if grep -qF "baseline, thinking," <<<"$class_header"; then
     echo "PASS: the classification set states its three-predicate scope"
 else
     fail "the classification set header does not state which predicates it covers"
@@ -1457,12 +1457,12 @@ fi
 # reads the file cannot tell a checked divergence from an undetected one,
 # and the Rust half is the only thing that makes this set a cross-check
 # rather than a Python self-test.
-if printf '%s' "$class_header" | grep -qF "wire_pattern_weld.rs"; then
+if grep -qF "wire_pattern_weld.rs" <<<"$class_header"; then
     echo "PASS: the classification set header names its Rust consumer"
 else
     fail "the classification set header does not name the Rust consumer"
 fi
-if printf '%s' "$class_header" | grep -qF "drivers.test.sh"; then
+if grep -qF "drivers.test.sh" <<<"$class_header"; then
     echo "PASS: the classification set header names its Python consumer"
 else
     fail "the classification set header does not name the Python consumer"
@@ -1508,7 +1508,7 @@ for pattern in tool-use-multiturn large-context mcp-tools effort model-switch; d
         python3 "$VERIFIER" --structural-line "$pattern" 2>&1)" && rc=0 || rc=$?
     if [ "$rc" = 0 ]; then
         fail "a structural line satisfied the body-census pattern $pattern"
-    elif ! printf '%s' "$out" | grep -qF "is not decided by a structural line"; then
+    elif ! grep -qF "is not decided by a structural line" <<<"$out"; then
         fail "the $pattern census was refused for the wrong reason: $out"
     else
         echo "PASS: a structural line cannot classify the $pattern census"
@@ -1570,7 +1570,7 @@ unset ingress_src_dir
             echo "FAIL: declared member '$kind' is not recognized by the predicate"
             fails=$((fails + 1))
         fi
-        if printf '%s' "$(ingress_kinds_list)" | grep -qF -- "$kind"; then
+        if grep -qF -- "$kind" <<<"$(ingress_kinds_list)"; then
             echo "PASS: the refusal list names '$kind'"
         else
             echo "FAIL: the refusal list omits declared member '$kind'"
@@ -1670,7 +1670,7 @@ cv_check "a prerelease suffix does not manufacture a disagreement" \
 # sends whoever hit it back to the fixture to find out what disagreed.
 cv_reason="$(python3 "$CLIENT_VERSION" --compare "2.1.247" "2.1.246" 2>&1 || true)"
 for needle in 2.1.247 2.1.246; do
-    if printf '%s' "$cv_reason" | grep -qF -- "$needle"; then
+    if grep -qF -- "$needle" <<<"$cv_reason"; then
         echo "PASS: the disagreement names the reading '$needle'"
     else
         fail "the disagreement did not name the reading '$needle': $cv_reason"
@@ -1760,7 +1760,7 @@ check "two independent stub MCP runs answer byte-for-byte identically" \
 if [ -z "$mcp_run_a" ]; then
     fail "the stub MCP server produced no output to check"
 else
-    if printf '%s' "$mcp_run_a" | grep -qF '"protocolVersion"'; then
+    if grep -qF '"protocolVersion"' <<<"$mcp_run_a"; then
         echo "PASS: initialize answers with a protocol version"
     else
         fail "initialize did not answer with a protocol version"
@@ -2968,7 +2968,7 @@ PY
         "$control_work/hermes-bin/hermes" --provider routectl -m m -z hi </dev/null 2>&1)" || rc=$?
     if [ "$model_block" = none ]; then
         check "control: a config with no model.provider stops at the stub's setup gate" \
-            "1:yes:" "$rc:$(printf '%s' "$out" | grep -qF 'first-run setup' && echo yes || echo no):$(cat "$gate_log")"
+            "1:yes:" "$rc:$(grep -qF 'first-run setup' <<<"$out" && echo yes || echo no):$(cat "$gate_log")"
     else
         check "control: naming model.provider lets the stub's turn through" \
             "0:/v1/chat/completions" "$rc:$(cat "$gate_log")"
@@ -3029,11 +3029,11 @@ while IFS='|' read -r driver trace lane ingress route api_mode; do
     check "$driver: the client sees no stdin on any turn" "0,0," \
         "$(client_get "$work" stdin_bytes | tr '\n' ',')"
     check "$driver: turn 1 opens a session rather than continuing one" "no" \
-        "$(client_get "$work" argv | sed -n 1p | grep -qE '(^| )-c( |$)' && echo yes || echo no)"
+        "$(client_get "$work" argv | sed -n 1p | grep -E '(^| )-c( |$)' >/dev/null && echo yes || echo no)"
     check "$driver: turn 2 continues the session with -c" "yes" \
-        "$(client_get "$work" argv | sed -n 2p | grep -qE '(^| )-c( |$)' && echo yes || echo no)"
+        "$(client_get "$work" argv | sed -n 2p | grep -E '(^| )-c( |$)' >/dev/null && echo yes || echo no)"
     check "$driver: each turn carries only its own prompt" "no" \
-        "$(client_get "$work" argv | sed -n 1p | grep -qF 'notes-beta.txt' && echo yes || echo no)"
+        "$(client_get "$work" argv | sed -n 1p | grep -F 'notes-beta.txt' >/dev/null && echo yes || echo no)"
 
     # The receiving side: both turns reached the run's daemon on the
     # dialect's route, and nothing reached the decoy an inherited carrier
@@ -3097,7 +3097,7 @@ PY
         rc=0
         out="$(bash "$SCRUB" --check "$planted/config.yaml" 2>&1)" || rc=$?
         check "$driver: a key planted in the written config is caught" "1:yes" \
-            "$rc:$(printf '%s' "$out" | grep -qF 'provider-key' && echo yes || echo no)"
+            "$rc:$(grep -qF 'provider-key' <<<"$out" && echo yes || echo no)"
         rm -rf "$planted"
         check "$driver: a no-cache case writes caching off" "off" \
             "$(hermes_config_get "$kept" "prompt_caching.cache_ttl")"
@@ -3142,7 +3142,7 @@ kept="$(kept_run "$work")"
 check "a hermes no-tools case saves an empty cli toolset list" "[]" \
     "$(hermes_config_get "$kept" "platform_toolsets.cli")"
 check "a hermes no-tools case passes no reasoning level" "no" \
-    "$(client_get "$work" argv | grep -qF -- '--reasoning' && echo yes || echo no)"
+    "$(client_get "$work" argv | grep -F -- '--reasoning' >/dev/null && echo yes || echo no)"
 [ -n "$kept" ] && rm -rf "$kept"
 rm -rf "$work"
 work="$(make_work)"
@@ -3150,7 +3150,7 @@ canned_trace_thinking >"$work/canned-trace.log"
 driver_run "$work" hermes-anthropic.sh thinking-01 || true
 kept="$(kept_run "$work")"
 check "a hermes thinking case asks for a reasoning level" "yes" \
-    "$(client_get "$work" argv | grep -qF -- '--reasoning high' && echo yes || echo no)"
+    "$(client_get "$work" argv | grep -F -- '--reasoning high' >/dev/null && echo yes || echo no)"
 check "a hermes thinking case writes no reasoning-off override" "" \
     "$(hermes_config_get "$kept" "agent.reasoning_effort")"
 [ -n "$kept" ] && rm -rf "$kept"
@@ -3321,20 +3321,20 @@ while IFS='|' read -r driver trace lane ingress route provider suffix api; do
     check "$driver: the client sees no stdin on any turn" "0,0," \
         "$(client_get "$work" stdin_bytes | tr '\n' ',')"
     check "$driver: turn 1 opens a session rather than continuing one" "no" \
-        "$(client_get "$work" argv | sed -n 1p | grep -qE '(^| )-c( |$)' && echo yes || echo no)"
+        "$(client_get "$work" argv | sed -n 1p | grep -E '(^| )-c( |$)' >/dev/null && echo yes || echo no)"
     check "$driver: turn 2 continues the session with -c" "yes" \
-        "$(client_get "$work" argv | sed -n 2p | grep -qE '(^| )-c( |$)' && echo yes || echo no)"
+        "$(client_get "$work" argv | sed -n 2p | grep -E '(^| )-c( |$)' >/dev/null && echo yes || echo no)"
     check "$driver: turn 2 found turn 1's session to continue" "yes" \
         "$(client_get "$work" resumed | sed -n 2p)"
     check "$driver: each turn carries only its own prompt" "no" \
-        "$(client_get "$work" argv | sed -n 1p | grep -qF 'notes-beta.txt' && echo yes || echo no)"
+        "$(client_get "$work" argv | sed -n 1p | grep -F 'notes-beta.txt' >/dev/null && echo yes || echo no)"
 
     daemon_url="http://127.0.0.1:$(sed -n 's/.* port=\([0-9]*\) .*/\1/p' "$work/runner.log" | tail -1)"
     check "$driver: the client saw models.json baseUrl == the run's daemon" \
         "$daemon_url$suffix,$daemon_url$suffix," \
         "$(client_get "$work" models_base_url | tr '\n' ',')"
     check "$driver: no turn resolved pi's hardcoded upstream" "no" \
-        "$(client_get "$work" target | grep -qv '^http://127\.0\.0\.1:' && echo yes || echo no)"
+        "$(client_get "$work" target | grep -v '^http://127\.0\.0\.1:' >/dev/null && echo yes || echo no)"
     check "$driver: both turns reached the run's daemon on $route" \
         "$route,$route," "$(tr '\n' ',' <"$work/daemon-requests.log" 2>/dev/null)"
     check "$driver: no turn reached the inherited-agent-dir decoy" "" "$(cat "$decoy_log")"
@@ -3385,7 +3385,7 @@ PY
         rc=0
         out="$(bash "$SCRUB" --check "$planted/models.json" 2>&1)" || rc=$?
         check "$driver: a key planted in models.json is caught" "1:yes" \
-            "$rc:$(printf '%s' "$out" | grep -qF 'provider-key' && echo yes || echo no)"
+            "$rc:$(grep -qF 'provider-key' <<<"$out" && echo yes || echo no)"
         rm -rf "$planted"
         check "$driver: a no-thinking case writes thinking off" "off" \
             "$(pi_json_get "$settings" defaultThinkingLevel)"
@@ -3423,7 +3423,7 @@ kept="$(kept_run "$work")"
 check "a pi no-tools case saves an empty default tool list" "[]" \
     "$(pi_json_get "$kept/client-home/.pi/agent/settings.json" defaultTools)"
 check "a pi no-thinking case passes no thinking level" "no" \
-    "$(client_get "$work" argv | grep -qF -- '--thinking' && echo yes || echo no)"
+    "$(client_get "$work" argv | grep -F -- '--thinking' >/dev/null && echo yes || echo no)"
 check "a pi no-thinking case declares a non-reasoning model" "False" \
     "$(pi_json_get "$kept/client-home/.pi/agent/models.json" providers.routectl.models.0.reasoning)"
 [ -n "$kept" ] && rm -rf "$kept"
@@ -3433,7 +3433,7 @@ canned_trace_thinking >"$work/canned-trace.log"
 driver_run "$work" pi-anthropic.sh thinking-01 || true
 kept="$(kept_run "$work")"
 check "a pi thinking case asks for a thinking level" "yes" \
-    "$(client_get "$work" argv | grep -qF -- '--thinking high' && echo yes || echo no)"
+    "$(client_get "$work" argv | grep -F -- '--thinking high' >/dev/null && echo yes || echo no)"
 check "a pi thinking case writes no thinking-off override" "" \
     "$(pi_json_get "$kept/client-home/.pi/agent/settings.json" defaultThinkingLevel)"
 [ -n "$kept" ] && rm -rf "$kept"
@@ -4037,7 +4037,7 @@ for hang_mode in ignore-term grandchild; do
     survivors=""
     while IFS= read -r hang_pid; do
         if [ -n "$hang_pid" ] && [ -d "/proc/$hang_pid" ] &&
-            tr '\0' ' ' <"/proc/$hang_pid/cmdline" 2>/dev/null | grep -qF -- "$hang_needle"; then
+            tr '\0' ' ' <"/proc/$hang_pid/cmdline" 2>/dev/null | grep -F -- "$hang_needle" >/dev/null; then
             survivors="$survivors $hang_pid"
             kill -KILL "$hang_pid" 2>/dev/null
         fi
@@ -4174,7 +4174,7 @@ ROUTECTL_DRIVER_EXIT_GRACE_SECONDS=2 \
 check_ne "claude-code (forged session id): the hung run fails" "0" "$rc"
 check_ne "claude-code (forged session id): the suite's own bound did not have to end the run" "124" "$rc"
 if [ -d "/proc/$bystander_pid" ] &&
-    tr '\0' ' ' <"/proc/$bystander_pid/cmdline" 2>/dev/null | grep -qF -- "$bystander_needle"; then
+    tr '\0' ' ' <"/proc/$bystander_pid/cmdline" 2>/dev/null | grep -F -- "$bystander_needle" >/dev/null; then
     echo "PASS: claude-code (forged session id): the named bystander session is untouched"
 else
     fail "claude-code (forged session id): the driver signalled the session the client named"
@@ -4184,7 +4184,7 @@ check "claude-code (forged session id): the stub recorded both pids it left runn
 forge_survivors=""
 while IFS= read -r forge_pid; do
     if [ -n "$forge_pid" ] && [ -d "/proc/$forge_pid" ] &&
-        tr '\0' ' ' <"/proc/$forge_pid/cmdline" 2>/dev/null | grep -qF -- "$forge_needle"; then
+        tr '\0' ' ' <"/proc/$forge_pid/cmdline" 2>/dev/null | grep -F -- "$forge_needle" >/dev/null; then
         forge_survivors="$forge_survivors $forge_pid"
         kill -KILL "$forge_pid" 2>/dev/null
     fi
@@ -4380,7 +4380,7 @@ check "a multi-turn case invokes the client once per turn" "2" \
 turn_stdin="$(client_get "$work" stdin_bytes | tr '\n' ',')"
 check "the client sees no stdin on any turn" "0,0," "$turn_stdin"
 unset turn_stdin
-if client_get "$work" argv | sed -n '2p' | grep -q -- '--resume'; then
+if client_get "$work" argv | sed -n '2p' | grep -- '--resume' >/dev/null; then
     echo "PASS: a multi-turn print run resumes rather than reopening"
 else
     fail "a multi-turn print run did not resume the first turn's session"
@@ -4389,12 +4389,12 @@ fi
 # shape put both prompts in one argv, which the count assertion above
 # catches only because the loop then ran once -- a driver that passed both
 # prompts to each of two invocations would satisfy the count.
-if client_get "$work" argv | sed -n '1p' | grep -qF 'notes-beta.txt'; then
+if client_get "$work" argv | sed -n '1p' | grep -F 'notes-beta.txt' >/dev/null; then
     fail "the first turn's argv carries the SECOND turn's prompt"
 else
     echo "PASS: the first turn's argv carries only its own prompt"
 fi
-if client_get "$work" argv | sed -n '2p' | grep -qF 'notes-beta.txt'; then
+if client_get "$work" argv | sed -n '2p' | grep -F 'notes-beta.txt' >/dev/null; then
     echo "PASS: the second turn's argv carries the second prompt"
 else
     fail "the second turn's argv does not carry the second turn's prompt"
@@ -4402,7 +4402,7 @@ fi
 # Paired controls for the forced-off assertions below: a case whose knob is
 # TRUE must leave the knob alone, or those assertions would pass against a
 # driver that forced everything off unconditionally.
-if client_get "$work" argv | grep -q -- '--disallowed-tools'; then
+if client_get "$work" argv | grep -- '--disallowed-tools' >/dev/null; then
     fail "a tools case denied the client its tools anyway"
 else
     echo "PASS: a tools case leaves the client's tools enabled"
@@ -4427,12 +4427,12 @@ check "the agent CLI driver invokes the client once per turn" "2" \
 turn_stdin="$(client_get "$work" stdin_bytes | tr '\n' ',')"
 check "the agent CLI's client sees no stdin on any turn" "0,0," "$turn_stdin"
 unset turn_stdin
-if client_get "$work" argv | sed -n '1p' | grep -qF 'notes-beta.txt'; then
+if client_get "$work" argv | sed -n '1p' | grep -F 'notes-beta.txt' >/dev/null; then
     fail "the agent CLI's first turn carries the SECOND turn's prompt"
 else
     echo "PASS: the agent CLI's first turn carries only its own prompt"
 fi
-if client_get "$work" argv | sed -n '2p' | grep -q -- '--continue'; then
+if client_get "$work" argv | sed -n '2p' | grep -- '--continue' >/dev/null; then
     echo "PASS: the agent CLI's later turn continues the session"
 else
     fail "the agent CLI's later turn did not continue the session"
@@ -4443,7 +4443,7 @@ rm -rf "$work"
 
 work="$(make_work)"
 driver_run "$work" claude-code-print.sh thinking-01 || true
-if client_get "$work" argv | grep -q -- '--effort'; then
+if client_get "$work" argv | grep -- '--effort' >/dev/null; then
     echo "PASS: a thinking case asks the client for extended thinking"
 else
     fail "a thinking case did not ask the client for extended thinking"
@@ -4455,7 +4455,7 @@ check "a thinking case leaves the client's thinking switch unset" "unset" \
 # The wildcard, not a name list: an enumeration cannot deny a tool the
 # client grew after this file was written, and the list it replaced leaked
 # 16 tools onto the wire under a case asking for none.
-if client_get "$work" argv | grep -qF -- '--disallowed-tools *'; then
+if client_get "$work" argv | grep -F -- '--disallowed-tools *' >/dev/null; then
     echo "PASS: a no-tools case denies the client every tool by wildcard"
 else
     fail "a no-tools case did not deny the client its tools by wildcard"
@@ -4712,12 +4712,12 @@ unset argv turn1 turn2
 work="$(make_work)"
 canned_trace_mcp_tools >"$work/canned-trace.log"
 driver_run "$work" claude-code-print.sh mcp-tools-01 || true
-if client_get "$work" argv | head -1 | grep -q -- '--mcp-config'; then
+if client_get "$work" argv | sed -n 1p | grep -- '--mcp-config' >/dev/null; then
     echo "PASS: an mcp-tools case hands the client an mcp-config path"
 else
     fail "an mcp-tools case did not pass --mcp-config to the client"
 fi
-if client_get "$work" argv | head -1 | grep -q -- '--strict-mcp-config'; then
+if client_get "$work" argv | sed -n 1p | grep -- '--strict-mcp-config' >/dev/null; then
     echo "PASS: an mcp-tools case asks the client to ignore ambient MCP config"
 else
     fail "an mcp-tools case did not pass --strict-mcp-config to the client"
@@ -4775,7 +4775,7 @@ leaked_pid=""
 for dir in /proc/[0-9]*; do
     pid="${dir#/proc/}"
     [ -r "$dir/cmdline" ] || continue
-    if tr '\0' ' ' <"$dir/cmdline" 2>/dev/null | grep -qF -- "$leak_needle"; then
+    if tr '\0' ' ' <"$dir/cmdline" 2>/dev/null | grep -F -- "$leak_needle" >/dev/null; then
         leaked_pid="$pid"
         break
     fi

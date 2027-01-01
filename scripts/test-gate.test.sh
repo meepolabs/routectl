@@ -193,7 +193,7 @@ report_ok() {
     local annotation="$1" summary="$2" ran="${3:-ran}"
     [[ "$RC" -eq 0 && "$LAST" == "$annotation" && "$APPENDED" == "$summary" ]] || return 1
     if [[ "$ran" == ran ]]; then
-        check_ran && printf '%s\n' "$OUT" | grep -qx 'stub-check-stdout'
+        check_ran && grep -qx 'stub-check-stdout' <<<"$OUT"
     else
         ! check_ran
     fi

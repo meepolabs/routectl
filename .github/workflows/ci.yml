@@ -316,7 +316,7 @@ jobs:
             exit 1
           }
           echo "$lane"
-          if printf '%s\n' "$lane" | grep -qE 'asserted=0([^0-9]|$)'; then
+          if grep -qE 'asserted=0([^0-9]|$)' <<<"$lane"; then
             echo "conservation: the gated lane asserted 0 fixtures; a gate at zero" >&2
             echo "coverage is decorative green." >&2
             exit 1
@@ -753,7 +753,7 @@ jobs:
           set -euo pipefail
           nightly="$(grep -oE '^PUBLIC_API_NIGHTLY=.*' scripts/public-api.sh | cut -d= -f2)"
           version="$(grep -oE 'cargo-public-api --version [0-9]+\.[0-9]+\.[0-9]+' \
-            scripts/public-api.sh | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
+            scripts/public-api.sh | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | sed -n 1p)"
           # Fail closed: an empty pin would silently install a floating
           # nightly or the latest tool, and the surface listing is only
           # reproducible because both are fixed.
@@ -815,8 +815,8 @@ jobs:
         run: |
           set -euo pipefail
           echo "dependency results: $RESULTS"
-          if printf '%s' "$RESULTS" | grep -Eq '"(failure|cancelled|skipped)"'; then
+          if grep -Eq '"(failure|cancelled|skipped)"' <<<"$RESULTS"; then
             echo "required: at least one job did not succeed" >&2
             exit 1
           fi
-          printf '%s' "$RESULTS" | grep -q '"success"' || { echo "required: no results" >&2; exit 1; }
+          grep -q '"success"' <<<"$RESULTS" || { echo "required: no results" >&2; exit 1; }

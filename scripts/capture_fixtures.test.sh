@@ -502,7 +502,7 @@ landed_shape() {
     body="$(landed_ingress_body "$1")"
     if [ -z "$body" ]; then
         printf 'no-body\n'
-    elif printf '%s' "$body" | grep -qF '"tool_result"'; then
+    elif grep -qF '"tool_result"' <<<"$body"; then
         printf 'tools\n'
     else
         printf 'baseline\n'
@@ -1372,7 +1372,7 @@ else
 fi
 lane_dirs="$(find "$captured/anthropic-api" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')"
 check "the rerun adds no sibling directory" "1" "$lane_dirs"
-if find "$captured" -maxdepth 1 -name '.tmp.*' | grep -q .; then
+if find "$captured" -maxdepth 1 -name '.tmp.*' | grep . >/dev/null; then
     echo "FAIL: the rerun left a tmp directory behind"
     fails=$((fails + 1))
 else
@@ -1897,12 +1897,12 @@ rc=0
 # shape as the vacuous-negative class in meta/learnings.md, where the fixture
 # never reaches the branch the test is named for.
 no_completion_trace="$(trace_no_completion 019eab77-0000-4000-8000-000000000017)"
-if printf '%s\n' "$no_completion_trace" | grep -q 'ingress request body' &&
-   printf '%s\n' "$no_completion_trace" | grep -q 'outgoing request body' &&
-   printf '%s\n' "$no_completion_trace" | grep -q 'structural summary direction="ingress"' &&
-   printf '%s\n' "$no_completion_trace" | grep -q 'structural summary direction="outgoing"' &&
-   ! printf '%s\n' "$no_completion_trace" | grep -q 'upstream success body' &&
-   ! printf '%s\n' "$no_completion_trace" | grep -q 'stream summary'; then
+if grep -q 'ingress request body' <<<"$no_completion_trace" &&
+   grep -q 'outgoing request body' <<<"$no_completion_trace" &&
+   grep -q 'structural summary direction="ingress"' <<<"$no_completion_trace" &&
+   grep -q 'structural summary direction="outgoing"' <<<"$no_completion_trace" &&
+   ! grep -q 'upstream success body' <<<"$no_completion_trace" &&
+   ! grep -q 'stream summary' <<<"$no_completion_trace"; then
     echo "PASS: the no-completion trace holds a SENT request and no completion"
 else
     echo "FAIL: the no-completion fixture is not the shape it is named for --"
@@ -2103,10 +2103,10 @@ unset own_home placeholder_home
 # really contradict `baseline` and the promoting one must really exhibit
 # it. Without this both legs hold for a predicate that reads neither line.
 not_baseline_trace="$(trace_driver_not_baseline 019eab77-0000-4000-8000-000000000030)"
-if printf '%s\n' "$not_baseline_trace" |
-    grep -q 'structural summary direction="ingress".*thinking_shape=enabled:31999' &&
-    printf '%s\n' "$(trace_driver 019eab77-0000-4000-8000-000000000031)" |
-    grep -q 'structural summary direction="ingress".*thinking_shape=disabled'; then
+if grep -q 'structural summary direction="ingress".*thinking_shape=enabled:31999' \
+    <<<"$not_baseline_trace" &&
+    grep -q 'structural summary direction="ingress".*thinking_shape=disabled' \
+        <<<"$(trace_driver 019eab77-0000-4000-8000-000000000031)"; then
     echo "PASS: the pattern-gate traces differ in the clause the claim turns on"
 else
     echo "FAIL: the pattern-gate traces are not the shapes they are named for --"
@@ -2267,10 +2267,9 @@ unset rig_name py_name rig_value py_value
 # PREMISE ASSERTION: the seam-bearing trace must really carry the header
 # NAME in its ingress header line and the plain one must really not.
 seam_trace="$(trace_driver 019eab77-0000-4000-8000-000000000035 | with_seam_header)"
-if printf '%s\n' "$seam_trace" |
-    grep -q "ingress request headers.*\[\"$SEAM_HEADER\"" &&
-    ! printf '%s\n' "$(trace_driver 019eab77-0000-4000-8000-000000000036)" |
-        grep -qF "$SEAM_HEADER"; then
+if grep -q "ingress request headers.*\[\"$SEAM_HEADER\"" <<<"$seam_trace" &&
+    ! grep -qF "$SEAM_HEADER" \
+        <<<"$(trace_driver 019eab77-0000-4000-8000-000000000036)"; then
     echo "PASS: the seam traces differ in exactly the header the gate reads"
 else
     echo "FAIL: the seam traces are not the shapes they are named for --"
@@ -2431,10 +2430,10 @@ unset ingress_src_dir
 # PREMISE ASSERTION: the two traces must really differ in the ingress token
 # the gate reads, and in nothing else the other gates key on. Without this
 # the refusal below could be about anything.
-if printf '%s\n' "$(trace_driver 019eab77-0000-4000-8000-000000000040 anthropic openai-responses)" |
-    grep -q 'ingress request body ingress="openai-responses"' &&
-    printf '%s\n' "$(trace_driver 019eab77-0000-4000-8000-000000000041)" |
-    grep -q 'ingress request body ingress="anthropic"'; then
+if grep -q 'ingress request body ingress="openai-responses"' \
+    <<<"$(trace_driver 019eab77-0000-4000-8000-000000000040 anthropic openai-responses)" &&
+    grep -q 'ingress request body ingress="anthropic"' \
+        <<<"$(trace_driver 019eab77-0000-4000-8000-000000000041)"; then
     echo "PASS: the ingress-gate traces differ in the traced dialect the gate reads"
 else
     echo "FAIL: the ingress-gate traces are not the shapes they are named for --"
@@ -2750,12 +2749,12 @@ rm -rf "$work"
 # proves nothing about the selector, and both directions of the mirror
 # could be explained by one shape satisfying everything.
 sel_premise_ok=1
-if ! printf '%s\n' "$(candidate_trace "$SEL_ID_A" "$SEL_TS_ING_A" "$SEL_TS_COMP_A" baseline)" |
-    grep -q 'structural summary direction="ingress".*tools_len=0'; then
+if ! grep -q 'structural summary direction="ingress".*tools_len=0' \
+    <<<"$(candidate_trace "$SEL_ID_A" "$SEL_TS_ING_A" "$SEL_TS_COMP_A" baseline)"; then
     sel_premise_ok=0
 fi
-if ! printf '%s\n' "$(candidate_trace "$SEL_ID_B" "$SEL_TS_ING_B" "$SEL_TS_COMP_B" tools)" |
-    grep -qF '"tool_result"'; then
+if ! grep -qF '"tool_result"' \
+    <<<"$(candidate_trace "$SEL_ID_B" "$SEL_TS_ING_B" "$SEL_TS_COMP_B" tools)"; then
     sel_premise_ok=0
 fi
 if [ "$sel_premise_ok" = 1 ]; then
@@ -3344,7 +3343,7 @@ check "the redundant-then-refused run exits 1" "1" "$rc"
 sel_line="$(grep -h 'capture_fixtures: selection ' "$work/rig.out" "$work/rig.err" 2>/dev/null)"
 for field in "candidates_examined=3" "candidates_skipped=0" \
     "candidates_redundant=1" "selected_request_id=$SEL_ID_A"; do
-    if printf '%s' "$sel_line" | grep -qF -- "$field"; then
+    if grep -qF -- "$field" <<<"$sel_line"; then
         echo "PASS: the refusal-path selection line carries $field"
     else
         echo "FAIL: the refusal-path selection line lacks $field -- '$sel_line'"
@@ -3399,7 +3398,7 @@ fi
 sel_line="$(grep -h 'capture_fixtures: selection ' "$work/rig.log" 2>/dev/null)"
 for field in "case=hazard-seam-01" "candidates_examined=2" \
     "candidates_skipped=1" "ordering_basis=first-ingress-body"; do
-    if printf '%s' "$sel_line" | grep -qF -- "$field"; then
+    if grep -qF -- "$field" <<<"$sel_line"; then
         echo "PASS: the refusal-path selection line carries $field"
     else
         echo "FAIL: the refusal-path selection line lacks $field -- '$sel_line'"
@@ -3623,7 +3622,7 @@ check "exactly ONE selection line is emitted" "1" \
 for field in "case=selection-line-01" "selected_request_id=$SEL_ID_B" \
     "candidates_examined=2" "candidates_skipped=1" "candidates_redundant=0" \
     "ordering_basis=first-ingress-body"; do
-    if printf '%s' "$sel_line" | grep -qF -- "$field"; then
+    if grep -qF -- "$field" <<<"$sel_line"; then
         echo "PASS: the selection line carries $field"
     else
         echo "FAIL: the selection line does not carry $field -- '$sel_line'"
@@ -4223,8 +4222,8 @@ unset forgery_trace unstyled_trace styled_swap_trace quoted_trace quote captured
 # starts cutting the moment the header grows, and the driver-mode policy
 # is exactly the part a caller needs to read.
 help_out="$(bash "$RIG" --help 2>&1 || true)"
-if printf '%s' "$help_out" | grep -q -- '--driver-mode' &&
-    ! printf '%s' "$help_out" | grep -q 'END USAGE'; then
+if grep -q -- '--driver-mode' <<<"$help_out" &&
+    ! grep -q 'END USAGE' <<<"$help_out"; then
     echo "PASS: --help renders the header including driver mode"
 else
     echo "FAIL: --help output is truncated or leaks the sentinel"

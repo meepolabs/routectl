@@ -54,7 +54,7 @@ assert_reject() {
     # shellcheck disable=SC2034  # out is bound as a nameref target inside run_probe, not read directly here
     local out err
     run_probe "$body" out err rc
-    if [[ "$rc" -ne 0 ]] && printf '%s' "$err" | grep -q 'check-subject-length'; then
+    if [[ "$rc" -ne 0 ]] && grep -q 'check-subject-length' <<<"$err"; then
         echo "PASS: rejected -- $desc"
     else
         echo "FAIL: expected a non-zero exit naming check-subject-length but got rc=$rc, stderr='$err' -- $desc"

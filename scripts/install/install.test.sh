@@ -572,7 +572,7 @@ run_install ROUTECTL_INSTALL_BASE_URL="file://$C/stage/"
 check "set base URL: printed on line 1 of a successful run" \
     eval 'installed_ok linux-x86_64 && [[ "$(sed -n 1p "$C/out")" == "Using ROUTECTL_INSTALL_BASE_URL: file://$C/stage/" ]]'
 check "file:// base: curl limited to file for requests and redirects" \
-    eval 'grep -q -- "--proto =file --proto-redir =file" "$C/curl.log" && ! grep -v -- "--proto =file --proto-redir =file" "$C/curl.log" | grep -q .'
+    eval 'grep -q -- "--proto =file --proto-redir =file" "$C/curl.log" && ! grep -v -- "--proto =file --proto-redir =file" "$C/curl.log" | grep . >/dev/null'
 
 # The default base is never fetched here: curl is a stub that only logs.
 new_case
@@ -608,11 +608,11 @@ make_stage
 printf 'insecure\nproto = "=all"\nproto-redir = "=all"\nwrite-out = "curlrc-was-read\\n"\n' >"$C/home/.curlrc"
 run_install
 check "user .curlrc: every curl call starts with -q" \
-    eval '[[ -s "$C/curl.log" ]] && ! grep -v "^-q " "$C/curl.log" | grep -q .'
+    eval '[[ -s "$C/curl.log" ]] && ! grep -v "^-q " "$C/curl.log" | grep . >/dev/null'
 check "user .curlrc: ignored, install unchanged" \
     eval 'installed_ok linux-x86_64 && ! out_has "curlrc-was-read"'
 check "fixture control: the host curl reads this .curlrc without -q" \
-    eval 'HOME="$C/home" "$C/bin/curl" --silent --output /dev/null "file://$C/stage/SHA256SUMS" | grep -qx curlrc-was-read'
+    eval 'HOME="$C/home" "$C/bin/curl" --silent --output /dev/null "file://$C/stage/SHA256SUMS" | grep -x curlrc-was-read >/dev/null'
 
 new_case
 check "curl wrapper: refuses an https URL without connecting" \
@@ -712,7 +712,7 @@ job_step_block() {
 # assert step, the aggregate step and the sign step in that order, each
 # exactly once, and the stage step copies the repo script into dist.
 release_stages_install_before_aggregate() {
-    local labels want
+    local labels want block
     labels="$(job_step_labels "$1" release)"
     want="download-artifact
 $STAGE_STEP
@@ -720,8 +720,8 @@ assert all matrix targets present
 aggregate checksums
 sign aggregate SHA256SUMS"
     [[ "$(grep -xF -f <(printf '%s\n' "$want") <<<"$labels")" == "$want" ]] || return 1
-    job_step_block "$1" release "$STAGE_STEP" |
-        grep -qx '          cp scripts/install/install.sh dist/install.sh'
+    block="$(job_step_block "$1" release "$STAGE_STEP")"
+    grep -qx '          cp scripts/install/install.sh dist/install.sh' <<<"$block"
 }
 
 # Holds when the stage step's run block is exactly the copy, a cd into
@@ -748,7 +748,7 @@ release_writes_install_once() {
     local found
     found="$(grep -v '^[[:space:]]*#' "$1" | grep -F 'install.sh' | sed 's/^[[:space:]]*//')"
     grep -qxF 'cp scripts/install/install.sh dist/install.sh' <<<"$found" || return 1
-    ! grep -vxF -f <(printf '%s\n' "$INSTALL_SH_LINES") <<<"$found" | grep -q .
+    ! grep -vxF -f <(printf '%s\n' "$INSTALL_SH_LINES") <<<"$found" | grep . >/dev/null
 }
 
 VALIDATE_TEST_STEP='      - name: install script behavior test

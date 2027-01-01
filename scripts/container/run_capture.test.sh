@@ -114,7 +114,7 @@ check_log() {
 # mutation-verifying the --privileged rule.
 check_refusal() {
     local label="$1" needle="$2" file="$3"
-    if grep -E '^run_capture: (refusing|[a-z].*)' "$file" | grep -qiF -- "$needle"; then
+    if grep -E '^run_capture: (refusing|[a-z].*)' "$file" | grep -iF -- "$needle" >/dev/null; then
         echo "PASS: $label"
     else
         echo "FAIL: $label -- no run_capture refusal line mentions '$needle'"
@@ -1085,7 +1085,7 @@ check "two of the three fixed mounts are read-only" "2" "$RO_MOUNTS"
 AWS_RO_MOUNTS="$(grep -cE '^ +-v "[$](AWS_STAGE/config:[$]CELL_AWS_CONFIG|aws_credential_abs:[$]CELL_AWS_CREDENTIAL):ro"$' "$WRAPPER")"
 check "both AWS mounts are read-only single files at their fixed cell paths" "2" "$AWS_RO_MOUNTS"
 
-if grep -E '^ +-v "' "$WRAPPER" | grep -qiE 'seat|credentials'; then
+if grep -E '^ +-v "' "$WRAPPER" | grep -iE 'seat|credentials' >/dev/null; then
     fail "a mount in the wrapper names a seat or a credentials file"
 else
     echo "PASS: no mount in the wrapper names a seat or a credentials file"
