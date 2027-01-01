@@ -273,8 +273,8 @@ repos:
       # the reduced-feature lanes CI's debug-lanes job covers, then the
       # workspace cargo test. The workspace test builds with the
       # `test-release` profile:
-      # release correctness semantics (opt-level, no debug assertions, no
-      # overflow checks) without the thin-LTO, single-codegen-unit and
+      # release correctness semantics (no debug assertions, no overflow
+      # checks) without the opt-level 3, thin-LTO, single-codegen-unit and
       # panic=abort build cost of the shipped release profile.
       - id: cargo-test-workspace
         name: wire-watch self-test + reduced-feature lanes + cargo test --workspace --profile test-release (pre-push)

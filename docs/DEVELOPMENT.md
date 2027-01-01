@@ -9,12 +9,17 @@ for TOML configuration see [CONFIGURATION.md](CONFIGURATION.md).
 
 Test commands build with the `test-release` profile (workspace
 `Cargo.toml`). It inherits the shipped release profile's correctness
-semantics unchanged -- opt-level, debug assertions off, overflow checks
-off -- and differs only in build cost and diagnostics: no LTO, 8 codegen
-units, std debuginfo stripped to save disk (symbols and the panic's
-file:line location still print), and `panic = "unwind"` (the
-test harness unwinds, so an inherited abort would build the dependency
-graph twice). Plain `cargo test` is still the fast debug build for local
+semantics unchanged -- debug assertions off, overflow checks off -- and
+differs only in build cost and diagnostics: `opt-level = "z"` where the
+program ships at 3, no LTO, 8 codegen units, std debuginfo stripped to
+save disk (symbols and the panic's file:line location still print), and
+`panic = "unwind"` (the test harness unwinds, so an inherited abort would
+build the dependency graph twice). So the tests do not run at the shipped
+optimization level. What still runs the shipped code generation is
+smaller: CI's `release-build` job builds the release binary, checks that
+it starts, answers `/health` and stops cleanly, and sends requests through
+it to a mock upstream; the release workflow starts each platform's binary
+once with `--version`. Plain `cargo test` is still the fast debug build for local
 iteration. Because the profile compiles out `debug_assert!` and overflow
 checks, CI's `debug lanes` job runs clippy and `cargo test` per crate on
 the plain debug profile -- every workspace crate has at least one leg, and
