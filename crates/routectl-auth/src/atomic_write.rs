@@ -26,7 +26,11 @@
 // build, lean or not; the OAuth credentials store is an additional caller
 // only when `oauth` is enabled.
 
+use std::ffi::OsStr;
 use std::path::Path;
+
+/// How many random ASCII letters and digits end the name of a temp file.
+pub(crate) const TEMP_RANDOM_LEN: usize = 6;
 
 /// How a parent-directory fsync failure is treated after the rename.
 ///
@@ -83,6 +87,17 @@ pub fn write_0600_atomic_with_policy(
     bytes: &[u8],
     fsync_policy: FsyncPolicy,
 ) -> Result<(), String> {
+    write_0600_atomic_via(path, bytes, fsync_policy, OsStr::new(".tmp."))
+}
+
+/// [`write_0600_atomic_with_policy`] whose temp file is named `temp_prefix`
+/// and [`TEMP_RANDOM_LEN`] random characters.
+pub(crate) fn write_0600_atomic_via(
+    path: &Path,
+    bytes: &[u8],
+    fsync_policy: FsyncPolicy,
+    temp_prefix: &OsStr,
+) -> Result<(), String> {
     use std::io::Write as _;
 
     let parent = path
@@ -92,7 +107,8 @@ pub fn write_0600_atomic_with_policy(
     ensure_dir_0700(parent)?;
 
     let mut tmp = tempfile::Builder::new()
-        .prefix(".tmp.")
+        .prefix(temp_prefix)
+        .rand_bytes(TEMP_RANDOM_LEN)
         .tempfile_in(parent)
         .map_err(|e| format!("tempfile in {}: {e}", parent.display()))?;
 
@@ -109,6 +125,11 @@ pub fn write_0600_atomic_with_policy(
     tmp.as_file()
         .sync_all()
         .map_err(|e| format!("fsync tempfile: {e}"))?;
+
+    #[cfg(test)]
+    if let Some(hook) = BEFORE_RENAME.get() {
+        hook();
+    }
 
     tmp.persist(path)
         .map_err(|e| format!("rename to {}: {e}", path.display()))?;
@@ -133,6 +154,11 @@ pub fn write_0600_atomic_with_policy(
 
     Ok(())
 }
+
+/// Test seam: runs in every write of this process between the flush of the
+/// temp file and the rename. Set it only in a process that runs one test.
+#[cfg(test)]
+pub(crate) static BEFORE_RENAME: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
 
 /// Run `sync` on `parent` when `is_unix`; otherwise succeed without calling
 /// it. Windows has no directory-entry flush through a read-only `File::open`

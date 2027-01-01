@@ -764,6 +764,10 @@ mod tests {
                 EventKind::Modify(ModifyKind::Data(DataChange::Any)),
                 &dir.join(".config.toml.tmp.x1"),
             ),
+            make_event(
+                EventKind::Create(notify::event::CreateKind::File),
+                &dir.join(".credentials.json.routectl.tmp.aZ09bY"),
+            ),
         ]
     }
 

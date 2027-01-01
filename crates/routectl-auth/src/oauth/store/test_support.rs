@@ -1,6 +1,8 @@
 //! Shared unit-test fixtures for the OAuth store module.
 
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Mutex as StdMutex;
 
 use async_trait::async_trait;
@@ -455,4 +457,69 @@ impl OAuthFlow for ParkedFlow {
             unix_now() + 3600,
         ))
     }
+}
+
+/// How long a second process may take to say that it is ready.
+pub(super) const TO_START: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// A second process that runs one test of this binary, which calls
+/// [`say_and_wait_to_go_on`]. Dropping it kills the process.
+pub(super) struct SecondProcess(Child);
+
+impl SecondProcess {
+    /// Run `test`, its full path below the crate, with `path` in the variable
+    /// `env`, and return once it says `ready`.
+    pub(super) fn start(test: &str, env: &str, path: &Path, ready: &'static str) -> Self {
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args([test, "--exact", "--nocapture"])
+            .env(env, path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Dropped, and with it the child ended, when it says nothing.
+        let mut process = Self(child);
+        let mut stdout = process.0.stdout.take().unwrap();
+        let (says, heard) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut said = Vec::new();
+            let mut byte = [0];
+            while !said.ends_with(ready.as_bytes()) && matches!(stdout.read(&mut byte), Ok(1)) {
+                said.push(byte[0]);
+            }
+            let _ = says.send((said.ends_with(ready.as_bytes()), stdout));
+        });
+        let (is_ready, stdout) = heard
+            .recv_timeout(TO_START)
+            .expect("the second process says in time that it is ready");
+        assert!(is_ready, "the second process ended before it was ready");
+        process.0.stdout = Some(stdout);
+        process
+    }
+
+    /// Let it go on, and wait until it ends.
+    pub(super) fn finish(mut self) -> ExitStatus {
+        drop(self.0.stdin.take());
+        self.0.wait().unwrap()
+    }
+}
+
+impl Drop for SecondProcess {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// In the second process: say `ready`, then wait until stdin closes, which it
+/// does with the first process, or for `limit` at most.
+pub(super) fn say_and_wait_to_go_on(ready: &str, limit: std::time::Duration) {
+    print!("{ready}");
+    std::io::stdout().flush().unwrap();
+    let (closed, stdin_closed) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = std::io::stdin().read_to_end(&mut Vec::new());
+        let _ = closed.send(());
+    });
+    let _ = stdin_closed.recv_timeout(limit);
 }

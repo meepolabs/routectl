@@ -327,6 +327,7 @@ impl OAuthStore {
     /// crashing the daemon.
     pub async fn open(path: impl Into<PathBuf>) -> OAuthResult<Self> {
         let path: PathBuf = path.into();
+        file_io::remove_leftover_temp_files(&path).await;
         let cf = file_io::load(&path).await?;
         let http = Self::build_http_client()?;
         Ok(Self {
@@ -366,6 +367,7 @@ impl OAuthStore {
     /// `reload_from_disk` -- all without a restart (see the module doc).
     pub async fn open_or_degraded(path: impl Into<PathBuf>) -> OAuthResult<Self> {
         let path: PathBuf = path.into();
+        file_io::remove_leftover_temp_files(&path).await;
         let (cf, load_error) = match file_io::load(&path).await {
             Ok(cf) => (cf, None),
             Err(e) => (CredentialsFile::empty(), Some(LoadError::of(&e))),
@@ -412,15 +414,21 @@ impl OAuthStore {
     /// claude-cli User-Agent) is stamped per-request inside each
     /// `OAuthFlow`, so one provider's fingerprint never leaks onto
     /// another provider's token endpoint.
+    ///
+    /// In a test build it resolves no host name and uses no proxy, so a test
+    /// whose login is due for renewal reaches no provider.
     fn build_http_client() -> OAuthResult<reqwest::Client> {
-        reqwest::Client::builder()
+        let builder = reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(
                 Self::HTTP_CONNECT_TIMEOUT_SECS,
             ))
             .timeout(std::time::Duration::from_secs(
                 Self::HTTP_TOTAL_TIMEOUT_SECS,
             ))
-            .redirect(reqwest::redirect::Policy::none())
+            .redirect(reqwest::redirect::Policy::none());
+        #[cfg(any(test, feature = "test-utils"))]
+        let builder = crate::oauth::network_fence::fence(builder);
+        builder
             .build()
             .map_err(|e| OAuthError::Internal(format!("reqwest client: {e}")))
     }
@@ -667,6 +675,10 @@ mod test_support;
 #[cfg(test)]
 #[path = "open_tests.rs"]
 mod open_tests;
+
+#[cfg(test)]
+#[path = "leftover_temp_tests.rs"]
+mod leftover_temp_tests;
 
 #[cfg(test)]
 #[path = "http_client_tests.rs"]

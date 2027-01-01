@@ -3,9 +3,7 @@
 //! limit, and a renewed token waits until it is saved.
 
 use std::fs::File;
-use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use routectl_core::AuthRecovery;
@@ -506,53 +504,12 @@ fn writes_that_fill_the_blocking_threads_end_once_the_lock_is_free() {
 }
 
 const HOLD_ENV: &str = "ROUTECTL_TEST_HOLD_LOCK";
-/// How long the second process may take to say that it holds the lock.
-const TO_START: Duration = Duration::from_secs(20);
 
-/// A second process that holds the lock until its stdin closes, which it
-/// does with this one, or until nothing may still wait for it.
-struct Holder(Child);
-
-impl Holder {
-    fn start(lock: &Path) -> Self {
-        let (_, module) = module_path!().split_once("::").unwrap();
-        let child = Command::new(std::env::current_exe().unwrap())
-            .args([
-                &format!("{module}::holds_the_lock_when_run_as_the_second_process"),
-                "--exact",
-                "--nocapture",
-            ])
-            .env(HOLD_ENV, lock)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        // Dropped, and with it the child ended, when it says nothing.
-        let mut holder = Self(child);
-        let mut stdout = holder.0.stdout.take().unwrap();
-        let (says, heard) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let mut said = Vec::new();
-            let mut byte = [0];
-            while !said.ends_with(b"held\n") && matches!(stdout.read(&mut byte), Ok(1)) {
-                said.push(byte[0]);
-            }
-            let _ = says.send((said.ends_with(b"held\n"), stdout));
-        });
-        let (is_held, stdout) = heard
-            .recv_timeout(TO_START)
-            .expect("the second process says in time that it holds the lock");
-        assert!(is_held, "the second process ended without the lock");
-        holder.0.stdout = Some(stdout);
-        holder
-    }
-}
-
-impl Drop for Holder {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
+/// A second process that holds the lock.
+fn start_a_holder(lock: &Path) -> SecondProcess {
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let test = format!("{module}::holds_the_lock_when_run_as_the_second_process");
+    SecondProcess::start(&test, HOLD_ENV, lock, "held\n")
 }
 
 #[test]
@@ -562,14 +519,7 @@ fn holds_the_lock_when_run_as_the_second_process() {
     };
     let mut lock = fd_lock::RwLock::new(File::options().write(true).open(lock).unwrap());
     let _held = lock.write().unwrap();
-    println!("held");
-    std::io::stdout().flush().unwrap();
-    let (closed, stdin_closed) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = std::io::stdin().read_to_end(&mut Vec::new());
-        let _ = closed.send(());
-    });
-    let _ = stdin_closed.recv_timeout(TOO_LATE);
+    say_and_wait_to_go_on("held\n", TOO_LATE);
 }
 
 #[tokio::test]
@@ -577,7 +527,7 @@ async fn a_logout_meets_a_lock_held_by_a_second_process() {
     for is_released_in_time in [false, true] {
         // Arrange
         let rig = Rig::new(3600).await;
-        let holder = Holder::start(&rig.path.with_file_name("credentials.json.lock"));
+        let holder = start_a_holder(&rig.path.with_file_name("credentials.json.lock"));
         if is_released_in_time {
             rig.store.set_lock_wait_for_tests(LONG * 20);
         }

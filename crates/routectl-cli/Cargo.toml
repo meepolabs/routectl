@@ -139,8 +139,10 @@ live-integration = []
 # Test and bench builds only, through this crate's own dev-dependency below:
 # fences the usage poll's HTTP client off the network (no host name
 # resolves, no proxy), so a daemon an integration test boots can never send a
-# fixture or real token to a vendor. The release binary is built without it.
-test-utils = []
+# fixture or real token to a vendor. The fence is the auth store's own, which
+# keeps token renewals off the network too. The release binary is built without
+# it.
+test-utils = ["routectl-auth/test-utils"]
 # Bench-only: swaps the perf bench global allocator to dhat's heap
 # profiler (see benches/hotpath.rs). Never a default feature; enabled via
 # `--features routectl-cli/dhat` by scripts/bench.sh --profile heap.

@@ -6769,6 +6769,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   JSON and delegates to `atomic_write::write_0600_atomic` (temp file + fsync +
   rename + force-`0o600` + parent-dir fsync on unix) -- every writer fault surfaces as
   `OAuthError::Io`
+- `src/oauth/network_fence.rs` -- `cfg(any(test, feature = "test-utils"))`:
+  `fence` makes an HTTP client resolve no host name and use no proxy,
+  `refused_hosts` lists the names it was asked for; the store's client and the
+  CLI's usage poll client use it (re-exported from `oauth::testing`)
 - `src/oauth/pkce.rs` -- PKCE verifier / SHA-256 challenge / CSRF state;
   `OsRng`-sourced, Drop-zeroized, constant-time state compare
 - `src/oauth/login.rs` -- login flow driver: PKCE bundle, axum callback

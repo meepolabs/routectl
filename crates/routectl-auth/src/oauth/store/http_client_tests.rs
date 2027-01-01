@@ -1,10 +1,34 @@
 //! The shared OAuth transport client never follows a redirect, so a 3xx
 //! from a token endpoint cannot replay a credential-bearing request to the
-//! redirect target.
+//! redirect target. In a test build it reaches no named host.
 
 use routectl_testkit::redirect_pin::CrossHostRedirect;
 
 use super::OAuthStore;
+use super::test_support::{seat_rec, unix_now};
+use crate::oauth::testing::refused_hosts;
+
+#[tokio::test]
+async fn a_renewal_in_a_test_build_resolves_no_provider_host() {
+    // Arrange
+    let dir = tempfile::tempdir().unwrap();
+    let store = OAuthStore::open(dir.path().join("credentials.json"))
+        .await
+        .unwrap();
+    let due = seat_rec("made-up-access", "made-up-refresh", unix_now());
+    store.write_record("anthropic", due).await.unwrap();
+
+    // Act
+    let renewed = store.force_refresh("anthropic", None).await;
+
+    // Assert
+    assert!(renewed.is_err());
+    let refused = refused_hosts();
+    assert!(
+        refused.iter().any(|host| host == "platform.claude.com"),
+        "{refused:?}"
+    );
+}
 
 #[tokio::test]
 async fn shared_client_does_not_follow_a_cross_host_redirect() {

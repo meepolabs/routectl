@@ -209,6 +209,7 @@ impl OAuthStore {
         flow: Arc<ScriptedRefreshFlow>,
     ) -> OAuthResult<Self> {
         let path: PathBuf = path.into();
+        file_io::remove_leftover_temp_files(&path).await;
         let cf = file_io::load(&path).await?;
         let http = Self::build_http_client()?;
         let flow: Arc<dyn OAuthFlow> = flow;

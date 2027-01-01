@@ -204,7 +204,7 @@ pub(crate) fn own_seat_probe(
 /// every stored seat (none when the file does not exist), or `None` when the
 /// store cannot be opened (no config folder, or a file that is unreadable,
 /// corrupt, too permissive or of another schema). Never refreshes and never
-/// writes.
+/// writes a login.
 pub(crate) async fn read_stored_seats_at(
     credentials: Option<&Path>,
 ) -> Option<Vec<(String, TokenRecord)>> {

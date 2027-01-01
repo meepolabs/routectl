@@ -27,7 +27,8 @@ oauth = [
     "dep:fd-lock",
 ]
 # Scripted token-refresh seam (`OAuthStore::open_with_scripted_refresh_for_tests`,
-# `oauth::testing::ScriptedRefreshFlow`) for dependent crates' tests. Enable it
+# `oauth::testing::ScriptedRefreshFlow`) for dependent crates' tests, and the
+# fence that lets the store's HTTP client resolve no host name. Enable it
 # only from `[dev-dependencies]`, so a release build carries no override.
 test-utils = []
 

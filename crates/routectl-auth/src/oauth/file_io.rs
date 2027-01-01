@@ -41,8 +41,10 @@
 //! and released automatically on process death, and the atomic rename
 //! leaves the previous file intact until the new one is fully written, so
 //! a crash mid-mutation loses at most the in-flight change, never the
-//! prior credentials.
+//! prior credentials. The temp file it leaves is removed when a store next
+//! opens ([`remove_leftover_temp_files`]).
 
+use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -238,7 +240,7 @@ const LOCK_RETRY_PAUSE: Duration = Duration::from_millis(20);
 ///      clobber a file we could not read.
 ///   4. Run `mutate` against the disk-fresh [`CredentialsFile`], with what
 ///      `cache` holds beside it. On
-///      [`WriteDirective::Write`], serialize and `write_0600_atomic`; on
+///      [`WriteDirective::Write`], serialize and write atomically; on
 ///      [`WriteDirective::Skip`], write nothing.
 ///   5. Return the write guard of `cache`, the (possibly mutated) disk-fresh
 ///      file and the closure's report. The caller commits the returned file
@@ -381,7 +383,83 @@ fn write_file(path: &Path, json: &[u8]) -> Result<(), String> {
     if let Some(fault) = write_fault::of(path) {
         return fault.write(path, json);
     }
-    crate::atomic_write::write_0600_atomic(path, json)
+    save(path, json)
+}
+
+fn save(path: &Path, json: &[u8]) -> Result<(), String> {
+    use crate::atomic_write::{FsyncPolicy, write_0600_atomic_via};
+    write_0600_atomic_via(path, json, FsyncPolicy::Strict, &temp_prefix_for(path))
+}
+
+/// How the name of every temp file of a save of `path` begins.
+fn temp_prefix_for(path: &Path) -> OsString {
+    let mut prefix = OsString::from(".");
+    prefix.push(path.file_name().unwrap_or_default());
+    prefix.push(".routectl.tmp.");
+    prefix
+}
+
+/// Remove the temp files that a save of `path` left when its process was
+/// killed. It creates nothing and waits for nobody: without a lock file no
+/// save ran here, and while the lock is held a temp file can be in use. What
+/// cannot be listed or removed stays.
+pub async fn remove_leftover_temp_files(path: &Path) {
+    let path = path.to_path_buf();
+    let _ = tokio::task::spawn_blocking(move || remove_leftovers_blocking(&path)).await;
+}
+
+fn remove_leftovers_blocking(path: &Path) {
+    let leftovers = leftover_temp_files(path);
+    if leftovers.is_empty() {
+        return;
+    }
+    let Ok(lock) = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(lock_path_for(path))
+    else {
+        return;
+    };
+    let mut lock = fd_lock::RwLock::new(lock);
+    let Ok(_held) = lock.try_write() else {
+        return;
+    };
+    // A save that ended since the listing has renamed its own.
+    let (mut removed, mut failed) = (0_usize, 0_usize);
+    for leftover in leftovers {
+        match std::fs::remove_file(leftover) {
+            Ok(()) => removed += 1,
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(_) => failed += 1,
+        }
+    }
+    if removed + failed > 0 {
+        tracing::debug!(removed, failed, "leftover temp files of interrupted saves");
+    }
+}
+
+/// The regular files beside `path` that have the full name of a temp file of
+/// its saves.
+fn leftover_temp_files(path: &Path) -> Vec<PathBuf> {
+    let prefix = temp_prefix_for(path);
+    let is_temp_name = |name: &std::ffi::OsStr| {
+        name.as_encoded_bytes()
+            .strip_prefix(prefix.as_encoded_bytes())
+            .is_some_and(|random| {
+                random.len() == crate::atomic_write::TEMP_RANDOM_LEN
+                    && random.iter().all(u8::is_ascii_alphanumeric)
+            })
+    };
+    let Some(Ok(entries)) = path.parent().map(std::fs::read_dir) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(Result::ok)
+        .filter(|entry| is_temp_name(&entry.file_name()))
+        // The type of the entry itself: a symlink is not followed.
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .map(|entry| entry.path())
+        .collect()
 }
 
 /// Path to the sibling advisory-lock file for `path`, e.g.
@@ -435,6 +513,8 @@ pub mod write_fault {
     use std::path::{Path, PathBuf};
     use std::sync::{Mutex, MutexGuard, PoisonError};
 
+    use super::save;
+
     #[derive(Clone, Copy, Debug)]
     pub enum WriteFault {
         /// The disk is full: nothing is written.
@@ -479,10 +559,10 @@ pub mod write_fault {
                     while stalls() {
                         std::thread::sleep(std::time::Duration::from_millis(1));
                     }
-                    crate::atomic_write::write_0600_atomic(path, json)
+                    save(path, json)
                 }
                 Self::LandsUnsynced => {
-                    crate::atomic_write::write_0600_atomic(path, json)?;
+                    save(path, json)?;
                     Err("fsync parent: Input/output error".into())
                 }
             }

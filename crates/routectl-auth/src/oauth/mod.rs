@@ -27,6 +27,8 @@
 
 pub(crate) mod file_io;
 pub(crate) mod login;
+#[cfg(any(test, feature = "test-utils"))]
+mod network_fence;
 pub(crate) mod pkce;
 pub(crate) mod project_cache;
 pub(crate) mod providers;
@@ -69,6 +71,8 @@ pub use types::{
 /// to keep this out of the published surface contract.
 #[doc(hidden)]
 pub mod testing {
+    #[cfg(any(test, feature = "test-utils"))]
+    pub use super::network_fence::{fence, refused_hosts};
     pub use super::providers::testing::*;
     #[cfg(any(test, feature = "test-utils"))]
     pub use super::store::scripted::{ScriptedRefresh, ScriptedRefreshFlow, TokenEndpoint};
