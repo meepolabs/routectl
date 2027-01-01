@@ -439,7 +439,8 @@ fn the_status_lane_gate_reads_the_view_pre_flight_reads() {
             "{name}: premise: a narrow lane omits some row",
         );
         for (path, token) in lane_tokens_for(provider_toml, &all) {
-            let is_member = path == "parallel_tool_calls" || path.starts_with("routectl_test_");
+            let is_member = ["parallel_tool_calls", "searchResult"].contains(&path.as_str())
+                || path.starts_with("routectl_test_");
             let expected = if view.contains(&path.as_str()) || is_member {
                 "not_eligible"
             } else {

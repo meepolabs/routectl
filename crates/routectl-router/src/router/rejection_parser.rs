@@ -151,11 +151,21 @@ const PARALLEL_TOOL_CALLS_REFUSALS: [&str; 2] = [
     "unprocessable entity: parallel_tool_calls is not supported",
 ];
 
-/// Bedrock's refusal of the `temperature` field, exactly as captured on
-/// Converse. The message names no path, so only this exact text localizes.
-const BEDROCK_TEMPERATURE_UNSUPPORTED: &str =
-    "This model doesn't support the temperature field. Remove temperature and try again.";
+/// Bedrock's refusal of a field the model does not take, exactly as captured on
+/// Converse: `<lead-in>NAME<middle>NAME<close>`, the middle in either form.
+const BEDROCK_FIELD_LEAD_IN: &str = "This model doesn't support the ";
+const BEDROCK_FIELD_MIDDLES: [&str; 2] = [" field. Remove ", " field for user messages. Remove "];
+const BEDROCK_FIELD_CLOSE: &str = " and try again.";
+
+/// The names that refusal is read for: those with a repair row. Any other stays
+/// a refusal nothing localizes, since a located name closes the repairs of an
+/// unrecognized one and can undo a config setting of that name.
+const BEDROCK_FIELD_NAMES: [&str; 2] = [TEMPERATURE_PATH, SEARCH_RESULT_PATH];
+
 const TEMPERATURE_PATH: &str = "temperature";
+/// Converse's block for a search result, as its refusal names it. The path of
+/// the row too, so a permanent key: never respell it.
+pub(super) const SEARCH_RESULT_PATH: &str = "searchResult";
 
 /// Bedrock's refusal of an output token limit above the model's, exactly as
 /// captured on Converse: `<lead-in>N<middle>N<close>`. The message names no
@@ -599,6 +609,10 @@ impl FieldIdentity {
         Self::folded(row.path.split('.'))
     }
 
+    pub(super) fn segments(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(String::as_str)
+    }
+
     /// The top-level member the field is or lies in.
     pub(super) fn root(&self) -> Option<&str> {
         self.0.first().map(String::as_str)
@@ -957,17 +971,27 @@ fn bedrock_message(parsed: &ParsedErrorBody) -> Option<&str> {
 
 /// The Bedrock-only templates first, then the shared Anthropic arms.
 fn localize_bedrock(message: &str) -> Option<Attribution<'_>> {
-    unsupported_temperature(message)
+    unsupported_bedrock_field(message)
         .or_else(|| output_ceiling(message))
         .or_else(|| unknown_thinking_variant(message))
         .or_else(|| unknown_effort_variant(message))
         .or_else(|| localize_message(message))
 }
 
-/// `This model doesn't support the temperature field. ...`, verbatim.
-fn unsupported_temperature(message: &str) -> Option<Attribution<'static>> {
-    (message == BEDROCK_TEMPERATURE_UNSUPPORTED).then(|| Attribution {
-        path: TEMPERATURE_PATH,
+/// `This model doesn't support the NAME field[ for user messages]. Remove NAME
+/// and try again.`, the whole message, for one of [`BEDROCK_FIELD_NAMES`].
+fn unsupported_bedrock_field(message: &str) -> Option<Attribution<'static>> {
+    let named = message
+        .strip_prefix(BEDROCK_FIELD_LEAD_IN)?
+        .strip_suffix(BEDROCK_FIELD_CLOSE)?;
+    let (refused, removed) = BEDROCK_FIELD_MIDDLES
+        .iter()
+        .find_map(|middle| named.split_once(middle))?;
+    let path = BEDROCK_FIELD_NAMES
+        .into_iter()
+        .find(|name| *name == refused && *name == removed)?;
+    Some(Attribution {
+        path,
         tier: SignalTier::SelfIdentifying,
         kind: RejectionKind::UnsupportedField,
         presupposes_presence: true,

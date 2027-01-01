@@ -37,6 +37,9 @@ const NON_RANKED_ROWS: &[&str] = &[
 /// The grounded rows only the direct Chat egress carries.
 const DIRECT_CHAT_ROWS: &[&str] = &["parallel_tool_calls"];
 
+/// The grounded row only the Converse egress carries.
+const CONVERSE_ROW: &str = "searchResult";
+
 /// The grounded row only the OpenAI-format egresses carry.
 const OFF_ROW: &str = "output_config.effort.none";
 
@@ -94,7 +97,7 @@ fn each_direct_egress_carries_its_kinds_literal_row_set() {
             "bedrock converse",
             BEDROCK,
             EgressKind::BedrockConverse,
-            all,
+            all.iter().copied().chain([CONVERSE_ROW]).collect(),
         ),
         (
             "openai-compat",
@@ -116,7 +119,7 @@ fn each_direct_egress_carries_its_kinds_literal_row_set() {
 
     assert_eq!(
         FieldRepairTable::grounded_only().rows().len(),
-        NON_RANKED_ROWS.len() + RANKED_ROWS.len() + DIRECT_CHAT_ROWS.len() + 1,
+        NON_RANKED_ROWS.len() + RANKED_ROWS.len() + DIRECT_CHAT_ROWS.len() + 2,
         "premise: the literal sets name every grounded row",
     );
     for (name, kind, egress, expected) in cases {

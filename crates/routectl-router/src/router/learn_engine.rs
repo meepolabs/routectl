@@ -40,7 +40,7 @@ use super::config_value::ConfigRefusal;
 use super::field_preflight::{FieldPreflightPlan, PreflightedRow};
 use super::field_repair::{
     FieldRepairHandle, FieldRepairPlan, FieldRepairRow, FieldRepairTable, FieldSettlementMode,
-    MemberOwner, off_capability_key,
+    MemberOwner, off_capability_key, search_result_capability_key,
 };
 use super::learn_proposers::{
     BetaProposer, CapabilityProposer, CarriedMemberProposer, FieldRowProposer, ReplayProposer,
@@ -271,6 +271,9 @@ pub(super) struct RejectionInput<'r> {
     pub(super) account_refused_model: bool,
     /// Whether a carrier of the attempt holds the member the rejection refuses.
     pub(super) carries_refused_member: bool,
+    /// Whether the attempt sends search results in a block of the target's own
+    /// that it could send as data instead.
+    pub(super) sends_search_results: bool,
 }
 
 /// What one proposer says a rejection supports. Closed: a new learner is a
@@ -308,7 +311,7 @@ pub(super) enum Proposal {
 }
 
 /// The part a [`Proposal::LeaveOut`] takes off the attempt: one the turn runs
-/// without.
+/// without, or one it can send in another form.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum LeftOut {
     /// The tool-change blocks of prior system turns.
@@ -323,6 +326,9 @@ pub(super) enum LeftOut {
     /// The "none" that turns reasoning off, after a rejection that said
     /// nothing routectl reads: it proves nothing about it either.
     OffEffort,
+    /// The target's own block for the search results in tool results, which then
+    /// go out as data, after a rejection that said nothing routectl reads.
+    SearchResultBlock,
 }
 
 impl LeftOut {
@@ -332,6 +338,7 @@ impl LeftOut {
             Self::Changes => crate::feature_keys::TOOL_CHANGES.into(),
             Self::Search { key, .. } => key.into(),
             Self::OffEffort => off_capability_key().into(),
+            Self::SearchResultBlock => search_result_capability_key().into(),
         }
     }
 
@@ -340,7 +347,7 @@ impl LeftOut {
         match self {
             Self::Changes => true,
             Self::Search { is_named, .. } => *is_named,
-            Self::OffEffort => false,
+            Self::OffEffort | Self::SearchResultBlock => false,
         }
     }
 

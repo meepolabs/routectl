@@ -371,6 +371,24 @@ request knob:
   unmodeled block preserved from a prior response turn passes through
   verbatim as a single-key union and AWS validates it (the caller owns the
   outcome). This is the escape hatch, not a drop.
+- **Search results a client sends.** A Messages client's `search_result`
+  block goes out as Converse's own `searchResult`, with its `source`, `title`,
+  texts and, when it asks for them, `citations`. The block needs a `source` and
+  a `title` that are not empty and a `content` list of texts only; any other
+  goes out as it is. In a message the block always goes out this way. In a
+  tool result it does only where Converse takes it: the tool result holds
+  search results alone, it is not an error, and its search results have the
+  same citations setting as the first ones sent in the request. Otherwise that
+  tool result goes out as JSON data, and the model reads the search results but
+  cannot cite them. Converse refuses mixed tool results, failed ones and mixed
+  settings. A model that does not take the block answers `This model doesn't
+  support the searchResult field for user messages. Remove searchResult and try
+  again.` routectl then sends the request once more with the search results of
+  its tool results as JSON data, and once that is
+  [proven](CONFIGURATION.md#learned-capability-tempo-capability) sends that
+  target JSON data from the start. A refusal in other words is answered the
+  same way but not remembered. A request that also holds a search result in a
+  message is not sent again, since that one has no other form.
 - **Citations in a reply.** The text of a `citationsContent` block reaches
   every client as ordinary answer text, in its place, whole and streamed. A
   Messages client also gets the citations of documents and search results on
@@ -379,7 +397,10 @@ request knob:
   `searchResultLocation` as `search_result_location`. Positions are passed on
   as Bedrock sends them, and a document's index counts the documents Bedrock
   was sent. When routectl left a document out of the request, it is not the
-  index in the client's own request. Every other citation is left out: one of
+  index in the client's own request. A search result's index counts the
+  `searchResult` blocks Bedrock was sent, in messages and tool results alike:
+  one that went out as JSON data is not counted, so the index of a later one is
+  lower than its place in the client's own request. Every other citation is left out: one of
   a web page, one without a member the Messages format requires, one with a
   position that is not an integer of 0 or more, one on a block with no text, and
   one that waits for its block's text past 256 KiB a block or 4 MiB a reply. Chat and Responses clients get no

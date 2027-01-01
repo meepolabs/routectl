@@ -535,3 +535,116 @@ async fn a_cited_reply_sent_on_reaches_another_provider_in_place() {
         }
     }
 }
+
+/// A Messages client's search result that asks for citations, named by `source`.
+fn offered(source: &str) -> Value {
+    json!({"type": "search_result", "source": source, "title": "Hours",
+           "citations": {"enabled": true}, "content": [
+               {"type": "text", "text": "Closed on Monday."},
+               {"type": "text", "text": "Open daily."}]})
+}
+
+/// Every object under `value`, in order, that `is_one` holds for.
+fn found_in<'a>(value: &'a Value, is_one: &dyn Fn(&Value) -> bool, out: &mut Vec<&'a Value>) {
+    if is_one(value) {
+        out.push(value);
+    }
+    match value {
+        Value::Array(items) => items.iter().for_each(|v| found_in(v, is_one, out)),
+        Value::Object(map) => map.values().for_each(|v| found_in(v, is_one, out)),
+        _ => {}
+    }
+}
+
+fn position_of(source: &str, offered: &[&Value]) -> Option<usize> {
+    offered.iter().position(|block| block["source"] == source)
+}
+
+/// A citation Converse gives by the search results it was sent names the same
+/// one in the client's own request, in messages and tool results alike. One in a
+/// tool result that also holds other parts is sent as data, so the ones after it
+/// count one less than in the client's request.
+#[tokio::test]
+async fn a_cited_search_result_is_the_clients_own_unless_one_before_it_went_as_data() {
+    let call = |id: &str| {
+        json!({"role": "assistant", "content": [
+            {"type": "tool_use", "id": id, "name": "weather", "input": {}}]})
+    };
+    let answer = |id: &str, content: Value| {
+        json!({"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": id, "content": content}]})
+    };
+    let history = |second: Value| {
+        json!([
+            {"role": "user", "content": [offered("m-0"), offered("m-1"),
+                                         {"type": "text", "text": "when?"}]},
+            call("t1"),
+            answer("t1", second),
+            call("t2"),
+            answer("t2", json!([offered("t2-0")])),
+        ])
+    };
+    let rows = [
+        (
+            "all sent as search results",
+            history(json!([offered("t1-0"), offered("t1-1")])),
+            0,
+        ),
+        (
+            "one beside a text",
+            history(json!([offered("t1-0"), plain("and")])),
+            1,
+        ),
+    ];
+    for (name, messages, behind) in rows {
+        let mut client_blocks = Vec::new();
+        found_in(
+            &messages,
+            &|v| v["type"] == "search_result",
+            &mut client_blocks,
+        );
+        for streamed in [false, true] {
+            for source in ["m-0", "m-1", "t2-0"] {
+                // Arrange: the place of the source in what Converse is sent.
+                let session =
+                    Session::with([("converse", upstream(&[Block::Plain("ok")], streamed))]).await;
+                session
+                    .client_bytes("converse", messages.clone(), streamed)
+                    .await;
+                let sent = session.upstream_body("converse").await;
+                let mut sent_blocks = Vec::new();
+                found_in(
+                    &sent,
+                    &|v| v.get("searchResult").is_some(),
+                    &mut sent_blocks,
+                );
+                let sent_blocks: Vec<&Value> =
+                    sent_blocks.iter().map(|v| &v["searchResult"]).collect();
+                let at = position_of(source, &sent_blocks).expect("sent");
+                assert_eq!(sent_blocks[at]["content"][1]["text"], "Open daily.");
+                let citation = json!({"title": "Hours", "source": source,
+                    "sourceContent": [{"text": "Open daily."}],
+                    "location": {"searchResultLocation": {
+                        "searchResultIndex": at, "start": 1, "end": 2}}});
+                let reply = [Block::Cited(vec![cites(&citation), says("open")])];
+
+                // Act
+                let session = Session::with([("converse", upstream(&reply, streamed))]).await;
+                let bytes = session
+                    .client_bytes("converse", messages.clone(), streamed)
+                    .await;
+
+                // Assert
+                let row = format!("{name}, {source}, streamed={streamed}");
+                let (blocks, _, _) = messages_reply(&bytes, streamed);
+                let cited = &blocks[0]["citations"][0];
+                let own = position_of(source, &client_blocks).expect("offered");
+                let expected = own - if source == "t2-0" { behind } else { 0 };
+                assert_eq!(cited["search_result_index"], expected, "{row}");
+                assert_eq!(cited["source"], source, "{row}");
+                let (start, end) = (&cited["start_block_index"], &cited["end_block_index"]);
+                assert_eq!((start, end), (&json!(1), &json!(2)), "{row}");
+            }
+        }
+    }
+}

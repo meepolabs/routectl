@@ -161,6 +161,7 @@ fn a_rejection_a_proposer_knows_never_costs_the_search() {
             optional_search: &search,
             account_refused_model: row.account_refused_model,
             carries_refused_member: true,
+            sends_search_results: false,
         };
 
         // Act
@@ -216,6 +217,7 @@ fn a_rejection_no_proposer_knows_leaves_the_optional_search_out() {
             optional_search,
             account_refused_model: false,
             carries_refused_member: true,
+            sends_search_results: false,
         };
 
         // Act
@@ -273,6 +275,7 @@ fn a_refused_tool_call_limit_is_the_searchs_only_where_routectl_wrote_it() {
             optional_search: &search,
             account_refused_model: false,
             carries_refused_member: false,
+            sends_search_results: false,
         };
 
         let reading = FIELD.propose(&input);

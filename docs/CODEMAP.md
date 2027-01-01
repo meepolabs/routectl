@@ -963,6 +963,10 @@ license.
   prefix, any form over the ceiling folds to a digest) -- injective on the
   escape path, collision-resistant on the digest fold -- and deterministic, so
   a `tool_use` id still equals its `tool_result` correlator on every lane
+- `src/search_results.rs` -- `SearchResultForm`: which of a client's
+  `search_result` blocks go to Converse as `searchResult`, decided block by block
+  in request order; `converse_can_send_search_results_as_json`, the router's
+  question over the same decision
 - `src/tool_result_blocks.rs` -- readings of Anthropic-shape tool result
   blocks shared by the egresses that rebuild them: `carries_inline_media`
   (base64 sources, `data:` URIs, `inlineData`, at any depth), the
@@ -4467,6 +4471,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `src/router/search_unknown_refusal_tests.rs` -- `#[path]` sidecar of the file
   above: an optional search left out after a refusal nothing recognizes, what
   counts as recognized, and what follows the second attempt
+- `src/router/search_result_block_tests.rs` -- `#[path]` sidecar of
+  `search_need_routing_tests.rs`: Converse's search result block refused, sent
+  again as JSON data, what is remembered and when no second request is made
 - `src/router/effort_unknown_refusal_tests.rs` -- `#[path]` sidecar of
   `search_need_routing_tests.rs`: an effort of `none` left out after a refusal
   nothing recognizes, before an optional search is, and its one WARN

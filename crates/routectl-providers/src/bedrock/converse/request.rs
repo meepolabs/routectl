@@ -138,7 +138,13 @@ fn translate_tallied(
     count_plaintext_reasoning(&cfg.id, req);
     count_own_search_blocks(&cfg.id, req);
     let mut placement = SystemTurnPlacement::default();
-    let messages = build_messages_counted(&cfg.id, &req.messages, &mut placement, fingerprint);
+    let messages = build_messages_counted(
+        &cfg.id,
+        &req.messages,
+        req.routectl_internal.search_results_as_json,
+        &mut placement,
+        fingerprint,
+    );
     // Built before the message result is unwrapped, so a request whose
     // messages fail to translate still records the system strips it made.
     let system = build_system(req, &placement.lifted, fingerprint);

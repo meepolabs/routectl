@@ -314,7 +314,7 @@ fn converse_request_with_documents() -> ChatRequest {
             {"type": "image",
                 "source": {"type": "base64", "media_type": "image/png", "data": "UExBTlRFRA=="}},
             {"type": "search_result", "title": "PLANTED-RESULT",
-                "source": "https://example.com/kb",
+                "source": "https://example.com/kb", "citations": {"enabled": true},
                 "content": [{"type": "text", "text": "PLANTED-FOUND"}]},
         ]},
         {"role": "assistant", "content": [
@@ -323,6 +323,17 @@ fn converse_request_with_documents() -> ChatRequest {
             {"type": "tool_result", "tool_use_id": "toolu_1", "is_error": false, "content": [
                 {"type": "document", "title": "PLANTED-ANSWER", "source": {
                     "type": "text", "media_type": "text/plain", "data": "PLANTED-OUTPUT"}}]}]},
+        {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "toolu_2", "name": "lookup", "input": {"q": "PLANTED-NEXT"}}]},
+        {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "toolu_2", "content": [
+                {"type": "search_result", "title": "PLANTED-HOURS",
+                    "source": "https://example.com/hours", "citations": {"enabled": true},
+                    "content": [{"type": "text", "text": "PLANTED-OPEN"},
+                                {"type": "text", "text": "PLANTED-CLOSED"}]},
+                {"type": "search_result", "title": "PLANTED-Caf\u{e9}",
+                    "source": "https://example.com/menu", "citations": {"enabled": true},
+                    "content": [{"type": "text", "text": "PLANTED-\u{6771}\u{4eac}"}]}]}]},
     ]))
     .expect("messages")
     .into();
@@ -381,6 +392,7 @@ fn converse_trace_hides_documents_and_search_results_with_prompt_redaction_on() 
                 let traced: serde_json::Value = serde_json::from_str(&traced).expect("JSON line");
                 let mut expected = converse_part(&sent).clone();
                 let turn = "/messages/0/content";
+                let found = "/messages/4/content/0/toolResult/content";
                 for pointer in [
                     format!("{turn}/0/text"),
                     format!("{turn}/1/document/name"),
@@ -388,10 +400,15 @@ fn converse_trace_hides_documents_and_search_results_with_prompt_redaction_on() 
                     format!("{turn}/2/document/name"),
                     format!("{turn}/2/document/source/text"),
                     format!("{turn}/3/image/source/bytes"),
-                    format!("{turn}/4/search_result/title"),
-                    format!("{turn}/4/search_result/content/0/text"),
+                    format!("{turn}/4/searchResult/title"),
+                    format!("{turn}/4/searchResult/content/0/text"),
                     "/messages/2/content/0/toolResult/content/0/document/name".to_owned(),
                     "/messages/2/content/0/toolResult/content/0/document/source/bytes".to_owned(),
+                    format!("{found}/0/searchResult/title"),
+                    format!("{found}/0/searchResult/content/0/text"),
+                    format!("{found}/0/searchResult/content/1/text"),
+                    format!("{found}/1/searchResult/title"),
+                    format!("{found}/1/searchResult/content/0/text"),
                 ] {
                     let leaf = expected
                         .pointer_mut(&pointer)
@@ -401,7 +418,11 @@ fn converse_trace_hides_documents_and_search_results_with_prompt_redaction_on() 
                 }
                 for pointer in [
                     format!("{turn}/2/document/citations"),
+                    format!("{turn}/4/searchResult/citations"),
+                    format!("{found}/0/searchResult/citations"),
+                    format!("{found}/1/searchResult/citations"),
                     "/messages/1/content/0/toolUse/input".to_owned(),
+                    "/messages/3/content/0/toolUse/input".to_owned(),
                 ] {
                     *expected
                         .pointer_mut(&pointer)
@@ -414,12 +435,20 @@ fn converse_trace_hides_documents_and_search_results_with_prompt_redaction_on() 
                     ("/messages/0/content/1/document/format", json!("txt")),
                     ("/messages/0/content/3/image/format", json!("png")),
                     (
-                        "/messages/0/content/4/search_result/source",
+                        "/messages/0/content/4/searchResult/source",
                         json!("https://example.com/kb"),
                     ),
                     ("/messages/1/content/0/toolUse/name", json!("lookup")),
                     ("/messages/1/content/0/toolUse/toolUseId", json!("toolu_1")),
                     ("/messages/2/content/0/toolResult/status", json!("success")),
+                    (
+                        "/messages/4/content/0/toolResult/content/0/searchResult/source",
+                        json!("https://example.com/hours"),
+                    ),
+                    (
+                        "/messages/4/content/0/toolResult/content/1/searchResult/source",
+                        json!("https://example.com/menu"),
+                    ),
                     (
                         "/toolConfig/tools/0/toolSpec/inputSchema/json/properties/document/title",
                         json!("shown"),
@@ -452,4 +481,75 @@ fn converse_trace_gives_the_sent_body_with_prompt_redaction_off() {
             }
         },
     );
+}
+
+/// A client's search result goes out as the block Converse has for one, as a
+/// message block and in either form a tool result arrives in, whole, streamed
+/// and counted.
+#[tokio::test]
+async fn a_search_result_reaches_converse_as_its_own_block_on_every_call() {
+    let found = json!({"type": "search_result", "source": "https://example.com/a",
+        "title": "Caf\u{e9} hours", "citations": {"enabled": true},
+        "content": [{"type": "text", "text": "Open daily."}, {"type": "text", "text": "\u{6771}"}]});
+    let want = json!({"searchResult": {"source": "https://example.com/a",
+        "title": "Caf\u{e9} hours", "citations": {"enabled": true},
+        "content": [{"text": "Open daily."}, {"text": "\u{6771}"}]}});
+    let ask = json!({"role": "user", "content": "hi"});
+    let call = json!({"role": "assistant", "content": [
+        {"type": "tool_use", "id": "t1", "name": "look", "input": {}}]});
+    let answer = |content: serde_json::Value| {
+        json!({"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": content}]})
+    };
+    let in_result = "/messages/2/content/0/toolResult/content/0";
+    let rows = [
+        (
+            "message block",
+            json!([{"role": "user", "content": [found]}]),
+            "/messages/0/content/0",
+        ),
+        (
+            "raw tool result list",
+            json!([ask, call, answer(json!([found]))]),
+            in_result,
+        ),
+        (
+            "raw tool result object",
+            json!([ask, call, answer(found.clone())]),
+            in_result,
+        ),
+        (
+            "tool message of parts",
+            json!([ask, call, {"role": "tool", "tool_call_id": "t1", "content": [found]}]),
+            in_result,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, messages, at) in rows {
+        for call in [Call::Complete, Call::Stream, Call::Count] {
+            let (provider, bodies, _server) = lane(BedrockApiShape::Converse, call).await;
+            let (mut req, _tap) = tapped_request();
+            req.messages = serde_json::from_value::<Vec<routectl_core::Message>>(messages.clone())
+                .expect("messages parse")
+                .into();
+
+            send(&provider, call, req).await;
+
+            let wire = bodies
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            let body: serde_json::Value = match call {
+                Call::Count => {
+                    serde_json::from_slice(&carried_body(BedrockApiShape::Converse, &wire[0]))
+                }
+                Call::Complete | Call::Stream => serde_json::from_slice(&wire[0]),
+            }
+            .expect("JSON body");
+            if body.pointer(at) != Some(&want) {
+                wrong.push(format!("{name}, {call:?}: {}", body["messages"]));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

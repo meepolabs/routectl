@@ -69,25 +69,45 @@ fn outcome(kind: &str, status: u16, body: &str) -> Outcome {
 /// What the parser makes of one envelope drawn by a request that sent the
 /// effort level `sent`.
 fn outcome_sent(kind: &str, status: u16, body: &str, sent: SentEffort) -> Outcome {
+    let egress = crate::router::field_repair::direct_egress(kind);
+    outcome_on(kind, egress, status, body, sent)
+}
+
+/// The egress a committed fixture was captured on: Converse where its note says
+/// so, else the direct one of its kind.
+pub(super) fn captured_egress(
+    kind: &str,
+    fixture: &Value,
+) -> Option<routectl_core::wire_check::EgressKind> {
+    let note = fixture["note"].as_str().unwrap_or_default();
+    if kind == BEDROCK && note.contains(", Converse, ") {
+        return Some(routectl_core::wire_check::EgressKind::BedrockConverse);
+    }
+    crate::router::field_repair::direct_egress(kind)
+}
+
+fn outcome_on(
+    kind: &str,
+    egress: Option<routectl_core::wire_check::EgressKind>,
+    status: u16,
+    body: &str,
+    sent: SentEffort,
+) -> Outcome {
     let body = UpstreamBody::new(body);
     if let Some(named) = parse_rejection(
         crate::router::FieldRepairTable::default(),
         kind,
-        crate::router::field_repair::direct_egress(kind),
+        egress,
         status,
         body.parsed(),
         sent,
     ) {
         return Outcome::Row(named.row.path, named.tier, named.kind);
     }
-    match body.parsed().and_then(|p| {
-        localize(
-            kind,
-            crate::router::field_repair::direct_egress(kind),
-            status,
-            p,
-        )
-    }) {
+    match body
+        .parsed()
+        .and_then(|p| localize(kind, egress, status, p))
+    {
         Some(LocalizedPath {
             segments,
             ends_in_index,
@@ -201,7 +221,8 @@ fn corpus_outcomes() -> BTreeMap<String, Outcome> {
             let body = fixture["body"].as_str().unwrap();
             let key = format!("{kind}/{case}");
             let sent = captured_sent_effort(&key);
-            outcomes.insert(key, outcome_sent(&kind, status, body, sent));
+            let egress = captured_egress(&kind, &fixture);
+            outcomes.insert(key, outcome_on(&kind, egress, status, body, sent));
         }
     }
     outcomes
@@ -417,6 +438,10 @@ fn every_committed_rejection_fixture_resolves_to_a_row_or_is_reported_unresolved
             Outcome::Row(MAX_TOKENS_PATH, SelfIdentifying, InvalidValue),
         ),
         ("bedrock/model-end-of-life-converse", Outcome::NotLocalized),
+        (
+            "bedrock/search-result-field-unsupported",
+            Outcome::Row("searchResult", SelfIdentifying, UnsupportedField),
+        ),
         (
             "bedrock/temperature-field-unsupported",
             Outcome::Row(TEMPERATURE_PATH, SelfIdentifying, UnsupportedField),
@@ -1952,6 +1977,65 @@ fn the_bedrock_temperature_template_names_the_row_flat_and_converse_wrapped() {
             Some(Vec::new()),
             "{name}: a drop names no replacement",
         );
+    }
+}
+
+/// The same sentence for the search result block, and for names no row repairs:
+/// those stay unread, as any name but the temperature was before the block had
+/// a row, whichever form the sentence takes.
+#[test]
+fn the_bedrock_field_sentence_is_read_for_the_names_that_have_a_row() {
+    const CONVERSE: Option<routectl_core::wire_check::EgressKind> =
+        Some(routectl_core::wire_check::EgressKind::BedrockConverse);
+    let captured: Value =
+        serde_json::from_str(&fixture(BEDROCK, "search-result-field-unsupported").1).unwrap();
+    let captured = captured["message"].as_str().expect("a flat message");
+    let sentence = |refused: &str, scope: &str, removed: &str| {
+        format!(
+            "This model doesn't support the {refused} field{scope}. Remove {removed} and try again."
+        )
+    };
+    let users = " for user messages";
+    assert_eq!(captured, sentence("searchResult", users, "searchResult"));
+    let rows = [
+        (captured.to_string(), Some("searchResult")),
+        (
+            format!("{CONVERSE_WRAPPER}{captured}"),
+            Some("searchResult"),
+        ),
+        (
+            sentence("searchResult", "", "searchResult"),
+            Some("searchResult"),
+        ),
+        (
+            sentence("temperature", users, "temperature"),
+            Some("temperature"),
+        ),
+        (sentence("searchResult", users, "temperature"), None),
+        (
+            sentence("searchResult", " for system messages", "searchResult"),
+            None,
+        ),
+        (format!("{captured} See the docs."), None),
+        (sentence("topP", "", "topP"), None),
+        (sentence("toolChoice", "", "toolChoice"), None),
+        (sentence("system", "", "system"), None),
+        (sentence("stopSequences", users, "stopSequences"), None),
+    ];
+    for (message, want) in rows {
+        let body = UpstreamBody::new(bedrock_body(&message));
+        let named = rejected_wire_path(BEDROCK, CONVERSE, 400, body.parsed())
+            .map(|path| path.field.segments().collect::<Vec<_>>().join("."));
+        assert_eq!(named.as_deref(), want, "{message}");
+        let row = parse_rejection(
+            crate::router::FieldRepairTable::grounded_only(),
+            BEDROCK,
+            CONVERSE,
+            400,
+            body.parsed(),
+            SentEffort::Unknown,
+        );
+        assert_eq!(row.map(|named| named.row.path), want, "{message}");
     }
 }
 

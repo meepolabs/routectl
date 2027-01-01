@@ -493,8 +493,8 @@ pub struct ResponsesCacheBreakpoint {
 /// `anthropic_thinking`, `chat_reasoning_keys`, `chat_reasoning_value_conflict`,
 /// `chat_message_indices`, `chat_search_offered`), which
 /// egresses read and re-emit deliberately rather than by serialization.
-/// The same holds for the per-request `withheld_betas` the router sets, the
-/// per-attempt
+/// The same holds for `withheld_betas` and `search_results_as_json`, which the
+/// router sets, the per-attempt
 /// `translation_report`, `beta_assembly` and `wire_tap` slots, which only
 /// providers write into, the wire-check carriage (`ingress_wire`, `declared_edits`),
 /// the egress-local `claude_search_at`, and the per-request `observation` slot.
@@ -835,6 +835,11 @@ pub struct RoutectlInternal {
     /// `Arc<[String]>` so the once-per-attempt carrier clone is a refcount
     /// bump; the empty default allocates nothing.
     pub withheld_betas: std::sync::Arc<[String]>,
+
+    /// Whether the Bedrock Converse egress sends the search results inside
+    /// tool results as JSON data instead of its own block for them. Set by the
+    /// router on one attempt, for a target that refuses the block.
+    pub search_results_as_json: bool,
 
     /// Slot where an egress records the tools it withheld or refused to
     /// translate on this attempt; the router reads it after the call. `None`

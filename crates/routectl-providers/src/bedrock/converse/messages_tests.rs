@@ -19,3 +19,4 @@ include!("messages_document_source_tests.rs");
 include!("messages_other_role_tests.rs");
 include!("messages_tool_result_cache_control_tests.rs");
 include!("messages_content_drop_counter_tests.rs");
+include!("messages_search_result_tests.rs");

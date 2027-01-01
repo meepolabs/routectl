@@ -1127,6 +1127,14 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   the Anthropic `max_tokens: SENT > N` form (see the
   [Anthropic API surface](#anthropic-api-surface)).
 
+- **A Converse `searchResult` block has rules of its own in a tool result.**
+  Converse refuses a tool result that holds the block beside any other part,
+  one with `status: "error"` that holds it, an empty `title` or `source`, and a
+  request whose search results do not all have the same citations setting. An
+  empty text is accepted. A model that does not take the block refuses it by
+  name, without a path:
+  `crates/routectl-router/tests/fixtures/rejections/bedrock/search-result-field-unsupported.json`.
+
 - **An output limit below the minimum is refused under any of its three
   names.** `Invalid '<field>': integer below minimum value. Expected a value
   >= N, but got SENT instead.` names `max_tokens`, `max_completion_tokens` or

@@ -110,6 +110,7 @@ fn field_label(path: &str) -> Option<&'static str> {
         "presence_penalty" => "Presence penalty",
         "frequency_penalty" => "Frequency penalty",
         PARALLEL_TOOL_CALLS_KEY => "Parallel tool calls",
+        "searchResult" => "Search result blocks",
         "thinking.enabled.display" => "Thinking display",
         "thinking.type.enabled" => "Enabled thinking",
         "thinking.type.disabled" => "Disabled thinking",

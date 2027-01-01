@@ -46,13 +46,19 @@ fn off_switch(accepted: &str, refused: &str) -> String {
     )
 }
 
+type Egress = Option<routectl_core::wire_check::EgressKind>;
+
 fn field(kind: &str, status: u16, body: &str) -> Option<LocalizedField> {
-    localized_field(
+    field_on(
         kind,
         crate::router::field_repair::direct_egress(kind),
         status,
-        UpstreamBody::new(body).parsed(),
+        body,
     )
+}
+
+fn field_on(kind: &str, egress: Egress, status: u16, body: &str) -> Option<LocalizedField> {
+    localized_field(kind, egress, status, UpstreamBody::new(body).parsed())
 }
 
 fn row(path: &str) -> &'static FieldRepairRow {
@@ -62,8 +68,8 @@ fn row(path: &str) -> &'static FieldRepairRow {
 }
 
 /// Every committed `rejections/<kind>/<case>.json` fixture and every Bedrock
-/// validation canary, as `(name, kind, status, body)`.
-fn corpus() -> Vec<(String, String, u16, String)> {
+/// validation canary, as `(name, kind, egress, status, body)`.
+fn corpus() -> Vec<(String, String, Egress, u16, String)> {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rejections");
     let mut cases = Vec::new();
     for kind_dir in std::fs::read_dir(dir).expect("rejections dir") {
@@ -75,14 +81,22 @@ fn corpus() -> Vec<(String, String, u16, String)> {
                 serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
             let status = u16::try_from(fixture["status"].as_u64().unwrap()).unwrap();
             let body = fixture["body"].as_str().unwrap().to_string();
-            cases.push((file.display().to_string(), kind.clone(), status, body));
+            let egress = super::tests::captured_egress(&kind, &fixture);
+            cases.push((
+                file.display().to_string(),
+                kind.clone(),
+                egress,
+                status,
+                body,
+            ));
         }
     }
     let capture: Value = serde_json::from_str(BEDROCK_CAPTURE).unwrap();
     for (name, canary) in capture["canaries"].as_object().unwrap() {
         let status = u16::try_from(canary["status"].as_u64().unwrap()).unwrap();
         let body = canary["body"].as_str().unwrap().to_string();
-        cases.push((name.clone(), BEDROCK.to_string(), status, body));
+        let egress = crate::router::field_repair::direct_egress(BEDROCK);
+        cases.push((name.clone(), BEDROCK.to_string(), egress, status, body));
     }
     cases
 }
@@ -265,16 +279,14 @@ fn each_localize_arm_yields_a_field_exactly_when_the_wire_path_read_does() {
 #[test]
 fn every_committed_rejection_localizes_a_field_exactly_when_the_wire_path_read_does() {
     let mut localized = 0;
-    for (name, kind, status, body) in corpus() {
+    for (name, kind, egress, status, body) in corpus() {
         let parsed = UpstreamBody::new(body.clone());
-        let wire = rejected_wire_path(
-            &kind,
-            crate::router::field_repair::direct_egress(&kind),
-            status,
-            parsed.parsed(),
-        )
-        .is_some();
-        assert_eq!(field(&kind, status, &body).is_some(), wire, "{name}");
+        let wire = rejected_wire_path(&kind, egress, status, parsed.parsed()).is_some();
+        assert_eq!(
+            field_on(&kind, egress, status, &body).is_some(),
+            wire,
+            "{name}"
+        );
         localized += usize::from(wire);
     }
     assert!(localized > 0, "the corpus localizes at least one rejection");
@@ -289,8 +301,8 @@ fn every_committed_rejection_localizes_a_field_exactly_when_the_wire_path_read_d
 fn a_rejection_with_a_row_carries_the_row_tier_and_folds_onto_the_row_identity() {
     let mut reached = BTreeSet::new();
     let mut localized: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for (name, kind, status, body) in corpus() {
-        if let Some(field) = field(&kind, status, &body) {
+    for (name, kind, egress, status, body) in corpus() {
+        if let Some(field) = field_on(&kind, egress, status, &body) {
             localized
                 .entry(format!("{:?}", field.identity.0))
                 .or_default()
@@ -300,14 +312,15 @@ fn a_rejection_with_a_row_carries_the_row_tier_and_folds_onto_the_row_identity()
         let Some(named) = parse_rejection(
             FieldRepairTable::default(),
             &kind,
-            crate::router::field_repair::direct_egress(&kind),
+            egress,
             status,
             parsed.parsed(),
             crate::router::learn_engine::SentEffort::Unknown,
         ) else {
             continue;
         };
-        let field = field(&kind, status, &body).expect("a resolved row localizes a field");
+        let field =
+            field_on(&kind, egress, status, &body).expect("a resolved row localizes a field");
         assert_eq!(field.tier, named.tier, "{name}");
         assert_eq!(field.identity, FieldIdentity::of_row(named.row), "{name}");
         reached.insert(named.row.path);

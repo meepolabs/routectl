@@ -49,8 +49,8 @@ use super::feature_filter::LaneWire;
 use super::fidelity_status::PreflightBlockedReason;
 use super::field_preflight::{PreflightEdit, stored_edit};
 use super::field_repair::{
-    AttributableLane, ClassRefusal, FieldRepairTable, TransformClass, attributable_field_lane,
-    carried_member_path_of_capability_key, repairable_field_lane,
+    AttributableLane, ClassRefusal, FieldRepairRow, FieldRepairTable, FieldSurface, TransformClass,
+    attributable_field_lane, carried_member_path_of_capability_key, repairable_field_lane,
     transform_class_of_capability_key,
 };
 use super::model_access::own_codex_login;
@@ -66,6 +66,16 @@ pub enum RequestEdit {
 }
 
 impl RequestEdit {
+    /// What `edit` of `row` does to the request. Left out of its own block, a
+    /// search result still goes out, as data.
+    fn of_row(row: &FieldRepairRow, edit: PreflightEdit) -> Self {
+        if row.surface == FieldSurface::SearchResultBlock {
+            Self::Changed
+        } else {
+            Self::of(edit)
+        }
+    }
+
     const fn of(edit: PreflightEdit) -> Self {
         match edit {
             PreflightEdit::Drop => Self::Removed,
@@ -729,8 +739,7 @@ fn removable_member(config: &Config, table: FieldRepairTable, lane: &StateKey, k
 ///
 /// The unscoped table is the vocabulary a request's field keys are read from, so
 /// a key outside it never orders a chain: its field is repaired before sending
-/// or after a refusal, wherever this build repairs the lane at all. The row or
-/// the carried member it names is only ever dropped.
+/// or after a refusal, wherever this build repairs the lane at all.
 fn answer(gates: &FieldGates<'_>, value: Option<VerdictValue>) -> RefusalAnswer {
     let Some(row) = gates.table.names_row(gates.capability_key) else {
         let lane = repairable_field_lane(
@@ -748,16 +757,14 @@ fn answer(gates: &FieldGates<'_>, value: Option<VerdictValue>) -> RefusalAnswer 
             .table
             .for_lane(lane.provider_kind, Some(lane.egress))
             .names_row(gates.capability_key)
-            .map_or(Ok(PreflightEdit::Drop), |row| stored_edit(row, value));
-        return RefusalAnswer::Adjust(
-            edit.ok()
-                .filter(|_| blocked_reason(gates).is_none())
-                .map(RequestEdit::of),
-        );
+            .map_or(Ok(RequestEdit::Removed), |row| {
+                stored_edit(row, value).map(|edit| RequestEdit::of_row(row, edit))
+            });
+        return RefusalAnswer::Adjust(edit.ok().filter(|_| blocked_reason(gates).is_none()));
     };
     match stored_edit(row, value) {
         Ok(edit) if blocked_reason(gates).is_none() => {
-            RefusalAnswer::Adjust(Some(RequestEdit::of(edit)))
+            RefusalAnswer::Adjust(Some(RequestEdit::of_row(row, edit)))
         }
         _ => RefusalAnswer::MoveTarget,
     }

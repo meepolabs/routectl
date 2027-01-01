@@ -1,0 +1,6 @@
+{
+  "note": "Tier 1, captured on bedrock (2026-12-31, Converse, us.openai.gpt-6-sol): a searchResult block inside a tool result sent to a model that does not take one. The message is verbatim; the body is the flat {\"message\":...} shape bedrock-runtime returns, with no Converse model-errors wrapper. lifted_type is the exception type the answer named.",
+  "status": 400,
+  "lifted_type": "ValidationException",
+  "body": "{\"message\":\"This model doesn't support the searchResult field for user messages. Remove searchResult and try again.\"}"
+}

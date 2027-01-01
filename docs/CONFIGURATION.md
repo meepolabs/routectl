@@ -5009,7 +5009,7 @@ sent, or a temperature range that allows the value sent, proves nothing. A
 refused web search tool is no such refusal: a web search left out is proven only
 by a later successful attempt on the same target without it, and no token count
 learns one. One left out after a refusal routectl did not recognize is never
-proven. A repair that is not proven teaches nothing and leaves what was
+proven, and neither are search results sent as JSON data after one. A repair that is not proven teaches nothing and leaves what was
 learned before.
 
 Proof alone does not decide what is learned:
@@ -5114,6 +5114,7 @@ it does to a chain depends on what was refused:
 | Refused | Later requests that carry it |
 |---|---|
 | A setting routectl removes: `temperature`, `top_p`, `presence_penalty`, `frequency_penalty`, `thinking.display`, `parallel_tool_calls`, `inference_geo` when it is `global`, or a field from [`payload_extras`](#payload_extras-merge) | stay on the target and go out without it |
+| Search results in a tool result, on Bedrock Converse | stay on the target and go out as JSON data |
 | A setting routectl changes: an output limit above the learned limit, an effort level, a thinking type | stay on the target and go out with the learned value |
 | A web search offered beside other tools, unless `web_search` is listed in `essential` | stay on the target and go out without it |
 | Something the request depends on: a web search it requires or offers alone, computer use, structured output, a forced tool choice, or a capability listed in `essential` | try the target after the others |

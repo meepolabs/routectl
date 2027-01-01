@@ -218,6 +218,17 @@ mod closed_table_presence {
         converse_body(&with_temperature())
     }
     #[cfg(feature = "bedrock")]
+    fn converse_search_result(_: &ChatRequest, _: Value) -> Value {
+        let mut req = base();
+        req.messages = serde_json::from_value::<Vec<routectl_core::Message>>(json!([
+            {"role": "tool", "tool_call_id": "t1", "content": [
+                {"type": "search_result", "source": "s", "title": "t",
+                 "content": [{"type": "text", "text": "x"}]}]}]))
+        .expect("messages parse")
+        .into();
+        converse_body(&req)
+    }
+    #[cfg(feature = "bedrock")]
     fn converse_above_limit(_: &ChatRequest, _: Value) -> Value {
         converse_body(&above_limit())
     }
@@ -477,11 +488,15 @@ mod closed_table_presence {
         "../../tests/fixtures/rejections/bedrock/max-tokens-above-model-limit-invoke.json"
     );
     #[cfg(feature = "bedrock")]
+    const SEARCH_RESULT_FIXTURE: &str = include_str!(
+        "../../tests/fixtures/rejections/bedrock/search-result-field-unsupported.json"
+    );
+    #[cfg(feature = "bedrock")]
     const CONVERSE_CEILING_FIXTURE: &str =
         include_str!("../../tests/fixtures/rejections/bedrock/max-tokens-above-model-limit.json");
 
     #[cfg(feature = "bedrock")]
-    fn bedrock_presence_rows() -> [SiteRow; 8] {
+    fn bedrock_presence_rows() -> [SiteRow; 9] {
         [
             carried(
                 "thinking.type.disabled, invoke",
@@ -521,6 +536,12 @@ mod closed_table_presence {
                 CONVERSE,
                 converse_temperature,
                 || fixture_rejection(BEDROCK_TEMPERATURE_FIXTURE),
+            ),
+            carried(
+                "searchResult, converse",
+                CONVERSE,
+                converse_search_result,
+                || fixture_rejection(SEARCH_RESULT_FIXTURE),
             ),
             carried(
                 "max_tokens, converse",

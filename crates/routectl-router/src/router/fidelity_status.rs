@@ -251,8 +251,7 @@ pub struct FieldVerdictStatus {
     /// than guessed: the class decides which gates apply, so inventing one would
     /// misreport what the verdict is waiting for.
     pub transform_class: Option<&'static str>,
-    /// Whether this class's transform rewrites content the upstream hashes into
-    /// its cache prefix.
+    /// Whether this class's transform costs a prefix the upstream has cached.
     ///
     /// `false` for an unknown class, which is the conservative reading for a
     /// display flag: it claims no prefix cost it cannot substantiate, and the

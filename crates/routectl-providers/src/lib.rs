@@ -592,6 +592,19 @@ pub(crate) mod hosted_search;
 #[cfg(feature = "anthropic-api")]
 pub use hosted_search::converted_search_ran;
 
+// Which client search results Bedrock Converse is sent as its own block.
+#[cfg(feature = "bedrock")]
+pub(crate) mod search_results;
+#[cfg(feature = "bedrock")]
+pub use search_results::converse_can_send_search_results_as_json;
+
+/// Always false: a build without `bedrock` has no Converse egress. The router
+/// asks whatever provider features it has.
+#[cfg(not(feature = "bedrock"))]
+pub const fn converse_can_send_search_results_as_json(_: &routectl_core::ChatRequest) -> bool {
+    false
+}
+
 // Every lane's request entry counts a client request once per observation
 // slot, and once per call without one.
 #[cfg(all(

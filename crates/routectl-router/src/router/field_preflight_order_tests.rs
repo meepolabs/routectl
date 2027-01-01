@@ -18,10 +18,10 @@ mod order {
     const ONE_CALL: &str = "parallel_tool_calls";
     const EFFORT_NONE: &str = "output_config.effort.none";
 
-    /// Whether `row`'s key can order a chain: one confined to an OpenAI-format
-    /// egress never does.
+    /// Whether `row`'s key can order a chain: one confined to some egresses never
+    /// does.
     fn orders_a_chain(row: &FieldRepairRow) -> bool {
-        ![ONE_CALL, EFFORT_NONE].contains(&row.path)
+        ![ONE_CALL, EFFORT_NONE, "searchResult"].contains(&row.path)
     }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]

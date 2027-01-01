@@ -55,7 +55,7 @@ use super::learn_engine::SentEffort;
 #[cfg(test)]
 use super::rejection_parser::RejectionValue;
 use super::rejection_parser::{
-    NamedRejection, OPENAI_UNSUPPORTED_CODE, RejectionKind, parse_rejection,
+    NamedRejection, OPENAI_UNSUPPORTED_CODE, RejectionKind, SEARCH_RESULT_PATH, parse_rejection,
 };
 
 use super::{DispatchMeta, DispatchTarget, Router};
@@ -206,6 +206,12 @@ pub(super) enum FieldSurface {
     /// is already at the known minimum and is not read here. A refusal naming
     /// it only ever raises it (see [`Self::raise_to`]).
     ThinkingBudget,
+    /// Converse's own block for a search result inside a tool result, PRESENT
+    /// when the body would hold one and the request could go out without
+    /// (`routectl_providers::converse_can_send_search_results_as_json`, the
+    /// decision the egress builds by). The drop loses no content: the egress
+    /// then sends those search results as JSON data.
+    SearchResultBlock,
     /// Test-only: reports itself PRESENT and removes NOTHING.
     ///
     /// The real surface's presence check and drop read the same two carriers, so
@@ -338,6 +344,9 @@ impl FieldSurface {
                 routectl_providers::openai_compat::chat_carries_parallel_choice(req)
             }
             Self::ThinkingBudget => sent_thinking_budget(req).is_some(),
+            Self::SearchResultBlock => {
+                routectl_providers::converse_can_send_search_results_as_json(req)
+            }
             #[cfg(all(test, not(debug_assertions)))]
             Self::DivergentForTests => true,
             #[cfg(test)]
@@ -456,11 +465,12 @@ impl FieldSurface {
             Self::AnthropicThinkingType(_) => emitted_thinking_type(req)
                 .map(|emitted| format!("{THINKING_TYPE_VALUE_PREFIX}{emitted}")),
             // No probe payload: no token count validates a sampling parameter,
-            // an output token limit or a tool-call choice, and no verdict on a
-            // thinking budget exists to re-check.
+            // an output token limit, a tool-call choice or a search result block,
+            // and no verdict on a thinking budget exists to re-check.
             Self::SamplingParam(_)
             | Self::MaxTokens
             | Self::ParallelToolCalls
+            | Self::SearchResultBlock
             | Self::ThinkingBudget => None,
             Self::Effort(_) => effort::emitted_effort(req).map(Cow::into_owned),
             #[cfg(all(test, not(debug_assertions)))]
@@ -527,6 +537,7 @@ impl FieldSurface {
             Self::SamplingParam(_)
             | Self::MaxTokens
             | Self::ParallelToolCalls
+            | Self::SearchResultBlock
             | Self::ThinkingBudget => {}
             Self::Effort(refused) => effort::write_effort(req, refused, value),
             #[cfg(all(test, not(debug_assertions)))]
@@ -612,6 +623,11 @@ impl FieldSurface {
             Self::Effort(effort::OFF) => effort::leave_out_off(req),
             Self::MaxTokens | Self::Effort(_) | Self::ThinkingBudget => false,
             Self::ParallelToolCalls => routectl_providers::openai_compat::take_parallel_choice(req),
+            Self::SearchResultBlock => {
+                let is_present = self.present_in(req);
+                req.routectl_internal.search_results_as_json |= is_present;
+                is_present
+            }
             #[cfg(all(test, not(debug_assertions)))]
             Self::DivergentForTests => false,
             #[cfg(test)]
@@ -923,6 +939,13 @@ pub(super) fn max_tokens_capability_key() -> Option<String> {
     crate::field_capability::field_capability_key(max_tokens_path()?)
 }
 
+/// The capability key a learned refusal of Converse's search result block is
+/// stored under.
+pub(super) fn search_result_capability_key() -> String {
+    crate::field_capability::field_capability_key(SEARCH_RESULT_PATH)
+        .expect("the row's path is a qualified one")
+}
+
 /// The closed-table path of the `max_tokens` row.
 pub(super) fn max_tokens_path() -> Option<&'static str> {
     FIELD_REPAIRS
@@ -1136,8 +1159,14 @@ fn write_companion_effort(req: &mut ChatRequest) {
 /// states its cost explicitly rather than inheriting one by resemblance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum TransformClass {
-    /// Removal touches request ENVELOPE metadata only: nothing the upstream
-    /// hashes into a cache prefix, and nothing the model reads as content.
+    /// Removal costs no cached prefix on a target that refuses the field.
+    ///
+    /// Most rows remove ENVELOPE metadata: nothing the upstream hashes into a
+    /// cache prefix, and nothing the model reads as content. The
+    /// [`FieldSurface::SearchResultBlock`] row changes the form of content. The
+    /// target refused the other form, so it holds no prefix with it. When a
+    /// re-test sends the block again and the target accepts it, the prefix
+    /// changes once.
     Envelope,
     /// Removal rewrites content the upstream hashes into its cache prefix,
     /// so every applied request pays a full prefix recompute and a wrong
@@ -1433,6 +1462,13 @@ const FIELD_REPAIRS: &[FieldRepairRow] = &[
     FieldRepairRow {
         path: PARALLEL_TOOL_CALLS_KEY,
         surface: FieldSurface::ParallelToolCalls,
+        transform: FieldTransform::Drop,
+        class: TransformClass::Envelope,
+        count_tokens_validates: false,
+    },
+    FieldRepairRow {
+        path: SEARCH_RESULT_PATH,
+        surface: FieldSurface::SearchResultBlock,
         transform: FieldTransform::Drop,
         class: TransformClass::Envelope,
         count_tokens_validates: false,
@@ -2029,9 +2065,9 @@ pub(super) fn present_rows(
 /// The scan reads whatever view `table` is. Its production caller,
 /// [`request_feature_keys`], passes the router's unscoped table; see there
 /// for what that means for a lane. The unscoped view leaves out a row confined
-/// to an OpenAI-format egress ([`RowScope::All`]), so a learned verdict on
-/// `parallel_tool_calls` or on an effort of "none" changes what its target is
-/// sent, never the chain order.
+/// to some egresses ([`RowScope::All`]), so a learned verdict on
+/// `parallel_tool_calls`, `searchResult` or an effort of "none" changes what its
+/// target is sent, never the chain order.
 pub(super) fn grounded_field_feature_keys(
     table: FieldRepairTable,
     req: &ChatRequest,
@@ -2942,8 +2978,8 @@ mod table_tests {
         // something a passing suite absorbs silently.
         assert_eq!(
             FIELD_REPAIRS.len(),
-            17,
-            "the closed repair table ships exactly seventeen grounded rows (ten, then one \
+            18,
+            "the closed repair table ships exactly eighteen grounded rows (eleven, then one \
              per effort level and one for `none`); a new row is a new permanent commitment and updates this \
              guard deliberately",
         );
@@ -3071,6 +3107,17 @@ mod table_tests {
 
         assert_eq!(row.path, "parallel_tool_calls");
         assert_eq!(row.surface, FieldSurface::ParallelToolCalls);
+        assert_eq!(row.transform, FieldTransform::Drop);
+        assert_eq!(row.class, TransformClass::Envelope);
+        assert!(!row.count_tokens_validates);
+    }
+
+    #[test]
+    fn the_search_result_row_drops_the_block_the_captured_refusal_names() {
+        let row = FIELD_REPAIRS[10];
+
+        assert_eq!(row.path, "searchResult");
+        assert_eq!(row.surface, FieldSurface::SearchResultBlock);
         assert_eq!(row.transform, FieldTransform::Drop);
         assert_eq!(row.class, TransformClass::Envelope);
         assert!(!row.count_tokens_validates);

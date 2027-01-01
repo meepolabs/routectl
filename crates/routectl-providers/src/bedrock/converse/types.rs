@@ -156,6 +156,10 @@ pub enum ConverseContentBlock {
         #[serde(rename = "reasoningContent")]
         reasoning_content: ConverseRequestReasoningBlock,
     },
+    SearchResult {
+        #[serde(rename = "searchResult")]
+        search_result: ConverseSearchResult,
+    },
     /// Forward-compat passthrough -- raw single-key union JSON. The
     /// message translator re-wraps a canonical `ContentPart::Other` into
     /// this variant (`{type_tag: {extras}}`) so an unmodeled block type
@@ -280,7 +284,7 @@ pub struct ConverseToolResult {
 /// union mirroring the AWS schema. `text` is the fast path for stringly
 /// tool results; `json` carries structured tool output verbatim;
 /// `image` and `document` ride along when the tool returns multimodal
-/// data.
+/// data; `searchResult` holds a search result, beside no other kind of block.
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub enum ConverseToolResultContent {
@@ -304,6 +308,26 @@ pub enum ConverseToolResultContent {
     Document {
         document: Value,
     },
+    SearchResult {
+        #[serde(rename = "searchResult")]
+        search_result: ConverseSearchResult,
+    },
+}
+
+/// AWS `SearchResultBlock`.
+#[derive(Debug, Serialize)]
+pub struct ConverseSearchResult {
+    pub(crate) source: String,
+    pub(crate) title: String,
+    pub(crate) content: Vec<ConverseSearchResultText>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) citations: Option<ConverseCitationsConfig>,
+}
+
+/// AWS `SearchResultContentBlock`, which holds text alone.
+#[derive(Debug, Serialize)]
+pub struct ConverseSearchResultText {
+    pub(crate) text: String,
 }
 
 // ---------------------------------------------------------------------------

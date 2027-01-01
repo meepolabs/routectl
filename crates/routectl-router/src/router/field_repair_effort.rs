@@ -411,13 +411,22 @@ const fn is_direct_chat_only(row: &FieldRepairRow) -> bool {
     matches!(row.surface, FieldSurface::ParallelToolCalls)
 }
 
+/// Whether `row` reads the body of the Converse egress alone, the one with a
+/// block of its own for a search result.
+const fn is_converse_only(row: &FieldRepairRow) -> bool {
+    matches!(row.surface, FieldSurface::SearchResultBlock)
+}
+
 /// Which closed-table rows a lane may carry or have a rejection resolve to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum RowScope {
-    /// Every row not confined to an OpenAI-format egress. Also the unscoped
-    /// view, which a request's feature keys are read from.
+    /// Every row not confined to some egresses. Also the unscoped view, which a
+    /// request's feature keys are read from.
     #[default]
     All,
+    /// The Converse egress: [`Self::All`], and the row of its search result
+    /// block.
+    Converse,
     /// The direct Chat egress: every row but those of the effort levels, which
     /// no captured refusal there grounds. The row of "none" is among them:
     /// routectl states it for a client that turned reasoning off in another
@@ -473,10 +482,10 @@ impl RowScope {
         match egress {
             EgressKind::AnthropicApi
             | EgressKind::BedrockInvoke
-            | EgressKind::BedrockConverse
             | EgressKind::OpenaiCompat
             | EgressKind::OpenaiResponses
             | EgressKind::Gemini => Self::kind_scope(provider_kind),
+            EgressKind::BedrockConverse => Self::Converse,
             EgressKind::AnthropicApiMantle => Self::Admitted(ANTHROPIC_API_MANTLE_ROWS),
             EgressKind::OpenaiCompatMantle => Self::AdmittedAndOff(OPENAI_COMPAT_MANTLE_ROWS),
             EgressKind::OpenaiResponsesMantle => Self::AdmittedAndOff(OPENAI_RESPONSES_MANTLE_ROWS),
@@ -495,8 +504,9 @@ impl RowScope {
 
     pub(super) fn admits(self, row: &FieldRepairRow) -> bool {
         match self {
-            Self::All => !is_direct_chat_only(row) && !is_off_row(row),
-            Self::WithoutLevels => !is_ranked(row) || is_off_row(row),
+            Self::All => !is_direct_chat_only(row) && !is_off_row(row) && !is_converse_only(row),
+            Self::Converse => is_converse_only(row) || Self::All.admits(row),
+            Self::WithoutLevels => (!is_ranked(row) || is_off_row(row)) && !is_converse_only(row),
             Self::RankedAndOutputLimit => {
                 is_ranked(row) || matches!(row.surface, FieldSurface::MaxTokens)
             }

@@ -168,6 +168,7 @@ const EXPECTED_TEST_FILES: &[&str] = &[
     "bedrock/converse/messages_image_policy_tests.rs",
     "bedrock/converse/messages_other_role_tests.rs",
     "bedrock/converse/messages_reasoning_warn_tests.rs",
+    "bedrock/converse/messages_search_result_tests.rs",
     "bedrock/converse/messages_tests.rs",
     "bedrock/converse/messages_tool_result_cache_control_tests.rs",
     "bedrock/converse/request_builtin_tools_tests.rs",

@@ -60,7 +60,7 @@ use super::super::rejection_parser::{
 };
 use super::super::repair_budget::RepairBudget;
 use super::super::{CapabilityClearedEvent, CapabilityLearnEvent, DispatchMeta};
-use super::{FieldRepairHandle, FieldRepairRow, FieldTransform, RepairRecord};
+use super::{FieldRepairHandle, FieldRepairRow, FieldSurface, FieldTransform, RepairRecord};
 
 /// What an earlier repair on this target found at a field.
 ///
@@ -331,11 +331,11 @@ impl<'a> FieldRepairPlan<'a> {
             .map(|row| row.path)
     }
 
-    /// Let go of the claim on the "none" row, whose value the attempt no longer
+    /// Let go of the claim on the row of `surface`, which the attempt no longer
     /// carries: a success then settles nothing on it.
-    pub(in crate::router) fn release_untested_off(&mut self) {
+    pub(in crate::router) fn release_untested(&mut self, surface: FieldSurface) {
         for candidate in &mut self.candidates {
-            if super::effort::is_off_row(&candidate.row) {
+            if candidate.row.surface == surface {
                 drop(candidate.guard.take());
             }
         }

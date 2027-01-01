@@ -247,14 +247,14 @@ const EXPECTED_UNMARKED_LOSS_LOGS: &[(&str, &str, &str, &str)] = &[
     (
         "bedrock/converse/messages.rs",
         "record",
-        "dropping unrecognized document citations value",
+        "dropping unrecognized citations value",
         "per-document DEBUG of the citations tally, whose arm is marked at the document \
          translation that feeds it",
     ),
     (
         "bedrock/converse/messages.rs",
         "flush",
-        "dropping unrecognized document citations value",
+        "dropping unrecognized citations value",
         "the citations tally's aggregate WARN, which records no counter of its own, so the \
          emitter derivation does not cover it; its arm is marked at the document translation",
     ),

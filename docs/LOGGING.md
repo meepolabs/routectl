@@ -951,13 +951,14 @@ sent without those flags succeeds, the rejection counts as
 `repaired_lossy` (the client asked for the flag) and never WARNs; a
 failed repaired attempt leaves it unrepaired. A rejection answered by
 leaving out another optional part (a web search, the blocks that announce
-a tool change, or an effort of `none`) is joined the same way. The retry
+a tool change, or an effort of `none`), or by sending search results as JSON
+data, is joined the same way. The retry
 itself logs `retrying once without an optional part of the request` at
 DEBUG on `routectl_router::router::learn_engine::learn_beta_repair`, with
 `state_key`, `capability_key` and `reason`: `named` when the rejection
 named the part, `unrecognized` when routectl did not recognize it and
-left out the effort of `none` or the web search in case that was the
-cause. An `unrecognized` one is never learned, so it repeats on each
+left out the effort of `none` or the web search, or sent the search results
+of a Bedrock Converse request as JSON data, in case that was the cause. An `unrecognized` one is never learned, so it repeats on each
 request.
 
 Field values are closed labels: `lane` is `<ingress>-><egress>` (for
@@ -1484,7 +1485,7 @@ count, a boolean, or a sanitized identifier.
 | `state_key` | Sanitized learned lane (`provider_entry#upstream`) the verdict applies to -- the form `routectl capability purge` takes |
 | `capability_key` | The normalized `field:`-namespaced capability key, read off the resident row |
 | `transform_class` | `envelope` / `prefix_impacting`, or `unknown` for a resident verdict whose path THIS build's closed table does not carry (what a verdict persisted by a build with a wider table looks like) |
-| `prefix_impacting` | Whether this class's transform rewrites content the upstream hashes into its cache prefix. `false` for an unknown class -- it claims no prefix cost it cannot substantiate |
+| `prefix_impacting` | Whether this class's transform costs a prefix the upstream has cached. `false` for an unknown class -- it claims no prefix cost it cannot substantiate |
 | `source` | `live` / `probe` |
 | `phase` | `f1` / `f2` / `f3` |
 | `confirmations` | Acknowledged confirmation cycles backing the verdict |
@@ -3540,7 +3541,7 @@ not ready to use.
 | WARN | `routectl_providers::bedrock::{invoke,converse::extras}` | `... top-level cache_control dropped ...`, `top-level cache_control on Converse path does not produce ...` | The caller's caching request cannot be honored, so expect uncached cost: send per-block markers, or use the Invoke shape for cache-sensitive traffic. |
 | WARN | `routectl_providers::bedrock::converse::tools` | `dropping a non-Anthropic tool kind on Converse egress ...`, `tool_choice ...; dropping ...`, `dropping a forcing tool_choice on Converse egress ...` | A Chat or Responses client's non-function tool, or any builtin on a non-Claude model, is unavailable on Converse (route that traffic to a provider that takes it), or the client sent a malformed `tool_choice` (fix the client). A forcing `tool_choice` on a request whose only tools are Anthropic-defined ones in the field bag is not sent, since `toolConfig` ships no tool for it to force (the model decides whether to call one). Anthropic-defined tools from an Anthropic client reach a Claude model in the field bag and log nothing. |
 | WARN | `routectl_providers::bedrock::converse::{eventstream,response}` | `converse: model selected the reserved history-compat dummy ...` (once per response), `stream ended after messageStop without metadata ...`, `bedrock converse stream: upstream closed before messageStop` (with `had_output`; the stream then ends with an error) | Dummy tool: the client receives a call to a tool it never offered; offer real tools on such transcripts or route elsewhere. No metadata: usage for that request is lost; file a bug if it recurs. No messageStop: the upstream truncated the stream; check upstream health and proxy timeouts. |
-| WARN | `routectl_providers::bedrock::converse::messages` | `dropping file part ...`, `dropping ... image ...`, `dropping ... document ...`, `dropping unrecognized document citations value ...` | The model never sees that content: send base64 PDFs, images, and documents in a supported type, or route to a provider that accepts the source. |
+| WARN | `routectl_providers::bedrock::converse::messages` | `dropping file part ...`, `dropping ... image ...`, `dropping ... document ...`, `dropping unrecognized citations value ...` | The model never sees that content: send base64 PDFs, images, and documents in a supported type, or route to a provider that accepts the source. |
 | WARN | `routectl_providers::{gemini,gemini::cloudcode,openai_compat,openai_responses}` | `failed to read upstream error body` | The transport failed mid error body and only the status was reported: check the network path to the upstream. |
 | WARN | `routectl_providers::gemini` | `gemini: upstream rejected the configured cloud project id`, `gemini: persisting the configured cloud project id failed`, `gemini: cloud project cache clear failed` | Fix `cloud_project_id` on the provider; check that the cloud-project cache file is writable. |
 | WARN | `routectl_providers::{gemini::sse,openai_compat,openai_responses}` | `gemini: stream ended without a finishReason` (`had_cached_usage` says whether usage had arrived; the stream then ends with an error), `openai-compat stream closed ...` (a text truncation carries `had_output` and the stream then ends with an error), `openai-responses stream: upstream closed before a terminal ...`, `openai-responses non-success terminal event`, `openai-responses: stream broke off after an error event` (`error` is the transport or decode error; the request ends with the upstream's own error instead) | The response may be truncated or failed upstream: check upstream health, quota, and proxy timeouts. |

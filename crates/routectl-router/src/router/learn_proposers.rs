@@ -81,14 +81,16 @@ impl Proposer for FieldRowProposer {
 }
 
 /// Whether the rejection names, with certainty, a field that has nothing to do
-/// with a web search or a "none" the body sent. An `include` the client or the
-/// operator wrote stays on a retry without the search, so any refusal of it is
-/// one.
+/// with a web search, a "none" or the search results the body sent. An
+/// `include` the client or the operator wrote stays on a retry without the
+/// search, so any refusal of it is one.
 fn names_another_field(input: &RejectionInput<'_>) -> bool {
     let provider_kind = input.target.provider_kind.unwrap_or("");
+    let may_name_an_optional_part = may_name_the_search(input)
+        || (sent_off(input) && names_the_effort(input))
+        || (input.sends_search_results && may_name_a_search_result(input));
     class_can_name_a_field(input.native_class, provider_kind)
-        && !may_name_the_search(input)
-        && !(sent_off(input) && names_the_effort(input))
+        && !may_name_an_optional_part
         && (named_root(input).as_deref() == Some(INCLUDE)
             || localized(input).is_some_and(|field| field.tier == SignalTier::SelfIdentifying))
 }
@@ -146,6 +148,22 @@ fn names_the_effort(input: &RejectionInput<'_>) -> bool {
             .iter()
             .any(|place| named == FieldIdentity::folded(place.iter().copied()))
     })
+}
+
+/// What Converse and the model behind it call a tool result and a search result.
+const TOOL_RESULT_NAMES: [&str; 4] = ["toolResult", "tool_result", "searchResult", "search_result"];
+
+/// Whether the rejection may be about a search result in a tool result: it names
+/// no place, one of those, or a turn or a block without saying which kind.
+fn may_name_a_search_result(input: &RejectionInput<'_>) -> bool {
+    let Some(field) = localized(input) else {
+        return named_root(input).is_none();
+    };
+    let mut names = field.identity.segments();
+    names.next() == Some("messages")
+        && names
+            .find(|name| *name != "content")
+            .is_none_or(|kind| TOOL_RESULT_NAMES.contains(&kind))
 }
 
 /// The top-level member the rejection names, in its message or its
@@ -398,9 +416,11 @@ fn clients_search_key(key: String, sent_search: &[String]) -> String {
 
 /// Proposes re-sending the attempt without a part the turn runs without, when
 /// the rejection is a request fault nothing recognizes: it may be about that
-/// part, in words routectl does not know. The "none" that turns reasoning off
-/// goes first, unless the rejection names another place; the hosted web search
-/// is left to a rejection of the body without it.
+/// part, in words routectl does not know. The block for search results goes
+/// first, unless the rejection names another place
+/// ([`may_name_a_search_result`]): sent as data they lose no content. Then the
+/// "none" that turns reasoning off, unless the rejection names another place;
+/// the hosted web search is left to a rejection of the body without it.
 ///
 /// The arbitration consults it only for a rejection no other slot knew. The
 /// classes the classifier lifts out of [`FailureClass::BadRequest`] say what
@@ -423,6 +443,9 @@ impl Proposer for UnrecognizedProposer {
             return Reading::NotMine;
         }
         let names_no_place = named_root(input).is_none();
+        if input.sends_search_results && may_name_a_search_result(input) {
+            return Reading::Proposes(Proposal::LeaveOut(LeftOut::SearchResultBlock));
+        }
         if sent_off(input) && (names_no_place || names_the_effort(input)) {
             return Reading::Proposes(Proposal::LeaveOut(LeftOut::OffEffort));
         }

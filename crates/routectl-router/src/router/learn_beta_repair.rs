@@ -169,6 +169,7 @@ impl AttemptLearning<'_> {
                     && !search_repair::requires_search(target, attempt_req)
             }
             LeftOut::OffEffort => states_off(attempt_req),
+            LeftOut::SearchResultBlock => FieldSurface::SearchResultBlock.present_in(attempt_req),
         };
         if !is_removable {
             return false;
@@ -183,7 +184,16 @@ impl AttemptLearning<'_> {
             LeftOut::Search { .. } => {
                 search_repair::leave_out_and_declare(target, attempt_req, EditSite::FieldRepair);
             }
-            LeftOut::OffEffort => self.leave_out_off_effort(target, attempt_req),
+            LeftOut::OffEffort => {
+                self.leave_out_surface(
+                    FieldSurface::Effort(ReasoningConfig::OFF_EFFORT),
+                    target,
+                    attempt_req,
+                );
+            }
+            LeftOut::SearchResultBlock => {
+                self.leave_out_surface(FieldSurface::SearchResultBlock, target, attempt_req);
+            }
         }
         super::super::replay_repair::restamp_calibration_estimate(attempt_req, meta);
         tracing::debug!(
@@ -198,17 +208,21 @@ impl AttemptLearning<'_> {
         true
     }
 
-    /// Leave the "none" out of the attempt. A held test of what an earlier
+    /// Leave `surface` out of the attempt. A held test of what an earlier
     /// refusal of it taught is let go: whatever is served now did not carry it.
-    fn leave_out_off_effort(&mut self, target: &DispatchTarget, attempt_req: &mut ChatRequest) {
-        let surface = FieldSurface::Effort(ReasoningConfig::OFF_EFFORT);
+    fn leave_out_surface(
+        &mut self,
+        surface: FieldSurface,
+        target: &DispatchTarget,
+        attempt_req: &mut ChatRequest,
+    ) {
         let wire = fidelity_dialect(target, attempt_req);
         if surface.drop_from(attempt_req) {
             let site = EditSite::FieldRepair;
             declare_field_edit(attempt_req, wire, site, surface, EditKind::Remove);
         }
         if let Some(plan) = self.field_plan.as_mut() {
-            plan.release_untested_off();
+            plan.release_untested(surface);
         }
     }
 }

@@ -515,8 +515,8 @@ fn the_openai_compat_view_carries_no_row_of_an_effort_level() {
     let unranked = FIELD_REPAIRS.len() - ranked_rows().len();
     assert_eq!(
         compat.lane_rows().count(),
-        unranked + 1,
-        "and that of `none`"
+        unranked - 1 + 1,
+        "without the one of Converse's block, and with that of `none`"
     );
     assert_eq!(
         compat.rows().len(),

@@ -39,7 +39,7 @@ use super::learn_revert::{
 };
 use super::rejection_parser::{
     CONVERSE_FIELD_BAG, NamedField, REJECTION_STATUSES, RawPath, RejectedWirePath,
-    error_param_path, rejected_wire_path,
+    SEARCH_RESULT_PATH, error_param_path, rejected_wire_path,
 };
 use super::wire_check::{
     SampleCharge, attempt_lane, compare_parsed_request, lend_request_record, parsed_egress,
@@ -500,8 +500,8 @@ fn egress_location(egress: EgressKind, sent: &Value, path: &[String]) -> Option<
 }
 
 /// Where a Converse body carries a root path its root lacks: in
-/// `inferenceConfig` for the fields Converse spells there, else in the field
-/// bag. `Some(true)` when found, `None` otherwise.
+/// `inferenceConfig` for the fields Converse spells there, in a message for a
+/// search result, else in the field bag. `Some(true)` when found, `None` otherwise.
 fn converse_location(sent: &Value, path: &[String]) -> Option<bool> {
     if let Some(spelled) = converse_inference_spelling(path) {
         return sent
@@ -509,12 +509,27 @@ fn converse_location(sent: &Value, path: &[String]) -> Option<bool> {
             .and_then(|config| config.get(spelled))
             .map(|_| true);
     }
+    if path == [SEARCH_RESULT_PATH] && holds_search_result(sent) {
+        return Some(true);
+    }
     let bag = sent.get(CONVERSE_FIELD_BAG)?;
     match walk(bag, path, TagOrKey::Unresolved) {
         Walk::Found(_) => Some(true),
         Walk::Mismatch if carries_tag_value(bag, path) => Some(true),
         _ => None,
     }
+}
+
+/// Whether a message of the Converse body `sent` holds a search result, itself
+/// or in a tool result. Converse names the block without its place.
+fn holds_search_result(sent: &Value) -> bool {
+    fn list(value: Option<&Value>) -> impl Iterator<Item = &Value> {
+        value.and_then(Value::as_array).into_iter().flatten()
+    }
+    let is_one = |block: &Value| block.get(SEARCH_RESULT_PATH).is_some();
+    list(sent.get("messages"))
+        .flat_map(|message| list(message.get("content")))
+        .any(|block| is_one(block) || list(block.pointer("/toolResult/content")).any(is_one))
 }
 
 /// The Converse body object carrying the inference parameters.

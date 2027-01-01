@@ -64,8 +64,8 @@ impl AttemptLearning<'_> {
     /// takes decides it -- replay strip, envelope field (the canary's repaired
     /// retry answering the same proposal when the reactive repair does not),
     /// beta withhold, tools the rejection names, the generic capability learner,
-    /// then, for a rejection none of them recognizes, leaving out an effort of
-    /// "none" or an optional search. The field repair never sends one value of a
+    /// then, for a rejection none of them recognizes, sending search results as
+    /// data or leaving out an effort of "none" or an optional search. The field repair never sends one value of a
     /// field twice to a target, and every other repair fires at most once per
     /// target; none nests inside the per-target retry or the fallback walk, so
     /// the call count stays additive. Before the proposers, a repaired retry
@@ -336,6 +336,7 @@ impl AttemptLearning<'_> {
             optional_search: &optional_search,
             account_refused_model: self.router.is_model_refusal(target, err),
             carries_refused_member: carries_refused_member(target, err, attempt_req),
+            sends_search_results: FieldSurface::SearchResultBlock.present_in(attempt_req),
         };
         let mut sink = EngineSink {
             learning: self,
