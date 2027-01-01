@@ -430,7 +430,8 @@ Once the drop is
 [proven](CONFIGURATION.md#learned-capability-tempo-capability), the lane
 learns it, and later requests to it go out without the field and draw
 no 400. A retry that fails in any other way learns nothing. Only that exact
-message is read; a different wording repairs nothing.
+message is read, also with `field for user messages` in place of `field`; a
+different wording repairs nothing.
 
 **A `max_tokens` above the model's limit is clamped and learned.** Some
 models on Converse refuse a client `max_tokens` above their output limit:

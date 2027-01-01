@@ -952,7 +952,9 @@ sent without those flags succeeds, the rejection counts as
 failed repaired attempt leaves it unrepaired. A rejection answered by
 leaving out another optional part (a web search, the blocks that announce
 a tool change, or an effort of `none`), or by sending search results as JSON
-data, is joined the same way. The retry
+data after a refusal routectl does not recognize, is joined the same way. The
+refusal that names `searchResult` is a field repair instead and counts as
+`repaired`. The retry
 itself logs `retrying once without an optional part of the request` at
 DEBUG on `routectl_router::router::learn_engine::learn_beta_repair`, with
 `state_key`, `capability_key` and `reason`: `named` when the rejection

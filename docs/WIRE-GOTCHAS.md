@@ -1108,7 +1108,8 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   requested exceeds the model limit of N. Try again with a maximum
   tokens value that is lower than N.` Because neither names a field,
   `rejection_parser.rs` matches each template verbatim (a near-miss
-  wording localizes nothing) and maps it to a const path: the first to
+  wording localizes nothing; the first may also say `field for user
+  messages`) and maps it to a const path: the first to
   the `temperature` drop row, the second to the `max_tokens` ceiling
   row. N is read from both positions; it counts only as canonical
   digits of a nonzero `u32` and only when both copies agree, and the

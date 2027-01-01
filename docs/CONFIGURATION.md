@@ -2422,7 +2422,9 @@ anything reaches the client:
   later requests go out without it.
 - **routectl does not recognize a 400 or 422 at all.** The refusal may be about
   the search or about something else, for example a bad domain list, so nothing
-  is remembered and the next request carries the search again.
+  is remembered and the next request carries the search again. Search results
+  that went to Bedrock Converse as its own block are sent as JSON data first,
+  and the search is left out only when that is refused too.
 
 The second case has a cost. A target without a web search that says so in words
 routectl does not know refuses one request on every turn. To avoid that, list
@@ -5133,9 +5135,10 @@ for something the request depends on. That is the case when:
 - the same request also carries something from the last two rows that the
   target refused.
 
-`parallel_tool_calls` never changes the order, repaired before sending or
-after a refusal. With learning off no learned refusal changes the order, and
-`[capability.overrides]` decides before any of this.
+`parallel_tool_calls` and search results on Bedrock Converse never change the
+order, repaired before sending or after a refusal. With learning off no learned
+refusal changes the order, and `[capability.overrides]` decides before any of
+this.
 
 When the target then fails for another reason, the next one gets the client's
 own request, with the setting. The kept target is also tested again by

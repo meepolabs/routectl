@@ -790,7 +790,8 @@ standalone release tags; their changes are folded into the 0.4.0 and
 - **The wire check names the right tool when one was left out.** When routectl left a tool out of a Messages request and
   removed a cache marker setting from a later tool, the check reported that removal as an unexplained loss and could
   miss a real one on another tool. When a provider then refused a cache marker routectl had added to a later tool, the
-  request failed. It is now sent again without the marker.
+  request failed. It is now sent again without the marker, except when routectl had moved that tool while sorting the
+  tools of a request on a Claude login.
 - **A Responses request whose `input` is plain text no longer causes a false warning.** The log said `wire check found an
   unexplained difference` at `/input`, although the text was sent in full. A text that is lost or changed on the way is
   still reported, and so is an empty one, which is sent as an empty list.
