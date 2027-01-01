@@ -510,9 +510,9 @@ cloud      = { name = "aws", region = "us-east-1" }
 credential = "aws://chain"
 auth       = "aws-sigv4"
 
-[models.opus47]
+[models.sonnet]
 provider = "bedrock"
-upstream = "us.anthropic.claude-opus-4-7-v1:0"
+upstream = "us.anthropic.claude-sonnet-5-6"
 ```
 
 ### OpenRouter

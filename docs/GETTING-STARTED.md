@@ -41,7 +41,7 @@ Run every command in steps 2 to 4 from this same terminal.
 ## 2. Write the config
 
 ```bash
-routectl init --yes --default-model claude-sonnet-4-6
+routectl init --yes --default-model claude-sonnet-5-6
 ```
 
 routectl prints a log line with a timestamp, and then:
@@ -137,7 +137,7 @@ answer selected at first is `No`. Then send a message. Claude Code answers, and 
 `routectl serve` prints a line like this for each request:
 
 ```
-request finished ... outcome=ok http_status=200 harness=claude_code ... alias="<the model name Claude Code asked for>" model="anthropic-api" upstream="claude-sonnet-4-6" provider="anthropic-api" ...
+request finished ... outcome=ok http_status=200 harness=claude_code ... alias="<the model name Claude Code asked for>" model="anthropic-api" upstream="<the model id from step 2>" provider="anthropic-api" ...
 ```
 
 Claude Code asked for a model name of its own, and routectl sent the request to your model through the

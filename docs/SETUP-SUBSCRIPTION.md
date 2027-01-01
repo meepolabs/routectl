@@ -109,14 +109,14 @@ Open `~/.config/routectl/config.toml` and add that entry, with a name and a mode
 ```toml
 [models.sonnet]
 provider = "anthropic"
-upstream = "claude-sonnet-4-6"
+upstream = "claude-sonnet-5-6"
 ```
 
 `sonnet` is the model name your harness asks for. `upstream` is the provider's own name for the model.
 
 Take the `upstream` value from the provider's own model list and type it exactly as it is listed there. For
 Claude that list is Anthropic's [Models overview](https://platform.claude.com/docs/en/models/overview), in
-the rows named `Claude API ID` (read 2026-12-08). A provider changes its model ids over time, so treat an id
+the rows named `Claude API ID` (read 2027-01-01). A provider changes its model ids over time, so treat an id
 on this page as an example and check the list before you copy it. [Tested models](TESTED_MODELS.md) lists
 the ids the release run covered.
 
@@ -202,7 +202,7 @@ From another terminal, send a request:
 curl http://127.0.0.1:8787/v1/messages \
   -H 'content-type: application/json' \
   -H 'anthropic-version: 2023-06-01' \
-  -d '{"model":"sonnet","max_tokens":64,"messages":[{"role":"user","content":"hello"}]}'
+  -d '{"model":"sonnet","max_tokens":1024,"messages":[{"role":"user","content":"hello"}]}'
 ```
 
 The reply is a message in the Anthropic format. To point your harness at routectl, see
@@ -228,7 +228,7 @@ accepts_new_logins = true
 
 [models.sonnet]
 provider = "anthropic"
-upstream = "claude-sonnet-4-6"
+upstream = "claude-sonnet-5-6"
 
 [aliases]
 default = "sonnet"
@@ -250,7 +250,7 @@ upstream = "gpt-6.2-sol"
 ```
 
 - Take the `upstream` value from OpenAI's [Models](https://learn.chatgpt.com/docs/models) page for Codex
-  (read 2026-12-08). OpenAI retires Codex models for ChatGPT sign-in several times a year, so treat the id
+  (read 2027-01-01). OpenAI retires Codex models for ChatGPT sign-in several times a year, so treat the id
   above as an example and use one that page lists for your plan. It is the id the release run covered on a
   ChatGPT account; see [Tested models](TESTED_MODELS.md).
 

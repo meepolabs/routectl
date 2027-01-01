@@ -185,7 +185,7 @@ auth       = "bearer"
 
 [models.heavy]
 provider = "anthropic-api-key"
-upstream = "claude-opus-5-5"
+upstream = "claude-opus-5-6"
 
 [models.fast]
 provider          = "deepseek"

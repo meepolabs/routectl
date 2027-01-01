@@ -107,7 +107,7 @@ auth       = "x-api-key"
 
 [models.heavy]
 provider = "anthropic-api-key"
-upstream = "claude-opus-5-5"
+upstream = "claude-opus-5-6"
 
 [aliases]
 "claude-opus-*" = "heavy"
@@ -1019,7 +1019,7 @@ nickname; nothing else in the config does.
 [models.heavy]
 provider   = "anthropic-api-key"          # required; a [providers] or
                                           # [pools] key
-upstream   = "claude-opus-5-5"            # required; the upstream wire id
+upstream   = "claude-opus-5-6"            # required; the upstream wire id
 ```
 
 - **`provider`** (string, required) -- the `[providers.X]` entry or
@@ -1027,7 +1027,7 @@ upstream   = "claude-opus-5-5"            # required; the upstream wire id
   against both tables, which share one namespace.
 - **`upstream`** (string, required) -- the model id forwarded to the
   upstream verbatim. For Bedrock this is the inference-profile id (e.g.
-  `us.anthropic.claude-haiku-4-5-20251001-v1:0`); for OpenAI-shaped
+  `us.anthropic.claude-haiku-5-5`); for OpenAI-shaped
   egresses it is the wire `model` field.
 
 Every `[models]` entry is servable and is listed by `GET /v1/models`. To
@@ -1894,7 +1894,7 @@ auth       = "bearer"
 
 [models.claude-mantle]
 provider = "bedrock-mantle"
-upstream = "claude-haiku-4-5-20251001-v1:0"   # bare model id, no "us." prefix
+upstream = "anthropic.claude-opus-5-5"   # Bedrock model id, no "us." prefix
 ```
 
 The keys, in order:
@@ -3559,9 +3559,9 @@ takes either from outside data, so set them yourself:
 ```toml
 [models.sonnet]
 provider          = "anthropic"
-upstream          = "claude-sonnet-4-6"
-context_window    = 200000   # total tokens, input plus output
-max_output_tokens = 64000    # sent as max_tokens when the client omits it
+upstream          = "claude-sonnet-5-6"
+context_window    = 1000000  # total tokens, input plus output
+max_output_tokens = 128000   # sent as max_tokens when the client omits it
 ```
 
 - **`context_window`** (u32, optional, `0` refused at load) -- the
@@ -3776,14 +3776,14 @@ stream_first_byte_timeout_ms = 60000          # provider default
 
 [models.opus47]
 provider                     = "bedrock"
-upstream                     = "us.anthropic.claude-opus-4-7-v1:0"
+upstream                     = "us.anthropic.claude-opus-4-7"
 header_extras                = { "anthropic-beta" = "context-1m-2025-08-07" }
 context_window               = 1000000        # the window the beta enables
 stream_first_byte_timeout_ms = 300000         # opus override
 
-[models.haiku45]
+[models.haiku]
 provider = "bedrock"
-upstream = "us.anthropic.claude-haiku-4-5-v1:0"
+upstream = "us.anthropic.claude-haiku-5-5"
 # inherits provider's 60s; no per-model override
 ```
 
@@ -4357,10 +4357,10 @@ through, which leaves two limits:
 ```toml
 [models.sonnet]
 provider = "anthropic"
-upstream = "claude-sonnet-4-6"
+upstream = "claude-sonnet-5-6"
 
 [models.sonnet.pricing]
-cache_write_1h_per_mtok = 6.0   # fixes one figure; the rest come from the tables
+cache_write_1h_per_mtok = 4.0   # fixes one figure; the rest come from the tables
 ```
 
 The fields are in USD per million tokens: `input_per_mtok`, `output_per_mtok`, `cache_read_per_mtok`,
@@ -4391,7 +4391,7 @@ lifetime no source prices stays unknown.
 
 ```toml
 [models.sonnet.pricing]
-cache_write_per_mtok = { "30m" = 4.5 }   # one more lifetime; 5m and 1h come from the tables
+cache_write_per_mtok = { "30m" = 3.0 }   # one more lifetime; 5m and 1h come from the tables
 ```
 
 ## Refreshing the price table (`routectl prices refresh`)
@@ -7215,11 +7215,11 @@ upstream = "claude-haiku-5-5"
 
 [models.anthropic-sonnet]
 provider = "anthropic"
-upstream = "claude-sonnet-5-5"
+upstream = "claude-sonnet-5-6"
 
 [models.anthropic-opus]
 provider = "anthropic"
-upstream = "claude-opus-5-5"
+upstream = "claude-opus-5-6"
 
 [aliases]
 "claude-haiku-*"  = "anthropic-haiku"
@@ -8058,7 +8058,7 @@ accepts_new_logins = false           # the ONLY thing that grows a pool
 
 [models.anthropic-sonnet]
 provider = "anthropic"               # the POOL, so dispatch spreads across both accounts
-upstream = "claude-sonnet-4-6"
+upstream = "claude-sonnet-5-6"
 ```
 
 | Key | Meaning |

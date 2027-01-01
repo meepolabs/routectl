@@ -124,11 +124,11 @@ then add these after the `[providers.bedrock]` entry. A config that holds a tabl
 ```toml
 [models.sonnet-bedrock]
 provider = "bedrock"
-upstream = "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
+upstream = "us.anthropic.claude-sonnet-5-6"
 
 [models.haiku-bedrock]
 provider = "bedrock"
-upstream = "us.anthropic.claude-haiku-4-5-20251001-v1:0"
+upstream = "us.anthropic.claude-haiku-5-5"
 
 [aliases]
 "claude-opus-*"   = "sonnet-bedrock"
@@ -173,7 +173,7 @@ Ask for a name that only the prefix alias can match. Any name that starts with `
 curl http://127.0.0.1:8787/v1/messages \
   -H 'content-type: application/json' \
   -H 'anthropic-version: 2023-06-01' \
-  -d '{"model":"claude-haiku-test","max_tokens":64,"messages":[{"role":"user","content":"hello"}]}'
+  -d '{"model":"claude-haiku-test","max_tokens":1024,"messages":[{"role":"user","content":"hello"}]}'
 ```
 
 The reply is a message in the Anthropic format. Its `model` field repeats the name you asked for:
@@ -235,7 +235,7 @@ accepts_new_logins = true
 
 [models.sonnet]
 provider = "anthropic"
-upstream = "claude-sonnet-4-6"
+upstream = "claude-sonnet-5-6"
 
 [aliases]
 default = "sonnet"

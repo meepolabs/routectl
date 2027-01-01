@@ -108,7 +108,7 @@ routectl prints. The commands are:
 
 ```bash
 export ANTHROPIC_API_KEY=<your-api-key>
-routectl init --yes --default-model claude-sonnet-4-6
+routectl init --yes --default-model claude-sonnet-5-6
 routectl doctor
 routectl serve
 ```

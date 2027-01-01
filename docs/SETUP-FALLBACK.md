@@ -90,11 +90,11 @@ auth       = "aws-sigv4"
 
 [models.sonnet]
 provider = "anthropic"
-upstream = "claude-sonnet-4-6"
+upstream = "claude-sonnet-5-6"
 
 [models.sonnet-bedrock]
 provider = "bedrock"
-upstream = "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
+upstream = "us.anthropic.claude-sonnet-5-6"
 
 [aliases]
 default = ["sonnet", "sonnet-bedrock"]
@@ -187,7 +187,7 @@ answered and counts the entries routectl moved past:
 
 ```
 WARN ... fallback to next ... model=sonnet ...
-INFO ... request finished ... outcome=ok http_status=200 ... alias="default" model="sonnet-bedrock" upstream="us.anthropic.claude-sonnet-4-5-20250929-v1:0" provider="bedrock" ... fallback_count=1 ...
+INFO ... request finished ... outcome=ok http_status=200 ... alias="default" model="sonnet-bedrock" upstream="<the Bedrock model id>" provider="bedrock" ... fallback_count=1 ...
 ```
 
 `fallback_count=0` means the request stayed at the first entry. Each account of a pool counts as an entry

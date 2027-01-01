@@ -171,7 +171,7 @@ accepts_new_logins = true
 
 [models.sonnet]
 provider = "anthropic"
-upstream = "claude-sonnet-4-6"
+upstream = "claude-sonnet-5-6"
 
 [aliases]
 default = "sonnet"
