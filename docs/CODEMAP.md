@@ -11890,6 +11890,8 @@ Dev-dependency crate: shared test doubles and harnesses every other crate's
   and their start-of-run reaper; safety rules in the module doc
 - `src/secret_file.rs` -- `secret_file_ref`, a `file://` ref to an
   owner-only file in this process's reapable secret dir
+- `src/reserved_port.rs` -- `reserve_port`, a loopback port for a server a
+  test starts later, held on Linux until the test process ends
 - `src/child_process.rs` -- `in_child(module, test, extra_env, body)` /
   `is_child`: runs one test's body in a child copy of the test binary over a
   scratch config home and an allowlisted environment, with a bounded wait, a

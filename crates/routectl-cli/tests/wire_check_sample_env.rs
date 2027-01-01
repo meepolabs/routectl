@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use routectl_router::CURRENT_CONFIG_VERSION as CURRENT;
+use routectl_testkit::reserve_port;
 use serde_json::{Value, json};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -125,11 +126,6 @@ impl Daemon {
     }
 }
 
-fn free_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
-    listener.local_addr().expect("bound address").port()
-}
-
 /// A hermetic home holding a config with one openai-compat model aimed at
 /// `upstream`.
 fn hermetic_home(port: u16, upstream: &str) -> (tempfile::TempDir, std::path::PathBuf) {
@@ -212,7 +208,7 @@ struct Run {
 
 async fn run_requests(sample_one_in: Option<&str>) -> Run {
     let upstream = chat_upstream().await;
-    let port = free_port();
+    let port = reserve_port();
     let (home, config) = hermetic_home(port, &upstream.uri());
     let base_url = format!("http://127.0.0.1:{port}");
     let mut daemon = Daemon::spawn(home.path(), &config, sample_one_in);
@@ -303,7 +299,7 @@ async fn with_the_variable_unset_attempts_past_the_first_8_are_sampled_1_in_100(
 async fn an_invalid_rate_refuses_to_start_naming_the_variable_but_not_the_value() {
     // Arrange
     let upstream = chat_upstream().await;
-    let port = free_port();
+    let port = reserve_port();
     let (home, config) = hermetic_home(port, &upstream.uri());
     let value = "0x2a-SENTINEL";
 

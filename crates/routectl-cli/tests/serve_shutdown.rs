@@ -197,15 +197,11 @@ fn hermetic_home(port: u16) -> (tempfile::TempDir, std::path::PathBuf) {
     (dir, config_path)
 }
 
-/// A loopback port that was free a moment ago.
-///
-/// Bound and released to learn the number: the child binds it itself, so this
-/// is inherently a window rather than a reservation -- which is why a failure
-/// to serve is reported as such rather than silently retried.
+/// A loopback port for the child to bind; see
+/// [`routectl_testkit::reserve_port`].
 #[cfg(unix)]
 fn free_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
-    listener.local_addr().expect("bound address").port()
+    routectl_testkit::reserve_port()
 }
 
 /// Whether `/health` answers with a success status.

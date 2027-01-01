@@ -35,6 +35,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use routectl_router::{
     CURRENT_CONFIG_VERSION, CURRENT_VOCAB_VERSION, FROZEN_CATALOG_VERSION, FROZEN_OVERLAY_REVISION,
 };
+use routectl_testkit::reserve_port;
 use serde_json::Value;
 
 /// The real `routectl` binary under test, resolved by cargo for this crate.
@@ -349,12 +350,6 @@ fn get(port: u16, path: &str, request_id: Option<&str>) -> (u16, String) {
         .unwrap_or_else(|| panic!("GET {path} on port {port} got no HTTP response"))
 }
 
-/// A loopback port the OS handed out as free a moment ago.
-fn free_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
-    listener.local_addr().expect("bound address").port()
-}
-
 /// The routectl config directory the child resolves from its scoped home.
 fn config_dir(home: &Path) -> PathBuf {
     home.join(".config").join("routectl")
@@ -488,7 +483,7 @@ fn assert_no_load_error(report: &Value) {
 fn polling_status_neither_grows_the_log_nor_rereads_disk_state() {
     // Arrange: hermetic home, a leftover overlay, a seeded ledger, a serving
     // daemon.
-    let port = free_port();
+    let port = reserve_port();
     let home = tempfile::tempdir().expect("tempdir");
     let dir = config_dir(home.path());
     std::fs::create_dir_all(&dir).expect("mkdir config dir");

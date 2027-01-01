@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 
 use bounded_child::{POLL_INTERVAL, run_to_exit};
 use routectl_router::CURRENT_CONFIG_VERSION;
+use routectl_testkit::reserve_port;
 use serde_json::Value;
 
 /// Give-up bound for the daemon to begin serving.
@@ -508,14 +509,15 @@ impl Daemon {
         panic!("the daemon never began serving on port {}", self.port);
     }
 
-    /// Start `serve` from `command(port)` on a port that was free a moment
-    /// ago. The port is released before the child binds it, so another
-    /// process can take it in between; only that collision is retried, with
-    /// a fresh port, and any other startup failure fails the test.
+    /// Start `serve` from `command(port)` on a port from [`reserve_port`].
+    /// On Linux the port stays reserved until the child binds it. Elsewhere
+    /// it is released first, so another process can take it in between; only
+    /// that collision is retried, with a fresh port, and any other startup
+    /// failure fails the test.
     fn serving_on_a_free_port(command: impl Fn(u16) -> Command) -> Self {
         let mut collisions = Vec::new();
         for _ in 0..BIND_ATTEMPTS {
-            let port = free_port();
+            let port = reserve_port();
             let child = command(port)
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped())
@@ -555,13 +557,6 @@ fn try_get(port: u16, path: &str) -> Option<(u16, String)> {
         .split_once("\r\n\r\n")
         .map_or_else(String::new, |(_, body)| body.to_string());
     Some((status, body))
-}
-
-/// A loopback port the OS handed out as free a moment ago; see
-/// [`Daemon::serving_on_a_free_port`] for the window this leaves.
-fn free_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
-    listener.local_addr().expect("bound address").port()
 }
 
 /// The served doctor panel lists the old folders `serve` read at start.

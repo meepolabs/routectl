@@ -51,6 +51,9 @@ pub mod loopback_vectors;
 
 pub mod redirect_pin;
 
+mod reserved_port;
+pub use reserved_port::reserve_port;
+
 mod scoped_env;
 pub use scoped_env::ScopedEnv;
 

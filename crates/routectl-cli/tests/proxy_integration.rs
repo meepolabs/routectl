@@ -50,6 +50,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use routectl_router::{Config, MitmConfig, ServerAuth};
+use routectl_testkit::reserve_port;
 use rustls_pki_types::pem::PemObject;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -61,38 +62,6 @@ use common::readiness::{READY_DEADLINE, await_health, sleep_until_cadence_or_dea
 
 use routectl_cli::proxy::pin::MITM_HOST;
 const CONNECT_ESTABLISHED: &[u8] = b"HTTP/1.1 200 Connection Established\r\n\r\n";
-
-/// Binds an ephemeral loopback port, reads it back, then drops the
-/// listener -- reserving a free port NUMBER for `[mitm] listen_port`,
-/// which must be a concrete `u16` in the config before the code under
-/// test binds it.
-///
-/// Keeping the socket bound instead is not an option here, because what
-/// this call site needs is a bindable port rather than an occupied one:
-/// `serve_on_listener` opens the proxy front itself from
-/// `config.mitm.listen_port`, and the only listener it accepts as an
-/// argument is the main HTTP one, so a pre-bound proxy socket cannot be
-/// handed in.
-///
-/// The residual exposure is a concurrent bind claiming the number
-/// between the drop here and that bind, which degrades the proxy start
-/// (logged by `serve_on_listener`, deliberately non-fatal there) --
-/// accepted for a single-process run, because the alternative needs the
-/// OS-assigned port of a socket only the booted server holds, which
-/// [`own_listening_ports`] can single out only in a process that runs no
-/// other test.
-///
-/// What is NOT accepted is that exposure surfacing as a confusing
-/// failure: [`spawn_test_server`] gates on the proxy actually answering
-/// CONNECT on this number before the test dials it, so a lost race fails
-/// at the gate naming the race rather than as a bare "connection
-/// refused" from a much later dial.
-async fn reserve_free_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-    port
-}
 
 fn mitm_config(cert_dir: &Path, listen_port: u16) -> MitmConfig {
     MitmConfig {
@@ -146,12 +115,11 @@ async fn spawn_test_server(config: Arc<Config>) -> String {
 /// answers without dialing anything) or the readiness deadline elapses.
 ///
 /// A completed CONNECT handshake is the readiness signal specifically
-/// because it discriminates: the port merely being connectable would
-/// also be true of a sibling test that claimed the number
-/// `reserve_free_port` handed back (see its doc on that residual
-/// exposure). So a lost port race fails HERE, naming the race, instead
-/// of surfacing as a misleading "connection refused" (proxy startup
-/// failed, logged and swallowed as non-fatal) at a later CONNECT dial.
+/// because it discriminates: a connectable port could belong to another
+/// process, since [`reserve_port`] keeps the number only on Linux. A
+/// proxy that did not start (logged by `serve_on_listener`, deliberately
+/// non-fatal there) fails HERE, naming the port, instead of surfacing as
+/// a misleading "connection refused" at a later CONNECT dial.
 ///
 /// Each attempt is bounded by the remaining deadline for the same reason
 /// as [`await_health`]: a peer that accepts but never answers must fail
@@ -169,8 +137,7 @@ async fn await_proxy_front(port: u16, mitm_host: &str) {
     }
     panic!(
         "the MITM proxy front never answered CONNECT on 127.0.0.1:{port}: it either failed to \
-         start (a sibling claimed the reserved port number before the proxy bound it) or another \
-         process holds that port"
+         start or another process holds that port"
     );
 }
 
@@ -248,7 +215,7 @@ async fn tls_handshake(
 #[tokio::test]
 async fn blind_tunnel_relays_bytes_through_the_booted_server() {
     let dir = tempfile::tempdir().unwrap();
-    let mitm_port = reserve_free_port().await;
+    let mitm_port = reserve_port();
 
     let config = Config {
         mitm: Some(mitm_config(dir.path(), mitm_port)),
@@ -288,7 +255,7 @@ async fn blind_tunnel_relays_bytes_through_the_booted_server() {
 #[tokio::test]
 async fn connect_to_mitm_host_reinjects_v1_models_to_the_live_main_listener() {
     let dir = tempfile::tempdir().unwrap();
-    let mitm_port = reserve_free_port().await;
+    let mitm_port = reserve_port();
 
     let config = Config {
         mitm: Some(mitm_config(dir.path(), mitm_port)),
@@ -344,7 +311,7 @@ async fn connect_to_mitm_host_reinjects_v1_models_to_the_live_main_listener() {
 async fn mitm_enabled_on_a_non_loopback_bind_is_hard_refused() {
     let dir = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind("0.0.0.0:0").await.unwrap();
-    let mitm_port = reserve_free_port().await;
+    let mitm_port = reserve_port();
 
     let config = Config {
         mitm: Some(mitm_config(dir.path(), mitm_port)),

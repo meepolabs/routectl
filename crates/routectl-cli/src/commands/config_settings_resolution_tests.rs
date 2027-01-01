@@ -3,9 +3,9 @@
 
 use routectl_core::identity::codex::PINNED_CODEX_VERSION;
 use routectl_router::Config;
-use routectl_testkit::ScopedEnv;
 
 use super::redacted_settings_lines;
+use crate::test_child::in_child;
 
 fn lines_for(raw_text: &str) -> Vec<String> {
     let config: Config = toml::from_str(raw_text).expect("fixture config parses");
@@ -21,24 +21,32 @@ fn line_for<'a>(lines: &'a [String], path: &str) -> &'a str {
 }
 
 #[test]
-#[serial_test::serial]
 fn the_settings_block_prints_no_log_knob_row_whatever_the_environment_sets() {
-    let _headers = ScopedEnv::set("ROUTECTL_TRACE_HEADERS", "1");
-    let _redact = ScopedEnv::set("ROUTECTL_LOG_REDACT_PROMPTS", "1");
-    let _cap = ScopedEnv::set("ROUTECTL_TRACE_BODY_BYTES", "4096");
-    let raw = "[retry]\nmax_attempts = 5\n";
+    let knobs = [
+        ("ROUTECTL_TRACE_HEADERS", "1".to_owned()),
+        ("ROUTECTL_LOG_REDACT_PROMPTS", "1".to_owned()),
+        ("ROUTECTL_TRACE_BODY_BYTES", "4096".to_owned()),
+    ];
+    in_child(
+        module_path!(),
+        "the_settings_block_prints_no_log_knob_row_whatever_the_environment_sets",
+        &knobs,
+        |_| {
+            let raw = "[retry]\nmax_attempts = 5\n";
 
-    let lines = lines_for(raw);
+            let lines = lines_for(raw);
 
-    assert!(
-        lines.iter().any(|l| l == "  retry.max_attempts=5(file)"),
-        "control: the block renders; lines:\n{lines:#?}"
+            assert!(
+                lines.iter().any(|l| l == "  retry.max_attempts=5(file)"),
+                "control: the block renders; lines:\n{lines:#?}"
+            );
+            let log_rows: Vec<&String> = lines
+                .iter()
+                .filter(|l| l.trim_start().starts_with("log.") || l.contains("(env: "))
+                .collect();
+            assert!(log_rows.is_empty(), "log knob rows: {log_rows:#?}");
+        },
     );
-    let log_rows: Vec<&String> = lines
-        .iter()
-        .filter(|l| l.trim_start().starts_with("log.") || l.contains("(env: "))
-        .collect();
-    assert!(log_rows.is_empty(), "log knob rows: {log_rows:#?}");
 }
 
 #[test]
