@@ -832,7 +832,7 @@ standalone release tags; their changes are folded into the 0.4.0 and
   are old. After 15 seconds an amber message above them says that the database is still busy, and Refresh asks again at
   once; it stays dimmed until that read has ended.
 - **Refresh on the dashboard keeps the keyboard focus.** Pressed by keyboard it lost the focus, and the next Tab started
-  from the top of the page.
+  from the top of the page. Its focus ring stays clear while the button is dimmed.
 - **Old usage figures on the dashboard say so where they stand, and nothing on the page moves for it.** When the figures
   could not be refreshed, Now only dimmed them, and Traffic put a line above its buttons that pushed them down. The words
   are now in the head of the section, and in the tooltip of the greyed cells on Accounts. A provider chosen on Now no
