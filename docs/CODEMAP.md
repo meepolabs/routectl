@@ -110,7 +110,9 @@ license.
   `ends_every_span`: credential redaction of upstream-authored text; one
   blank class every rule skips (`blank_run_len` / `blank_len` /
   `escaped_blank_len` / `is_blank_char`: whitespace, every
-  `is_hidden_or_control` character, and their JSON escapes)
+  `is_hidden_or_control` character, and their JSON escapes, surrogate pairs
+  included); the user part of an address may run past a `?` or `#`
+  (`AddressRun`, one shared scan per run of address characters)
 - `src/warn_dedup.rs` -- `CappedWarnSet<K>::admit`: the bounded warn-once
   dedup decision shared by the cli's `proxy::metrics::WarnOnce` and
   `server::cc_pin_drift` and the router's wire-check WARN. Decides only --
@@ -2568,8 +2570,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `parse_config(text) -> Result<Config, String>` (re-exported from the crate
   root; consumed by `serve`/hot-reload load and every CLI config load) plus
   its did-you-mean enhancer: on a serde `unknown field`/`unknown variant`
-  failure it reads the offending token + the candidate list back out of the
-  rendered `toml` error `Display`, scores each candidate with
+  failure it reads the offending token + the candidate list out of serde's own
+  message (`split_unknown_name`, also for the CLI), scores each candidate with
   `strsim::jaro_winkler`, and appends a `did you mean `Y`?` line for the
   closest match at/above `SUGGESTION_THRESHOLD` (0.7); no second field-name
   registry (the candidate list is serde's own, so it cannot drift). Before that
@@ -6713,8 +6715,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `env_name_for_display`. `MemoryStore::validate` runs the same resolver as
   `get` without logging and returns only the payload-free `SecretRefProblem`
   (`Unresolved` / `Empty`)
-- `src/atomic_write.rs` -- crate-internal (`pub(crate)`), unconditional (not
-  behind the `oauth` feature) `write_0600_atomic(path, bytes)`: the ONE
+- `src/atomic_write.rs` -- unconditional (not behind the `oauth` feature)
+  `write_0600_atomic(path, bytes)`, and the crate-internal
+  `write_0600_atomic_via` for a caller that names the temp file's prefix: the ONE
   temp-file + fsync + rename + force-`0o600` + parent-dir-fsync (unix only)
   sequence
   shared by every routectl-auth secret writer (the OAuth credentials store and
@@ -6743,7 +6746,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `run_login`, `known_provider_ids`, `is_known_provider`, token types, plus
   `credentials_default_path()` for a caller that opens the store at an
   explicit path (hermetic in tests) and still needs the production one;
-  `serde_error_summary` renders a JSON parse error as class + position only
+  `serde_error_summary` renders a JSON parse error as class + position only;
+  `OAuthError::for_request` maps an I/O, permission, damage or schema failure of
+  the credentials file to the error its caller gives
 - `src/oauth/types.rs` -- on-disk schema: `CredentialsFile`, `TokenRecord`
   (incl. optional `session_id` and optional `cloud_project_id`),
   `AccountInfo`, `SecretToken` (Drop-zeroized, redacted Debug),
@@ -6766,9 +6771,11 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   the cache write guard for one try at a time, so a lock held by another
   process holds up no reader of the cache (`OAuthError::Locked` after that);
   `load_for_cache` reads under the same guard; a write serializes to pretty
-  JSON and delegates to `atomic_write::write_0600_atomic` (temp file + fsync +
-  rename + force-`0o600` + parent-dir fsync on unix) -- every writer fault surfaces as
-  `OAuthError::Io`
+  JSON and delegates to `atomic_write::write_0600_atomic_via` with a temp name of
+  its own (temp file + fsync + rename + force-`0o600` + parent-dir fsync on
+  unix) -- every writer fault surfaces as `OAuthError::Io`; an update that could
+  read the file first removes the temp files of killed saves
+  (`remove_leftover_temp_files`), also when it then writes nothing
 - `src/oauth/network_fence.rs` -- `cfg(any(test, feature = "test-utils"))`:
   `fence` makes an HTTP client resolve no host name and use no proxy,
   `refused_hosts` lists the names it was asked for; the store's client and the
@@ -7840,8 +7847,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   the seat's configured `user_agent` when it is a valid header value, else
   none so the vendor's compiled Claude or Codex default is sent), and the
   closed `FetchResult`; its
-  `network_fence` makes a test build resolve no host; tests in
-  `client_tests.rs`
+  `network_fence` probes that a test build resolves no host (the fence itself is
+  in `routectl-auth`, `src/oauth/network_fence.rs`); tests in `client_tests.rs`
 - `src/server/reading_history.rs` -- the reading history's one recorder and
   one conversion, for response-header and poll readings alike: implements the
   router's `ReadingRecorder` over `UsageHandle` with a non-blocking send, skips
@@ -7941,7 +7948,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `ReloadFailure::ConfigLoadFailed` (its WARN joins a multi-line loader error
   onto one line, with a `reasons` count);
   `warn_if_config_world_readable` (unix) WARNs on group/world-readable configs
-  carrying secrets; `compute_max_body_bytes` converts the body-limit knob
+  carrying secrets, credential-named `header_extras` / `payload_extras` keys
+  included; `compute_max_body_bytes` converts the body-limit knob
   (zero is refused upstream by `validate_server_body_limit`)
 - `src/server/auth.rs` -- listener middleware enforcing `[server.auth].tokens`
   via constant-time comparison; also `forbidden_host_response`, the token-less
@@ -11402,7 +11410,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   invalid value refuses start naming the variable, never the value
 - `tests/usage_poll_fence.rs` -- holds that an integration-test build's
   usage poll client (the one every booted daemon builds) resolves neither
-  vendor host, so no test daemon can send a token to a vendor
+  vendor host, so no test daemon can send a token to a vendor, and that a stored
+  login due for renewal asks for no provider host either
 - `tests/unreadable_logins.rs` -- the real binary over a `credentials.json` it
   cannot read (damaged, another version, not a file, closed or open to others):
   the advice of each surface, where the location shows, and what brings the
@@ -11855,7 +11864,9 @@ Dev-dependency crate: shared test doubles and harnesses every other crate's
 
 - `src/lib.rs` -- crate root; the in-process `tracing` capture double
   (`CapturedEvent` + `capture_events` / `with_capture` / `capture_lines`,
-  thread-local subscriber for the captured closure's own thread only), and
+  thread-local subscriber for the captured closure's own thread only;
+  `with_subscriber` runs a closure under a subscriber the caller brings, with
+  the same protection), and
   `block_on_with_capture`, which drives a future on its own `current_thread`
   runtime with the capture installed on every runtime thread too, so
   `spawn_blocking` events are captured (call from a plain `#[test]`). One silent
@@ -11968,7 +11979,8 @@ new section or a second doc.
   driver's cleanup trap runs (`extract-lines`, `settle`, `finalize`): the
   trace-derived artifacts and `client_result.json`, the request-row count,
   the post-stop usage verdict (clean daemon stop required), and error
-  excerpts with upstream request ids rewritten
+  excerpts with upstream request ids rewritten; held credentials are looked for
+  with percent and JSON escapes undone
 - `drivers/lib/refused_replies.py` -- `RefusedReplies`: why routectl refused a
   provider's reply, each refusal counted once from the router's and the
   handler's trace lines; imported by `cell_evidence.py`
