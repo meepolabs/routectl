@@ -12,6 +12,14 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Added
 
+- **Claude on Bedrock Converse can cite a client's own search results.** A Messages client's `search_result` block now
+  goes out as Converse's `searchResult`, in a message and in a tool result, and the citations come back as
+  `search_result_location`. Until now AWS refused such a block in a message, and in a tool result the model read it as
+  plain data. A tool result that also holds other parts, reports an error, or has another citations setting than the
+  first search result sent still goes out as JSON data, which the model reads but cannot cite. When a model refuses the
+  block in a tool result, routectl sends the request once more with JSON data, and remembers the refusal when it is one
+  it knows. A request with a search result in a message is not sent again. See "Search results a client sends" in
+  `docs/PROVIDER-QUIRKS.md`.
 - **"Needs attention" names a request limit that keeps holding requests back.** A model is listed as
   `request_limit_reached` when its `rpm_limit` held requests back in at least three of the last five minutes, and held
   back more than it let through. A request counts as held back only when it was not sent to any provider, so one that
@@ -779,6 +787,13 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Fixed
 
+- **The wire check names the right tool when one was left out.** When routectl left a tool out of a Messages request and
+  removed a cache marker setting from a later tool, the check reported that removal as an unexplained loss and could
+  miss a real one on another tool. When a provider then refused a cache marker routectl had added to a later tool, the
+  request failed. It is now sent again without the marker.
+- **A Responses request whose `input` is plain text no longer causes a false warning.** The log said `wire check found an
+  unexplained difference` at `/input`, although the text was sent in full. A text that is lost or changed on the way is
+  still reported, and so is an empty one, which is sent as an empty list.
 - **Each part of a streamed reply reaches the client at once.** A client that is slow to acknowledge what it has
   received, such as a plain Python HTTP client, got some parts of a streamed reply about 40 ms late. In a test with a
   part every 3 ms that was about one part in four. Claude Code and Node were not affected. routectl now sends each part
