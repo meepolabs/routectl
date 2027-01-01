@@ -281,8 +281,8 @@ async fn a_same_upstream_exclusion_of_every_later_entry_logs_the_exhausted_chain
 #[cfg(feature = "openai-responses")]
 mod pre_dial_refusal {
     use std::collections::BTreeMap;
-    use std::sync::Arc;
-    use std::time::Duration;
+    use std::sync::{Arc, mpsc};
+    use std::time::{Duration, Instant};
 
     use routectl_core::{ChatRequest, Error, Provider};
     use routectl_providers::anthropic_api::{AnthropicApiConfig, AnthropicApiProvider};
@@ -441,6 +441,46 @@ mod pre_dial_refusal {
         received
     }
 
+    /// The answer to `request`, a walk over `legs`. Where a leg waits for its
+    /// deadline, tokio's clock stands still until that leg's origin has the
+    /// request, so a slow machine does not use the deadline up on the way.
+    async fn outwait<T>(request: impl Future<Output = T>, walk: &Walk, legs: &[Leg]) -> T {
+        let Some(waits_at) = legs.iter().position(|leg| matches!(leg, Leg::TimesOut)) else {
+            return request.await;
+        };
+        tokio::time::pause();
+        let held = hold_clock();
+        let deadline = async {
+            let end = Instant::now() + LATE;
+            while requests_received(walk).await[waits_at] == 0 {
+                assert!(Instant::now() < end, "the request never got to its target");
+                pause().await;
+            }
+            // Tokio's timers fire on whole milliseconds, rounded up.
+            tokio::time::advance(Duration::from_millis(TIMEOUT_MS + 1)).await;
+        };
+        let (answer, ()) = tokio::join!(request, deadline);
+        tokio::time::resume();
+        drop(held);
+        answer
+    }
+
+    /// Keep tokio's paused clock where it is until the sender is dropped or
+    /// [`LATE`] has passed. Tokio takes a runtime that only waits for a socket
+    /// as idle and would move the clock to the next timer; it never does while
+    /// a blocking task runs.
+    fn hold_clock() -> mpsc::Sender<()> {
+        let (hold, released) = mpsc::channel::<()>();
+        tokio::task::spawn_blocking(move || released.recv_timeout(LATE));
+        hold
+    }
+
+    /// A moment of real time, also while tokio's clock is paused.
+    async fn pause() {
+        let moment = || std::thread::sleep(Duration::from_millis(2));
+        tokio::task::spawn_blocking(moment).await.unwrap();
+    }
+
     /// The returned error: the upstream status of a dialed target, or the
     /// provider id of the one that refused.
     fn identity(err: &Error) -> String {
@@ -576,11 +616,11 @@ mod pre_dial_refusal {
         for row in rows() {
             let walk = walk(&row.legs).await;
 
-            let (dispatched, events) = with_capture(Box::pin(
+            let sent = Box::pin(
                 walk.router
                     .complete_with_options(request(), RouterOptions::new()),
-            ))
-            .await;
+            );
+            let (dispatched, events) = with_capture(outwait(sent, &walk, &row.legs)).await;
 
             let err = dispatched.result.expect_err("no target serves");
             mismatches.extend(check(&row, &err, &walk, &events).await);
@@ -598,10 +638,8 @@ mod pre_dial_refusal {
             let mut req = request();
             req.stream = Some(true);
 
-            let (dispatched, events) = with_capture(Box::pin(
-                walk.router.stream_with_options(req, RouterOptions::new()),
-            ))
-            .await;
+            let sent = Box::pin(walk.router.stream_with_options(req, RouterOptions::new()));
+            let (dispatched, events) = with_capture(outwait(sent, &walk, &row.legs)).await;
 
             let Err(err) = dispatched.result else {
                 panic!("{}: no target serves", row.name)

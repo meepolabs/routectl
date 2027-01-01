@@ -1232,20 +1232,28 @@ mod tests {
 
     /// Each fixed reason label owns a distinct bounded counter slot: bumping
     /// one advances only that slot. An unknown label is a no-op that reads
-    /// back 0.
+    /// back 0. In a process of its own, since other tests raise the counters.
     #[test]
     fn unusable_header_counter_bumps_each_reason_slot() {
-        for reason in ["missing", "invalid", "ambiguous", "conflict"] {
-            let before = error_type_header_unusable_count(reason);
-            incr_error_type_header_unusable(reason);
-            assert_eq!(
-                error_type_header_unusable_count(reason),
-                before + 1,
-                "reason {reason} slot must advance by exactly one",
-            );
-        }
-        // An out-of-set label never allocates a slot and reads back 0.
-        incr_error_type_header_unusable("bogus");
-        assert_eq!(error_type_header_unusable_count("bogus"), 0);
+        routectl_testkit::child_process::in_child(
+            module_path!(),
+            "unusable_header_counter_bumps_each_reason_slot",
+            &[],
+            |_| {
+                let reasons = ["missing", "invalid", "ambiguous", "conflict"];
+                let counts = || reasons.map(error_type_header_unusable_count);
+                for (slot, reason) in reasons.into_iter().enumerate() {
+                    let mut expected = counts();
+                    expected[slot] += 1;
+                    incr_error_type_header_unusable(reason);
+                    assert_eq!(counts(), expected, "{reason} advances its own slot by one");
+                }
+                // An out-of-set label never allocates a slot and reads back 0.
+                let before = counts();
+                incr_error_type_header_unusable("bogus");
+                assert_eq!(counts(), before, "an unknown label moves no slot");
+                assert_eq!(error_type_header_unusable_count("bogus"), 0);
+            },
+        );
     }
 }

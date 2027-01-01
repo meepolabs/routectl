@@ -75,7 +75,9 @@ async fn a_server_error_count_is_independent_of_the_rate_limited_count() {
     assert_eq!(p1.calls(), 1);
 }
 
-#[tokio::test]
+/// On the paused clock a slow machine uses up neither the deadline nor the
+/// provider's delay.
+#[tokio::test(start_paused = true)]
 async fn request_timeout_translates_to_network_error_and_retries() {
     use std::time::Duration;
     // Provider that sleeps before completing; timeout fires first.
