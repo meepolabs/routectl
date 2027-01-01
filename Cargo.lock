@@ -2666,6 +2666,7 @@ dependencies = [
  "libc",
  "rand",
  "reqwest",
+ "routectl-auth",
  "routectl-core",
  "routectl-testkit",
  "routectl-wiremock",

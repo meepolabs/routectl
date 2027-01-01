@@ -327,7 +327,6 @@ impl OAuthStore {
     /// crashing the daemon.
     pub async fn open(path: impl Into<PathBuf>) -> OAuthResult<Self> {
         let path: PathBuf = path.into();
-        file_io::remove_leftover_temp_files(&path).await;
         let cf = file_io::load(&path).await?;
         let http = Self::build_http_client()?;
         Ok(Self {
@@ -367,7 +366,6 @@ impl OAuthStore {
     /// `reload_from_disk` -- all without a restart (see the module doc).
     pub async fn open_or_degraded(path: impl Into<PathBuf>) -> OAuthResult<Self> {
         let path: PathBuf = path.into();
-        file_io::remove_leftover_temp_files(&path).await;
         let (cf, load_error) = match file_io::load(&path).await {
             Ok(cf) => (cf, None),
             Err(e) => (CredentialsFile::empty(), Some(LoadError::of(&e))),

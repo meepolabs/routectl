@@ -72,6 +72,10 @@ fd-lock = { version = "4", optional = true }
 libc = "0.2"
 
 [dev-dependencies]
+# This crate's own `test-utils` feature, for its integration tests: they link
+# the library without `cfg(test)`, so the fence needs a feature. Default features
+# stay off, or a `--no-default-features` test run would build with `oauth`.
+routectl-auth = { path = ".", default-features = false, features = ["test-utils"] }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "test-util"] }
 uuid.workspace = true
 serial_test = "3"

@@ -1,10 +1,8 @@
 //! Doctor command entry + report assembly.
 //!
-//! `routectl doctor` -- a read-only health report. A doctor run changes
-//! no config, credential or usage data: those files are all byte-identical
-//! afterward. Opening the credential store removes temp files that a killed
-//! save of it left. It loads config through the unvalidated,
-//! never-migrating loader, reads the raw config bytes for a schema-version
+//! `routectl doctor` -- a read-only health report. Config, credentials, and
+//! usage DB are all byte-identical after a run. It loads config through the
+//! unvalidated, never-migrating loader, reads the raw config bytes for a schema-version
 //! preflight that never stamps the file, and probes the OAuth store with
 //! read-only calls only. Alongside the gather it sends one
 //! `GET /status/attention` to the running daemon (see [`daemon_attention`]);

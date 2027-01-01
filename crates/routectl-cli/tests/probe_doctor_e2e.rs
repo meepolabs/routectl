@@ -2,7 +2,8 @@
 //! probe` and `doctor`, driven against the REAL binary. The owning command
 //! modules unit-test each classification branch; this binary pins the seams
 //! of the whole composition: that a real process invocation over a config
-//! mixing every credential shape mutates nothing on disk, exits per the
+//! mixing every credential shape leaves its config folder as it was (the
+//! usage DB's `-wal` and `-shm` files aside), exits per the
 //! PASS/WARN=0 / FAIL=nonzero contract deterministically, and emits valid
 //! `--json` carrying a `schema_version`.
 //!

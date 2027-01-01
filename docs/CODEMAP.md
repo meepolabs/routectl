@@ -6934,6 +6934,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `new_refresh_token_present`, sha8) emit without leaking token values
 - `tests/xai_refresh_tracing.rs` -- the same tracing coverage for the xAI
   OAuth refresh flow, with the same loopback sinkhole for its token host
+- `tests/network_fence.rs` -- holds that a renewal in an integration-test build
+  asks for no provider host, against a recording loopback proxy
 
 ## routectl-usage
 
@@ -10948,8 +10950,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   0600 credentials.json holding made-up tokens for the seats a probe or
   doctor test needs
 - `src/commands/doctor/mod.rs` -- `routectl doctor` entry (`run`) + report
-  assembly. Read-only posture: a doctor run changes nothing on disk
-  (config/credentials/usage DB byte-identical); beside the gather it reads the
+  assembly. Read-only posture: config, credentials and usage DB are
+  byte-identical after a doctor run; beside the gather it reads the
   running daemon's needs-attention list (`daemon_attention`) and its learned
   model restrictions (`daemon_model_access`) once each, which never feed the
   exit code. The aggregator is a

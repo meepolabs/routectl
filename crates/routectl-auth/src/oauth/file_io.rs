@@ -41,8 +41,9 @@
 //! and released automatically on process death, and the atomic rename
 //! leaves the previous file intact until the new one is fully written, so
 //! a crash mid-mutation loses at most the in-flight change, never the
-//! prior credentials. The temp file it leaves is removed when a store next
-//! opens ([`remove_leftover_temp_files`]).
+//! prior credentials. The next update that can read the file removes the temp
+//! file it leaves, also one that writes nothing
+//! ([`remove_leftover_temp_files`]).
 
 use std::ffi::OsString;
 use std::io::ErrorKind;
@@ -237,7 +238,10 @@ const LOCK_RETRY_PAUSE: Duration = Duration::from_millis(20);
 ///      [`load`] (TOCTOU-safe open + perms + parse + schema check; empty
 ///      on NotFound). A corrupt / wrong-schema disk-fresh state ABORTS the
 ///      update (the error propagates) rather than overwriting -- never
-///      clobber a file we could not read.
+///      clobber a file we could not read. Then remove what killed saves left
+///      ([`remove_leftover_temp_files`]): not before the read, because beside
+///      a file that cannot be read a leftover may hold the only intact copy
+///      of the logins, and before the write, which may need the space.
 ///   4. Run `mutate` against the disk-fresh [`CredentialsFile`], with what
 ///      `cache` holds beside it. On
 ///      [`WriteDirective::Write`], serialize and write atomically; on
@@ -366,6 +370,7 @@ where
     F: FnOnce(&mut CredentialsFile) -> Mutation<R>,
 {
     let mut fresh = load_blocking(path)?;
+    remove_leftover_temp_files(path);
     let Mutation { directive, report } = mutate(&mut fresh);
     match directive {
         WriteDirective::Write => {
@@ -399,43 +404,21 @@ fn temp_prefix_for(path: &Path) -> OsString {
     prefix
 }
 
-/// Remove the temp files that a save of `path` left when its process was
-/// killed. It creates nothing and waits for nobody: without a lock file no
-/// save ran here, and while the lock is held a temp file can be in use. What
-/// cannot be listed or removed stays.
-pub async fn remove_leftover_temp_files(path: &Path) {
-    let path = path.to_path_buf();
-    let _ = tokio::task::spawn_blocking(move || remove_leftovers_blocking(&path)).await;
-}
-
-fn remove_leftovers_blocking(path: &Path) {
-    let leftovers = leftover_temp_files(path);
-    if leftovers.is_empty() {
+/// Remove the temp files that earlier saves of `path` left when their process
+/// was killed. Only for the holder of the lock: while the lock file stays in
+/// place, no other save has a temp file in use. What cannot be listed or removed
+/// stays.
+pub fn remove_leftover_temp_files(path: &Path) {
+    let files = leftover_temp_files(path);
+    #[cfg(test)]
+    stuck_leftovers::swap(&files);
+    if files.is_empty() {
         return;
     }
-    let Ok(lock) = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(lock_path_for(path))
-    else {
-        return;
-    };
-    let mut lock = fd_lock::RwLock::new(lock);
-    let Ok(_held) = lock.try_write() else {
-        return;
-    };
-    // A save that ended since the listing has renamed its own.
-    let (mut removed, mut failed) = (0_usize, 0_usize);
-    for leftover in leftovers {
-        match std::fs::remove_file(leftover) {
-            Ok(()) => removed += 1,
-            Err(e) if e.kind() == ErrorKind::NotFound => {}
-            Err(_) => failed += 1,
-        }
-    }
-    if removed + failed > 0 {
-        tracing::debug!(removed, failed, "leftover temp files of interrupted saves");
-    }
+    let is_removed = |file: &&PathBuf| std::fs::remove_file(file).is_ok();
+    let removed = files.iter().filter(is_removed).count();
+    let failed = files.len() - removed;
+    tracing::debug!(removed, failed, "leftover temp files of interrupted saves");
 }
 
 /// The regular files beside `path` that have the full name of a temp file of
@@ -504,6 +487,31 @@ pub mod held_lock {
     pub fn attempts(path: &Path) -> u32 {
         let attempts = ATTEMPTS.lock().unwrap_or_else(PoisonError::into_inner);
         attempts.get(path).copied().unwrap_or_default()
+    }
+}
+
+/// Test seam: leftover temp files that cannot be removed.
+#[cfg(test)]
+pub mod stuck_leftovers {
+    use std::collections::BTreeSet;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Mutex, PoisonError};
+
+    static STUCK: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+    /// Once `file` is listed, a directory takes its place, which no user can
+    /// remove as a file.
+    pub fn add(file: &Path) {
+        let mut stuck = STUCK.lock().unwrap_or_else(PoisonError::into_inner);
+        stuck.insert(file.to_path_buf());
+    }
+
+    pub(super) fn swap(listed: &[PathBuf]) {
+        let stuck = STUCK.lock().unwrap_or_else(PoisonError::into_inner);
+        for file in listed.iter().filter(|file| stuck.contains(*file)) {
+            std::fs::remove_file(file).unwrap();
+            std::fs::create_dir(file).unwrap();
+        }
     }
 }
 

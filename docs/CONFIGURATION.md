@@ -6095,10 +6095,8 @@ the upgrade, so snapshot the database first if they matter.
 
 `routectl doctor` and `routectl provider probe` are the two read-only
 health surfaces. Config, credentials, and the usage DB are byte-identical
-after a run (temporary files that an interrupted save of `credentials.json`
-left behind are removed), and both share
-one exit-code rule and one probe-classification seam, so the two
-never disagree about a provider.
+after a run, and both share one exit-code rule and one probe-classification
+seam, so the two never disagree about a provider.
 
 ### Exit codes
 

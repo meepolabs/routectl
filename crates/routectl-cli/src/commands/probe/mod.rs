@@ -1,8 +1,8 @@
 //! `routectl provider probe [<name>]` -- a read-only reachability report.
 //!
-//! A probe run mutates NOTHING: config, credentials, price table, and
-//! usage DB are all byte-identical afterward. The shared orchestration
-//! (`probe_all`) is the one place the per-credential branch logic lives,
+//! Config, credentials, price table, and usage DB are all byte-identical
+//! after a probe run. The shared orchestration (`probe_all`) is the one
+//! place the per-credential branch logic lives,
 //! reused by the doctor aggregator so both surfaces classify a provider the
 //! same way.
 //!
@@ -204,7 +204,7 @@ pub(crate) fn own_seat_probe(
 /// every stored seat (none when the file does not exist), or `None` when the
 /// store cannot be opened (no config folder, or a file that is unreadable,
 /// corrupt, too permissive or of another schema). Never refreshes and never
-/// writes a login.
+/// writes.
 pub(crate) async fn read_stored_seats_at(
     credentials: Option<&Path>,
 ) -> Option<Vec<(String, TokenRecord)>> {
@@ -1086,8 +1086,8 @@ mod tests {
     }
 
     // -----------------------------------------------------------------
-    // Full command run: unknown name exits nonzero; a real run mutates
-    // nothing on disk.
+    // Full command run: unknown name exits nonzero; a real run leaves every
+    // file of its folder as it was.
     // -----------------------------------------------------------------
 
     fn snapshot_dir(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {

@@ -1,15 +1,19 @@
-//! What an open does with the temp files that a killed save of the
-//! credentials file left beside it.
+//! The temp files that a killed save of the credentials file left beside it:
+//! the next update that can read that file removes them, also one that writes
+//! nothing, and opening a store changes nothing on disk.
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use routectl_testkit::block_on_with_capture;
+use routectl_testkit::{CapturedEvent, block_on_with_capture};
 
+use crate::oauth::file_io::stuck_leftovers;
+use crate::oauth::file_io::write_fault::{self, WriteFault};
 use crate::oauth::store::scripted::ScriptedRefreshFlow;
 use crate::oauth::store::test_support::*;
 
+const PREFIX: &str = ".credentials.json.routectl.tmp.";
 const LEFTOVER: &str = ".credentials.json.routectl.tmp.aZ09bY";
 const OLD_NAME: &str = ".tmp.aZ09bY";
 /// Ends an open that waits for good.
@@ -33,6 +37,15 @@ impl Folder {
         Self { dir, path }
     }
 
+    /// Save one more login, as another process does.
+    async fn save(&self) {
+        let store = OAuthStore::open(&self.path).await.unwrap();
+        store
+            .write_record("xai", rec_at(unix_now() + 3600))
+            .await
+            .unwrap();
+    }
+
     fn put(&self, name: &str) -> PathBuf {
         let path = self.dir.path().join(name);
         std::fs::write(&path, b"left by a save").unwrap();
@@ -51,6 +64,14 @@ fn names_in(dir: &Path) -> Vec<String> {
         .collect();
     names.sort();
     names
+}
+
+/// What each removal logged: the files removed, and those that stayed.
+fn removals_in(events: &[CapturedEvent]) -> Vec<(&str, &str)> {
+    events
+        .iter()
+        .filter_map(|event| Some((event.field("removed")?, event.field("failed")?)))
+        .collect()
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -76,7 +97,7 @@ impl Open {
 }
 
 #[tokio::test]
-async fn every_open_removes_a_leftover_also_beside_a_damaged_file() {
+async fn no_open_removes_a_leftover_also_beside_a_damaged_file() {
     for open in Open::ALL {
         for is_damaged in [false, true] {
             // Arrange
@@ -84,8 +105,8 @@ async fn every_open_removes_a_leftover_also_beside_a_damaged_file() {
             if is_damaged {
                 write_creds_0600(&folder.path, b"not json");
             }
-            let before = folder.names();
             folder.put(LEFTOVER);
+            let before = folder.names();
 
             // Act
             let opened = open.run(&folder.path).await;
@@ -99,7 +120,118 @@ async fn every_open_removes_a_leftover_also_beside_a_damaged_file() {
 }
 
 #[tokio::test]
-async fn an_open_removes_nothing_that_only_resembles_a_leftover() {
+async fn the_logout_of_an_absent_login_removes_a_leftover_and_writes_nothing() {
+    // Arrange
+    let folder = Folder::new().await;
+    let idle = folder.names();
+    let file = std::fs::read(&folder.path).unwrap();
+    folder.put(LEFTOVER);
+    let store = OAuthStore::open(&folder.path).await.unwrap();
+
+    // Act
+    let was_present = store.logout("codex").await.unwrap();
+
+    // Assert
+    assert!(!was_present);
+    assert_eq!(folder.names(), idle);
+    assert_eq!(std::fs::read(&folder.path).unwrap(), file);
+}
+
+#[tokio::test]
+async fn an_update_without_a_login_file_removes_a_leftover_and_creates_no_file() {
+    // Arrange
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(LEFTOVER), b"left by a save").unwrap();
+    let store = OAuthStore::open(dir.path().join("credentials.json"))
+        .await
+        .unwrap();
+
+    // Act
+    let was_present = store.logout("codex").await.unwrap();
+
+    // Assert
+    assert!(!was_present);
+    assert_eq!(names_in(dir.path()), ["credentials.json.lock"]);
+}
+
+#[tokio::test]
+async fn a_save_that_fails_on_a_full_disk_has_removed_a_leftover() {
+    // Arrange
+    let folder = Folder::new().await;
+    let idle = folder.names();
+    let file = std::fs::read(&folder.path).unwrap();
+    let store = OAuthStore::open(&folder.path).await.unwrap();
+    write_fault::set(&folder.path, Some(WriteFault::DiskFull));
+    folder.put(LEFTOVER);
+
+    // Act
+    let login = rec_at(unix_now() + 3600);
+    let saved = store.write_record("xai", login).await;
+
+    // Assert
+    assert!(matches!(saved, Err(OAuthError::Io(_))), "{saved:?}");
+    assert_eq!(folder.names(), idle);
+    assert_eq!(std::fs::read(&folder.path).unwrap(), file);
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Unreadable {
+    Damaged,
+    OtherSchema,
+    #[cfg(unix)]
+    OpenToOthers,
+}
+
+#[tokio::test]
+async fn an_update_that_cannot_read_the_login_file_leaves_a_leftover_to_one_that_can() {
+    for unreadable in [
+        Unreadable::Damaged,
+        Unreadable::OtherSchema,
+        #[cfg(unix)]
+        Unreadable::OpenToOthers,
+    ] {
+        // Arrange
+        let folder = Folder::new().await;
+        let idle = folder.names();
+        let good = std::fs::read(&folder.path).unwrap();
+        let store = OAuthStore::open(&folder.path).await.unwrap();
+        match unreadable {
+            Unreadable::Damaged => write_creds_0600(&folder.path, b"not json"),
+            Unreadable::OtherSchema => {
+                write_creds_0600(&folder.path, br#"{"schema_version":99,"providers":{}}"#);
+            }
+            #[cfg(unix)]
+            Unreadable::OpenToOthers => set_mode(&folder.path, 0o644),
+        }
+        let file = std::fs::read(&folder.path).unwrap();
+        let leftover = folder.put(LEFTOVER);
+        let before = folder.names();
+
+        // Act
+        let login = rec_at(unix_now() + 3600);
+        let saved = store.write_record("xai", login.clone()).await;
+
+        // Assert
+        let is_expected = match unreadable {
+            Unreadable::Damaged => matches!(saved, Err(OAuthError::CorruptedFile { .. })),
+            Unreadable::OtherSchema => matches!(saved, Err(OAuthError::SchemaMismatch { .. })),
+            #[cfg(unix)]
+            Unreadable::OpenToOthers => matches!(saved, Err(OAuthError::NotPermitted(_))),
+        };
+        assert!(is_expected, "{unreadable:?}: {saved:?}");
+        assert_eq!(folder.names(), before, "{unreadable:?}");
+        assert_eq!(std::fs::read(&folder.path).unwrap(), file, "{unreadable:?}");
+        let kept = std::fs::read(&leftover).unwrap();
+        assert_eq!(kept, b"left by a save", "{unreadable:?}");
+
+        write_creds_0600(&folder.path, &good);
+        store.write_record("xai", login).await.unwrap();
+        assert_eq!(folder.names(), idle, "{unreadable:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_save_removes_nothing_that_only_resembles_a_leftover() {
     // Arrange
     let folder = Folder::new().await;
     let kept = [
@@ -133,17 +265,16 @@ async fn an_open_removes_nothing_that_only_resembles_a_leftover() {
     folder.put(LEFTOVER);
 
     // Act
-    OAuthStore::open(&folder.path).await.unwrap();
+    folder.save().await;
 
     // Assert
     assert_eq!(folder.names(), before);
 }
 
 #[tokio::test]
-async fn an_open_neither_waits_for_a_held_lock_nor_removes_anything_under_it() {
+async fn an_open_does_not_wait_for_a_held_lock() {
     // Arrange
     let folder = Folder::new().await;
-    let leftover = folder.put(LEFTOVER);
     let lock = File::options()
         .write(true)
         .open(folder.dir.path().join("credentials.json.lock"))
@@ -152,9 +283,6 @@ async fn an_open_neither_waits_for_a_held_lock_nor_removes_anything_under_it() {
 
     // Act
     let opened = tokio::time::timeout(TOO_LATE, OAuthStore::open(&folder.path)).await;
-    let is_kept = leftover.exists();
-    // Closing it is not enough: a process that another test starts can hold a
-    // copy of the descriptor for a moment.
     lock.unlock().unwrap();
 
     // Assert
@@ -162,9 +290,6 @@ async fn an_open_neither_waits_for_a_held_lock_nor_removes_anything_under_it() {
         .expect("the open does not wait for the lock")
         .unwrap();
     assert_eq!(store.list().await.len(), 1);
-    assert!(is_kept);
-    OAuthStore::open(&folder.path).await.unwrap();
-    assert!(!leftover.exists(), "the free lock lets it be removed");
 }
 
 const SAVE_ENV: &str = "ROUTECTL_TEST_SAVE_LOGIN";
@@ -196,27 +321,41 @@ fn saves_a_login_when_run_as_the_second_process() {
 }
 
 #[tokio::test]
-async fn an_open_leaves_the_temp_file_of_a_save_in_a_second_process() {
+async fn a_save_leaves_the_temp_file_of_a_save_under_way_in_a_second_process() {
     // Arrange
     let folder = Folder::new().await;
     let idle = folder.names();
     let saving = start_a_save(&folder.path);
     let during = folder.names();
     assert_eq!(during.len(), idle.len() + 1, "{during:?}");
+    let store = OAuthStore::open(&folder.path).await.unwrap();
+    store.set_lock_wait_for_tests(TOO_LATE);
 
     // Act
-    OAuthStore::open(&folder.path).await.unwrap();
+    let second_save = store.write_record("xai", rec_at(unix_now() + 3600));
+    let first_save = async {
+        let second_waits = async {
+            while file_io::held_lock::attempts(&folder.path) == 0 {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        };
+        let is_waiting = tokio::time::timeout(TOO_LATE, second_waits).await.is_ok();
+        (is_waiting, folder.names(), saving.finish())
+    };
+    let (second, (is_waiting, beside_both, first)) = tokio::join!(second_save, first_save);
 
     // Assert
-    assert_eq!(folder.names(), during);
-    assert!(saving.finish().success());
+    assert!(is_waiting);
+    assert_eq!(beside_both, during);
+    assert!(first.success());
+    second.unwrap();
     assert_eq!(folder.names(), idle);
     let store = OAuthStore::open(&folder.path).await.unwrap();
-    assert_eq!(store.list().await.len(), 2, "the save completed");
+    assert_eq!(store.list().await.len(), 3, "both saves completed");
 }
 
 #[tokio::test]
-async fn an_open_removes_what_a_second_process_killed_while_saving_left() {
+async fn a_save_removes_what_a_second_process_killed_while_saving_left() {
     // Arrange
     let folder = Folder::new().await;
     let idle = folder.names();
@@ -224,18 +363,59 @@ async fn an_open_removes_what_a_second_process_killed_while_saving_left() {
     assert_eq!(folder.names().len(), idle.len() + 1);
 
     // Act
-    let store = OAuthStore::open(&folder.path).await.unwrap();
+    folder.save().await;
 
     // Assert
     assert_eq!(folder.names(), idle);
-    assert_eq!(store.list().await.len(), 1);
+    let store = OAuthStore::open(&folder.path).await.unwrap();
+    assert_eq!(store.list().await.len(), 2);
 }
 
-/// Whether this user can list `dir` and create a file in it. Root can,
-/// whatever the mode.
-#[cfg(unix)]
-fn can_list_and_change(dir: &Path) -> bool {
-    std::fs::read_dir(dir).is_ok() && tempfile::tempfile_in(dir).is_ok()
+/// An update sets the mode of the folder itself, so no mode can refuse the
+/// removal. A directory that takes the place of the file does, for every user.
+#[test]
+fn a_leftover_that_cannot_be_removed_changes_no_result_and_keeps_no_other() {
+    for is_login in [false, true] {
+        // Arrange and act
+        let (stuck, events) = block_on_with_capture(async {
+            let folder = Folder::new().await;
+            let idle = folder.names();
+            let file = std::fs::read(&folder.path).unwrap();
+            let store = OAuthStore::open(&folder.path).await.unwrap();
+            // As many of each, so that one that stays comes before one that goes.
+            let stuck: Vec<String> = (0..8).map(|n| format!("{PREFIX}stuck{n}")).collect();
+            for (n, name) in stuck.iter().enumerate() {
+                stuck_leftovers::add(&folder.put(name));
+                folder.put(&format!("{PREFIX}goes0{n}"));
+            }
+
+            if is_login {
+                let login = rec_at(unix_now() + 3600);
+                store.write_record("xai", login).await.unwrap();
+            } else {
+                assert!(!store.logout("codex").await.unwrap());
+                assert_eq!(std::fs::read(&folder.path).unwrap(), file);
+            }
+
+            // Assert
+            let logins = OAuthStore::open(&folder.path).await.unwrap().list().await;
+            assert_eq!(logins.len(), 1 + usize::from(is_login));
+            assert_eq!(folder.names(), [stuck.clone(), idle].concat(), "{is_login}");
+            stuck
+        });
+        let removals = removals_in(&events);
+        assert_eq!(removals, [("8", "8")], "{is_login}");
+        assert!(!format!("{events:?}").contains(&stuck[0]), "{events:?}");
+    }
+}
+
+#[test]
+fn a_folder_that_cannot_be_listed_stops_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+
+    file_io::remove_leftover_temp_files(&dir.path().join("absent").join("credentials.json"));
+
+    assert!(names_in(dir.path()).is_empty());
 }
 
 #[cfg(unix)]
@@ -247,7 +427,6 @@ async fn an_open_succeeds_when_the_folder_cannot_be_listed_or_changed() {
         let folder = Folder::new().await;
         let leftover = folder.put(LEFTOVER);
         set_mode(folder.dir.path(), mode);
-        let is_removable = can_list_and_change(folder.dir.path());
 
         // Act
         let opened = OAuthStore::open(&folder.path).await;
@@ -257,7 +436,7 @@ async fn an_open_succeeds_when_the_folder_cannot_be_listed_or_changed() {
         // Assert
         assert_eq!(opened.unwrap().list().await.len(), 1, "{mode:o}");
         assert_eq!(after.mode() & 0o777, mode);
-        assert_eq!(leftover.exists(), !is_removable, "{mode:o}");
+        assert!(leftover.exists(), "{mode:o}");
     }
 }
 
@@ -296,16 +475,11 @@ fn a_removal_logs_its_count_and_no_name() {
         let folder = Folder::new().await;
         folder.put(LEFTOVER);
         folder.put(".credentials.json.routectl.tmp.000000");
-        OAuthStore::open(&folder.path).await.unwrap();
+        folder.save().await;
         folder
     });
 
-    let removals: Vec<_> = events
-        .iter()
-        .filter(|event| event.field("removed").is_some())
-        .collect();
-    assert_eq!(removals.len(), 1, "{events:?}");
-    assert_eq!(removals[0].field("removed"), Some("2"));
+    assert_eq!(removals_in(&events), [("2", "0")]);
     let logged = format!("{events:?}");
     for private in [".routectl.tmp.", folder.dir.path().to_str().unwrap()] {
         assert!(!logged.contains(private), "{logged}");
