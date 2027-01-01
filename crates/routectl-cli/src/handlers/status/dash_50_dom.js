@@ -819,10 +819,10 @@
 
   // A refresh unit is a section the in-place update holds back, whole, while
   // the operator has text selected inside it (morphPanel), so a selection is
-  // never cut by a refresh. Card and section wrappers mark themselves with a
-  // key naming the section, unique within its view: a unit is held only
-  // against its own rebuild, never against another section the morph happens
-  // to pair it with.
+  // never cut by a refresh, except in an attention item that recovers
+  // (isRecovery). Card and section wrappers mark themselves with a key naming
+  // the section, unique within its view: a unit is held only against its own
+  // rebuild, never against another section the morph happens to pair it with.
   var REFRESH_UNIT_ATTR = 'data-unit';
 
   function markRefreshUnit(node, key) {

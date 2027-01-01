@@ -1,5 +1,6 @@
-// A refresh holds back the section holding a text selection and keeps page
-// and table scroll, in a real headless Chrome. `include!`d into a child
+// A refresh holds back the section holding a text selection, except an
+// attention item that recovered, and keeps page and table scroll, in a real
+// headless Chrome. `include!`d into a child
 // module of `page::tests` beside `browser`; the scenarios live in
 // page_browser_locks_driver.js. Every browser test here is `#[ignore]` and
 // runs with `cargo test -p routectl-cli page_browser -- --ignored`.
@@ -115,6 +116,97 @@ fn page_browser_a_selected_section_gives_way_when_the_section_leaves() {
         result["selected_connected"], false,
         "the selected text node outlived its section: {result:#}"
     );
+}
+
+/// The views that draw the needs-attention list.
+const ITEM_VIEWS: [&str; 2] = ["now", "doctor"];
+
+/// Room for the nine answers the held cases wait on.
+const HELD_ITEM_BUDGET_MS: u64 = 80_000;
+
+/// The step's premise: the item's text was selected, and the list repainted
+/// around it while the item changed.
+fn assert_selected_while_list_repaints(step: &Value, case: &str) {
+    let (before, after) = (&step["before"], &step["after"]);
+    assert_ne!(step["text"], "", "{case}: {step:#}");
+    assert_eq!(before["selection"], step["text"], "{case}: {step:#}");
+    assert_ne!(before["sibling"], after["sibling"], "{case}: {step:#}");
+}
+
+/// An active item that recovers while its fix command is selected takes its
+/// recovered form on the next refresh, on the node it was drawn in, and the
+/// selection ends with the text it covered.
+///
+/// Mutation check: drop the `isRecovery` condition from morphGate -> red (the
+/// active card stays).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_a_selected_item_that_recovers_takes_its_recovered_form() {
+    for view in ITEM_VIEWS {
+        let step = browser::run_scenario(&locks_scenario("lock-item-recovers", view)).result;
+        let (before, after) = (&step["before"], &step["after"]);
+
+        assert_selected_while_list_repaints(&step, view);
+        assert_eq!(before["recovered"], false, "{view}: {step:#}");
+        assert_eq!(before["codes"], 1, "{view}: {step:#}");
+        assert_eq!(after["recovered"], true, "{view}: {step:#}");
+        assert_eq!(after["codes"], 0, "{view}: {step:#}");
+        assert_eq!(after["same_row"], true, "{view}: {step:#}");
+        assert_eq!(after["text_connected"], false, "{view}: {step:#}");
+        assert_eq!(after["selection"], "", "{view}: {step:#}");
+    }
+}
+
+/// Every other change of a selected item waits for the selection to end: an
+/// active item with another fix, a recovered line whose age moved, and a
+/// recovered line whose item is active again. Each catches up on the next
+/// refresh after the release (the control that the server sent a change).
+///
+/// Mutation checks: hold nothing in morphGate -> red (still active); drop
+/// the old node's half of isRecovery -> red (still recovered); release on
+/// any change between the two forms -> red (active again).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_a_selected_item_is_held_through_every_change_but_recovery() {
+    for view in ITEM_VIEWS {
+        let out = browser::run_scenario(&browser::Scenario {
+            budget_ms: HELD_ITEM_BUDGET_MS,
+            ..locks_scenario("lock-item-held", view)
+        })
+        .result;
+        for name in ["still active", "still recovered", "active again"] {
+            let case = format!("{view}, {name}");
+            let step = &out[name];
+            let (before, after) = (&step["before"], &step["after"]);
+
+            assert_selected_while_list_repaints(step, &case);
+            assert_eq!(after["shown"], before["shown"], "{case}: {step:#}");
+            assert_eq!(after["selection"], step["text"], "{case}: {step:#}");
+            assert_eq!(after["text_connected"], true, "{case}: {step:#}");
+            assert_ne!(
+                step["released"]["shown"], before["shown"],
+                "{case}: {step:#}"
+            );
+        }
+    }
+}
+
+/// An item that leaves the list goes on the next refresh although its fix
+/// command is selected.
+///
+/// Mutation check: keep held units in morphPanel with a `beforeNodeRemoved`
+/// callback -> red (the card stays).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_a_selected_item_that_leaves_the_list_goes() {
+    for view in ITEM_VIEWS {
+        let step = browser::run_scenario(&locks_scenario("lock-item-gone", view)).result;
+
+        assert_selected_while_list_repaints(&step, view);
+        assert_eq!(step["before"]["listed"], true, "{view}: {step:#}");
+        assert_eq!(step["after"]["listed"], false, "{view}: {step:#}");
+        assert_eq!(step["after"]["text_connected"], false, "{view}: {step:#}");
+    }
 }
 
 /// Two findings sharing section and name swap places every round. Each card

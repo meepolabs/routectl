@@ -266,8 +266,9 @@
   // argument as HTML, and every text on this page is wire data.
   //
   // A refresh unit holding a non-collapsed text selection is left exactly as
-  // it is (morphGate); it catches up on the first refresh after the selection
-  // collapses. Page and table scroll positions are put back after the morph.
+  // it is (morphGate), unless it is an attention item that recovered; it
+  // catches up on the first refresh after the selection collapses. Page and
+  // table scroll positions are put back after the morph.
   // With `marksChanges`, a figure whose value moved on a kept node is marked.
   // An entrance (a bar fill growing, an attention item sliding in) plays on
   // the paint that first draws its node, never again (settleEntrances).
@@ -290,12 +291,14 @@
   // changed value first, then refuse to touch a held unit paired with its own
   // rebuild, so neither its text nor its place changes under the selection. A
   // held unit paired with a different section (or with none) is morphed: its
-  // section left.
+  // section left. So is an active attention item that recovered: its card
+  // would contradict the verdict for as long as the selection stands.
   function morphGate(held, marksChanges) {
     return function (oldNode, freshNode) {
       keepOpenState(oldNode, freshNode);
       if (marksChanges) { markChangedValue(oldNode, freshNode); }
-      return !(held.indexOf(oldNode) >= 0 && sameRefreshUnit(oldNode, freshNode));
+      return !(held.indexOf(oldNode) >= 0 && sameRefreshUnit(oldNode, freshNode) &&
+        !isRecovery(oldNode, freshNode));
     };
   }
 

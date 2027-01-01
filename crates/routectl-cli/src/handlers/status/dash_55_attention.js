@@ -110,8 +110,8 @@
   }
 
   // One item, its own refresh unit: a selection inside its fix holds this
-  // item alone while the rest of the list keeps updating. A
-  // recovered item keeps the same node and id, so a card that recovers
+  // item alone, until it recovers, while the rest of the list keeps updating.
+  // A recovered item keeps the same node and id, so a card that recovers
   // changes form in place rather than leaving the list and entering again.
   function attentionItem(item, id, nowMs, worded) {
     var row = markRefreshUnit(document.createElement('div'), id);
@@ -145,11 +145,20 @@
     return span;
   }
 
+  var ATTN_RECOVERED_CLASS = 'attn-item--recovered';
+
+  // Whether `freshNode` is the recovered line of the item `oldNode` still
+  // draws as active. Both are one item's refresh unit.
+  function isRecovery(oldNode, freshNode) {
+    return freshNode.classList.contains(ATTN_RECOVERED_CLASS) &&
+      !oldNode.classList.contains(ATTN_RECOVERED_CLASS);
+  }
+
   // Subject, what it was, and when it cleared, as one line of text: the
   // space and the dash between the parts are real text, shown and spoken
   // alike, so the age never reads as part of the cause.
   function recoveredLine(row, item, nowMs) {
-    row.className = 'attn-item ' + ATTN_ENTER_CLASS + ' attn-item--recovered';
+    row.className = 'attn-item ' + ATTN_ENTER_CLASS + ' ' + ATTN_RECOVERED_CLASS;
     row.appendChild(attentionSubject('attn-subject', item));
     row.appendChild(document.createTextNode(' '));
     row.appendChild(attentionText('span', 'attn-cause', item.cause));

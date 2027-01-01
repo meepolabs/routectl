@@ -912,7 +912,9 @@ banner, no retry signal -- silently mislabeled data.
 - Select a fix command with the mouse and wait through three polls with
   nothing changing: the selection stays, and Ctrl+C copies the full command.
   The `since <age> ago` text beside it keeps advancing (ages update every
-  poll; only the nodes that changed are replaced).
+  poll; only the nodes that changed are replaced). If the item recovers
+  meanwhile, it turns into its recovered line on the next poll and the
+  selection ends.
 - At 800 px wide the Models list and pane stack and the page does not
   scroll sideways. A cause line's fix command wraps inside its box instead
   of running out of the list, and a click still selects the whole command.
