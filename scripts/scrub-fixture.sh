@@ -71,9 +71,8 @@
 #                      redaction placeholder. These arrive on a real
 #                      upstream response and name the operator's cloud
 #                      account; in the same file they sit beside the
-#                      request id, the trace parent and the quota
-#                      utilisation numbers, so the account id is what turns
-#                      that telemetry into a profile of one operator.
+#                      request id and the trace parent, so the account id
+#                      is what ties those to one operator.
 #   claude-session-header  an `x-claude-code-session-id` header whose value
 #                      is not a redaction placeholder. Denied by NAME
 #                      regardless of provenance: the value is
@@ -88,6 +87,14 @@
 #                      same reason as the session header: the value is a
 #                      plain uuid, so a value-shaped rule would refuse every
 #                      uuid in a body.
+#   anthropic-quota-header  an `anthropic-ratelimit-unified-*` header whose
+#                      value is not a redaction placeholder. The family
+#                      reports how much of its quota the login had used at
+#                      capture time, and when that resets. Denied by name
+#                      PREFIX, because the vendor adds windows to it.
+#   codex-region-header  an `x-openai-internal-codex-residency` header whose
+#                      value is not a redaction placeholder: the region the
+#                      operator's login names.
 #   bearer-token       a `bearer <opaque>` value anywhere in the fixture,
 #                      scheme word matched case-insensitively
 #   provider-key       a raw vendor credential carrying no scheme word at
@@ -1123,20 +1130,28 @@ def is_secret_name(name):
         return True
     return lc.endswith("-key")
 
-# Header names that are not credentials but identify the operator's cloud
-# ACCOUNT or SEAT. Keyed on the name, never on the value: every one of these
-# carries a plain uuid, and a value-shaped rule would refuse every
-# legitimate uuid in a captured body. One class name per group, because the
-# class name is the entire diagnostic a refusal gets.
+# Header names that are not credentials but identify or describe the
+# operator's cloud ACCOUNT or SEAT. Keyed on the name, never on the value:
+# these carry plain uuids, numbers and short words, and a value-shaped rule
+# would refuse every legitimate one in a captured body. One class name per
+# group, because the class name is the entire diagnostic a refusal gets.
 ACCOUNT_SCOPED_NAMES = {
     "anthropic-organization-id": "anthropic-account-id",
     "anthropic-workspace-id": "anthropic-account-id",
     "x-claude-code-session-id": "claude-session-header",
     "chatgpt-account-id": "chatgpt-account-id",
+    "x-openai-internal-codex-residency": "codex-region-header",
+}
+ACCOUNT_SCOPED_PREFIXES = {
+    "anthropic-ratelimit-unified-": "anthropic-quota-header",
 }
 
 def account_scoped_class(name):
-    return ACCOUNT_SCOPED_NAMES.get(name.lower())
+    lc = name.lower()
+    for prefix, cls in ACCOUNT_SCOPED_PREFIXES.items():
+        if lc.startswith(prefix):
+            return cls
+    return ACCOUNT_SCOPED_NAMES.get(lc)
 
 def needs_redaction(name):
     return is_secret_name(name) or account_scoped_class(name) is not None

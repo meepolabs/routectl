@@ -81,7 +81,15 @@
 #                      would leave --out compared against a path the same
 #                      caller chose, which confines nothing.
 
-#   --work             parent for the run workspace. Default: mktemp.
+#   --work             parent for the run workspace, created if absent; the
+#                      run makes its own 0700 directory in it. Default: the
+#                      system temp dir. On a managed-login lane the
+#                      workspace holds the run's login file, with a live
+#                      access token. The run removes that file as it exits,
+#                      under --keep too, but a SIGKILL skips the removal: the
+#                      file then stays until someone deletes it, unless its
+#                      filesystem goes with the capture cell, as the cell's
+#                      own /tmp does and its /scratch does not.
 #   --timeout          seconds to wait for /health. Default 20.
 #   --keep             keep the run workspace (trace log included) for
 #                      debugging instead of removing it on exit.
@@ -589,11 +597,12 @@ esac
 # malformed one refuses the run by name. The file is written owner-only
 # (0600), never logged, never on argv, and removed by `cleanup` with the
 # workspace (even under --keep). That removal runs from the exit trap,
-# which SIGKILL skips. Inside the capture cell that costs nothing: the
-# workspace is on the cell's /tmp tmpfs, which is discarded with the cell
-# (the capture-cell wrapper's THE CELL LOGIN). A run of this script
-# directly on a host that is SIGKILLed leaves the 0600 file in its mktemp
-# workspace until someone deletes it.
+# which SIGKILL skips. Inside the capture cell that costs nothing in the
+# default workspace: it is on the cell's /tmp tmpfs, which is discarded with
+# the cell (the capture-cell wrapper's THE CELL LOGIN). With `--work` on the
+# cell's host mount (/scratch), and in any run of this script directly on a
+# host, a SIGKILLed run leaves the 0600 file in its workspace until someone
+# deletes it.
 CELL_LOGIN_TOKEN_VAR="ROUTECTL_DRIVER_ANTHROPIC_API_KEY"
 CELL_LOGIN_EXPIRY_VAR="ROUTECTL_DRIVER_ANTHROPIC_EXPIRES_AT"
 CELL_LOGIN_SEAT="anthropic"
@@ -976,7 +985,7 @@ cleanup() {
   [ $# -eq 0 ] || keep_stopped_trace
   # The login file holds a live access token, so it never outlives the run,
   # not even in a workspace kept for debugging. SIGKILL skips this trap;
-  # see THE CELL LOGIN for what that leaves on a host run. The same goes for
+  # see THE CELL LOGIN for where that leaves the file. The same goes for
   # the environment listings of a run stopped while it made them.
   rm -f "$CELL_LOGIN" "$RUN"/env-dump.* "$RUN"/env-names.* || [ "$rc" != 0 ] || rc=1
   if [ "$KEEP" = 1 ]; then

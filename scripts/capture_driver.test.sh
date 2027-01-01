@@ -1628,6 +1628,10 @@ else
     fails=$((fails + 1))
 fi
 
+work_help="$(awk '/^#   --work /{on=1; print; next} on && /^#   --/{exit} on' <<<"$help_out")"
+check "--help says the login file can stay under --work after a SIGKILL" "yes" \
+    "$(grep -q 'login file' <<<"$work_help" && grep -q 'SIGKILL' <<<"$work_help" && echo yes || echo no)"
+
 # --- Case 11b: the ROUTECTL_DRIVER_* namespace is fully classified -----
 # The namespace is public the moment a stranger can contribute a driver,
 # so the header's STABLE / INTERNAL-TUNING split has to match the names

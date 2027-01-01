@@ -66,8 +66,8 @@
 #               (no leading zero) and one of k, m or g, nothing else, so
 #               no mount option can ride along. A ceiling, not a
 #               reservation. The runner's whole workspace (trace, client
-#               HOME, work dir) lives under /tmp, so this caps a run's
-#               bulk writes.
+#               HOME, work dir) lives under /tmp unless its `--work` names
+#               another place, so this caps a run's bulk writes.
 #   --provider  A provider whose upstream credential this run needs.
 #               Repeatable; default `anthropic`. Named from routectl's own
 #               provider vocabulary (`anthropic`, `openai`, `gemini`,
@@ -210,11 +210,13 @@
 # on a separate, empty config root), mode 0600, seat key `anthropic`,
 # holding the forwarded access token, its expiry and an EMPTY refresh
 # token. The runner removes it with the run workspace when it exits. That
-# removal is an exit trap, which a SIGKILL skips; the file still dies with
-# the cell, because /tmp is a tmpfs and the container runs with --rm. (A
-# capture_driver.sh run directly on a host has no such backstop: SIGKILLed,
-# it leaves the file in its 0700 mktemp workspace.) It holds no refresh
-# token and no other seat.
+# removal is an exit trap, which a SIGKILL skips. In the default workspace
+# the file still dies with the cell, because /tmp is a tmpfs and the
+# container runs with --rm. A runner `--work` under /scratch has no such
+# backstop: that workspace is on the host, under --scratch, and a SIGKILLed
+# run leaves the file there, in its 0700 mktemp directory, until someone
+# deletes it. (So does a SIGKILLed capture_driver.sh run directly on a
+# host.) The file holds no refresh token and no other seat.
 #
 # The expiry crosses as ROUTECTL_DRIVER_ANTHROPIC_EXPIRES_AT and comes
 # from the SAME source as the token: the seat record's `expires_at_unix`

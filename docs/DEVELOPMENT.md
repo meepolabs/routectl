@@ -1880,10 +1880,11 @@ that expiry and an EMPTY refresh token. The driven client runs on a separate,
 empty config root, so the file is not in its own config tree. It is never
 logged or put on an argument vector, and it is removed with the run workspace
 when the run exits (even under `--keep`). That removal is an exit trap, which
-SIGKILL skips: in the capture cell the file still dies with the container
-(its /tmp is a tmpfs and the container runs with `--rm`), but a
-`capture_driver.sh` run directly on a host that is SIGKILLed leaves it in the
-0700 mktemp workspace. The refresh token never enters the container, so
+SIGKILL skips: in the capture cell's default workspace the file still dies
+with the container (its /tmp is a tmpfs and the container runs with `--rm`),
+but a SIGKILLed run whose `--work` is under `/scratch`, or one of
+`capture_driver.sh` directly on a host, leaves it in the 0700 run workspace
+until someone deletes it. The refresh token never enters the container, so
 nothing a cell runs can rotate the seat's grant or sign it out. The token and
 its expiry are taken from one read of the seat record.
 
@@ -2102,9 +2103,10 @@ write: what was captured, on what, when, and its evidence tier; no
 request ids, hostnames or account identifiers.
 
 The script refuses, writing nothing, on an unknown dialect, no matching
-line, two differing lines for the id, a body carrying a cap or elision
-marker (`[truncated at`, `(json body, N bytes, not excerpted)`, an HTML
-page marker), a `scrub-fixture.sh --check` finding on the staged file, or
+line, two differing lines for the id, a body carrying a cap, elision or
+redaction marker (`[truncated at`, `(json body, N bytes, not excerpted)`, an
+HTML page marker, a value that is `<redacted len=N>` or
+`{"redacted": true}`), a `scrub-fixture.sh --check` finding on the staged file, or
 an existing fixture without `--force`. Exit codes: 0 written, 1 refused,
 2 usage or a missing prerequisite. `scripts/capture-rejection.test.sh`
 is its self-test (CI runs it).

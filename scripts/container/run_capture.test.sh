@@ -1372,6 +1372,20 @@ check "--tmp-size 64m reaches the /tmp tmpfs options" "yes" \
 check "--max-seconds 5 reaches the timeout command" "yes" \
     "$(argv_has_run "$BOUNDS_ROOT" timeout --foreground --kill-after=120s 5 bash /workspace/scripts/capture_driver.sh)"
 
+# The runner's `--work` is not the wrapper's to refuse: a workspace under
+# /scratch is on the host, and the help has to say what that leaves there.
+WORK_ROOT="$(new_scratch)"
+rc=0
+fake_docker_run "$WORK_ROOT" -- --scratch "$WORK_ROOT/land" -- \
+    --lane anthropic-api --case plain-turn-01 --expected-ingress anthropic \
+    --work /scratch/work -- "/scratch/$ASSETS_REL/driver.sh" || rc=$?
+check "a run with --work /scratch/work reaches docker run" "0" "$rc"
+check "--work /scratch/work reaches the runner" "yes" \
+    "$(argv_has_pair "$WORK_ROOT" --work /scratch/work)"
+cell_login_help="$(bash "$WRAPPER" --help 2>&1 | awk '/^THE CELL LOGIN\. /{on=1} on && /^$/{exit} on')"
+check "--help says a --work under /scratch keeps the login file after a SIGKILL" "yes" \
+    "$(grep -qF -- '--work' <<<"$cell_login_help" && grep -q 'SIGKILL' <<<"$cell_login_help" && echo yes || echo no)"
+
 # A stop signals the wrapper's whole process group. The wrapper must outlive
 # its docker client, which passes the signal on and ends when the cell does:
 # a caller that saw the wrapper gone would remove the container while the

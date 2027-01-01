@@ -1239,11 +1239,34 @@ assert_caught "a raw chatgpt-account-id on an outgoing request" \
     "[[\"originator\",\"codex_cli_rs\"],[\"chatgpt-account-id\",\"$(fresh_uuid_v4)\"]]" \
     chatgpt-account-id
 
-# The paired accept direction: the placeholder under the same four names
-# must pass, or a scrubbed fixture is permanently unpromotable.
-assert_clean "the placeholder under all four account-scoped names is accepted" \
+# The unified quota family is denied by name PREFIX: the vendor adds windows
+# to it, so a suffix this file has never seen is refused as well.
+assert_caught "a raw unified-quota utilization on a captured upstream response" \
     upstream_response.headers.json \
-    '[["anthropic-organization-id","[REDACTED]"],["anthropic-workspace-id","[REDACTED]"],["x-claude-code-session-id","[REDACTED]"],["chatgpt-account-id","[REDACTED]"]]'
+    '[["content-type","text/event-stream"],["anthropic-ratelimit-unified-5h-utilization","0.25"]]' \
+    anthropic-quota-header
+
+assert_caught "a raw unified-quota header with an unknown suffix, in mixed case" \
+    upstream_response.headers.json \
+    '[["Anthropic-RateLimit-Unified-9x-Example","allowed"]]' \
+    anthropic-quota-header
+
+assert_caught "a raw codex residency region on an outgoing request" \
+    outgoing_request.headers.json \
+    '[["originator","codex_cli_rs"],["x-openai-internal-codex-residency","eu"]]' \
+    codex-region-header
+
+# The other rate-limit headers describe the API key's published limits, not
+# the unified quota; the prefix must not reach them.
+assert_clean "a rate-limit header outside the unified family stays visible" \
+    upstream_response.headers.json \
+    '[["anthropic-ratelimit-requests-limit","50"],["anthropic-ratelimit-requests-remaining","49"]]'
+
+# The paired accept direction: the placeholder under the same names must
+# pass, or a scrubbed fixture is permanently unpromotable.
+assert_clean "the placeholder under every account-scoped name is accepted" \
+    upstream_response.headers.json \
+    '[["anthropic-organization-id","[REDACTED]"],["anthropic-workspace-id","[REDACTED]"],["x-claude-code-session-id","[REDACTED]"],["chatgpt-account-id","[REDACTED]"],["anthropic-ratelimit-unified-status","[REDACTED]"],["x-openai-internal-codex-residency","[REDACTED]"]]'
 
 # THE CONTROL that keeps the name-keyed rule from degenerating into
 # "reject any uuid": a BODY full of uuids carries no header names at all
@@ -1319,15 +1342,15 @@ assert_clean "prose naming the request_id field and the req_ prefix is accepted"
 #
 # Each raw value is RETAINED in its own variable so the assertions can bind
 # a name to a value in both directions: the written file must map each of
-# the three names to exactly the bare placeholder, and each raw value must
-# be gone. A count of placeholder occurrences cannot do that -- three
-# placeholders is equally consistent with one name redacted twice and
+# the names to exactly the bare placeholder, and each raw value must
+# be gone. A count of placeholder occurrences cannot do that -- the right
+# count is equally consistent with one name redacted twice and
 # another left alone.
 ACCOUNT_ORG_ID_RAW="$(fresh_uuid_v4)"
 ACCOUNT_WORKSPACE_ID_RAW="wrkspc_01AAAAAAAAAAAAAAAAAAAAAA"
 ACCOUNT_SESSION_ID_RAW="$(fresh_uuid_v4)"
 ACCOUNT_CORRELATION_RAW="a32952d20e9aba30-SEA"
-ACCOUNT_HEADERS_RAW="[[\"anthropic-organization-id\",\"$ACCOUNT_ORG_ID_RAW\"],[\"anthropic-workspace-id\",\"$ACCOUNT_WORKSPACE_ID_RAW\"],[\"x-claude-code-session-id\",\"$ACCOUNT_SESSION_ID_RAW\"],[\"cf-ray\",\"$ACCOUNT_CORRELATION_RAW\"]]"
+ACCOUNT_HEADERS_RAW="[[\"anthropic-organization-id\",\"$ACCOUNT_ORG_ID_RAW\"],[\"anthropic-workspace-id\",\"$ACCOUNT_WORKSPACE_ID_RAW\"],[\"x-claude-code-session-id\",\"$ACCOUNT_SESSION_ID_RAW\"],[\"cf-ray\",\"$ACCOUNT_CORRELATION_RAW\"],[\"anthropic-ratelimit-unified-7d-reset\",\"1700000000\"],[\"x-openai-internal-codex-residency\",\"eu\"]]"
 
 assert_write "no account-scoped raw value survives the write pass" \
     upstream_response.headers.json "$ACCOUNT_HEADERS_RAW" \
@@ -1339,7 +1362,9 @@ assert_write "each account-scoped name maps to exactly the bare placeholder" \
     upstream_response.headers.json "$ACCOUNT_HEADERS_RAW" \
     'written_header_equals "$WRITTEN" anthropic-organization-id "$BARE_PLACEHOLDER" &&
      written_header_equals "$WRITTEN" anthropic-workspace-id "$BARE_PLACEHOLDER" &&
-     written_header_equals "$WRITTEN" x-claude-code-session-id "$BARE_PLACEHOLDER"'
+     written_header_equals "$WRITTEN" x-claude-code-session-id "$BARE_PLACEHOLDER" &&
+     written_header_equals "$WRITTEN" anthropic-ratelimit-unified-7d-reset "$BARE_PLACEHOLDER" &&
+     written_header_equals "$WRITTEN" x-openai-internal-codex-residency "$BARE_PLACEHOLDER"'
 
 # PAIRED CONTROL for the assertion above: the same comparator must REFUSE a
 # value that is not the placeholder, or the three assertions pass for a
@@ -1500,7 +1525,8 @@ assert_help_lists_new_classes() {
         return
     fi
     for class in google-oauth-token google-api-key jwt aws-temp-key-id nvidia-api-key seat-session-id \
-        anthropic-account-id claude-session-header chatgpt-account-id user-identity upstream-request-id; do
+        anthropic-account-id claude-session-header chatgpt-account-id \
+        anthropic-quota-header codex-region-header user-identity upstream-request-id; do
         printf '%s\n' "$out" | grep -qF -- "$class" || missing+=" $class"
     done
     if [ -n "$missing" ]; then
