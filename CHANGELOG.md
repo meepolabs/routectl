@@ -172,9 +172,10 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 - **routectl's own delay on a large request is about half of what it was.** The program is now built for speed instead of
   small size. A Claude request of 200,000 tokens and 109 messages now reaches the provider 6.7 ms after the client sends
-  it, down from 13.9 ms, measured with a stand-in provider on the same machine. The time the provider itself takes is
-  unchanged. The program is larger: 34.1 MB instead of 24.7 MB on Linux x86_64. The download grows by the same amount,
-  because the released binaries are not compressed.
+  it, down from 13.9 ms, measured with a stand-in provider on the same machine. A request of 40,000 tokens took 2.5 ms
+  instead of 4.7, and one of 500,000 tokens 13.3 ms instead of 26.9. The time the provider itself takes is unchanged.
+  The program is larger: 34.1 MB instead of 24.7 MB on Linux x86_64. The download grows by the same amount, because the
+  released binaries are not compressed.
 - **Responses clients are shown the reasoning of models on the `deepseek` and `vllm` dialects.** It arrives as a
   reasoning item before the answer, whole and streamed; until now it was left out. By default the next request to the
   provider is the same as before. With `history_reasoning = "preserve"` on the model, that reasoning now goes back as
