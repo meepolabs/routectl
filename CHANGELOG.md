@@ -170,6 +170,26 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Changed
 
+- **The two credentials reload lines name the login file, not its folder.** `credentials reload failed` and `credentials
+  reloaded from disk` log `file`, the file name, in place of `path`, and the first gives the class of the failure in
+  `error`; `routectl doctor` shows the details. When a Cloud Code project id cannot be stored or cleared because of the
+  login file, the log says so without the path.
+- **A suggestion in a config error is always a name routectl accepts there.** An error of a layout routectl does not
+  know shows its line and column, when it has them, and "the config file could not be parsed".
+- **`ROUTECTL_LOG_REDACT_PROMPTS=1` covers more fields.** Traced bodies also hide stop sequences, `safety_identifier`,
+  the content of an embedded MCP resource, and file names and data URIs in more of the forms they come in. See
+  "Redaction" in `docs/LOGGING.md`.
+- **The warning about a config file others can read covers extras.** On a config reload it also appears when a
+  credential-named key stands in `header_extras` or `payload_extras`.
+- **`config show` prints a `file://` reference as written only when it has an absolute path.** Any other prints as
+  `file://[REDACTED]`.
+- **Logged upstream errors also hide a URL password in which a `?` or `#` stands.** The request id in such an error is
+  scrubbed for credentials and then shown by the same rule as the error's type and code. `docs/LOGGING.md` names known
+  limits of the scrub.
+- Wire Watch leaves out an upstream error excerpt that holds a key of the run in percent- or JSON-escaped form and
+  checks the text a damaged `run.json` is refused with, and its report logs refused inputs by a fixed word. Captured
+  fixtures leave out the values of `anthropic-ratelimit-unified-*` and `x-openai-internal-codex-residency`, and
+  `capture-rejection.sh` refuses a body that holds a redaction marker.
 - **routectl's own delay on a large request is about half of what it was.** The program is now built for speed instead of
   small size. A Claude request of 200,000 tokens and 109 messages now reaches the provider 6.7 ms after the client sends
   it, down from 13.9 ms, measured with a stand-in provider on the same machine. A request of 40,000 tokens took 2.5 ms
@@ -793,6 +813,8 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Fixed
 
+- **Temporary files of an interrupted login save are removed.** routectl removes them at the next login, logout or
+  renewal. While `credentials.json` cannot be read, they stay. Files left by earlier versions stay.
 - **The wire check names the right tool when one was left out.** When routectl left a tool out of a Messages request and
   removed a cache marker setting from a later tool, the check reported that removal as an unexplained loss and could
   miss a real one on another tool. When a provider then refused a cache marker routectl had added to a later tool, the
