@@ -713,3 +713,73 @@ fn an_unreachable_error_reads_as_a_plain_status_zero_error_and_gives_its_text() 
         crate::failure_class::classify(&plain, None).class
     );
 }
+
+/// Correlation id shapes that read like a label.
+const LABEL_REQUEST_IDS: [(&str, &str); 7] = [
+    ("anthropic", "req_011CeZKQTyENTHx6HyZ3imrA"),
+    ("cloudflare ray", "a33578a12ef0ebcf-SEA"),
+    ("uuid", "01a053b0-a0a9-76b1-ad13-2d26d4fbca8e"),
+    ("prefixed hex", "req_9f8e7d6c5b4a39281706f5e4d3c2b1a0"),
+    ("aws trace", "1-67891233-abcdef012345678912345678"),
+    ("scrubbed fixture", "[REDACTED]"),
+    ("empty", ""),
+];
+
+/// Header values that read like no id: words, an address, a body, or a
+/// single word past the longest label.
+fn wordy_request_ids() -> [(&'static str, String); 4] {
+    [
+        ("words", "zq the words of a prompt".into()),
+        ("address", "https://h.example/v1?q=zqword".into()),
+        ("json", r#"{"input":"zqword"}"#.into()),
+        ("too long", "a".repeat(129)),
+    ]
+}
+
+/// Asserts both Debug renderings that print the id, the error's and its
+/// tail's, show `shown`, and the id sent on stays `id`.
+fn assert_id_shown(name: &str, id: &str, shown: &str) {
+    let err = Error::upstream("prov", 400, "x").with_upstream_request_id(Some(id.into()));
+    assert_eq!(err.upstream_request_id(), Some(id), "{name}: carried id");
+    let Error::Upstream { extras, .. } = &err else {
+        panic!("expected Error::Upstream, got {err:?}");
+    };
+    for rendered in [format!("{err:?}"), format!("{extras:?}")] {
+        let field = format!("request_id: Some({shown:?})");
+        assert!(rendered.contains(&field), "{name}: {rendered}");
+    }
+}
+
+#[test]
+fn debug_shows_a_wordy_request_id_as_its_length_with_prompt_redaction_on() {
+    routectl_testkit::child_process::in_child(
+        module_path!(),
+        "debug_shows_a_wordy_request_id_as_its_length_with_prompt_redaction_on",
+        &[("ROUTECTL_LOG_REDACT_PROMPTS", "1".to_owned())],
+        |_| {
+            for (name, id) in LABEL_REQUEST_IDS {
+                assert_id_shown(name, id, id);
+            }
+            for (name, id) in wordy_request_ids() {
+                assert_id_shown(name, &id, &format!("<redacted len={}>", id.len()));
+            }
+        },
+    );
+}
+
+#[test]
+fn debug_shows_every_request_id_as_sent_with_prompt_redaction_off() {
+    routectl_testkit::child_process::in_child(
+        module_path!(),
+        "debug_shows_every_request_id_as_sent_with_prompt_redaction_off",
+        &[],
+        |_| {
+            for (name, id) in LABEL_REQUEST_IDS {
+                assert_id_shown(name, id, id);
+            }
+            for (name, id) in wordy_request_ids() {
+                assert_id_shown(name, &id, &id);
+            }
+        },
+    );
+}

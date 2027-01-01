@@ -54,7 +54,11 @@ const ACCOUNT_ID_DIGITS: usize = 12;
 ///   precedes it and the `@`. No scheme is required: the text is displayed,
 ///   not parsed, so `://user:pass@` is redacted whatever stands before it.
 ///   The authority runs to `/` (so to an escaped `\/`), never to a bare `\`, so
-///   a domain user such as `CORP\alice:pw@` is userinfo;
+///   a domain user such as `CORP\alice:pw@` is userinfo. Where a `:` in the
+///   authority, a later `?` or `#` and a later `@` follow each other, the `?`
+///   or `#` may stand in a password, so the userinfo runs to the last `@`
+///   before whitespace, a control character, `"`, `<` or `>`. An address with
+///   a port and an `@` in its query reads the same and is redacted alike;
 /// - the opaque token after the word `bearer` (any case, starting a token)
 ///   and one or more blanks: a run of `[A-Za-z0-9._~+/-]` and trailing `=` of
 ///   6+ characters carrying a digit, or of 20+ characters, keeping the
@@ -87,9 +91,9 @@ const ACCOUNT_ID_DIGITS: usize = 12;
 /// U+0085, every Unicode space separator, U+2028 and U+2029), one character
 /// the log sink escapes (a control, format or other invisible character,
 /// [`is_hidden_or_control`]), or one JSON escape of either: `\t`, `\n`,
-/// `\r`, `\f`, `\b`, or `\u` and four hex digits (any case) naming one of
-/// those characters. Each is taken whole; a backslash escaping another
-/// backslash starts no blank.
+/// `\r`, `\f`, `\b`, or `\u` and four hex digits (any case), or a surrogate
+/// pair of two such escapes, naming one of those characters. Each is taken
+/// whole; a backslash escaping another backslash starts no blank.
 ///
 /// Every rule sees every byte not already inside a redacted span, so a
 /// credential-shaped key before its value is redacted too. A span that ends
@@ -158,10 +162,11 @@ fn redaction_spans(bytes: &[u8]) -> Vec<Range<usize>> {
 
 /// A span to redact and whether its inside is probed. A span is probed when
 /// its end is a delimiter in free text that another credential may run
-/// across. A span ending at a quote, at the `@` closing userinfo, at the end
-/// of a vendor credential's own alphabet, or after a fixed digit count is
-/// skipped: no other rule's alphabet runs across those ends, and skipping
-/// keeps a long or repeated match linear.
+/// across, as the `@` after a password holding a `?` or `#` is. A span ending
+/// at a quote, at the `@` closing any other userinfo, at the end of a vendor
+/// credential's own alphabet, or after a fixed digit count is skipped: no
+/// other rule's alphabet runs across those ends, and skipping keeps a long or
+/// repeated match linear.
 ///
 /// A probed span whose own shape ends it (an ARN, a session-token value, a
 /// bearer token) also fences what is found inside it: a rule that takes a
@@ -267,6 +272,33 @@ struct RunCaches {
     session_token: RunCache,
     form_value: RunCache,
     authority: RunCache,
+    address: AddressRun,
+}
+
+/// The run of address characters measured last, and in it the last `@` and
+/// the last `?` or `#` before that `@`. Every address in one run shares them.
+#[derive(Default)]
+struct AddressRun {
+    run: Range<usize>,
+    mark_and_at: Option<(usize, usize)>,
+}
+
+impl AddressRun {
+    fn mark_and_at_from(&mut self, bytes: &[u8], from: usize) -> Option<(usize, usize)> {
+        if !self.run.contains(&from) {
+            #[cfg(test)]
+            tests::ADDRESS_RUNS_MEASURED.set(tests::ADDRESS_RUNS_MEASURED.get() + 1);
+            let run = &bytes[from..from + run_len(bytes, from, |b| !ends_address(b))];
+            self.run = from..from + run.len();
+            self.mark_and_at = run.iter().rposition(|&b| b == b'@').and_then(|last_at| {
+                let mark = run[..last_at]
+                    .iter()
+                    .rposition(|&b| matches!(b, b'?' | b'#'))?;
+                Some((from + mark, from + last_at))
+            });
+        }
+        self.mark_and_at
+    }
 }
 
 #[derive(Default)]
@@ -457,7 +489,7 @@ fn match_at(bytes: &[u8], at: usize, runs: &mut RunCaches) -> [Option<Span>; 7] 
         token_at(bytes, at).map(Span::skipped),
         session_token_span_at(bytes, at, &mut runs.session_token)
             .map(|range| Span::probed(range).fencing().fenced()),
-        userinfo_at(bytes, at).map(Span::skipped),
+        userinfo_at(bytes, at, &mut runs.address),
         bearer_token_at(bytes, at).map(|range| Span::probed(range).fencing().fenced()),
         credential_key_value_at(bytes, at, &mut runs.form_value, &mut runs.authority)
             .map(Span::fenced),
@@ -810,14 +842,19 @@ fn after_optional_quote(bytes: &[u8], at: usize) -> usize {
 
 /// The userinfo after a `://` (or JSON-escaped `:\/\/`) at `at`:
 /// everything after the slashes up to the LAST `@` before the authority
-/// ends. The span is the userinfo alone.
-fn userinfo_at(bytes: &[u8], at: usize) -> Option<Range<usize>> {
+/// ends, or before the address ends when a `?` or `#` may stand in the
+/// password. The span is the userinfo alone.
+fn userinfo_at(bytes: &[u8], at: usize, address: &mut AddressRun) -> Option<Span> {
     let start = after_url_slashes(bytes, at)?;
-    let authority = run_len(bytes, start, |b| !ends_authority(b));
-    let last_at = bytes[start..start + authority]
-        .iter()
-        .rposition(|&b| b == b'@')?;
-    (last_at > 0).then_some(start..start + last_at)
+    let authority = &bytes[start..start + run_len(bytes, start, |b| !ends_authority(b))];
+    if let Some(colon) = authority.iter().position(|&b| b == b':')
+        && let Some((mark, last_at)) = address.mark_and_at_from(bytes, start)
+        && mark > start + colon
+    {
+        return Some(Span::probed(start..last_at));
+    }
+    let last_at = authority.iter().rposition(|&b| b == b'@')?;
+    (last_at > 0).then_some(Span::skipped(start..start + last_at))
 }
 
 /// Past a `://` (or JSON-escaped `:\/\/`) at `at`.
@@ -835,9 +872,12 @@ fn after_url_slashes(bytes: &[u8], at: usize) -> Option<usize> {
 /// A bare backslash is not here: it stays inside the authority, and an
 /// escaped `\/` still ends at its `/`.
 const fn ends_authority(b: u8) -> bool {
-    b.is_ascii_whitespace()
-        || b.is_ascii_control()
-        || matches!(b, b'/' | b'?' | b'#' | b'"' | b'<' | b'>')
+    ends_address(b) || matches!(b, b'/' | b'?' | b'#')
+}
+
+/// True for a byte no part of an address in free text holds.
+const fn ends_address(b: u8) -> bool {
+    b.is_ascii_whitespace() || b.is_ascii_control() || matches!(b, b'"' | b'<' | b'>')
 }
 
 /// Longest key judged by name. A longer quoted key is treated as
@@ -1035,7 +1075,7 @@ const BEARER_TOKEN_MIN_PLAIN: usize = 20;
 pub(crate) const fn ends_every_span(b: u8) -> bool {
     ends_arn(b)
         && ends_form_value(b)
-        && ends_authority(b)
+        && ends_address(b)
         && !is_key_char(b)
         && !upper_alnum(b)
         && !bedrock_key_char(b)
@@ -1063,7 +1103,8 @@ fn blank_run_len(bytes: &[u8], mut at: usize) -> usize {
 /// Byte length of the one blank starting at `at`, else 0. A blank is
 /// whitespace, or a character the log sink escapes (control, format,
 /// invisible), or a JSON escape of one: `\t`, `\n`, `\r`, `\f`, `\b`, or
-/// `\u` and four hex digits (any case) naming one ([`is_blank_char`]).
+/// `\u` and four hex digits (any case), or a surrogate pair of two such
+/// escapes, naming one ([`is_blank_char`]).
 /// Only a whole character or escape starting at `at` counts, so the tail
 /// bytes of another character never read as one, and a backslash escaping
 /// another backslash starts no blank.
@@ -1091,24 +1132,36 @@ fn blank_len(bytes: &[u8], at: usize) -> usize {
 
 /// Byte length of the JSON-escaped blank at the backslash `at`, else 0:
 /// a short escape of whitespace or a control (`\t`, `\n`, `\r`, `\f`,
-/// `\b`), or a `\u` escape naming a character [`is_blank_char`] takes.
+/// `\b`), or a `\u` escape, or a surrogate pair of two, naming a character
+/// [`is_blank_char`] takes. A lone or reversed surrogate names none.
 fn escaped_blank_len(bytes: &[u8], at: usize) -> usize {
     match bytes.get(at + 1) {
         Some(b't' | b'n' | b'r' | b'f' | b'b') => 2,
         Some(b'u') => {
-            let decoded = bytes.get(at + 2..at + 6).and_then(|hex| {
-                hex.iter().try_fold(0_u32, |code, &digit| {
-                    char::from(digit).to_digit(16).map(|d| code * 16 + d)
-                })
-            });
-            if decoded.and_then(char::from_u32).is_some_and(is_blank_char) {
-                6
-            } else {
-                0
+            let units = [at, at + UNICODE_ESCAPE_LEN]
+                .into_iter()
+                .map_while(|at| escaped_unit(bytes, at));
+            match char::decode_utf16(units).next() {
+                Some(Ok(c)) if is_blank_char(c) => UNICODE_ESCAPE_LEN * c.len_utf16(),
+                _ => 0,
             }
         }
         _ => 0,
     }
+}
+
+/// Length of a `\uXXXX` escape.
+const UNICODE_ESCAPE_LEN: usize = 6;
+
+/// The UTF-16 unit the `\uXXXX` escape at `at` names.
+fn escaped_unit(bytes: &[u8], at: usize) -> Option<u16> {
+    let hex = bytes
+        .get(at..at + UNICODE_ESCAPE_LEN)?
+        .strip_prefix(b"\\u")?;
+    hex.iter().try_fold(0, |unit, &digit| {
+        let digit = char::from(digit).to_digit(16)?;
+        Some(unit * 16 + u16::try_from(digit).ok()?)
+    })
 }
 
 /// True for every whitespace character ([`char::is_whitespace`]) and every

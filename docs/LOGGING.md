@@ -566,11 +566,11 @@ value and an account id after the word `account` are found after any
 run of blanks: any whitespace character (line breaks included), any
 character the log sink escapes (a control, format or other invisible
 character, the same set this page's escaping rule covers), or a JSON
-escape of one (`\t`, `\n`, `\r`, `\f`, `\b`, `\uXXXX`). With the knob off, the WARN `body_excerpt`
-renders the upstream `error.message`, or the redacted body when it
-carries none, uncut until the scrub has run. Where a lane carries its
-own client excerpt in place of an error body it will not pass on (512
-characters, or 256 for the Gemini Cloud Code onboarding error; Gemini is
+escape of one (`\t`, `\n`, `\r`, `\f`, `\b`, `\uXXXX`, or a surrogate pair
+of two). With the knob off, the WARN `body_excerpt` renders the upstream
+`error.message`, or the redacted body when it carries none, uncut until
+the scrub has run. Where a lane carries its own client excerpt in place
+of an error body it will not pass on (512 characters, or 256 for the Gemini Cloud Code onboarding error; Gemini is
 under development, not ready to use), that
 excerpt is scrubbed before it is cut, and the text the scrub sees is
 bounded at 65,536 bytes back to the last byte no scrub rule takes, so a
@@ -590,18 +590,18 @@ smaller raw body past it. The scrub
 matches shapes, so upstream text still keeps a secret under a query
 parameter or key whose name is not credential-like (`?sig=...`), an
 opaque secret with no known vendor prefix, a bearer token shorter than
-6 characters (or under 20 with no digit), a 12-digit account id not
-written after the word `account`, an IAM action field holding an
+6 characters (or under 20 with no digit), a URL password that holds a
+`/` with no `?` or `#`, or a tab or line break, a 12-digit account id not
+written after the word `account`, and an IAM action field holding an
 alphanumeric string that starts with an upper-case letter and matches
-no known credential shape, and a JSON surrogate-pair escape of a
-supplementary-plane invisible character between `Bearer` and a token.
+no known credential shape.
 
 A known residual leak even with the knob ON: `<redacted len=N>` reveals
 the char count of the original content. Short fixed-vocabulary prompts
 (e.g. "yes" / "no" tool confirms) are disambiguable by length alone. Treat
 redacted traces as a length-leaking side channel. A single word, or words
 joined by `_`, `-`, `.` or `:`, can stay readable where a provider puts it as
-the type, code, field, status or member name of an error.
+the type, code, field, status, request id or member name of an error.
 
 ```bash
 # Redacted triage. All four trace directions still fire; user content
@@ -617,10 +617,13 @@ percent-encoded), account ids after the word `account`, vendor
 credentials keyed on their prefix (`sk-proj-`, `AKIA`, and so on), URL
 userinfo (`https://user:pass@host`), the token after `Bearer `, and the
 value of a credential-named key (`'authorization_token': '...'`) render
-as `[redacted]`. This covers every rendering of a core error (`%err` and
-`?err` fields, including the router's `chain exhausted`, retry and
-fallback lines: the `Upstream` body and the free text of `Streaming`,
-`Auth` and `NormalizeResponse`; a `?err` field shows the
+as `[redacted]`. A password may hold a `?` or `#`, so an address with a
+`:` in its host part and an `@` after a `?` or `#` is hidden up to its last
+`@`, one with a port (`https://host:8080/path?mail=a@b`) included. This
+covers every rendering of a core error (`%err` and `?err` fields,
+including the router's `chain exhausted`, retry and fallback lines: the
+`Upstream` body and the free text of `Streaming`, `Auth` and
+`NormalizeResponse`; a `?err` field shows the
 [reason a reply was refused](#why-a-reply-was-refused) in place of such text), the DEBUG `upstream error body` line,
 and the opt-in TRACE `upstream success body` and `upstream response
 headers` lines. The complete text is scrubbed first (every string leaf

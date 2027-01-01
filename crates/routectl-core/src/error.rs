@@ -5,6 +5,7 @@
 //! boundary maps each variant to a status and a client-safe body while
 //! keeping operator detail in logs.
 
+use std::borrow::Cow;
 use std::fmt;
 
 use thiserror::Error;
@@ -319,7 +320,7 @@ impl fmt::Debug for Error {
                         "upstream_code",
                         &upstream_code.as_deref().map(crate::upstream_label_for_log),
                     )
-                    .field("upstream_request_id", &extras.request_id())
+                    .field("upstream_request_id", &extras.request_id_for_log())
                     .field(
                         "upstream_reason",
                         &extras.reason().map(UpstreamReason::as_str),
@@ -482,6 +483,12 @@ impl UpstreamExtras {
         self.0.as_ref()?.request_id.as_deref()
     }
 
+    /// The request id as a log line shows it; see
+    /// [`crate::upstream_label_for_log`].
+    fn request_id_for_log(&self) -> Option<Cow<'_, str>> {
+        self.request_id().map(crate::upstream_label_for_log)
+    }
+
     /// The parsed body; see [`Error::parsed_body`].
     pub fn parsed(&self) -> Option<&ParsedErrorBody> {
         self.0.as_ref()?.parsed.as_ref()
@@ -506,7 +513,7 @@ impl UpstreamExtras {
 impl fmt::Debug for UpstreamExtras {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("UpstreamExtras")
-            .field("request_id", &self.request_id())
+            .field("request_id", &self.request_id_for_log())
             .finish_non_exhaustive()
     }
 }
