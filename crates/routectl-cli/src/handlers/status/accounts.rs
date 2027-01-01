@@ -89,6 +89,8 @@ struct AccountRow {
     /// The `<label>` of an `oauth://<provider>#<label>` credential; null for
     /// an unlabeled login and any other credential.
     login_label: Option<String>,
+    /// The account as every surface names it.
+    display_name: String,
     /// `no_reading`, `windows` or `no_windows`.
     report: &'static str,
     /// Every held window, ordered by length then scope.
@@ -321,6 +323,7 @@ fn map_account(
         account: account.to_owned(),
         provider_entry: identity.provider_entry.clone(),
         login_label: identity.login_label.clone(),
+        display_name: identity.display_name(),
         report: report_token(report),
         windows: windows.iter().map(map_window).collect(),
         last_accepted: last_accepted.map(map_last_accepted),

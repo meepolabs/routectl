@@ -285,8 +285,10 @@ async fn the_served_panel_lists_a_member_whose_provider_did_not_build() {
             "pool": "p",
             "seat_selection": "sticky-least-loaded",
             "members": [
-                { "entry": UNBUILT_MEMBER, "account": "anthropic#z", "login_label": "z" },
-                { "entry": "seat-a", "account": LOGGED_IN, "login_label": "a" },
+                { "entry": UNBUILT_MEMBER, "account": "anthropic#z", "login_label": "z",
+                  "display_name": UNBUILT_MEMBER },
+                { "entry": "seat-a", "account": LOGGED_IN, "login_label": "a",
+                  "display_name": "seat-a" },
             ],
         }]),
         "{json}"

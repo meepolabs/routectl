@@ -528,6 +528,38 @@ pub struct AccountIdentity {
     pub login_label: Option<String>,
 }
 
+impl AccountIdentity {
+    /// The one text every surface draws the account as: the entry, then its
+    /// login label in parentheses unless the entry already ends in it.
+    ///
+    /// No two entries share a text. An entry is free text, so one that reads
+    /// like another's entry and label, or like a quoted entry, is written as
+    /// a quoted string; a plain text then ends its entry at the first ` (`
+    /// and a quoted one at the first unescaped quote mark.
+    #[must_use]
+    pub fn display_name(&self) -> String {
+        let entry = self.provider_entry.as_str();
+        let shown = if entry.contains(" (") || entry.starts_with('"') {
+            format!("{entry:?}")
+        } else {
+            entry.to_string()
+        };
+        match self.login_label.as_deref() {
+            Some(label) if !entry_ends_in_label(entry, label) => format!("{shown} ({label})"),
+            _ => shown,
+        }
+    }
+}
+
+/// Whether `label` is the whole of `entry` or its last piece, after a
+/// separator.
+fn entry_ends_in_label(entry: &str, label: &str) -> bool {
+    label.is_empty()
+        || entry
+            .strip_suffix(label)
+            .is_some_and(|head| head.is_empty() || head.ends_with(['-', '_', '.']))
+}
+
 /// Credential accounts keyed by account, each with its display identity.
 /// The one place the provider-entry rule lives: every surface that names an
 /// account reads its entry and label from here, never from the key.

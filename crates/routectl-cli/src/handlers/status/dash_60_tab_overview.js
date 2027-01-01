@@ -146,7 +146,7 @@
     seat.setAttribute('data-account', String(row.account));
     var head = document.createElement('div');
     head.className = 'glance-seat-head';
-    head.appendChild(namedText('span', 'glance-seat-name', seatName(row.provider_entry, row.login_label)));
+    head.appendChild(namedText('span', 'glance-seat-name', row.display_name));
     head.appendChild(glanceLogin(row.credential, poolHasUsable));
     seat.appendChild(head);
     seat.appendChild(glanceReading(row, nowMs));

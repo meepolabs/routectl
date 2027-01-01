@@ -273,6 +273,12 @@ async fn every_configured_account_is_listed_with_three_separate_identity_keys() 
         assert_eq!(obj["provider_entry"], entry, "{account}");
         assert!(obj.contains_key("login_label"), "{account}");
         assert_eq!(obj["login_label"], label, "{account}");
+        let name = if entry == "seat-b" {
+            "seat-b (work)"
+        } else {
+            entry
+        };
+        assert_eq!(obj["display_name"], name, "{account}");
         assert_eq!(obj["report"], "no_reading", "{account}");
         assert_eq!(obj["windows"], Value::Array(Vec::new()), "{account}");
         assert!(obj["last_accepted"].is_null(), "{account}");

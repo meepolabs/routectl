@@ -21,8 +21,8 @@ use axum::extract::State;
 use routectl_router::router::RouteTargetStatus;
 use routectl_router::runtime_state::CircuitPhase;
 use routectl_router::{
-    AccountIdentities, AccountIdentity, AccountReading, AccountReadings, AccountWindow, Billing,
-    Finding, ObservationStamp, PoolEligibility, RequestLimitStatus,
+    AccountIdentities, AccountReading, AccountReadings, AccountWindow, Billing, Finding,
+    ObservationStamp, PoolEligibility, RequestLimitStatus,
 };
 use serde::Serialize;
 
@@ -229,7 +229,7 @@ fn inputs_from(sources: AttentionSources) -> AttentionInputs {
             let (fix, remediation) = remedy.map_or((None, None), |r| (r.fix, r.remediation));
             AccountSnapshot {
                 account: account.to_string(),
-                display: display_of(identity),
+                display: identity.display_name(),
                 credential,
                 fix,
                 remediation,
@@ -349,14 +349,6 @@ fn credential_only_snapshot(account: &str, credential: &AccountCredential) -> Ac
 /// a model that did not load names it.
 fn credential_state(credential: Option<&AccountCredential>) -> CredentialState {
     credential.map_or(CredentialState::Usable, |credential| credential.condition)
-}
-
-/// `provider_entry (login_label)`, or the bare entry with no label.
-fn display_of(identity: &AccountIdentity) -> String {
-    match &identity.login_label {
-        Some(label) => format!("{} ({label})", identity.provider_entry),
-        None => identity.provider_entry.clone(),
-    }
 }
 
 /// The account's current run of failed usage polls. Only a recorded run

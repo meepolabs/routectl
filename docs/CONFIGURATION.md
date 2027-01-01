@@ -4642,9 +4642,9 @@ each with `entry` (the `[providers]` key), `account` (the credential
 account key, `null` for an entry that names none) and `login_label` (the
 `<label>` of an `oauth://<provider>#<label>` login; `null` for an
 unlabeled login, any other credential, or an account no model
-dispatches on), the
-same identity fields `/status/accounts` carries. The list comes from the
-config, so a member whose provider failed to build is still listed. Like
+dispatches on), the same identity fields `/status/accounts` carries, and
+`display_name` (the member's own entry, named by the rule given there).
+The list comes from the config, so a member whose provider failed to build is still listed. Like
 every `/status` panel, an added field does not bump `schema_version`; a
 removed field or a changed meaning does.
 
@@ -7438,6 +7438,12 @@ always present; times are epoch ms and durations ms.
     and `login_label`, the `<label>` of an `oauth://<provider>#<label>`
     login (null for an unlabeled login and any other credential). The three
     are separate keys: never split `account` to find the other two.
+  - `display_name`, the account as the dashboard and the needs-attention
+    list name it: `provider_entry`, then `login_label` in parentheses unless
+    the entry equals the label or ends in it after a `-`, `_` or `.`
+    (`anthropic-home` with the label `home` reads `anthropic-home`). An entry
+    that holds ` (` or starts with a quote mark is written as a quoted
+    string, so two accounts never read the same.
   - `report`: `no_reading` (nothing accepted since the daemon started),
     `windows`, or `no_windows` (the latest complete poll said the account
     has no usage windows). An API-key or cloud account always reads

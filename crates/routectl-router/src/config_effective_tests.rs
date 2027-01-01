@@ -1699,6 +1699,8 @@ fn each_member_carries_the_account_and_login_label_account_identities_names() {
             .clone();
         assert_eq!(member.login_label, expected_label, "{entry} label");
         assert_eq!(member.login_label.as_deref(), label, "{entry} label value");
+        let name = label.map_or_else(|| entry.to_string(), |label| format!("{entry} ({label})"));
+        assert_eq!(member.display_name, name, "{entry} name");
     }
 }
 
@@ -1758,6 +1760,7 @@ upstream = "gpt-5-codex"
                 entry: "codex-seat".to_string(),
                 account: Some("codex".to_string()),
                 login_label: None,
+                display_name: "codex-seat".to_string(),
             }]
         );
     }

@@ -745,13 +745,13 @@ fn page_browser_doctor_fix_command_selection_survives_rounds() {
 }
 
 /// The populated config fixture's pool, read off the Pools card: each
-/// member is named "entry (label)" as every other view names a seat, in
+/// member is named as the daemon names it on every other view, in
 /// configured order, beside the strategy token as the config spells it, and
 /// a copy of a labeled member is that name alone. Positive control for the
 /// faint state: the unlabeled member reads its entry alone and says it has
 /// no login label rather than leaving a gap.
 ///
-/// Mutation check: draw the entry alone in poolMembers (no seatName) -> red
+/// Mutation check: draw the entry alone in poolMembers (no display_name) -> red
 /// (`claude-seat` where `claude-seat (a)` is wanted).
 #[test]
 #[ignore = "drives a system headless Chrome"]

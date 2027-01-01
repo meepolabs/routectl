@@ -185,7 +185,7 @@
   var CONFIG_FIELDS = [
     'schema_version', 'unavailable', 'as_of', 'data',
     'source', 'aliases', 'models', 'providers', 'capabilities', 'activation', 'classes',
-    'pools', 'pool', 'seat_selection', 'members', 'entry', 'login_label',
+    'pools', 'pool', 'seat_selection', 'members', 'login_label', 'display_name',
     'config_path', 'loaded_age_ms', 'alias_count', 'provider_count', 'listen_addr', 'version',
     'alias', 'chain',
     'nickname', 'provider', 'upstream', 'provider_kind', 'context_window', 'fill', 'tokens',
@@ -216,7 +216,7 @@
   var ACCOUNTS_FIELDS = [
     'schema_version', 'unavailable', 'as_of', 'data',
     'accounts', 'refresh_driver', 'poll_driver', 'poll_switched_off', 'running',
-    'account', 'provider_entry', 'login_label', 'report', 'windows', 'last_accepted', 'poll',
+    'account', 'login_label', 'display_name', 'report', 'windows', 'last_accepted', 'poll',
     'pools', 'subscription', 'credential',
     'class', 'length_secs', 'scope', 'used', 'reset_at_ms', 'started', 'source',
     'observed_at_ms', 'age_ms', 'stale', 'kept',

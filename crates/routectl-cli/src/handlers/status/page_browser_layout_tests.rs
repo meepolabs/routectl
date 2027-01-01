@@ -2175,6 +2175,61 @@ fn assert_lines_spell(text: &str, lines: &[&str], context: &str) {
     assert!(rest.trim().is_empty(), "`{rest}` is not drawn: {context}");
 }
 
+/// A window narrower than the account column needs for an ordinary name.
+const NARROW: Setup = Setup {
+    name: "760 px, default text",
+    width: 760,
+    font_px: 16,
+};
+
+/// An ordinary account name, with its label or ending in it, draws on one
+/// line on Accounts at 1440 px. At 760 px, where neither fits its column,
+/// each breaks after its hyphens and the label stays with the entry's last
+/// piece.
+///
+/// Mutation checks: put the account column's share back to 0.17 -> red at
+/// 1440 px (`anthropic-lab-west (plant)` on two lines); draw the name as one
+/// text in acctHead (cfgName) -> red at 760 px (`(plant)` alone on a line).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_an_ordinary_account_name_is_one_line_when_it_fits() {
+    use crate::handlers::status::ui_case_fixtures::UiCase;
+    let rows: [(&Setup, [&[&str]; 3]); 2] = [
+        (
+            &DEFAULT_TEXT,
+            [
+                &["seat-a"],
+                &["anthropic-laboratory"],
+                &["anthropic-lab-west (plant)"],
+            ],
+        ),
+        (
+            &NARROW,
+            [
+                &["seat-a"],
+                &["anthropic-", "laboratory"],
+                &["anthropic-", "lab-", "west (plant)"],
+            ],
+        ),
+    ];
+    for (setup, expected) in rows {
+        let out = accounts_template(setup, UiCase::NamedSeats);
+        assert_ran_in(setup, &out);
+        let lines: Vec<Vec<&str>> = list(&out, "tables")
+            .iter()
+            .flat_map(|t| list(t, "names"))
+            .map(|n| {
+                list(n, "lines")
+                    .iter()
+                    .map(|l| l.as_str().expect("a line").trim())
+                    .collect()
+            })
+            .collect();
+
+        assert_eq!(lines, expected, "{}: {out:#}", setup.name);
+    }
+}
+
 /// The dense case's Traffic and Config tables at 1024 px in `theme`, at the
 /// default text size: every drawn body row and every figure cell.
 fn dense_table_rows(theme: &str) -> Value {

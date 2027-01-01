@@ -803,6 +803,7 @@
         var row = JSON.parse(JSON.stringify(base));
         row.account = want.account;
         row.provider_entry = want.account;
+        row.display_name = want.account;
         row.login_label = null;
         row.pools = want.pools;
         row.credential = {

@@ -188,7 +188,7 @@
   // its key, its window list or its standing is a malformed payload.
   function acctCheckRow(row) {
     if (!isPlainObject(row) || typeof row.account !== 'string' ||
-        typeof row.provider_entry !== 'string' || !Array.isArray(row.windows) ||
+        typeof row.display_name !== 'string' || !Array.isArray(row.windows) ||
         !Array.isArray(row.pools) || !isPlainObject(row.credential) ||
         !isPlainObject(row.poll)) {
       throw new Error('accounts payload carries a malformed account row');
@@ -479,16 +479,19 @@
   // opening is held to the entry's last character and its close to its own
   // last character, so no line holds a label alone; a long label breaks
   // after its separators. The text is the name exactly, so a copy of it
-  // reads as one.
-  function acctSeatName(entry, label) {
-    var whole = String(entry);
+  // reads as one: the daemon decides whether it ends in the label, and
+  // `label` only says where the entry ends.
+  function acctSeatName(displayName, label) {
+    var close = label ? ' (' + label + ')' : '';
+    var shown = close !== '' && displayName.slice(-close.length) === close;
+    var whole = shown ? displayName.slice(0, -close.length) : displayName;
     var cut = seatNameCut(whole);
     var rest = whole.slice(cut);
     var name = cfgName('');
     if (cut > 0) { name.appendChild(seatNameHead(whole.slice(0, cut))); }
     var tail = acctText('span', 'acct-name-tail', null);
     if (rest.length > 1) { tail.appendChild(acctText('span', '', rest.slice(0, -1))); }
-    appendSeatLabel(tail, rest.slice(-1), label ? String(label) : '');
+    appendSeatLabel(tail, rest.slice(-1), shown ? label : '');
     name.appendChild(tail);
     var node = document.createElement('span');
     node.className = 'acct-name';
@@ -542,7 +545,7 @@
   function appendSeatLabel(tail, last, label) {
     var glue = seatLabelGlue(label);
     if (glue >= label.length) {
-      tail.appendChild(acctText('span', 'acct-name-end', seatName(last, label)));
+      tail.appendChild(acctText('span', 'acct-name-end', label ? last + ' (' + label + ')' : last));
       return;
     }
     tail.appendChild(acctText('span', 'acct-name-end', last + ' (' + label.slice(0, glue)));
@@ -561,14 +564,14 @@
     return SEAT_LABEL_GLUE;
   }
 
-  // "provider_entry (login_label)", or the entry alone for an unlabeled
-  // credential, with its login state under it: a dot in the state's color
-  // and the word. The account key other panels join on rides in the title.
+  // The account as the daemon names it, with its login state under it: a dot
+  // in the state's color and the word. The account key other panels join on
+  // rides in the title.
   function acctHead(row, kind) {
     var th = document.createElement('th');
     th.scope = 'row';
     th.className = 'acct-seat-head';
-    var name = acctSeatName(row.provider_entry, row.login_label);
+    var name = acctSeatName(row.display_name, row.login_label);
     name.title = row.account;
     th.appendChild(name);
     var login = document.createElement('span');

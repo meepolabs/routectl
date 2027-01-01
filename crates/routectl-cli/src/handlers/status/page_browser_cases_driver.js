@@ -271,6 +271,7 @@
     return d.waitUntil('the pool tables', function () {
       return !!document.querySelector('#body-accounts .acct-table .meter-bar');
     }, 30000).then(function () {
+      document.getElementById('pane-accounts').getAnimations().forEach(function (a) { a.finish(); });
       return {
         inner_width: window.innerWidth,
         root_font_px: parseFloat(getComputedStyle(document.documentElement).fontSize),
@@ -457,6 +458,27 @@
       });
     });
     return step.then(function () { return { places: out }; });
+  });
+
+  // Every account name the Now, Accounts and Config views draw, and the
+  // subject of each needs-attention item on Now and Doctor.
+  d.scenario('case-account-names', function () {
+    var out = {};
+    return openView('now', '.attn-subject').then(function () {
+      out.now = texts(document, '#body-now .glance-seat-name');
+      out.now_items = texts(document, '#body-now .attn-subject');
+      return openView('accounts', '.acct-name');
+    }).then(function () {
+      out.accounts = texts(document, '#body-accounts .acct-name');
+      return openView('config', '.cfgpool-entry');
+    }).then(function () {
+      out.config = texts(document, '#body-config .cfgpool-entry');
+      out.config_no_label = document.querySelectorAll('#body-config .cfgpool-login').length;
+      return openView('doctor', '.attn-subject');
+    }).then(function () {
+      out.doctor_items = texts(document, '#body-doctor .attn-subject');
+      return out;
+    });
   });
 
   // ---- table rows: one pitch, figures in one right-aligned column -----------

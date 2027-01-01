@@ -34,7 +34,7 @@ use crate::override_registry::{OverrideRegistry, OverrideRow};
 use crate::prices::{
     PriceSource, PriceSources, PriceSubject, PriceTable, TableDate, effective_pricing,
 };
-use crate::router::{AccountIdentities, LearnedFills};
+use crate::router::{AccountIdentities, AccountIdentity, LearnedFills};
 use crate::seat_pool::seat_state_key;
 
 /// The effective facts a single `[models.X]` entry resolves to, tagged with
@@ -570,6 +570,9 @@ pub struct PoolMemberCell {
     /// `None` for an unlabeled login, any other credential, and an account
     /// no model dispatches on.
     pub login_label: Option<String>,
+    /// The member as every surface draws it
+    /// ([`AccountIdentity::display_name`] of its own entry).
+    pub display_name: String,
 }
 
 /// Every `[pools]` block in key order, walked from config so a member whose
@@ -591,10 +594,15 @@ fn pool_cells(config: &Config) -> Vec<PoolCell> {
                         .as_deref()
                         .and_then(|account| identities.get(account))
                         .and_then(|identity| identity.login_label.clone());
-                    PoolMemberCell {
-                        entry: member.clone(),
-                        account,
+                    let identity = AccountIdentity {
+                        provider_entry: member.clone(),
                         login_label,
+                    };
+                    PoolMemberCell {
+                        display_name: identity.display_name(),
+                        entry: identity.provider_entry,
+                        account,
+                        login_label: identity.login_label,
                     }
                 })
                 .collect(),

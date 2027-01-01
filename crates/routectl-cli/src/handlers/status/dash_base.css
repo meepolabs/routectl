@@ -115,7 +115,7 @@
      worked out from it), the least width of a window column, so a bar
      never narrows below a readable length, and the requests and cost
      columns. */
-  --col-acct-seat-share: 0.17;
+  --col-acct-seat-share: 0.2;
   /* The account column's least width, whatever the table's: a short seat
      name and its label stay on one line, and a long one breaks after its
      separators (acctSeatName) with room for its last piece and label. */

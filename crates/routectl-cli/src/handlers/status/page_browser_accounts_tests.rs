@@ -46,7 +46,7 @@ fn fixture_row(account: &str) -> Value {
 /// The fixture's rows grouped as the page groups them: each pool sorted,
 /// with its usable count from the health fixture, then the rows in no pool,
 /// whose head says they have no usage windows. A seat in two pools is a row
-/// in each; the names read "provider_entry (login_label)".
+/// in each; the names read as the daemon sends them.
 ///
 /// Mutation check: name a row by `row.provider_entry` alone in acctHead ->
 /// red (the labeled seat reads `claude-seat`).

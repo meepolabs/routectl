@@ -388,8 +388,8 @@
   // them in that order, so only its list is ordered and says so;
   // sticky-least-loaded places by session and pace and walks that order only
   // as its fall-back, so its list does not announce positions. A member is
-  // named as every other view names a seat, "entry (label)"; the account key
-  // is never parsed for either.
+  // named by the daemon, as on every other view; the account key is never
+  // parsed for it.
   function poolSection(pools) {
     var tbl = mkTable('config-pools', 'Configured seat pools',
       [K('Pool'), C('Seat selection'), W('Members')]);
@@ -426,8 +426,7 @@
       var label = typeof m.login_label === 'string' && m.login_label !== '' ? m.login_label : null;
       var entry = document.createElement('span');
       entry.className = 'cfgpool-entry';
-      entry.textContent = (m.entry === null || m.entry === undefined)
-        ? '-' : seatName(m.entry, label);
+      entry.textContent = m.display_name;
       item.appendChild(entry);
       if (label === null) { item.appendChild(memberNoLogin()); }
       list.appendChild(item);

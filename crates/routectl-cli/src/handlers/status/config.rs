@@ -144,6 +144,8 @@ struct PoolMemberWire {
     /// an unlabeled login, any other credential, and an account no model
     /// dispatches on.
     login_label: Option<String>,
+    /// The member as every surface names it.
+    display_name: String,
 }
 
 /// Where the effective config came from and which daemon is serving it.
@@ -372,6 +374,7 @@ fn map_pool_member(cell: PoolMemberCell) -> PoolMemberWire {
         entry: cell.entry,
         account: cell.account,
         login_label: cell.login_label,
+        display_name: cell.display_name,
     }
 }
 

@@ -336,7 +336,7 @@ fn page_browser_case_logged_out_seat_shows_its_cause_fix_and_item() {
     let accounts = on_accounts(UiCase::LoggedOut);
 
     let fix = "routectl login anthropic --label b";
-    let out = row(&accounts, "seat-b (b)");
+    let out = row(&accounts, "seat-b");
     assert_eq!(out["login"], "unusable", "{accounts:#}");
     let cause = out["cause"].as_str().expect("a cause");
     assert!(
@@ -344,7 +344,7 @@ fn page_browser_case_logged_out_seat_shows_its_cause_fix_and_item() {
         "{accounts:#}"
     );
     assert_eq!(out["fix"], fix, "{accounts:#}");
-    assert_eq!(row(&accounts, "seat-a (a)")["fix"], Value::Null, "control");
+    assert_eq!(row(&accounts, "seat-a")["fix"], Value::Null, "control");
     assert_eq!(
         accounts["pool_hints"],
         json!(["1 of 2 usable"]),
@@ -360,6 +360,44 @@ fn page_browser_case_logged_out_seat_shows_its_cause_fix_and_item() {
             .starts_with("credential_unusable"),
         "{now:#}"
     );
+}
+
+/// One account reads the same wherever the page names it: on Now, Accounts
+/// and Config and as the subject of its needs-attention item on Now and
+/// Doctor. The login label is left out where the entry ends in it, and kept
+/// (control) where it says something the entry does not. A label left out is
+/// not a missing one, so Config says "no login label" of neither.
+///
+/// Mutation check: name a seat by `row.provider_entry` in glanceSeat or
+/// acctHead, by `m.entry` in poolMembers, or an item's account by its bare
+/// entry in attention.rs -> red (`anthropic-lab-west` loses its label there).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_case_an_account_reads_the_same_on_every_view() {
+    let out = case_scenario(
+        UiCase::NamedSeats,
+        "case-account-names",
+        "now",
+        &[CASES_DRIVER],
+        DENSE_BUDGET_MS,
+    );
+
+    let names = json!([
+        "seat-a",
+        "anthropic-laboratory",
+        "anthropic-lab-west (plant)"
+    ]);
+    for view in ["now", "accounts", "config"] {
+        assert_eq!(out[view], names, "{view}: {out:#}");
+    }
+    for items in ["now_items", "doctor_items"] {
+        assert_eq!(
+            out[items],
+            json!(["anthropic-laboratory", "anthropic-lab-west (plant)"]),
+            "{items}: {out:#}"
+        );
+    }
+    assert_eq!(out["config_no_label"], 0, "{out:#}");
 }
 
 /// The logged-out seat in a pool that still has a usable seat reads amber
@@ -383,16 +421,16 @@ fn page_browser_case_logged_out_seat_is_amber_on_now_and_accounts() {
     };
     let (warn, ok) = (&now["colors"]["warn"], &now["colors"]["ok"]);
 
-    assert_eq!(dot_of("seat-b (b)"), *warn, "{now:#}");
-    assert_eq!(dot_of("seat-a (a)"), *ok, "control: {now:#}");
-    let out = row(&accounts, "seat-b (b)");
+    assert_eq!(dot_of("seat-b"), *warn, "{now:#}");
+    assert_eq!(dot_of("seat-a"), *ok, "control: {now:#}");
+    let out = row(&accounts, "seat-b");
     assert_eq!(
         out["login_color"], accounts["colors"]["warn"],
         "{accounts:#}"
     );
     assert_eq!(out["dot_color"], accounts["colors"]["warn"], "{accounts:#}");
     assert_eq!(
-        row(&accounts, "seat-a (a)")["dot_color"],
+        row(&accounts, "seat-a")["dot_color"],
         accounts["colors"]["ok"],
         "control: {accounts:#}"
     );

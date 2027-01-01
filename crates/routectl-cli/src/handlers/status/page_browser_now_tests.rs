@@ -790,7 +790,7 @@ fn drawn_seat<'a>(result: &'a Value, account: &str) -> &'a Value {
 }
 
 /// Every subscription account in the served panel is drawn under each pool
-/// it dispatches in, named "provider_entry (login_label)", with its login
+/// it dispatches in, named as the daemon names it, with its login
 /// state as its dot and, for a problem state, one word (the cause is the
 /// attention item's; the usable case is the no-reading test below). Codex,
 /// which
