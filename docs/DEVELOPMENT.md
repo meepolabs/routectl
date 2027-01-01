@@ -19,7 +19,8 @@ optimization level. What still runs the shipped code generation is
 smaller: CI's `release-build` job builds the release binary, checks that
 it starts, answers `/health` and stops cleanly, and sends requests through
 it to a mock upstream; the release workflow starts each platform's binary
-once with `--version`. Plain `cargo test` is still the fast debug build for local
+once with `--version`. The tests below that are run by hand with `--release`
+use it too. Plain `cargo test` is still the fast debug build for local
 iteration. Because the profile compiles out `debug_assert!` and overflow
 checks, CI's `debug lanes` job runs clippy and `cargo test` per crate on
 the plain debug profile -- every workspace crate has at least one leg, and
