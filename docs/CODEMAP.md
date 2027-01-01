@@ -6815,9 +6815,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   coordinator of such a login. Tests in `unsaved_login_tests.rs`, and in
   `own_save_tests.rs` for which reload ends a cooldown
 - `src/oauth/store/under_way.rs` -- the renewals that run now, token call and
-  save, and whether the process is stopping, as one value. From `begin_stop`
-  on (called by `serve` at the signal) only a client request starts a renewal;
-  `renewals_ended` waits for those that run, `renewals_under_way` names them.
+  save, and how far a stop has come, as one value. From `begin_stop` on
+  (called by `serve` at the signal) only a client request starts a renewal;
+  from `give_up_requests` on (at the drain deadline) none starts, and it
+  returns those under way in the same step. `renewals_ended` waits for them.
   Tests in `under_way_tests.rs`
 - `src/oauth/store/scripted.rs` -- scripted refresh seam, compiled only under
   `cfg(any(test, feature = "test-utils"))`: `ScriptedRefresh`,
@@ -7455,8 +7456,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   bounded-drain shutdown
   (`serve_with_bounded_drain` + `drain_deadline_watcher` + `DRAIN_DEADLINE`),
   which waits for open requests and then for login renewals under way, both
-  inside the one deadline (tests in `serve_drain_tests.rs` and
-  `serve_renewal_drain_tests.rs`),
+  inside the one deadline, at which it gives up the open requests (tests in
+  `serve_drain_tests.rs` and `serve_renewal_drain_tests.rs`),
   MITM front-proxy spawn (`start_mitm_proxy`), and the usage-writer lifecycle
   (`start_usage_writer` over the start's one `routectl_usage::open` /
   `drain_usage_writer`; `log_usage_drain_outcome` maps the
