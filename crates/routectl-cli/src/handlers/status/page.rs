@@ -2003,6 +2003,10 @@ mod tests {
             include_str!("page_browser_busy_tests.rs"),
         ),
         (
+            "page_browser_reads_tests.rs",
+            include_str!("page_browser_reads_tests.rs"),
+        ),
+        (
             "page_browser_accounts_tests.rs",
             include_str!("page_browser_accounts_tests.rs"),
         ),
@@ -2504,6 +2508,11 @@ mod tests {
     mod browser_busy {
         use super::*;
         include!("page_browser_busy_tests.rs");
+    }
+
+    mod browser_reads {
+        use super::*;
+        include!("page_browser_reads_tests.rs");
     }
 
     mod browser_stale {

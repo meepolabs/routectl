@@ -108,10 +108,16 @@
     renderSourceChanged(name);
   }
 
-  // Whether the page says of this source that its database is busy. Every
-  // other state a source can take clears or replaces the code.
+  // Whether this source's own reads found its database busy past the limit.
+  // Every other answer or failure of those reads clears or replaces the code.
   function isBusySource(rec) {
     return rec.code === BUSY_CODE && (rec.state === 'stale' || rec.state === 'unavailable');
+  }
+
+  // Whether the page says so. While the status reads fail the top bar names
+  // that failure, so the busy message is left out until one succeeds.
+  function saysBusy(rec) {
+    return isBusySource(rec) && !isStatusFailing;
   }
 
   // A new selection or view has not met the busy database yet: kept figures
@@ -177,11 +183,17 @@
   // the kind it left behind is never read.
   var aggregateFailureKind = null;
 
+  // Whether the last finished aggregate round failed on transport. A good
+  // round clears it before its panels are drawn: every view reads one of
+  // them, so the view open then is drawn again.
+  var isStatusFailing = false;
+
   // A failed round puts up no banner: the verdict strip's note names the
   // failure (an overload, a timeout, no answer), and the view's status line,
   // or the head of a section of usage figures, says since when they are kept.
   function markTransport(kind) {
     aggregateFailureKind = kind;
+    isStatusFailing = true;
     GET_SOURCES.forEach(function (n) { markSourceTransport(n); });
   }
 
@@ -493,7 +505,7 @@
   // Kept figures of a usage QUERY say in the section's own head that they are
   // stale (sayStale); a view's other sources leave that to its status line.
   // While a busy database is the reason, a message under that head says so
-  // (sayBusy).
+  // (saysBusy, sayBusy).
   //
   // A section whose source has had no answer yet, under another such
   // section, is built hidden: the loading card above cannot know the height
@@ -521,7 +533,7 @@
     wrap.appendChild(content.node);
     var keepsFigures = rec.state === 'stale' && !content.isCard;
     if (keepsFigures && isQuerySource(name) && !saidOnStatusLine(rec)) { sayStale(wrap, rec); }
-    if (keepsFigures && isBusySource(rec)) { sayBusy(wrap, rec); }
+    if (keepsFigures && saysBusy(rec)) { sayBusy(wrap, rec); }
     return wrap;
   }
 
@@ -553,12 +565,14 @@
   var SAME_OUTAGE_MS = BASE_MS + QUERY_TIMEOUT_MS;
 
   // Whether the view's status line says the same of `rec`: its own source went
-  // stale too, and was last read at about the same time. Figures that are
-  // older or newer than that carry their own time.
+  // stale too, and was last read at about the same time, or its words would
+  // read the same. Figures that are older or newer than that carry their own
+  // time.
   function saidOnStatusLine(rec) {
     var primary = SOURCES[viewFor(activeTab).sources[0]];
     if (isQuerySource(primary.name) || effectiveState(primary) !== 'stale') { return false; }
-    return Math.abs(primary.liveAt - rec.liveAt) <= SAME_OUTAGE_MS;
+    return Math.abs(primary.liveAt - rec.liveAt) <= SAME_OUTAGE_MS ||
+      notCurrentText('stale', primary.liveAt) === notCurrentText('stale', rec.liveAt);
   }
 
   // The pane's status line reports a source that WAS live and is not now, and
@@ -613,7 +627,7 @@
   function stateCard(rec, failedText, retryingText) {
     var state = rec.state;
     if (state === 'loading') { return skeletonCard(); }
-    if (state === 'unavailable' && isBusySource(rec)) { return busyMessage(rec); }
+    if (state === 'unavailable' && saysBusy(rec)) { return busyMessage(rec); }
     if (state === 'unavailable') { return failedReadCard(failedText, retryingText, rec, rec.code); }
     if (state === 'incompatible') { return incompatibleCard(rec.code); }
     if (state === 'invalid_payload') { return invalidPayloadCard(); }

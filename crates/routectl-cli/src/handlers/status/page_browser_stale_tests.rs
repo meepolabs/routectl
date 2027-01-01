@@ -435,6 +435,41 @@ fn page_browser_figures_older_than_the_outage_say_their_own_time() {
     assert_ne!(out["hint"], out["status"], "{out:#}");
 }
 
+/// After a long busy spell the two last good reads lie further apart than one
+/// outage explains. Words that still read exactly like the line above the view
+/// are left out, on Now's head and in Accounts' hidden text; a different time
+/// is said.
+///
+/// Mutation check: drop the comparison of the words in saidOnStatusLine ->
+/// red (the same words twice).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_the_same_stale_words_stand_once_per_view() {
+    let now = stale_scenario("stale-one-minute-now", "now", DARK);
+    assert_eq!(now["stale"], true, "{now:#}");
+    assert_eq!(said(&now), 1, "{now:#}");
+    assert_eq!(hint(&now), "Click to scope", "{now:#}");
+
+    let now = stale_scenario("stale-two-minute-now", "now", DARK);
+    assert_eq!(said(&now), 2, "{now:#}");
+    assert_ne!(now["hint"], now["status"], "{now:#}");
+
+    for (name, hidden_words) in [
+        ("stale-one-minute-accounts", 0),
+        ("stale-two-minute-accounts", 1),
+    ] {
+        let out = stale_scenario(name, "accounts", DARK);
+        let line = out["status"].as_str().expect("the status line");
+        assert!(line.starts_with(STALE_WORDS), "{name}: {out:#}");
+        for row in traffic_rows(&out) {
+            let hidden = row["hidden"].as_array().expect("hidden words");
+            assert_eq!(hidden.len(), hidden_words, "{name}: {row:#}");
+            let title = row["titles"][0].as_str().expect("a tooltip");
+            assert_eq!(title == line, hidden_words == 0, "{name}: {out:#}");
+        }
+    }
+}
+
 /// A provider picked while the database is busy gets its title and its way
 /// back at once, and no word on its data until the read has ended without
 /// any; an answer with data takes the strip away.

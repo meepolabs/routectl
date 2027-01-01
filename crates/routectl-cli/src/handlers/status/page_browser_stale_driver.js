@@ -453,6 +453,40 @@
     }).then(function () { return reading('now'); });
   });
 
+  // Move the page's clock to `second` of a minute; it runs on from there.
+  function setClockSecond(second) {
+    var RealDate = Date;
+    var offset = second * 1000 - RealDate.now() % 60000;
+    window.Date = class extends RealDate {
+      constructor() {
+        if (arguments.length) { super(...arguments); } else { super(RealDate.now() + offset); }
+      }
+      static now() { return RealDate.now() + offset; }
+    };
+  }
+
+  // A usage read busy for 30 s, then nothing answers: the two last good reads
+  // lie that far apart, in one clock minute or in two.
+  [['one', 5], ['two', 45]].forEach(function (row) {
+    d.scenario('stale-' + row[0] + '-minute-now', function () {
+      setClockSecond(row[1]);
+      return whenCurrent('now').then(function () {
+        faults.query = 'busy';
+        return d.sleep(30000);
+      }).then(allDown).then(function () { return d.sleep(500); })
+        .then(function () { return reading('now'); });
+    });
+
+    d.scenario('stale-' + row[0] + '-minute-accounts', function () {
+      setClockSecond(row[1]);
+      return cellsGreyed(false).then(function () {
+        faults.query = 'busy';
+        return d.sleep(30000);
+      }).then(allDown).then(function () { return d.sleep(500); })
+        .then(accountsSeen);
+    });
+  });
+
   // ---- a scope picked while the database is busy -------------------------
 
   function strip() {

@@ -70,13 +70,21 @@
   // ---- chrome: manual refresh ------------------------------------------
 
   // The Refresh button is an edge trigger sharing the poll loop's single
-  // gate: enabled only when the loop is live and idle (not terminal, not
+  // gate: open only when the loop is live and idle (not terminal, not
   // mid-round, not backing off), so a click can neither queue a refresh nor
-  // reset backoff.
+  // reset backoff, and when no usage read that an earlier click asked for is
+  // still out.
+  function isRefreshBlocked() {
+    return terminal || running || backingOff || queryCtrlIsClick;
+  }
+
+  // Marked by aria-disabled, never by `disabled`: a button that is disabled
+  // while it has the keyboard focus loses it, and the next Tab would start
+  // from the top of the page.
   function syncRefreshBtn() {
     var btn = el('refresh');
     if (!btn) { return; }
-    btn.disabled = terminal || running || backingOff;
+    btn.setAttribute('aria-disabled', isRefreshBlocked() ? 'true' : 'false');
   }
 
   function initRefresh() {

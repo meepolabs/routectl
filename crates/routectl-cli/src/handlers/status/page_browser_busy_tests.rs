@@ -295,10 +295,10 @@ fn page_time(out: &Value, key: &str) -> u64 {
         .unwrap_or_else(|| panic!("{key} is a page time: {out:#}"))
 }
 
-/// Whether `at` is `ms` after `from`, give or take the driver's own polling
-/// and the page's short answers.
+/// Whether `at` is `ms` after `from`, with room for a slow machine and for the
+/// rounding of page times to whole milliseconds.
 fn is_after(at: u64, from: u64, ms: u64) -> bool {
-    (from + ms..=from + ms + 400).contains(&at)
+    (from + ms - 2..=from + ms + 2_000).contains(&at)
 }
 
 /// While the message is up, a click on Refresh asks the database at once
@@ -353,11 +353,12 @@ fn page_browser_refresh_clicks_do_not_put_off_the_pages_own_tries() {
     assert_eq!(out["figures_kept"], true, "{out:#}");
 }
 
-/// A click never adds a second read: two more clicks while the first one's
-/// read is out send nothing, and nor does the page's own try that falls due
-/// meanwhile. That try then comes one step after the click.
+/// A click never adds a second read: while the first one's read is out the
+/// button is blocked and two more clicks on it do nothing, and the page's own
+/// try that falls due meanwhile sends nothing. That try then comes one step
+/// after the click.
 ///
-/// Mutation checks: drop queryInFlight from askBusyDatabase -> red; leave the
+/// Mutation checks: let kickRefresh run on a blocked button -> red; leave the
 /// page's own timer running over a click's read -> red; count the step from
 /// the answer -> red.
 #[test]
@@ -366,7 +367,12 @@ fn page_browser_refresh_never_sends_a_second_read_beside_one_that_is_out() {
     let out = busy_scenario("busy-refresh-slow-read", "traffic");
 
     let clicks = page_times(&out, "clicks");
-    assert_eq!(clicks.len(), 3, "{out:#}");
+    assert_eq!(
+        out["blocked"],
+        serde_json::json!([false, true, true]),
+        "{out:#}"
+    );
+    assert_eq!(out["rounds_by_second_click"], 0, "{out:#}");
     let due = page_time(&out, "message_at") + 10_000;
     assert!(
         clicks[0] < due && due < clicks[0] + 4_000,

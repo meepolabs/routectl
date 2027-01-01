@@ -32,6 +32,12 @@ has not verified the failure that matters most.
   armed retry alone, Refresh asks once and at once while the message is up
   without putting off the page's own tries, and the real route refusing reads
   while another holds the ledger).
+- **Who may ask the usage database, and when** (`dash_30_transport.js`,
+  `dash_40_render.js`, `dash_90_chrome.js`): `page_browser_reads_tests.rs` (a
+  system clock set back puts off no wait, a late answer for an earlier
+  provider, grouping or range changes nothing, a failing status request hides
+  the busy message once and a good one brings it back, and Refresh stays
+  dimmed and keeps the keyboard focus until the read it asked for has ended).
 - **The words while a read is out or failed** (`dash_40_render.js`,
   `dash_60_tab_overview.js`, `dash_base.css`): `page_browser_stale_tests.rs`
   (kept usage figures say `Stale` once, readably, in their own head; nothing on

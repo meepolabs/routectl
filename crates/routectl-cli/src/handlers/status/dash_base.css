@@ -500,7 +500,7 @@ body {
 }
 .refresh:hover { background: var(--hover); color: var(--fg); }
 .refresh:focus-visible { outline: 2px solid var(--accent); outline-offset: calc(-1 * var(--sp-half)); }
-.refresh:disabled { opacity: 0.45; cursor: default; }
+.refresh[aria-disabled="true"] { opacity: 0.45; cursor: default; }
 
 /* ---- the tabs row: six tabs, then the view controls ----
    One line at every width: the tabs on the left, the controls at the right

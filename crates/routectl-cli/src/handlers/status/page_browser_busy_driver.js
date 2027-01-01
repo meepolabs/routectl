@@ -258,9 +258,11 @@
 
   function refreshButton() { return document.getElementById('refresh'); }
 
+  function isRefreshBlocked() { return refreshButton().getAttribute('aria-disabled') === 'true'; }
+
   // Click Refresh as soon as it can be clicked; resolves to the click's time.
   function clickRefresh() {
-    return until('Refresh to be enabled', function () { return !refreshButton().disabled; })
+    return until('Refresh to be enabled', function () { return !isRefreshBlocked(); })
       .then(function () {
         refreshButton().click();
         return Date.now();
@@ -314,7 +316,7 @@
       }).then(function () {
         out.current_at = Date.now();
         out.card = shown().card;
-        return until('the round to land', function () { return !refreshButton().disabled; });
+        return until('the round to land', function () { return !isRefreshBlocked(); });
       }).then(function () {
         return d.sleep(500);
       }).then(function () {
@@ -350,18 +352,28 @@
   });
 
   // A click just before the page's own next try, whose read is still out when
-  // that try falls due, and two clicks more while it is.
+  // that try falls due, and two clicks more on the blocked button while it is.
   d.scenario('busy-refresh-slow-read', function () {
-    var out = { clicks: [] };
+    var out = { clicks: [], blocked: [] };
     var sent = 0;
-    function click() { return clickRefresh().then(function (at) { out.clicks.push(at); }); }
+    var roundsBefore = 0;
+    function click() {
+      out.blocked.push(isRefreshBlocked());
+      refreshButton().click();
+      out.clicks.push(Date.now());
+    }
     return busyUntilMessage('traffic', true, out).then(function () {
       busyDelayMs = 4000;
       sent = queries.length;
       return d.sleep(out.message_at + 8500 - Date.now());
+    }).then(function () {
+      return until('Refresh to be enabled', function () { return !isRefreshBlocked(); });
     }).then(click).then(function () {
       return d.sleep(500);
-    }).then(click).then(function () {
+    }).then(function () {
+      roundsBefore = rounds;
+      click();
+      out.rounds_by_second_click = rounds - roundsBefore;
       return d.sleep(1500);
     }).then(click).then(function () {
       out.answers_at_last_click = busyAnswers;
