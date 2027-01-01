@@ -152,7 +152,7 @@ impl OAuthStore {
     /// store has no readable record, so it reports `access_expired: false`.
     /// Once the process is stopping, a token that is due returns
     /// [`RefreshOutcome::HeldBack`] without a token call, unless a client
-    /// request asks.
+    /// request asks that the stop still waits for.
     ///
     /// A renewed login that is not saved yet is tried to be saved first, each
     /// time: a save makes no token call.
@@ -1067,7 +1067,8 @@ pub(super) enum RefreshFailure {
     /// The login was renewed, and its new token waits for the locked
     /// credentials file.
     WaitsToBeSaved,
-    /// No request needs the renewal, and the process is stopping.
+    /// The process is stopping, and no request that it still waits for needs
+    /// the renewal.
     HeldBack,
 }
 

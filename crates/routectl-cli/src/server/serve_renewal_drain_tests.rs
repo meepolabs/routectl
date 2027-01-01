@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use axum::extract::Path;
 use futures::stream::BoxStream;
 use routectl_auth::RefreshOutcome;
 use routectl_auth::oauth::testing::{ScriptedRefresh, ScriptedRefreshFlow, TokenEndpoint};
@@ -16,7 +17,7 @@ use routectl_router::{
 };
 use routectl_testkit::with_capture;
 use serde_json::{Value, json};
-use tokio::sync::Notify;
+use tokio::sync::{Barrier, Notify};
 
 use super::*;
 
@@ -25,15 +26,15 @@ const HOUR: u64 = 3600;
 /// Due for renewal, and still good for a request.
 const DUE: u64 = 240;
 
-/// Mints `minted` after this long.
+/// Gives this answer after this long.
 #[derive(Debug)]
-struct Endpoint(Duration);
+struct Endpoint(ScriptedRefresh, Duration);
 
 #[async_trait::async_trait]
 impl TokenEndpoint for Endpoint {
     async fn answer(&self, _: &str) -> ScriptedRefresh {
-        tokio::time::sleep(self.0).await;
-        ScriptedRefresh::Mint("minted".into())
+        tokio::time::sleep(self.1).await;
+        self.0.clone()
     }
 }
 
@@ -46,9 +47,14 @@ struct Rig {
 
 impl Rig {
     async fn new(call_secs: u64) -> Self {
+        Self::with(DUE, ScriptedRefresh::Mint("minted".into()), call_secs).await
+    }
+
+    /// The login has `left` seconds to go.
+    async fn with(left: u64, answer: ScriptedRefresh, call_secs: u64) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let creds = dir.path().join("credentials.json");
-        let expires_at = routectl_auth::oauth::unix_now() + DUE;
+        let expires_at = routectl_auth::oauth::unix_now() + left;
         let doc = json!({"schema_version": 1, "providers": {LOGIN: {
             "access_token": "stored", "refresh_token": "rt-stored", "token_type": "Bearer",
             "expires_at_unix": expires_at, "obtained_at_unix": expires_at - HOUR,
@@ -60,7 +66,7 @@ impl Rig {
             use std::os::unix::fs::PermissionsExt as _;
             std::fs::set_permissions(&creds, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
-        let endpoint = Arc::new(Endpoint(Duration::from_secs(call_secs)));
+        let endpoint = Arc::new(Endpoint(answer, Duration::from_secs(call_secs)));
         let flow = Arc::new(ScriptedRefreshFlow::answered_by(endpoint));
         let store = OAuthStore::open_with_scripted_refresh_for_tests(&creds, flow.clone())
             .await
@@ -88,26 +94,41 @@ impl Rig {
     /// The seconds from the signal to the end of the drain. A request that was
     /// open at the signal ends `open_for` seconds after it.
     async fn drain(&self, open_for: Option<u64>) -> u64 {
+        let open = open_for.map(|open_for| (open_for, false));
+        self.drain_requests(open.into_iter().collect()).await
+    }
+
+    /// [`Self::drain`] with every request of `open`: how long after the signal it
+    /// goes on, and whether it needs the stored login then.
+    async fn drain_requests(&self, open: Vec<(u64, bool)>) -> u64 {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let (signal, stopped) = tokio::sync::oneshot::channel::<tokio::time::Instant>();
-        let entered = Arc::new(Notify::new());
-        let has_entered = entered.clone();
-        let open = axum::routing::get(move || async move {
-            has_entered.notify_one();
-            tokio::time::sleep(Duration::from_secs(open_for.unwrap_or_default())).await;
+        let (signal, stopped) = tokio::sync::oneshot::channel::<()>();
+        let are_open = Arc::new(Barrier::new(open.len() + 1));
+        let (requests, has_entered) = (open.clone(), are_open.clone());
+        let login = SecretRef::parse(&format!("oauth://{LOGIN}")).unwrap();
+        let store = self.store.clone();
+        let now = routectl_auth::oauth::unix_now();
+        let walk = axum::routing::get(move |Path(number): Path<usize>| async move {
+            let (goes_on_after, needs_login) = requests[number];
+            has_entered.wait().await;
+            tokio::time::sleep(Duration::from_secs(goes_on_after)).await;
+            if needs_login {
+                store.set_cooldown_clock_for_tests(now + goes_on_after);
+                let _ = per_request(store.get(&login)).await;
+            }
         });
-        let app = AxumRouter::new().route("/", open);
+        let app = AxumRouter::new().route("/{number}", walk);
         let drain = serve_with_bounded_drain(listener, app, Some(&self.store), async {
             let _ = stopped.await;
         });
         let stop = async {
-            if open_for.is_some() {
-                tokio::spawn(reqwest::get(format!("http://{address}/")));
-                entered.notified().await;
+            for number in 0..open.len() {
+                tokio::spawn(reqwest::get(format!("http://{address}/{number}")));
             }
+            are_open.wait().await;
             let now = tokio::time::Instant::now();
-            signal.send(now).unwrap();
+            signal.send(()).unwrap();
             now
         };
         let (drained, started) = tokio::join!(drain, stop);
@@ -157,6 +178,69 @@ async fn a_stop_waits_for_a_renewal_that_its_client_left_within_the_deadline_of_
         }
         assert!(!format!("{events:?}").contains("rt-stored"), "{case}");
     }
+}
+
+/// Open requests that come to a login that is due during the stop, on an
+/// endpoint that takes `call` seconds. The process lives on after the deadline of
+/// the drain, and so do the requests it gave up.
+#[tokio::test(start_paused = true)]
+async fn an_open_request_starts_a_renewal_until_the_deadline_of_the_drain_and_none_after() {
+    const LATER_STEPS: Duration = Duration::from_secs(5);
+    const FAILS: ScriptedRefresh = ScriptedRefresh::Transient;
+    const REFUSES: ScriptedRefresh = ScriptedRefresh::RefreshExpired;
+    const END: u64 = DRAIN_DEADLINE.as_secs();
+    let mints = ScriptedRefresh::Mint("minted".into());
+    let mut mismatches = Vec::new();
+    for (needed_after, left, answer, call, expected) in [
+        (vec![END - 2], DUE, &mints, 1, (1, END - 1, "minted", 0)),
+        (vec![END - 1], DUE, &mints, 3, (1, END, "minted", 1)),
+        (vec![END - 1], DUE, &mints, 60, (1, END, "stored", 1)),
+        (vec![END + 1], DUE, &mints, 1, (0, END, "stored", 0)),
+        (vec![END + 1], 0, &mints, 1, (0, END, "stored", 0)),
+        (vec![END + 1], DUE, &FAILS, 0, (0, END, "stored", 0)),
+        (vec![END + 1], 0, &REFUSES, 0, (0, END, "stored", 0)),
+        (
+            vec![END + 1, END + 3],
+            DUE,
+            &mints,
+            60,
+            (0, END, "stored", 0),
+        ),
+        (vec![10, END + 1], DUE, &mints, 1, (1, END, "minted", 0)),
+        (vec![10, END + 1], DUE, &mints, 60, (1, END, "stored", 1)),
+        (vec![10, END + 1], DUE, &FAILS, 0, (1, END, "stored", 0)),
+        (vec![10, 17], 0, &FAILS, 0, (2, 17, "stored", 0)),
+    ] {
+        // Arrange
+        let case = format!("needed after {needed_after:?}, {left} s left, {answer:?} in {call} s");
+        let rig = Rig::with(left, answer.clone(), call).await;
+        let open = needed_after.iter().map(|after| (*after, true)).collect();
+
+        // Act
+        let stop = async {
+            let waited = rig.drain_requests(open).await;
+            tokio::time::sleep(LATER_STEPS).await;
+            waited
+        };
+        let (waited, events) = with_capture(Box::pin(stop)).await;
+
+        // Assert
+        let named = events.iter().filter(|event| {
+            event.message.starts_with("stopping while a stored login")
+                && event.field("logins") == Some(LOGIN)
+        });
+        let stored = rig.stored();
+        let found = (
+            rig.flow.post_count(),
+            waited,
+            stored.as_str(),
+            named.count(),
+        );
+        if found != expected {
+            mismatches.push(format!("{case}: {found:?}, expected {expected:?}"));
+        }
+    }
+    assert!(mismatches.is_empty(), "\n{}", mismatches.join("\n"));
 }
 
 #[tokio::test(start_paused = true)]

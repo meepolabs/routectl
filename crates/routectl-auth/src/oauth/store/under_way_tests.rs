@@ -3,6 +3,7 @@
 use std::sync::Barrier;
 use std::time::Duration;
 
+use routectl_core::Error;
 use routectl_testkit::with_capture;
 
 use super::*;
@@ -117,26 +118,36 @@ async fn a_stop_waits_for_the_call_that_began_before_it_and_the_check_starts_non
 }
 
 /// Whoever begins and whoever stops at the same moment agree on who was first:
-/// a renewal that begins is one the stop sees.
+/// a renewal that begins is one the stop sees. The same holds for a request and
+/// the moment at which the stop gives it up.
 #[test]
 fn a_renewal_that_begins_beside_the_stop_is_seen_by_it() {
-    for round in 0..5_000 {
+    type Look = fn(&UnderWay) -> bool;
+    let stop: Look = |under_way| {
+        under_way.0.send_modify(|state| state.is_stopping = true);
+        !under_way.0.borrow().seats.is_empty()
+    };
+    let give_up: Look = |under_way| !under_way.give_up_requests().is_empty();
+    let rounds = (0..5_000).flat_map(|round| [(round, false, stop), (round, true, give_up)]);
+    for (round, is_for_request, look) in rounds {
         let under_way = UnderWay::default();
+        if is_for_request {
+            under_way.0.send_modify(|state| state.is_stopping = true);
+        }
         let (start, looked) = (Barrier::new(2), Barrier::new(2));
         let (has_begun, is_seen) = std::thread::scope(|scope| {
             let check = scope.spawn(|| {
                 start.wait();
-                let running = under_way.begin(SEAT, false);
+                let running = under_way.begin(SEAT, is_for_request);
                 looked.wait();
                 running.is_some()
             });
             start.wait();
-            under_way.0.send_modify(|state| state.is_stopping = true);
-            let is_seen = !under_way.0.borrow().seats.is_empty();
+            let is_seen = look(&under_way);
             looked.wait();
             (check.join().unwrap(), is_seen)
         });
-        assert_eq!(has_begun, is_seen, "round {round}");
+        assert_eq!(has_begun, is_seen, "{round}, request: {is_for_request}");
     }
 }
 
@@ -194,13 +205,61 @@ async fn a_request_still_starts_a_renewal_during_the_stop_which_waits_for_it() {
 
     let (token, waited) = tokio::join!(rig.request(), async {
         rig.until_called(1).await;
-        assert_eq!(rig.store.renewals_under_way(), [SEAT]);
         rig.stop_waits().await
     });
 
     assert_eq!(token.as_deref(), Some("minted"));
     assert_eq!(rig.flow.post_count(), 1);
     assert_eq!(waited, CALL);
+}
+
+/// A request that the stop has given up gets the stored token while that can
+/// still be sent, and otherwise an error that may pass. Neither that nor a
+/// rejected token leaves a mark on the login.
+#[tokio::test(start_paused = true)]
+async fn a_request_given_up_by_the_stop_leaves_no_trace_of_a_failure() {
+    for (left, is_rejected) in [(DUE, false), (EXPIRED, false), (3600, true)] {
+        // Arrange
+        let case = format!("{left} s left, rejected: {is_rejected}");
+        let rig = Rig::new(left, false).await;
+        let before = std::fs::read(&rig.path).unwrap();
+        rig.store.begin_stop();
+        assert!(rig.store.give_up_requests().is_empty(), "{case}: premise");
+
+        // Act
+        let login = anthropic_ref();
+        let request = Box::pin(per_request(async {
+            let token = rig.store.get(&login).await;
+            if is_rejected {
+                rig.store.on_auth_failure(&login).await?;
+            }
+            token
+        }));
+        let (sent, events) = with_capture(request).await;
+
+        // Assert
+        match sent {
+            Ok(token) => assert_eq!((left, token.as_str()), (DUE, "stored"), "{case}"),
+            Err(Error::StoredLogin(_)) => assert_ne!(left, DUE, "{case}"),
+            Err(other) => panic!("{case}: {other:?}"),
+        }
+        assert_eq!(rig.flow.post_count(), 0, "{case}");
+        assert!(rig.store.renewal_failures().is_empty(), "{case}");
+        let pauses = rig.store.inner.refresh_cooldowns.lock().unwrap();
+        assert!(pauses.is_empty(), "{case}");
+        assert_eq!(std::fs::read(&rig.path).unwrap(), before, "{case}");
+        let warnings = events.iter().filter(|e| e.level <= tracing::Level::WARN);
+        assert_eq!(warnings.count(), 0, "{case}: {events:?}");
+    }
+}
+
+/// When the probe and the request ask.
+#[derive(Clone, Copy, PartialEq)]
+enum Asked {
+    WithoutAStop,
+    DuringTheStop,
+    /// The stop has given the open requests up.
+    AfterTheDeadline,
 }
 
 /// Where the probe finds the login.
@@ -226,7 +285,7 @@ async fn probe_and_request(
     before: Option<&ScriptedRefresh>,
     answer: &ScriptedRefresh,
     beside: Beside,
-    stops: bool,
+    asked: Asked,
 ) -> Found {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("creds.json");
@@ -253,8 +312,11 @@ async fn probe_and_request(
     if beside == Beside::RequestOnAFullDisk {
         write_fault::set(&path, Some(WriteFault::DiskFull));
     }
-    if stops {
+    if asked != Asked::WithoutAStop {
         store.begin_stop();
+    }
+    if asked == Asked::AfterTheDeadline {
+        let _ = store.give_up_requests();
     }
     let login = anthropic_ref();
     let (probe, request) = (
@@ -395,14 +457,22 @@ async fn a_login_counts_during_a_stop_as_it_did_before() {
     let mut mismatches = Vec::new();
     for (name, login, before, answer, beside, expected) in rows {
         let found = [
-            probe_and_request(login, before, answer, beside, false).await,
-            probe_and_request(login, before, answer, beside, true).await,
+            probe_and_request(login, before, answer, beside, Asked::WithoutAStop).await,
+            probe_and_request(login, before, answer, beside, Asked::DuringTheStop).await,
         ];
         if found != expected {
             mismatches.push(format!("{name}: {found:?}, expected {expected:?}"));
         }
         if found[1].1 > found[0].1 {
             mismatches.push(format!("{name}: a stop adds a token call: {found:?}"));
+        }
+        // A probe beside a request is told what that one's renewal brings.
+        if matches!(beside, Nothing | DamagedFile) {
+            let after = Asked::AfterTheDeadline;
+            let late = probe_and_request(login, before, answer, beside, after).await;
+            if (late.0, late.1) != (found[1].0, 0) {
+                mismatches.push(format!("{name}: after the deadline {late:?}"));
+            }
         }
     }
     assert!(mismatches.is_empty(), "\n{}", mismatches.join("\n"));
@@ -555,5 +625,5 @@ async fn a_renewal_that_panics_is_not_waited_for_any_more() {
 
     assert_eq!(token, None);
     assert_eq!(waited, CALL);
-    assert!(rig.store.renewals_under_way().is_empty());
+    assert!(rig.store.give_up_requests().is_empty());
 }

@@ -924,7 +924,8 @@ standalone release tags; their changes are folded into the 0.4.0 and
   because the background check renews logins too. The other steps of a stop follow after it. A new token can still be
   lost when its renewal takes longer than that, or when routectl is ended from outside before. The log
   names the logins whose renewal is running when the 20 seconds end. Once a stop has begun, only a request that is still
-  open starts a renewal. For Rust users, `RefreshOutcome` has a new variant, `HeldBack`.
+  open starts a renewal, and after the 20 seconds none does. For Rust users, `RefreshOutcome` has a new variant,
+  `HeldBack`.
 - **A locked credentials file no longer holds routectl up without end.** `routectl login` and `routectl logout` waited
   for as long as another routectl process kept `credentials.json` locked. They now give up after 5 seconds and say so,
   and a sign-in that could not be stored says that the login was not saved. A renewed token is not given up: it is

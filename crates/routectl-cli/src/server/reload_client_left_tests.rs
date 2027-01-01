@@ -105,7 +105,8 @@ struct Daemon {
     creds: PathBuf,
     oauth: Arc<routectl_auth::OAuthStore>,
     config: Arc<Config>,
-    _servers: (MockServer, AnswerGate),
+    upstream: MockServer,
+    gate: AnswerGate,
     _usage_dir: tempfile::TempDir,
     endpoint: Arc<HeldEndpoint>,
     base: String,
@@ -173,7 +174,8 @@ impl Daemon {
             creds,
             oauth,
             config,
-            _servers: (upstream, gate),
+            upstream,
+            gate,
             _usage_dir,
             endpoint,
             base,
@@ -183,11 +185,15 @@ impl Daemon {
     }
 
     fn message(&self, streamed: bool) -> reqwest::RequestBuilder {
+        self.message_to("solo", streamed)
+    }
+
+    fn message_to(&self, model: &str, streamed: bool) -> reqwest::RequestBuilder {
         reqwest::Client::new()
             .post(format!("{}/v1/messages", self.base))
             .header("anthropic-version", "2023-06-01")
             .json(&serde_json::json!({
-                "model": "solo",
+                "model": model,
                 "max_tokens": 16,
                 "stream": streamed,
                 "messages": [{"role": "user", "content": "hi"}]
@@ -574,4 +580,70 @@ fn a_stop_stores_the_token_renewed_for_a_client_that_waits_or_has_left() {
         assert_eq!(stop.stored_token, MINTED, "client left: {client_left}");
         assert_eq!(stop.recorded, 1, "client left: {client_left}");
     }
+}
+
+/// The upstream rejects the login of a request after the deadline of the drain.
+/// The request goes on to the other login of its pool, as after any failure that
+/// may pass.
+#[test]
+fn a_request_given_up_by_the_stop_goes_on_without_a_token_call() {
+    logged(
+        "a_request_given_up_by_the_stop_goes_on_without_a_token_call",
+        async |home, log| {
+            // Arrange
+            let mut daemon = Daemon::start(home, Renewal::AfterA401, Reply::Mints).await;
+            daemon.endpoint.let_go();
+            daemon.gate.hold_new_connections(true);
+            let request = daemon.message_to("pooled", false).send();
+            let client = tokio::spawn(async move {
+                let answer = request.await.expect("an answer");
+                (answer.status(), answer.text().await.expect("a body"))
+            });
+            tokio::time::timeout(Duration::from_secs(20), async {
+                let received = || daemon.upstream.received_requests();
+                while received().await.expect("recording on").is_empty() {
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+            })
+            .await
+            .expect("the request reaches the upstream");
+
+            // Act
+            daemon
+                .stop
+                .take()
+                .expect("not stopped")
+                .send(())
+                .expect("it runs");
+            let limit = crate::server::serve::DRAIN_DEADLINE * 3;
+            tokio::time::timeout(limit, async {
+                while !log().contains("graceful drain deadline elapsed") {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("the deadline of the drain");
+            daemon.gate.hold_new_connections(false);
+            daemon.gate.let_one_through();
+            let (status, body) = client.await.expect("the client");
+            (&mut daemon.serving).await.expect("the daemon ends");
+
+            // Assert
+            assert_eq!(daemon.endpoint.calls(), 0);
+            assert_eq!(daemon.stored_token(), REJECTED);
+            assert!(
+                status.is_success() && body.contains("\"ok\""),
+                "{status}: {body}"
+            );
+            let log = log();
+            for line in [
+                "stopping while a stored login",
+                "oauth_refresh_cooldown_entered",
+                "parking the seat",
+                "routectl login",
+            ] {
+                assert!(!log.contains(line), "{line}: {log}");
+            }
+        },
+    );
 }

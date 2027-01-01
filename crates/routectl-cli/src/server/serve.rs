@@ -914,7 +914,8 @@ pub(super) const DRAIN_DEADLINE: std::time::Duration = std::time::Duration::from
 /// the deadline watcher, so whichever finishes first wins -- a clean
 /// drain (serve returns) or the deadline elapsing (drain abandoned).
 /// A renewal of a stored login that is under way when the last request ends is
-/// waited for within the same deadline.
+/// waited for within the same deadline. At the deadline the open requests are
+/// given up, and from then on none of them starts one.
 /// `watch` (level-triggered) is used over `Notify` (edge-triggered) so
 /// the deadline watcher cannot miss the edge by subscribing late.
 ///
@@ -974,11 +975,11 @@ async fn serve_with_bounded_drain(
             result.map_err(|e| Error::Internal(format!("serve: {e}")))
         }
         () = drain_deadline_watcher(&mut signal_rx) => {
+            let under_way = logins.map(OAuthStore::give_up_requests).unwrap_or_default();
             tracing::warn!(
                 drain_deadline_secs = DRAIN_DEADLINE.as_secs(),
                 "graceful drain deadline elapsed; abandoning in-flight requests and stopping",
             );
-            let under_way = logins.map(OAuthStore::renewals_under_way).unwrap_or_default();
             if !under_way.is_empty() {
                 tracing::warn!(
                     logins = %sanitize_for_log(&under_way.join(", ")),
