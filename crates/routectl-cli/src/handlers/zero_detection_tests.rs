@@ -4,7 +4,7 @@
 //! upstream, with every request checked on each leg its lane compares. Any
 //! finding is either an intended routectl edit, which must be declared at
 //! the site that makes it, or a known loss listed in [`KNOWN_UNDECLARED`] by
-//! lane, leg and path with its reason.
+//! lane, leg, path and case with its reason.
 //!
 //! The Responses lane through Bedrock Mantle is walked with a real Mantle
 //! egress aimed at the mock.
@@ -48,13 +48,23 @@ const NICKNAME: &str = "m";
 pub(super) const PROVIDER: &str = "p";
 pub(super) const UPSTREAM: &str = "upstream";
 
-/// A finding the harness tolerates, keyed by lane, leg and the path the
-/// check names, with why it is not declared.
+/// A finding the harness tolerates in one case, keyed by lane, leg and the
+/// path the check names, with why it is not declared.
 struct KnownUndeclared {
     lane: &'static str,
     leg: Leg,
     path: &'static str,
+    case: &'static str,
     reason: &'static str,
+}
+
+impl KnownUndeclared {
+    fn matches(&self, seen: &Seen) -> bool {
+        self.lane == seen.lane
+            && self.leg == seen.leg
+            && self.path == seen.path
+            && self.case == seen.case
+    }
 }
 
 const CHAT: &str = "chat->openai-compat";
@@ -72,8 +82,9 @@ const KNOWN_UNDECLARED: &[KnownUndeclared] = &[KnownUndeclared {
     lane: RESPONSES,
     leg: Leg::Request,
     path: "/input",
-    reason: "undeclared routectl edit: the Responses egress sends a string input as a \
-                 one-message list without declaring the rewrite",
+    case: "responses/empty-text-input",
+    reason: "the Responses egress leaves out a message without content, so an empty text \
+             input goes out as an empty list and nothing of it is left to explain",
 }];
 
 /// The client dialect a case speaks.
@@ -1588,6 +1599,13 @@ fn responses_cases() -> Vec<Case> {
             "responses/string-input",
             Ingress::Responses,
             json!({"model": ALIAS, "input": "hi"}),
+            responses_stream(),
+            responses_provider,
+        ),
+        case(
+            "responses/empty-text-input",
+            Ingress::Responses,
+            json!({"model": ALIAS, "input": ""}),
             responses_stream(),
             responses_provider,
         ),
@@ -3381,9 +3399,7 @@ async fn settled_snapshot(swap: &Arc<arc_swap::ArcSwap<Router>>, legs: usize) ->
 }
 
 fn is_known(seen: &Seen) -> bool {
-    KNOWN_UNDECLARED
-        .iter()
-        .any(|k| k.lane == seen.lane && k.leg == seen.leg && k.path == seen.path)
+    KNOWN_UNDECLARED.iter().any(|k| k.matches(seen))
 }
 
 /// What one walk over `cases` saw: requests compared per (lane, leg), the
@@ -3473,10 +3489,7 @@ async fn every_walked_request_is_clean_or_a_listed_known_loss_on_both_legs() {
         println!("zero-detection finding {line}");
     }
     let seen = &walked.seen;
-    let matches = |k: &KnownUndeclared| {
-        seen.iter()
-            .any(|s| k.lane == s.lane && k.leg == s.leg && k.path == s.path)
-    };
+    let matches = |k: &KnownUndeclared| seen.iter().any(|s| k.matches(s));
     for k in KNOWN_UNDECLARED.iter().filter(|k| matches(k)) {
         println!(
             "zero-detection known {} {} {}: {}",

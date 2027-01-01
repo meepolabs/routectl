@@ -208,7 +208,7 @@ impl Kinds {
 struct Register<'e> {
     concrete: HashMap<&'e str, Kinds>,
     wildcards: [Vec<&'e DeclaredEdit>; MAX_WIRE_PATH_DEPTH + 1],
-    scalar_concrete: HashSet<&'e str>,
+    scalar_concrete: HashMap<&'e str, Vec<&'e DeclaredEdit>>,
     /// The arrays an Add names an element of by index, wildcards excluded.
     extended_arrays: HashSet<&'e str>,
     /// Per array, where the Relocates that name one of its elements by index
@@ -258,7 +258,7 @@ impl<'e> Register<'e> {
     fn index_scalar_rewrite(&mut self, edit: &'e DeclaredEdit) {
         let pattern = edit.path();
         if is_concrete_pattern(pattern) {
-            self.scalar_concrete.insert(pattern);
+            self.scalar_concrete.entry(pattern).or_default().push(edit);
         } else if let Some(bucket) = self.scalar_wildcards.get_mut(pattern_depth(pattern)) {
             bucket.push(edit);
         }
@@ -431,10 +431,15 @@ impl<'v, 'e> Walker<'v, 'e> {
         Some(kinds)
     }
 
-    /// True when a scalar-only rewrite names `path`. The lookup and each
-    /// wildcard pattern tried are charged; `None` once the budget is
-    /// exhausted.
-    fn scalar_rewrite_declared(&mut self, path: &WirePath) -> Option<bool> {
+    /// True when a scalar-only rewrite names `path` and allows the scalar
+    /// `input` there to be sent as `output`. The lookup and each wildcard
+    /// pattern tried are charged; `None` once the budget is exhausted.
+    fn scalar_rewrite_declared(
+        &mut self,
+        input: &Value,
+        output: &Value,
+        path: &WirePath,
+    ) -> Option<bool> {
         if !self.register.has_scalar_rewrites() {
             return Some(false);
         }
@@ -448,7 +453,8 @@ impl<'v, 'e> Walker<'v, 'e> {
         {
             self.probes += 1;
         }
-        if self.register.scalar_concrete.contains(path.as_str()) {
+        let concrete = self.register.scalar_concrete.get(path.as_str());
+        if concrete.is_some_and(|edits| edits.iter().any(|edit| edit.allows(input, output))) {
             return Some(true);
         }
         let Some(bucket) = self.register.scalar_wildcards.get(path.depth()) else {
@@ -464,7 +470,7 @@ impl<'v, 'e> Walker<'v, 'e> {
             {
                 self.probes += 1;
             }
-            if pattern_matches(edit.path(), path) {
+            if pattern_matches(edit.path(), path) && edit.allows(input, output) {
                 return Some(true);
             }
         }
@@ -558,7 +564,8 @@ impl<'v, 'e> Walker<'v, 'e> {
                     return;
                 }
                 let scalar_input = !matches!(input, Value::Array(_) | Value::Object(_));
-                if scalar_input && self.scalar_rewrite_declared(path) != Some(false) {
+                if scalar_input && self.scalar_rewrite_declared(input, output, path) != Some(false)
+                {
                     return;
                 }
                 if let Value::Array(added) = output

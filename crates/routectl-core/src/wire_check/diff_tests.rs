@@ -228,6 +228,69 @@ fn scalar_rewrite_matches_only_its_own_path() {
 }
 
 #[test]
+fn a_text_declared_as_a_user_message_is_explained_only_in_that_form() {
+    let message = |text: &str| {
+        json!([{"type": "message", "role": "user",
+                "content": [{"type": "input_text", "text": text}]}])
+    };
+    let changed = |path: &str| vec![finding(path, PathClass::Changed)];
+    let body = |value: Value| json!({"input": value});
+    let rows = [
+        (
+            "its message",
+            "/input",
+            body(json!("a")),
+            body(message("a")),
+            vec![],
+        ),
+        (
+            "other text",
+            "/input",
+            body(json!("a")),
+            body(message("b")),
+            changed("/input"),
+        ),
+        (
+            "another scalar",
+            "/input",
+            body(json!("a")),
+            body(json!("b")),
+            changed("/input"),
+        ),
+        (
+            "null client value",
+            "/input",
+            body(json!(null)),
+            body(message("a")),
+            changed("/input"),
+        ),
+        (
+            "lost",
+            "/input",
+            body(json!("a")),
+            json!({}),
+            vec![finding("/input", PathClass::Missing)],
+        ),
+        (
+            "by pattern",
+            "/input/*",
+            body(json!(["a", "b"])),
+            body(json!([message("a"), message("c")])),
+            changed("/input/1"),
+        ),
+    ];
+
+    for (name, pattern, input, output, expected) in rows {
+        let declared = DeclaredEdit::text_to_user_message(EditSite::Cloak, pattern)
+            .unwrap_or_else(|e| panic!("row {name}: {e}"));
+
+        let outcome = fidelity(&input, &output, &[declared]);
+
+        assert_eq!(outcome.findings, expected, "row {name}");
+    }
+}
+
+#[test]
 fn scalar_rewrite_lookup_is_charged_to_the_node_budget() {
     let input = json!({"system": "a"});
     let output = json!({"system": "b"});

@@ -82,7 +82,7 @@ def responses_input(text: str) -> list:
 def request_body(cell: str, plants_on: bool) -> tuple[str, dict]:
     _, _, route, _ = CELLS[cell]
     if cell == "request-leg-plant":
-        return route, {"model": "planted", "input": "hi" if plants_on else responses_input("hi")}
+        return route, {"model": "planted", "input": "" if plants_on else responses_input("hi")}
     return route, {"model": "planted", "messages": [{"role": "user", "content": "hi"}]}
 
 

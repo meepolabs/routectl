@@ -143,6 +143,9 @@ mod stream_tool_identity_tests;
 #[path = "system_turn_placement_e2e_tests.rs"]
 mod system_turn_placement_e2e_tests;
 #[cfg(test)]
+#[path = "text_input_wire_e2e_tests.rs"]
+mod text_input_wire_e2e_tests;
+#[cfg(test)]
 #[path = "thinking_off_e2e_tests.rs"]
 mod thinking_off_e2e_tests;
 #[cfg(test)]

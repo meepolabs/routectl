@@ -511,7 +511,10 @@ fn build_messages(input: Value) -> ParsedInput {
             additional_tools: Vec::new(),
             origins: InputOrigins::default(),
             item_members: ResponsesInputItemMembers::default(),
-            item_edits: Vec::new(),
+            item_edits: text_input_edit()
+                .into_iter()
+                .map(|edit| (0, edit))
+                .collect(),
             item_order: ItemOrder::default(),
             thinking_left_out: false,
         },
@@ -641,6 +644,13 @@ fn build_messages_from_items(items: Vec<Value>) -> ParsedInput {
         item_order,
         thinking_left_out,
     }
+}
+
+/// The edit the Responses egress makes to an `input` sent as plain text: it is
+/// written as a list of one user message. An empty text is left out whole,
+/// which stays visible.
+fn text_input_edit() -> Option<DeclaredEdit> {
+    DeclaredEdit::text_to_user_message(EditSite::ResponsesItemNormalize, "/input").ok()
 }
 
 /// The edits the Responses egress makes to the client's item at `index` when

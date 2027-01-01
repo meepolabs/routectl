@@ -6,9 +6,9 @@
 # each driven by a curl stub through scripts/capture_driver.sh against the
 # REAL routectl binary:
 #
-#   request-leg-plant   a Responses request whose `input` is a bare string,
-#                       which the responses->openai-responses egress
-#                       rewrites into a message list without declaring it
+#   request-leg-plant   a Responses request whose `input` is an empty string,
+#                       which the responses->openai-responses egress sends
+#                       as an empty list without declaring it
 #   clean-control       a plain chat completion: no finding, nonzero checks
 #
 # The plant is an entry of KNOWN_UNDECLARED in

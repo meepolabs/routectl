@@ -352,6 +352,19 @@ fn scalar_rewrite_constructor_refuses_a_pattern_that_cannot_match() {
 }
 
 #[test]
+fn a_text_to_user_message_is_a_scalar_only_rewrite_of_its_own() {
+    let edit = DeclaredEdit::text_to_user_message(EditSite::Cloak, "/input")
+        .unwrap_or_else(|e| panic!("refused: {e}"));
+
+    assert_eq!((edit.kind(), edit.path()), (EditKind::Rewrite, "/input"));
+    assert!(edit.is_scalar_only());
+    assert_ne!(
+        Ok(edit),
+        DeclaredEdit::scalar_rewrite(EditSite::Cloak, "/input")
+    );
+}
+
+#[test]
 fn a_move_within_an_array_is_a_relocate_of_the_element_it_starts_from() {
     let edit = DeclaredEdit::relocate_element(EditSite::Cloak, "/tools", 3, 1)
         .unwrap_or_else(|e| panic!("refused: {e}"));

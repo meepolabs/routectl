@@ -748,15 +748,17 @@ fn input_items_declare_their_normalization_at_client_indices() {
 }
 
 #[test]
-fn a_string_input_declares_no_item_normalization() {
+fn a_string_input_declares_only_its_rewrite_into_one_user_message() {
+    use routectl_core::wire_check::{DeclaredEdit, EditSite};
+    let rewrite = DeclaredEdit::text_to_user_message(EditSite::ResponsesItemNormalize, "/input");
+
     // Act
     let req = parse(json!({"model": "m", "input": "hi"}));
 
     // Assert
-    assert!(
-        req.routectl_internal.declared_edits.is_empty(),
-        "{:?}",
-        req.routectl_internal.declared_edits
+    assert_eq!(
+        req.routectl_internal.declared_edits,
+        [rewrite.expect("a matchable path")]
     );
 }
 

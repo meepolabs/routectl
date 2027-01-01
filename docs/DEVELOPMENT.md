@@ -1159,7 +1159,7 @@ checked):
 
 | Cell | Lane | Plant | Expected finding |
 |---|---|---|---|
-| `request-leg-plant` | `responses->openai-responses` | the Responses request sends `input` as a bare string | `request` leg, `/input` (`changed`) |
+| `request-leg-plant` | `responses->openai-responses` | the Responses request sends `input` as an empty string, which goes out as an empty list | `request` leg, `/input` (`changed`) |
 | `clean-control` | `chat->openai-compat` | none (plain completion) | `loss_findings: []`, nonzero `checks` |
 
 The plant is a known undeclared loss (`KNOWN_UNDECLARED` in

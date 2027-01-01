@@ -3,6 +3,8 @@
 
 use std::borrow::Cow;
 
+use serde_json::Value;
+
 use super::path::{KeyScope, MAX_WIRE_PATH_DEPTH, MAX_WIRE_PATH_LEN, WILDCARD_SEGMENT, WirePath};
 
 /// Patterns that would exempt a whole container from detection. A transform
@@ -376,6 +378,9 @@ pub struct DeclaredEdit {
     path: Cow<'static, str>,
     kind: EditKind,
     scalar_only: bool,
+    /// What a scalar-only rewrite's value must have become, when one form is
+    /// named: the client's text as one user message.
+    user_message_only: bool,
     destination: Option<usize>,
 }
 
@@ -397,6 +402,7 @@ impl DeclaredEdit {
             path,
             kind,
             scalar_only: false,
+            user_message_only: false,
             destination: None,
         })
     }
@@ -418,7 +424,21 @@ impl DeclaredEdit {
             path,
             kind: EditKind::Rewrite,
             scalar_only: true,
+            user_message_only: false,
             destination: None,
+        })
+    }
+
+    /// Declare a [`Self::scalar_rewrite`] of a Responses text into a list of
+    /// one user message that holds this text and nothing else. A value sent in
+    /// any other form is still reported.
+    pub fn text_to_user_message(
+        site: EditSite,
+        path: impl Into<Cow<'static, str>>,
+    ) -> Result<Self, EditPatternError> {
+        Ok(Self {
+            user_message_only: true,
+            ..Self::scalar_rewrite(site, path)?
         })
     }
 
@@ -458,9 +478,16 @@ impl DeclaredEdit {
         self.kind
     }
 
-    /// True for a [`Self::scalar_rewrite`] declaration.
+    /// True for a [`Self::scalar_rewrite`] or [`Self::text_to_user_message`]
+    /// declaration.
     pub const fn is_scalar_only(&self) -> bool {
         self.scalar_only
+    }
+
+    /// True when a scalar-only rewrite allows the scalar `input` to be sent as
+    /// `output`.
+    pub(super) fn allows(&self, input: &Value, output: &Value) -> bool {
+        !self.user_message_only || is_user_message_of(input, output)
     }
 
     /// The index a [`Self::relocate_element`] declaration moves its element to.
@@ -476,6 +503,24 @@ impl DeclaredEdit {
     pub fn matches(&self, path: &WirePath) -> bool {
         pattern_matches(&self.path, path)
     }
+}
+
+/// Whether `sent` is a Responses input list of exactly one user message whose
+/// only content is `text`.
+fn is_user_message_of(text: &Value, sent: &Value) -> bool {
+    let Some([Value::Object(item)]) = sent.as_array().map(Vec::as_slice) else {
+        return false;
+    };
+    let content = item.get("content").and_then(Value::as_array);
+    let Some([Value::Object(part)]) = content.map(Vec::as_slice) else {
+        return false;
+    };
+    item.len() == 3
+        && item.get("type").is_some_and(|kind| kind == "message")
+        && item.get("role").is_some_and(|role| role == "user")
+        && part.len() == 2
+        && part.get("type").is_some_and(|kind| kind == "input_text")
+        && part.get("text") == Some(text)
 }
 
 /// [`DeclaredEdit::matches`] over a bare pattern.
