@@ -120,21 +120,45 @@ pub fn scrub_upstream_text(s: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// Every span to redact, in order, overlapping spans merged. Every rule
-/// probes every byte up to and including the start of each span found: a
+/// Every span to redact, in order, overlapping spans merged. A text holding a
+/// surrogate pair that is a blank is also read with the pair as no blank, and
+/// what either reading finds is redacted.
+fn redaction_spans(bytes: &[u8]) -> Vec<Range<usize>> {
+    let (mut found, blank_pairs) = probe_spans(bytes);
+    if !blank_pairs.is_empty() {
+        let mut unpaired = bytes.to_vec();
+        for at in blank_pairs {
+            unpaired[at..at + LONE_SURROGATES.len()].copy_from_slice(LONE_SURROGATES);
+        }
+        found.extend(probe_spans(&unpaired).0);
+    }
+    merge_overlapping(found)
+}
+
+/// Two escapes as long as a surrogate pair, neither of them a blank.
+const LONE_SURROGATES: &[u8] = br"\ud800\ud800";
+
+/// The spans one reading of `bytes` finds, in no order, and where each
+/// surrogate pair that is a blank starts, those inside a span included. Every
+/// rule probes every byte up to and including the start of each span found: a
 /// span that starts past its probe position (a value after its key, digits
 /// after `account`) waits in `ahead` while the bytes before it are probed,
 /// so a credential-shaped key is still matched, and its first byte is
 /// probed too, so a credential filling a value is matched to its own end.
 /// The rest of a span is probed only when the span is [`Span::probed`].
-fn redaction_spans(bytes: &[u8]) -> Vec<Range<usize>> {
+/// A long user part ([`long_userinfo_at`]) is only added to what is found: it
+/// never moves the probe position or raises a fence, so every other rule
+/// matches as if it were not there.
+fn probe_spans(bytes: &[u8]) -> (Vec<Range<usize>>, Vec<usize>) {
     let mut found = Vec::new();
+    let mut blank_pairs = Vec::new();
     let mut ahead: BinaryHeap<Reverse<Span>> = BinaryHeap::new();
     let mut runs = RunCaches::default();
     let mut fence = Fence::default();
     let mut at = 0;
     while at < bytes.len() {
         let mut next = at + 1;
+        found.extend(long_userinfo_at(bytes, at, &mut runs.address));
         fence.lift_before(at);
         while let Some(&Reverse(span)) = ahead.peek()
             && span.start <= at
@@ -154,19 +178,21 @@ fn redaction_spans(bytes: &[u8]) -> Vec<Range<usize>> {
                 found.push(span.range());
             }
         }
+        blank_pairs.extend((at..next).filter(|&at| {
+            bytes[at] == b'\\' && escaped_blank_len(bytes, at) == LONE_SURROGATES.len()
+        }));
         at = next;
     }
     found.extend(ahead.into_iter().map(|Reverse(span)| span.range()));
-    merge_overlapping(found)
+    (found, blank_pairs)
 }
 
 /// A span to redact and whether its inside is probed. A span is probed when
 /// its end is a delimiter in free text that another credential may run
-/// across, as the `@` after a password holding a `?` or `#` is. A span ending
-/// at a quote, at the `@` closing any other userinfo, at the end of a vendor
-/// credential's own alphabet, or after a fixed digit count is skipped: no
-/// other rule's alphabet runs across those ends, and skipping keeps a long or
-/// repeated match linear.
+/// across. A span ending at a quote, at the `@` closing userinfo, at the end
+/// of a vendor credential's own alphabet, or after a fixed digit count is
+/// skipped: no other rule's alphabet runs across those ends, and skipping
+/// keeps a long or repeated match linear.
 ///
 /// A probed span whose own shape ends it (an ARN, a session-token value, a
 /// bearer token) also fences what is found inside it: a rule that takes a
@@ -489,7 +515,7 @@ fn match_at(bytes: &[u8], at: usize, runs: &mut RunCaches) -> [Option<Span>; 7] 
         token_at(bytes, at).map(Span::skipped),
         session_token_span_at(bytes, at, &mut runs.session_token)
             .map(|range| Span::probed(range).fencing().fenced()),
-        userinfo_at(bytes, at, &mut runs.address),
+        userinfo_at(bytes, at).map(Span::skipped),
         bearer_token_at(bytes, at).map(|range| Span::probed(range).fencing().fenced()),
         credential_key_value_at(bytes, at, &mut runs.form_value, &mut runs.authority)
             .map(Span::fenced),
@@ -842,19 +868,28 @@ fn after_optional_quote(bytes: &[u8], at: usize) -> usize {
 
 /// The userinfo after a `://` (or JSON-escaped `:\/\/`) at `at`:
 /// everything after the slashes up to the LAST `@` before the authority
-/// ends, or before the address ends when a `?` or `#` may stand in the
-/// password. The span is the userinfo alone.
-fn userinfo_at(bytes: &[u8], at: usize, address: &mut AddressRun) -> Option<Span> {
+/// ends. The span is the userinfo alone.
+fn userinfo_at(bytes: &[u8], at: usize) -> Option<Range<usize>> {
     let start = after_url_slashes(bytes, at)?;
-    let authority = &bytes[start..start + run_len(bytes, start, |b| !ends_authority(b))];
-    if let Some(colon) = authority.iter().position(|&b| b == b':')
-        && let Some((mark, last_at)) = address.mark_and_at_from(bytes, start)
-        && mark > start + colon
-    {
-        return Some(Span::probed(start..last_at));
-    }
-    let last_at = authority.iter().rposition(|&b| b == b'@')?;
-    (last_at > 0).then_some(Span::skipped(start..start + last_at))
+    let last_at = authority_from(bytes, start)
+        .iter()
+        .rposition(|&b| b == b'@')?;
+    (last_at > 0).then_some(start..start + last_at)
+}
+
+/// The userinfo after the slashes at `at` when a `?` or `#` may stand in its
+/// password: everything up to the last `@` of the address.
+fn long_userinfo_at(bytes: &[u8], at: usize, address: &mut AddressRun) -> Option<Range<usize>> {
+    let start = after_url_slashes(bytes, at)?;
+    let colon = authority_from(bytes, start)
+        .iter()
+        .position(|&b| b == b':')?;
+    let (mark, last_at) = address.mark_and_at_from(bytes, start)?;
+    (mark > start + colon).then_some(start..last_at)
+}
+
+fn authority_from(bytes: &[u8], start: usize) -> &[u8] {
+    &bytes[start..start + run_len(bytes, start, |b| !ends_authority(b))]
 }
 
 /// Past a `://` (or JSON-escaped `:\/\/`) at `at`.

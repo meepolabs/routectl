@@ -750,6 +750,20 @@ fn assert_id_shown(name: &str, id: &str, shown: &str) {
     }
 }
 
+/// Ids that hold a credential with a known prefix, assembled at runtime, and
+/// what is shown of them in both settings.
+fn credential_request_ids() -> [(&'static str, String, &'static str); 2] {
+    let key = format!("sk-proj-{}", "a1".repeat(12));
+    [
+        ("credential alone", key.clone(), "[redacted]"),
+        (
+            "credential after a prefix",
+            format!("req:{key}"),
+            "req:[redacted]",
+        ),
+    ]
+}
+
 #[test]
 fn debug_shows_a_wordy_request_id_as_its_length_with_prompt_redaction_on() {
     routectl_testkit::child_process::in_child(
@@ -762,6 +776,9 @@ fn debug_shows_a_wordy_request_id_as_its_length_with_prompt_redaction_on() {
             }
             for (name, id) in wordy_request_ids() {
                 assert_id_shown(name, &id, &format!("<redacted len={}>", id.len()));
+            }
+            for (name, id, shown) in credential_request_ids() {
+                assert_id_shown(name, &id, shown);
             }
         },
     );
@@ -779,6 +796,9 @@ fn debug_shows_every_request_id_as_sent_with_prompt_redaction_off() {
             }
             for (name, id) in wordy_request_ids() {
                 assert_id_shown(name, &id, &id);
+            }
+            for (name, id, shown) in credential_request_ids() {
+                assert_id_shown(name, &id, shown);
             }
         },
     );

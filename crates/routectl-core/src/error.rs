@@ -5,7 +5,6 @@
 //! boundary maps each variant to a status and a client-safe body while
 //! keeping operator detail in logs.
 
-use std::borrow::Cow;
 use std::fmt;
 
 use thiserror::Error;
@@ -483,10 +482,12 @@ impl UpstreamExtras {
         self.0.as_ref()?.request_id.as_deref()
     }
 
-    /// The request id as a log line shows it; see
+    /// The request id as a log line shows it: through
+    /// [`crate::scrub_upstream_text`], then
     /// [`crate::upstream_label_for_log`].
-    fn request_id_for_log(&self) -> Option<Cow<'_, str>> {
-        self.request_id().map(crate::upstream_label_for_log)
+    fn request_id_for_log(&self) -> Option<String> {
+        let id = scrub_upstream_text(self.request_id()?);
+        Some(crate::upstream_label_for_log(&id).into_owned())
     }
 
     /// The parsed body; see [`Error::parsed_body`].

@@ -591,7 +591,8 @@ matches shapes, so upstream text still keeps a secret under a query
 parameter or key whose name is not credential-like (`?sig=...`), an
 opaque secret with no known vendor prefix, a bearer token shorter than
 6 characters (or under 20 with no digit), a URL password that holds a
-`/` with no `?` or `#`, or a tab or line break, a 12-digit account id not
+`/` with no `?` or `#`, or whitespace, a control character, `"`,
+`<` or `>`, a 12-digit account id not
 written after the word `account`, and an IAM action field holding an
 alphanumeric string that starts with an upper-case letter and matches
 no known credential shape.
@@ -618,11 +619,12 @@ credentials keyed on their prefix (`sk-proj-`, `AKIA`, and so on), URL
 userinfo (`https://user:pass@host`), the token after `Bearer `, and the
 value of a credential-named key (`'authorization_token': '...'`) render
 as `[redacted]`. A password may hold a `?` or `#`, so an address with a
-`:` in its host part and an `@` after a `?` or `#` is hidden up to its last
+`:` in its host part and an `@` after a `?` or `#`, with no whitespace,
+control character, `"`, `<` or `>` before it, is hidden up to its last
 `@`, one with a port (`https://host:8080/path?mail=a@b`) included. This
 covers every rendering of a core error (`%err` and `?err` fields,
 including the router's `chain exhausted`, retry and fallback lines: the
-`Upstream` body and the free text of `Streaming`, `Auth` and
+`Upstream` body and request id and the free text of `Streaming`, `Auth` and
 `NormalizeResponse`; a `?err` field shows the
 [reason a reply was refused](#why-a-reply-was-refused) in place of such text), the DEBUG `upstream error body` line,
 and the opt-in TRACE `upstream success body` and `upstream response

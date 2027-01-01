@@ -573,8 +573,9 @@ thread_local! {
     pub(super) static ADDRESS_RUNS_MEASURED: Cell<usize> = const { Cell::new(0) };
 }
 
-/// Every address of an unbroken run reads the one measurement of that run,
-/// which keeps the scan linear in the number of addresses.
+/// Every address of an unbroken run reads the one measurement each reading of
+/// the text makes of that run, which keeps the scan linear in the number of
+/// addresses.
 #[test]
 fn an_unbroken_run_of_addresses_is_measured_once() {
     const ADDRESSES: usize = 50;
@@ -592,11 +593,60 @@ fn an_unbroken_run_of_addresses_is_measured_once() {
             1,
         ),
         ("no question mark", no_mark.clone(), no_mark, 1),
+        (
+            "surrogate pair in the run, read twice",
+            format!(r"{run}\udb40\udc20@h"),
+            "://[redacted]@h".to_owned(),
+            2,
+        ),
     ];
     for (name, text, expected, measured) in &rows {
         ADDRESS_RUNS_MEASURED.set(0);
         assert_eq!(scrub_upstream_text(text), *expected, "{name}");
         assert_eq!(ADDRESS_RUNS_MEASURED.get(), *measured, "{name}: measured");
+    }
+}
+
+/// What stands inside a long user part changes nothing about the text after
+/// it: one row per kind of name after an ARN, one per other kind of span
+/// inside, and one where a quoted value opens inside.
+#[test]
+fn a_long_user_part_keeps_the_redactions_of_the_text_after_it() {
+    let run = "A".repeat(20);
+    let rows = [
+        (
+            "arn, then a quoted key value",
+            r#"https://u:arn:aws:x@h?a@b&token="secret value""#.to_owned(),
+            r#"https://[redacted]@b&token="[redacted]""#,
+        ),
+        (
+            "arn, then a bearer token",
+            "https://u:arn:aws:x@h?a@b&bearer abc123def".to_owned(),
+            "https://[redacted]@b&bearer [redacted]",
+        ),
+        (
+            "arn, then a session token",
+            format!("https://u:arn:aws:x@h?a@b&x-amz-security-token: {run}"),
+            "https://[redacted]@b&x-amz-security-token: [redacted]",
+        ),
+        (
+            "session token, then a quoted key value",
+            format!(r#"https://u:x-amz-security-token={run}@h?a@b&token="secret value""#),
+            r#"https://[redacted]@b&token="[redacted]""#,
+        ),
+        (
+            "bearer token, then a quoted key value",
+            "https://u:bearer\u{a0}abc123def@h?a@b&token=\"secret value\"".to_owned(),
+            r#"https://[redacted]@b&token="[redacted]""#,
+        ),
+        (
+            "quoted value closing in the next address",
+            "https://u:token='x@h?a@b https://p:q'r@host".to_owned(),
+            "https://[redacted]@b https://[redacted]@host",
+        ),
+    ];
+    for (name, input, expected) in &rows {
+        assert_eq!(scrub_upstream_text(input), *expected, "{name}");
     }
 }
 
@@ -1572,6 +1622,43 @@ fn a_surrogate_pair_is_a_blank_only_when_it_names_a_hidden_character() {
             format!("account{escape} {} is suspended", shown(id)),
             "{name}: account id"
         );
+    }
+}
+
+/// A pair that is a blank adds redactions and takes none away: one row per
+/// rule that reads a blank before its value.
+#[test]
+fn a_blank_surrogate_pair_keeps_the_redactions_of_the_text_after_it() {
+    let run = "A".repeat(20);
+    let rows = [
+        (
+            "bearer token ending in a key",
+            r#"Bearer\udb40\udc20abc123deftoken="secret value""#.to_owned(),
+            r#"Bearer\udb40\udc20[redacted]"[redacted]""#,
+        ),
+        (
+            "session token ending in a key",
+            format!(r#"x-amz-security-token:\udb40\udc20{run}/token="secret value""#),
+            r#"x-amz-security-token:\udb40\udc20[redacted]"[redacted]""#,
+        ),
+        (
+            "arn ending in the bearer name",
+            r#"arn:aws:s3:::b/bearer\udb40\udc20abc123def" token="secret value""#.to_owned(),
+            r#"[redacted]" token="[redacted]""#,
+        ),
+        (
+            "quoted value holding a bearer token with a pair of its own",
+            r"password\udb40\udc20='Bearer\udb40\udc20abc123deftoken='secret value'".to_owned(),
+            r"password\udb40\udc20='[redacted]'[redacted]'",
+        ),
+        (
+            "quoted value holding another key",
+            r#"password\udb40\udc20='a token="b' c""#.to_owned(),
+            r#"password\udb40\udc20='[redacted]""#,
+        ),
+    ];
+    for (name, input, expected) in &rows {
+        assert_eq!(scrub_upstream_text(input), *expected, "{name}");
     }
 }
 
