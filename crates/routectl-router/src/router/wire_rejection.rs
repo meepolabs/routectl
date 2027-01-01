@@ -66,14 +66,15 @@ pub struct PendingWireRejection {
     /// How many repair records the request held when the rejection
     /// arrived; a repair answering it can only be recorded after.
     repairs_before: usize,
-    /// Whether the rejection was answered by leaving out beta flags, tools or
-    /// an effort of "none" and an attempt without them succeeded.
+    /// Whether the rejection was answered by leaving out beta flags, tools, an
+    /// effort of "none" or Converse's search result block and an attempt without
+    /// them succeeded.
     repaired_by_leaving_out: bool,
 }
 
 /// Mark the rejection at `position` among `meta`'s pending rejections as
-/// answered by leaving out beta flags, tools or an effort of "none", in an
-/// attempt that succeeded.
+/// answered by leaving out beta flags, tools, an effort of "none" or Converse's
+/// search result block, in an attempt that succeeded.
 pub(super) fn note_repaired_by_leaving_out(meta: &mut DispatchMeta, position: usize) {
     if let Some(pending) = meta.wire_rejections.get_mut(position) {
         pending.repaired_by_leaving_out = true;
@@ -221,10 +222,11 @@ impl Router {
     /// repair record is final.
     ///
     /// A rejection a revert answered takes the outcome of that revert. One
-    /// answered by leaving out beta flags or tools, in an attempt that
-    /// succeeded, is lossy: the request served lacked something the client
-    /// sent. Every other, a declined revert and a failed retry included,
-    /// takes what field repair made of it.
+    /// answered by leaving out a part ([`note_repaired_by_leaving_out`]), in an
+    /// attempt that succeeded, is lossy: the request served lacked something the
+    /// client sent, or sent its search results as data, which cannot be cited.
+    /// Every other, a declined revert and a failed retry included, takes what
+    /// field repair made of it.
     pub(super) fn emit_wire_rejections(&self, meta: &DispatchMeta) {
         for (position, pending) in meta.wire_rejections.iter().enumerate() {
             let outcome = revert_outcome(position, &meta.wire_reverts)

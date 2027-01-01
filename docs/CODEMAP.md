@@ -128,7 +128,9 @@ license.
   `EditKind`) with the blanket-container refusal, RFC 6901 segment
   validation and one-segment `*` matching (index or masked key only, never
   a coarsened path); `DeclaredEdit::scalar_rewrite` (a Rewrite that explains
-  only a changed scalar, so it may name a container);
+  only a changed scalar, so it may name a container) and
+  `DeclaredEdit::text_to_user_message` (one that explains only a text sent as a
+  Responses list of one user message holding it);
   `DeclaredEdit::relocate_element` (a Relocate that names the index its array
   element is sent at); closed `EditSite`
   (request- and response-side sites, incl. `ResponsesNamespaceStamp`),
@@ -143,7 +145,8 @@ license.
 - `src/wire_check/diff.rs` -- `diff`: total structural compare of two
   `serde_json::Value` bodies into content-free `Finding`s (`WirePath` +
   `PathClass`); FIDELITY order-aware array alignment with declared-edit
-  suppression (scalar-only rewrites matched against changed scalars only; an
+  suppression (scalar-only rewrites matched against changed scalars only, and
+  one that names a form only when the value was sent in it; an
   array sent where the client sent nothing is walked element by element when
   an Add names one of its elements by index; an array whose Relocates name
   destinations that together reorder it is put in that order first, tests in
@@ -758,7 +761,9 @@ license.
   `http_client::is_valid_user_agent` for config validation,
   `withheld_capability::egress_carries_tool` for the router's per-target tool
   check, `beta_withhold::THINKING_DISPLAY_UPDATES_BETA` for the router's
-  withheld-flag check, and
+  withheld-flag check,
+  `search_results::converse_can_send_search_results_as_json` for the router's
+  repair of a refused search result block (always false without `bedrock`), and
   `retry_after::parse_retry_after` for callers that read a vendor's rate-limit
   reply themselves
 - `src/alloc_probe.rs` -- test-only thread-local allocation counter for
@@ -1045,7 +1050,8 @@ license.
 - `src/cache_marker_members.rs` -- `MemberStrip`, `marker_members`,
   `strip_and_record`, `CacheMarkerMemberTally`: the unmodeled members of
   cache markers, which the Anthropic-shaped and Converse egresses remove,
-  declare and count
+  declare (a tool's at the client's index, `anthropic_api::client_places`) and
+  count
 - `src/aws_error.rs` -- shared redaction + token lift for AWS/Bedrock upstream
   error envelopes: single `classify_bedrock_error` source drives both
   `classify_client_error_message` (client-facing) and `sanitized_debug_body`
@@ -1195,7 +1201,8 @@ license.
   `DEFAULT_MAX_OUTPUT_TOKENS`, `resolve_max_tokens`, `egress_fills_max_tokens`,
   `emitted_thinking_type`,
   `is_active_thinking_type` and `legacy_thinking_budget` re-exports from
-  `extras.rs`, the `is_hosted_search_type` re-export from `tools.rs`, the
+  `extras.rs`, the `is_hosted_search_type`, `place_of_sent_tool` and
+  `SentToolPlace` re-exports from `tools.rs`, the
   `anthropic_effort_level` re-export from `effort.rs`, plus
   `read_anthropic_error` / `anthropic_error_from_read` (the error mapper all
   three HTTP paths share, built from an `upstream_error::UpstreamErrorRead`,
@@ -1298,7 +1305,10 @@ license.
   `translate_tool_choice` (OpenAI/Anthropic shape mapping;
   `translate_tool_choice_withholding_tools` turns a choice that needs a withheld
   tool into `auto`, or leaves it out when no tool is sent) +
-  `client_places_of_sent` (the client's index of each tool the body carries) +
+  `client_places` (the client's index of each tool of the request),
+  `client_places_of_sent` (that of each tool the body carries) and
+  `place_of_sent_tool` -> `SentToolPlace` (the request's and the client's index
+  of the tool at one index of the body) +
   `forced_tool_choice_type` (the forcing type, `any` or `tool`, of the
   shipped choice); `is_hosted_search_type` (re-exported from
   `routectl_core::tool_def`), `carries_tool` and `withholds_choice` (whether an Anthropic-shaped
@@ -2101,7 +2111,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `src/bedrock/converse/types.rs` -- request wire types (`ConverseRequest`,
   AWS-shape content blocks, `ToolConfig`, `InferenceConfig`,
   `ConverseDocument` with its optional `citations` /
-  `ConverseCitationsConfig`)
+  `ConverseCitationsConfig`, `ConverseSearchResult`, the `searchResult` block of
+  a message or a tool result)
 - `src/bedrock/converse/response_types.rs` -- response + ConverseStream event
   wire types
 - `src/bedrock/converse/request.rs` -- canonical -> Converse request body
@@ -2135,8 +2146,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   takes the array element's typed dispatch, an `image_url` data URI becomes
   the toolResult `Image` variant via `image_url_to_tool_result`, and the JSON
   fallback `tool_result_json` drops a value holding inline media for a
-  placeholder, counted as `tool_result_media_unrepresentable`); a tool-role
-  turn's part markers collapse into one sibling `cachePoint` after its
+  placeholder, counted as `tool_result_media_unrepresentable`), the search
+  results `SearchResultForm` lets through as `searchResult`
+  (`converse_search_result`; tests in `messages_search_result_tests.rs`); a
+  tool-role turn's part markers collapse into one sibling `cachePoint` after its
   `toolResult`. Three per-request drop tallies flush unconditionally from
   `build_messages_counted` (so the
   Err arm counts too); `ReasoningSkipTally::flush` also owns this lane's single
@@ -3398,7 +3411,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   tests in `src/router/replay_strip_tests.rs`
 - `src/router/field_repair.rs` -- the reactive L0 envelope-field repair the
   dispatch walk drives on all three surfaces, and the counterpart of `replay_repair` for the
-  field kind. Owns `FIELD_REPAIRS`, the CLOSED path-to-surface table (seventeen
+  field kind. Owns `FIELD_REPAIRS`, the CLOSED path-to-surface table (eighteen
   grounded rows today, all `Envelope`: one `output_config.effort.<level>`
   `RankedRewrite` over `FieldSurface::Effort` per effort level and one for
   `none`, which OpenAI-format lanes alone carry and which is left out of the
@@ -3412,7 +3425,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `parallel_tool_calls` Drop over `FieldSurface::ParallelToolCalls`, on the
   direct Chat egress alone, repaired only on a refused FIELD
   (`is_repaired_on`) and left out of the request's feature keys, so a verdict
-  on it never changes the chain order; and the
+  on it never changes the chain order; the `searchResult` Drop over
+  `FieldSurface::SearchResultBlock`, on the Converse egress alone and left out
+  of those keys too, which has the egress send the search results in tool
+  results as JSON data (`routectl_internal.search_results_as_json`); and the
   `max_tokens` Ceiling over `FieldSurface::MaxTokens` (never learned below
   `MIN_LEARNED_OUTPUT_CEILING`; `learned_ceiling_is_usable(ceiling)` is the
   one floor predicate, re-exported for the read-only surfaces;
@@ -3594,8 +3610,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   moved temperature; a removed one stays removed), `names_a_new_value`,
   `note_undone`, `commit_pending` (the steps on a field commit the value the last of them wrote), `moved_on_by`,
   `moved_temperature_path`, `settle_success`; `repaired_local_target` (a repair
-  was applied on a local target); `release_untested_off` (frees the claim on the
-  `none` row once the attempt no longer carries it)
+  was applied on a local target); `release_untested` (frees the claim on the
+  row of a surface the attempt no longer carries)
 - `src/router/field_repair_step_edit.rs` -- `FieldEdit` (`for_rejection`
   resolves a row's transform against the rejection that named it, `apply_to`,
   `declared_kind`; `Raise` and `MoveTemperature` have no `verdict_value`,
@@ -3626,7 +3642,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `LEFT_OUT` (`omit`); the reads ask the providers'
   `egress_effort` for the attempt's `routectl_internal.egress`, plus `RowScope`, the per-lane
   view `FieldRepairTable::for_lane` applies (the rows of the effort levels off
-  openai-compat, the `parallel_tool_calls` row on its direct egress alone,
+  openai-compat, the `parallel_tool_calls` row on its direct egress alone, the
+  `searchResult` row on the Converse egress alone (`RowScope::Converse`),
   ranked rows and the output limit row on openai-responses, each Bedrock Mantle
   egress its own allowlist const, each of its rows grounded by a refusal
   captured on that sub-lane, the `none` row on every OpenAI-format egress,
@@ -4100,7 +4117,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `EffortInjection` / `Preflight` / `FieldRepair` site
   (`MatchedEdit::made_only_at`) with the rejection naming a ranked effort row);
   otherwise it builds a read-only
-  `RejectionInput` (`carries_refused_member` among its facts) and runs
+  `RejectionInput` (`carries_refused_member` and `sends_search_results` among its
+  facts) and runs
   `arbitrate`: the ONE precedence, the static
   `ARBITRATION_ORDER` of `Proposer`s (no trait objects) over the closed
   `Proposal` enum (`ReplayStrip` / `FieldRow` / `CarriedMember` / `Beta` /
@@ -4108,7 +4126,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   replay strip -> field repair -> canary retry (on the field-row proposal) ->
   carried member -> named beta withhold -> tool changes or an optional web search
   the rejection names left out -> generic capability -> after a rejection nothing
-  recognizes, an effort of `none` left out, else an optional web search,
+  recognizes, search results in tool results sent as JSON data, else an effort of
+  `none` left out, else an optional web search,
   repairs applied in place on
   `attempt_req` through the `RepairSink` effects. A site with `in_egress == Some(false)` skips every
   path-keyed slot (the field-row slot, and with it the canary), so the
@@ -4169,7 +4188,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `src/router/learn_beta_repair.rs` -- child module of `learn_engine.rs`:
   `EngineSink`, the `RepairSink` the arbitration applies every repair
   through, `try_leave_out` (a `LeftOut` part the turn runs without: tool
-  changes, a hosted web search or an effort of `none`, each once per target),
+  changes, a hosted web search or an effort of `none`; or one it sends in
+  another form, Converse's search result block; each once per target),
   `Router::warn_unread_off_refusal` (the WARN for a `none` refused in unknown
   words, once per provider entry, model and setting), and the beta repair,
   `try_beta_repair`: once per target, draws
@@ -4187,10 +4207,13 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   names a refused search as the client named it) and
   `UnrecognizedProposer`. Each returns a `Reading` (`NotMine`,
   `Recognized` or `Proposes`); the last one is consulted only when every other
-  said `NotMine`, and what it proposes teaches nothing: `LeftOut::OffEffort` (the
-  sent `none`, unless the rejection names another place) before
+  said `NotMine`, and what it proposes teaches nothing:
+  `LeftOut::SearchResultBlock` (search results sent in Converse's own block), then
+  `LeftOut::OffEffort` (the sent `none`), each unless the rejection names another
+  place, then
   `LeftOut::Search` with `is_named` false. `may_name_the_search` holds the fields
-  that count as the search's, `EFFORT_PLACES` those that name the effort
+  that count as the search's, `EFFORT_PLACES` those that name the effort,
+  `may_name_a_search_result` the places that may be a search result's
 - `src/router/learn_revert.rs` -- a rejection naming a path a declared
   routectl edit put on the wire: `MatchedEdit` (`None` / `One` / `Conflict`,
   computed at settlement from the attempt's request edits, only for a
@@ -4198,7 +4221,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   operator extras that read alike are told apart by that provenance),
   the closed `revert` (placed cache markers removed; every other site
   declined) with its postcondition (the request slot equals what was sent and,
-  undone, equals the client's wire value), `undo_setting` (a config value the
+  undone, equals the client's wire value, a tool read at its own index in each,
+  `place_of_sent_tool`), `undo_setting` (a config value the
   learners left, restored to the client's value or removed, unless it is a
   chosen region; compared with the
   client's wire value only for a client of the same format), `TargetRevert`
@@ -4220,7 +4244,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   translation lane, undeclared path, once per target / per request) in
   `src/router/learn_revert_scope_tests.rs`, several extras in one map in
   `src/router/learn_revert_masked_map_tests.rs`, the warning and per-request
-  forgetting in `src/router/learn_revert_warning_tests.rs`
+  forgetting in `src/router/learn_revert_warning_tests.rs`, markers on a request
+  some of whose tools were left out in
+  `src/router/learn_revert_left_out_tools_tests.rs`
 - `src/router/learned_lanes.rs` -- the ONE projection of resolved learned
   lanes for operator surfaces: `LearnedLaneProjection` of
   `ResolvedLearnedLane { lane: StateKey, nicknames, provider_kind }`,
@@ -4295,7 +4321,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   resolved against the lane view `FieldRepairTable::for_lane` keyed on the
   lane's provider kind and egress (a row outside that view names nothing); the
   Bedrock arm also reads the serde unknown-thinking-variant refusal
-  (`unknown_thinking_variant`); the bare adaptive-thinking refusal localizes
+  (`unknown_thinking_variant`) and the exact Converse refusal of a `temperature`
+  or `searchResult` field (`unsupported_bedrock_field`); the bare adaptive-thinking refusal localizes
   through `bare_adaptive_unsupported`; the direct Chat arm also reads two exact
   prose refusals of `parallel_tool_calls` (`refused_parallel_tool_calls`);
   `unsupported_region`, the exact Messages refusal of `inference_geo`;
@@ -4306,7 +4333,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   over `TemperatureBound`s) and `EchoedLimit`, the limit a refusal says was
   sent; `error_param_path` (the path `error.param` names, whatever the message
   says); `RejectedWirePath::spelled_in` (an output limit refusal read at the name
-  the egress writes, or marked `is_second_limit`); also
+  the egress writes, or marked `is_second_limit`); `RawPath`, the unmasked path
+  (`tool_index`, `with_tool_index` for a tool counted in another list); also
   `level_the_model_refuses` (the
   effort level a `Supported levels` refusal states), `localized_field` ->
   `LocalizedField` and `FieldIdentity`, and `NamedField` (whether a repair record
@@ -4403,8 +4431,12 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `src/router/wire_rejection.rs` -- `Router::settle_failed_attempt`,
   `PendingWireRejection`, `emit_wire_rejections`, `read_count_rejection_site`,
   `note_repaired_by_leaving_out` (a refusal answered by leaving out beta flags,
-  tools or an effort of `none`, in an attempt that succeeded):
-  the wire side of a failed attempt; `effort_and_thinking` reads the sent
+  tools, an effort of `none` or Converse's search result block, in an attempt
+  that succeeded):
+  the wire side of a failed attempt; `declared_path` turns the index of a tool an
+  upstream names into the client's, for an Anthropic client's declared edits;
+  `converse_location` finds where a Converse body carries a named field, a search
+  result in its messages included; `effort_and_thinking` reads the sent
   effort level and thinking shape off the egress body per dialect (the
   Responses and Chat arms each cover the direct and the Mantle egress alike)
 - `src/router/wire_response.rs` -- the response leg of the live wire check:
@@ -8296,6 +8328,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `src/handlers/thinking_off_e2e_tests.rs` -- what each OpenAI-format lane
   receives when a client of each format turns thinking off, or says nothing
   about it, whole and streamed
+- `src/handlers/text_input_wire_e2e_tests.rs` -- a Responses client's `input` sent
+  as plain text: the one user message each Responses surface is sent, and what the
+  wire check reports when the body holds anything else
 - `src/handlers/reply_call_order_e2e_tests.rs` -- the parallel calls a Chat
   client that places them by arrival holds of a Responses upstream, when a
   later call's arguments come first, at every ending
@@ -10030,7 +10065,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `src/ingress/openai_responses/parse.rs` -- Responses body -> canonical
   `ChatRequest`: `input[]` items, `instructions`, tools (via `tools.rs`),
   reasoning, and the forward-compat `provider_extras` sweep; an
-  unrecognized input role is kept as `Role::Other`; hands the input to
+  unrecognized input role is kept as `Role::Other`; a plain text `input` becomes
+  one user message, declared by `text_input_edit`; hands the input to
   `breakpoints.rs` for breakpoint capture
 - `src/ingress/openai_responses/tools.rs` -- Responses tool declarations
   (top-level `tools` plus `additional_tools` items) -> canonical `ToolDef`s,
