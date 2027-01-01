@@ -46,8 +46,8 @@ use routectl_router::{
 use toml_edit::{DocumentMut, Item, Table};
 
 use super::edit_pipeline::{
-    RelockValidationError, confirm_high_consequence, gate, preflight, render_gate_errors,
-    render_write_error,
+    RelockValidationError, confirm_high_consequence, gate, parse_document, preflight,
+    render_gate_errors, render_write_error,
 };
 use super::parse_error_redaction::redact_parse_error;
 use crate::config_classify::{collect_high_consequence_changes, collect_restart_required_changes};
@@ -207,11 +207,6 @@ fn render_path_error(dotted_path: &str, err: PathError) -> Error {
         )),
         other => Error::Config(other.to_string()),
     }
-}
-
-fn parse_document(text: &str) -> Result<DocumentMut> {
-    text.parse::<DocumentMut>()
-        .map_err(|e| Error::Config(format!("config does not parse: {e}")))
 }
 
 /// Apply the kind's mutation to `doc`. Deterministic given the same input

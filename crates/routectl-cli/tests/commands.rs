@@ -3726,3 +3726,126 @@ fn the_sandbox_keeps_a_cookie_file_override_from_the_spawned_binary() {
         "control: the binary reads an override it sees"
     );
 }
+
+/// What each command prints for one config error of each kind, word for word.
+#[test]
+fn every_command_prints_one_reading_of_a_config_parse_error() {
+    const FORMATS: &str = "`anthropic-messages`, `openai-chat`, `openai-responses`, \
+                           `bedrock-invoke`, `bedrock-converse`, `gemini`, `gemini-cloud-code`";
+    let server_keys = "unknown field rejected, expected one of `host`, `port`, `auth`, \
+                       `max_body_bytes`";
+    let at = |line: u32, column: u32| format!("TOML parse error at line {line}, column {column}");
+    let rows = [
+        (
+            "wrong type",
+            "[server]\nport = \"x\"\n",
+            format!(
+                "{}\nvalue rejected for field `port` (type/value mismatch)",
+                at(3, 8)
+            ),
+        ),
+        (
+            "unknown key with a suggestion",
+            "[server]\nprt = 8080\n",
+            format!(
+                "{}\n{server_keys}\nunknown key `prt` in `[server]`\ndid you mean `port`?",
+                at(3, 1)
+            ),
+        ),
+        (
+            "unknown key without a suggestion",
+            "[server]\nqqqqqqqq = 1\n",
+            format!(
+                "{}\n{server_keys}\nunknown key `qqqqqqqq` in `[server]`",
+                at(3, 1)
+            ),
+        ),
+        (
+            "unknown key in a named entry",
+            "[pools.my-entry]\nmembers = [\"p\"]\nqqqqqqqq = 1\n",
+            format!(
+                "{}\nunknown field rejected, expected one of `members`, `seat_selection`, \
+                 `accepts_new_logins`, `circuit_failures`, `circuit_cooldown_ms`, `rpm_limit`, \
+                 `request_timeout_ms`, `stream_first_byte_timeout_ms`\nunknown key `qqqqqqqq` in `[pools.my-entry]`",
+                at(4, 1)
+            ),
+        ),
+        (
+            "unknown key in a provider entry",
+            "[providers.my-entry]\nformat = \"openai-chat\"\ncredential = \"env://K\"\n\
+             auth = \"bearer\"\nmax_atempts = 1\n",
+            format!(
+                "{}\nunknown field rejected\nunknown key `max_atempts` in \
+                 `[providers.my-entry]`",
+                at(2, 1)
+            ),
+        ),
+        (
+            "unknown variant",
+            "[providers.p]\nformat = \"openai-chatt\"\n",
+            format!(
+                "{}\nunknown variant rejected, expected one of {FORMATS}\n\
+                 did you mean `openai-chat`?",
+                at(3, 10)
+            ),
+        ),
+        (
+            "missing field",
+            "[models.m]\nprovider = \"p\"\n",
+            format!("{}\nmissing field `upstream`", at(2, 1)),
+        ),
+        ("missing value", "[server]\nport =\n", at(3, 7)),
+        ("duplicate key", "[server]\nport = 1\nport = 2\n", at(4, 1)),
+        ("syntax error", "this = = broken\n", at(2, 8)),
+    ];
+    let before_edit = "error: config: current config does not parse; fix it before editing: ";
+    let commands: [(&[&str], &str); 7] = [
+        (&["config", "check"], "error: "),
+        (&["config", "show"], "error: "),
+        (&["config", "show", "--effective"], "error: "),
+        (&["serve", "--port", "0"], "error: "),
+        (&["config", "set", "server.port", "1", "--yes"], before_edit),
+        (
+            &[
+                "provider",
+                "add",
+                "--name",
+                "extra",
+                "--format",
+                "openai-chat",
+                "--base-url",
+                "http://127.0.0.1:1/api",
+                "--secret-ref",
+                "env://ROUTECTL_TEST_UNSET_KEY",
+                "--yes",
+            ],
+            before_edit,
+        ),
+        (&["doctor"], "config schema: config could not be loaded: "),
+    ];
+    for (row, body, expected) in rows {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.toml");
+        std::fs::write(&path, format!("version = {CURRENT}\n{body}")).unwrap();
+        for (command, opening) in commands {
+            let mut args = vec!["--config", path.to_str().unwrap()];
+            args.extend(command);
+
+            let (code, stdout, stderr) = run_routectl_with_xdg(tmp.path(), &args);
+
+            assert_eq!(code, 1, "row `{row}`, {command:?}: {stdout} / {stderr}");
+            if command == ["doctor"] {
+                assert!(
+                    stdout.contains(&format!("{opening}{expected}\n")),
+                    "row `{row}`: {stdout}"
+                );
+            } else {
+                assert_eq!(
+                    stderr,
+                    format!("{opening}{expected}\n"),
+                    "row `{row}`, {command:?}"
+                );
+            }
+        }
+    }
+}

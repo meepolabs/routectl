@@ -35,7 +35,12 @@ pub(crate) struct RelockValidationError;
 /// Map a [`ConfigWriteError`] (conflict, IO, parse, or the closure's
 /// [`RelockValidationError`]) to a user-facing config error.
 pub(crate) fn render_write_error(err: ConfigWriteError<RelockValidationError>) -> Error {
-    Error::Config(err.to_string())
+    Error::Config(match err {
+        ConfigWriteError::Parse { path, reason } => {
+            format!("config `{path}`: parse: {}", redact_parse_error(&reason))
+        }
+        other => other.to_string(),
+    })
 }
 
 /// The raw-config preflight the loader runs, before any edit touches the
@@ -124,8 +129,12 @@ pub(crate) fn confirm_high_consequence(fields: &[&str], yes: bool) -> bool {
 /// line can hold credential material, and every caller here is about to
 /// print it.
 pub(crate) fn parse_document(text: &str) -> Result<DocumentMut> {
-    text.parse::<DocumentMut>()
-        .map_err(|e| Error::Config(format!("config does not parse: {e}")))
+    text.parse::<DocumentMut>().map_err(|e| {
+        Error::Config(format!(
+            "config does not parse: {}",
+            redact_parse_error(&e.to_string())
+        ))
+    })
 }
 
 /// Insert `block` at `[providers.<name>]`, descending into (or creating) the
@@ -279,6 +288,38 @@ mod tests {
             "--yes must still proceed byte-identically",
         );
     }
+
+    /// The document parser and the writer report a parse failure through the
+    /// same reading as the loader.
+    #[test]
+    fn an_edit_error_shows_the_position_and_no_text_of_the_config() {
+        let text = "[server]\nhost = \"sk-FAKE1\" sk-FAKE2\n";
+        let reason = text.parse::<DocumentMut>().unwrap_err().to_string();
+        assert!(reason.contains("sk-FAKE1"), "premise: {reason}");
+        let write_error = |reason: &str| {
+            render_write_error(ConfigWriteError::Parse {
+                path: "/h/config.toml".to_string(),
+                reason: reason.to_string(),
+            })
+            .to_string()
+        };
+        let header = reason.lines().next().unwrap();
+        assert!(header.starts_with("TOML parse error at line 2, column "));
+
+        assert_eq!(
+            parse_document(text).unwrap_err().to_string(),
+            format!("config: config does not parse: {header}")
+        );
+        assert_eq!(
+            write_error(&reason),
+            format!("config: config `/h/config.toml`: parse: {header}")
+        );
+        assert_eq!(
+            write_error("sk-FAKE1"),
+            "config: config `/h/config.toml`: parse: the config file could not be parsed"
+        );
+    }
+
     #[test]
     fn preflight_refuses_each_raw_class_with_the_router_drivers_message() {
         use routectl_router::{CURRENT_CONFIG_VERSION, RawConfigPreflightError as Refusal};

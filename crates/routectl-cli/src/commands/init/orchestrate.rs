@@ -394,8 +394,12 @@ fn scaffold_path(config_path: &Path) -> Result<()> {
 
     let text = read_config_text(config_path)?;
     preflight(&text)?;
-    let cfg = parse_config(&text)
-        .map_err(|e| Error::Config(format!("scaffolded config does not parse: {e}")))?;
+    let cfg = parse_config(&text).map_err(|e| {
+        Error::Config(format!(
+            "scaffolded config does not parse: {}",
+            redact_parse_error(&e)
+        ))
+    })?;
     let default_alias = cfg
         .aliases
         .get("default")

@@ -2,28 +2,33 @@
 //! provably-secret-free content, shared by every command that surfaces a
 //! config parse error to the terminal.
 //!
-//! The redaction is allowlist / fail-safe by construction: a line is retained
-//! ONLY when its shape is recognized as value-free, and every backtick-quoted
-//! name on a retained line is kept only when it passes a strict bare-key
-//! allowlist; anything unrecognized is dropped. A blocklist would be wrong here
-//! -- toml/serde echo the offending config VALUE in several places (the
-//! numbered source-line preview, `invalid type:`/`invalid value:` clauses, the
-//! backtick token of an `unknown variant` clause, and the backtick token of an
-//! `unknown field`/`duplicate key` clause when the offending TOML key is a
-//! quoted string). A mistyped secret in a non-string field or a secret used as
-//! a quoted key would otherwise reach the terminal. Schema field/variant NAMES
-//! (always bare keys) are safe to keep; field VALUES never are.
+//! The redaction is an allowlist. An error is read by position: the header
+//! `TOML parse error at line N, column M`, the three rows of the source
+//! snippet, the clause, and the lines the router adds after it. A part is kept
+//! only in its exact form and in its place; config values are never kept, and
+//! the snippet is always dropped. Names of schema fields and variants are kept.
+//!
+//! An error of any other layout prints as its header, when it has one, and
+//! `CONFIG_NOT_PARSED`. An error that has no header but starts with a
+//! recognized clause prints that clause in its redacted form. An error of the
+//! known layout whose clause is not recognized, such as a syntax error, prints
+//! its header alone.
 //!
 //! The key an error is about is kept only when `is_showable_key` accepts it, on
-//! the unknown-key line and in a type or value clause. Two other names are held
-//! to the bare-key rule alone: an entry name in the table path of the
-//! unknown-key line, and the name on the `did you mean` line. The table of a
-//! rejected value holds no entry name; the router names only its fixed part.
+//! the unknown-key line and in a type or value clause. An entry name in the
+//! table path of the unknown-key line is held to the bare-key rule alone. The
+//! name on the `did you mean` line is kept only when it is one of the names in
+//! the `expected` list of the same error. The table of a rejected value holds
+//! no entry name; the router names only its fixed part.
 
 use routectl_router::{
     QUOTED_NAME_PLACEHOLDER, REJECTED_VALUE_TABLE, WITHHELD_KEY, is_bare_key, is_rejected_value,
-    is_showable_key,
+    is_showable_key, split_unknown_name,
 };
+
+/// Starts the loader's line for a config that does not parse; the path, a
+/// backtick, `: ` and the diagnostic follow.
+const LOADER_PARSE_PREFIX: &str = "config parse error in `";
 
 /// The key of the source line a diagnostic points at.
 enum LineKey {
@@ -31,25 +36,38 @@ enum LineKey {
     Withheld,
 }
 
-/// Redact a `parse_config` error down to provably-safe content. See the module
-/// docs for why this is fail-safe (allowlist) rather than a blocklist.
+/// Shown for a parse error whose layout is not the one the module docs name.
+const CONFIG_NOT_PARSED: &str = "the config file could not be parsed";
+
+/// Redact a `parse_config` error, or the error of a `toml_edit` parse, which
+/// has the same layout, down to provably-safe content. See the module docs for
+/// why this is fail-safe (allowlist) rather than a blocklist.
 pub(crate) fn redact_parse_error(err: &str) -> String {
-    let mut out: Vec<String> = Vec::new();
-    let mut key: Option<LineKey> = None;
-    let table = err.lines().last().and_then(rejected_value_table);
-    for line in err.lines() {
-        if is_header_line(line) {
-            out.push(line.to_string());
-        } else if is_source_snippet_row(line) {
-            // The snippet echoes the value and is always dropped, but its key
-            // (text left of `=`), when showable, names the field in a
-            // following type/value clause.
-            key = snippet_key(line).or(key);
-        } else if let Some(safe) = sanitize_clause(line, key.as_ref(), table) {
-            out.push(safe);
-        }
+    let (header, rest) = err.split_once('\n').unwrap_or((err, ""));
+    let Some((line, column)) = header_position(header) else {
+        return sanitize_message(err, None).unwrap_or_else(|| CONFIG_NOT_PARSED.to_string());
+    };
+    let Some((source, message)) = split_snippet(rest, line) else {
+        return format!("{header}\n{CONFIG_NOT_PARSED}");
+    };
+    match sanitize_message(message, snippet_key(source, column)) {
+        Some(shown) => format!("{header}\n{shown}"),
+        None => header.to_string(),
     }
-    out.join("\n")
+}
+
+/// The source text of the snippet `text` starts with, and the message after
+/// it. `None` unless the snippet is exactly the bar row, the row of source line
+/// `line` and the caret row.
+fn split_snippet<'e>(text: &'e str, line: &str) -> Option<(&'e str, &'e str)> {
+    let (bar, rest) = text.split_once('\n')?;
+    let (source, rest) = rest.split_once('\n')?;
+    let (carets, message) = rest.split_once('\n')?;
+    let marks = carets.trim_start().strip_prefix('|')?.trim_start();
+    let source = source.strip_prefix(line)?.strip_prefix(" | ")?;
+    let is_snippet =
+        bar.trim_start() == "|" && !marks.is_empty() && marks.bytes().all(|b| b == b'^');
+    is_snippet.then_some((source, message))
 }
 
 /// The path-free class message for a config file that could not be read.
@@ -65,15 +83,18 @@ pub(crate) const CONFIG_UNREADABLE: &str = "the config file could not be read";
 /// filesystem paths: a `parse_config` failure as `config parse error in
 /// <path>: <toml diagnostic>` (whose diagnostic can also inline the offending
 /// config VALUE) and an unreadable config as `cannot read config <path>: <io
-/// error>`. The parse shape is cut at the `TOML parse error` header (dropping
-/// the wrapping path) and run through the shared fail-safe
-/// `redact_parse_error`; the path-bearing IO shape collapses to a path-free
-/// class message. Any other loader error (version/legacy-key
-/// rejection) carries no path or value and is kept verbatim so it stays
-/// actionable.
+/// error>`. The parse shape loses its wrapping path and runs through the
+/// shared fail-safe `redact_parse_error`; the path-bearing IO shape collapses
+/// to a path-free class message. Any other loader error
+/// (version/legacy-key rejection) carries no path or value and is kept
+/// verbatim so it stays actionable.
 pub fn redact_config_load_error(err: &str) -> String {
-    if let Some(idx) = err.find("TOML parse error") {
-        return redact_parse_error(&err[idx..]);
+    if let Some(rest) = err.strip_prefix(LOADER_PARSE_PREFIX) {
+        let diagnostic = rest.split_once("`: ").map_or("", |(_path, after)| after);
+        return redact_parse_error(diagnostic);
+    }
+    if err.starts_with(HEADER_START) {
+        return redact_parse_error(err);
     }
     if err.starts_with("cannot read config") {
         return CONFIG_UNREADABLE.to_string();
@@ -81,10 +102,18 @@ pub fn redact_config_load_error(err: &str) -> String {
     err.to_string()
 }
 
-/// Whether `line` is the toml diagnostic header (`TOML parse error at line N,
-/// column M`), which carries only line/column numbers.
-fn is_header_line(line: &str) -> bool {
-    line.trim_start().starts_with("TOML parse error")
+/// Starts the toml diagnostic header.
+const HEADER_START: &str = "TOML parse error at line ";
+
+/// The line and column of `line` when it is exactly the toml diagnostic header
+/// (`TOML parse error at line N, column M`).
+fn header_position(line: &str) -> Option<(&str, usize)> {
+    let (row, column) = line.strip_prefix(HEADER_START)?.split_once(", column ")?;
+    let is_number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    if !is_number(row) || !is_number(column) {
+        return None;
+    }
+    Some((row, column.parse().ok()?))
 }
 
 /// Whether `key` is a bare key or a dotted path of bare keys. Any name that
@@ -93,18 +122,20 @@ fn is_bare_dotted_key(key: &str) -> bool {
     key.split('.').all(is_bare_key)
 }
 
-/// Extract the key (text left of the first `=`) from a numbered snippet
-/// source row, e.g. `3 | port = "..."` yields `port`; it is withheld when
-/// `is_showable_key` refuses a dotted part. Returns `None` for rows with no
-/// key: separator/caret rows and table headers. The value (right of `=`) is
-/// never inspected.
-fn snippet_key(row: &str) -> Option<LineKey> {
-    let after_pipe = row.split_once('|')?.1;
-    let key = after_pipe.split_once('=')?.0.trim();
+/// Extract the key (text left of the first `=`) from a snippet's source text,
+/// e.g. `port = "..."` yields `port`; it is withheld when `is_showable_key`
+/// refuses a dotted part. A row on which a multi-line string ends before
+/// `column` can hold that string's text left of the `=`, so its key is withheld
+/// too. Returns `None` for a row with no key, a table header included.
+fn snippet_key(source: &str, column: usize) -> Option<LineKey> {
+    let (key, _) = source.split_once('=')?;
+    let key = key.trim();
     if key.starts_with('[') {
         return None;
     }
-    Some(if key.split('.').all(is_showable_key) {
+    let before: String = source.chars().take(column.saturating_sub(1)).collect();
+    let ends_a_string = before.contains("\"\"\"") || before.contains("'''");
+    Some(if !ends_a_string && key.split('.').all(is_showable_key) {
         LineKey::Shown(key.to_string())
     } else {
         LineKey::Withheld
@@ -135,40 +166,27 @@ fn rejected_value_message(key: Option<&LineKey>, table: Option<&str>) -> String 
     format!("value rejected (type/value mismatch){place}{reason}")
 }
 
-/// Render a recognized-safe clause line, or `None` to drop an unrecognized
-/// shape. `invalid type:`/`invalid value:` clauses embed the raw value, so they
-/// and the other clauses of [`is_rejected_value`] collapse to
-/// [`rejected_value_message`]. For `unknown field`/`unknown variant` the
-/// FIRST backtick token is the USER-controlled name/value the config carried
-/// (a `literal:` credential, or even a bare-key-shaped secret) -- it is always
-/// dropped, and only the schema candidate list after `expected` survives.
-/// An unknown KEY is named by the router's own `unknown key` line instead,
-/// kept only in its exact form.
-/// `duplicate key` collapses to a class message (its token is user-controlled
-/// with no safe remainder). `missing field` names a SCHEMA field the config
-/// omitted, so its token is kept when it is a bare key.
-fn sanitize_clause(line: &str, key: Option<&LineKey>, table: Option<&str>) -> Option<String> {
-    let clause = line.trim();
-    if clause.contains("invalid type:")
-        || clause.contains("invalid value:")
-        || is_rejected_value(clause)
-    {
-        return Some(rejected_value_message(key, table));
+/// Render the message of an error, or `None` for an unrecognized one. A clause
+/// of [`is_rejected_value`] can embed the raw value and collapses to
+/// [`rejected_value_message`]. `duplicate key` collapses to a class message
+/// (its token is user-controlled with no safe remainder). `missing field`
+/// names a SCHEMA field the config omitted, so its token is kept when it is a
+/// bare key.
+fn sanitize_message(message: &str, key: Option<LineKey>) -> Option<String> {
+    for class in ["unknown variant", "unknown field"] {
+        if message
+            .strip_prefix(class)
+            .is_some_and(|rest| rest.starts_with(' '))
+        {
+            return Some(unknown_name_lines(message, class));
+        }
     }
-    if clause.starts_with("unknown variant ") {
-        return Some(drop_offending_keep_candidates(
-            clause,
-            "unknown variant rejected",
+    let (clause, rest) = message.split_once('\n').unwrap_or((message, ""));
+    if is_rejected_value(clause) {
+        return Some(rejected_value_message(
+            key.as_ref(),
+            rejected_value_table(rest),
         ));
-    }
-    if clause.starts_with("unknown field ") {
-        return Some(drop_offending_keep_candidates(
-            clause,
-            "unknown field rejected",
-        ));
-    }
-    if clause.starts_with("unknown key ") {
-        return is_shown_unknown_key(clause).then(|| clause.to_string());
     }
     if clause.starts_with("duplicate key ") {
         return Some("duplicate key rejected".to_string());
@@ -176,10 +194,58 @@ fn sanitize_clause(line: &str, key: Option<&LineKey>, table: Option<&str>) -> Op
     if clause.starts_with("missing field ") {
         return Some(keep_schema_token(clause, "missing field"));
     }
-    if clause.starts_with("did you mean ") {
-        return Some(sanitize_backtick_names(clause));
-    }
     None
+}
+
+/// Render an `unknown field`/`unknown variant` message and the router's lines
+/// after it. The refused name is the USER-controlled name/value the config
+/// carried (a `literal:` credential, or even a bare-key-shaped secret), on one
+/// line or several: it is always dropped, and only the schema candidate list
+/// after `expected` survives. An unknown KEY is named by the router's own
+/// `unknown key` line instead, kept only in its exact form, and a suggestion
+/// only when it is one of the candidates. A message that lists no names, as for
+/// a key of a provider entry, keeps the class and the router's line, which is
+/// the last one; an error without that line ends with a line break.
+fn unknown_name_lines(message: &str, class: &str) -> String {
+    let rejected = format!("{class} rejected");
+    let Some(tail) = split_unknown_name(message) else {
+        return match message.rsplit_once('\n') {
+            Some((_, line)) if is_shown_unknown_key(line) => format!("{rejected}\n{line}"),
+            _ => rejected,
+        };
+    };
+    let (names, router_lines) = tail.split_once('\n').unwrap_or((tail, ""));
+    if !is_name_list(names) {
+        return rejected;
+    }
+    let is_suggestion = |line: &str| {
+        line.strip_prefix("did you mean ")
+            .and_then(|rest| rest.strip_suffix('?'))
+            .is_some_and(|name| is_quoted_name(name) && names.contains(name))
+    };
+    let mut out = format!("{rejected}, expected {names}");
+    for line in router_lines.lines() {
+        if is_shown_unknown_key(line) || is_suggestion(line) {
+            out.push('\n');
+            out.push_str(line);
+        }
+    }
+    out
+}
+
+/// Whether `text` is a candidate list as serde writes one: `` `a` ``,
+/// `` `a` or `b` `` or `` one of `a`, `b`, `c` ``, every name a bare key.
+fn is_name_list(text: &str) -> bool {
+    match text.strip_prefix("one of ") {
+        Some(names) => names.split(", ").all(is_quoted_name),
+        None => text.split(" or ").all(is_quoted_name),
+    }
+}
+
+fn is_quoted_name(text: &str) -> bool {
+    text.strip_prefix('`')
+        .and_then(|rest| rest.strip_suffix('`'))
+        .is_some_and(is_bare_key)
 }
 
 /// Whether `clause` is exactly the router's line naming an unknown key and
@@ -206,27 +272,6 @@ fn is_shown_unknown_key(clause: &str) -> bool {
     })
 }
 
-/// Drop the FIRST (user-controlled) backtick token of a clause and keep only
-/// the schema candidate list after `expected`. serde renders the offending
-/// field/variant the config carried in that first token -- which can be a
-/// `literal:` credential or a bare-key-shaped secret -- so it is dropped
-/// unconditionally, never allowlisted. The value token is consumed by matching
-/// its two backticks BEFORE searching for `expected`, so a token that itself
-/// contains the word `expected` cannot slice the candidate list. Collapses to
-/// `class` alone when the grammar does not match.
-fn drop_offending_keep_candidates(clause: &str, class: &str) -> String {
-    let after_token = clause
-        .split_once('`')
-        .and_then(|(_, r)| r.split_once('`'))
-        .map(|(_, tail)| tail);
-    match after_token.and_then(|t| t.split_once("expected")) {
-        Some((_, candidates)) => {
-            format!("{class}, expected{}", sanitize_backtick_names(candidates))
-        }
-        None => class.to_string(),
-    }
-}
-
 /// Keep the single backtick token of a `missing field `X`` clause when it is a
 /// bare key. Unlike unknown-field, `X` here is the SCHEMA field the config
 /// omitted (not user input), so naming it is safe. Collapses to `class` when
@@ -242,51 +287,9 @@ fn keep_schema_token(clause: &str, class: &str) -> String {
     }
 }
 
-/// Rebuild a schema candidate list keeping every backtick-quoted token ONLY
-/// when it passes the bare-key allowlist, dropping the rest. Applied to the
-/// `expected one of `a`, `b`` names (and the `did you mean` suggestion) -- all
-/// schema-controlled, so bare-gating is a belt-and-suspenders strip rather than
-/// the primary defense (the user-controlled offending token is dropped by the
-/// caller before this ever runs). Text outside backticks is preserved verbatim.
-fn sanitize_backtick_names(clause: &str) -> String {
-    let mut out = String::with_capacity(clause.len());
-    let mut rest = clause;
-    while let Some(open) = rest.find('`') {
-        out.push_str(&rest[..open]);
-        let after_open = &rest[open + 1..];
-        let Some(close) = after_open.find('`') else {
-            // Unbalanced trailing backtick: drop the remainder to fail safe.
-            return out;
-        };
-        let token = &after_open[..close];
-        if is_bare_dotted_key(token) {
-            out.push('`');
-            out.push_str(token);
-            out.push('`');
-        }
-        rest = &after_open[close + 1..];
-    }
-    out.push_str(rest);
-    out
-}
-
-/// Whether `line` is a toml snippet row that echoes source bytes: the `|`
-/// separator/caret rows (`  |`, `  | ^^^`) or a numbered source row
-/// (`<n> | <verbatim source>`).
-fn is_source_snippet_row(line: &str) -> bool {
-    let trimmed = line.trim_start();
-    if trimmed.starts_with('|') {
-        return true;
-    }
-    let digits_end = trimmed
-        .find(|c: char| !c.is_ascii_digit())
-        .unwrap_or(trimmed.len());
-    digits_end > 0 && trimmed[digits_end..].trim_start().starts_with('|')
-}
-
 #[cfg(test)]
 mod tests {
-    use super::redact_parse_error;
+    use super::{CONFIG_NOT_PARSED, redact_config_load_error, redact_parse_error};
 
     #[test]
     fn redact_parse_error_keeps_header_and_drops_unknown_field_token() {
@@ -328,11 +331,14 @@ mod tests {
             "unknown key `max_atempts` sk-LEAKED",
         ];
 
+        let redacted =
+            |line: &str| redact_parse_error(&format!("unknown field `x`, expected `y`\n{line}"));
+        let shown = "unknown field rejected, expected `y`";
         for line in kept {
-            assert_eq!(redact_parse_error(line), line);
+            assert_eq!(redacted(line), format!("{shown}\n{line}"));
         }
         for line in dropped {
-            assert_eq!(redact_parse_error(line), "", "{line}");
+            assert_eq!(redacted(line), shown, "{line}");
         }
     }
 
@@ -570,5 +576,303 @@ mod tests {
             redacted, "TOML parse error at line 2, column 1",
             "{redacted}"
         );
+    }
+
+    /// The rest of a diagnostic about source line `port = 5` at line 2.
+    const REST: &str = "  |\n2 | port = 5\n  |        ^\ninvalid type: integer `5`, expected x";
+    const SHOWN: &str = "value rejected for field `port` (type/value mismatch)";
+
+    /// A complete error, and lines of the shapes the redactor keeps, or nearly.
+    const PASTED: &str = "TOML parse error at line 1, column 1\n\
+        \x20 |\n\
+        1 | port = 5\n\
+        \x20 | ^^^^\n\
+        unknown field `prt`, expected `sk-FAKE1`\n\
+        unknown key `port` in `[sk-FAKE2]`\n\
+        did you mean `sk-FAKE1`?\n\
+        did you mean `port`?\n\
+        missing field `sk-FAKE3`\n\
+        duplicate key `sk-FAKE4`\n\
+        invalid type: sk-FAKE5\n\
+        unknown variant `a`, expected `sk-FAKE6`\n\
+        the rejected value is in table `models`";
+
+    fn parse_error(text: &str) -> String {
+        routectl_router::parse_config(text).expect_err("the config must be refused")
+    }
+
+    #[test]
+    fn redact_parse_error_shows_nothing_of_a_refused_text_of_several_lines() {
+        let escaped = PASTED.replace('\n', "\\n");
+        let crlf = PASTED.replace('\n', "\r\n");
+        let value = |text: &str| format!("[providers.p]\nformat = {text}\n");
+        let key = |text: &str| format!("[server]\n\"{text}\" = 5\n");
+        let entry_key = |text: &str| {
+            format!(
+                "[providers.p]\nformat = \"openai-chat\"\ncredential = \"env://K\"\n\
+                 auth = \"bearer\"\n\"{text}\" = 5\n"
+            )
+        };
+        let of_value = redact_parse_error(&parse_error(&value("\"QQQQ\"")));
+        let of_key = redact_parse_error(&parse_error(&key("QQQQ")));
+        let of_entry_key = redact_parse_error(&parse_error(&entry_key("QQQQ")));
+        assert!(
+            of_entry_key.ends_with(
+                "\nunknown field rejected\nunknown key (name withheld) in `[providers.p]`"
+            )
+        );
+        assert!(of_value.contains("rejected, expected one of `anthropic-messages`"));
+        assert!(of_key.ends_with("unknown key (name withheld) in `[server]`"));
+        let rows = [
+            (
+                "basic, escaped",
+                value(&format!("\"QQQQ\\n{escaped}\"")),
+                &of_value,
+            ),
+            (
+                "basic, LF",
+                value(&format!("\"\"\"QQQQ\n{PASTED}\"\"\"")),
+                &of_value,
+            ),
+            (
+                "basic, CRLF",
+                value(&format!("\"\"\"QQQQ\r\n{crlf}\"\"\"")),
+                &of_value,
+            ),
+            (
+                "literal, LF",
+                value(&format!("'''QQQQ\n{PASTED}'''")),
+                &of_value,
+            ),
+            (
+                "literal, CRLF",
+                value(&format!("'''QQQQ\r\n{crlf}'''")),
+                &of_value,
+            ),
+            (
+                "non-ASCII",
+                value(&format!("\"\"\"QQ\u{e9}\u{65e5}\n{PASTED}\n\u{65e5}\"\"\"")),
+                &of_value,
+            ),
+            ("key", key(&format!("QQQQ\\n{escaped}")), &of_key),
+            ("key, CRLF", key(&format!("QQQQ\\r\\n{escaped}")), &of_key),
+            (
+                "key of an entry, no backtick",
+                entry_key("QQQQ\\nTOML parse error at line 1, column 1\\nsk-FAKE1"),
+                &of_entry_key,
+            ),
+            (
+                "key of an entry",
+                entry_key(&format!("QQQQ\\n{escaped}")),
+                &of_entry_key,
+            ),
+            (
+                "key of an entry, one line",
+                entry_key("x`, expected `sk-FAKE1"),
+                &of_entry_key,
+            ),
+            (
+                "key of an entry, router line",
+                entry_key("sk-FAKE1\\nunknown key `port` in `[sk-FAKE2]"),
+                &of_entry_key,
+            ),
+        ];
+        for (row, config, expected) in rows {
+            let raw = parse_error(&config);
+            assert!(
+                raw.contains("sk-FAKE1") || raw.contains("\nunknown field (name withheld)\n"),
+                "premise, row `{row}`: {raw}"
+            );
+
+            assert_eq!(&redact_parse_error(&raw), expected, "row `{row}`");
+        }
+    }
+
+    #[test]
+    fn redact_parse_error_names_no_text_of_a_string_as_the_key() {
+        const WITHHELD: &str = "value rejected (type/value mismatch) in table `server.auth`; the \
+                                key is not shown, in case it is a secret";
+        let rows = [
+            (
+                "array over several lines",
+                "[server.auth]\ntokens = [\n  \"skfake = 1\",\n  5,\n]\n",
+                "line 4, column 3",
+                "value rejected (type/value mismatch) in table `server.auth`",
+            ),
+            (
+                "row that ends a basic string",
+                "[server.auth]\ntokens = [\"\"\"x\nskfake = 1\"\"\", 5]\n",
+                "line 3, column 16",
+                WITHHELD,
+            ),
+            (
+                "row that ends a literal string",
+                "[server.auth]\r\ntokens = ['''x\r\nskfake = 1''', 5]\r\n",
+                "line 3, column 16",
+                WITHHELD,
+            ),
+            (
+                "row that ends a string of non-ASCII text",
+                "[server.auth]\ntokens = [\"\"\"x\nskfake = \u{e9}\u{e9}\u{e9}\u{e9}\"\"\", 5]\n",
+                "line 3, column 19",
+                WITHHELD,
+            ),
+            (
+                "non-ASCII text before the value",
+                "[server.auth]\ntokens = [\"\u{e9}\u{65e5}\", 5]\n",
+                "line 2, column 17",
+                "value rejected for field `tokens` (type/value mismatch)",
+            ),
+            (
+                "row that holds a whole triple-quoted string",
+                "aliases = { a = \"\"\"v\"\"\", b = 5 }\n",
+                "line 1, column 30",
+                "value rejected (type/value mismatch) in table `aliases`; the key is not shown, \
+                 in case it is a secret",
+            ),
+        ];
+        for (row, config, position, expected) in rows {
+            assert_eq!(
+                redact_parse_error(&parse_error(config)),
+                format!("TOML parse error at {position}\n{expected}"),
+                "row `{row}`"
+            );
+        }
+    }
+
+    #[test]
+    fn redact_parse_error_of_another_layout_shows_the_position_and_one_sentence() {
+        let header = "TOML parse error at line 2, column 8";
+        let position_only = format!("{header}\n{CONFIG_NOT_PARSED}");
+        let rows = [
+            (
+                "known layout",
+                format!("{header}\n{REST}"),
+                format!("{header}\n{SHOWN}"),
+            ),
+            ("header alone", header.to_string(), position_only.clone()),
+            (
+                "file row before the snippet",
+                format!("{header}\n --> skfake.toml:2:8\n{REST}"),
+                position_only.clone(),
+            ),
+            (
+                "two source rows",
+                format!("{header}\n  |\n1 | skfake = 1\n{}", &REST[4..]),
+                position_only.clone(),
+            ),
+            (
+                "row of another line",
+                format!("{header}\n{}", REST.replace("2 |", "3 |")),
+                position_only.clone(),
+            ),
+            (
+                "other marks",
+                format!("{header}\n{}", REST.replace('^', "~")),
+                position_only,
+            ),
+            (
+                "text after the header",
+                format!("{header} skfake\n{REST}"),
+                CONFIG_NOT_PARSED.to_string(),
+            ),
+            (
+                "indented header",
+                format!(" {header}\n{REST}"),
+                CONFIG_NOT_PARSED.to_string(),
+            ),
+            (
+                "header with no numbers",
+                format!("TOML parse error at line skfake, column \n{REST}"),
+                CONFIG_NOT_PARSED.to_string(),
+            ),
+            (
+                "header on a later line",
+                format!("skfake\n{header}\n{REST}"),
+                CONFIG_NOT_PARSED.to_string(),
+            ),
+            (
+                "another header",
+                "error[E1]: config.toml:2:8\nskfake\ndid you mean `port`?".to_string(),
+                CONFIG_NOT_PARSED.to_string(),
+            ),
+            ("empty", String::new(), CONFIG_NOT_PARSED.to_string()),
+        ];
+        for (row, raw, expected) in rows {
+            assert_eq!(redact_parse_error(&raw), expected, "row `{row}`");
+        }
+    }
+
+    #[test]
+    fn redact_parse_error_keeps_a_suggestion_only_from_the_expected_list() {
+        let clause = "unknown field `prt`, expected one of `port`, `host`, `auth`";
+        let shown = "unknown field rejected, expected one of `port`, `host`, `auth`";
+        let kept = format!("{shown}\ndid you mean `port`?");
+        let rows = [
+            ("did you mean `port`?", kept.as_str()),
+            ("did you mean `sk-FAKE1`?", shown),
+            ("did you mean `port`? sk-FAKE1", shown),
+            ("did you mean `port` or `sk-FAKE1`?", shown),
+            ("did you mean `port`, `host`?", shown),
+            ("did you mean port?", shown),
+        ];
+        for (line, expected) in rows {
+            assert_eq!(
+                redact_parse_error(&format!("{clause}\n\n{line}")),
+                expected,
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn redact_parse_error_keeps_only_a_name_list_in_the_form_serde_writes() {
+        let rows = [
+            ("`a`", "unknown field rejected, expected `a`"),
+            ("`a` or `b`", "unknown field rejected, expected `a` or `b`"),
+            (
+                "one of `a`, `b`, `c`",
+                "unknown field rejected, expected one of `a`, `b`, `c`",
+            ),
+            ("skfake `a`", "unknown field rejected"),
+            ("one of `a`, skfake", "unknown field rejected"),
+            ("one of `a`, `sk FAKE`", "unknown field rejected"),
+        ];
+        for (names, expected) in rows {
+            let raw = format!("unknown field `x`, expected {names}");
+            assert_eq!(redact_parse_error(&raw), expected, "{names}");
+        }
+    }
+
+    #[test]
+    fn redact_config_load_error_drops_the_path_and_reads_the_diagnostic() {
+        let header = "TOML parse error at line 2, column 8";
+        let shown = format!("{header}\n{SHOWN}");
+        let finding = "config: alias `TOML parse error`: unknown model `m`";
+        let rows = [
+            (
+                format!("config parse error in `/h/config.toml`: {header}\n{REST}"),
+                shown.as_str(),
+            ),
+            (
+                format!(
+                    "config parse error in `/h/TOML parse error/config.toml`: {header}\n{REST}"
+                ),
+                shown.as_str(),
+            ),
+            (format!("{header}\n{REST}"), shown.as_str()),
+            (
+                "config parse error in `/h/config.toml`: config.toml:2:8 skfake".to_string(),
+                CONFIG_NOT_PARSED,
+            ),
+            (
+                format!("config parse error in `/h/config.toml`: skfake {header}\n{REST}"),
+                CONFIG_NOT_PARSED,
+            ),
+            (finding.to_string(), finding),
+        ];
+        for (raw, expected) in rows {
+            assert_eq!(redact_config_load_error(&raw), expected, "{raw}");
+        }
     }
 }

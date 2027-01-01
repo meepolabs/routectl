@@ -268,3 +268,46 @@ fn a_config_readable_by_others_does_not_warn_for_harmless_extras() {
 
     assert!(warn.is_none(), "{warn:?}");
 }
+
+/// The WARN of a declined reload carries the parse error as one line, word for
+/// word.
+#[test]
+#[serial_test::serial]
+fn a_reload_declined_for_a_parse_error_logs_the_redacted_error() {
+    let rows = [
+        (
+            "[server]\nport = \"x\"\n",
+            "TOML parse error at line 3, column 8; value rejected for field `port` (type/value \
+             mismatch)",
+            "2",
+        ),
+        (
+            "[server]\nprt = 8080\n",
+            "TOML parse error at line 3, column 1; unknown field rejected, expected one of \
+             `host`, `port`, `auth`, `max_body_bytes`; unknown key `prt` in `[server]`; did you \
+             mean `port`?",
+            "4",
+        ),
+        (
+            "[models.m]\nprovider = \"p\"\n",
+            "TOML parse error at line 2, column 1; missing field `upstream`",
+            "2",
+        ),
+        (
+            "[server]\nport =\n",
+            "TOML parse error at line 3, column 7",
+            "1",
+        ),
+        (
+            "[server]\nport = 1\nport = 2\n",
+            "TOML parse error at line 4, column 1",
+            "1",
+        ),
+    ];
+    for (body, expected, reasons) in rows {
+        let warn = reload_failure_warn(&format!("version = {CURRENT_CONFIG_VERSION}\n{body}"));
+
+        assert_eq!(warn.field("error"), Some(expected), "{body}");
+        assert_eq!(warn.field("reasons"), Some(reasons), "{body}");
+    }
+}

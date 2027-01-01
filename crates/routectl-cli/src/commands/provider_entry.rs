@@ -16,6 +16,8 @@ use routectl_router::ProviderEntry;
 use serde::Serialize;
 use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, Value};
 
+use super::parse_error_redaction::redact_parse_error;
+
 /// The keys that say what an entry is, in the order every block is
 /// written: what it speaks, where it goes, which secret, how the secret is
 /// sent, then the companions. At most one of `base_url` / `cloud` is
@@ -97,9 +99,14 @@ fn serialized_fields(entry: &ProviderEntry) -> Result<InlineTable> {
     entry
         .serialize(toml::ser::ValueSerializer::new(&mut text))
         .map_err(|e| Error::Config(format!("serialize provider entry: {e}")))?;
-    let doc: DocumentMut = format!("entry = {text}\n")
-        .parse()
-        .map_err(|e| Error::Config(format!("reparse serialized provider entry: {e}")))?;
+    let doc = format!("entry = {text}\n")
+        .parse::<DocumentMut>()
+        .map_err(|e| {
+            Error::Config(format!(
+                "reparse serialized provider entry: {}",
+                redact_parse_error(&e.to_string())
+            ))
+        })?;
     doc.get("entry")
         .and_then(Item::as_inline_table)
         .cloned()
@@ -113,9 +120,12 @@ fn serialized_fields(entry: &ProviderEntry) -> Result<InlineTable> {
 /// multi-line literal, putting the control character itself on screen.
 fn normalized(value: &Value) -> Result<Value> {
     let mut value = match value {
-        Value::String(s) => toml_string(s.value())
-            .parse::<Value>()
-            .map_err(|e| Error::Config(format!("encode provider entry string: {e}")))?,
+        Value::String(s) => toml_string(s.value()).parse::<Value>().map_err(|e| {
+            Error::Config(format!(
+                "encode provider entry string: {}",
+                redact_parse_error(&e.to_string())
+            ))
+        })?,
         Value::Array(array) => {
             let mut out = Array::new();
             for item in array {

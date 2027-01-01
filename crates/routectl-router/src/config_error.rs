@@ -4,13 +4,13 @@
 //! `toml` 1.x's error `Display` already carries the source line, a caret,
 //! and serde's `unknown field `X`, expected one of `a`, `b`` candidate
 //! list. The enhancer reads the offending token and the candidate list
-//! back out of that rendered message, scores each candidate against the
+//! back out of serde's own message, scores each candidate against the
 //! token, and appends a `did you mean `Y`?` line for the closest match.
 //! There is deliberately NO second field-name registry: the candidate
 //! list is exactly the one serde already emitted, so it cannot drift from
 //! the real struct fields.
 //!
-//! WHY parse the Display string rather than a structured error: the
+//! WHY parse the message text rather than a structured error: the
 //! candidate list lives only in serde's message text (toml exposes no
 //! typed accessor for it), and threading `Spanned`/custom visitors through
 //! the whole `Config` tree was rejected as disproportionate for an
@@ -89,7 +89,12 @@ pub fn parse_config(text: &str) -> Result<Config, String> {
 /// unchanged when no line applies.
 fn enhance_unknown_field_error(err: &toml::de::Error, text: &str) -> String {
     let mut display = err.to_string();
-    let suggestion = closest_candidate(&display);
+    let suggestion = closest_candidate(err.message());
+    if refuses_a_key_like_a_name_list(err, text)
+        && let Some(before) = display.trim_end().strip_suffix(err.message())
+    {
+        display = format!("{before}unknown field {WITHHELD_KEY}");
+    }
     if let Some(line) = unknown_key_line(err, text).or_else(|| rejected_value_table_line(err)) {
         display = format!("{}\n{line}", display.trim_end());
     }
@@ -97,6 +102,32 @@ fn enhance_unknown_field_error(err: &toml::de::Error, text: &str) -> String {
         display.push_str(&format!("\n\ndid you mean `{best}`?"));
     }
     display
+}
+
+/// Whether `err` is serde's `unknown field `X`` with no list of accepted names,
+/// as a flattened table gives it, for a key X of `text` that holds a backtick:
+/// the message could read as one that has such a list. Any table of `text` that
+/// holds X counts, because an error path does not always name one table: an
+/// entry name can be empty or hold a dot.
+fn refuses_a_key_like_a_name_list(err: &toml::de::Error, text: &str) -> bool {
+    let key = err
+        .message()
+        .strip_prefix("unknown field `")
+        .and_then(|rest| rest.strip_suffix('`'))
+        .filter(|key| key.contains('`'));
+    key.is_some_and(|key| toml::from_str(text).is_ok_and(|root: toml::Table| holds_key(&root, key)))
+}
+
+/// Whether `table`, or a table at any depth in it, has the key `key`.
+fn holds_key(table: &toml::Table, key: &str) -> bool {
+    fn value_holds_key(value: &toml::Value, key: &str) -> bool {
+        match value {
+            toml::Value::Table(table) => holds_key(table, key),
+            toml::Value::Array(items) => items.iter().any(|item| value_holds_key(item, key)),
+            _ => false,
+        }
+    }
+    table.contains_key(key) || table.values().any(|value| value_holds_key(value, key))
 }
 
 /// `unknown key `x` in `[table]``, when `err` refuses a key of `text`. `None`
@@ -176,53 +207,38 @@ fn table_at<'t>(table: &'t toml::Table, joined: &str) -> Option<(Vec<&'t str>, &
     })
 }
 
-/// Extract the offending token + candidate list from `display` and return
-/// the closest candidate when it scores at/above the threshold.
-fn closest_candidate(display: &str) -> Option<String> {
-    let (token, candidates) = extract_token_and_candidates(display)?;
-    let (best_score, best) = candidates
+/// Read the offending token and the candidate list from serde's `message` and
+/// return the closest candidate when it scores at/above the threshold.
+fn closest_candidate(message: &str) -> Option<String> {
+    let (token, expected) = refused_and_expected(message)?;
+    let (best_score, best) = backtick_tokens(expected)
         .into_iter()
-        .map(|candidate| (strsim::jaro_winkler(&token, &candidate), candidate))
+        .filter(|candidate| candidate != token)
+        .map(|candidate| (strsim::jaro_winkler(token, &candidate), candidate))
         .max_by(|(a, _), (b, _)| a.total_cmp(b))?;
     (best_score >= SUGGESTION_THRESHOLD).then_some(best)
 }
 
-/// Pull the offending token (`unknown field `X`` / `unknown variant `X``)
-/// and the backtick-quoted candidate list that follows `expected` out of a
-/// rendered toml/serde error message. Returns `None` when either marker is
-/// absent or the candidate list is empty.
-fn extract_token_and_candidates(display: &str) -> Option<(String, Vec<String>)> {
-    // Anchor from the marker: toml embeds a verbatim source-line preview
-    // BEFORE the "unknown field/variant" clause, and that preview can itself
-    // contain the text "expected " (e.g. a value like "as expected value").
-    // Searching from the marker keeps the preview out of the candidate scan.
-    let (marker_pos, token) = ["unknown field `", "unknown variant `"]
+/// The refused name of serde's `unknown field `X`, expected ...` or `unknown
+/// variant `X`, expected ...`, and the text after `expected `. `None` for any
+/// other message and for one that lists no names.
+///
+/// The refused name is text of the config and can hold line breaks, backticks
+/// and the word `expected`, so the list is taken from the last `expected` that
+/// follows a backtick: serde writes the name first and the list last.
+fn refused_and_expected(message: &str) -> Option<(&str, &str)> {
+    ["unknown field `", "unknown variant `"]
         .into_iter()
-        .find_map(|marker| {
-            let pos = display.find(marker)?;
-            let token = first_backtick_token_after(&display[pos..], marker)?;
-            Some((pos, token))
-        })?;
-
-    let anchored = &display[marker_pos..];
-    let expected_at = anchored.find("expected ")?;
-    let candidates: Vec<String> = backtick_tokens(&anchored[expected_at..])
-        .into_iter()
-        .filter(|candidate| *candidate != token)
-        .collect();
-    if candidates.is_empty() {
-        return None;
-    }
-    Some((token, candidates))
+        .find_map(|marker| message.strip_prefix(marker))?
+        .rsplit_once("`, expected ")
 }
 
-/// The text between the first backtick that follows `marker` and the next
-/// backtick, or `None` when `marker` is absent or unterminated.
-fn first_backtick_token_after(haystack: &str, marker: &str) -> Option<String> {
-    let start = haystack.find(marker)? + marker.len();
-    let rest = &haystack[start..];
-    let end = rest.find('`')?;
-    Some(rest[..end].to_string())
+/// Split the refused name off an `unknown field` / `unknown variant` message
+/// and return only what follows `expected `: the names the config accepts there
+/// and any line [`parse_config`] added. `None` for any other message.
+#[must_use]
+pub fn split_unknown_name(message: &str) -> Option<&str> {
+    refused_and_expected(message).map(|(_refused, after)| after)
 }
 
 /// Every backtick-delimited token in `s`, in order. Used to read serde's
@@ -346,10 +362,8 @@ auth = \"bearer\"
     }
 
     /// The offending value text itself contains "expected ", which toml
-    /// echoes into the source-line preview BEFORE serde's candidate list.
-    /// The enhancer must anchor its scan to the "unknown field" marker so the
-    /// preview never becomes candidate material -- otherwise it would parse
-    /// the offending token out of the preview and suggest it back verbatim.
+    /// echoes into the source-line preview. The enhancer reads serde's message
+    /// without the preview, so the preview never becomes candidate material.
     #[test]
     fn value_text_containing_expected_never_echoes_the_token_back() {
         let err = parse_config("[server]\nprt = \"as expected value\"\n")
@@ -363,5 +377,82 @@ auth = \"bearer\"
             !err.contains("did you mean `prt`?"),
             "the offending token must never be echoed back as a suggestion, got: {err}"
         );
+    }
+
+    /// Error text inside a refused value, or beside it on the same source
+    /// line, is no source of names: the suggestion is always one of the names
+    /// serde lists for this error.
+    #[test]
+    fn the_suggestion_is_always_a_name_serde_expected() {
+        let rows = [
+            (
+                "source line of an unknown key",
+                "[server]\nprt = \"unknown field `FAKE-a`, expected `FAKE-b`\"\n",
+                Some("port"),
+            ),
+            (
+                "refused value on one line",
+                "[providers.p]\nformat = \"FAKE-a`, expected `FAKE-b`\"\n",
+                None,
+            ),
+            (
+                "refused value of several lines",
+                "[providers.p]\nformat = \"FAKE-a`, expected `FAKE-b`\\nFAKE-c\"\n",
+                None,
+            ),
+        ];
+        for (row, text, expected) in rows {
+            let err = parse_config(text).expect_err("the config must be refused");
+
+            let suggestion = err
+                .lines()
+                .last()
+                .and_then(|line| line.strip_prefix("did you mean `"))
+                .and_then(|rest| rest.strip_suffix("`?"));
+            assert_eq!(suggestion, expected, "row `{row}`: {err}");
+        }
+    }
+
+    /// A provider entry refuses an unknown key without a list of accepted
+    /// names. The error of a key that looks like such a list has none either,
+    /// whatever the entry is called.
+    #[test]
+    fn a_key_that_looks_like_a_name_list_gives_no_names() {
+        const SIBLING: &str = "[providers.a]\nformat = \"openai-chat\"\n\
+                               base_url = \"http://127.0.0.1:1\"\ncredential = \"env://K\"\n\
+                               auth = \"bearer\"\nheader_extras = { h = \"v\" }\n";
+        let error = |entry: &str, key: &str| {
+            parse_config(&format!(
+                "{SIBLING}[providers.{entry}]\nformat = \"openai-chat\"\n\
+                 credential = \"env://K\"\nauth = \"bearer\"\n\"{key}\" = 1\n"
+            ))
+            .expect_err("an unknown key must be refused")
+        };
+        let ordinary = error("p", "max_atempts");
+        assert!(
+            ordinary.ends_with(
+                "\nunknown field `max_atempts`\nunknown key `max_atempts` in `[providers.p]`"
+            ),
+            "{ordinary}"
+        );
+
+        let rows = [
+            (
+                "plain entry name",
+                "p",
+                "\nunknown key (name withheld) in `[providers.p]`",
+            ),
+            ("empty entry name", "\"\"", ""),
+            ("name of another entry's table", "\"a.header_extras\"", ""),
+        ];
+        for (row, entry, key_line) in rows {
+            for key in ["x`, expected `FAKE-b", "x`, expected `FAKE-b`\\nFAKE-c"] {
+                let err = error(entry, key);
+                assert!(
+                    err.ends_with(&format!("\nunknown field (name withheld){key_line}")),
+                    "row `{row}`: {err}"
+                );
+            }
+        }
     }
 }
