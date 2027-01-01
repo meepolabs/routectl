@@ -27,6 +27,7 @@ use tower::ServiceExt;
 // keep each file under the size ceiling. They compile into THIS module via
 // `include!`, so the helpers stay in scope and no test's module path changes.
 include!("query_test_support.rs");
+include!("query_seat_names_tests.rs");
 
 #[tokio::test]
 async fn query_method_with_valid_body_returns_available_panel() {
@@ -422,10 +423,10 @@ fn group_by_label<'a>(json: &'a Value, label: &str) -> &'a Value {
 }
 
 /// Each seat group names its account with the identity `/status/accounts`
-/// gives it: a configured labeled login carries all three fields (under the
+/// gives it: a configured labeled login carries all four fields (under the
 /// smaller of the two entries naming it), an unlabeled login a null label, a
-/// ledger seat the config no longer names its account and two nulls, and two
-/// groups that name no account three nulls: `(client-provided)`, and
+/// ledger seat the config no longer names its account and three nulls, and two
+/// groups that name no account four nulls: `(client-provided)`, and
 /// `(unattributed)`, here a row from before seats were recorded.
 #[tokio::test]
 async fn seat_groups_carry_the_account_identity_of_the_served_config() {
@@ -452,35 +453,52 @@ async fn seat_groups_carry_the_account_identity_of_the_served_config() {
     // Assert
     assert_eq!(status, StatusCode::OK);
     assert_eq!(json["schema_version"], SCHEMA_VERSION, "{json}");
-    let rows: [(&str, Value, Value, Value); 5] = [
+    let rows: [(&str, Value, Value, Value, Value); 5] = [
         (
             "anthropic#work",
             Value::from("anthropic#work"),
             Value::from("alpha"),
             Value::from("work"),
+            Value::from("alpha (work)"),
         ),
         (
             "codex",
             Value::from("codex"),
             Value::from("codex-one"),
             Value::Null,
+            Value::from("codex-one"),
         ),
         (
             "anthropic#gone",
             Value::from("anthropic#gone"),
             Value::Null,
             Value::Null,
+            Value::Null,
         ),
-        ("(client-provided)", Value::Null, Value::Null, Value::Null),
-        ("(unattributed)", Value::Null, Value::Null, Value::Null),
+        (
+            "(client-provided)",
+            Value::Null,
+            Value::Null,
+            Value::Null,
+            Value::Null,
+        ),
+        (
+            "(unattributed)",
+            Value::Null,
+            Value::Null,
+            Value::Null,
+            Value::Null,
+        ),
     ];
-    for (label, account, entry, login) in rows {
+    for (label, account, entry, login, name) in rows {
         let group = group_by_label(&json, label).as_object().expect("group");
         assert_eq!(group["account"], account, "{label}");
         assert!(group.contains_key("provider_entry"), "{label}");
         assert_eq!(group["provider_entry"], entry, "{label}");
         assert!(group.contains_key("login_label"), "{label}");
         assert_eq!(group["login_label"], login, "{label}");
+        assert!(group.contains_key("display_name"), "{label}");
+        assert_eq!(group["display_name"], name, "{label}");
         assert_eq!(group["metrics"]["requests"], 1, "{label}");
     }
 }
@@ -544,6 +562,7 @@ async fn an_unseated_row_on_an_api_key_entry_groups_under_its_account() {
             .contains_key("login_label")
     );
     assert_eq!(keyed["login_label"], Value::Null, "{json}");
+    assert_eq!(keyed["display_name"], "p", "{json}");
     assert_eq!(keyed["metrics"]["requests"], 2, "{json}");
 }
 
@@ -563,6 +582,7 @@ async fn each_grouping_carries_exactly_its_group_keys() {
             "seat",
             &[
                 "account",
+                "display_name",
                 "label",
                 "login_label",
                 "metrics",

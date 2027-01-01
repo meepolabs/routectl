@@ -11,11 +11,22 @@
   // The client token of a request routectl did not recognize the sender of.
   var OTHER_CLIENT = 'other';
 
-  // A group's name as the table shows it. The server names a client by its
+  // A group's name as the table shows it. An account reads as the server names
+  // it, or as its key where it has no name. The server names a client by its
   // stored token; one this build does not know is shown as sent.
   function groupName(g) {
+    if (g.display_name !== null) { return g.display_name; }
     if (selectedGroupBy !== 'client') { return g.label; }
     return ownWords(HARNESS_NAMES, g.label) || (g.label === OTHER_CLIENT ? 'Other' : g.label);
+  }
+
+  // The name, with the account key it stands for in the title.
+  function groupCell(g) {
+    if (g.display_name === null) { return groupName(g); }
+    var name = document.createElement('span');
+    name.textContent = groupName(g);
+    name.title = g.label;
+    return name;
   }
 
   // The height the group section last drew at, held while the section waits
@@ -144,7 +155,7 @@
   function trafficRow(tbl, g, key) {
     var m = g.metrics;
     xrow(tbl, key, [
-      groupName(g),
+      groupCell(g),
       requestsFigure(m),
       estimatedCostFigure(m),
       errorRateFigure(m),

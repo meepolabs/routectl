@@ -32,7 +32,8 @@ const AGGREGATE_FIELD_LIST: &str = "AGGREGATE_FIELDS";
 /// The query vocabulary lists, each pinned to the server's serialization by
 /// its own drift test (`dashboard_metric_tokens_are_in_the_query_vocabulary`,
 /// `missing_price_entry_fields_are_the_dto_fields`,
-/// `the_source_amounts_are_nullable_dto_fields` and the alias step weld).
+/// `the_source_amounts_are_nullable_dto_fields` and the alias step and
+/// seat name welds).
 const QUERY_FIELD_LISTS: &[&str] = &[
     "QUERY_METRICS",
     "QUERY_TOKENS",
@@ -46,6 +47,7 @@ const QUERY_FIELD_LISTS: &[&str] = &[
     "ALIAS_GROUP_COUNTS",
     "ALIAS_STEP_TEXT",
     "ALIAS_STEP_COUNTS",
+    "SEAT_GROUP_NULLABLE_TEXT",
 ];
 
 /// Lowercase members of the JS language and the DOM the page calls or reads.

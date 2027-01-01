@@ -143,6 +143,13 @@
 
   var ALIAS_STEP_KIND = 'alias';
 
+  // What a seat group carries that the page reads: the account's name, null
+  // where the group reads as its label. A group of any other grouping carries
+  // none.
+  var SEAT_GROUP_NULLABLE_TEXT = [
+    'display_name'
+  ];
+
   // The label the server gives a group whose rows carry no value for the
   // grouping (a request with no provider recorded). It names no
   // provider, so it is never a scope; a page.rs test pins it to the server's.
@@ -307,10 +314,14 @@
     return out;
   }
 
-  // One validated group: its label and metrics, and an alias group's steps
-  // and remainders carried through as they arrived; null steps elsewhere.
+  // One validated group: its label and metrics, a seat group's name, and an
+  // alias group's steps and remainders carried through as they arrived; a null
+  // name and null steps elsewhere.
   function adaptGroup(raw) {
-    var out = { label: raw.label, metrics: adaptMetrics(raw.metrics), steps: null };
+    var out = { label: raw.label, metrics: adaptMetrics(raw.metrics), display_name: null, steps: null };
+    SEAT_GROUP_NULLABLE_TEXT.forEach(function (key) {
+      if (Object.prototype.hasOwnProperty.call(raw, key)) { out[key] = raw[key]; }
+    });
     if (!isAliasGroup(raw)) { return out; }
     ALIAS_GROUP_LISTS.forEach(function (key) { out[key] = raw[key]; });
     ALIAS_GROUP_COUNTS.forEach(function (key) { out[key] = raw[key]; });
@@ -368,6 +379,10 @@
     if (!isPlainObject(g) || typeof g.label !== 'string' || !isMetricsShape(g.metrics)) {
       return false;
     }
+    var seatOk = SEAT_GROUP_NULLABLE_TEXT.every(function (key) {
+      return !Object.prototype.hasOwnProperty.call(g, key) || g[key] === null || typeof g[key] === 'string';
+    });
+    if (!seatOk) { return false; }
     var aliasKeys = ALIAS_GROUP_LISTS.concat(ALIAS_GROUP_COUNTS);
     var present = aliasKeys.filter(function (key) {
       return Object.prototype.hasOwnProperty.call(g, key);

@@ -130,7 +130,7 @@ fn config_of(seats: &[Seat], extra: &str) -> Config {
     for (_, entry, block, uri) in seats {
         if entries.insert(*entry) {
             text.push_str(&format!(
-                "[providers.{entry}]\n{block}credential = \"{uri}\"\n"
+                "[providers.{entry:?}]\n{block}credential = \"{uri}\"\n"
             ));
         }
     }

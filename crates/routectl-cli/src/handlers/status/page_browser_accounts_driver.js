@@ -388,7 +388,8 @@
   function seatGroup(data, account, metrics) {
     var copy = JSON.parse(JSON.stringify(group(data, 'anthropic#a').metrics));
     Object.keys(metrics).forEach(function (k) { copy[k] = metrics[k]; });
-    return { label: account, account: account, provider_entry: null, login_label: null, metrics: copy };
+    return { label: account, account: account, provider_entry: null, login_label: null, display_name: null,
+      metrics: copy };
   }
 
   // What one estimated-cost figure shows and says (see the tiles driver).
@@ -538,6 +539,7 @@
         delete g.account;
         delete g.provider_entry;
         delete g.login_label;
+        delete g.display_name;
       });
     });
     return d.waitUntil('the seat answer', function () { return seatAnswers.length > 0; })

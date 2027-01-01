@@ -518,9 +518,13 @@
     var cells = tr.querySelectorAll('td.num');
     var rate = cells[2].firstElementChild;
     var cost = cells[1];
+    var titled = tr.querySelector('th [title]');
     return {
       tokens: tokenCells(cells),
+      key: tr.id.slice(TABLE.length + 1),
       label: rowLabel(tr),
+      label_title: titled ? titled.title : null,
+      toggle_name: byId(tr.id + '-toggle').getAttribute('aria-label'),
       requests: requestsFigure(tr).textContent,
       rate: rate ? rate.textContent : cells[2].textContent,
       rate_class: rate ? Array.prototype.filter.call(rate.classList, function (c) {

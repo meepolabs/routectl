@@ -32,6 +32,7 @@
 //! result price against different rate tables. A `seat` grouping names each
 //! group's account from that same snapshot.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -47,7 +48,7 @@ use crate::local_time::LocalZone;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use routectl_router::AccountIdentities;
+use routectl_router::{AccountIdentities, AccountIdentity};
 use routectl_usage::{
     CLIENT_PROVIDED, CancelFlag, GroupDim, QueryMetrics, QueryResult, QuerySeries, QuerySpec,
     QueryTotals, ReadLimit, UNATTRIBUTED, earliest_ts_start, open_readonly_fastfail, query,
@@ -128,7 +129,8 @@ use super::{Panel, StatusState, now_utc_rfc3339, run_blocking_panel};
 ///
 /// At 10 `latency_avg_ms`, `latency_max_ms` and the three latency percentiles
 /// leave those requests out too: they are read over every request sent to a
-/// provider, failures included, and are null when a set has none.
+/// provider, failures included, and are null when a set has none. Added within
+/// 10: on every seat group `display_name`.
 pub const SCHEMA_VERSION: u32 = 10;
 
 /// The one method this route answers. Not expressible as an axum
@@ -359,6 +361,11 @@ struct SeatIdentity {
     /// The `<label>` of its `oauth://<provider>#<label>` login; null for an
     /// unlabeled login and an account the served config no longer names.
     login_label: Option<String>,
+    /// The account as every surface names it
+    /// ([`routectl_router::AccountIdentity::display_name`]); null where the
+    /// group reads as its label: an account the served config no longer names,
+    /// a group without an account, and a name [`drop_shared_names`] took away.
+    display_name: Option<String>,
 }
 
 /// `read` as the wire payload, each group of a `seat` grouping named from
@@ -374,7 +381,7 @@ fn name_groups(
         result,
         earliest_ms,
     } = read;
-    let groups = result
+    let mut groups: Vec<GroupRow> = result
         .groups
         .into_iter()
         .map(|group| GroupRow {
@@ -388,6 +395,7 @@ fn name_groups(
             metrics: group.metrics,
         })
         .collect();
+    drop_shared_names(&mut groups);
     QueryPayload {
         groups,
         totals: result.totals,
@@ -425,6 +433,7 @@ fn seat_identity(label: &str, identities: &AccountIdentities) -> SeatIdentity {
             account: None,
             provider_entry: None,
             login_label: None,
+            display_name: None,
         };
     }
     let identity = identities.get(label);
@@ -432,6 +441,40 @@ fn seat_identity(label: &str, identities: &AccountIdentities) -> SeatIdentity {
         account: Some(label.to_owned()),
         provider_entry: identity.map(|id| id.provider_entry.clone()),
         login_label: identity.and_then(|id| id.login_label.clone()),
+        display_name: identity.map(AccountIdentity::display_name),
+    }
+}
+
+/// Take the name from every seat group that would read like a group shown by
+/// its label, until no two groups read the same.
+///
+/// A group that loses its name is shown by its label from then on, which can
+/// be another group's name, so one round is not enough. Each round but the last
+/// takes at least one name, so it ends. At the end no two groups read the same:
+/// names differ, labels differ, and no name left equals a label shown.
+fn drop_shared_names(groups: &mut [GroupRow]) {
+    loop {
+        let shown_labels: HashSet<String> = groups
+            .iter()
+            .filter(|group| {
+                let seat = group.seat.as_ref();
+                seat.is_some_and(|seat| seat.display_name.is_none())
+            })
+            .map(|group| group.label.clone())
+            .collect();
+        let mut has_dropped = false;
+        for seat in groups.iter_mut().filter_map(|group| group.seat.as_mut()) {
+            if seat
+                .display_name
+                .take_if(|name| shown_labels.contains(name))
+                .is_some()
+            {
+                has_dropped = true;
+            }
+        }
+        if !has_dropped {
+            return;
+        }
     }
 }
 

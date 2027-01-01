@@ -460,8 +460,9 @@
     return step.then(function () { return { places: out }; });
   });
 
-  // Every account name the Now, Accounts and Config views draw, and the
-  // subject of each needs-attention item on Now and Doctor.
+  // Every account name the Now, Accounts, Config and Traffic (by seat) views
+  // draw, each Traffic one after its key, and the subject of each
+  // needs-attention item on Now and Doctor.
   d.scenario('case-account-names', function () {
     var out = {};
     return openView('now', '.attn-subject').then(function () {
@@ -477,6 +478,18 @@
       return openView('doctor', '.attn-subject');
     }).then(function () {
       out.doctor_items = texts(document, '#body-doctor .attn-subject');
+      return openView('traffic', '#traffic-groups');
+    }).then(function () {
+      document.getElementById('usage-groupby-kseat').click();
+      return d.waitUntil('the traffic by seat', function () {
+        return !!document.getElementById('traffic-groups-kanthropic_23_a');
+      }, 30000);
+    }).then(function () {
+      out.traffic = {};
+      Array.prototype.forEach.call(
+        document.querySelectorAll('#traffic-groups tr.exp-row'), function (tr) {
+          out.traffic[tr.id] = tr.querySelector('th').textContent;
+        });
       return out;
     });
   });

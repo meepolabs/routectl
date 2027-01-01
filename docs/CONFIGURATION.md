@@ -6348,14 +6348,16 @@ and reports the width it used as `series.bucket_ms`; each entry of
 value, or any other key, is refused with the 400.
 
 Each group carries its `label` and `metrics`. A `seat` group also carries
-three identity fields, resolved from the served config the same way
+four identity fields, resolved from the served config the same way
 `/status/accounts` resolves them: `account` (the recorded seat or
 `#<entry>` account, the key `/status/accounts` lists it under), `provider_entry` (the `[providers]` entry
-it is reported under) and `login_label` (the `<label>` of an
-`oauth://<provider>#<label>` login, null for an unlabeled one). A recorded
-seat or entry the config no longer names keeps its `account` with null
-`provider_entry` and `login_label`, and the `(client-provided)` and
-`(unattributed)` groups carry null for all three. Read these fields; never split the label. Groups of the
+it is reported under), `login_label` (the `<label>` of an
+`oauth://<provider>#<label>` login, null for an unlabeled one) and
+`display_name` (the account as `/status/accounts` names it). A recorded
+seat or entry the config no longer names keeps its `account` with null for
+the other three, and the `(client-provided)` and
+`(unattributed)` groups carry null for all four. `display_name` is also null where the name
+would read like another group's. Show `label` where it is null. Read these fields; never split the label. Groups of the
 other groupings carry no identity fields. Do not build a durable
 integration on the response shape before 1.0.
 

@@ -230,11 +230,13 @@ impl UiCase {
                     SeatSpec {
                         windows: vec![(FIVE_HOURS, 0.30, 1, false), (SEVEN_DAYS, 0.18, 1, false)],
                         unusable_min: Some(40),
+                        requests_hours_ago: vec![2],
                         ..SeatSpec::new("anthropic-laboratory", "laboratory")
                     },
                     SeatSpec {
                         windows: vec![(FIVE_HOURS, 0.36, 1, false), (SEVEN_DAYS, 0.20, 1, false)],
                         unusable_min: Some(40),
+                        requests_hours_ago: vec![2],
                         ..SeatSpec::new("anthropic-lab-west", "plant")
                     },
                 ],

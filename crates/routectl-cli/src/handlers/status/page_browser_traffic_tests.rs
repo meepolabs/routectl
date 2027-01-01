@@ -1309,6 +1309,29 @@ fn the_alias_step_fields_are_the_served_group_keys() {
     }
 }
 
+/// The name field the page reads is a key of every seat group, with a name on
+/// one and null on another, and no model group carries it.
+#[test]
+fn the_seat_name_field_is_a_served_seat_group_key() {
+    use crate::handlers::status::query::fixture::populated_query_panel;
+    let groups_by = |dim| {
+        let panel = serde_json::to_value(populated_query_panel(dim, None)).expect("it serializes");
+        panel["data"]["groups"].as_array().expect("groups").clone()
+    };
+    let seats = groups_by(routectl_usage::GroupDim::Seat);
+    let models = groups_by(routectl_usage::GroupDim::Model);
+    let declared = string_array("SEAT_GROUP_NULLABLE_TEXT");
+
+    assert!(!declared.is_empty() && !models.is_empty());
+    for key in &declared {
+        let values: Vec<&Value> = seats.iter().filter_map(|g| g.get(key)).collect();
+        assert_eq!(values.len(), seats.len(), "`{key}`: {seats:#?}");
+        assert!(values.iter().any(|v| v.is_string()), "`{key}`: {seats:#?}");
+        assert!(values.iter().any(|v| v.is_null()), "`{key}`: {seats:#?}");
+        assert!(models.iter().all(|g| g.get(key).is_none()), "{models:#?}");
+    }
+}
+
 /// The dense answer with each named group's metrics overwritten by `set`.
 fn dense_with(set: &[(&str, Value)]) -> Value {
     let mut answer = dense_answer();
@@ -2508,9 +2531,9 @@ fn page_browser_traffic_cost_holds_every_credential_source_under_every_grouping(
         let answer = sourced_answer(FOUR_SOURCES, by, false);
 
         let out = observe_sources(by, &answer);
-        let details_of = |shown: &str| {
-            let sent = if by == "client" { "other" } else { shown };
-            &out["details"][id_key(sent)]["sources"]
+        let details_of = |row: &Value| {
+            let key = row["key"].as_str().expect("a row key");
+            &out["details"][key]["sources"]
         };
 
         let rows = out["rows"].as_array().expect("rows");
@@ -2522,8 +2545,7 @@ fn page_browser_traffic_cost_holds_every_credential_source_under_every_grouping(
         assert_no_old_cost_mark(&out["old_marks"], by);
         let mut lines: std::collections::BTreeMap<String, i64> = Default::default();
         for r in rows {
-            let label = r["label"].as_str().expect("a label");
-            let block = details_of(label);
+            let block = details_of(r);
             let listed = if block.is_null() {
                 let shown = r["cost"]["shown"].as_str().expect("a figure");
                 rows_of(&[("Configured credential", shown)])
@@ -2544,28 +2566,79 @@ fn page_browser_traffic_cost_holds_every_credential_source_under_every_grouping(
                 .iter()
                 .map(|r| {
                     let shown = r["cost"]["shown"].as_str().expect("a figure");
-                    (r["label"].as_str().expect("a label"), shown)
+                    (r["key"].as_str().expect("a row key"), shown)
                 })
                 .collect();
             seats.sort_unstable();
             assert_eq!(
                 seats,
                 [
-                    ("#shared", "$18.00"),
-                    ("(client-provided)", "$4.00"),
-                    ("(unattributed)", "$8.00"),
-                    ("anthropic#work", "$1.00"),
+                    (id_key("#shared").as_str(), "$18.00"),
+                    (id_key("(client-provided)").as_str(), "$4.00"),
+                    (id_key("(unattributed)").as_str(), "$8.00"),
+                    (id_key("anthropic#work").as_str(), "$1.00"),
                 ],
                 "{out:#}"
             );
         } else {
             assert_eq!(rows.len(), 1, "by {by}: {out:#}");
-            let label = rows[0]["label"].as_str().expect("a label");
-            let block = details_of(label);
+            let block = details_of(&rows[0]);
             assert_eq!(rows[0]["cost"]["shown"], "$31.00", "by {by}: {out:#}");
             assert_eq!(block["head"], "Cost by credential", "by {by}: {block:#}");
             assert_eq!(tally_rows(block), rows_of(&FOUR_SOURCE_LINES), "by {by}");
         }
+    }
+}
+
+/// Traffic by seat draws a configured account by its name, with its key in
+/// the title, and a group with no name (an account the config no longer
+/// names, a request with no credential recorded) as its key, with no title.
+/// The key still identifies the row: its id and the row the page opens. A
+/// sort by Group follows the drawn text both ways, which by key would be
+/// another order.
+///
+/// Mutation checks: draw `g.label` in groupName -> red; leave the title out
+/// of groupCell -> red; sort the Group column by `g.label` -> red; key the
+/// rows by groupName -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_traffic_by_seat_draws_names_and_keeps_keys() {
+    let want = |key: &str, name: &str, title: Option<&str>| {
+        json!([id_key(key), name, title, format!("Details for {name}")])
+    };
+    let ascending = [
+        want("(unattributed)", "(unattributed)", None),
+        want("#anthropic", "anthropic", Some("#anthropic")),
+        want("anthropic#retired", "anthropic#retired", None),
+        want("anthropic#a", "claude-seat (a)", Some("anthropic#a")),
+        want("#compat", "compat", Some("#compat")),
+    ];
+    let descending: Vec<Value> = ascending.iter().rev().cloned().collect();
+    for (hash, expected) in [
+        (
+            "traffic?group=seat&sort=traffic-groups.group.asc",
+            ascending.to_vec(),
+        ),
+        (
+            "traffic?group=seat&sort=traffic-groups.group.desc",
+            descending,
+        ),
+    ] {
+        let out = browser::run_scenario(&traffic_scenario(
+            "traffic-observe",
+            hash,
+            &[("routectlTrafficOpen", json!([id_key("anthropic#a")]))],
+        ))
+        .result;
+
+        let drawn: Vec<Value> = out["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .map(|r| json!([r["key"], r["label"], r["label_title"], r["toggle_name"]]))
+            .collect();
+        assert_eq!(drawn, expected, "{hash}");
+        assert_eq!(out["hash"], format!("#{hash}"));
     }
 }
 

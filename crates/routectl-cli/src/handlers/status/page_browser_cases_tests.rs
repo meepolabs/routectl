@@ -362,15 +362,16 @@ fn page_browser_case_logged_out_seat_shows_its_cause_fix_and_item() {
     );
 }
 
-/// One account reads the same wherever the page names it: on Now, Accounts
-/// and Config and as the subject of its needs-attention item on Now and
-/// Doctor. The login label is left out where the entry ends in it, and kept
-/// (control) where it says something the entry does not. A label left out is
-/// not a missing one, so Config says "no login label" of neither.
+/// One account reads the same wherever the page names it: on Now, Accounts,
+/// Config and Traffic by seat, and as the subject of its needs-attention item
+/// on Now and Doctor. The login label is left out where the entry ends in it,
+/// and kept (control) where it says something the entry does not. A label left
+/// out is not a missing one, so Config says "no login label" of neither.
 ///
 /// Mutation check: name a seat by `row.provider_entry` in glanceSeat or
-/// acctHead, by `m.entry` in poolMembers, or an item's account by its bare
-/// entry in attention.rs -> red (`anthropic-lab-west` loses its label there).
+/// acctHead, by `m.entry` in poolMembers, a Traffic group by `g.label` in
+/// groupName, or an item's account by its bare entry in attention.rs -> red
+/// (`anthropic-lab-west` loses its label there).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_case_an_account_reads_the_same_on_every_view() {
@@ -398,6 +399,15 @@ fn page_browser_case_an_account_reads_the_same_on_every_view() {
         );
     }
     assert_eq!(out["config_no_label"], 0, "{out:#}");
+    assert_eq!(
+        out["traffic"],
+        json!({
+            "traffic-groups-kanthropic_23_a": names[0],
+            "traffic-groups-kanthropic_23_laboratory": names[1],
+            "traffic-groups-kanthropic_23_plant": names[2],
+        }),
+        "{out:#}"
+    );
 }
 
 /// The logged-out seat in a pool that still has a usable seat reads amber
