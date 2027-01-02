@@ -5,7 +5,8 @@
 
 use super::*;
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
-use std::io::Read;
+use std::collections::BTreeSet;
+use std::io::{Read, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -13,6 +14,15 @@ use std::time::Instant;
 const ROLE: &str = "LEDGER_CHILD_ROLE";
 const LEDGER: &str = "LEDGER_CHILD_PATH";
 const LIMIT: Duration = Duration::from_secs(30);
+
+/// Signals that count: one byte for each try of an upgrade, and for each row
+/// the active writer has written.
+const TRIES: &str = "tries";
+const ROWS: &str = "rows";
+
+/// Fewest tries to judge an upgrade by. One wait makes more, unless a slow
+/// disk or a busy machine uses it up.
+const ENOUGH_TRIES: u64 = 6;
 
 /// A started role, killed and reaped when dropped.
 struct Other {
@@ -24,7 +34,9 @@ impl Drop for Other {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        let _ = std::fs::remove_file(signal(&self.ledger, "ready"));
+        for name in ["ready", TRIES, ROWS] {
+            let _ = std::fs::remove_file(signal(&self.ledger, name));
+        }
     }
 }
 
@@ -33,6 +45,30 @@ fn signal(ledger: &Path, name: &str) -> PathBuf {
     let mut dir = ledger.parent().expect("parent").as_os_str().to_owned();
     dir.push(format!("-{name}"));
     PathBuf::from(dir)
+}
+
+fn count_one(ledger: &Path, name: &str) {
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(signal(ledger, name))
+        .and_then(|mut file| file.write_all(b"."))
+        .expect(name);
+}
+
+fn counted(ledger: &Path, name: &str) -> u64 {
+    std::fs::metadata(signal(ledger, name)).map_or(0, |file| file.len())
+}
+
+/// Wait until the active writer has written a row it began after this call:
+/// the first new one may have been under way.
+fn until_a_new_row(ledger: &Path) {
+    let enough = counted(ledger, ROWS) + 2;
+    let limit = Instant::now() + LIMIT;
+    while counted(ledger, ROWS) < enough {
+        assert!(Instant::now() < limit, "the writer cannot write");
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
 
 impl Other {
@@ -138,31 +174,50 @@ fn child_role() {
 }
 
 /// Insert a row every few milliseconds until told, then report the number
-/// written, the number refused and the longest wait in milliseconds.
+/// written, the number refused and the number of tries of the upgrade during
+/// which another connection held the lock an insert needed.
 fn write_until_told(ledger: &Path, say_ready: impl Fn()) {
-    let conn = Connection::open(ledger).expect("open");
-    conn.busy_timeout(Duration::from_millis(BUSY_TIMEOUT_MS))
-        .expect("timeout");
+    let mut conn = Connection::open(ledger).expect("open");
+    let met = Arc::new(Mutex::new(BTreeSet::new()));
+    note_held_locks(&mut conn, ledger, &met);
     let (told_tx, told) = std::sync::mpsc::channel::<()>();
     std::thread::spawn(move || {
         let _ = std::io::stdin().read(&mut [0]);
         drop(told_tx);
     });
-    let (mut written, mut refused, mut longest) = (0, 0, Duration::ZERO);
+    let (mut written, mut refused) = (0, 0);
     while told.try_recv() != Err(std::sync::mpsc::TryRecvError::Disconnected) {
-        let from = Instant::now();
         match insert(&conn, &format!("active-{}", written + refused)) {
-            Ok(_) => written += 1,
+            Ok(_) => {
+                written += 1;
+                count_one(ledger, ROWS);
+            }
             Err(_) => refused += 1,
         }
-        longest = longest.max(from.elapsed());
         if written == 1 {
             say_ready();
         }
         std::thread::sleep(Duration::from_millis(3));
     }
-    let report = format!("{written} {refused} {}", longest.as_millis());
+    let report = format!("{written} {refused} {}", met.lock().expect("met").len());
     std::fs::write(signal(ledger, "report"), report).expect("report");
+}
+
+/// Wait for a held lock as long as the ledger's own connections do, and note
+/// in `met` during which try of the upgrade it was held. SQLite calls this for
+/// a lock only, never for a slow disk.
+fn note_held_locks(conn: &mut Connection, ledger: &Path, met: &Arc<Mutex<BTreeSet<u64>>>) {
+    let (ledger, met) = (ledger.to_owned(), Arc::clone(met));
+    let mut since = Instant::now();
+    conn.busy_handler(Some(move |calls| {
+        if calls == 0 {
+            since = Instant::now();
+        }
+        met.lock().expect("met").insert(counted(&ledger, TRIES));
+        std::thread::sleep(Duration::from_millis(1));
+        since.elapsed() < Duration::from_millis(BUSY_TIMEOUT_MS)
+    }))
+    .expect("handler");
 }
 
 /// Upgrade the ledger, and stop for good at `stop`.
@@ -229,13 +284,34 @@ fn an_upgrade_is_refused_while_another_process_has_the_ledger_open() {
         previous_ledger(&path);
         let other = Other::ready(holder, &path);
         let wait = Duration::from_millis(1500);
-        let from = Instant::now();
+        let writing = holder == "active writer";
+        let at_each_try = |stage, _: &mut Connection| {
+            if stage == Stage::Due {
+                if writing {
+                    until_a_new_row(&path);
+                }
+                count_one(&path, TRIES);
+            }
+            Ok(())
+        };
+        let attempt = Attempt {
+            now: at(0),
+            wait,
+            reached: &at_each_try,
+            ..Attempt::default()
+        };
 
         // Act
-        let refused = attempt_waiting(&path, wait).err().expect(holder);
+        let refused = loop {
+            let from = Instant::now();
+            let refused = open_with(&path, &attempt).err().expect(holder);
+            assert!(from.elapsed() >= wait, "{holder}: {:?}", from.elapsed());
+            if counted(&path, TRIES) >= ENOUGH_TRIES {
+                break refused;
+            }
+        };
 
         // Assert
-        assert!(from.elapsed() >= wait, "{holder}: {:?}", from.elapsed());
         assert!(
             matches!(refused, OpenError::InUse { .. }),
             "{holder}: {refused:?}"
@@ -254,18 +330,21 @@ fn an_upgrade_is_refused_while_another_process_has_the_ledger_open() {
             Vec::<String>::new(),
             "{holder}"
         );
-        std::thread::sleep(Duration::from_millis(100));
+        if writing {
+            until_a_new_row(&path);
+        }
+        let tries = counted(&path, TRIES);
         let report = other.leave();
         assert_eq!(user_version_of(&path), PREVIOUS, "{holder}");
-        if holder == "active writer" {
-            let figures: Vec<i64> = report
+        if writing {
+            let figures: Vec<u64> = report
                 .split(' ')
                 .map(|n| n.parse().expect("figure"))
                 .collect();
-            let [written, refused, longest_ms] = figures[..] else {
+            let [written, refused, met] = figures[..] else {
                 panic!("{report}");
             };
-            let kept: i64 = Connection::open(&path)
+            let kept: u64 = Connection::open(&path)
                 .expect("raw")
                 .query_row(
                     "SELECT COUNT(*) FROM requests WHERE request_id LIKE 'active-%'",
@@ -273,9 +352,14 @@ fn an_upgrade_is_refused_while_another_process_has_the_ledger_open() {
                     |r| r.get(0),
                 )
                 .expect("count");
-            assert!(written > 50, "premise: it kept writing: {report}");
             assert_eq!((refused, kept), (0, written), "{report}");
-            assert!(longest_ms < 1000, "{report}");
+            // A try may need the lock for an instant while it reads the
+            // ledger, however long a busy machine stretches that. Only a lock
+            // kept after the try is met in most of them.
+            assert!(
+                met * 2 <= tries,
+                "the writer met a held lock in {met} of {tries} tries"
+            );
         }
     }
 }
