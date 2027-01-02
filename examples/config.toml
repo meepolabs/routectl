@@ -203,7 +203,7 @@ upstream = "anthropic/claude-opus-5.6"
 
 # Heavy-tier on the Codex POOL (OpenAI Responses API, OpenAI-shape
 # egress). An effort level the upstream refuses is repaired and learned
-# per lane.
+# per lane. Not every ChatGPT account has this model.
 [models.codex-deep]
 provider = "codex"
 upstream = "gpt-6.3-astra"
@@ -248,7 +248,7 @@ heavy = ["opus-direct", "sonnet-bedrock"]
 "deepseek-v4-pro" = "deepseek-r"
 
 # Default: any wire model that doesn't match exact or glob lands here.
-default = "codex-deep"
+default = "codex-fast"
 
 # ---- Retry policy (server-wide) ----
 
