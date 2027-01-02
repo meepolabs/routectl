@@ -7823,7 +7823,7 @@ a field or token, or changing what one means, bumps it.
 
 #### Model rows on `/status/models`
 
-The running daemon's `/status/models` panel (schema 2, also under
+The running daemon's `/status/models` panel (schema 3, also under
 `panels.models` on the `/status` aggregate) has one row per
 learned lane the served config dispatches to: a `[providers]` entry and the
 upstream model id it sends, the key the learned capability store and
@@ -7903,20 +7903,25 @@ database read and no doctor gather.
     `Refused` row reads `Normally removed before sending`, `Normally changed
     before sending`, `May use fallback when requested` or `Due for a re-test`,
     and null shows no note. An output limit keeps its own note until it is due.
-  - `restricted`, on each `capabilities` cell: whether the policy in force
-    restricts the capability for at least one nickname on the lane, whichever
-    tier decides it (an `unsupported` override and the shipped default
-    included). True when the lane is dropped or tried later for a request that
-    carries the capability, or when the capability is left out or changed
-    before sending. False for a suspicion, a refusal due for a re-test, a
+  - `restricted`, on each `capabilities` cell: whether a refusal routectl
+    learned, or an `unsupported` override you set, restricts the capability for
+    at least one nickname on the lane. True when the lane is dropped or tried
+    later for a request that carries the capability, or when the capability is
+    left out or changed before sending. Shipped defaults are not counted: a beta
+    flag that only the shipped seed withholds reads false, also while a
+    suspicion, or a refusal not in use because learning is off, is stored for
+    it. The same flag reads true when an `unsupported` override repeats the
+    default or a learned refusal of it acts. Also false for a beta flag the
+    model's format cannot carry, a suspicion, a refusal due for a re-test, a
     repair made only after a rejection, a learned entry while learning is off,
     and a rule that requests on this lane never meet. Two cases also read
     false although some requests are affected: an `unsupported` freeform tool
     on a lane that leaves the tool out, which is dropped only while another
-    target of the chain is sent the tool, and a withheld beta flag that
-    routectl can add back. The dashboard's Models
+    target of the chain is sent the tool, and a beta flag that an override or a
+    learned refusal withholds and routectl can add back. The dashboard's Models
     list shows `Restrictions` on a model with such a cell on any lane, beside
-    its state.
+    its state. The shipped defaults are listed in the model's detail pane, as
+    `Withheld by default`, and in `routectl doctor`'s capability matrix.
   - `transit`: `checked` (responses the wire check compared), `changed`
     (those with at least one changed field) and `top_paths` (`path` and
     `count`: the 16 most changed paths, most first, then one `other` entry

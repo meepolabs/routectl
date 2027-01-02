@@ -55,12 +55,14 @@ fn account_keys(accounts: &Value) -> Vec<Value> {
 /// lands each panel in its own live record with the fixture's payload; an
 /// answer whose attention envelope is of another wire version is refused as
 /// incompatible on attention alone, while accounts in the same answer stays
-/// live.
+/// live. A models envelope of another version reads as the notice to reload the
+/// page, with no failure beside it and the page still polling.
 ///
 /// Mutation checks: drop `attention` from GET_SOURCES -> red (the page holds
 /// no attention record); drop `accounts` -> red (likewise); drop the
 /// `attention` entry from EXPECTED -> red (the first answer lands
-/// incompatible).
+/// incompatible); drop the version test from renderPanel -> red (the models
+/// list is drawn).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_the_aggregate_round_applies_attention_and_accounts() {
@@ -107,6 +109,22 @@ fn page_browser_the_aggregate_round_applies_attention_and_accounts() {
         "{refused:#}"
     );
     assert_eq!(refused["accounts"]["state"], "live", "{refused:#}");
+
+    let view = &result["models_view"];
+    let version = fixture_panel("models")["schema_version"]
+        .as_u64()
+        .expect("a schema version");
+    let notice = view["notice"].as_str().expect("the notice");
+    for said in [
+        format!("Incompatible: expected {version}, received {}", version + 1),
+        "Reload this page after a daemon upgrade".to_owned(),
+    ] {
+        assert!(notice.contains(&said), "`{said}`: {view:#}");
+    }
+    assert_eq!(view["failures"], 0, "{view:#}");
+    assert_eq!(view["list"], false, "{view:#}");
+    let poll = view["poll"].as_str().expect("the poll line");
+    assert!(poll.starts_with("Live"), "{view:#}");
 }
 
 /// The path of every request in `requests`, as the driver logged it.

@@ -4891,7 +4891,9 @@ fn rows_with_a_healthy_seat(
 /// supported size. A refusal on the second of two healthy lanes reads `OK` and
 /// `Restrictions`; a broken model keeps its own state words beside the mark; a
 /// suspicion alone, and a capability whose nicknames differ, mark nothing. The
-/// Bedrock model, restricted by the shipped default, is marked throughout.
+/// Bedrock model has no mark for its shipped defaults, each listed in its pane
+/// as `Withheld by default`, and gets one while a learned refusal of such a flag
+/// acts on its lane.
 ///
 /// The mark is one muted word on the lane count's own line, ending where the
 /// state ends, read after the lane count as the item's description and never as
@@ -4899,18 +4901,22 @@ fn rows_with_a_healthy_seat(
 ///
 /// Mutation checks: read `cell.action !== 'none'` in modelsIsRestricted -> red
 /// (the glm and sonnet rows are marked at once); `every` for `some` in
-/// modelsListSub -> red (sonnet's one restricted lane).
+/// modelsListSub -> red (sonnet's one restricted lane); leave the seed's
+/// cells out of the pane's capability rows -> red (the Bedrock pane).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_models_the_list_marks_restrictions_beside_the_health_state() {
     // Arrange
     let now = std::time::Instant::now();
     let glm_model = "glm-5";
+    let seeded = routectl_router::shipped_beta_seed_scope().seeded_keys();
+    let seeded_flag = seeded.first().expect("the shipped seed names a flag");
     let free = rows_with_a_healthy_seat(&[], now);
     let restricted = rows_with_a_healthy_seat(
         &[
             learned_negative(SEAT_LANE, "web_search", Grade::Explicit, now),
             learned_negative(GLM_LANE, "forced_tool_choice", Grade::Explicit, now),
+            learned_negative(&bed_lane(), seeded_flag, Grade::Explicit, now),
         ],
         now,
     );
@@ -4918,6 +4924,7 @@ fn page_browser_models_the_list_marks_restrictions_beside_the_health_state() {
         &[
             learned_negative(SEAT_LANE, "web_search", Grade::Pending, now),
             learned_negative(GLM_LANE, "forced_tool_choice", Grade::Advisory, now),
+            learned_negative(&bed_lane(), seeded_flag, Grade::Pending, now),
         ],
         now,
     );
@@ -4927,9 +4934,10 @@ fn page_browser_models_the_list_marks_restrictions_beside_the_health_state() {
     }]);
     let input: &'static str = Box::leak(
         format!(
-            "window.routectlModels = {{ builtRounds: {}, evidenceModel: {}, extraCapabilities: {split} }};",
+            "window.routectlModels = {{ builtRounds: {}, evidenceModel: {}, firstPane: {}, extraCapabilities: {split} }};",
             Value::from(vec![free, restricted, suspected]),
-            json!(SONNET_MODEL)
+            json!(SONNET_MODEL),
+            json!(BED_MODEL)
         )
         .into_boxed_str(),
     );
@@ -4966,10 +4974,24 @@ fn page_browser_models_the_list_marks_restrictions_beside_the_health_state() {
         };
         assert_eq!(item(1, SONNET_MODEL)["state"], "OK", "{at}: {out:#}");
         assert_ne!(item(1, glm_model)["state"], "OK", "{at}: premise");
+        let first_pane = &out["first_pane"];
+        assert_eq!(first_pane["pane_upstream"], BED_MODEL, "{at}: {out:#}");
+        let mut listed: Vec<&str> = lane_rows(first_pane, "bed")
+            .iter()
+            .filter(|row| row["kind"] == "cap" && row["value"] == "Withheld by default")
+            .map(|row| row["name"].as_str().expect("a capability name"))
+            .collect();
+        listed.sort_unstable();
+        let mut defaults: Vec<String> = seeded
+            .iter()
+            .map(|key| routectl_router::capability_label(key))
+            .collect();
+        defaults.sort_unstable();
+        assert_eq!(listed, defaults, "{at}: {first_pane:#}");
         for (upstream, marked) in [
             (SONNET_MODEL, [false, true, false]),
             (glm_model, [false, true, false]),
-            (BED_MODEL, [true, true, true]),
+            (BED_MODEL, [false, true, false]),
         ] {
             let first = item(0, upstream);
             for (round, is_marked) in marked.into_iter().enumerate() {

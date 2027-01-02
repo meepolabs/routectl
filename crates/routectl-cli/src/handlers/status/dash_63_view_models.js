@@ -148,8 +148,8 @@
     };
   }
 
-  // The lane count, and at the line's end whether any capability of any lane
-  // is restricted, apart from the state above it.
+  // The lane count, and at the line's end whether a learned or user-set rule
+  // restricts any capability of any lane, apart from the state above it.
   function modelsListSub(group) {
     var n = group.lanes.length;
     var line = document.createElement('span');

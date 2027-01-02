@@ -306,14 +306,14 @@ fn cases(now: Instant) -> Vec<Case> {
         case(
             "the shipped default",
             (BED, &seeded),
-            ("withhold", Some("seed"), true),
+            ("withhold", Some("seed"), false),
         ),
         Case {
             learning: false,
             ..case(
                 "the shipped default with learning off",
                 (BED, &seeded),
-                ("withhold", Some("seed"), true),
+                ("withhold", Some("seed"), false),
             )
         },
         Case {
@@ -322,15 +322,36 @@ fn cases(now: Instant) -> Vec<Case> {
                 "the default under a refusal not in use",
                 refused(BED, &seeded, now),
                 BED,
-                ("withhold", Some("learned"), true),
+                ("withhold", Some("learned"), false),
             )
         },
         learned(
             "the default under a suspicion",
             suspected(BED, &seeded, now),
             BED,
+            ("withhold", Some("learned"), false),
+        ),
+        overridden(
+            "a default the config repeats",
+            "unsupported",
+            (BED, &seeded),
+            ("withhold", Some("override"), true),
+        ),
+        learned(
+            "a refused flag the default names",
+            refused(BED, &seeded, now),
+            BED,
             ("withhold", Some("learned"), true),
         ),
+        Case {
+            entries: vec![refused(BED, &seeded, now)],
+            ..overridden(
+                "a default the config repeats over a refusal",
+                "unsupported",
+                (BED, &seeded),
+                ("withhold", Some("override"), true),
+            )
+        },
         Case {
             clears: vec![SeedClearMarker {
                 state_key: BED.to_owned(),
@@ -346,20 +367,29 @@ fn cases(now: Instant) -> Vec<Case> {
         case(
             "a model that takes no flags",
             (NO_FLAGS, &seeded),
-            ("withhold", Some("representability"), true),
+            ("withhold", Some("representability"), false),
+        ),
+        overridden(
+            "an override on a model that takes no flags",
+            "unsupported",
+            (NO_FLAGS, &seeded),
+            ("withhold", Some("representability"), false),
         ),
     ]
 }
 
-/// Every action and every tier: restricted exactly where the policy in force
-/// drops the lane, tries it later, or leaves out or changes the capability
-/// before sending, and dispatch does so on that lane.
+/// Every action and every tier: restricted exactly where a learned refusal or
+/// an override drops the lane, tries it later, or leaves out or changes the
+/// capability before sending, and dispatch does so on that lane. The tier that
+/// acts decides, also where the cell shows another: a shipped default under
+/// learned evidence without force shows the learned tier.
 ///
-/// Mutation checks: count `RefusalEffect::Due`, or a learned action with no
-/// effect, in `restricts` -> red; answer true for any acting override there ->
-/// red on the two drops that never happen.
+/// Mutation checks: count a learned action with no effect in `restricts` ->
+/// red; answer true for any acting override there -> red on the three rules no
+/// request meets; count the seed tier, or the representability tier, there ->
+/// red.
 #[test]
-fn a_cell_is_restricted_exactly_where_the_policy_in_force_acts_on_the_lane() {
+fn a_cell_is_restricted_exactly_where_a_learned_or_user_rule_acts_on_the_lane() {
     // Arrange
     let now = Instant::now();
     let cases = cases(now);
@@ -378,6 +408,7 @@ fn a_cell_is_restricted_exactly_where_the_policy_in_force_acts_on_the_lane() {
         ]),
         "one row per action"
     );
+    let mut wrong = Vec::new();
     for case in cases {
         let mut config = config(&case.overrides);
         config.capability.enabled = case.learning;
@@ -391,15 +422,15 @@ fn a_cell_is_restricted_exactly_where_the_policy_in_force_acts_on_the_lane() {
             (case.at.0, &case.at.1),
         );
 
-        // Assert
-        let (action, layer, restricted) = case.want;
-        assert_eq!(
-            json!([got["action"], got["layer"], got["restricted"]]),
-            json!([action, layer, restricted]),
-            "{}",
-            case.name
-        );
+        let got = json!([got["action"], got["layer"], got["restricted"]]);
+        let want = json!(case.want);
+        if got != want {
+            wrong.push(format!("{}: {got}, want {want}", case.name));
+        }
     }
+
+    // Assert
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// A pinned flag is sent whatever the shipped default says.
@@ -421,6 +452,45 @@ fn a_pinned_flag_is_not_restricted() {
         json!([got["action"], got["layer"], got["restricted"]]),
         json!(["allow", "pin", false])
     );
+}
+
+/// Two nicknames on a lane with a shipped default, one of them with an override
+/// that repeats it: restricted, in either name order, although both withhold
+/// the flag and the cell names no single tier. Without the override it is not.
+///
+/// Mutation check: read the first nickname alone in `LaneCell::is_restricted`
+/// -> red on the last-named one.
+#[test]
+fn an_override_on_one_nickname_restricts_a_lane_the_default_covers() {
+    let now = Instant::now();
+    let seeded = shipped_beta_seed_scope().seeded_keys();
+    let key = seeded.first().expect("the shipped seed names a flag");
+    let own = |name: &str| listing(&format!("bed:{name}"), "unsupported", key);
+    for (name, overrides, layer, restricted) in [
+        ("the first by name", own("a-first"), None, true),
+        ("the last by name", own("z-last"), None, true),
+        ("neither", String::new(), Some("seed"), false),
+    ] {
+        // Arrange
+        let mut config = config(&overrides);
+        let model = config
+            .models
+            .remove("bedclaude")
+            .expect("the Bedrock model");
+        for nickname in ["a-first", "z-last"] {
+            config.models.insert(nickname.into(), model.clone());
+        }
+
+        // Act
+        let got = cell(&config, &[], &[], now, (BED, key));
+
+        // Assert
+        assert_eq!(
+            json!([got["action"], got["layer"], got["restricted"]]),
+            json!(["withhold", layer, restricted]),
+            "{name}"
+        );
+    }
 }
 
 /// Several nicknames on one lane: one restricted among free ones is enough, in

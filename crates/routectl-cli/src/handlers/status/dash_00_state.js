@@ -6,7 +6,7 @@
   // containment for a cached page / mixed assets / a bad build, not version
   // negotiation. `query` sits alongside the GET panels because the QUERY
   // aggregate is a source of its own (see SOURCES below).
-  var EXPECTED = { health: 10, config: 7, doctor: 35, query: 10, accounts: 2, attention: 1, models: 2, problems: 1 };
+  var EXPECTED = { health: 10, config: 7, doctor: 35, query: 10, accounts: 2, attention: 1, models: 3, problems: 1 };
 
   // The panels of the aggregate round, each with its own envelope +
   // freshness. NOT the same list as the views (VIEWS in dash_80_views.js): a

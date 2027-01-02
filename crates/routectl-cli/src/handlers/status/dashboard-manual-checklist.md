@@ -73,8 +73,9 @@ has not verified the failure that matters most.
   per upstream model with every lane in its pane, worst state first, a
   count per state not ok on the item with every such lane named by a cause
   line or under its count, the word `Restrictions` on a model with a
-  restricted capability on any lane, beside its state and across refreshes
-  that add and remove it, each lane's capabilities one aligned row each,
+  capability that a learned refusal or an override restricts on any lane,
+  beside its state and across refreshes that add and remove it, and never for
+  the shipped defaults alone, which its pane lists, each lane's capabilities one aligned row each,
   named by their plain label, a learned output limit as its grouped token
   count or `Unusable limit` with its one note only when the cell reports
   `adjust` or `route_away`, a learned `Refused` row's one note saying what

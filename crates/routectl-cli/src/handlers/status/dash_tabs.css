@@ -190,7 +190,8 @@
 .models-lane-name { color: var(--muted); font-size: var(--fs-small); overflow-wrap: anywhere; }
 .models-upstream { font-family: var(--font-mono); }
 /* A list item's second line: the lane count, and under the state the word
-   that some capability is restricted, in the text colors alone. */
+   that a learned or user-set rule restricts some capability, in the text
+   colors alone. */
 .models-sub {
   display: flex;
   flex-wrap: wrap;

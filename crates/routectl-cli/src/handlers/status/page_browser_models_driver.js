@@ -24,6 +24,8 @@
 //                     panel's `learning_enabled` as that round's entry, or
 //                     leave the field out where it is null
 //   evidenceModel     the upstream the evidence scenarios pick
+//   firstPane         the upstream whose pane `models-restrictions` reads
+//                     before it picks the evidence model
 //   fleet             replace the lanes with FLEET (below), each built from
 //                     a served row, and answer the seven-day per-model read
 //                     with a request for each FLEET_USED nickname
@@ -1698,8 +1700,8 @@
     };
   }
 
-  // The evidence model picked and its item focused, the list read; then each
-  // later built round served in turn and read once the page has drawn it.
+  // The first pane read, then the evidence model picked and its item focused
+  // and the list read; then each later built round served in turn and read once the page has drawn it.
   d.scenario('models-restrictions', function () {
     var probe = document.createElement('span');
     probe.style.color = 'var(--muted)';
@@ -1707,7 +1709,11 @@
     var muted = getComputedStyle(probe).color;
     probe.remove();
     var views = [];
-    return settled().then(function () { return pick(opts.evidenceModel); }).then(function () {
+    var firstPane = null;
+    return settled().then(function () { return pick(opts.firstPane); }).then(function () {
+      firstPane = evidenceView();
+      return pick(opts.evidenceModel);
+    }).then(function () {
       itemOf(opts.evidenceModel).focus();
       views.push(restrictionsView());
       var step = Promise.resolve();
@@ -1718,7 +1724,7 @@
         }).then(function () { views.push(restrictionsView()); });
       });
       return step;
-    }).then(function () { return { views: views, muted: muted }; });
+    }).then(function () { return { views: views, muted: muted, first_pane: firstPane }; });
   });
 
   // ---- focus through a refresh that drops an item --------------------------

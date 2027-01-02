@@ -141,9 +141,9 @@ pub struct CellSources<'a> {
 pub struct NicknameCell {
     pub nickname: Option<String>,
     pub resolution: Resolution,
-    /// Whether the policy in force restricts the capability for this nickname:
-    /// dispatch drops the target or tries it later, or leaves the capability out
-    /// or changes it before sending.
+    /// Whether a learned refusal or an operator override restricts the
+    /// capability for this nickname: dispatch drops the target or tries it later,
+    /// or leaves the capability out or changes it before sending.
     pub is_restricted: bool,
 }
 
@@ -214,8 +214,8 @@ impl LaneCell<'_> {
         self.agreed(Resolution::refusal_effect).flatten()
     }
 
-    /// Whether the policy in force restricts the capability for at least one
-    /// nickname, the others' agreement aside.
+    /// Whether a learned refusal or an operator override restricts the
+    /// capability for at least one nickname, the others' agreement aside.
     pub fn is_restricted(&self) -> bool {
         self.resolved.iter().any(|r| r.is_restricted)
     }
@@ -282,11 +282,16 @@ pub fn resolve_cell<'a>(
     LaneCell { entry, resolved }
 }
 
-/// Whether `resolution` keeps a request from getting `capability` on `lane` as
-/// asked, before anything is sent: the target is dropped or moved back, or the
-/// capability is left out or changed, and dispatch does so on this lane. A
-/// repair that waits for a rejection restricts nothing, and neither does a
-/// capability the lane is never sent or a legacy key that names no lane.
+/// Whether a learned refusal or an operator override keeps a request from
+/// getting `capability` on `lane` as asked, before anything is sent: the target
+/// is dropped or moved back, or the capability is left out or changed, and
+/// dispatch does so on this lane. A repair that waits for a rejection restricts
+/// nothing, and neither does a capability the lane is never sent or a legacy key
+/// that names no lane. What the shipped seed withholds, or the lane's format
+/// cannot carry, is no restriction.
+///
+/// The tier that acts decides, not the one shown: the seed can act under a
+/// learned signal that has no force.
 fn restricts(config: &Config, lane: &str, capability: &str, resolution: &Resolution) -> bool {
     let acts = match (resolution.routing(), resolution.wire()) {
         (
@@ -301,11 +306,9 @@ fn restricts(config: &Config, lane: &str, capability: &str, resolution: &Resolut
             Some(RefusalEffect::Edited(_) | RefusalEffect::MayMove) => true,
             Some(RefusalEffect::Due) | None => false,
         },
-        Some(Layer::Pin | Layer::Representability | Layer::Override | Layer::Seed) => {
-            StateKey::parse(lane)
-                .is_some_and(|lane| dispatch_carries_out(config, &lane, capability, resolution))
-        }
-        None => false,
+        Some(Layer::Override) => StateKey::parse(lane)
+            .is_some_and(|lane| dispatch_carries_out(config, &lane, capability, resolution)),
+        Some(Layer::Pin | Layer::Representability | Layer::Seed) | None => false,
     }
 }
 

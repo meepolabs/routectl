@@ -37,7 +37,9 @@ use crate::lane_cell::{LearnedCeiling, ResolvedCell, ResolvedLane, encoded_value
 /// 2: the `action` of a cell and of a refusal reads `adjust`, no longer
 /// `route_away`, for a refused request field that routectl removes or changes
 /// while the target keeps its place.
-pub const SCHEMA_VERSION: u32 = 2;
+/// 3: `restricted` on a cell counts learned refusals and operator overrides
+/// only, no longer a shipped default or a flag the lane's format cannot carry.
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// The `top_paths` entry that sums every finding the named paths do not
 /// count. A real path is a JSON pointer, empty or starting with `/`, so it
@@ -158,10 +160,12 @@ struct CapabilityCell {
     /// only after a rejection, when dispatch does not carry the `action` out on
     /// this lane, and when the nicknames differ.
     refusal_effect: Option<&'static str>,
-    /// Whether the policy in force restricts the capability on this lane for at
-    /// least one of its nicknames, whichever tier decides it: the lane is dropped
-    /// or tried later, or the capability is left out or changed before sending.
-    /// False where dispatch does not carry the `action` out on this lane.
+    /// Whether a learned refusal or an operator override restricts the capability
+    /// on this lane for at least one of its nicknames: the lane is dropped or
+    /// tried later, or the capability is left out or changed before sending.
+    /// False where a shipped default or the lane's format decides what happens,
+    /// also when `layer` shows a learned signal without force over the default,
+    /// and where dispatch does not carry the `action` out on this lane.
     restricted: bool,
     /// The output ceiling the resident learned entry names, in tokens;
     /// `None` when its verdict writes no ceiling or no entry backs the cell.
