@@ -1685,7 +1685,9 @@ fn responses_message_then_custom_call_stream() -> (String, Value) {
                "delta": "ok"}),
         json!({"type": "response.output_item.added", "output_index": 1, "item": pending_call}),
         json!({"type": "response.custom_tool_call_input.delta", "output_index": 1,
-               "item_id": "ctc_1", "delta": "ls -la"}),
+               "item_id": "ctc_1", "delta": "ls -la", "obfuscation": "x1"}),
+        json!({"type": "response.custom_tool_call_input.done", "output_index": 1,
+               "item_id": "ctc_1", "input": "ls -la", "obfuscation": "x2"}),
         json!({"type": "response.output_item.done", "output_index": 1, "item": call}),
         json!({"type": "response.completed", "response": done}),
     ];

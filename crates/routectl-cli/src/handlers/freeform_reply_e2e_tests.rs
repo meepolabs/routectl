@@ -538,3 +538,155 @@ async fn a_function_calls_arguments_are_neither_judged_nor_changed() {
         assert_eq!(items[0]["arguments"], want);
     }
 }
+
+// ---------------------------------------------------------------------------
+// A call that opens the reply and arrives in many pieces
+// ---------------------------------------------------------------------------
+
+/// Several times what the router holds back of a reply that sent no content.
+const PIECES: usize = 400;
+
+fn piece(n: usize) -> String {
+    format!("print({n})\n")
+}
+
+fn long_input() -> String {
+    (0..PIECES).map(piece).collect()
+}
+
+/// The events of a reply that is one call, `done` once finished, whose input
+/// comes in `pieces` of type `{kind}.delta`, each with a member of its own.
+fn call_events(kind: &str, done: &Value, field: &str, pieces: &[String]) -> Vec<Value> {
+    let response = |status: &str, output: Value| {
+        json!({"id": "resp_1", "object": "response", "created_at": 1, "status": status,
+               "model": "m", "output": output,
+               "usage": {"input_tokens": 3, "output_tokens": 1, "total_tokens": 4}})
+    };
+    let mut opened = done.clone();
+    opened["status"] = json!("in_progress");
+    opened[field] = json!("");
+    let mut events = vec![
+        json!({"type": "response.created", "response": response("in_progress", json!([]))}),
+        json!({"type": "response.output_item.added", "output_index": 0, "item": opened}),
+    ];
+    events.extend(pieces.iter().enumerate().map(|(n, text)| {
+        json!({"type": format!("{kind}.delta"), "output_index": 0, "item_id": done["id"],
+               "delta": text, "obfuscation": format!("pad{n}")})
+    }));
+    let mut settled = json!({"type": format!("{kind}.done"), "output_index": 0,
+                             "item_id": done["id"], "obfuscation": "pad"});
+    settled[field] = done[field].clone();
+    events.extend([
+        settled,
+        json!({"type": "response.output_item.done", "output_index": 0, "item": done}),
+        json!({"type": "response.completed", "response": response("completed", json!([done]))}),
+    ]);
+    events
+}
+
+fn freeform_events(pieces: &[String]) -> Vec<Value> {
+    let done = native_call(&long_input(), "completed");
+    call_events("response.custom_tool_call_input", &done, "input", pieces)
+}
+
+fn in_many_pieces(_: Target, _: bool) -> ResponseTemplate {
+    event_stream(&freeform_events(
+        &(0..PIECES).map(piece).collect::<Vec<_>>(),
+    ))
+}
+
+fn in_one_piece(_: Target, _: bool) -> ResponseTemplate {
+    event_stream(&freeform_events(&[long_input()]))
+}
+
+#[tokio::test]
+async fn a_freeform_call_in_many_pieces_reaches_a_responses_client_whole() {
+    for target in [API_KEY, CHATGPT] {
+        let body = turn(true, "marker_call");
+
+        let chain = [(target, Answer::Sends(in_many_pieces))];
+        let long = Exchange::run(Client::Responses, &chain, &body).await;
+        let chain = [(target, Answer::Sends(in_one_piece))];
+        let short = Exchange::run(Client::Responses, &chain, &body).await;
+
+        let want = [native_call(&long_input(), "completed")];
+        assert_eq!(long.items(), want, "{target:?}");
+        assert_eq!(long.sse(), short.sse(), "{target:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_freeform_call_in_many_pieces_reaches_other_clients_as_one_piece_does() {
+    let body = json!({"model": "a", "stream": true, "max_tokens": 64,
+                      "messages": [{"role": "user", "content": "go"}]});
+    for client in [Client::Anthropic, Client::Chat] {
+        let mut replies = Vec::new();
+        for reply in [in_many_pieces as Build, in_one_piece] {
+            let gateway = Gateway::new(&[(API_KEY, Answer::Sends(reply))], true).await;
+            let Reply { status, body } = gateway.send(client, &body).await;
+            replies.push((status, body));
+        }
+
+        assert_eq!(replies[0], replies[1], "{client:?}");
+    }
+}
+
+/// Pieces of a call that never finishes are no content: the next target is
+/// still asked.
+#[tokio::test]
+async fn a_freeform_call_cut_after_many_pieces_falls_back() {
+    fn cut(_: Target, _: bool) -> ResponseTemplate {
+        let pieces: Vec<String> = (0..PIECES).map(piece).collect();
+        event_stream(&freeform_events(&pieces)[..PIECES + 2])
+    }
+    let chain = [(API_KEY, Answer::Sends(cut)), (Target::Compat, CALLS)];
+
+    let out = Exchange::run(Client::Responses, &chain, &turn(true, "marker_call")).await;
+
+    assert_eq!(out.received[1].len(), 1, "the second target was asked");
+    assert_eq!(out.items()[0]["type"], "function_call");
+}
+
+/// The ChatGPT lane holds back a call whose empty optional arguments it may
+/// remove, so its pieces produce nothing until the call is done. The client
+/// gets one delta, with the members of the first piece.
+#[tokio::test]
+async fn a_held_back_function_call_in_many_pieces_reaches_a_responses_client_whole() {
+    fn args() -> String {
+        json!({"code": long_input()}).to_string()
+    }
+    fn held_back(_: Target, _: bool) -> ResponseTemplate {
+        let args = args();
+        let pieces: Vec<String> = args
+            .as_bytes()
+            .chunks(args.len().div_ceil(PIECES))
+            .map(|piece| String::from_utf8_lossy(piece).into_owned())
+            .collect();
+        assert!(pieces.len() > PIECES / 2, "{}", pieces.len());
+        let done = json!({"type": "function_call", "id": "fc_1", "call_id": "up_1",
+                          "name": "run", "arguments": args, "status": "completed"});
+        event_stream(&call_events(
+            "response.function_call_arguments",
+            &done,
+            "arguments",
+            &pieces,
+        ))
+    }
+    let body = json!({"model": "a", "stream": true, "input": [user("go")], "tools": [
+        {"type": "function", "name": "run", "parameters": {
+            "type": "object", "required": ["code"],
+            "properties": {"code": {"type": "string"}, "note": {"type": "string"}}}}]});
+
+    let chain = [(CHATGPT, Answer::Sends(held_back))];
+    let out = Exchange::run(Client::Responses, &chain, &body).await;
+
+    assert_eq!(out.items()[0]["arguments"], args());
+    let deltas: Vec<Value> = out
+        .sse()
+        .into_iter()
+        .filter(|e| e["type"] == "response.function_call_arguments.delta")
+        .collect();
+    assert_eq!(deltas.len(), 1);
+    assert_eq!(deltas[0]["delta"], args());
+    assert_eq!(deltas[0]["obfuscation"], "pad0");
+}

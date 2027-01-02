@@ -834,6 +834,11 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Fixed
 
+- **A long freeform tool call reaches a Responses client.** When a streamed reply from an `openai-responses` provider
+  opened with a call to a freeform tool, such as Codex's script and patch tools, and its input came in more than about
+  60 pieces, the request failed with `emitted more than 64 carriage-only chunks before any content`. Retries failed the
+  same way, until the model was paused. The call now arrives whole, whatever its length. The same is fixed for a long
+  function call on a Codex login to a tool with optional arguments, which routectl holds back until it is complete.
 - **Models on Bedrock Converse that do not sign their thinking answer past the first turn.** When a Messages client such
   as Claude Code sent such a model's thinking back, routectl passed on an empty `signature`, and gpt-oss-120b refused
   the request. The empty signature is now left out and the thinking text is still sent. A real signature is sent

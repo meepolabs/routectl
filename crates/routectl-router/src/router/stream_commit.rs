@@ -203,7 +203,8 @@ pub(super) const MAX_PRECONTENT_CHUNKS: usize = 8;
 /// They carry what a same-dialect client gets back on events that produced
 /// no canonical chunk (one per Responses output item opened, one per
 /// Anthropic block start or stop), so they get their own bound and never
-/// spend the metadata budget above.
+/// spend the metadata budget above. A parser must not send one per piece of an
+/// item's output: a long item would reach this bound before its content.
 pub(super) const MAX_PRECONTENT_CARRIAGE_CHUNKS: usize = 64;
 
 /// True when `chunk` carries client-visible generated content: non-empty

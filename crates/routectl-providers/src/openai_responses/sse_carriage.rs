@@ -7,6 +7,11 @@
 //! ingress re-emits it in upstream order. The ingress re-stamps the members
 //! it manages (`sequence_number`, `output_index`, `item_id`).
 //!
+//! An item sent in pieces may produce nothing canonical until it is done. The
+//! ingress renders such pieces as one event or none, keeping the first value of
+//! each member, so only that first value is carried: a carrier chunk per piece
+//! would grow with the length of the item.
+//!
 //! Every `output_item.added` is carried, members or not, with the identity
 //! of its item under `item`: the ingress opens its own items lazily under
 //! its own indexes, and this is how it ties an upstream `output_index` to
@@ -105,7 +110,53 @@ fn managed_event_members(event_type: &str) -> Option<&'static [&'static str]> {
         .map(|(_, members)| *members)
 }
 
+/// `event_type` when events of it each carry one piece of an item.
+fn piece_event_type(event_type: &str) -> Option<&'static str> {
+    MANAGED_EVENT_MEMBERS
+        .iter()
+        .map(|(known, _)| *known)
+        .find(|known| *known == event_type && known.ends_with(PIECE_SUFFIX))
+}
+
 const OUTPUT_ITEM_ADDED: &str = "response.output_item.added";
+
+/// The ending of every event type that carries one piece of an item.
+const PIECE_SUFFIX: &str = ".delta";
+
+/// How many members one stream remembers having carried for pieces. Past it a
+/// member not remembered is carried each time it comes.
+pub(super) const MAX_PIECE_MEMBERS: usize = 1024;
+
+/// The members carried for pieces that produced no chunk: the `output_index`
+/// of the pieces, their event type and a digest of the member's name, so that a
+/// long name costs no more than a short one.
+#[derive(Debug, Default)]
+pub(super) struct PieceMembers(BTreeSet<(Option<u32>, &'static str, Digest)>);
+
+impl PieceMembers {
+    /// Note the member `name`; whether it was not noted before.
+    fn is_new(&mut self, index: Option<u32>, event_type: &'static str, name: &str) -> bool {
+        let member = (index, event_type, Digest::of(name));
+        if self.0.len() >= MAX_PIECE_MEMBERS {
+            return !self.0.contains(&member);
+        }
+        self.0.insert(member)
+    }
+
+    fn forget_item(&mut self, index: Option<u32>) {
+        self.0.retain(|(of, ..)| *of != index);
+    }
+
+    fn forget_pieces(&mut self, index: Option<u32>, event_type: &str) {
+        self.0
+            .retain(|(of, kind, _)| (*of, *kind) != (index, event_type));
+    }
+
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.0.len()
+    }
+}
 
 /// The key under which a carried `output_item.added` names its item.
 pub(super) const ITEM_IDENTITY_KEY: &str = "item";
@@ -709,6 +760,40 @@ impl ResponsesStreamState {
         (!members.is_empty()).then(|| OpaqueSseEvent::KnownEventExtras {
             event_type: kind.to_owned(),
             upstream_index: event.output_index,
+            members,
+        })
+    }
+
+    /// `carried`, the members of a `kind` event, less those an earlier piece of
+    /// the same item already carried, when the event is a piece that
+    /// `produced_nothing`. Any other event keeps all of its members.
+    pub(super) fn fold_piece_members(
+        &mut self,
+        kind: &str,
+        produced_nothing: bool,
+        carried: Option<OpaqueSseEvent>,
+    ) -> Option<OpaqueSseEvent> {
+        let Some(OpaqueSseEvent::KnownEventExtras {
+            event_type,
+            upstream_index,
+            mut members,
+        }) = carried
+        else {
+            return carried;
+        };
+        if kind == OUTPUT_ITEM_ADDED {
+            self.piece_members.forget_item(upstream_index);
+        } else if let Some(piece) = piece_event_type(kind) {
+            if produced_nothing {
+                let seen = &mut self.piece_members;
+                members.retain(|name, _| seen.is_new(upstream_index, piece, name));
+            } else {
+                self.piece_members.forget_pieces(upstream_index, piece);
+            }
+        }
+        (!members.is_empty()).then_some(OpaqueSseEvent::KnownEventExtras {
+            event_type,
+            upstream_index,
             members,
         })
     }

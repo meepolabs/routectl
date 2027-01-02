@@ -258,3 +258,57 @@ async fn an_anthropic_stream_opening_empty_blocks_commits_with_and_without_carri
         leading(&with)
     );
 }
+
+/// An upstream that opens a freeform call and sends pieces of its input until
+/// the reader hangs up; its base URL.
+async fn endless_call_upstream() -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let url = format!("http://{}", listener.local_addr().expect("address"));
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut request = [0_u8; 4096];
+            let _ = socket.read(&mut request).await;
+            let opening = frame(
+                &json!({"type": "response.output_item.added", "output_index": 0,
+                "item": {"type": "custom_tool_call", "id": "ctc_1", "call_id": "call_1",
+                         "name": "run", "input": ""}}),
+            );
+            let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
+                        connection: close\r\n\r\n";
+            let _ = socket
+                .write_all((head.to_owned() + &opening).as_bytes())
+                .await;
+            let piece = frame(&json!({"type": "response.custom_tool_call_input.delta",
+                "output_index": 0, "item_id": "ctc_1", "delta": "x", "obfuscation": "pad"}));
+            while socket.write_all(piece.as_bytes()).await.is_ok() {}
+        }
+    });
+    url
+}
+
+/// Pieces are no content however many come: the first-content timeout ends the
+/// attempt.
+#[tokio::test]
+async fn a_freeform_call_that_never_finishes_ends_at_the_first_content_timeout() {
+    // Arrange
+    let url = endless_call_upstream().await;
+    let mut entry = ProviderEntry::openai_responses(common::file_ref("k"));
+    entry.runtime.stream_first_byte_timeout_ms = Some(300);
+    let router = one_leg_router(entry, responses_leg(&url));
+
+    // Act
+    let attempt = router.stream(request(RequestProvenance::ResponsesIngress));
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(20), attempt)
+        .await
+        .expect("the attempt ends");
+
+    // Assert
+    let error = ended.err().expect("no content arrived").to_string();
+    assert!(
+        error.contains("first-content timeout after 300ms"),
+        "{error}"
+    );
+}

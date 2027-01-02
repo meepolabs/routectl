@@ -7,7 +7,7 @@ use routectl_core::{ChatChunk, MessageItemKey, OpaqueSseEvent, RequestProvenance
 use serde_json::{Map, Value, json};
 
 use super::ResponsesStreamState;
-use super::carriage::{EVENT_IDENTITY_MEMBERS, is_known_event_type};
+use super::carriage::{EVENT_IDENTITY_MEMBERS, MAX_PIECE_MEMBERS, is_known_event_type};
 use crate::openai_responses::AuthKind;
 
 fn state(provenance: RequestProvenance) -> ResponsesStreamState {
@@ -639,4 +639,144 @@ fn only_a_responses_client_gets_text_part_names() {
             "{provenance:?}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// Pieces that produce no chunk of their own
+// ---------------------------------------------------------------------------
+
+const CUSTOM_PIECE: &str = "response.custom_tool_call_input.delta";
+const ARGUMENTS_PIECE: &str = "response.function_call_arguments.delta";
+
+fn call_added(index: u32, item_type: &str) -> Value {
+    json!({"type": "response.output_item.added", "output_index": index,
+           "item": {"type": item_type, "id": format!("i_{index}"),
+                    "call_id": format!("c_{index}"), "name": "run"}})
+}
+
+fn call_piece(kind: &str, index: u32, extras: &Value) -> Value {
+    let mut event = json!({"type": kind, "output_index": index, "delta": "x"});
+    event
+        .as_object_mut()
+        .expect("object")
+        .extend(members(extras.clone()));
+    event
+}
+
+/// The state of the ChatGPT lane for a request declaring `run` with an
+/// optional argument, whose calls it holds back until they are done.
+fn holding_state() -> ResponsesStreamState {
+    let tool = serde_json::from_value(json!({
+        "name": "run",
+        "input_schema": {"type": "object", "properties": {"note": {"type": "string"}}},
+    }))
+    .expect("a tool");
+    ResponsesStreamState::new(
+        AuthKind::ChatgptOauth,
+        RequestProvenance::ResponsesIngress,
+        None,
+        &[tool],
+        None,
+    )
+}
+
+/// The members carried for `kind`, event by event.
+fn members_of(kind: &str, chunks: &[ChatChunk]) -> Vec<Value> {
+    carried(chunks)
+        .into_iter()
+        .filter_map(|event| match event {
+            OpaqueSseEvent::KnownEventExtras {
+                event_type,
+                members,
+                ..
+            } if event_type == kind => Some(Value::Object(members.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn pieces_that_produce_no_chunk_carry_each_member_once_an_item() {
+    // (row, the item's type, its pieces' event type)
+    let rows = [
+        ("freeform call", "custom_tool_call", CUSTOM_PIECE),
+        ("held-back function call", "function_call", ARGUMENTS_PIECE),
+        ("arguments of no call", "reasoning", ARGUMENTS_PIECE),
+    ];
+    for (row, item_type, kind) in rows {
+        // Arrange
+        let mut state = holding_state();
+        let mut events = vec![created(), call_added(0, item_type)];
+        events.extend((0..300).map(|n| call_piece(kind, 0, &json!({"pad": n}))));
+        events.push(call_piece(kind, 0, &json!({"pad": 300, "late": true})));
+        events.push(call_added(1, item_type));
+        events.extend((0..300).map(|n| call_piece(kind, 1, &json!({"pad": n + 1000}))));
+        // Another item at an index used before.
+        events.push(call_added(1, item_type));
+        events.push(call_piece(kind, 1, &json!({"pad": 2000})));
+
+        // Act
+        let chunks = drive(&mut state, &events).concat();
+
+        // Assert
+        assert_eq!(
+            members_of(kind, &chunks),
+            [
+                json!({"pad": 0}),
+                json!({"late": true}),
+                json!({"pad": 1000}),
+                json!({"pad": 2000}),
+            ],
+            "{row}"
+        );
+        // The role, three opened items and the four above.
+        assert_eq!(chunks.len(), 8, "{row}");
+    }
+}
+
+/// A piece that reaches the client starts over: the client's event for it
+/// takes the members held so far, and the next one has room for its own.
+#[test]
+fn a_piece_that_produces_a_chunk_keeps_its_members_and_starts_over() {
+    // Arrange
+    let mut state = state(RequestProvenance::ResponsesIngress);
+    let piece = |delta: Value, pad: u32| {
+        json!({"type": "response.output_text.delta", "output_index": 0, "content_index": 0,
+               "delta": delta, "pad": pad})
+    };
+    let events = [
+        created(),
+        message_added(),
+        piece(Value::Null, 1),
+        piece(Value::Null, 2),
+        piece(json!("a"), 3),
+        piece(json!("b"), 4),
+        piece(Value::Null, 5),
+    ];
+
+    // Act
+    let chunks = drive(&mut state, &events).concat();
+
+    // Assert
+    assert_eq!(
+        members_of("response.output_text.delta", &chunks),
+        [1, 3, 4, 5].map(|pad| json!({"pad": pad}))
+    );
+}
+
+#[test]
+fn the_members_remembered_for_pieces_are_capped_and_none_past_the_cap_is_lost() {
+    // Arrange
+    let mut state = state(RequestProvenance::ResponsesIngress);
+    let count = MAX_PIECE_MEMBERS + 50;
+    let events: Vec<Value> = (0..count)
+        .map(|n| call_piece(CUSTOM_PIECE, 0, &json!({format!("pad{n}"): n})))
+        .collect();
+
+    // Act
+    let chunks = drive(&mut state, &events).concat();
+
+    // Assert
+    assert_eq!(members_of(CUSTOM_PIECE, &chunks).len(), count);
+    assert_eq!(state.piece_members.len(), MAX_PIECE_MEMBERS);
 }

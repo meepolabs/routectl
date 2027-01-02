@@ -261,6 +261,8 @@ pub struct ResponsesStreamState {
     wire_tap: Option<WireTap>,
     /// The refusal text emitted so far, for a client that receives it.
     refusals: carriage::Refusals,
+    /// The members already carried for pieces that produced no chunk.
+    piece_members: carriage::PieceMembers,
     /// Sticky: set once a refusal event arrives, whether or not the event
     /// itself is carried to the client. Marks the terminal chunk's carrier
     /// refused.
@@ -326,7 +328,10 @@ impl ResponsesStreamState {
         if is_terminal_event(&kind) {
             self.report_stream_end(provider_id);
         }
-        result.map(|chunks| self.attach_carriage(chunks, carried))
+        result.map(|chunks| {
+            let carried = self.fold_piece_members(&kind, chunks.is_empty(), carried);
+            self.attach_carriage(chunks, carried)
+        })
     }
 
     /// Record what is known only once the upstream's stream ends. Every way
