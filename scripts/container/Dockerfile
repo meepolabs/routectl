@@ -77,7 +77,7 @@ RUN apt-get update \
 # PINS_AS_OF is the date the pins were last refreshed. It selects nothing in
 # the build; it is read alongside the pins so a report can say how old they
 # are.
-ARG PINS_AS_OF=2026-12-28
+ARG PINS_AS_OF=2027-01-01
 
 # The install step below fails the build unless `claude --version` prints
 # exactly the pin in the client's own format (`<version> (Claude Code)`).
@@ -250,12 +250,15 @@ WORKDIR /
 #
 # The .git directory is removed after the check, which turns off upstream's
 # self-update probe (it needs a checkout) and keeps clone metadata out of the
-# layer. The other trees removed with it are ones no CLI code path reads:
-# test suites, the docs site, the desktop app, and packaging metadata (all
-# outside upstream's own image build context, per its .dockerignore at the
-# pinned commit), plus the eval scripts and the `.env.example` template. At
-# the pinned commit the evals are named only in comments and in upstream's
-# own exclusion lists, and `.env.example` is read only by the installers that
+# layer. The other trees removed with it are ones a command-line session does
+# not need: test suites, the docs site and packaging metadata (all outside
+# upstream's own image build context, per its .dockerignore at the pinned
+# commit), the desktop app, which this image never builds or runs, the eval
+# scripts, the desktop UI test rig (scripts/desktop_rig) and the
+# `.env.example` template. In the files that stay, the evals are named only
+# in comments and in upstream's own exclusion lists, the rig only by its
+# `justfile` recipe, a source check's exclusion list and a contributor note,
+# and `.env.example` is read only by the installers that
 # seed a fresh `.env` from it, which this image never runs. Their fixtures and
 # placeholders are credential-shaped by design, which is noise for the layer
 # scan rather than coverage. With no checkout, `hermes --version` reads its
@@ -267,8 +270,8 @@ WORKDIR /
 # The uv binary, its cache, and the lock files uv leaves in /tmp and in the
 # venv are removed in the same layer; the smoke test runs as the unprivileged
 # uid and requires the pinned version in the output.
-ARG HERMES_VERSION=v1.1.2
-ARG HERMES_COMMIT=d8778557d325ba4ad5c7da02ec9717c7e7b72e66
+ARG HERMES_VERSION=v1.1.3
+ARG HERMES_COMMIT=2973acab88a1580343b65a9811748f0c3e14840f
 
 RUN set -eu \
     && git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$HERMES_VERSION" \
@@ -276,7 +279,7 @@ RUN set -eu \
     && test "$(git -C /opt/hermes/src rev-parse HEAD)" = "$HERMES_COMMIT" \
     && rm -rf /opt/hermes/src/.git /opt/hermes/src/.github /opt/hermes/src/tests \
         /opt/hermes/src/website /opt/hermes/src/nix /opt/hermes/src/flake.nix /opt/hermes/src/flake.lock \
-        /opt/hermes/src/evals /opt/hermes/src/.env.example \
+        /opt/hermes/src/evals /opt/hermes/src/scripts/desktop_rig /opt/hermes/src/.env.example \
     && find /opt/hermes/src/apps -mindepth 1 -maxdepth 1 ! -name shared -exec rm -rf {} + \
     && python3 -I -c 'import json, sys; a = json.load(open(sys.argv[1]))["packages"]["uv"]["artifacts"]["linux-x64"]; print(a["url"], file=open(sys.argv[2], "w")); print(a["sha256"] + "  /tmp/hermes-uv.tar.gz", file=open(sys.argv[3], "w"))' \
         /opt/hermes/src/pm/lock.json /tmp/hermes-uv.url /tmp/hermes-uv.sha256 \

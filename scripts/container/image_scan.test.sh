@@ -284,8 +284,9 @@ class_is_accounted() {
 # that path next. An unaccounted finding is printed with its digest, so a
 # re-review can paste the row once the file has been read. The list
 # follows the Dockerfile's committed default pins, which are what
-# `routectl-capture:default` is built from. Upstream eval scripts and the
-# hermes env template are not listed: the Dockerfile removes them.
+# `routectl-capture:default` is built from. Upstream eval scripts, the
+# hermes desktop test rig and the hermes env template are not listed: the
+# Dockerfile removes them.
 VENDORED_FINDINGS="$(cat <<'LIST'
 1b8fa2e4e50e4f5774dde59855f0d34d112ef9900caf97aea4b2e6ec4ca9e3f1 /opt/node/lib/node_modules/npm/node_modules/undici/lib/llhttp/llhttp_simd-wasm.js provider-key
 f6e22d23d57d86c1e613ce26ef1eb4e997e81663987a8127eef758ce5f20a655 /opt/node/lib/node_modules/npm/node_modules/undici/lib/llhttp/llhttp-wasm.js provider-key

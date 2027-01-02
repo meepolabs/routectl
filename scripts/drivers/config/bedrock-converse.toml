@@ -68,13 +68,13 @@ upstream = "us.anthropic.claude-sonnet-5-5"
 provider = "bedrock"
 upstream = "us.openai.gpt-6.3-astra"
 
-[models.converse-ministral-3-14b]
+[models.converse-kimi-k3-2-flash]
 provider = "bedrock"
-upstream = "mistral.ministral-3-14b-instruct"
+upstream = "us.moonshotai.kimi-k3.2-flash"
 
-[models.converse-kimi-k3-1]
+[models.converse-gpt-oss-120b]
 provider = "bedrock"
-upstream = "us.moonshotai.kimi-k3.1"
+upstream = "openai.gpt-oss-120b-1:0"
 
 [models.converse-nova-2-lite]
 provider = "bedrock"

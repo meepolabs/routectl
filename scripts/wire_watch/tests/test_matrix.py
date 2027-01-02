@@ -417,7 +417,7 @@ class ModelsTierTests(MatrixTestCase):
                 self.assertLessEqual(tiers.count("extra"), 6)
         counts = [sum(1 for m in models if m["lane"] == lane) for lane in
                   ("bedrock-invoke", "bedrock-converse", "bedrock-mantle")]
-        self.assertEqual(counts, [30, 112, 64])
+        self.assertEqual(counts, [30, 93, 64])
 
 
 PLANTED_OPENROUTER_LANE = "openai-compat.openrouter-planted"

@@ -297,8 +297,8 @@ expect_rc "a lane with seven extras fails" 1 \
 expect_output "the failure names the extra count" "lane bedrock-invoke: 7 extras, at most 6"
 
 fresh_copy
-set_tier converse-ministral-3-14b listed
-drop_model bedrock-converse converse-ministral-3-14b
+set_tier converse-gpt-oss-120b listed
+drop_model bedrock-converse converse-gpt-oss-120b
 set_tier converse-claude-opus-5-5 extra
 add_model bedrock-converse converse-claude-opus-5-5 bedrock us.anthropic.claude-opus-5-5
 expect_rc "a second extra in a family while another family has none fails" 1 \
