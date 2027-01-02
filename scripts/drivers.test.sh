@@ -4878,7 +4878,7 @@ unset argv turn1 turn2
 # args: <kind: claude|codex|pi|hermes> <kept run> <client.txt>
 mcp_config_probe() {
     python3 - "$@" <<'PY'
-import json, re, subprocess, sys, tomllib
+import json, re, subprocess, sys
 
 kind, run, client = sys.argv[1:4]
 argv = next(l for l in open(client, encoding="utf-8") if l.startswith("invocation argv="))
@@ -4889,11 +4889,34 @@ def load(path):
         return json.load(fh)
 
 
+# No tomllib: CI's Python predates it. Takes only what codex.sh writes, a
+# dotted bare key set to an escape-free string or an array of them, where
+# TOML and JSON agree on the value; anything else, or a key set twice, fails.
+STRING = r'"[^"\\]*"'
+OVERRIDE = re.compile(rf"([\w-]+(?:\.[\w-]+)*)=({STRING}|\[{STRING}(?:,{STRING})*\])", re.ASCII)
+
+
+def codex_config(overrides):
+    config = {}
+    for override in overrides:
+        match = OVERRIDE.fullmatch(override)
+        if not match:
+            sys.exit(f"unsupported codex override: {override}")
+        *parents, leaf = match.group(1).split(".")
+        table = config
+        for name in parents:
+            table = table.setdefault(name, {})
+        if leaf in table:
+            sys.exit(f"codex override set twice: {override}")
+        table[leaf] = json.loads(match.group(2))
+    return config
+
+
 if kind == "claude":
     path = re.search(r"--mcp-config (\S+) --strict-mcp-config", argv).group(1)
     servers, exposure = load(path)["mcpServers"], "client-default"
 elif kind == "codex":
-    config = tomllib.loads("\n".join(re.findall(r"-c (\S+=\S+)", argv)))
+    config = codex_config(re.findall(r"-c (\S+=\S+)", argv))
     servers = config["mcp_servers"]
     exposure = ",".join(config["features"]["code_mode"]["direct_only_tool_namespaces"])
 elif kind == "pi":
