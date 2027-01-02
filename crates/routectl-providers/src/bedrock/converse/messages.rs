@@ -602,7 +602,7 @@ fn message_content_has_tool_use(content: &MessageContent) -> bool {
 /// The text the Converse egress sends for `typed`, or `None` when it sends
 /// none: a text detail in the Anthropic format with a signature carries
 /// [`reasoning_detail_text`], and any thinking part, which rides with its
-/// signature as sent, carries its own text.
+/// signature unless that is empty, carries its own text.
 pub(super) fn sent_reasoning_text(
     typed: crate::plaintext_reasoning::TypedReasoning<'_>,
 ) -> Option<&str> {
