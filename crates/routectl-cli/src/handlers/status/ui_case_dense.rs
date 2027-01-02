@@ -1,6 +1,6 @@
 //! The dense review case: the five-seat pool beside a passthrough-style
 //! twin of its upstream, the models of nine more entries priced from
-//! the shipped table, a lane whose responses changed in transit on a dozen
+//! a table of its own, a lane whose responses changed in transit on a dozen
 //! paths, learned capabilities in every verdict and evidence grade, a whole offline doctor
 //! report and a day of mixed traffic. Everything the shared case code does
 //! not already build is built here, through the same panel builders.
@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use routectl_core::capability::{EvidenceSource, FailurePhase, SignalTier, Verdict};
 use routectl_core::failure_class::LastOutcome;
 use routectl_core::wire_check::WirePath;
+use routectl_router::prices::{PriceTable, parse_and_validate};
 use routectl_router::router::RouteTargetStatus;
 use routectl_router::runtime_state::{CircuitPhase, ProviderGateStatus};
 use routectl_router::wire_check_state::{CheckOutcome, WireCheckState, WireTransitSnapshot};
@@ -177,6 +178,90 @@ pub(super) fn config_text() -> String {
          [capability.overrides.\"seat-2\"]\nunsupported = [\"computer_use\", \"forced_tool_choice\"]\n",
     );
     text
+}
+
+/// One table provider: its id, its host, the entries whose upstreams it
+/// lists, and its input and output rate.
+type TableProvider = (
+    &'static str,
+    Option<&'static str>,
+    &'static [&'static str],
+    f64,
+    f64,
+);
+
+/// The dense case's price table. The `local` entry is in none of its
+/// providers, so its models stay unpriced.
+const TABLE_PROVIDERS: [TableProvider; 6] = [
+    ("anthropic", None, &[RELAY_ENTRY, "anthropic"], 3.0, 15.0),
+    ("openai", None, &["openai"], 1.25, 10.0),
+    (
+        "deepseek",
+        Some("https://api.deepseek.com"),
+        &["deepseek"],
+        0.28,
+        0.42,
+    ),
+    (
+        "zai",
+        Some("https://api.z.ai/api/paas/v4"),
+        &["zai"],
+        0.6,
+        2.2,
+    ),
+    (
+        "moonshotai",
+        Some("https://api.moonshot.ai/v1"),
+        &[UNRESOLVED_ENTRY],
+        0.6,
+        2.5,
+    ),
+    (
+        "amazon-bedrock",
+        None,
+        &["bed-claude", "bed-nova"],
+        3.0,
+        15.0,
+    ),
+];
+
+/// [`TABLE_PROVIDERS`] as the bytes of a `prices.json`, cache reads at a
+/// tenth of the input rate and 5-minute writes at five quarters of it.
+pub(super) fn prices_json() -> Vec<u8> {
+    let providers: Vec<serde_json::Value> = TABLE_PROVIDERS
+        .iter()
+        .map(|&(id, api_host, entries, input, output)| {
+            let models: Vec<serde_json::Value> = ENTRIES
+                .iter()
+                .filter(|entry| entries.contains(&entry.name))
+                .flat_map(|entry| entry.models)
+                .map(|&(_, upstream)| {
+                    serde_json::json!({
+                        "id": upstream,
+                        "input": input,
+                        "output": output,
+                        "cache_read": input / 10.0,
+                        "cache_write_5m": input * 1.25,
+                    })
+                })
+                .collect();
+            let mut provider = serde_json::json!({"id": id, "models": models});
+            if let Some(host) = api_host {
+                provider["api_host"] = host.into();
+            }
+            provider
+        })
+        .collect();
+    let table = serde_json::json!({
+        "schema_version": 1,
+        "generated_at": "2026-11-05",
+        "providers": providers,
+    });
+    table.to_string().into_bytes()
+}
+
+pub(super) fn price_table() -> PriceTable {
+    parse_and_validate(&prices_json()).expect("a valid price table")
 }
 
 /// How long ago the relay's breaker first opened.
@@ -387,6 +472,7 @@ pub(super) fn doctor_report(
         orphan_secrets: vec![ORPHAN_SECRET.to_string()],
         learned: learned(now),
         now: (now, now_ms),
+        prices: price_table(),
     })
 }
 

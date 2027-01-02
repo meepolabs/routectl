@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use routectl_auth::oauth::types::TokenRecord;
 use routectl_auth::{LocalProbe, SecretRef};
-use routectl_router::prices::shipped_table;
+use routectl_router::prices::PriceTable;
 use routectl_router::{
     Config, DoctorReport, LearnedRegistryEntry, MatrixWarm, derive_effective_view,
 };
@@ -37,10 +37,12 @@ pub struct OfflineInputs {
     /// The resident learned entries, read at `now`.
     pub learned: Vec<LearnedRegistryEntry>,
     pub now: (Instant, i64),
+    /// The table in the shipped table's place.
+    pub prices: PriceTable,
 }
 
-/// The no-network report over `inputs`, priced against the shipped table,
-/// with the config's version as a running daemon accepted it.
+/// The no-network report over `inputs`, priced against their own table, with
+/// the config's version as a running daemon accepted it.
 pub fn offline_report(inputs: OfflineInputs) -> DoctorReport {
     let (now, now_ms) = inputs.now;
     let matrix = CapabilityMatrixSource::Available {
@@ -55,7 +57,7 @@ pub fn offline_report(inputs: OfflineInputs) -> DoctorReport {
         replay: None,
         seed_clears: Vec::new(),
     };
-    let view = derive_effective_view(&inputs.config, None, shipped_table());
+    let view = derive_effective_view(&inputs.config, None, Some(&inputs.prices));
     let seats: Vec<(String, TokenRecord)> = inputs
         .seats
         .into_iter()

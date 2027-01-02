@@ -705,6 +705,8 @@ impl CaseSource {
         super::query::fixture::seed_ledger(&db_path, &seeds, now_ms);
         if layout.dense {
             super::query::fixture::seed_rows(&db_path, &dense::ledger_rows(now_ms));
+            std::fs::write(db_path.with_file_name("prices.json"), dense::prices_json())
+                .expect("write the case price table");
         }
         Self {
             layout,
@@ -787,7 +789,7 @@ impl CaseSource {
             dense::models_panel(&self.config, state, now_ms),
             super::config::fixture::config_panel_priced(
                 &self.config,
-                routectl_router::prices::shipped_table(),
+                Some(&dense::price_table()),
                 &self.listen_addr,
                 as_of.clone(),
             ),

@@ -1254,7 +1254,7 @@ fn page_browser_doctor_passed_checks_group_by_kind_and_state_a_shared_sentence_o
     assert_eq!(still.len(), 4, "{out:#}");
 }
 
-/// A config the shipped price table prices, one model of which sets its own
+/// A config [`prices_table`] prices, one model of which sets its own
 /// output price and one of which no source prices in full, so the Prices
 /// kind carries a table-only line, an own-price line and a missing price.
 fn prices_config() -> routectl_router::Config {
@@ -1287,6 +1287,20 @@ fn prices_config() -> routectl_router::Config {
     cfg
 }
 
+/// A table listing the two priced upstreams of [`prices_config`].
+fn prices_table() -> routectl_router::prices::PriceTable {
+    let models = ["claude-haiku-5-5", "claude-fable-5-2"].map(|id| {
+        json!({"id": id, "input": 1.0, "output": 5.0, "cache_read": 0.1, "cache_write_5m": 1.25})
+    });
+    let table = json!({
+        "schema_version": 1,
+        "generated_at": "2026-11-05",
+        "providers": [{"id": "anthropic", "models": models}],
+    });
+    routectl_router::prices::parse_and_validate(table.to_string().as_bytes())
+        .expect("a valid price table")
+}
+
 /// The sentences `routectl doctor` writes for `prices_config`'s Prices
 /// section: `price tables` among the model names (`aaa-haiku` sorts before
 /// it); each priced model reads `in $.., out $..` with no `priced --`, no
@@ -1301,7 +1315,8 @@ fn prices_config() -> routectl_router::Config {
 /// provider ..` form in unpriced_detail -> red (`nopriced`).
 #[test]
 fn doctor_price_sentences_read_short() {
-    let findings = crate::commands::doctor::pricing_and_knob_findings(prices_config());
+    let findings =
+        crate::commands::doctor::pricing_and_knob_findings(prices_config(), &prices_table());
     let detail = |name: &str| {
         findings
             .iter()
@@ -1360,7 +1375,8 @@ fn doctor_price_sentences_read_short() {
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_doctor_prices_are_one_line_pointing_at_config() {
-    let findings = crate::commands::doctor::pricing_and_knob_findings(prices_config());
+    let findings =
+        crate::commands::doctor::pricing_and_knob_findings(prices_config(), &prices_table());
     let models = findings
         .iter()
         .filter(|f| f.section == "pricing" && f.name != "price tables")

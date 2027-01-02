@@ -77,8 +77,9 @@ fn assert_cost(json: &Value, expected: f64, what: &str) {
 
 #[tokio::test]
 async fn a_renamed_in_price_table_reprices_the_next_query_without_a_router_rebuild() {
-    // Arrange: the state exists BEFORE any table does, so a figure can only
-    // come from a read at query time.
+    // Arrange: the state exists BEFORE the refreshed table does, and the shipped
+    // table does not list `u`, so a figure can only come from a read at query
+    // time.
     let dir = TempDir::new().unwrap();
     let ledger = dir.path().join("usage.db");
     seed_ledger(
@@ -89,7 +90,7 @@ async fn a_renamed_in_price_table_reprices_the_next_query_without_a_router_rebui
     let (state, swap) = priced_state(dir.path(), ledger);
     let router_before = swap.load_full();
 
-    // Act + Assert: no table yet -> unpriced, never $0.
+    // Act + Assert: no refreshed table yet -> unpriced, never $0.
     let (_, none) = send(Arc::clone(&state), QUERY_METHOD, VALID_BODY).await;
     assert_eq!(total_cost(&none), None, "no table prices nothing: {none}");
     assert_eq!(none["data"]["totals"]["cost_status"], "unpriced");

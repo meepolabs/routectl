@@ -773,11 +773,17 @@ fn build_report_over(ctx: &DoctorContext, sections: &[(&str, SectionFn)]) -> Doc
     }
 }
 
-/// The Prices and Output limits findings `config` yields against the shipped
-/// price table, in report order: the real sentences a page test can show.
+/// The Prices and Output limits findings `config` yields with `prices` in the
+/// shipped table's place, in report order: the real sentences a page test can
+/// show.
 #[cfg(test)]
-pub(crate) fn pricing_and_knob_findings(config: Config) -> Vec<Finding> {
-    let ctx = tests::ctx(config, None, Vec::new(), Vec::new());
+pub(crate) fn pricing_and_knob_findings(
+    config: Config,
+    prices: &routectl_router::prices::PriceTable,
+) -> Vec<Finding> {
+    let view = routectl_router::derive_effective_view(&config, None, Some(prices));
+    let mut ctx = tests::ctx(config, None, Vec::new(), Vec::new());
+    ctx.pricing = gather::derive_pricing_rows(&ctx.config, &view);
     let mut findings = section_pricing(&ctx);
     findings.extend(section_knobs(&ctx));
     findings.sort_by(|a, b| a.section.cmp(b.section).then_with(|| a.name.cmp(&b.name)));

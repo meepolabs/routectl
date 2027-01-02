@@ -4,7 +4,7 @@
 
 use serde_json::{Value, json};
 
-use super::prices_test_support::{bytes, table};
+use super::prices_test_support::{bytes, shipped_id, table};
 use super::select::HostMatch;
 use super::shipped::SHIPPED_JSON;
 use super::*;
@@ -437,28 +437,25 @@ fn every_aws_cloud_format_prices_from_the_amazon_bedrock_row() {
     let config = aws_cloud_config();
     let shipped = shipped::shipped_table().expect("shipped table parses");
     let bedrock = shipped.provider("amazon-bedrock").expect("bedrock listed");
+    let id = |prefix| shipped_id("amazon-bedrock", prefix);
     let rows = [
         (
             "mantle openai-responses",
             "mantle-responses",
-            "openai.gpt-5.6-sol",
+            id("openai.gpt-"),
         ),
-        ("mantle openai-chat", "mantle-chat", "openai.gpt-oss-120b"),
+        ("mantle openai-chat", "mantle-chat", id("openai.gpt-oss-")),
         (
             "mantle anthropic-messages",
             "mantle-messages",
-            "anthropic.claude-opus-5-5",
+            id("anthropic.claude-"),
         ),
-        (
-            "invoke us. profile",
-            "invoke",
-            "us.anthropic.claude-opus-4-7",
-        ),
-        ("invoke bare id", "invoke", "anthropic.claude-opus-4-7"),
+        ("invoke us. profile", "invoke", id("us.anthropic.claude-")),
+        ("invoke bare id", "invoke", id("anthropic.claude-")),
         (
             "converse global. profile",
             "converse",
-            "global.openai.gpt-5.6-sol",
+            id("global.openai.gpt-"),
         ),
     ];
     for (name, target, upstream) in rows {
@@ -483,13 +480,15 @@ fn every_aws_cloud_format_prices_from_the_amazon_bedrock_row() {
 fn an_aws_cloud_target_misses_on_an_id_bedrock_does_not_list() {
     let config = aws_cloud_config();
     let shipped = shipped::shipped_table().expect("shipped table parses");
+    let gpt = shipped_id("openai", "gpt-");
+    let claude = shipped_id("anthropic", "claude-");
     let rows = [
         (
             "invoke",
             "arn:aws:bedrock:us-east-1:000000000000:application-inference-profile/fixture",
         ),
-        ("mantle-responses", "gpt-5.6-sol"),
-        ("mantle-messages", "claude-opus-4-7"),
+        ("mantle-responses", gpt),
+        ("mantle-messages", claude),
     ];
     for (target, upstream) in rows {
         assert!(
@@ -499,7 +498,7 @@ fn an_aws_cloud_target_misses_on_an_id_bedrock_does_not_list() {
     }
     assert!(
         shipped
-            .price_for_target("openai-responses", None, "gpt-5.6-sol")
+            .price_for_target("openai-responses", None, gpt)
             .is_some(),
         "control: the first-party table prices the bare id"
     );

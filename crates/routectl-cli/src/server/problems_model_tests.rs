@@ -11,11 +11,16 @@ use routectl_router::{
 use serde_json::{Value, json};
 
 use super::observation_reconcile_daemon_tests::WAIT;
-use super::problems_rig_tests::{ALIAS, Answer, Client, Rig, Target, Wire};
+use super::problems_rig_tests::{ALIAS, Answer, Client, Rig, Target, Wire, listed_models};
 use crate::test_secret::file_ref;
 
-const FIRST: &str = "claude-haiku-4-5";
-const SECOND: &str = "claude-fable-5";
+fn first_model() -> &'static str {
+    listed_models()[0]
+}
+
+fn second_model() -> &'static str {
+    listed_models()[1]
+}
 
 const FROM_CHAT_TARGET: &str = "openai-compat/non_custom_tool_unrepresentable";
 const FROM_MESSAGES_TARGET: &str = "anthropic/search_setting_unsupported";
@@ -41,14 +46,14 @@ struct Case {
 
 fn chat(answer: Answer) -> Target {
     Target {
-        model: FIRST,
+        model: first_model(),
         ..Target::new(Wire::Chat, answer)
     }
 }
 
 fn messages(answer: Answer) -> Target {
     Target {
-        model: SECOND,
+        model: second_model(),
         ..Target::new(Wire::Messages, answer)
     }
 }
@@ -106,7 +111,7 @@ fn first_skipped(
         body: Client::Responses.lossy_body(false),
         calls: &[0, 1],
         kind: FROM_MESSAGES_TARGET,
-        model: Some(SECOND),
+        model: Some(second_model()),
         fell_back: false,
     }
 }
@@ -136,7 +141,7 @@ fn skipped_first_cases() -> Vec<Case> {
         Case {
             targets: vec![
                 Target {
-                    model: FIRST,
+                    model: first_model(),
                     ..messages(Answer::Healthy)
                 },
                 messages(Answer::Healthy),
@@ -219,7 +224,7 @@ fn tried_cases() -> Vec<Case> {
             )
         },
         Case {
-            model: Some(FIRST),
+            model: Some(first_model()),
             fell_back: false,
             adjust: |config| config.retry.max_attempts = 2,
             ..several(
@@ -230,7 +235,7 @@ fn tried_cases() -> Vec<Case> {
             )
         },
         Case {
-            model: Some(SECOND),
+            model: Some(second_model()),
             fell_back: false,
             ..several(
                 "two targets of one model",
@@ -240,7 +245,7 @@ fn tried_cases() -> Vec<Case> {
             )
         },
         Case {
-            model: Some(FIRST),
+            model: Some(first_model()),
             fell_back: false,
             adjust: |config| runtime(config, "p1").rpm_limit = Some(1),
             prepared_by: 1,
@@ -252,7 +257,7 @@ fn tried_cases() -> Vec<Case> {
             )
         },
         Case {
-            model: Some(FIRST),
+            model: Some(first_model()),
             fell_back: false,
             adjust: |config| log_out(config, "m1"),
             ..several(

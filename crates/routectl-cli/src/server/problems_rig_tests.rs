@@ -21,6 +21,30 @@ pub(super) const ALIAS: &str = "a";
 /// An upstream id no price table lists.
 pub(super) const CUSTOM: &str = "acme-internal-7";
 
+/// Two Claude ids the shipped price table lists, read from it, so no test
+/// names a model the next regeneration can drop.
+pub(super) fn listed_models() -> [&'static str; 2] {
+    static IDS: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
+        let table = routectl_router::prices::shipped_table().expect("a shipped table");
+        let json = table.to_canonical_json().expect("the table serializes");
+        let table: Value = serde_json::from_slice(&json).expect("JSON");
+        table["providers"]
+            .as_array()
+            .expect("providers")
+            .iter()
+            .filter(|provider| provider["id"] == "anthropic")
+            .flat_map(|provider| provider["models"].as_array().expect("models"))
+            .filter_map(|model| model["id"].as_str())
+            .filter(|id| id.starts_with("claude-"))
+            .map(str::to_owned)
+            .collect()
+    });
+    let [first, second, ..] = IDS.as_slice() else {
+        panic!("the shipped table lists two Claude models: {:?}", *IDS);
+    };
+    [first, second]
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Client {
     Messages,

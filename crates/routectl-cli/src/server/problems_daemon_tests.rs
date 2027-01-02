@@ -17,7 +17,7 @@ use super::observation_reconcile_daemon_tests::{Daemon, WAIT, usage_dir};
 use super::problems::ProblemStore;
 use super::problems_rig_tests::{
     ALIAS, Answer, CUSTOM, Client, Listed, Rig, Target, Upstream, Wire, build, chat_chunk, first,
-    listed,
+    listed, listed_models,
 };
 use crate::test_secret::file_ref;
 
@@ -182,7 +182,7 @@ async fn after_a_fallback_the_losses_of_both_formats_stay_and_no_error_or_model_
         let rig = Rig::start(&[
             Target::new(Wire::Chat, down),
             Target {
-                model: "claude-fable-5",
+                model: listed_models()[0],
                 ..Target::new(Wire::Messages, Answer::Healthy)
             },
         ])
@@ -238,11 +238,13 @@ async fn a_change_and_a_broken_stream_are_two_rows_of_one_outline() {
 
 #[tokio::test]
 async fn a_row_names_a_listed_model_and_a_known_client_and_nothing_else() {
+    let [model, _] = listed_models();
+    let near: &'static str = Box::leak(format!("{model}-acme").into_boxed_str());
     let rows = [
         (
-            "claude-fable-5",
+            model,
             "claude-cli/2.1.341 (external, cli)",
-            "claude-fable-5",
+            model,
             Some("2.1.341"),
         ),
         (
@@ -251,12 +253,7 @@ async fn a_row_names_a_listed_model_and_a_known_client_and_nothing_else() {
             "custom model",
             Some("0.52.0"),
         ),
-        (
-            "claude-fable-5-acme",
-            "acme-agent/7.7.7",
-            "custom model",
-            None,
-        ),
+        (near, "acme-agent/7.7.7", "custom model", None),
         (
             CUSTOM,
             "claude-cli/2.1.341-acme (external, cli)",

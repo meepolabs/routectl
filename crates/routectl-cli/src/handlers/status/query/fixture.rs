@@ -50,7 +50,30 @@ pub fn populated_query_panel(
     let dir = tempfile::tempdir().expect("a temp dir");
     let db_path = dir.path().join("usage.db");
     seed_ledger(&db_path, &SEEDS, FIXTURE_NOW_MS);
+    write_prices(&db_path);
     query_panel_over(&db_path, fixture_config(), group_by, bucket, FIXTURE_NOW_MS)
+}
+
+/// Write the refreshed price table beside the ledger at `db_path`: the seeded
+/// Anthropic upstream with every rate its rows use, and nothing for the compat
+/// model, which stays unpriced.
+fn write_prices(db_path: &Path) {
+    let table = serde_json::json!({
+        "schema_version": 1,
+        "generated_at": "2026-11-05",
+        "providers": [{
+            "id": "anthropic",
+            "models": [{
+                "id": upstream_of("anthropic"),
+                "input": 3.0,
+                "output": 15.0,
+                "cache_read": 0.3,
+                "cache_write_5m": 3.75,
+            }],
+        }],
+    });
+    std::fs::write(db_path.with_file_name("prices.json"), table.to_string())
+        .expect("write the fixture price table");
 }
 
 /// The route's answer to a QUERY `body` at `now_ms` over the ledger at
@@ -70,7 +93,8 @@ pub fn query_answer(
 
 /// Today's window (UTC) at `now_ms` over the ledger at `db_path`, read by
 /// the route's own `read_panel` and named by its own `name_panel_groups`,
-/// priced and named against `config` with no price table.
+/// priced and named against `config`. A `prices.json` beside the ledger is the
+/// refreshed price table; without one the shipped table alone is in force.
 pub fn query_panel_over(
     db_path: &Path,
     config: Config,

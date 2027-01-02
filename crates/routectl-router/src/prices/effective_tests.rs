@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
+#[cfg(feature = "bedrock")]
+use super::prices_test_support::shipped_id;
 use super::prices_test_support::{bytes, table};
 use super::*;
 use crate::config::Config;
@@ -369,8 +371,8 @@ fn shipped_bedrock_input(upstream: &str) -> f64 {
 fn a_managed_surface_claude_target_derives_the_1h_write_from_the_bedrock_row() {
     let config: Config = toml::from_str(MANTLE_CONFIG).expect("config parses");
     let shipped = shipped_table().expect("shipped table parses");
-    let claude = "anthropic.claude-opus-5-5";
-    let gpt = "openai.gpt-5.6-sol";
+    let claude = shipped_id("amazon-bedrock", "anthropic.claude-");
+    let gpt = shipped_id("amazon-bedrock", "openai.gpt-");
     let rows = [
         (
             "mantle-messages",
@@ -420,9 +422,13 @@ fn a_removed_managed_surface_provider_prices_as_unknown() {
         (
             "mantle-messages",
             "anthropic-api",
-            "anthropic.claude-opus-5-5",
+            shipped_id("amazon-bedrock", "anthropic.claude-"),
         ),
-        ("mantle-responses", "openai-responses", "openai.gpt-5.6-sol"),
+        (
+            "mantle-responses",
+            "openai-responses",
+            shipped_id("amazon-bedrock", "openai.gpt-"),
+        ),
     ];
     for (provider, kind, upstream) in rows {
         let row = |provider| PriceSubject {

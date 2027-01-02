@@ -529,7 +529,7 @@ fn the_dense_case_models_show_seven_lanes_transit_and_capabilities() {
     assert_eq!(learned_seats, 3);
 }
 
-/// The dense case's prices: most from the shipped table with its date,
+/// The dense case's prices: most from the shipped layer with its date,
 /// one model's own `[models.X.pricing]`, derived one-hour writes and an
 /// unpriced model.
 #[test]
