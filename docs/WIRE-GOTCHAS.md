@@ -1086,9 +1086,14 @@ Surfaces: [openai-compat](#openai-compat-surface) -
 - **Converse forwards what its wire types can hold.** A value the
   Converse type has a slot for is forwarded even when the upstream may
   object: an empty or absent image or document media type (an empty
-  `format`), an empty payload, an empty data-URI payload, an empty or
-  absent reasoning signature, and a tool result without a tool id
-  (`toolUseId: ""`). Only a value with no slot is refused locally
+  `format`), an empty payload, an empty data-URI payload, reasoning
+  without a signature, and a tool result without a tool id
+  (`toolUseId: ""`). An empty reasoning signature says the same as none
+  and is left out, since a model that does not sign its reasoning can
+  refuse the member even when it is empty (observed on gpt-oss-120b: `This
+  model doesn't support the reasoningContent.reasoningText.signature
+  field`).
+  Only a value with no slot is refused locally
   (`unrepresentable`): a source that is not an object, a source with no
   type, an image url source (`ConverseImageSource` carries bytes only),
   and a non-string media type or payload. Handled by
@@ -1097,7 +1102,7 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   by `empty_image_media_type_forwards_as_empty_format_on_every_carrier`,
   `empty_document_media_type_forwards_as_empty_format_on_every_carrier`,
   `image_url_data_uri_with_empty_payload_forwards_as_empty_bytes`,
-  `thinking_block_signature_forwards_verbatim_when_absent_or_empty` and
+  `thinking_block_signature_is_left_out_only_when_absent_or_empty` and
   `tool_message_without_id_forwards_an_empty_tool_use_id`.
 
 - **Converse refuses `temperature` and an over-limit `maxTokens` with

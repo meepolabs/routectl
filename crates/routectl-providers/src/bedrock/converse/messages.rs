@@ -1058,14 +1058,14 @@ fn translate_known_part(
             signature,
             extras: _,
         } => {
-            // The signature rides verbatim, absent or empty included: the
-            // wire member is optional, so whether an unsigned replay is
-            // acceptable is the upstream's call, not this translator's.
+            // A model that does not sign its thinking can refuse the optional
+            // member even when it is empty, so an empty one is left out.
+            // Whether an unsigned replay is acceptable is the upstream's call.
             Ok(Some(ConverseContentBlock::ReasoningContent {
                 reasoning_content: ConverseRequestReasoningBlock::ReasoningText {
                     reasoning_text: ConverseRequestReasoningText {
                         text: thinking.clone(),
-                        signature: signature.clone(),
+                        signature: signature.clone().filter(|s| !s.is_empty()),
                     },
                 },
             }))

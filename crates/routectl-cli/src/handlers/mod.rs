@@ -50,6 +50,9 @@ mod codex_search_history_e2e_tests;
 #[path = "converse_citations_e2e_tests.rs"]
 mod converse_citations_e2e_tests;
 #[cfg(test)]
+#[path = "converse_thinking_replay_e2e_tests.rs"]
+mod converse_thinking_replay_e2e_tests;
+#[cfg(test)]
 #[path = "converted_search_e2e_tests.rs"]
 mod converted_search_e2e_tests;
 #[cfg(test)]

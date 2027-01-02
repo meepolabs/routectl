@@ -834,6 +834,10 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Fixed
 
+- **Models on Bedrock Converse that do not sign their thinking answer past the first turn.** When a Messages client such
+  as Claude Code sent such a model's thinking back, routectl passed on an empty `signature`, and gpt-oss-120b refused
+  the request. The empty signature is now left out and the thinking text is still sent. A real signature is sent
+  unchanged.
 - **A busy usage database no longer looks like a failure on the dashboard.** routectl reads the database for one dashboard
   query at a time, so a second open page was enough to replace the figures with a red "Not answering; retrying". The page
   now asks again on its own. The last figures stay, and when the wait is longer they are dimmed and say since when they

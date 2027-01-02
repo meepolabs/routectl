@@ -532,15 +532,15 @@ fn thinking_block_with_signature_translates_to_converse_reasoning_text() {
     assert_eq!(content[1]["text"], "answer");
 }
 
-/// `reasoningText.signature` is an optional wire member, so a `Thinking`
-/// part forwards its signature as the caller sent it: absent stays absent
-/// and empty stays empty. Whether an unsigned replay is acceptable is the
-/// upstream's call.
+/// `reasoningText.signature` is an optional wire member, and some models
+/// refuse a request that holds it at all. An empty signature says the same as
+/// none, so the member is left out for both; any other value rides as sent.
 #[test]
-fn thinking_block_signature_forwards_verbatim_when_absent_or_empty() {
+fn thinking_block_signature_is_left_out_only_when_absent_or_empty() {
     for (row, signature, expected) in [
         ("absent", None, None),
-        ("empty", Some(String::new()), Some(json!(""))),
+        ("empty", Some(String::new()), None),
+        ("blank", Some(" ".to_string()), Some(json!(" "))),
     ] {
         // Arrange
         let cfg = fake_cfg();
@@ -572,7 +572,7 @@ fn thinking_block_signature_forwards_verbatim_when_absent_or_empty() {
 
         // Act
         let body = normalize_request(&cfg, &req)
-            .unwrap_or_else(|e| panic!("{row} signature must forward, got: {e}"));
+            .unwrap_or_else(|e| panic!("{row} signature must not fail the request, got: {e}"));
 
         // Assert
         let reasoning_text =
@@ -584,7 +584,7 @@ fn thinking_block_signature_forwards_verbatim_when_absent_or_empty() {
         assert_eq!(
             reasoning_text.get("signature"),
             expected.as_ref(),
-            "{row} signature must ride verbatim: {body}"
+            "{row} signature: {body}"
         );
     }
 }

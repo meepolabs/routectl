@@ -151,7 +151,8 @@ pub enum ConverseContentBlock {
     /// `reasoningContent` key wrapping a union of `reasoningText` (text +
     /// optional signature) or `redactedContent` (base64 string). The
     /// signature is "Required: No" per AWS docs; the canonical -> Converse
-    /// translator forwards it as the caller sent it, absent included.
+    /// translator forwards it as the caller sent it and leaves out an
+    /// empty one.
     ReasoningContent {
         #[serde(rename = "reasoningContent")]
         reasoning_content: ConverseRequestReasoningBlock,
