@@ -1434,7 +1434,7 @@ header_extras = { "anthropic-beta" = "claude-code-20250219,oauth-2025-04-20" }
 [models.anthropic-opus]
 provider = "anthropic-default"
 upstream = "claude-opus-4-7"
-header_extras = { "anthropic-beta" = "context-1m-2025-08-07" }
+header_extras = { "anthropic-beta" = "bar" }
 ```
 
 The dispatch-layer compose runs the list-valued post-pass in visit
@@ -1442,17 +1442,18 @@ order:
 
 - `req.anthropic_beta = ["foo"]` (ingress)
 - provider `anthropic-beta` -> `"claude-code-20250219,oauth-2025-04-20"`
-- model `anthropic-beta` -> `"context-1m-2025-08-07"`
+- model `anthropic-beta` -> `"bar"`
 
-A model that enables a larger window this way and should stay reachable
-as a fallback after a context-window failure on the same upstream id
-also declares that window (`context_window`; see
+`foo` and `bar` stand for real flags. A model whose flag enables a larger
+window, and which should stay reachable as a fallback after a
+context-window failure on the same upstream id, also declares that window
+(`context_window`; see
 [Retry and fallback defaults](#retry-and-fallback-defaults)).
 
 Result: `req.anthropic_beta = ["foo", "claude-code-20250219",
-"oauth-2025-04-20", "context-1m-2025-08-07"]`. The Anthropic-API
+"oauth-2025-04-20", "bar"]`. The Anthropic-API
 egress reads `req.anthropic_beta` and emits ONE
-`anthropic-beta: foo,claude-code-20250219,oauth-2025-04-20,context-1m-2025-08-07`
+`anthropic-beta: foo,claude-code-20250219,oauth-2025-04-20,bar`
 HTTP header. Bedrock egresses carry the same canonical list in the body's
 `anthropic_beta` array, minus any flag the router withholds from the
 lane (see below).
@@ -3545,7 +3546,8 @@ A client's Anthropic `thinking` object (`enabled`, `adaptive`, `disabled`,
 `between_tools`, `display` included) is forwarded as sent; a model that
 refuses `enabled` thinking is repaired and learned per lane (see
 [PROVIDER-QUIRKS.md](PROVIDER-QUIRKS.md#anthropic-opus-47-and-any-future-adaptive-thinking-models)).
-A request with an effort and no `thinking` object ships no thinking. An
+An Anthropic request with an effort and no `thinking` object ships no
+thinking; an effort from another dialect becomes adaptive thinking. An
 effort level reaches the upstream unclamped until a refusal teaches the
 lane which level to use instead. An `enabled` budget is forwarded whatever
 its size; a budget routectl translates from another dialect is fitted under
@@ -3750,9 +3752,8 @@ finished log line, or the status dashboard.
 Two other per-model overrides live on `[models.X]`:
 
 - `header_extras = { "anthropic-beta" = "..." }` -- per-model beta gates.
-  Use when a provider serves multiple Claude models and only some support a
-  given beta (e.g. `context-1m-2025-08-07` works on opus/sonnet but is
-  rejected for haiku) -- saves duplicating the entire provider config.
+  Use when a provider serves multiple Claude models and only some accept a
+  given beta flag -- saves duplicating the entire provider config.
   The `anthropic-beta` key runs through the comma-split-union-rejoin post-pass
   (see "header_extras merge" above) so provider-level and model-level betas
   union onto one wire header. To have a model omit a beta that the provider
@@ -3777,8 +3778,8 @@ stream_first_byte_timeout_ms = 60000          # provider default
 [models.opus47]
 provider                     = "bedrock"
 upstream                     = "us.anthropic.claude-opus-4-7"
-header_extras                = { "anthropic-beta" = "context-1m-2025-08-07" }
-context_window               = 1000000        # the window the beta enables
+# header_extras = { "anthropic-beta" = "<a flag this model accepts>" }
+context_window               = 1000000        # total tokens, input plus output
 stream_first_byte_timeout_ms = 300000         # opus override
 
 [models.haiku]

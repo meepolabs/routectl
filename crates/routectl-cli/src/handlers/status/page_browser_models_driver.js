@@ -1701,7 +1701,8 @@
   }
 
   // The first pane read, then the evidence model picked and its item focused
-  // and the list read; then each later built round served in turn and read once the page has drawn it.
+  // and the list read; then each later built round served in turn and read
+  // once the page has drawn it.
   d.scenario('models-restrictions', function () {
     var probe = document.createElement('span');
     probe.style.color = 'var(--muted)';

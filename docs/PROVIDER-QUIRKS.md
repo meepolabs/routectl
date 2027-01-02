@@ -20,7 +20,6 @@ matching per-model section.
 | **DeepSeek v3 / older vLLM** | (default `history_reasoning = "auto"` strips for you) |
 | **NVIDIA NIM hosting DeepSeek** | callers must send `reasoning_effort = "high"` per request (the operator-side `payload_extras` knob is deferred -- callers can still set effort via wire `reasoning.effort`) |
 | **NIM cold-start streaming** | `[providers.X] stream_first_byte_timeout_ms = 180000` (3 min) |
-| **Anthropic + 1M-context beta** | `[providers.X] header_extras = { "anthropic-beta" = "context-1m-2025-08-07" }` |
 | **OAuth bearer to Anthropic** | `[providers.X] auth = "bearer"` on `base_url = "https://api.anthropic.com"`; routectl adds the `oauth-2025-04-20` beta itself |
 | **DeepSeek /anthropic endpoint + claude-code context-management** | `[providers.X] context_management = true` |
 | **Google Gemini (native; under development, not ready to use)** | `[providers.X] format = "gemini"` + `credential = "env://GEMINI_API_KEY"` + `auth = "x-goog-api-key"`; `safetySettings` flows through `payload_extras` (`generationConfig` does not: it is routectl-managed and dropped with a WARN) |
@@ -161,17 +160,19 @@ Need different timeouts on different routes? Split into separate `[providers.X]`
 
 ### Anthropic (api.anthropic.com)
 
-The default config is expected to work for Claude 4.5/4.6 / Haiku 4.5 (not re-verified for this release). The two times you need extras:
+The default config is expected to work for Claude 4.5/4.6 / Haiku 4.5 (not re-verified for this release). Two settings people ask about:
 
-**1M-context beta** (Sonnet 4.5 with 1M context window):
+**1M context window:** Claude Opus 4.6, Sonnet 4.6 and the later Claude models have it without a beta flag.
+Anthropic retired the flag `context-1m-2025-08-07` for Sonnet 4.5 and Sonnet 4 on 2026-04-30; it has no effect
+there, and a request above 200,000 tokens is refused
+([release notes](https://platform.claude.com/docs/en/release-notes/overview)). routectl does not know a model's
+window by itself, so set it where a fallback chain or a client relies on it:
 
 ```toml
-[providers.anthropic-api-key]
-format = "anthropic-messages"
-base_url = "https://api.anthropic.com"
-credential = "env://ANTHROPIC_API_KEY"
-auth = "x-api-key"
-header_extras = { "anthropic-beta" = "context-1m-2025-08-07" }
+[models.sonnet]
+provider = "anthropic-api-key"
+upstream = "claude-sonnet-5-6"
+context_window = 1000000
 ```
 
 **OAuth bearer auth** (Claude Code subscription tokens, `sk-ant-oat01-...`):
@@ -186,7 +187,7 @@ auth = "bearer"
 
 For `auth = "x-api-key"`, routectl does not auto-inject beta gates -- declare the ones you need in `header_extras`. For `auth = "bearer"` on `api.anthropic.com` with the provider's own credential (any scheme, not `forwarded`), routectl adds the OAuth gate `oauth-2025-04-20` on every request. Only a provider presenting the Claude Code identity -- a managed `oauth://anthropic` login, not a token in `file://` or `env://` as above -- additionally gets, on requests routectl classifies as non-Claude-Code (all of them under `cloak_mode = "always"`, none under `"never"`), the 9-flag model-agnostic base from `default_claude_code_anthropic_betas()` -- `claude-code-20250219`, `oauth-2025-04-20`, `interleaved-thinking-2025-05-14`, `context-management-2025-06-27`, `prompt-caching-scope-2026-01-05`, `structured-outputs-2025-12-15`, `fast-mode-2026-02-01`, `redact-thinking-2026-02-12`, `token-efficient-tools-2026-03-28` -- so no manual `header_extras` beta list is needed for those.
 
-The base is deliberately NOT the full set genuine Claude Code emits. Model-gated flags (`context-1m-2025-08-07`, `effort-2025-11-24`, `thinking-token-count-2026-05-13`, `mid-conversation-system-2026-04-07`, `advisor-tool-2026-03-01`) are excluded because forcing them 400s models that do not support them (haiku rejects `context-1m-2025-08-07`). They reach upstream only when the caller sends them, as client pass-through. If you need a model-gated flag on every request to a model that DOES support it, declare it in that `[models.X] header_extras`.
+The base is deliberately NOT the full set genuine Claude Code emits. Model-gated flags (`context-1m-2025-08-07`, `effort-2025-11-24`, `thinking-token-count-2026-05-13`, `mid-conversation-system-2026-04-07`, `advisor-tool-2026-03-01`) are excluded because forcing them 400s models that do not support them. They reach upstream only when the caller sends them, as client pass-through. If you need a model-gated flag on every request to a model that DOES support it, declare it in that `[models.X] header_extras`.
 
 Two of the gated flags are additionally unioned ON DEMAND, keyed on what the assembled body actually carries, so a request that uses the feature always ships its flag:
 

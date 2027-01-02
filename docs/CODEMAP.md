@@ -8824,7 +8824,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `off_chain` and `not_dispatched`, so with `not_sent_total` they sum to the
   group's `requests`; a label with no chain (or one nested past
   the depth bound) has `steps: []`
-- `src/handlers/status/models.rs` -- `/status/models` (schema_version 2):
+- `src/handlers/status/models.rs` -- `/status/models` (schema_version 3):
   one row per learned lane (`provider#upstream`) the live router dispatches
   to, with nicknames, account, live state (`ModelState::of` over the gate
   reading; `BreakerRetrying` for a lapsed window or a probe in flight),
@@ -10591,8 +10591,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `resolve_display` once per nickname. `LaneCell::{shown, layer, action,
   overrode_layer, refusal_effect, nicknames_agree}` give the lane-wide view, each
   `None` when the nicknames disagree (`Shown` carries the learned `evidence` grade);
-  `is_restricted` holds when the policy in force restricts the capability for any
-  nickname (a non-learned tier read through the router's `dispatch_carries_out`).
+  `is_restricted` holds when a learned refusal or an operator override restricts the
+  capability for any nickname (an override read through the router's `dispatch_carries_out`);
+  the shipped seed and what the lane's format cannot carry never count.
   `LearnedCeiling::of(entry)` decodes a learned output ceiling with its
   `usable` flag from the router's `learned_ceiling_is_usable`, independent of
   the cell's action. `resolve_entries(&CellSources) -> Vec<ResolvedEntry>`
