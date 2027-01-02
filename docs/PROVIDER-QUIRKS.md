@@ -160,13 +160,12 @@ Need different timeouts on different routes? Split into separate `[providers.X]`
 
 ### Anthropic (api.anthropic.com)
 
-The default config is expected to work for Claude 4.5/4.6 / Haiku 4.5 (not re-verified for this release). Two settings people ask about:
+The default config is expected to work for Claude 4.6 and Haiku 4.5 (not re-verified for this release). Two settings people ask about:
 
 **1M context window:** Claude Opus 4.6, Sonnet 4.6 and the later Claude models have it without a beta flag.
-Anthropic retired the flag `context-1m-2025-08-07` for Sonnet 4.5 and Sonnet 4 on 2026-04-30; it has no effect
-there, and a request above 200,000 tokens is refused
-([release notes](https://platform.claude.com/docs/en/release-notes/overview)). routectl does not know a model's
-window by itself, so set it where a fallback chain or a client relies on it:
+The flag `context-1m-2025-08-07` was for Sonnet 4.5 and Sonnet 4, and Anthropic's API has retired both models
+([model deprecations](https://platform.claude.com/docs/en/about-claude/model-deprecations)). routectl does not
+know a model's window by itself, so set it where a fallback chain or a client relies on it:
 
 ```toml
 [models.sonnet]

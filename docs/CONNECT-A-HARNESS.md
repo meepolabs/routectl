@@ -193,7 +193,7 @@ Anthropic Messages:
 curl http://127.0.0.1:8787/v1/messages \
   -H 'content-type: application/json' \
   -H 'anthropic-version: 2023-06-01' \
-  -d '{"model":"default","max_tokens":64,"messages":[{"role":"user","content":"hello"}]}'
+  -d '{"model":"default","max_tokens":1024,"messages":[{"role":"user","content":"hello"}]}'
 ```
 
 OpenAI Responses:

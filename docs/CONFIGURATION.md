@@ -3538,7 +3538,7 @@ never echoed) and what now decides that behavior (see
 
 | Removed key                  | What decides it now                                                           |
 |------------------------------|-------------------------------------------------------------------------------|
-| `supports_adaptive_thinking` | client thinking is forwarded; effort alone adds no thinking                   |
+| `supports_adaptive_thinking` | client thinking is forwarded; an Anthropic effort alone adds none             |
 | `effort_levels`              | refused effort levels are learned per lane                                    |
 | `max_thinking_budget`        | client thinking budgets are forwarded                                         |
 
