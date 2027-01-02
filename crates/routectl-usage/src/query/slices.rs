@@ -98,6 +98,51 @@ pub(super) struct MergedRead {
     pub timings: TimingSamples,
 }
 
+impl MergedRead {
+    /// The same rows at the base grain: each fine group merged across the
+    /// clients it was split by. The timing values are left out.
+    pub(super) fn across_clients(&self, limit: &ReadLimit) -> Result<Self, QueryError> {
+        let base = |key: &GroupKey| GroupKey {
+            client: None,
+            ..key.clone()
+        };
+        let mut lifetimes = LifetimesByRow::new();
+        for ((key, bucket), from) in &self.lifetimes {
+            limit.check()?;
+            merge_lifetimes(
+                lifetimes.entry((base(key), *bucket)).or_default(),
+                from.clone(),
+            );
+        }
+        let mut classes = ClassesByRow::new();
+        for ((key, bucket), from) in &self.classes {
+            limit.check()?;
+            merge_classes(
+                classes.entry((base(key), *bucket)).or_default(),
+                from.clone(),
+            );
+        }
+        let fine = self
+            .rows
+            .iter()
+            .map(|(row, bucket)| {
+                let mut row = row.clone();
+                row.agg.key.client = None;
+                (row, *bucket)
+            })
+            .collect();
+        merge(
+            vec![SliceRows {
+                fine,
+                lifetimes,
+                classes,
+                timings: TimingSamples::default(),
+            }],
+            limit,
+        )
+    }
+}
+
 /// Read `spec`'s window on `db` (whose read limit is already installed) and on
 /// up to [`SLICES`] - 1 further connections, and merge the slices.
 ///
@@ -291,6 +336,7 @@ impl SliceJob<'_> {
             alias_filter: self.spec.alias_filter.as_deref(),
             provider_filter: self.spec.provider_filter.as_deref(),
             model_filter: self.spec.model_filter.as_deref(),
+            grain: self.spec.group_by.grain(),
             watermark: self.watermark,
             anchor_ms: self.spec.from_ms,
         };
@@ -299,14 +345,7 @@ impl SliceJob<'_> {
         let lifetimes = read_lifetimes(&tx, &window, width, limit)?;
         let classes = read_error_classes(&tx, &window, width, limit)?;
         let fine = read_fine_rows(&tx, &window, width, limit)?;
-        let timings = read_timings(
-            &tx,
-            &window,
-            self.spec.group_by,
-            &self.spec.entry_accounts,
-            width,
-            limit,
-        )?;
+        let timings = read_timings(&tx, &window, self.spec.group_by, width, limit)?;
         // A read-only transaction has nothing to commit; finishing releases
         // the snapshot.
         tx.finish()?;
@@ -451,6 +490,8 @@ pub(super) fn merge(slices: Vec<SliceRows>, limit: &ReadLimit) -> Result<MergedR
             &a.alias,
             &a.provider_kind,
             &a.seat,
+            a.source,
+            &a.client,
             a_bucket,
         )
             .cmp(&(
@@ -460,6 +501,8 @@ pub(super) fn merge(slices: Vec<SliceRows>, limit: &ReadLimit) -> Result<MergedR
                 &b.alias,
                 &b.provider_kind,
                 &b.seat,
+                b.source,
+                &b.client,
                 b_bucket,
             ))
     });
@@ -533,6 +576,7 @@ fn merge_fine(into: &mut FineRow, from: FineRow) {
         ctx_sum,
         ctx_count,
         fallback_served,
+        cache_hit_base,
     } = from;
     merge_agg(&mut into.agg, agg);
     into.ttfb_max = max_opt(into.ttfb_max, ttfb_max);
@@ -544,6 +588,7 @@ fn merge_fine(into: &mut FineRow, from: FineRow) {
     into.ctx_sum += ctx_sum;
     into.ctx_count += ctx_count;
     into.fallback_served += fallback_served;
+    into.cache_hit_base += cache_hit_base;
 }
 
 /// The [`AggRow`] half of [`merge_fine`]. The mean is re-derived after the
@@ -576,6 +621,7 @@ fn merge_agg(into: &mut AggRow, from: AggRow) {
         client_disconnect_total,
         client_disconnect_pre_dispatch,
         cancelled_total,
+        not_sent_total,
         cache_write_tokens,
         cache_write_present,
         cache_write_lifetimes: _,
@@ -604,6 +650,7 @@ fn merge_agg(into: &mut AggRow, from: AggRow) {
     into.client_disconnect_total += client_disconnect_total;
     into.client_disconnect_pre_dispatch += client_disconnect_pre_dispatch;
     into.cancelled_total += cancelled_total;
+    into.not_sent_total += not_sent_total;
     into.cache_write_tokens += cache_write_tokens;
     into.cache_write_present += cache_write_present;
 }

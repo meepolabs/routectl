@@ -87,6 +87,7 @@
 //! base authority, so construction time is the exact decision point.
 
 use reqwest::Client;
+use routectl_core::sanitize_for_log;
 
 /// Idle read timeout applied to every shared client. reqwest's
 /// `read_timeout` is per-read: the timer resets after each successful
@@ -208,7 +209,7 @@ pub const REDIRECT_NOT_FOLLOWED_MESSAGE: &str = "upstream redirected; redirects 
 /// JSON in the shape either path expects, and a raw 3xx echoed to the
 /// client would carry no `Location` the client can use.
 pub fn redirect_not_followed_error(provider_id: &str) -> routectl_core::Error {
-    routectl_core::Error::upstream(provider_id, 502, REDIRECT_NOT_FOLLOWED_MESSAGE)
+    routectl_core::Error::upstream_own(provider_id, 502, REDIRECT_NOT_FOLLOWED_MESSAGE)
 }
 
 /// A failure to assemble the outgoing request before anything is sent:
@@ -256,6 +257,125 @@ impl LocalBuildFailure for serde_json::Error {
 pub fn local_build_error<E: LocalBuildFailure>(provider_id: &str, e: E) -> routectl_core::Error {
     let step = e.step();
     routectl_core::Error::Internal(format!("provider `{provider_id}`: {step}: {}", e.detail()))
+}
+
+/// Map a failure to send a request to the status-0 upstream error every
+/// lane raises for it, whose text is [`unreachable_text`].
+pub fn send_error(
+    provider_id: &str,
+    configured_base: Option<&str>,
+    err: &reqwest::Error,
+) -> routectl_core::Error {
+    // The factory prefixes the entry's name with its provider kind.
+    let entry = provider_id
+        .split_once(':')
+        .map_or(provider_id, |(_, name)| name);
+    routectl_core::Error::unreachable(
+        provider_id,
+        unreachable_text(Some(entry), configured_base, err),
+    )
+}
+
+/// The log text for a request that could not be sent: scheme, host, port and
+/// path of where it was going, the provider entry if there is one, and why.
+/// The path of `configured_base`, the entry's `base_url` when an operator
+/// wrote it, shows as `[redacted]`. Only these parts of the error are
+/// rendered.
+pub fn unreachable_text(
+    provider: Option<&str>,
+    configured_base: Option<&str>,
+    err: &reqwest::Error,
+) -> String {
+    let target = err.url().map_or_else(
+        || "the provider".to_string(),
+        |url| loggable_url(url, configured_base),
+    );
+    let entry = provider.map_or_else(String::new, |name| {
+        format!(" (provider: {})", sanitize_for_log(name))
+    });
+    format!(
+        "could not reach {target}{entry}: {}",
+        send_failure_reason(err)
+    )
+}
+
+/// `url` as a log line may show it: scheme, host, port and path, never user
+/// info, a query or a fragment. The path an operator wrote in
+/// `configured_base` can hold a secret and shows as `[redacted]`; pass `None`
+/// for an address routectl derives itself.
+pub fn loggable_url(url: &reqwest::Url, configured_base: Option<&str>) -> String {
+    let path = match configured_base {
+        Some(base) => mask_base_path(url.path(), base),
+        None => url.path().to_string(),
+    };
+    format!(
+        "{}{}",
+        sanitize_for_log(&url.origin().ascii_serialization()),
+        sanitize_for_log(&path)
+    )
+}
+
+/// `path` with the path of `base` replaced. A path that does not start with
+/// it, whole segments compared, is masked entirely.
+fn mask_base_path(path: &str, base: &str) -> String {
+    const MASK: &str = "/[redacted]";
+    let Ok(base) = reqwest::Url::parse(base) else {
+        return MASK.to_string();
+    };
+    let prefix = base.path().trim_end_matches('/');
+    if prefix.is_empty() {
+        return path.to_string();
+    }
+    match path.strip_prefix(prefix) {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("{MASK}{rest}"),
+        _ => MASK.to_string(),
+    }
+}
+
+/// Why a request could not be sent, in fixed words.
+fn send_failure_reason(err: &reqwest::Error) -> &'static str {
+    use std::io::ErrorKind;
+    if err.is_timeout() {
+        return "timed out";
+    }
+    let mut next: Option<&(dyn std::error::Error + 'static)> = Some(err);
+    while let Some(cause) = next {
+        // hyper and hyper-util expose no type or kind for these two.
+        match cause.to_string().as_str() {
+            "dns error" => return "name not found",
+            "connection closed before message completed" => return "connection closed",
+            _ => {}
+        }
+        let Some(io) = cause.downcast_ref::<std::io::Error>() else {
+            next = cause.source();
+            continue;
+        };
+        match io.kind() {
+            ErrorKind::ConnectionRefused => return "connection refused",
+            ErrorKind::HostUnreachable | ErrorKind::NetworkUnreachable => {
+                return "network unreachable";
+            }
+            // What the TLS handshake reports a bad certificate, a protocol
+            // mismatch and a peer hanging up on it as.
+            ErrorKind::InvalidData | ErrorKind::UnexpectedEof if err.is_connect() => {
+                return "TLS handshake failed";
+            }
+            ErrorKind::ConnectionReset
+            | ErrorKind::ConnectionAborted
+            | ErrorKind::BrokenPipe
+            | ErrorKind::UnexpectedEof => return "connection closed",
+            _ => {}
+        }
+        // `source` of an `io::Error` skips the error it wraps.
+        next = io
+            .get_ref()
+            .map(|wrapped| wrapped as &(dyn std::error::Error + 'static));
+    }
+    if err.is_connect() {
+        "could not connect"
+    } else {
+        "request failed"
+    }
 }
 
 /// Status assumed for an error reported inside an HTTP-200 body when the

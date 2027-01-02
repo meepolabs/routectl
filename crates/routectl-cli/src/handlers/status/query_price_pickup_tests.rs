@@ -63,7 +63,8 @@ fn priced_state(dir: &Path, ledger: PathBuf) -> (Arc<StatusState>, Arc<ArcSwap<R
 }
 
 fn total_cost(json: &Value) -> Option<f64> {
-    json["data"]["totals"]["cost_usd"].as_f64()
+    let sources = &json["data"]["totals"]["credential_sources"];
+    sources["configured_credential"]["estimated_cost_usd"].as_f64()
 }
 
 fn assert_cost(json: &Value, expected: f64, what: &str) {
@@ -76,8 +77,9 @@ fn assert_cost(json: &Value, expected: f64, what: &str) {
 
 #[tokio::test]
 async fn a_renamed_in_price_table_reprices_the_next_query_without_a_router_rebuild() {
-    // Arrange: the state exists BEFORE any table does, so a figure can only
-    // come from a read at query time.
+    // Arrange: the state exists BEFORE the refreshed table does, and the shipped
+    // table does not list `u`, so a figure can only come from a read at query
+    // time.
     let dir = TempDir::new().unwrap();
     let ledger = dir.path().join("usage.db");
     seed_ledger(
@@ -88,7 +90,7 @@ async fn a_renamed_in_price_table_reprices_the_next_query_without_a_router_rebui
     let (state, swap) = priced_state(dir.path(), ledger);
     let router_before = swap.load_full();
 
-    // Act + Assert: no table yet -> unpriced, never $0.
+    // Act + Assert: no refreshed table yet -> unpriced, never $0.
     let (_, none) = send(Arc::clone(&state), QUERY_METHOD, VALID_BODY).await;
     assert_eq!(total_cost(&none), None, "no table prices nothing: {none}");
     assert_eq!(none["data"]["totals"]["cost_status"], "unpriced");
@@ -122,9 +124,10 @@ fn seed_write_row(path: &Path, alias: &str, total: Option<i64>, split: Option<&s
             "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
              requested_model, alias, model, provider, upstream, stream, outcome, \
              latency_ms, tool_count, msg_count, attempt_count, fallback_count, \
-             input_tokens, output_tokens, cache_write_tokens, cache_write_lifetimes) \
+             input_tokens, output_tokens, cache_write_tokens, cache_write_lifetimes, \
+             operation) \
              VALUES (?1, ?1, ?2, 'anthropic', 'm', ?3, 'm', 'p', 'u', 0, 'ok', \
-             50, 0, 0, 1, 0, 100, 20, ?4, ?5)",
+             50, 0, 0, 1, 0, 100, 20, ?4, ?5, 'inference')",
             rusqlite::params![
                 crate::local_time::unix_ms(time::OffsetDateTime::now_utc()),
                 format!("r-{alias}"),

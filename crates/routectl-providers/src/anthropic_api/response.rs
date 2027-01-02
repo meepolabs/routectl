@@ -70,14 +70,23 @@ pub(crate) fn walk_content_blocks(
                 signature,
                 ..
             } => {
+                let index = detail_index;
+                detail_index += 1;
+                // Neither text nor signature: the stream reader drops it too.
+                if thinking.is_empty() && signature.is_none() {
+                    continue;
+                }
+                let mut payload = json!({"text": thinking});
+                if let Some(signature) = signature {
+                    payload["signature"] = json!(signature);
+                }
                 reasoning_details.push(ReasoningDetail {
                     kind: ReasoningDetailKind::Text,
                     id: Some(Uuid::new_v4().to_string()),
                     format: Some(super::ANTHROPIC_FORMAT.to_string()),
-                    index: Some(detail_index),
-                    payload: json!({"text": thinking, "signature": signature}),
+                    index: Some(index),
+                    payload,
                 });
-                detail_index += 1;
             }
             ContentBlock::RedactedThinking { data, .. } => {
                 reasoning_details.push(ReasoningDetail {
@@ -186,24 +195,25 @@ pub(crate) fn walk_content_blocks(
     Ok((text, reasoning_details, tool_calls_opt, parts))
 }
 
-/// Choose between `MessageContent::Text(joined)` and
-/// `MessageContent::Parts(parts)`. When the response only contained Text
-/// blocks and none of them carries an unmodeled member, collapse to flat
-/// Text for OpenAI-ingress wire stability. Otherwise emit Parts so
-/// multimodal/forward-compat blocks, and the members a text block carries,
-/// ride through to ingresses that preserve them: a flat string has nowhere
-/// to keep a block's members. Thinking/RedactedThinking aren't in `parts`
-/// -- they surface via reasoning_details -- so a response with only text +
-/// thinking still collapses cleanly to Text here, while text + image
-/// emits Parts.
+/// Choose between `MessageContent::Text(text)` and
+/// `MessageContent::Parts(parts)`. A reply of at most one text block that
+/// carries neither `citations` nor an unmodeled member is flat Text. Any
+/// other reply is Parts, because a flat string has nowhere to keep the
+/// boundaries between text blocks, their citations and members, or a block
+/// that is not text; a render whose dialect wants one string joins them.
+/// Thinking/RedactedThinking aren't in `parts` -- they surface via
+/// reasoning_details -- so one text block beside thinking is still Text.
 fn select_message_content(text: String, parts: Vec<ContentPart>) -> MessageContent {
-    let only_plain_text = parts.iter().all(|p| {
-        matches!(
-            p,
-            ContentPart::Known(KnownContentPart::Text { extras, .. }) if extras.is_empty()
-        )
-    });
-    if only_plain_text {
+    let is_flat = match parts.as_slice() {
+        [] => true,
+        [
+            ContentPart::Known(KnownContentPart::Text {
+                citations, extras, ..
+            }),
+        ] => citations.is_none() && extras.is_empty(),
+        _ => false,
+    };
+    if is_flat {
         MessageContent::Text(text)
     } else {
         MessageContent::Parts(parts)
@@ -346,7 +356,7 @@ fn lookup_reverse(name: &str, map: &HashMap<String, String>) -> Option<String> {
 /// Parse an Anthropic Messages wire response into a canonical [`ChatResponse`].
 pub fn normalize(id: &str, raw: Value) -> Result<ChatResponse> {
     let resp: AnthropicResponse =
-        serde_json::from_value(raw).map_err(|e| Error::normalize_response(id, e.to_string()))?;
+        routectl_core::read_reply(&raw).map_err(|defect| Error::normalize_response(id, defect))?;
 
     let (text, reasoning_details, tool_calls, parts) = walk_content_blocks(id, &resp.content)?;
     let usage = resp.usage.as_ref().map(translate_usage);
@@ -770,16 +780,13 @@ mod tests {
 
     #[test]
     fn text_only_response_collapses_to_message_content_text() {
-        // OpenAI-ingress wire stability: when the response is purely
-        // Text blocks (the common path), keep emitting flat
-        // MessageContent::Text so existing OpenAI clients see the
-        // same shape they always have.
+        // One plain text block, the common path, is flat
+        // MessageContent::Text.
         let raw = json!({
             "id": "msg_05",
             "model": "claude-opus-4-7",
             "content": [
-                {"type": "text", "text": "hello "},
-                {"type": "text", "text": "world"}
+                {"type": "text", "text": "hello world"}
             ],
             "stop_reason": "end_turn"
         });
@@ -953,7 +960,7 @@ mod tests {
             let blocks = vec![
                 ContentBlock::Thinking {
                     thinking: thinking.to_string(),
-                    signature: "EqoCCkYIBxgCKkASDGZvbw==".to_string(),
+                    signature: Some("EqoCCkYIBxgCKkASDGZvbw==".to_string()),
                     cache_control: None,
                     extras: serde_json::Map::new(),
                 },

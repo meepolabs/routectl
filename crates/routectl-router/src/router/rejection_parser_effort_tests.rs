@@ -161,6 +161,7 @@ mod effort_templates {
     use routectl_core::UpstreamBody;
     use routectl_core::capability::SignalTier;
 
+    use super::super::level_the_model_refuses;
     use super::level_list::{HIGH, LOW, MAX, MEDIUM, XHIGH};
     use super::{
         ANTHROPIC, BEDROCK, CONVERSE_WRAPPER, EFFORT_PATH, Inferred, InvalidValue, Outcome,
@@ -180,7 +181,12 @@ mod effort_templates {
 
     fn reading(kind: &str, status: u16, body: &str) -> Option<Reading> {
         let body = UpstreamBody::new(body);
-        let localized = localize(kind, status, body.parsed()?)?;
+        let localized = localize(
+            kind,
+            crate::router::field_repair::direct_egress(kind),
+            status,
+            body.parsed()?,
+        )?;
         Some((
             localized.segments.join("."),
             localized.tier,
@@ -318,6 +324,68 @@ mod effort_templates {
         .collect();
 
         assert_eq!(effort_corpus_readings(), expected);
+    }
+
+    /// Which committed captures state that the model does not support an
+    /// effort level, and the level each quotes: the `Supported levels`
+    /// refusal on every lane that sends it, and nothing else in any
+    /// provider's corpus. A thinking refusal, a value list and a serde
+    /// variant list state no such thing, whatever effort they were sent.
+    ///
+    /// Mutation check: answer from `localize`'s echoed value on the Responses
+    /// lane -> red (its value refusals quote a level too).
+    #[test]
+    fn only_the_supported_levels_captures_state_a_level_the_model_refuses() {
+        let mut stated = BTreeMap::new();
+        let mut read = 0;
+        for kind in [ANTHROPIC, BEDROCK, "openai-compat", "openai-responses"] {
+            for file in std::fs::read_dir(rejections_dir().join(kind)).expect("kind dir") {
+                let path = file.expect("file entry").path();
+                let case = path.file_stem().unwrap().to_str().unwrap().to_string();
+                let (status, body) = fixture(kind, &case);
+                let body = UpstreamBody::new(body);
+                read += 1;
+                if let Some(level) = level_the_model_refuses(kind, status, body.parsed()) {
+                    stated.insert(format!("{kind}/{case}"), level.token());
+                }
+            }
+        }
+
+        assert!(read > stated.len(), "premise: other captures were read");
+        let expected: BTreeMap<String, &str> = [
+            "anthropic-api/effort-xhigh-unsupported-opus-4-5",
+            "anthropic-api/effort-xhigh-unsupported-sonnet-4-6",
+            "anthropic-api/effort-xhigh-unsupported-thinking-absent-opus-4-5",
+            "bedrock/effort-xhigh-unsupported-converse-sonnet-4-6",
+            "bedrock/effort-xhigh-unsupported-invoke-sonnet-4-6",
+        ]
+        .into_iter()
+        .map(|case| (case.to_string(), "xhigh"))
+        .collect();
+        assert_eq!(stated, expected);
+    }
+
+    /// A serde refusal quoting a real level names the effort field with that
+    /// level echoed, yet says nothing about what the model supports.
+    /// Synthesized from the captured template, whose own echo is no level.
+    ///
+    /// Mutation check: answer from `localize`'s echoed value instead of the
+    /// template -> red.
+    #[test]
+    fn a_variant_list_quoting_a_real_level_does_not_state_the_model_refuses_it() {
+        let message = UNKNOWN_VARIANT
+            .replace("`bogus`", "`xhigh`")
+            .replace("`high`, `xhigh`, `max`", "`high`");
+        let body = bedrock_body(&message);
+        assert_eq!(
+            reading(BEDROCK, 400, &body),
+            effort(Inferred, InvalidValue, Some("xhigh"), LOW | MEDIUM | HIGH),
+            "premise: the refusal is read, its level echoed",
+        );
+
+        let stated = level_the_model_refuses(BEDROCK, 400, UpstreamBody::new(body).parsed());
+
+        assert_eq!(stated, None);
     }
 
     /// The `Supported levels` template on every lane that sends it: bare on
@@ -492,7 +560,12 @@ mod responses_effort {
 
     fn reading(status: u16, body: &str) -> Option<Reading> {
         let body = UpstreamBody::new(body);
-        let localized = localize(OPENAI_RESPONSES, status, body.parsed()?)?;
+        let localized = localize(
+            OPENAI_RESPONSES,
+            crate::router::field_repair::direct_egress(OPENAI_RESPONSES),
+            status,
+            body.parsed()?,
+        )?;
         Some((
             localized.segments.join("."),
             localized.raw.to_string(),
@@ -636,6 +709,7 @@ mod responses_effort {
         assert_eq!(
             rejected_wire_path(
                 OPENAI_RESPONSES,
+                crate::router::field_repair::direct_egress(OPENAI_RESPONSES),
                 0,
                 UpstreamBody::new(body.as_str()).parsed()
             ),
@@ -652,8 +726,13 @@ mod responses_effort {
         let (status, body) = fixture(OPENAI_RESPONSES, "reasoning-effort-invalid-value-codex");
         let body = UpstreamBody::new(body);
 
-        let rejected = rejected_wire_path(OPENAI_RESPONSES, status, body.parsed())
-            .expect("the codex refusal localizes");
+        let rejected = rejected_wire_path(
+            OPENAI_RESPONSES,
+            crate::router::field_repair::direct_egress(OPENAI_RESPONSES),
+            status,
+            body.parsed(),
+        )
+        .expect("the codex refusal localizes");
 
         assert!(rejected.locator.segments().eq(["reasoning", "effort"]));
         assert!(rejected.field.segments().eq(["output_config", "effort"]));
@@ -676,8 +755,13 @@ mod responses_effort {
         ];
         for (kind, param, canonical) in rows {
             let body = UpstreamBody::new(body("anything", param, "invalid_value"));
-            let localized = localize(kind, 400, body.parsed().unwrap())
-                .unwrap_or_else(|| panic!("{kind} {param}: localizes"));
+            let localized = localize(
+                kind,
+                crate::router::field_repair::direct_egress(kind),
+                400,
+                body.parsed().unwrap(),
+            )
+            .unwrap_or_else(|| panic!("{kind} {param}: localizes"));
 
             assert_eq!(localized.segments.join("."), canonical, "{kind} {param}");
         }
@@ -685,7 +769,13 @@ mod responses_effort {
             let body = UpstreamBody::new(body("anything", param, "invalid_value"));
 
             assert!(
-                localize(OPENAI_RESPONSES, 400, body.parsed().unwrap()).is_none(),
+                localize(
+                    OPENAI_RESPONSES,
+                    crate::router::field_repair::direct_egress(OPENAI_RESPONSES),
+                    400,
+                    body.parsed().unwrap()
+                )
+                .is_none(),
                 "{param}"
             );
         }

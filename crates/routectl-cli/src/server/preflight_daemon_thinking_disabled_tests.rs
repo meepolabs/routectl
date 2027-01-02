@@ -133,9 +133,9 @@ mod thinking_disabled {
             .collect()
     }
 
-    /// How many ledger rows the daemon wrote for the disabled-thinking verdict.
-    fn disabled_ledger_rows(db_path: &std::path::Path) -> usize {
-        let key = format!("{}{DISABLED_PATH}", format_args!("{}{}", "fie", "ld:"));
+    /// How many ledger rows the daemon wrote for the verdict on `path`.
+    fn ledger_rows(db_path: &std::path::Path, path: &str) -> usize {
+        let key = format!("{}{path}", format_args!("{}{}", "fie", "ld:"));
         let db = routectl_usage::open_readonly(db_path).expect("read-only open");
         let mut stmt = db
             .conn()
@@ -152,9 +152,9 @@ mod thinking_disabled {
     /// Wait until the committed verdict's row is on the daemon's ledger and its
     /// confirmation advancement has finished, so the next request reads the
     /// acknowledged state rather than racing it.
-    async fn await_acknowledged_verdict(daemon: &Daemon, db_path: &std::path::Path) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while disabled_ledger_rows(db_path) == 0 || daemon.confirmations().in_flight() > 0 {
+    async fn await_acknowledged_verdict(daemon: &Daemon, db_path: &std::path::Path, path: &str) {
+        let deadline = std::time::Instant::now() + routectl_usage::test_support::WRITER_HANG_LIMIT;
+        while ledger_rows(db_path, path) == 0 || daemon.confirmations().in_flight() > 0 {
             assert!(
                 std::time::Instant::now() < deadline,
                 "the committed verdict's row never reached the ledger",
@@ -190,7 +190,7 @@ mod thinking_disabled {
             ],
             "one refused attempt as sent, one adaptive retry keeping the client's effort",
         );
-        await_acknowledged_verdict(&daemon, &db_path).await;
+        await_acknowledged_verdict(&daemon, &db_path, DISABLED_PATH).await;
 
         // Act: the second turn, same body.
         let second = post_inference(&daemon, &disabled_body()).await;
@@ -213,4 +213,6 @@ mod thinking_disabled {
         assert_eq!(counters.preflight_actions, 1, "the second turn preflighted");
         daemon.shutdown().await;
     }
+
+    include!("preflight_daemon_region_tests.rs");
 }

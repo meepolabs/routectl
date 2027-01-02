@@ -13,16 +13,15 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use eventsource_stream::Eventsource;
 use futures::stream::{BoxStream, StreamExt};
 use serde_json::Value;
 
 use routectl_core::identity::anthropic::is_anthropic_api_host;
 use routectl_core::wire_check::{EditKind, EditSite, EgressKind, captures_stream_unknowns};
 use routectl_core::{
-    ChatChunk, ChatRequest, ChatResponse, Error, ParsedErrorBody, Provider, Result, TokenCount,
-    debug_upstream_error_body, sanitize_for_log, trace_outgoing_body, trace_upstream_success_body,
-    upstream_text_for_log,
+    AuthRecovery, ChatChunk, ChatRequest, ChatResponse, Error, ParsedErrorBody, Provider,
+    ReplyFault, Result, TokenCount, sanitize_for_log, trace_outgoing_body,
+    trace_upstream_success_body, upstream_text_for_log,
 };
 
 use crate::upstream_error::{CarriedBody, CredentialLane, UpstreamErrorRead};
@@ -94,8 +93,9 @@ pub(crate) const PROVIDER_KIND: &str = routectl_core::provider_kind::trace::ANTH
 pub(crate) const LANE: &str = PROVIDER_KIND;
 
 pub(crate) use crate::skipped_format::ANTHROPIC_FORMAT;
-pub(crate) use tools::PARALLEL_TOOL_CALLS_KEY;
+pub(crate) use tools::{PARALLEL_TOOL_CALLS_KEY, client_places, forcing_type};
 
+use crate::hosted_search::ClaudeSearches;
 use crate::stream_completion::StreamCompletion;
 use sse::SseState;
 
@@ -107,6 +107,115 @@ fn declare_tool_name_restore(tap: Option<&routectl_core::wire_check::WireTap>) {
         routectl_core::wire_check::EditSite::Cloak,
         "/content/*/name",
         routectl_core::wire_check::EditKind::Rewrite,
+    );
+}
+
+/// What puts the web searches and citations of the reply to `req` in the
+/// client's form: a Responses client's, or a Chat client's that was offered a
+/// search. `None` for any other client, and on the Mantle lane.
+fn searches_for(req: &ChatRequest, is_mantle: bool) -> Option<ClaudeSearches> {
+    use routectl_core::RequestProvenance::ResponsesIngress;
+    if is_mantle {
+        None
+    } else if req.routectl_internal.provenance == ResponsesIngress {
+        Some(ClaudeSearches::default())
+    } else {
+        routectl_core::tool_def::offered_chat_search(req).map(|_| ClaudeSearches::for_chat())
+    }
+}
+
+/// The member that names the sources of a text, in OpenAI's formats.
+const ANNOTATIONS: &str = "annotations";
+
+/// Put the searches and citations of `resp` in the client's form. `thinking` is
+/// where the thinking of the reply stood, for a client that gets it in place.
+fn convert_searches(
+    resp: &mut routectl_core::ChatResponse,
+    searches: &mut ClaudeSearches,
+    thinking: Vec<(usize, routectl_core::ContentPart)>,
+) {
+    let Some(choice) = resp.choices.first_mut() else {
+        return;
+    };
+    let routectl_core::MessageContent::Parts(parts) = &mut choice.message.content else {
+        return;
+    };
+    if !searches.convert_parts(parts, thinking) {
+        return;
+    }
+    if searches.is_for_chat() {
+        let sources = crate::hosted_search::take_citations(parts);
+        if !sources.is_empty() {
+            let extras = &mut choice.message.extras;
+            extras.insert(ANNOTATIONS.to_owned(), Value::Array(sources));
+        }
+    }
+    let meta = resp.upstream_meta.take().unwrap_or_default();
+    resp.upstream_meta = Some(meta.with_converted_search());
+}
+
+/// Count, once per reply that searched, the blocks a Responses or Chat client
+/// has no form for and is not sent: another server tool's, a search result with no
+/// search, or what of a search passed the size limit. Logs types alone.
+/// TRANSLATION-DROP: lane=anthropic class=output_item_unrepresentable test=what_a_responses_client_loses_of_a_reply_that_searched_counts_once
+fn count_unsent_blocks(
+    provider_id: &str,
+    types: &[String],
+    observation: Option<&routectl_core::RequestObservation>,
+) {
+    if types.is_empty() {
+        return;
+    }
+    tracing::warn!(
+        provider = provider_id,
+        block_types = %upstream_text_for_log(&types.join(",")),
+        "anthropic-api: dropping reply blocks the client dialect cannot carry"
+    );
+    let _observation = crate::translation_drop_metrics::ObservationScope::enter_slot(observation);
+    crate::translation_drop_metrics::record_translation_drop(LANE, "output_item_unrepresentable");
+}
+
+/// Count, once per reply, the citations a Responses or Chat client is not sent: one
+/// of a kind OpenAI has none for, one of no text, or one past the size limit.
+/// TRANSLATION-DROP: lane=anthropic class=citation_unrepresentable test=a_citation_a_responses_client_cannot_be_sent_counts_once
+fn count_lost_citations(
+    provider_id: &str,
+    observation: Option<&routectl_core::RequestObservation>,
+) {
+    tracing::debug!(
+        provider = provider_id,
+        "anthropic-api: dropping citations the client dialect cannot carry"
+    );
+    let _observation = crate::translation_drop_metrics::ObservationScope::enter_slot(observation);
+    crate::translation_drop_metrics::record_translation_drop(LANE, "citation_unrepresentable");
+}
+
+/// Give the message of `resp` its thinking as plain text when it ends with
+/// `unsigned`, text that has no signed entry. As in a stream, the plain text
+/// is all of the thinking, the signed part too.
+fn add_unsigned_thinking(resp: &mut routectl_core::ChatResponse, unsigned: &str) {
+    if unsigned.is_empty() {
+        return;
+    }
+    if let Some(choice) = resp.choices.first_mut() {
+        let details = choice.message.reasoning_details.iter();
+        let signed = details.filter_map(|detail| detail.payload.get("text")?.as_str());
+        choice.message.reasoning = Some(signed.chain([unsigned]).collect());
+    }
+}
+
+/// Count, once per reply, the thinking after a search that has no text to go
+/// to a Chat client as.
+/// TRANSLATION-DROP: lane=anthropic class=thinking_after_search_unsupported test=thinking_a_chat_client_cannot_be_sent_counts_once
+fn count_lost_thinking(provider_id: &str, observation: Option<&routectl_core::RequestObservation>) {
+    tracing::debug!(
+        provider = provider_id,
+        "anthropic-api: dropping thinking without text that follows a search"
+    );
+    let _observation = crate::translation_drop_metrics::ObservationScope::enter_slot(observation);
+    crate::translation_drop_metrics::record_translation_drop(
+        LANE,
+        "thinking_after_search_unsupported",
     );
 }
 
@@ -134,10 +243,9 @@ pub use context_management::CONTEXT_MANAGEMENT_BETA;
 /// The `max_tokens` this egress sends when neither the client nor the
 /// router-filled `routectl_internal.max_output_tokens` supplies one.
 pub use extras::DEFAULT_MAX_OUTPUT_TOKENS;
-/// Whether an egress composes the canonical effort in Anthropic's range.
-pub use extras::egress_composes_anthropic_effort;
 /// Whether an egress fills `max_tokens` when the client sent none.
 pub use extras::egress_fills_max_tokens;
+pub(crate) use extras::emitted_effort;
 /// The `thinking.type` this egress composes for a request, for a caller
 /// that must reason about the shape before the body is built.
 pub use extras::emitted_thinking_type;
@@ -149,6 +257,11 @@ pub use extras::legacy_thinking_budget;
 /// The `max_tokens` this egress sends for a request: the client's value,
 /// else the nonzero ceiling slot, else [`DEFAULT_MAX_OUTPUT_TOKENS`].
 pub use extras::resolve_max_tokens;
+/// Whether a tool type is a provider-run web search tool.
+pub use tools::is_hosted_search_type;
+/// Where a tool of the body this egress sends comes from, for a caller that
+/// reads an index an upstream named.
+pub use tools::{SentToolPlace, place_of_sent_tool};
 
 #[async_trait]
 impl Provider for AnthropicApiProvider {
@@ -196,8 +309,10 @@ impl Provider for AnthropicApiProvider {
         // Cloak the outgoing body on the OAuth anthropic-api surface:
         // always strip the billing block; for a non-CC client also reduce
         // `system` to the identity line only (relocating the client system
-        // into the first user message) and mint the metadata user_id. Also
-        // normalize every non-`mcp__` tool name to the `mcp__` prefix. Runs
+        // into the first user message) and mint the metadata user_id, and for
+        // a CC client whose first `system` block is not exactly an identity
+        // line add one ahead of it. Also
+        // normalize the client's tool names to the `mcp__` prefix. Runs
         // after normalize_request and before serialize/resign. The returned
         // reverse map restores the client's original tool names on the
         // response below.
@@ -275,11 +390,9 @@ impl Provider for AnthropicApiProvider {
         if let (Some(tap), Some(sent)) = (tap, sent_copy) {
             tap.deposit(sent);
         }
-        let resp = self
-            .client
-            .execute(request)
-            .await
-            .map_err(|e| Error::upstream(&self.cfg.id, 0, e.to_string()))?;
+        let resp = self.client.execute(request).await.map_err(|e| {
+            crate::http_client::send_error(&self.cfg.id, self.configured_base(), &e)
+        })?;
 
         let status = resp.status().as_u16();
         // Redirects are disabled on this client (see http_client module
@@ -318,15 +431,16 @@ impl Provider for AnthropicApiProvider {
                 Some(&self.cfg.auth_kind),
                 &msg,
                 "anthropic",
+                req.routectl_internal.caller_logs_rate_limit,
             );
             // Beta-decision context: own-token OauthBearer +
             // api.anthropic.com lane only -- the BetaDecision only carries
-            // meaning there. Fires on ANY 4xx on that lane (no error-text
+            // meaning there. Fires on every 400 on that lane (no error-text
             // matching), so a beta-caused 400 recurrence is diagnosable
-            // without enabling header tracing. Gate is `should_log_beta_4xx`
+            // without enabling header tracing. Gate is `should_log_beta_400`
             // (shared with stream() and count_tokens()).
-            if self.should_log_beta_4xx(status, beta_decision.forwarded_leg) {
-                self.log_beta_decision_on_4xx(status, &beta_decision, &msg);
+            if self.should_log_beta_400(status, beta_decision.forwarded_leg) {
+                self.log_beta_decision_on_400(status, &beta_decision, &msg);
             }
             // Lane-independent: a mid-conversation system turn is
             // position-gated and model-gated on every lane, so this fires
@@ -351,7 +465,9 @@ impl Provider for AnthropicApiProvider {
         let (body_bytes, hit_cap) =
             crate::http_client::read_body_capped(resp, crate::http_client::MAX_RESPONSE_BODY_BYTES)
                 .await
-                .map_err(|e| Error::upstream(&self.cfg.id, status, e.to_string()))?;
+                .map_err(|e| {
+                    Error::normalize_response(&self.cfg.id, ReplyFault::cut(e.to_string()))
+                })?;
         if hit_cap {
             crate::http_client::warn_body_cap(
                 &self.cfg.id,
@@ -361,10 +477,15 @@ impl Provider for AnthropicApiProvider {
             );
         }
         let body_bytes = crate::wire_declare::deposit_response(&req, body_bytes);
-        let raw_body: Value =
-            crate::upstream_error::map_success_body(&self.cfg.id, status, &body_bytes, hit_cap)?;
+        let mut raw_body: Value =
+            crate::upstream_error::map_success_body(&self.cfg.id, &body_bytes, hit_cap)?;
         // Trace upstream success body pre-normalize.
         trace_upstream_success_body(PROVIDER_KIND, &self.cfg.id, &raw_body);
+        let mut searches = searches_for(&req, self.is_mantle());
+        let unsigned_thinking = searches
+            .as_mut()
+            .map(|searches| searches.take_unsigned_thinking(&mut raw_body))
+            .unwrap_or_default();
         // Clone the raw body before normalize consumes it. Only pay the
         // allocation cost on the context_management emulation path; the
         // default false path skips the clone entirely.
@@ -373,9 +494,21 @@ impl Provider for AnthropicApiProvider {
         // clone is the cache write below, which a probe must not perform -- so
         // the probe also pays no allocation for a body nothing will read.
         let raw_for_cache = if self.cfg.context_management && is_client_traffic(&req) {
-            Some(raw_body.clone())
+            let mut raw = raw_body.clone();
+            // The next request of a client whose searches are converted holds
+            // none, so the cache may not put back thinking that followed one.
+            if searches.is_some() {
+                crate::hosted_search::take_thinking_after_search(&mut raw);
+            }
+            Some(raw)
         } else {
             None
+        };
+        let thinking = match &searches {
+            Some(searches) if !searches.is_for_chat() => {
+                crate::hosted_search::thinking_places(&raw_body)
+            }
+            _ => Vec::new(),
         };
         let mut chat_resp = self.normalize_response(raw_body)?;
         // Restore the client's original tool names on the response. The
@@ -387,6 +520,20 @@ impl Provider for AnthropicApiProvider {
             && response::reverse_tool_names(&mut chat_resp, &result.tool_reverse)
         {
             declare_tool_name_restore(crate::wire_declare::tap(&req));
+        }
+        if let Some(mut searches) = searches {
+            convert_searches(&mut chat_resp, &mut searches, thinking);
+            add_unsigned_thinking(&mut chat_resp, &unsigned_thinking);
+            if is_client_traffic(&req) {
+                let slot = req.routectl_internal.observation.as_ref();
+                count_unsent_blocks(&self.cfg.id, &searches.take_unsent(), slot);
+                if searches.lost_citation() {
+                    count_lost_citations(&self.cfg.id, slot);
+                }
+                if searches.lost_thinking() {
+                    count_lost_thinking(&self.cfg.id, slot);
+                }
+            }
         }
         chat_resp.routectl_provider = Some(self.cfg.id.clone());
         chat_resp.upstream_meta = match (upstream_meta, chat_resp.upstream_meta.take()) {
@@ -452,9 +599,10 @@ impl Provider for AnthropicApiProvider {
 
         // See complete(): cloak the OAuth anthropic-api body before
         // serialize/resign (billing strip always; identity + metadata for
-        // a non-CC client; mcp_ tool-name normalization). The reverse map
-        // is threaded into SseState so streamed tool_use names are
-        // restored to the client's originals.
+        // a non-CC client; a missing identity line for a CC one; mcp_
+        // tool-name normalization). The reverse map is threaded into
+        // SseState so streamed tool_use names are restored to the client's
+        // originals.
         let cloak_result = self.cloak_body(&mut body, &req, Some(&origins))?;
 
         // See complete(): strip caller/thinking-forced sampling the OAuth
@@ -505,11 +653,9 @@ impl Provider for AnthropicApiProvider {
         if let (Some(tap), Some(sent)) = (tap, sent_copy) {
             tap.deposit(sent);
         }
-        let resp = self
-            .client
-            .execute(request)
-            .await
-            .map_err(|e| Error::upstream(&self.cfg.id, 0, e.to_string()))?;
+        let resp = self.client.execute(request).await.map_err(|e| {
+            crate::http_client::send_error(&self.cfg.id, self.configured_base(), &e)
+        })?;
 
         let status = resp.status().as_u16();
         if (300..400).contains(&status) {
@@ -534,11 +680,12 @@ impl Provider for AnthropicApiProvider {
                 Some(&self.cfg.auth_kind),
                 &msg,
                 "anthropic",
+                req.routectl_internal.caller_logs_rate_limit,
             );
             // See complete(): own-token OauthBearer + api.anthropic.com
-            // lane, 4xx only, via the shared `should_log_beta_4xx` gate.
-            if self.should_log_beta_4xx(status, beta_decision.forwarded_leg) {
-                self.log_beta_decision_on_4xx(status, &beta_decision, &msg);
+            // lane, 400 only, via the shared `should_log_beta_400` gate.
+            if self.should_log_beta_400(status, beta_decision.forwarded_leg) {
+                self.log_beta_decision_on_400(status, &beta_decision, &msg);
             }
             // Lane-independent: a mid-conversation system turn is
             // position-gated and model-gated on every lane, so this fires
@@ -568,7 +715,7 @@ impl Provider for AnthropicApiProvider {
 
         let provider_id = self.cfg.id.clone();
         let byte_stream = resp.bytes_stream();
-        let event_stream = byte_stream.eventsource();
+        let event_stream = crate::event_stream::events(byte_stream);
         // Capture the context_management flag and a shared reference to
         // the thinking cache so the post-stream write tail can drain
         // pending_cache_writes synchronously without holding the lock
@@ -597,13 +744,15 @@ impl Provider for AnthropicApiProvider {
         } else {
             base_state
         };
+        let base_state = base_state.with_searches(searches_for(&req, self.is_mantle()));
+        let counts_losses = is_client_traffic(&req);
         let response_tap = crate::wire_declare::response_tap(&req);
         let observation = req.routectl_internal.observation.clone();
         let stream = async_stream::stream! {
             let mut state = base_state;
             state.tool_reverse = tool_reverse;
             let mut completion = StreamCompletion::new(PROVIDER_KIND, sse::is_terminal_event)
-                .with_observation(observation);
+                .with_observation(observation.clone());
 
             futures::pin_mut!(event_stream);
             while let Some(result) = event_stream.next().await {
@@ -618,7 +767,7 @@ impl Provider for AnthropicApiProvider {
                             pending_cache_writes_count = state.pending_cache_writes.len(),
                             "anthropic-api stream: SSE event error; aborting before post-stream cache drain"
                         );
-                        yield Err(Error::Streaming(e.to_string()));
+                        yield Err(crate::reply_read::event_stream_error(e.to_string(), &e));
                         return;
                     }
                     Ok(event) => {
@@ -696,6 +845,16 @@ impl Provider for AnthropicApiProvider {
                 );
                 yield Err(e);
                 return;
+            }
+            if counts_losses {
+                let unsent = state.take_unsent_blocks();
+                count_unsent_blocks(&provider_id, &unsent, observation.as_ref());
+                if state.lost_citation() {
+                    count_lost_citations(&provider_id, observation.as_ref());
+                }
+                if state.lost_thinking() {
+                    count_lost_thinking(&provider_id, observation.as_ref());
+                }
             }
             // Post-stream cache-write tail for context_management emulation.
             // Drains pending_cache_writes accumulated during SSE parsing into
@@ -804,11 +963,9 @@ impl Provider for AnthropicApiProvider {
         if let (Some(tap), Some(sent)) = (tap, sent_copy) {
             tap.deposit(sent);
         }
-        let resp = self
-            .client
-            .execute(request)
-            .await
-            .map_err(|e| Error::upstream(&self.cfg.id, 0, e.to_string()))?;
+        let resp = self.client.execute(request).await.map_err(|e| {
+            crate::http_client::send_error(&self.cfg.id, self.configured_base(), &e)
+        })?;
 
         let status = resp.status().as_u16();
         if (300..400).contains(&status) {
@@ -850,14 +1007,14 @@ impl Provider for AnthropicApiProvider {
                     Some(&self.cfg.auth_kind),
                     &msg,
                     "anthropic count_tokens",
+                    req.routectl_internal.caller_logs_rate_limit,
                 );
             }
             // See complete(): own-token OauthBearer + api.anthropic.com
-            // lane, 4xx only (naturally excludes the 501 capability signal
-            // above, which is a 5xx), via the shared `should_log_beta_4xx`
+            // lane, 400 only, via the shared `should_log_beta_400`
             // gate.
-            if self.should_log_beta_4xx(status, beta_decision.forwarded_leg) {
-                self.log_beta_decision_on_4xx(status, &beta_decision, &msg);
+            if self.should_log_beta_400(status, beta_decision.forwarded_leg) {
+                self.log_beta_decision_on_400(status, &beta_decision, &msg);
             }
             // Lane-independent: a mid-conversation system turn is
             // position-gated and model-gated on every lane, so this fires
@@ -877,7 +1034,9 @@ impl Provider for AnthropicApiProvider {
         let (body_bytes, hit_cap) =
             crate::http_client::read_body_capped(resp, crate::http_client::MAX_RESPONSE_BODY_BYTES)
                 .await
-                .map_err(|e| Error::upstream(&self.cfg.id, status, e.to_string()))?;
+                .map_err(|e| {
+                    Error::normalize_response(&self.cfg.id, ReplyFault::cut(e.to_string()))
+                })?;
         if hit_cap {
             crate::http_client::warn_body_cap(
                 &self.cfg.id,
@@ -887,11 +1046,10 @@ impl Provider for AnthropicApiProvider {
             );
         }
         let raw_body: Value =
-            crate::upstream_error::map_success_body(&self.cfg.id, status, &body_bytes, hit_cap)?;
+            crate::upstream_error::map_success_body(&self.cfg.id, &body_bytes, hit_cap)?;
         trace_upstream_success_body(PROVIDER_KIND, &self.cfg.id, &raw_body);
-        let token_count: TokenCount = serde_json::from_value(raw_body).map_err(|e| {
-            Error::normalize_response(&self.cfg.id, format!("count_tokens response parse: {e}"))
-        })?;
+        let token_count: TokenCount = routectl_core::read_reply(&raw_body)
+            .map_err(|defect| Error::normalize_response(&self.cfg.id, defect))?;
         Ok(token_count)
     }
 
@@ -899,11 +1057,14 @@ impl Provider for AnthropicApiProvider {
     /// `oauth://` ref can force-refresh through the OAuth store's
     /// per-provider single-flight gate. Static-auth providers
     /// (`env://`, `file://`, `literal:`) inherit the no-op default
-    /// from `TokenSource::on_auth_failure`. Errors propagate so the
-    /// router surfaces an actionable auth message rather than walking
-    /// the fallback chain over a dead OAuth identity.
-    async fn on_auth_failure(&self) -> Result<()> {
+    /// from `TokenSource::on_auth_failure`. An error is passed on, and its
+    /// variant decides whether the router goes on to the next target.
+    async fn on_auth_failure(&self) -> Result<AuthRecovery> {
         self.cfg.auth.on_auth_failure().await
+    }
+
+    async fn on_credential_rejected(&self) -> Result<AuthRecovery> {
+        self.cfg.auth.on_credential_rejected().await
     }
 
     /// Free reachability probe: a single GET against `/v1/models`.
@@ -1043,8 +1204,8 @@ impl AnthropicApiProvider {
 
 /// Build the `(log text, Error::Upstream)` pair from an error response
 /// already read. The classifier, the DEBUG body, and the client message all
-/// read the read's single parse. The log text is the client message on a
-/// 403 (the access-denied scrub decides it) and on a cap trip, else the
+/// read the read's single parse. The log text is routectl's own client
+/// message on a cap trip and on a 403 that renders as access denied, else the
 /// uncapped [`UpstreamErrorRead::upstream_log_text`]. Anthropic shape
 /// `{type:"error",error:{type,message}}`; tokens come from the shared
 /// precedence rule ([`UpstreamErrorRead::tokens`]).
@@ -1061,23 +1222,14 @@ fn anthropic_error_from_read(provider_id: &str, read: UpstreamErrorRead) -> (Str
         .and_then(ParsedErrorBody::error_type)
         .is_none()
         || read.needs_access_denied_scrub();
-    let debug_body = if is_aws_lift {
-        crate::aws_error::sanitized_debug_body(status, read.text(), &read.access_denied_detail())
-    } else {
-        read.text().to_string()
-    };
-    debug_upstream_error_body(PROVIDER_KIND, provider_id, status, &debug_body);
+    read.log_debug_body(PROVIDER_KIND, provider_id, is_aws_lift && status == 403);
     let retry_after = read.retry_after();
     if read.hit_cap() {
         // A body truncated at the cap is untrustworthy: never echo it to the
         // client. The client-facing message stays the fixed cap-exceeded
         // string (upstream status and captured reset hint preserved).
         let msg = crate::http_client::body_cap_exceeded_message();
-        let err = read.into_error(
-            provider_id,
-            CarriedBody::Replacement(msg.clone()),
-            retry_after,
-        );
+        let err = read.into_error(provider_id, CarriedBody::Own(msg.clone()), retry_after);
         return (msg, err);
     }
     // The client-facing message prefers the Anthropic `/error/message`. A
@@ -1111,7 +1263,11 @@ fn anthropic_error_from_read(provider_id: &str, read: UpstreamErrorRead) -> (Str
     } else {
         CarriedBody::Original
     };
-    let log_text = if status == 403 {
+    let has_message = read
+        .parsed()
+        .and_then(ParsedErrorBody::error_message)
+        .is_some();
+    let log_text = if status == 403 && (read.needs_access_denied_scrub() || !has_message) {
         msg
     } else {
         read.upstream_log_text()
@@ -1247,6 +1403,16 @@ mod cloak_refusal_tests;
 #[cfg(test)]
 #[path = "mod_wire_tap_tests.rs"]
 mod wire_tap_tests;
+
+// The identity line in `system` on the login lane, as the upstream gets it.
+#[cfg(test)]
+#[path = "mod_identity_line_tests.rs"]
+mod identity_line_tests;
+
+// A called tool reaches the client under the name the client declared.
+#[cfg(test)]
+#[path = "mod_tool_name_round_trip_tests.rs"]
+mod tool_name_round_trip_tests;
 
 // A request the HTTP stack cannot build fails as Internal on every send path.
 #[cfg(test)]

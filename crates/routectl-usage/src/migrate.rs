@@ -237,8 +237,8 @@ fn migrate_v6_to_v7(conn: &Connection) -> Result<(), rusqlite::Error> {
 /// user_version` to 8, and update the human-readable `meta.schema_version`
 /// row. All in one transaction so a crash mid-step rolls back rather than
 /// landing a column-without-version state. Existing rows survive with every
-/// new column NULL. This step only plumbs the columns -- the near-lossless
-/// recorder pass computes and stamps their values.
+/// new column NULL. Older versions filled these columns; the current writer
+/// omits them, so its rows store NULL.
 ///
 /// On a FRESH DB the v0 -> v1 step created `requests` from the current schema,
 /// which already carries every column. The loop still enters this arm
@@ -704,24 +704,21 @@ fn migrate_v20_to_v21(conn: &Connection) -> Result<(), rusqlite::Error> {
     tx.commit()
 }
 
-/// The indexes v22 creates: the covering index for the windowed aggregates,
-/// the partial index over error rows and the partial `(seat, ts_start)` index
-/// over quota-bearing rows.
-pub const V22_INDEXES: &[&str] = &[
-    CREATE_AGG_COVERING_INDEX,
-    CREATE_ERROR_ROWS_INDEX,
-    CREATE_QUOTA_SEAT_INDEX,
-];
+/// The indexes the v21 -> v22 step creates: the partial index over error rows
+/// and the partial `(seat, ts_start)` index over quota-bearing rows.
+///
+/// v22 also introduced the covering index, but v24 replaces it. A ledger
+/// climbing through v22 leaves it to that step rather than build it twice; one
+/// stopped in between has no covering index, which only makes reads slower.
+pub const V22_INDEXES: &[&str] = &[CREATE_ERROR_ROWS_INDEX, CREATE_QUOTA_SEAT_INDEX];
 
-/// Apply the v21 -> v22 step atomically: create the three read indexes, bump
+/// Apply the v21 -> v22 step atomically: create [`V22_INDEXES`], bump
 /// `PRAGMA user_version` to 22, and update the human-readable
 /// `meta.schema_version` row, all in one transaction. No column or row
 /// changes.
 ///
-/// Each of the three `CREATE INDEX` builds scans the whole `requests` table
-/// on its own, so the table is read three times and on a large ledger this
-/// step is the slow part of the first open after an upgrade; a failure or
-/// crash rolls back every index with the stamps.
+/// Each `CREATE INDEX` build scans the whole `requests` table on its own; a
+/// failure or crash rolls back every index with the stamps.
 ///
 /// A FRESH DB reaches this arm too and builds the indexes here, on an empty
 /// table.
@@ -755,6 +752,33 @@ fn migrate_v22_to_v23(conn: &Connection) -> Result<(), rusqlite::Error> {
         "INSERT INTO meta (key, value) VALUES (?1, ?2) \
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         rusqlite::params![META_SCHEMA_VERSION, "23"],
+    )?;
+    tx.commit()
+}
+
+/// Apply the v23 -> v24 step atomically: replace the covering index with the
+/// one that also holds what the credential source, cache-write and error-class
+/// reads need, bump `PRAGMA user_version` to 24, and update the human-readable
+/// `meta.schema_version` row, all in one transaction. No column or row
+/// changes.
+///
+/// The old index is dropped first because the new one keeps its name, which
+/// `IF NOT EXISTS` would otherwise skip. The build scans the whole `requests`
+/// table, so on a large ledger this step is the slow part of the first open
+/// after an upgrade; a failure or crash brings the old index back with the
+/// stamps.
+///
+/// A FRESH DB reaches this arm too, as does one that climbed through v22 here:
+/// neither has the index yet.
+fn migrate_v23_to_v24(conn: &Connection) -> Result<(), rusqlite::Error> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute_batch("DROP INDEX IF EXISTS idx_requests_agg")?;
+    tx.execute_batch(CREATE_AGG_COVERING_INDEX)?;
+    tx.execute_batch("PRAGMA user_version = 24")?;
+    tx.execute(
+        "INSERT INTO meta (key, value) VALUES (?1, ?2) \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        rusqlite::params![META_SCHEMA_VERSION, "24"],
     )?;
     tx.commit()
 }
@@ -853,6 +877,7 @@ fn apply_step(conn: &Connection, version: i64, now_ms: i64) -> Result<(), rusqli
         20 => migrate_v20_to_v21(conn),
         21 => migrate_v21_to_v22(conn),
         22 => migrate_v22_to_v23(conn),
+        23 => migrate_v23_to_v24(conn),
         other => unreachable!("no migration step from version {other}"),
     }
 }
@@ -935,6 +960,10 @@ mod tests;
 #[cfg(test)]
 #[path = "migrate_v22_tests.rs"]
 mod v22_tests;
+
+#[cfg(test)]
+#[path = "migrate_v24_tests.rs"]
+pub mod v24_tests;
 
 #[cfg(test)]
 #[path = "migrate_account_readings_tests.rs"]

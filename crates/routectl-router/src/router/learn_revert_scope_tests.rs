@@ -22,6 +22,12 @@ fn carry_test_row(req: &mut ChatRequest) {
     req.user = Some(TEST_UNSUPPORTED_SENTINEL.to_string());
 }
 
+/// Refuse the placed cache marker, then the closed-table test field, then serve.
+fn refuse_cache_marker_then_test_row(req: &ChatRequest) -> Result<()> {
+    refuse_cache_marker_while_carried(req)?;
+    refuse_test_row_while_carried(req)
+}
+
 /// Refuse the operator extra, then the closed-table test field, then serve.
 fn refuse_op_key_then_test_row(req: &ChatRequest) -> Result<()> {
     refuse_op_key_while_carried(req)?;
@@ -80,15 +86,17 @@ impl Provider for ExpiresOnce {
         }
         answered
     }
-    async fn on_auth_failure(&self) -> Result<()> {
+    async fn on_auth_failure(&self) -> Result<routectl_core::AuthRecovery> {
         self.refreshes.fetch_add(1, Ordering::SeqCst);
-        Ok(())
+        Ok(routectl_core::AuthRecovery::Renewed)
     }
 }
 
 /// One reverted dispatch whose outcome may arrive across an auth refresh.
 struct SettleRow {
     name: &'static str,
+    /// The operator extra on the entry; empty places a cache marker instead.
+    extras: &'static str,
     answer: Answer,
     /// The call answered with an expired-token 401, if any.
     expired_on: Option<usize>,
@@ -96,15 +104,17 @@ struct SettleRow {
     findings: &'static [(&'static str, FieldRepairOutcome)],
 }
 
-/// A revert awaits the outcome of the body it re-sent. An auth refresh
+/// An edit's revert awaits the outcome of the body it re-sent. An auth refresh
 /// re-sends that same body, so the revert is credited when the refreshed
 /// retry succeeds; a definitive failure settles it unrepaired, even when a
-/// later repair then serves the request.
+/// later repair then serves the request. An undone config setting stays off the
+/// target, so it is credited whenever the target serves.
 #[tokio::test]
 async fn a_revert_is_settled_by_a_definitive_outcome_not_by_an_auth_refresh() {
     let rows = [
         SettleRow {
             name: "revert, 401, refresh, served",
+            extras: OPERATOR_EXTRA,
             answer: refuse_op_key_while_carried,
             expired_on: Some(2),
             calls: 3,
@@ -112,17 +122,24 @@ async fn a_revert_is_settled_by_a_definitive_outcome_not_by_an_auth_refresh() {
         },
         SettleRow {
             name: "revert, 401, refresh, rejected again, field repair serves",
+            extras: OPERATOR_EXTRA,
             answer: refuse_op_key_then_test_row,
             expired_on: Some(2),
             calls: 4,
-            findings: &[
-                ("routectl_added", FieldRepairOutcome::Unrepaired),
-                ("routectl_added", FieldRepairOutcome::Repaired),
-            ],
+            findings: &[("routectl_added", FieldRepairOutcome::Repaired); 2],
         },
         SettleRow {
             name: "revert, rejected again, field repair serves",
+            extras: OPERATOR_EXTRA,
             answer: refuse_op_key_then_test_row,
+            expired_on: None,
+            calls: 3,
+            findings: &[("routectl_added", FieldRepairOutcome::Repaired); 2],
+        },
+        SettleRow {
+            name: "marker reverted, rejected again, field repair serves",
+            extras: "",
+            answer: refuse_cache_marker_then_test_row,
             expired_on: None,
             calls: 3,
             findings: &[
@@ -130,13 +147,25 @@ async fn a_revert_is_settled_by_a_definitive_outcome_not_by_an_auth_refresh() {
                 ("routectl_added", FieldRepairOutcome::Repaired),
             ],
         },
+        SettleRow {
+            name: "marker reverted, 401, refresh, served",
+            extras: "",
+            answer: refuse_cache_marker_while_carried,
+            expired_on: Some(2),
+            calls: 3,
+            findings: &[("routectl_added", FieldRepairOutcome::Repaired)],
+        },
     ];
     for surface in SURFACES {
         for row in &rows {
             let name = format!("{surface:?} {}", row.name);
             let provider = ExpiresOnce::new(row.answer, row.expired_on);
-            let block = format!("{ANTHROPIC}{OPERATOR_EXTRA}");
-            let router = router_over(&block, false, &[Arc::clone(&provider) as Arc<dyn Provider>]);
+            let block = format!("{ANTHROPIC}{}", row.extras);
+            let router = router_over(
+                &block,
+                row.extras.is_empty(),
+                &[Arc::clone(&provider) as Arc<dyn Provider>],
+            );
             let mut req = anthropic_request();
             carry_test_row(&mut req);
 
@@ -201,16 +230,17 @@ async fn a_rejection_naming_a_path_the_body_lacks_is_ignored_without_a_warning()
 
 /// Router edits are declared on fidelity lanes only, and on a translation
 /// lane the client's pointers are not the egress's: even an edit the egress
-/// declares at the rejected path is not reverted, and nothing warns.
+/// declares at the rejected path of a client's value is not reverted, and
+/// nothing warns.
 #[tokio::test]
 async fn a_translation_lane_neither_reverts_nor_warns() {
     for surface in SURFACES {
         let edit = DeclaredEdit::new(EditSite::DialectFieldStrip, MASKED_OP_KEY, EditKind::Add)
             .expect("a matchable pattern");
         let provider = ScriptedProvider::declaring(faithful, refuse_op_key_while_carried, edit);
-        let block = format!("{ANTHROPIC}{OPERATOR_EXTRA}");
-        let router = router(&block, false, &[Arc::clone(&provider)]);
-        let req = request_with(IngressDialect::Chat, &json!({"metadata": {}}), true);
+        let router = router(ANTHROPIC, false, &[Arc::clone(&provider)]);
+        let client = json!({"metadata": {"op_key": "client"}});
+        let req = request_with(IngressDialect::Chat, &client, true);
 
         let outcome = dispatch(&router, surface, req).await;
 
@@ -264,10 +294,45 @@ fn refuse_op_key_then_cache_marker(req: &ChatRequest) -> Result<()> {
     refuse_cache_marker_while_carried(req)
 }
 
-/// A target reverts at most once: a second declared edit rejected on the
-/// same target is not reverted, though budget remains.
+/// Refuse the top-level cache marker, then the system block's, while carried.
+fn refuse_both_cache_markers(req: &ChatRequest) -> Result<()> {
+    refuse_cache_marker_while_carried(req)?;
+    refuse_system_marker_while_carried(req)
+}
+
+/// A target reverts one edit of routectl's own at most: a second one rejected on
+/// the same target is not reverted, though budget remains.
 #[tokio::test]
-async fn a_target_reverts_at_most_once() {
+async fn a_target_reverts_at_most_one_edit() {
+    for surface in SURFACES {
+        let provider = ScriptedProvider::new(Some(faithful), refuse_both_cache_markers);
+        let router = router(ANTHROPIC, true, &[Arc::clone(&provider)]);
+
+        let outcome = dispatch(&router, surface, system_block_request()).await;
+
+        assert_eq!(provider.calls(), 2, "{surface:?}");
+        assert!(!outcome.served, "{surface:?}");
+        assert_eq!(
+            rejections(&router.wire_check_snapshot()),
+            [("routectl_added", FieldRepairOutcome::Unrepaired); 2],
+            "{surface:?}"
+        );
+        let paths: Vec<String> = warned(&outcome.events)
+            .into_iter()
+            .map(|(_, path, _)| path)
+            .collect();
+        assert_eq!(
+            paths,
+            ["/cache_control", "/system/0/cache_control"],
+            "{surface:?}: each rejected edit warns"
+        );
+    }
+}
+
+/// The undo of a config setting leaves the target its one revert: both rejected
+/// edits are undone and the request is served.
+#[tokio::test]
+async fn an_undone_setting_leaves_the_revert_of_an_edit() {
     for surface in SURFACES {
         let provider = ScriptedProvider::new(Some(faithful), refuse_op_key_then_cache_marker);
         let block = format!("{ANTHROPIC}{OPERATOR_EXTRA}");
@@ -275,15 +340,11 @@ async fn a_target_reverts_at_most_once() {
 
         let outcome = dispatch(&router, surface, anthropic_request()).await;
 
-        assert_eq!(
-            provider.calls(),
-            2,
-            "{surface:?}: the second edit is not undone"
-        );
-        assert!(!outcome.served, "{surface:?}");
+        assert_eq!(provider.calls(), 3, "{surface:?}: both edits are undone");
+        assert!(outcome.served, "{surface:?}");
         assert_eq!(
             rejections(&router.wire_check_snapshot()),
-            [("routectl_added", FieldRepairOutcome::Unrepaired); 2],
+            [("routectl_added", FieldRepairOutcome::Repaired); 2],
             "{surface:?}"
         );
         let sites: Vec<String> = warned(&outcome.events)
@@ -346,16 +407,15 @@ fn carries_metadata_leaf(req: &ChatRequest, leaf: &str) -> bool {
 fn refuse_op_b_then_op_a(req: &ChatRequest) -> Result<()> {
     for leaf in ["op_b", "op_a"] {
         if carries_metadata_leaf(req, leaf) {
-            return Err(rejection(&format!("metadata.{leaf}")));
+            return Err(value_rejection(&format!("metadata.{leaf}")));
         }
     }
     Ok(())
 }
 
 /// Reverting one operator leaf leaves the other leaf, still on the retry,
-/// declared: a second rejection naming it is laid to the operator's edit
-/// (and, the target's one revert spent, declined), never to an undeclared
-/// routectl addition the learners would read.
+/// declared: a second rejection naming it is laid to the operator's edit and
+/// undone too, never to an undeclared routectl addition the learners would read.
 #[tokio::test]
 async fn reverting_one_masked_leaf_keeps_its_sibling_declared() {
     run_rows(&[Row {
@@ -365,10 +425,10 @@ async fn reverting_one_masked_leaf_keeps_its_sibling_declared() {
         request: anthropic_request,
         shape: faithful,
         answer: refuse_op_b_then_op_a,
-        calls: 2,
-        served: false,
+        calls: 3,
+        served: true,
         field_repairs: 0,
-        findings: &[("routectl_added", FieldRepairOutcome::Unrepaired); 2],
+        findings: &[("routectl_added", FieldRepairOutcome::Repaired); 2],
         warning: Some((ANTHROPIC_LANE, MASKED_OP_KEY, "operator_payload_extras")),
     }])
     .await;
@@ -405,10 +465,10 @@ async fn a_leaf_under_an_operator_added_container_reverts_alone() {
             request: no_container_request,
             shape: faithful,
             answer: refuse_op_b_then_op_a,
-            calls: 2,
-            served: false,
+            calls: 3,
+            served: true,
             field_repairs: 0,
-            findings: &[("routectl_added", FieldRepairOutcome::Unrepaired); 2],
+            findings: &[("routectl_added", FieldRepairOutcome::Repaired); 2],
             warning: Some((ANTHROPIC_LANE, MASKED_OP_KEY, "operator_payload_extras")),
         },
     ])
@@ -501,32 +561,156 @@ async fn an_unrevertible_required_field_default_reaches_the_count_repair() {
     assert_eq!(provider.calls(), 2, "repaired and re-counted");
 }
 
-/// Every other unrevertible site keeps the rejection from the proposers,
-/// though the field table names the path the declaration covers.
+/// Every other unrevertible site keeps the refusal of a field from the
+/// proposers, though the field table names the path the declaration covers:
+/// the refusal names no value to send instead, so it may be routectl's own
+/// error and teaches nothing.
+///
+/// Mutation check: drop the named-value condition in
+/// `names_a_value_for_declared_edits` -> red.
 #[tokio::test]
-async fn another_unrevertible_site_still_proceeds_without_a_proposer() {
-    for surface in SURFACES {
-        let (provider, router, outcome) =
-            dispatch_test_row_declared_by(EditSite::ThinkingSamplingClamp, surface).await;
+async fn a_refused_field_at_another_unrevertible_site_reaches_no_proposer() {
+    for site in [
+        EditSite::Preflight,
+        EditSite::FieldRepair,
+        EditSite::MaxTokensRename,
+        EditSite::LegacyFieldFold,
+        EditSite::ThinkingSamplingClamp,
+    ] {
+        for surface in SURFACES {
+            let name = format!("{site:?} {surface:?}");
+            let (provider, router, outcome) = dispatch_test_row_declared_by(site, surface).await;
 
-        assert_eq!(provider.calls(), 1, "{surface:?}: not re-sent");
-        assert!(!outcome.served, "{surface:?}");
-        assert_eq!(outcome.field_repairs, 0, "{surface:?}: no field repair");
-        assert_eq!(
-            rejections(&router.wire_check_snapshot()),
-            [("routectl_added", FieldRepairOutcome::Unrepaired)],
-            "{surface:?}"
-        );
-        assert_eq!(
-            warned(&outcome.events),
-            [(
-                ANTHROPIC_LANE.to_owned(),
-                TEST_ROW_POINTER.to_owned(),
-                "thinking_sampling_clamp".to_owned()
-            )],
-            "{surface:?}"
-        );
-        assert_nothing_learned(&router, &outcome, &format!("{surface:?}"));
+            assert_eq!(provider.calls(), 1, "{name}: not re-sent");
+            assert!(!outcome.served, "{name}");
+            assert_eq!(outcome.field_repairs, 0, "{name}: no field repair");
+            assert_eq!(
+                rejections(&router.wire_check_snapshot()),
+                [("routectl_added", FieldRepairOutcome::Unrepaired)],
+                "{name}"
+            );
+            assert_eq!(
+                warned(&outcome.events),
+                [(
+                    ANTHROPIC_LANE.to_owned(),
+                    TEST_ROW_POINTER.to_owned(),
+                    site.label().to_owned()
+                )],
+                "{name}"
+            );
+            assert_nothing_learned(&router, &outcome, &name);
+        }
+    }
+}
+
+const LIMIT_POINTER: &str = "/max_tokens";
+const SENT_LIMIT: u32 = 32_000;
+const NAMED_LIMIT: u32 = 16_000;
+
+/// A faithful body that also carries the request's output limit.
+fn with_limit(req: &ChatRequest, client: Value) -> Value {
+    let mut body = faithful(req, client);
+    body["max_tokens"] = json!(req.max_tokens);
+    body
+}
+
+/// An anthropic-api 400 carrying `message` while the request asks for more
+/// than [`NAMED_LIMIT`].
+fn refuse_limit_with(req: &ChatRequest, message: &str) -> Result<()> {
+    if req.max_tokens.is_none_or(|sent| sent <= NAMED_LIMIT) {
+        return Ok(());
+    }
+    let body = json!({
+        "type": "error",
+        "error": {"type": "invalid_request_error", "message": message},
+    });
+    Err(Error::upstream("scripted", 400, body.to_string()))
+}
+
+fn refuse_naming_the_limit(req: &ChatRequest) -> Result<()> {
+    let message = format!(
+        "max_tokens: {SENT_LIMIT} > {NAMED_LIMIT}, which is the maximum allowed number of \
+         output tokens for some-model"
+    );
+    refuse_limit_with(req, &message)
+}
+
+fn refuse_naming_no_limit(req: &ChatRequest) -> Result<()> {
+    refuse_limit_with(req, "max_tokens: Input should be a valid integer")
+}
+
+fn refuse_naming_the_limit_sent(req: &ChatRequest) -> Result<()> {
+    let message = format!(
+        "max_tokens: {SENT_LIMIT} > {SENT_LIMIT}, which is the maximum allowed number of \
+         output tokens for some-model"
+    );
+    refuse_limit_with(req, &message)
+}
+
+fn refuse_the_limit_field(req: &ChatRequest) -> Result<()> {
+    refuse_limit_with(req, &format!("max_tokens: {REFUSED_FIELD}"))
+}
+
+/// A refused output limit at a declared edit is repaired and learned only
+/// when every edit there put a replaceable value and the refusal names the
+/// limit to send instead. At any other site, alone or beside a value site, and
+/// for a refusal naming no usable limit at any site, it stops: one call,
+/// nothing learned.
+///
+/// Mutation checks: let `names_a_value_for_declared_edits` answer for every
+/// site -> red on the clamp site; answer for any matched site in
+/// `made_only_at` -> red on the clamp beside a pre-flight; drop a site from
+/// `REPLACEABLE_VALUE_SITES`
+/// -> red on that site (the required-field default passes by its own rule
+/// too).
+#[tokio::test]
+async fn a_limit_a_declared_edit_wrote_is_replaced_only_by_a_named_one_at_a_value_site() {
+    let sites: [(&[EditSite], bool); 8] = [
+        (&[EditSite::Preflight], true),
+        (&[EditSite::FieldRepair], true),
+        (&[EditSite::RequiredFieldDefault], true),
+        (&[EditSite::MaxTokensRename], true),
+        (&[EditSite::LegacyFieldFold], true),
+        (&[EditSite::ThinkingSamplingClamp], false),
+        (&[EditSite::Preflight, EditSite::LegacyFieldFold], true),
+        (
+            &[EditSite::Preflight, EditSite::ThinkingSamplingClamp],
+            false,
+        ),
+    ];
+    let answers: [(&str, Answer, bool); 4] = [
+        ("the limit named", refuse_naming_the_limit, true),
+        ("no limit named", refuse_naming_no_limit, false),
+        ("the limit sent named", refuse_naming_the_limit_sent, false),
+        ("the field refused", refuse_the_limit_field, false),
+    ];
+    for (declared, are_value_sites) in sites {
+        for (answer_name, answer, names_value) in answers {
+            for surface in SURFACES {
+                let name = format!("{declared:?}, {answer_name}, {surface:?}");
+                let edits = declared
+                    .iter()
+                    .map(|site| DeclaredEdit::new(*site, LIMIT_POINTER, EditKind::Add))
+                    .collect::<std::result::Result<Vec<_>, _>>()
+                    .expect("matchable patterns");
+                let provider = ScriptedProvider::declaring_all(with_limit, answer, edits);
+                let router = router(ANTHROPIC, false, &[Arc::clone(&provider)]);
+                let mut req = anthropic_request();
+                req.max_tokens = Some(SENT_LIMIT);
+
+                let outcome = dispatch(&router, surface, req).await;
+
+                let repaired = are_value_sites && names_value;
+                assert_eq!(outcome.served, repaired, "{name}");
+                assert_eq!(outcome.field_repairs, usize::from(repaired), "{name}");
+                assert_eq!(provider.calls(), 1 + usize::from(repaired), "{name}");
+                if repaired {
+                    assert_eq!(outcome.learned, 1, "{name}");
+                } else {
+                    assert_nothing_learned(&router, &outcome, &name);
+                }
+            }
+        }
     }
 }
 

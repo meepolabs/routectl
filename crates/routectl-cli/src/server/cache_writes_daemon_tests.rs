@@ -14,7 +14,8 @@ use std::sync::Arc;
 
 use routectl_auth::{MemoryStore, SecretStore};
 use routectl_router::{AliasValue, Config, ModelEntry, ProviderEntry, RetryPolicy, Router};
-use routectl_usage::{UsageRecord, UsageWriter};
+use routectl_usage::UsageRecord;
+use routectl_usage::test_support::{drain_writer, start_writer};
 use serde_json::{Value, json};
 use wiremock::matchers::{body_string_contains, method};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -106,7 +107,7 @@ fn requests_columns(db_path: &std::path::Path) -> Vec<String> {
 async fn seed_v20_ledger(db_path: &std::path::Path) {
     let path = db_path.to_path_buf();
     tokio::task::spawn_blocking(move || {
-        let (handle, writer) = UsageWriter::start(path.clone(), 4, 0);
+        let (handle, writer) = start_writer(path.clone(), 4, 0);
         let now = crate::local_time::unix_ms(time::OffsetDateTime::now_utc());
         handle.try_send(UsageRecord {
             request_id: SEEDED_ID.to_string(),
@@ -118,7 +119,7 @@ async fn seed_v20_ledger(db_path: &std::path::Path) {
             ..UsageRecord::default()
         });
         drop(handle);
-        writer.shutdown();
+        drain_writer(writer);
         let conn = rusqlite::Connection::open(&path).expect("raw open");
         let indexes: Vec<String> = {
             let mut stmt = conn
@@ -396,9 +397,15 @@ fn scenario_config(origins: &Origins, usage_db: &std::path::Path) -> Config {
 
 async fn boot(config: &Config) -> Daemon {
     let secrets: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());
-    let router: Router = super::build_router_from_config(Arc::new(config.clone()), secrets)
-        .await
-        .expect("build router");
+    let cookies = tempfile::tempdir().expect("cookie scratch");
+    let router: Router = super::build_router_from_config_with_cookie_path_for_tests(
+        Arc::new(config.clone()),
+        secrets,
+        cookies.path().join("chatgpt.json"),
+        false,
+    )
+    .await
+    .expect("build router");
     Daemon::spawn(config.clone(), router).await
 }
 

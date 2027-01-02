@@ -346,7 +346,10 @@ async fn cross_lane_fallback_strips_sampling_only_on_the_oauth_hop() {
 
     // -- dispatch metadata: exactly one hop, served by the OAuth target.
     assert_eq!(meta.fallback_count, 1, "exactly one fallback hop");
-    assert_eq!(meta.attempt_count, 2, "one attempt per chain entry");
+    assert_eq!(
+        meta.attempt_count, 1,
+        "only the first hop was sent: the second had no token"
+    );
     assert_eq!(
         meta.served_provider.as_deref(),
         Some("p-oauth"),

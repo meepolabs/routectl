@@ -93,8 +93,17 @@ def usage_body() -> dict:
         "as_of": "2026-08-25T10:00:01Z",
         "data": {
             "window": "all",
-            "totals": {"requests": 2, "input_tokens": 17, "output_tokens": 5},
-            "observation": {"complete": True},
+            "totals": {
+                "requests": 2, "ok": 2, "errors": 0, "errors_by_class": {}, "client_disconnect_total": 0,
+                "cancelled_total": 0, "not_sent_total": 0, "input_tokens": 17, "output_tokens": 5,
+                "server_tool_calls": 0, "cache_read_present": 0, "cache_write_present": 0,
+            },
+            "groups": [{"provider": "p", "model": "m", "ok": 2, "errors": 0}],
+            "observation": {
+                "wire_losses": 0, "translation_drops": 0, "local_refusals": 0, "field_repairs": 0,
+                "missing_terminals": 0, "request_caused_failures": 0, "excluded_endpoint": 0, "excluded_model": 0,
+                "excluded_target": 0, "excluded_probe_run": 0, "gap_rows": 0, "gap_dropped": 0, "complete": True,
+            },
         },
         "unavailable": None,
     }
@@ -825,11 +834,20 @@ class WriterBoundTests(EvidenceTestCase):
         field = self.string_at(self.writer.FIELD_MAX_JSON_BYTES)
         status = self.string_at(self.writer.STATUS_MAX_JSON_BYTES)
         number = "9" * self.writer.INT_MAX_CHARS
+        trace = os.path.join(self.root, "trace.log")
+        with open(trace, "w", encoding="utf-8") as handle:
+            for n in range(self.writer.refused_replies.MAX_ROWS):
+                handle.write(
+                    "2026-08-25T10:00:00.000000Z  WARN request{request_id=r}: "
+                    + styled(self.writer.refused_replies.ROUTER_TARGET)
+                    + ' fallback to next provider="p" model=m state_key=s '
+                    + f'error=Streaming("{"m" * 400}{n:02d}: missing")\n'
+                )
         argv = finalize_argv(
-            cell.dir, os.path.join(self.root, "absent-trace"),
+            cell.dir, trace,
             **{"--lane": field, "--case": field, "--expected-ingress": field, "--connection-mode": field,
                "--turns": number, "--exit": number, "--driver-rc": number, "--rig-rc": number},
-        ) + ["--trace-live", "--snapshot", f"health={status}", "--snapshot", f"usage={status}"]
+        ) + ["--snapshot", f"health={status}", "--snapshot", f"usage={status}"]
         subprocess.run(argv, check=True, capture_output=True)
 
         size = os.path.getsize(cell.path(evidence.RESULT_NAME))
@@ -878,7 +896,7 @@ def _rust_struct_fields(path: str, struct: str) -> list:
     body = re.search(rf"struct {struct} \{{(.*?)\n\}}", text, re.DOTALL)
     if body is None:
         raise AssertionError(f"struct {struct} not found in {path}")
-    return re.findall(r"^\s+(?:pub(?:\([a-z]+\))? )?([a-z_]+):", body.group(1), re.MULTILINE)
+    return re.findall(r"^\s+(?:pub(?:\([a-z]+\))? )?([a-z0-9_]+):", body.group(1), re.MULTILINE)
 
 
 @unittest.skipUnless(os.path.isdir(STATUS_SRC), "crates/ absent: no source to weld against")

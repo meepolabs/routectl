@@ -38,25 +38,26 @@ struct Rig {
 
 impl Rig {
     async fn new() -> Self {
+        Self::with_config("", &[(SEAT_A, None)]).await
+    }
+
+    /// The same daemon with `extra` config text and `logins` stored, each a
+    /// seat with the account id recorded for it.
+    async fn with_config(extra: &str, logins: &[(&str, Option<&str>)]) -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
         let xdg = ScopedEnv::set("XDG_CONFIG_HOME", dir.path());
         let creds = dir.path().join("routectl").join("credentials.json");
-        write_one_login(&creds, SEAT_A);
+        write_logins(&creds, logins);
         let store = Arc::new(OAuthStore::open(&creds).await.expect("open the store"));
         let secrets: Arc<dyn SecretStore> = Arc::new((*store).clone());
         let usage_db = dir.path().join("usage.db");
-        let config = routectl_router::parse_config(&config_text(&usage_db)).expect("parses");
+        let config =
+            routectl_router::parse_config(&(config_text(&usage_db) + extra)).expect("parses");
         let router = crate::server::build_router_from_config(Arc::new(config), secrets)
             .await
             .expect("a failed provider no route names does not fail the build");
         let swap = Arc::new(ArcSwap::from_pointee(router));
-        let (tx, _rx) = tokio::sync::mpsc::channel(1);
-        let job = UsagePollJob::new(
-            store,
-            routectl_usage::handle_over_channel(tx),
-            Arc::clone(&swap),
-        )
-        .expect("job");
+        let job = UsagePollJob::new(store, Arc::clone(&swap)).expect("job");
         let meta = DaemonMeta::for_test();
         assert!(meta.install_usage_poll_state(job.state()).is_ok());
         let app = AppState::for_test(Arc::clone(&swap));
@@ -122,18 +123,24 @@ fn config_text(usage_db: &Path) -> String {
     )
 }
 
-fn write_one_login(path: &Path, seat: &str) {
+fn write_logins(path: &Path, logins: &[(&str, Option<&str>)]) {
     let expires = routectl_auth::oauth::unix_now() + 3600;
-    let record = serde_json::json!({
-        "access_token": "tok",
-        "refresh_token": "seeded-refresh-token",
-        "token_type": "Bearer",
-        "expires_at_unix": expires,
-        "scopes": ["user:inference"],
-        "account": { "email": null, "account_id": null },
-        "obtained_at_unix": 0
-    });
-    let doc = serde_json::json!({ "schema_version": 1, "providers": { seat: record } });
+    let records: serde_json::Map<String, Value> = logins
+        .iter()
+        .map(|(seat, account_id)| {
+            let record = serde_json::json!({
+                "access_token": "tok",
+                "refresh_token": "seeded-refresh-token",
+                "token_type": "Bearer",
+                "expires_at_unix": expires,
+                "scopes": ["user:inference"],
+                "account": { "email": null, "account_id": account_id },
+                "obtained_at_unix": 0
+            });
+            ((*seat).to_string(), record)
+        })
+        .collect();
+    let doc = serde_json::json!({ "schema_version": 1, "providers": records });
     std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
     std::fs::write(path, serde_json::to_vec_pretty(&doc).expect("json")).expect("write");
     #[cfg(unix)]
@@ -143,11 +150,14 @@ fn write_one_login(path: &Path, seat: &str) {
     }
 }
 
-/// One ledger row per seat, recent enough for every window.
+/// One ledger row per seat, a millisecond apart, the last one a millisecond
+/// before now. A status window ends, exclusive, one millisecond after the
+/// query's own now, so a row stamped ahead of now can fall outside it. The rows
+/// stay this close to now because `today` starts at local midnight.
 fn seed_seat_rows(path: &Path, seats: &[&str]) {
     let db = routectl_usage::open(path).expect("open ledger");
     let now = crate::local_time::unix_ms(time::OffsetDateTime::now_utc());
-    for (i, seat) in seats.iter().enumerate() {
+    for (ts, seat) in (now - seats.len() as i64..now).zip(seats) {
         db.conn()
             .execute(
                 "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
@@ -156,7 +166,7 @@ fn seed_seat_rows(path: &Path, seats: &[&str]) {
                  input_tokens, output_tokens, seat) \
                  VALUES (?1, ?1, ?2, 'openai', 'm', 'a', 'm', 'p', 'u', 0, 'ok', \
                  5, 0, 0, 1, 0, 10, 20, ?3)",
-                rusqlite::params![now + i64::try_from(i).unwrap_or(0), format!("r{i}"), seat],
+                rusqlite::params![ts, format!("r-{seat}"), seat],
             )
             .expect("seed row");
     }
@@ -270,4 +280,61 @@ async fn query_seat_groups_name_a_login_whose_provider_did_not_build() {
     assert!(group["login_label"].is_null(), "{group}");
     let seat_a = by_key(&query["data"]["groups"], "label", SEAT_A);
     assert_eq!(seat_a["provider_entry"], "seat-a", "{seat_a}");
+}
+
+/// The item of a model that failed to load, and the verdict drawn from it,
+/// link to Accounts exactly while Accounts shows the item's account as not
+/// built.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_failed_models_item_links_to_accounts_exactly_while_its_account_reads_not_built() {
+    const GOOD: &str = "codex#good";
+    let entry_two = |credential: &str| {
+        format!(
+            "\n[providers.codex-two]\n{}credential = \"oauth://{credential}\"\n\
+             account_id_ref = \"oauth://{GOOD}\"\n\n\
+             [models.m-two]\nprovider = \"codex-two\"\nupstream = \"gpt-5\"\n",
+            codex_block(),
+        )
+    };
+    let rows = [
+        ("no model on the login loaded", String::new(), "not_built"),
+        (
+            "a model on another login loaded",
+            entry_two(GOOD),
+            "not_built",
+        ),
+        (
+            "another model on the login loaded",
+            entry_two(CODEX),
+            "usable",
+        ),
+        (
+            "a pooled model on the login loaded",
+            format!(
+                "\n[pools.seats]\nmembers = [\"codex-two\"]\n{}",
+                entry_two(CODEX).replace("provider = \"codex-two\"", "provider = \"seats\"")
+            ),
+            "usable",
+        ),
+    ];
+    let logins = [(SEAT_A, None), (CODEX, None), (GOOD, Some("acct-good"))];
+    for (case, extra, state) in rows {
+        // Arrange
+        let rig = Rig::with_config(&extra, &logins).await;
+        rig.assert_codex_did_not_build();
+
+        // Act
+        let attention = rig.send("GET", "/status/attention", "").await;
+        let accounts = rig.send("GET", "/status/accounts", "").await;
+
+        // Assert
+        let item = by_key(&attention["data"]["items"], "kind", "model_not_loaded");
+        assert_eq!(item["account"], CODEX, "{case}: {item}");
+        let row = by_key(&accounts["data"]["accounts"], "account", CODEX);
+        assert_eq!(row["credential"]["state"], state, "{case}: {row}");
+        let link = serde_json::json!((state == "not_built").then_some("accounts"));
+        assert_eq!(item["target"], link, "{case}: {item}");
+        assert_eq!(attention["data"]["verdict"]["target"], link, "{case}");
+    }
 }

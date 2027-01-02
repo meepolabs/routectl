@@ -11,6 +11,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use futures::stream::BoxStream;
 use routectl_auth::SecretRef;
+use routectl_auth::atomic_write::write_0600_atomic;
 use routectl_core::failure_class::LastOutcome;
 use routectl_core::{
     ChatChunk, ChatRequest, ChatResponse, Error, Message, MessageContent, Provider, Role,
@@ -63,7 +64,7 @@ const ANTHROPIC: &str = "format = \"anthropic-messages\"\nbase_url = \"https://a
 
 /// Two models over one labeled Anthropic login (`anthropic#work`, entries
 /// `seat-z` and `seat-b`) and one over an API key (`#gamma`).
-fn seats_config() -> String {
+pub(super) fn seats_config() -> String {
     format!(
         "version = {CURRENT_CONFIG_VERSION}\n\
          [providers.seat-z]\n{ANTHROPIC}credential = \"oauth://anthropic#work\"\n\
@@ -77,7 +78,7 @@ fn seats_config() -> String {
 }
 
 /// A router over [`seats_config`] with each model hand-installed.
-fn seats_router() -> Router {
+pub(super) fn seats_router() -> Router {
     let config = parse_config(&seats_config()).expect("fixture parses");
     let mut router = Router::new(Arc::new(config));
     let provider: Arc<dyn Provider> = Arc::new(Failing);
@@ -98,7 +99,7 @@ fn seats_router() -> Router {
 }
 
 /// A status state over `swap`, its attention memory started `uptime` ago.
-fn state_over(
+pub(super) fn state_over(
     swap: Arc<ArcSwap<Router>>,
     meta: Arc<DaemonMeta>,
     config_path: Option<std::path::PathBuf>,
@@ -114,11 +115,11 @@ fn state_over(
     (Arc::new(status), app)
 }
 
-fn swap_of(router: Router) -> Arc<ArcSwap<Router>> {
+pub(super) fn swap_of(router: Router) -> Arc<ArcSwap<Router>> {
     Arc::new(ArcSwap::from_pointee(router))
 }
 
-const LONG_UP: Duration = Duration::from_hours(1);
+pub(super) const LONG_UP: Duration = Duration::from_hours(1);
 
 async fn send(state: &Arc<StatusState>, method: &str) -> (StatusCode, Value) {
     let resp = status_router()
@@ -240,7 +241,7 @@ async fn doctor_coverage_names_whether_a_report_was_built() {
     std::fs::write(&config_path, seats_config()).expect("write config");
     let creds = dir.path().join("routectl").join("credentials.json");
     std::fs::create_dir_all(creds.parent().expect("parent")).expect("mkdir");
-    std::fs::write(&creds, "not json").expect("write a malformed credential store");
+    write_0600_atomic(&creds, b"not json").expect("write a malformed credential store");
     let marked = || {
         let router = seats_router();
         assert!(router.mark_credential_unusable_for_tests("m-b", UnusableCause::Revoked));
@@ -614,13 +615,13 @@ async fn an_unusable_account_with_no_exact_login_command_serves_no_fix() {
     assert!(!json.to_string().contains("routectl login"), "{json}");
 }
 
-/// The refresh driver's current failure on a usable account is listed.
+/// A failing token refresh on a usable account is listed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refresh_failure_on_a_usable_account_is_listed() {
     // Arrange
     let meta = DaemonMeta::for_test();
-    meta.refresh_failures()
-        .record_failure_for_tests("anthropic#work", 0, "transient");
+    meta.install_failing_logins_for_tests(&["anthropic#work"])
+        .await;
     let (state, _app) = state_over(swap_of(seats_router()), meta, None, LONG_UP);
 
     // Act
@@ -631,7 +632,30 @@ async fn a_refresh_failure_on_a_usable_account_is_listed() {
         .iter()
         .find(|item| item["key"] == "account_refresh_failing:anthropic#work")
         .unwrap_or_else(|| panic!("listed: {json}"));
-    assert_eq!(item["raw_token"], "refresh_failing (transient)");
+    assert_eq!(item["raw_token"], "refresh_failing (network)");
+}
+
+/// The store still knows a login that has left the config; the list does not
+/// show it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failing_refresh_of_a_login_no_entry_names_is_not_listed() {
+    // Arrange
+    let meta = DaemonMeta::for_test();
+    meta.install_failing_logins_for_tests(&["anthropic#work", "anthropic#gone"])
+        .await;
+    let known = meta.renewal_failures().len();
+    let (state, _app) = state_over(swap_of(seats_router()), meta, None, LONG_UP);
+
+    // Act
+    let json = read(&state).await;
+
+    // Assert
+    assert_eq!(known, 2, "premise: both fail");
+    let failing: Vec<String> = keys_of(&json)
+        .into_iter()
+        .filter(|key| key.starts_with("account_refresh_failing:"))
+        .collect();
+    assert_eq!(failing, ["account_refresh_failing:anthropic#work"]);
 }
 
 fn poll_seat(account: &str, awaiting: bool, since: Option<i64>) -> SeatPollSnapshot {
@@ -887,4 +911,65 @@ async fn each_build_is_recorded_on_the_attention_counters() {
         state.observability.accounts.last_available.lock().is_none(),
         "control: another panel's counters are untouched"
     );
+}
+
+/// Two reads of the live daemon sample in one order and reconcile in the
+/// other: the first sampled before the account was marked unusable and with a
+/// doctor report, the second after and without one. The older read, reconciled
+/// last, renders its own instant and its own doctor coverage, and lists the
+/// account active as the newer read recorded it, never recovered; the next
+/// read keeps the item's first start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_sampled_before_a_newer_one_renders_its_own_panel_without_reversing_it() {
+    // Arrange
+    let swap = swap_of(seats_router());
+    let (state, _app) = state_over(Arc::clone(&swap), DaemonMeta::for_test(), None, LONG_UP);
+    let attention = &state.attention;
+    let older_gather = attention.doctor_gather_ended(attention.doctor_gather_began());
+    let (older, older_sources) = read_sources(&state, Some(Vec::new()));
+    let older_ms = older_sources.now_ms;
+    assert!(
+        swap.load()
+            .mark_credential_unusable_for_tests("m-b", UnusableCause::NotLoggedIn)
+    );
+    let newer_gather = attention.doctor_gather_ended(attention.doctor_gather_began());
+    let (newer, newer_sources) = read_sources(&state, None);
+    let newer_panel = attention.build_sampled(newer, newer_gather, newer_sources);
+
+    // Act
+    let older_panel = attention.build_sampled(older, older_gather, older_sources);
+    let next = read(&state).await;
+
+    // Assert
+    let as_json = |panel: &AttentionPanel| serde_json::to_value(panel).expect("serializes");
+    let (newer_json, older_json) = (as_json(&newer_panel), as_json(&older_panel));
+    let unusable = |json: &Value| {
+        json["items"]
+            .as_array()
+            .expect("items array")
+            .iter()
+            .find(|item| item["kind"] == "account_unusable")
+            .cloned()
+    };
+    let listed = unusable(&newer_json).unwrap_or_else(|| panic!("premise: {newer_json}"));
+    assert_eq!(listed["state"], "active", "premise: {newer_json}");
+    assert_eq!(newer_json["coverage"]["doctor"], "unavailable", "premise");
+    assert_eq!(
+        older_json["coverage"]["doctor"], "current",
+        "its own coverage"
+    );
+    let shown = unusable(&older_json).unwrap_or_else(|| panic!("{older_json}"));
+    assert_eq!(shown["state"], "active", "{older_json}");
+    assert!(
+        shown["since_ms"] == listed["since_ms"] || shown["since_ms"].is_null(),
+        "the newer read's start or none: {older_json}"
+    );
+    assert_eq!(older_json["counts"]["recovered"], 0, "{older_json}");
+    assert!(
+        older_ms <= listed["since_ms"].as_i64().expect("dated"),
+        "premise"
+    );
+    let kept = unusable(&next["data"]).unwrap_or_else(|| panic!("listed: {next}"));
+    assert_eq!(kept["state"], "active", "{next}");
+    assert_eq!(kept["since_ms"], listed["since_ms"], "{next}");
 }

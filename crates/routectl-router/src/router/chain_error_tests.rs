@@ -3,7 +3,7 @@ use std::path::Path;
 use routectl_core::failure_class::FailureClass;
 use routectl_core::{EligibilityReason, Error, RefusalReason};
 
-use super::{ChainError, rank_failure};
+use super::{ChainError, Verdict, rank_failure};
 
 fn upstream(status: u16) -> Error {
     Error::upstream("p", status, "body")
@@ -20,28 +20,30 @@ fn refusal() -> Error {
     Error::LocallyUnavailable {
         reason: EligibilityReason::BreakerOpen,
         retry_after: None,
+        stored_login: false,
     }
 }
 
 #[test]
 fn rank_table_tiers_every_class() {
     let rows = [
-        (FailureClass::ContextWindow, 3),
-        (FailureClass::BadRequest, 2),
-        (FailureClass::ContentPolicy, 2),
+        (FailureClass::ContextWindow, 4),
+        (FailureClass::BadRequest, 3),
+        (FailureClass::ContentPolicy, 3),
         (
             FailureClass::FeatureUnsupported {
                 capability: "reasoning_replay".into(),
             },
-            1,
+            2,
         ),
-        (FailureClass::Auth, 1),
-        (FailureClass::RateLimited, 1),
-        (FailureClass::Overloaded, 1),
-        (FailureClass::ServerError, 1),
-        (FailureClass::NetworkError, 1),
-        (FailureClass::Timeout, 1),
-        (FailureClass::Unknown, 1),
+        (FailureClass::Auth, 2),
+        (FailureClass::RateLimited, 2),
+        (FailureClass::Overloaded, 2),
+        (FailureClass::ServerError, 2),
+        (FailureClass::NetworkError, 2),
+        (FailureClass::Timeout, 2),
+        (FailureClass::RefusedReply, 2),
+        (FailureClass::Unknown, 2),
     ];
     for (class, tier) in rows {
         assert_eq!(rank_failure(&class), tier, "{class:?}");
@@ -316,5 +318,253 @@ fn returned_after_names_the_error_the_walk_would_return() {
     assert_eq!(
         (this.class, this.status, this.is_candidate),
         ("context_window", Some(413), true)
+    );
+}
+
+/// A provider's refusal to build the request for its target, raised before
+/// any network IO; it classifies as a bad request.
+/// The upstream refused the model for the account that asked.
+const ACCOUNT_REFUSAL: Verdict<'static> = Verdict {
+    class: &FailureClass::BadRequest,
+    account_refused_model: true,
+};
+
+/// A refusal held across a same-target re-dispatch keeps its rank, and the
+/// prediction the exhausted-chain WARN prints agrees with what is returned.
+#[test]
+fn a_held_account_refusal_ranks_below_a_dialed_error_and_above_a_local_refusal() {
+    for (earlier, expected) in [(None, 400), (Some(503), 503)] {
+        // Arrange
+        let mut chain = ChainError::default();
+        if let Some(status) = earlier {
+            chain.record(upstream(status), &FailureClass::ServerError);
+        }
+        chain.hold_recovered(upstream(400), ACCOUNT_REFUSAL);
+
+        // Act
+        let predicted = chain.record_local(Error::Validation(
+            "cannot translate".into(),
+            RefusalReason::ToolPairing,
+        ));
+
+        // Assert
+        assert_eq!(predicted.status, Some(expected), "{earlier:?}");
+        assert!(!predicted.is_candidate, "{earlier:?}");
+        assert_eq!(status_of(chain.into_error()), Some(expected), "{earlier:?}");
+    }
+}
+
+fn provider_refusal(provider: &str) -> Error {
+    Error::normalize_request(
+        provider,
+        "unrepresentable part",
+        RefusalReason::Unrepresentable,
+    )
+}
+
+fn cloak_refusal(provider: &str) -> Error {
+    Error::LocalRefusal {
+        provider: provider.into(),
+        detail: "system prompt cannot be relocated".into(),
+        reason: RefusalReason::CloakRelocation,
+    }
+}
+
+/// Which recorded error an exhausted walk returned: an upstream status, or
+/// the provider that refused before dialing.
+fn identity(err: &Error) -> String {
+    match err {
+        Error::Upstream { status, .. } => format!("upstream {status}"),
+        Error::NormalizeRequest(provider, ..) | Error::LocalRefusal { provider, .. } => {
+            format!("refusal {provider}")
+        }
+        other => panic!("unexpected returned error {other:?}"),
+    }
+}
+
+/// One recorded failure: an upstream answer with its class, or a refusal
+/// classified the way the walk classifies it.
+enum Step {
+    Dialed(u16, FailureClass),
+    Refused(fn(&str) -> Error, &'static str),
+}
+
+impl Step {
+    fn error(&self) -> (Error, FailureClass) {
+        match self {
+            Self::Dialed(status, class) => (upstream(*status), class.clone()),
+            Self::Refused(make, provider) => {
+                let err = make(provider);
+                let class = routectl_core::failure_class::classify(&err, None).class;
+                (err, class)
+            }
+        }
+    }
+}
+
+/// Mutation check: rank a refusal with the failures of a dialed target -> red
+/// ("dialed 503 then refusal").
+#[test]
+fn a_pre_dial_refusal_ranks_below_every_dialed_error_and_the_prediction_agrees() {
+    let rows: [(&str, Vec<Step>, &str); 7] = [
+        (
+            "dialed 400 then refusal",
+            vec![
+                Step::Dialed(400, FailureClass::BadRequest),
+                Step::Refused(provider_refusal, "b"),
+            ],
+            "upstream 400",
+        ),
+        (
+            "dialed 400 then cloak refusal",
+            vec![
+                Step::Dialed(400, FailureClass::BadRequest),
+                Step::Refused(cloak_refusal, "b"),
+            ],
+            "upstream 400",
+        ),
+        (
+            "refusal then dialed 503",
+            vec![
+                Step::Refused(provider_refusal, "a"),
+                Step::Dialed(503, FailureClass::ServerError),
+            ],
+            "upstream 503",
+        ),
+        (
+            "dialed 503 then refusal",
+            vec![
+                Step::Dialed(503, FailureClass::ServerError),
+                Step::Refused(provider_refusal, "b"),
+            ],
+            "upstream 503",
+        ),
+        (
+            "refusal then refusal",
+            vec![
+                Step::Refused(provider_refusal, "a"),
+                Step::Refused(cloak_refusal, "b"),
+            ],
+            "refusal b",
+        ),
+        (
+            "content policy then refusal then outage",
+            vec![
+                Step::Dialed(451, FailureClass::ContentPolicy),
+                Step::Refused(provider_refusal, "b"),
+                Step::Dialed(500, FailureClass::ServerError),
+            ],
+            "upstream 451",
+        ),
+        (
+            "context window then cloak refusal",
+            vec![
+                Step::Dialed(413, FailureClass::ContextWindow),
+                Step::Refused(cloak_refusal, "b"),
+            ],
+            "upstream 413",
+        ),
+    ];
+    let mut mismatches = Vec::new();
+    for (name, steps, expected) in rows {
+        let mut chain = ChainError::default();
+        let mut predicted = None;
+        for step in &steps {
+            let (err, class) = step.error();
+            let returned = chain.returned_after(&err, &class);
+            predicted = Some((returned.is_candidate, returned.status, identity(&err)));
+            chain.record(err, &class);
+        }
+
+        let returned = chain.into_error().expect("the walk recorded an error");
+
+        let returned = identity(&returned);
+        if returned != expected {
+            mismatches.push(format!("{name}: returned {returned}"));
+        }
+        let (is_candidate, status, last) = predicted.expect("at least one step");
+        if (is_candidate, status) != (last == returned, upstream_status(&returned)) {
+            mismatches.push(format!(
+                "{name}: predicted candidate={is_candidate} status={status:?}"
+            ));
+        }
+    }
+    assert_eq!(mismatches, Vec::<String>::new());
+}
+
+/// The upstream status an [`identity`] names, if it names one.
+fn upstream_status(identity: &str) -> Option<u16> {
+    identity
+        .strip_prefix("upstream ")
+        .map(|status| status.parse().expect("a status"))
+}
+
+#[test]
+fn a_gate_refusal_never_displaces_a_pre_dial_refusal() {
+    let mut chain = ChainError::default();
+    let err = provider_refusal("a");
+    let class = routectl_core::failure_class::classify(&err, None).class;
+    chain.record(err, &class);
+
+    chain.merge_refusal(refusal());
+
+    assert_eq!(
+        identity(&chain.into_error().expect("recorded")),
+        "refusal a"
+    );
+}
+
+#[test]
+fn a_held_error_outlives_a_pre_dial_refusal_on_the_re_dispatch_and_ranks_with_earlier_ones() {
+    let rows = [
+        ("nothing earlier", None, 401),
+        (
+            "an earlier outage",
+            Some((503, FailureClass::ServerError)),
+            401,
+        ),
+        (
+            "an earlier context window",
+            Some((413, FailureClass::ContextWindow)),
+            413,
+        ),
+    ];
+    for (name, earlier, expected) in rows {
+        let mut chain = ChainError::default();
+        if let Some((status, class)) = earlier {
+            chain.record(upstream(status), &class);
+        }
+        chain.hold_recovered(upstream(401), &FailureClass::Auth);
+        let err = provider_refusal("a");
+        let class = routectl_core::failure_class::classify(&err, None).class;
+
+        let predicted = chain.returned_after(&err, &class);
+        chain.record(err, &class);
+
+        assert_eq!(
+            (predicted.status, predicted.is_candidate),
+            (Some(expected), false),
+            "{name}"
+        );
+        assert_eq!(status_of(chain.into_error()), Some(expected), "{name}");
+    }
+}
+
+/// Mutation check: rank a refusal by its class again -> red (the later
+/// refusal ties the settled 400 and wins).
+#[test]
+fn a_settled_held_request_fault_outranks_a_later_pre_dial_refusal() {
+    let mut chain = ChainError::default();
+    chain.hold_recovered(upstream(400), &FailureClass::BadRequest);
+    chain.merge_refusal(refusal());
+    chain.settle();
+    let err = provider_refusal("b");
+    let class = routectl_core::failure_class::classify(&err, None).class;
+
+    chain.record(err, &class);
+
+    assert_eq!(
+        identity(&chain.into_error().expect("recorded")),
+        "upstream 400"
     );
 }

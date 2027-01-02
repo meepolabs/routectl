@@ -936,6 +936,7 @@ fn dispatch_on_an_empty_pool_refuses_credential_unusable_never_unknown_alias() {
             Error::LocallyUnavailable {
                 reason: routectl_core::EligibilityReason::CredentialUnusable,
                 retry_after: None,
+                ..
             }
         ),
         "an empty pool is the local credential_unusable refusal with no wait: {err:?}"

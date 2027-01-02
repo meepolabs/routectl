@@ -376,6 +376,12 @@ async fn spawn_daemon_full(
     let (observer_tx, observer_rx) = tokio::sync::oneshot::channel();
     let (usage_tx, usage_rx) = tokio::sync::oneshot::channel();
     let (confirm_tx, confirm_rx) = tokio::sync::oneshot::channel();
+    // A store of its own: the default one follows the process-wide config home,
+    // which other tests move, and a login that comes or goes there makes the
+    // daemon replace the injected router.
+    let store = crate::server::CompositeStore::open_at(dir.path().join("credentials.json"))
+        .await
+        .expect("open the store");
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind loopback");
@@ -393,7 +399,10 @@ async fn spawn_daemon_full(
                 confirmation_observer: Some(confirm_tx),
                 status_hooks,
                 shutdown: None,
-                credentials_path: None,
+                managed_store: Some(store),
+                before_watch: None,
+                problems: None,
+                must_drain_usage: false,
             },
         )
         .await
@@ -436,16 +445,94 @@ fn body_with_field() -> Value {
     })
 }
 
-/// POST one inference request at the daemon.
+/// POST one inference request at the daemon and read its reply to the end.
 async fn post_inference(daemon: &Daemon, body: &Value) -> reqwest::StatusCode {
     daemon.assert_alive();
-    reqwest::Client::new()
+    let response = reqwest::Client::new()
         .post(format!("{}/v1/messages", daemon.base_url))
         .json(body)
         .send()
         .await
-        .expect("the daemon answers")
-        .status()
+        .expect("the daemon answers");
+    let status = response.status();
+    response.bytes().await.expect("the reply completes");
+    status
+}
+
+/// The turns of [`with_conversation`]: a completed tool call between two user
+/// texts, so a lost, reordered or altered turn shows on the wire.
+fn conversation_turns() -> Value {
+    json!([
+        {"role": "user", "content": [{"type": "text", "text": "look it up"}]},
+        {"role": "assistant", "content": [
+            {"type": "text", "text": "looking"},
+            {"type": "tool_use", "id": "toolu_A", "name": "lookup", "input": {"q": "first"}},
+        ]},
+        {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "toolu_A", "content": "found"},
+            {"type": "text", "text": "and again"},
+        ]},
+    ])
+}
+
+/// The Messages body `params` with a system prompt, a tool and
+/// [`conversation_turns`].
+fn with_conversation(mut params: Value) -> Value {
+    params["system"] = json!([{"type": "text", "text": "be brief"}]);
+    params["tools"] = json!([{
+        "name": "lookup",
+        "description": "finds a record",
+        "input_schema": {"type": "object", "properties": {"q": {"type": "string"}}},
+    }]);
+    params["messages"] = conversation_turns();
+    params
+}
+
+/// A Messages success, streamed when `request` asks for a stream.
+fn messages_reply(request: &wiremock::Request) -> wiremock::ResponseTemplate {
+    let body: Value = serde_json::from_slice(&request.body).expect("request body is JSON");
+    let usage = json!({"input_tokens": 3, "output_tokens": 1});
+    let reply = |content: Value, stop_reason: Value| {
+        json!({
+            "id": "msg_1", "type": "message", "role": "assistant", "model": "claude-sonnet-4-5",
+            "content": content, "stop_reason": stop_reason, "usage": usage,
+        })
+    };
+    if body["stream"] != json!(true) {
+        return wiremock::ResponseTemplate::new(200).set_body_json(reply(
+            json!([{"type": "text", "text": "ok"}]),
+            json!("end_turn"),
+        ));
+    }
+    let events: String = [
+        json!({"type": "message_start", "message": reply(json!([]), Value::Null)}),
+        json!({"type": "content_block_start", "index": 0,
+               "content_block": {"type": "text", "text": ""}}),
+        json!({"type": "content_block_delta", "index": 0,
+               "delta": {"type": "text_delta", "text": "ok"}}),
+        json!({"type": "content_block_stop", "index": 0}),
+        json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"},
+               "usage": {"output_tokens": 1}}),
+        json!({"type": "message_stop"}),
+    ]
+    .iter()
+    .map(|event| {
+        let name = event["type"].as_str().expect("event type");
+        format!("event: {name}\ndata: {event}\n\n")
+    })
+    .collect();
+    wiremock::ResponseTemplate::new(200).set_body_raw(events, "text/event-stream")
+}
+
+/// Every body the upstream received, in order.
+async fn wire_bodies(upstream: &wiremock::MockServer) -> Vec<Value> {
+    upstream
+        .received_requests()
+        .await
+        .expect("request recording is on")
+        .iter()
+        .map(|request| serde_json::from_slice(&request.body).expect("request body is JSON"))
+        .collect()
 }
 
 /// GET a status path and return its parsed body.
@@ -493,3 +580,4 @@ include!("preflight_daemon_chain_tests.rs");
 include!("preflight_daemon_effort_tests.rs");
 include!("preflight_daemon_mantle_tests.rs");
 include!("preflight_daemon_thinking_haiku_tests.rs");
+include!("preflight_daemon_one_call_tests.rs");

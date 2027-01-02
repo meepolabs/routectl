@@ -492,7 +492,7 @@ fn a_build_marks_placeholders_quietly_and_boot_announces_each_once() {
         let events = capture_events(|| router = Some(self::router(&["seat-a", "seat-b"])));
         (router.expect("built"), events)
     };
-    let announced = capture_events(|| router.log_placeholder_seats());
+    let announced = capture_events(|| router.log_unusable_seats());
 
     // Assert
     assert!(

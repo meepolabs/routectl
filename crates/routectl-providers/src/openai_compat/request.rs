@@ -29,11 +29,13 @@ use routectl_core::{
 use super::HistoryReasoning;
 use super::dialect::ReasoningDialect;
 use super::dialects::HistoryReplay;
-use super::dialects::util::strip_history_reasoning;
+use super::dialects::util::{strip_history_reasoning, strip_plain_history_reasoning};
+use crate::allowed_tools::{ListConversion, convert_list};
 use crate::managed_keys::{
     ClientExtras, Dialect, ForeignDialectExtraTally, MatchingIngress, client_extras_for,
     declare_foreign_keys, is_managed_key, withhold_carried_members,
 };
+use crate::parallel_tools;
 use crate::translation_drop_metrics::ClientFingerprintStripTally;
 
 /// `source` value passed to [`merge_extras`] for operator-config-supplied
@@ -111,6 +113,7 @@ pub(super) fn normalize_for_upstream(
     payload_extras: Option<&Value>,
     upstream: Upstream,
 ) -> Result<Value> {
+    let req = &*crate::history_refusal::refusal_parts_as_text(req);
     let _observation = crate::translation_drop_metrics::ObservationScope::enter(req);
     // The one point every openai-compat egress request passes exactly
     // once, on both the Ok and the Err arm: it precedes the first
@@ -123,6 +126,15 @@ pub(super) fn normalize_for_upstream(
     crate::translation_drop_metrics::record_translation_lane_seen(super::LANE);
     count_unmodeled_thinking_type(req);
     count_reasoning_value_conflict(req);
+    let egress = match upstream {
+        Upstream::Aws => EgressKind::OpenaiCompatMantle,
+        Upstream::OutsideAws => EgressKind::OpenaiCompat,
+    };
+    let listed = convert_list(egress, &req.model, req);
+    if let Some(listed) = &listed {
+        count_allowed_list(id, listed);
+    }
+    let req = listed.as_ref().map_or(req, |listed| &listed.request);
 
     // The system projection is infallible and runs first, so its tally is
     // flushed before any `?` below: a request that withheld the fingerprint
@@ -140,6 +152,12 @@ pub(super) fn normalize_for_upstream(
     // later fallible step, so a request that dropped a field and then
     // failed translation still counts.
     check_dropped_anthropic_fields(id, req).flush();
+
+    // A request written for this wire keeps its image parts as the client
+    // wrote them.
+    if !super::carriers::emits_carriers(req) {
+        crate::tool_result_blocks::refuse_images_by_file_id(id, &req.messages)?;
+    }
 
     let mut body = serde_json::to_value(req)
         .map_err(|e| Error::Internal(format!("provider `{id}`: serialize request: {e}")))?;
@@ -213,6 +231,10 @@ pub(super) fn normalize_for_upstream(
     // `reasoning_content` (deepseek/vllm) or keep as typed details
     // (openrouter). Running history_reasoning before wire_lift would
     // make both modes blind to anything cc echoed as content blocks.
+    let keeps_back_plain = history_reasoning == HistoryReasoning::Auto
+        && dialect.keeps_back_plain_reasoning(req.routectl_internal.provenance);
+    let strips_reasoning = resolved_strip || keeps_back_plain;
+    let assistant_turns = super::wire_lift::assistant_turns(obj, strips_reasoning);
     super::wire_lift::lift_all(id, obj, req)?;
 
     let wire_messages = obj
@@ -223,9 +245,13 @@ pub(super) fn normalize_for_upstream(
     if resolved_strip {
         strip_history_reasoning(id, obj, &replay)?;
     } else {
+        if keeps_back_plain {
+            strip_plain_history_reasoning(id, obj, &replay)?;
+        }
         dyn_dialect.preserve_history_reasoning(id, obj, &replay)?;
     }
     count_history_reasoning_strip(&replay);
+    super::wire_lift::remove_emptied_turns(obj, req, &assistant_turns, &replay.moved());
 
     // payload_extras (provider-level) then req.provider_extras
     // (canonical, post-dispatch merge of provider + model). Both
@@ -241,11 +267,57 @@ pub(super) fn normalize_for_upstream(
         merge_extras(id, obj, extras, PROVIDER_EXTRAS_SOURCE, &mut withheld, tap);
     }
     withheld.flush();
+    write_parallel_choice(req, obj, payload_extras);
     declare_stripped_keys(tap, obj, &stripped);
     declare_effort_withheld(tap, obj, req);
     drop_credential_bearing_fields(id, obj, tap);
+    crate::withheld_capability::report_withheld(
+        req,
+        crate::withheld_capability::ShippedControls::chat_completions(&body),
+    );
 
     Ok(body)
+}
+
+/// Declare the client's list of allowed tools rewritten or removed, and count
+/// it once when the choice sent in its place says less.
+/// TRANSLATION-DROP: lane=openai-compat class=tool_choice_shape_unrepresentable test=a_list_that_demands_nothing_or_allows_nothing_that_is_sent_is_counted_once
+fn count_allowed_list(provider_id: &str, listed: &ListConversion) {
+    let is_lossy = listed.account(EditSite::DialectFieldStrip);
+    if is_lossy {
+        crate::translation_drop_metrics::record_translation_drop(
+            super::LANE,
+            "tool_choice_shape_unrepresentable",
+        );
+        tracing::debug!(
+            provider = %provider_id,
+            "openai-compat egress: dropping a list of allowed tools; this format has none",
+        );
+    }
+}
+
+/// Write `parallel_tool_calls: false` when the client asked for one tool call
+/// at a time and the body leaves it several. Runs after the extras merge, so
+/// a Chat client's own field is already there; a value from `config_extras`,
+/// the operator's, stands. Several calls allowed is this wire's default and adds
+/// nothing. The router reads the same rule
+/// ([`parallel_tools::chat_carries_parallel_choice`]).
+fn write_parallel_choice(
+    req: &ChatRequest,
+    obj: &mut serde_json::Map<String, Value>,
+    config_extras: Option<&Value>,
+) {
+    let key = parallel_tools::PARALLEL_TOOL_CALLS_KEY;
+    let operator_set = config_extras.is_some_and(|extras| extras.get(key).is_some());
+    if !operator_set && parallel_tools::chat_states_one_call(req) {
+        obj.insert(key.to_owned(), Value::Bool(false));
+        if let Some(kind) = parallel_tools::written_edit(req, false) {
+            let tap = crate::wire_declare::tap(req);
+            declare_member(tap, EditSite::ParallelToolCallsProjection, key, kind);
+        }
+    } else if !obj.contains_key(key) {
+        parallel_tools::declare_choice_removed(req, None);
+    }
 }
 
 /// Body fields never sent to an openai-compat host, whichever writer put
@@ -616,7 +688,7 @@ fn select_client_extras<'a>(
     req: &'a ChatRequest,
     fingerprint: &mut ClientFingerprintStripTally,
 ) -> ClientExtras<'a> {
-    let client_extras = client_extras_for(
+    let mut client_extras = client_extras_for(
         req,
         Dialect::OpenAiCompat,
         // The Mantle lane shares this assembly and sends the same wire
@@ -624,6 +696,7 @@ fn select_client_extras<'a>(
         MatchingIngress::SameDialect(EgressKind::OpenaiCompat),
         &TRANSLATED_EXTRAS_KEYS,
     );
+    parallel_tools::claim_foreign_key(req, &mut client_extras.foreign_keys);
     let (metadata, foreign): (Vec<&str>, Vec<&str>) = client_extras
         .foreign_keys
         .iter()
@@ -642,11 +715,14 @@ fn select_client_extras<'a>(
     }
     // A key or carried member another dialect's client sent is spelled for
     // that dialect's upstream; strict hosts answer `Unsupported parameter`,
-    // and routectl does not guess a Chat equivalent. One count per request,
-    // whichever of the two it withheld.
+    // and routectl does not guess a Chat equivalent. A tool member the Chat
+    // function shape has no slot for is left out whoever sent it. One count
+    // per request, whichever of these it withheld.
     let mut withheld = ForeignDialectExtraTally::default();
     withheld.record(&foreign);
     withhold_carried_members(req, EgressKind::OpenaiCompat, &mut withheld);
+    // TRANSLATION-DROP: lane=openai-compat class=foreign_dialect_extra test=a_named_tools_member_with_no_chat_slot_is_left_out_declared_and_counted_once
+    super::carriers::withhold_unsent_tool_members(req, &mut withheld);
     // TRANSLATION-DROP: lane=openai-compat class=foreign_dialect_extra test=foreign_dialect_extras_are_absent_from_the_openai_compat_wire_and_counted_once
     if withheld.dropped() {
         crate::translation_drop_metrics::record_translation_drop(
@@ -656,7 +732,7 @@ fn select_client_extras<'a>(
         debug!(
             provider = id,
             keys = %withheld.keys_for_log(),
-            "openai-compat egress: client extras from another ingress dialect dropped",
+            "openai-compat egress: client extras this wire has no slot for dropped",
         );
     }
     client_extras
@@ -753,8 +829,8 @@ pub(super) fn force_stream_include_usage(
 const INCLUDE_USAGE_POINTER: &str = "/stream_options/include_usage";
 
 /// The canonical effort reaches this wire only as a dialect's flat
-/// `reasoning_effort`. When the finished body carries none (a dialect with
-/// no effort field, reasoning disabled, or `effort: "none"`), declare the
+/// `reasoning_effort`. When the finished body carries none (a dialect
+/// with no effort field, or one that turns reasoning off in another way), declare the
 /// field a Chat client spells it as removed.
 fn declare_effort_withheld(
     tap: Option<&WireTap>,
@@ -762,14 +838,40 @@ fn declare_effort_withheld(
     req: &ChatRequest,
 ) {
     let carried = req.reasoning.as_ref().is_some_and(|r| r.effort.is_some());
-    if carried && !obj.contains_key("reasoning_effort") {
+    if carried && !obj.contains_key(REASONING_EFFORT_KEY) {
         declare_member(
             tap,
             EditSite::DialectFieldStrip,
-            "reasoning_effort",
+            REASONING_EFFORT_KEY,
             EditKind::Remove,
         );
     }
+}
+
+/// The key the effort travels under on this wire.
+const REASONING_EFFORT_KEY: &str = "reasoning_effort";
+
+/// The level the Chat body for `req` carries as `reasoning_effort`: the extras
+/// value merged last when the request holds one that reaches this wire, else
+/// what its dialect writes. An extras value that is not a string is no level.
+///
+/// Reads a request whose operator extras are already merged in; a separate
+/// `payload_extras` argument to the body writer is not seen.
+pub fn emitted_effort(req: &ChatRequest) -> Option<std::borrow::Cow<'_, str>> {
+    fn held(extras: Option<&Value>) -> Option<&Value> {
+        extras?.get(REASONING_EFFORT_KEY)
+    }
+    let internal = &req.routectl_internal;
+    let merged = held(req.provider_extras.as_ref());
+    let is_sent = super::carriers::emits_carriers(req)
+        || held(internal.operator_payload_extras.as_deref()) == merged;
+    if let Some(merged) = merged.filter(|_| is_sent) {
+        return merged.as_str().map(std::borrow::Cow::Borrowed);
+    }
+    let dialect = internal
+        .reasoning_dialect
+        .map_or_else(ReasoningDialect::default, ReasoningDialect::from);
+    dialect.as_dyn().emitted_effort(req)
 }
 
 /// Declare an edit at top-level member `key`, when a tap is listening and
@@ -832,17 +934,20 @@ fn check_dropped_anthropic_fields(id: &str, req: &ChatRequest) -> CanonicalField
         }
     }
     if let Some(tools) = &req.tools {
-        // A `ToolDef::Other` is dropped, warned and counted by
-        // wire_lift::tools::lift; no second warn here.
-        for t in tools {
-            if let ToolDef::Custom(c) = t
-                && c.cache_control.is_some()
-            {
+        // A `ToolDef::Other` this wire has no shape for is dropped, warned and
+        // counted by wire_lift::tools::lift; no second warn here.
+        for (index, t) in tools.iter().enumerate() {
+            if super::wire_lift::removes_cache_marker(req, t) {
                 // TRANSLATION-DROP: lane=openai-compat class=cache_control_unsupported test=a_tool_cache_control_is_absent_from_the_openai_compat_wire_and_counted
                 tally.cache_control = true;
+                let (name, tool_index) = match t {
+                    ToolDef::Custom(c) => (Some(sanitize_for_log(&c.name)), None),
+                    ToolDef::Other(_) => (None, Some(index)),
+                };
                 debug!(
                     provider = id,
-                    tool = %sanitize_for_log(&c.name),
+                    tool = name.map(tracing::field::display),
+                    tool_index,
                     "openai-compat egress: tool cache_control dropped (Anthropic-only)",
                 );
             }

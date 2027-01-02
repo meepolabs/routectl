@@ -5,6 +5,25 @@
 // there stay in scope. All imports come from the host `query_tests.rs` (its
 // `use super::*`); do not add `use` lines here.
 
+/// Two sources' entries for a drift-test metric set.
+fn wire_sources(
+    offset: i64,
+    configured: Option<f64>,
+    login: Option<f64>,
+) -> std::collections::BTreeMap<CredentialSource, SourceUsage> {
+    let entry = |requests, estimated_cost_usd| SourceUsage {
+        requests,
+        estimated_cost_usd,
+    };
+    std::collections::BTreeMap::from([
+        (
+            CredentialSource::ConfiguredCredential,
+            entry(80 + offset, configured),
+        ),
+        (CredentialSource::ManagedLogin, entry(20 + offset, login)),
+    ])
+}
+
 /// The DRIFT TEST. A fully-populated response is serialized and compared to
 /// exact JSON, so every metric name, every `cost_status` token, and the
 /// envelope shape are pinned: renaming or dropping any of them fails here.
@@ -36,6 +55,7 @@ fn wire_shape_pins_every_metric_token() {
             client_disconnect_total: 1 + offset,
             client_disconnect_pre_dispatch: offset,
             cancelled_total: 3 + offset,
+            not_sent_total: 8 + offset,
             fallback_served: 5 + offset,
             errors_by_class: std::collections::BTreeMap::from([
                 ("http-5xx".to_string(), 5 + offset),
@@ -74,6 +94,7 @@ fn wire_shape_pins_every_metric_token() {
                 Vec::new()
             },
             cache_write_unknown_tokens: 25 + offset,
+            credential_sources: wire_sources(offset, cost, equivalent),
         }
     }
 
@@ -112,9 +133,9 @@ fn wire_shape_pins_every_metric_token() {
         ),
     );
 
-    // Built in parts: one literal for the whole envelope exceeds the
-    // `json!` macro recursion limit.
-    let group_metrics = serde_json::json!({
+    // Built in parts: one literal for the whole envelope, or for every metric
+    // of one set, exceeds the `json!` macro recursion limit.
+    let mut group_metrics = serde_json::json!({
         "requests": 100,
         "ok": 90,
         "errors": 9,
@@ -157,6 +178,11 @@ fn wire_shape_pins_every_metric_token() {
         "missing_prices": [],
         "cache_write_unknown_tokens": 25,
     });
+    group_metrics["not_sent_total"] = serde_json::json!(8);
+    group_metrics["credential_sources"] = serde_json::json!({
+        "managed_login": {"requests": 20, "estimated_cost_usd": null},
+        "configured_credential": {"requests": 80, "estimated_cost_usd": 1.25},
+    });
     let missing_30m = serde_json::json!([
         {
             "model": "sonnet",
@@ -164,7 +190,7 @@ fn wire_shape_pins_every_metric_token() {
             "config_key": "models.sonnet.pricing.cache_write_per_mtok.30m"
         }
     ]);
-    let totals = serde_json::json!({
+    let mut totals = serde_json::json!({
         "requests": 101,
         "ok": 91,
         "errors": 10,
@@ -207,8 +233,13 @@ fn wire_shape_pins_every_metric_token() {
         "missing_prices": missing_30m,
         "cache_write_unknown_tokens": 26,
     });
+    totals["not_sent_total"] = serde_json::json!(9);
+    totals["credential_sources"] = serde_json::json!({
+        "managed_login": {"requests": 21, "estimated_cost_usd": 3.5},
+        "configured_credential": {"requests": 81, "estimated_cost_usd": 1.25},
+    });
     let expected = serde_json::json!({
-        "schema_version": 6,
+        "schema_version": 10,
         "as_of": "2026-08-02T00:00:00Z",
         "unavailable": null,
         "data": {
@@ -259,6 +290,7 @@ fn bucketed_wire_shape_pins_the_series_tokens() {
             client_disconnect_total: 2 + offset,
             client_disconnect_pre_dispatch: offset,
             cancelled_total: 4 + offset,
+            not_sent_total: 7 + offset,
             fallback_served: 3 + offset,
             errors_by_class: std::collections::BTreeMap::from([
                 ("timeout".to_string(), 6 + offset),
@@ -297,6 +329,7 @@ fn bucketed_wire_shape_pins_the_series_tokens() {
                 Vec::new()
             },
             cache_write_unknown_tokens: 25 + offset,
+            credential_sources: wire_sources(offset, cost, equivalent),
         }
     }
 
@@ -353,7 +386,7 @@ fn bucketed_wire_shape_pins_the_series_tokens() {
         ),
     );
 
-    let first_bucket_metrics = serde_json::json!({
+    let mut first_bucket_metrics = serde_json::json!({
         "requests": 42,
         "ok": 33,
         "errors": 10,
@@ -396,11 +429,16 @@ fn bucketed_wire_shape_pins_the_series_tokens() {
         "missing_prices": [],
         "cache_write_unknown_tokens": 27,
     });
+    first_bucket_metrics["not_sent_total"] = serde_json::json!(9);
+    first_bucket_metrics["credential_sources"] = serde_json::json!({
+        "managed_login": {"requests": 22, "estimated_cost_usd": null},
+        "configured_credential": {"requests": 82, "estimated_cost_usd": 0.75},
+    });
     let first_bucket = serde_json::json!({
         "start_ms": 1000000,
         "metrics": first_bucket_metrics,
     });
-    let empty_bucket_metrics = serde_json::json!({
+    let mut empty_bucket_metrics = serde_json::json!({
         "requests": 0,
         "ok": 0,
         "errors": 0,
@@ -443,12 +481,14 @@ fn bucketed_wire_shape_pins_the_series_tokens() {
         "missing_prices": [],
         "cache_write_unknown_tokens": 0,
     });
+    empty_bucket_metrics["not_sent_total"] = serde_json::json!(0);
+    empty_bucket_metrics["credential_sources"] = serde_json::json!({});
     let empty_bucket = serde_json::json!({
         "start_ms": 4600000,
         "metrics": empty_bucket_metrics,
     });
 
-    let group_metrics = serde_json::json!({
+    let mut group_metrics = serde_json::json!({
         "requests": 40,
         "ok": 31,
         "errors": 8,
@@ -491,6 +531,11 @@ fn bucketed_wire_shape_pins_the_series_tokens() {
         "missing_prices": [],
         "cache_write_unknown_tokens": 25,
     });
+    group_metrics["not_sent_total"] = serde_json::json!(7);
+    group_metrics["credential_sources"] = serde_json::json!({
+        "managed_login": {"requests": 20, "estimated_cost_usd": null},
+        "configured_credential": {"requests": 80, "estimated_cost_usd": 2.5},
+    });
     let missing_30m = serde_json::json!([
         {
             "model": "sonnet",
@@ -498,7 +543,7 @@ fn bucketed_wire_shape_pins_the_series_tokens() {
             "config_key": "models.sonnet.pricing.cache_write_per_mtok.30m"
         }
     ]);
-    let totals = serde_json::json!({
+    let mut totals = serde_json::json!({
         "requests": 41,
         "ok": 32,
         "errors": 9,
@@ -541,8 +586,13 @@ fn bucketed_wire_shape_pins_the_series_tokens() {
         "missing_prices": missing_30m,
         "cache_write_unknown_tokens": 26,
     });
+    totals["not_sent_total"] = serde_json::json!(8);
+    totals["credential_sources"] = serde_json::json!({
+        "managed_login": {"requests": 21, "estimated_cost_usd": 4.25},
+        "configured_credential": {"requests": 81, "estimated_cost_usd": 2.5},
+    });
     let expected = serde_json::json!({
-        "schema_version": 6,
+        "schema_version": 10,
         "as_of": "2026-08-02T00:00:00Z",
         "unavailable": null,
         "data": {
@@ -698,9 +748,9 @@ fn seed_keyed_ledger(path: &Path, ts: i64, rows: &[KeyedRow<'_>]) {
                  requested_model, alias, model, provider, upstream, provider_kind, \
                  stream, outcome, latency_ms, tool_count, msg_count, attempt_count, \
                  fallback_count, input_tokens, output_tokens, reasoning_tokens, \
-                 cache_write_tokens, cache_write_lifetimes) \
+                 cache_write_tokens, cache_write_lifetimes, operation) \
                  VALUES (?1, ?1, ?2, 'anthropic', ?3, 'al', ?3, ?4, ?5, ?6, 0, 'ok', 10, \
-                 0, 0, 1, 0, 1000, 1000, ?7, ?8, ?9)",
+                 0, 0, 1, 0, 1000, 1000, ?7, ?8, ?9, 'inference')",
                 rusqlite::params![
                     ts,
                     id,
@@ -776,7 +826,7 @@ async fn missing_prices_carry_their_config_key_on_groups_totals_and_buckets() {
 
     // Assert
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(json["schema_version"], 6, "{json}");
+    assert_eq!(json["schema_version"], 10, "{json}");
     let key_30m = Value::from("models.lifetime-model.pricing.cache_write_per_mtok.30m");
     let entry =
         |model: &str, dimension: &str, key: Value| (model.to_string(), dimension.to_string(), key);

@@ -57,6 +57,7 @@ use serde_json::Value;
 
 use routectl_core::capability::{COMPUTER_USE, REASONING_REPLAY, STRUCTURED_OUTPUT, WEB_SEARCH};
 use routectl_core::error::Error;
+use routectl_core::tool_def::{AllowedTools, freeform_tool_name};
 use routectl_core::{ChatRequest, ContentPart, MessageContent, RefusalReason, Role, ToolDef};
 use routectl_providers::anthropic_api::CONTEXT_MANAGEMENT_BETA;
 
@@ -64,7 +65,7 @@ use crate::beta_capability::capability_key_is_beta;
 use crate::feature_keys::{TOOL_CHANGES, is_tool_change_block, strip_date_suffix};
 
 /// Feature key for the Anthropic `advisor` server tool.
-const ADVISOR: &str = "advisor";
+pub const ADVISOR: &str = "advisor";
 /// Feature key for the Anthropic context-management beta.
 pub const CONTEXT_MANAGEMENT: &str = "context_management";
 
@@ -396,8 +397,9 @@ fn apply_plan(req: &mut ChatRequest, plan: &StripPlan) {
             tools.retain(|tool| !tool_matches_type(tool, tool_type));
         }
         // Normalize an emptied list back to None so egress serialization
-        // never emits `tools: []` (skip_serializing_if only skips None),
-        // which Anthropic / Bedrock Invoke reject with a 400. Done outside
+        // never emits `tools: []` (skip_serializing_if only skips None).
+        // The Anthropic API answers a request with an empty list; what
+        // Bedrock Invoke does with one is unmeasured. Done outside
         // the as_mut borrow and only when this plan touched the tools
         // surface, so a beta/body-only strip never disturbs (or fails to
         // snapshot) an untouched tools field.
@@ -479,13 +481,15 @@ fn validate_post_strip(req: &ChatRequest, stripped_tools: bool) -> Result<(), Er
 
 /// True when `tool_choice` requires the model to call some tool, across
 /// both dialects: Anthropic `{"type":"any"}` / `{"type":"tool"}` and
-/// OpenAI `"required"` (string) / `{"type":"function"}`. Auto / none /
-/// absent do not mandate a tool.
-fn tool_choice_is_mandatory(tool_choice: Option<&Value>) -> bool {
+/// OpenAI `"required"` (string) / `{"type":"function"}` / a list of allowed
+/// tools that demands a call. Auto / none / absent do not mandate a tool.
+pub fn tool_choice_is_mandatory(tool_choice: Option<&Value>) -> bool {
     let Some(choice) = tool_choice else {
         return false;
     };
-    if choice.as_str() == Some("required") {
+    if choice.as_str() == Some("required")
+        || AllowedTools::of(choice).is_some_and(|list| list.is_required())
+    {
         return true;
     }
     matches!(
@@ -557,7 +561,9 @@ fn tools_contains_name(req: &ChatRequest, name: &str) -> bool {
 fn tool_name(tool: &ToolDef) -> Option<&str> {
     match tool {
         ToolDef::Custom(c) => Some(c.name.as_str()),
-        ToolDef::Other(v) => v.get("name").and_then(Value::as_str),
+        ToolDef::Other(v) => {
+            freeform_tool_name(v).or_else(|| v.get("name").and_then(Value::as_str))
+        }
     }
 }
 
@@ -1010,23 +1016,34 @@ mod tests {
 
     #[test]
     fn forced_tool_choice_survives_when_forced_tool_kept() {
-        // Arrange -- strip advisor while tool_choice forces a DIFFERENT,
-        // surviving tool; no hazard.
-        let mut req = ChatRequest {
-            tools: Some(vec![
-                other_tool(json!({"type": "advisor", "name": "advisor"})),
-                other_tool(json!({"type": "web_search_20250305", "name": "search"})),
-            ]),
-            tool_choice: Some(json!({"type": "tool", "name": "search"})),
-            ..Default::default()
-        };
+        for (kept, choice) in [
+            (
+                json!({"type": "web_search_20250305", "name": "search"}),
+                json!({"type": "tool", "name": "search"}),
+            ),
+            (
+                json!({"type": "custom", "custom": {"name": "free"}}),
+                json!({"type": "function", "function": {"name": "free"}}),
+            ),
+        ] {
+            // Arrange -- strip advisor while tool_choice forces a DIFFERENT,
+            // surviving tool; no hazard.
+            let mut req = ChatRequest {
+                tools: Some(vec![
+                    other_tool(json!({"type": "advisor", "name": "advisor"})),
+                    other_tool(kept.clone()),
+                ]),
+                tool_choice: Some(choice),
+                ..Default::default()
+            };
 
-        // Act
-        let outcome = StripInterceptor.apply(&mut req, &ctx(&["advisor"]));
+            // Act
+            let outcome = StripInterceptor.apply(&mut req, &ctx(&["advisor"]));
 
-        // Assert
-        assert!(matches!(outcome, Outcome::Stripped));
-        assert_eq!(req.tools.as_ref().unwrap().len(), 1);
+            // Assert
+            assert!(matches!(outcome, Outcome::Stripped), "{kept}");
+            assert_eq!(req.tools.as_ref().unwrap().len(), 1, "{kept}");
+        }
     }
 
     #[test]
@@ -1175,12 +1192,13 @@ mod tests {
     }
 
     #[test]
-    fn tool_choice_is_mandatory_recognizes_all_four_shapes() {
+    fn tool_choice_is_mandatory_recognizes_every_demanding_shape() {
         for choice in [
             json!({"type": "any"}),
             json!({"type": "tool"}),
             json!("required"),
             json!({"type": "function"}),
+            json!({"type": "allowed_tools", "mode": "required", "tools": ["advisor"]}),
         ] {
             assert!(
                 tool_choice_is_mandatory(Some(&choice)),
@@ -1192,6 +1210,7 @@ mod tests {
             json!({"type": "none"}),
             json!("auto"),
             json!("none"),
+            json!({"type": "allowed_tools", "mode": "auto", "tools": ["advisor"]}),
         ] {
             assert!(
                 !tool_choice_is_mandatory(Some(&choice)),
@@ -1211,6 +1230,7 @@ mod tests {
             json!({"type": "tool"}),
             json!("required"),
             json!({"type": "function"}),
+            json!({"type": "allowed_tools", "mode": "required", "tools": ["advisor"]}),
         ] {
             let mut req = ChatRequest {
                 tools: Some(vec![other_tool(

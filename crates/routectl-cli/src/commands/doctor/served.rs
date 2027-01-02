@@ -4,20 +4,19 @@
 //! A served gather parses no config file and replays no capability ledger.
 //! The config is the generation the daemon accepted, the learned layer is the
 //! daemon's resident registry, and the boot warm's report says how that
-//! registry was filled. The shared gather body still reads the usage ledger
-//! read-only, on both sources: the all-time would-trim summary and the
-//! cache-ignore window, the latter from the daemon's boot ledger under
-//! [`ServedInputs`]' cache read budget.
+//! registry was filled.
 
-use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use routectl_auth::SecretRef;
 use routectl_auth::oauth::known_provider_ids;
+use routectl_auth::{SecretRef, SecretScheme, UnreadableLogins};
 use routectl_core::{EligibilityReason, UpstreamReason};
 use routectl_router::runtime_state::UnusableCause;
-use routectl_router::{Config, Finding, LearnedRegistryEntry, MatrixWarm, SeedClearMarker, Status};
+use routectl_router::{
+    Config, Finding, LearnedRefusalAnswers, LearnedRegistryEntry, MatrixWarm, SeedClearMarker,
+    Status,
+};
 
 use routectl_router::prices::PriceBook;
 
@@ -27,7 +26,6 @@ use crate::commands::seat_report::safe;
 use crate::server::capability_rebuild::{WarmOutcome, WarmReport};
 use crate::server::reload_failure::ReloadFailureSnapshot;
 
-use super::cache_section::SERVED_CACHE_READ_BUDGET;
 use super::gather::{replay_summary, scheme_label};
 use super::sections::{oauth_login_command, oauth_login_remediation};
 use super::{CapabilityMatrixSource, MatrixOrigin};
@@ -52,8 +50,6 @@ pub struct ServedInputs {
     reload_failure: Option<ReloadFailureSnapshot>,
     parked_seats: Vec<ParkedSeat>,
     unusable_seats: Vec<UnusableSeat>,
-    cache_read_budget: Duration,
-    usage_db_path: PathBuf,
 }
 
 /// The price tables a served gather prices against.
@@ -123,23 +119,59 @@ pub enum SeatFix {
         label: Option<String>,
     },
     /// Correct an `oauth://` ref whose provider `routectl login` does not
-    /// accept, then reload the config.
+    /// accept.
     UnknownProvider {
         /// The `[providers]` entry.
         entry: String,
-        /// The ref's provider token.
-        provider: String,
+        /// The setting that holds the ref: `credential` or `account_id_ref`.
+        setting: &'static str,
     },
-    /// Provide a readable credential for the entry and reload the config.
+    /// Provide a readable credential for the entry, then restart routectl for
+    /// an environment variable or reload the config for any other source.
     Credential {
         /// The `[providers]` entry.
         entry: String,
         /// The scheme of the entry's credential ref, `None` when it has none.
         scheme: Option<&'static str>,
     },
+    /// Make the file with the stored logins readable: `routectl login` refuses
+    /// until then.
+    LoginsFile(UnreadableFile),
+}
+
+/// The file with the stored logins, which the daemon could not read when it
+/// last tried.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnreadableFile {
+    /// Why it could not be read.
+    pub cause: UnreadableLogins,
+    /// Whether the daemon has read it since it started.
+    pub was_read_before: bool,
+}
+
+impl UnreadableFile {
+    /// A daemon that has read the file never names a restart: a renewed login
+    /// may wait in its memory to be saved.
+    pub fn advice(self) -> String {
+        if self.was_read_before {
+            self.cause.advice()
+        } else {
+            self.cause.advice_since_start()
+        }
+    }
 }
 
 impl SeatFix {
+    /// This fix on a daemon whose last read of the file with the stored logins
+    /// failed, if `file` says so.
+    #[must_use]
+    pub fn under(self, file: Option<UnreadableFile>) -> Self {
+        match (self, file) {
+            (Self::Login { .. }, Some(file)) => Self::LoginsFile(file),
+            (fix, _) => fix,
+        }
+    }
+
     /// The fix for a seat on `[providers]` entry `entry` of `config`.
     pub fn of(config: &Config, entry: &str) -> Self {
         let provider = config.providers.get(entry);
@@ -147,11 +179,14 @@ impl SeatFix {
             .map(routectl_router::ProviderEntry::secret_uris)
             .unwrap_or_default();
         let oauth = uris.iter().find_map(|uri| match SecretRef::parse(uri) {
-            Ok(SecretRef::OAuth { provider, label }) => Some((provider, label)),
+            Ok(SecretRef::OAuth { provider, label }) => Some((*uri, provider, label)),
             _ => None,
         });
         match oauth {
-            Some((provider, label)) => Self::for_oauth_ref(entry, provider, label),
+            Some((uri, login, label)) => {
+                let setting = provider.map_or(CREDENTIAL, |p| setting_of(p, uri));
+                Self::for_oauth_ref(entry, setting, login, label)
+            }
             None => Self::Credential {
                 entry: entry.to_string(),
                 scheme: provider
@@ -162,15 +197,21 @@ impl SeatFix {
         }
     }
 
-    /// The fix for an `oauth://<provider>[#<label>]` ref on `[providers]`
-    /// entry `entry`: a login only when `routectl login` accepts `provider`.
-    pub fn for_oauth_ref(entry: &str, provider: String, label: Option<String>) -> Self {
+    /// The fix for an `oauth://<provider>[#<label>]` ref in `setting` of
+    /// `[providers]` entry `entry`: a login only when `routectl login`
+    /// accepts `provider`.
+    pub fn for_oauth_ref(
+        entry: &str,
+        setting: &'static str,
+        provider: String,
+        label: Option<String>,
+    ) -> Self {
         if known_provider_ids().contains(&provider.as_str()) {
             Self::Login { provider, label }
         } else {
             Self::UnknownProvider {
                 entry: entry.to_string(),
-                provider,
+                setting,
             }
         }
     }
@@ -181,14 +222,14 @@ impl SeatFix {
     pub fn bare_command(&self) -> Option<String> {
         match self {
             Self::Login { provider, label } => oauth_login_command(provider, label.as_deref()),
-            Self::UnknownProvider { .. } | Self::Credential { .. } => None,
+            Self::UnknownProvider { .. } | Self::Credential { .. } | Self::LoginsFile(_) => None,
         }
     }
 
     /// The sentence for a fix no bare command makes: the correction, or for a
     /// login seat with no exact command the sentence saying so. `None`
-    /// exactly when [`Self::bare_command`] is set. Names the entry, scheme or
-    /// provider token, never the ref's value.
+    /// exactly when [`Self::bare_command`] is set. Names the entry and the
+    /// scheme or setting, never the ref's value.
     pub fn correction(&self) -> Option<String> {
         match self {
             Self::Login { provider, label } => oauth_login_command(provider, label.as_deref())
@@ -202,10 +243,11 @@ impl SeatFix {
                     )
                     .to_string()
                 }),
-            Self::UnknownProvider { entry, provider } => {
-                Some(unknown_provider_sentence(entry, provider))
+            Self::UnknownProvider { entry, setting } => {
+                Some(unknown_provider_sentence(entry, setting))
             }
             Self::Credential { entry, scheme } => Some(credential_sentence(entry, *scheme)),
+            Self::LoginsFile(file) => Some(file.advice()),
         }
     }
 
@@ -216,16 +258,30 @@ impl SeatFix {
             Self::Login { provider, label } => {
                 oauth_login_remediation(Some(provider), label.as_deref())
             }
-            Self::UnknownProvider { entry, provider } => unknown_provider_sentence(entry, provider),
+            Self::UnknownProvider { entry, setting } => unknown_provider_sentence(entry, setting),
             Self::Credential { entry, scheme } => credential_sentence(entry, *scheme),
+            Self::LoginsFile(file) => file.advice(),
         }
     }
 }
 
-pub fn unknown_provider_sentence(entry: &str, provider: &str) -> String {
+/// The `[providers]` setting that holds an entry's own credential.
+pub const CREDENTIAL: &str = "credential";
+
+/// The setting of `entry` that holds `uri`, one of its secret references.
+pub fn setting_of(entry: &routectl_router::ProviderEntry, uri: &str) -> &'static str {
+    if entry.credential == uri {
+        CREDENTIAL
+    } else {
+        "account_id_ref"
+    }
+}
+
+/// Names the entry and the setting, never the ref's text.
+pub fn unknown_provider_sentence(entry: &str, setting: &str) -> String {
     format!(
-        "correct the unknown oauth provider `{}` of provider entry `{}`, then reload the config",
-        safe(provider),
+        "correct the unknown login provider in `{setting}` of provider entry `{}` in the config \
+         file",
         safe(entry),
     )
 }
@@ -233,18 +289,21 @@ pub fn unknown_provider_sentence(entry: &str, provider: &str) -> String {
 fn credential_sentence(entry: &str, scheme: Option<&str>) -> String {
     let shown = safe(entry);
     match scheme {
-        Some(scheme) => format!(
-            "provide a readable {scheme} credential for provider entry `{shown}`, then reload the \
-             config",
-        ),
+        Some(scheme) => {
+            // A running process never sees a variable set after it started,
+            // so a reload cannot pick one up.
+            let apply = if scheme == SecretScheme::Env.as_prefix() {
+                "restart routectl"
+            } else {
+                "reload the config"
+            };
+            format!(
+                "provide a readable {scheme} credential for provider entry `{shown}`, then \
+                 {apply}"
+            )
+        }
         None => format!("fix the credential of provider entry `{shown}`, then reload the config"),
     }
-}
-
-/// The doctor remediation for a seat dispatching through `[providers]` entry
-/// `entry` of `config` ([`SeatFix::remediation`]).
-pub fn unusable_seat_fix(config: &Config, entry: &str) -> String {
-    SeatFix::of(config, entry).remediation()
 }
 
 /// The resident learned registry, read once, with the clock anchors the read
@@ -252,9 +311,12 @@ pub fn unusable_seat_fix(config: &Config, entry: &str) -> String {
 pub struct ResidentLearned {
     /// Every resident entry under the kind the served config gives its lane.
     pub entries: Vec<LearnedRegistryEntry>,
+    /// What the daemon's router does about each resident refusal.
+    pub refusal_answers: LearnedRefusalAnswers,
     /// Every resident seed-clear marker.
     pub seed_clears: Vec<SeedClearMarker>,
-    /// The `Instant` anchor, taken after the entries were read.
+    /// The `Instant` anchor; every entry's `first_seen` and `last_seen` lie at
+    /// or before it.
     pub now: Instant,
     /// The epoch-millisecond anchor paired with `now`.
     pub now_ms: i64,
@@ -262,15 +324,12 @@ pub struct ResidentLearned {
 
 impl ServedInputs {
     /// `prices` are the tables the daemon's own cost reads use, pinned once
-    /// by the gather. `usage_db_path` is the ledger the daemon opened at boot:
-    /// `usage.db_path` is restart-required, so a reloaded config may name a
-    /// ledger the daemon never writes.
+    /// by the gather.
     pub const fn new(
         config: Arc<Config>,
         learned: ResidentLearned,
         warm: WarmReport,
         prices: ServedPrices,
-        usage_db_path: PathBuf,
     ) -> Self {
         Self {
             config,
@@ -280,23 +339,6 @@ impl ServedInputs {
             reload_failure: None,
             parked_seats: Vec::new(),
             unusable_seats: Vec::new(),
-            cache_read_budget: SERVED_CACHE_READ_BUDGET,
-            usage_db_path,
-        }
-    }
-
-    /// How long each of the gather's ledger reads may run.
-    pub(super) const fn cache_read_budget(&self) -> Duration {
-        self.cache_read_budget
-    }
-
-    /// Replace the per-read ledger budget.
-    #[cfg(test)]
-    #[must_use]
-    pub fn with_cache_read_budget(self, cache_read_budget: Duration) -> Self {
-        Self {
-            cache_read_budget,
-            ..self
         }
     }
 
@@ -393,8 +435,6 @@ pub(super) struct GatheredLayers {
     /// The price tables the pricing section resolves against, pinned once
     /// per gather.
     pub(super) prices: PriceSnapshot,
-    /// The usage ledger the cache-ignore read opens.
-    pub(super) usage_db_path: PathBuf,
 }
 
 /// The served layers. The daemon accepted this config, so it carries no load
@@ -408,8 +448,6 @@ pub(super) fn served_layers(inputs: Box<ServedInputs>) -> GatheredLayers {
         reload_failure,
         parked_seats,
         unusable_seats,
-        cache_read_budget: _,
-        usage_db_path,
     } = *inputs;
     GatheredLayers {
         accepted_config_version: Some(config.version),
@@ -422,7 +460,6 @@ pub(super) fn served_layers(inputs: Box<ServedInputs>) -> GatheredLayers {
         parked_seats,
         unusable_seats,
         prices: prices.pin(),
-        usage_db_path,
     }
 }
 
@@ -439,6 +476,7 @@ pub(super) fn resident_matrix(
 ) -> CapabilityMatrixSource {
     let ResidentLearned {
         entries,
+        refusal_answers,
         seed_clears,
         now,
         now_ms,
@@ -446,6 +484,7 @@ pub(super) fn resident_matrix(
     if !entries.is_empty() {
         return CapabilityMatrixSource::Available {
             entries,
+            refusal_answers,
             now,
             now_ms,
             replay: None,

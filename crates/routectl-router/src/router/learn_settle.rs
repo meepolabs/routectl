@@ -16,19 +16,20 @@ use super::super::{DispatchMeta, DispatchTarget};
 use super::{AttemptLearning, Rejection, RejectionSite};
 
 impl AttemptLearning<'_> {
-    /// A stripped repair that reached success confirms the negative
-    /// (commit); a carried variant that succeeded outright proves the pair
+    /// A stripped repair that reached success confirms the negative of every
+    /// pair the plan still holds (commit); a carried variant that succeeded outright proves the pair
     /// works, so any resident (lapsed) negative clears.
     ///
     /// A token count settles by drop: dropping the plan releases its slots
     /// and leaves any resident entry as it was. A count success is not the
     /// optimistic probe the two-phase learn settles, so committing or
-    /// clearing off it would persist a conclusion nothing tested.
+    /// clearing off it would persist a conclusion nothing tested. A success
+    /// after a repair on a local target settles the same way.
     pub(super) fn settle_replay_success(&mut self, req: &ChatRequest, meta: &mut DispatchMeta) {
         let Some(plan) = self.replay_plan.take() else {
             return;
         };
-        if self.count_surface {
+        if self.success_teaches_nothing() {
             drop(plan);
             if let Some(repair) = self.replay_repair {
                 settle_replay_repair(meta, repair, false);
@@ -150,7 +151,14 @@ impl AttemptLearning<'_> {
             return;
         };
         let provider_kind = rejection.target.provider_kind.unwrap_or("");
-        if plan.moved_on_by(rejection.native_class, rejection.err, provider_kind) {
+        let egress = rejection.target.egress_kind;
+        if plan.moved_on_by(
+            rejection.native_class,
+            rejection.err,
+            sent,
+            provider_kind,
+            egress,
+        ) {
             let effort_proven = plan.has_pending_effort();
             let thinking_type_proven = plan.has_pending_thinking_type();
             self.commit_field_steps(&mut plan, rejection.client_req, meta);
@@ -193,29 +201,56 @@ impl AttemptLearning<'_> {
     /// proves the verdict wrong, while a success that arrived only after the
     /// canary's same-field repaired retry re-confirms it. A refused-VALUE
     /// rejection already settled the canary as inconclusive in the repair
-    /// branch, so no plan is left here and its lossy repair only reports
-    /// success.
-    pub(super) fn settle_canary_success(&mut self, req: &ChatRequest, meta: &mut DispatchMeta) {
-        if let Some(repair) = self.canary_lossy_repair {
-            self.router.note_field_repair_succeeded(meta, repair, false);
+    /// branch, so no plan is left here and its repair only reports success. The
+    /// repair of a refused FIELD reports whether the confirmation was learned.
+    ///
+    /// A success of a body `sent` that no longer carries the canary's field
+    /// says nothing about it, so it settles inconclusive.
+    pub(super) fn settle_canary_success(
+        &mut self,
+        req: &ChatRequest,
+        sent: &ChatRequest,
+        meta: &mut DispatchMeta,
+    ) {
+        let learned = self.settle_canary_verdict(req, sent, meta);
+        if let Some(repair) = self.canary_repair {
+            self.router
+                .note_field_repair_succeeded(meta, repair, learned);
         }
+    }
+
+    /// Settle the canary plan's verdict, returning whether its confirmation
+    /// was learned.
+    fn settle_canary_verdict(
+        &mut self,
+        req: &ChatRequest,
+        sent: &ChatRequest,
+        meta: &mut DispatchMeta,
+    ) -> bool {
         let Some(plan) = std::mem::take(&mut self.preflight).into_canary() else {
-            return;
+            return false;
         };
         if self.canary_repair_attempted {
             let features = super::super::field_repair::request_feature_keys(
                 self.router.field_repair_table(),
                 req,
             );
-            meta.learned_capabilities.extend(plan.settle_confirmed(
+            let confirmed = plan.settle_confirmed(
                 self.router.field_verdicts(),
                 self.canary_reject_status,
                 features,
                 Instant::now(),
-            ));
+            );
+            let learned = confirmed.is_some();
+            meta.learned_capabilities.extend(confirmed);
+            learned
+        } else if !plan.is_carried_by(sent) {
+            plan.settle_inconclusive();
+            false
         } else {
             meta.cleared_capabilities
                 .extend(plan.settle_disproved(self.router.field_verdicts()));
+            false
         }
     }
 }

@@ -37,6 +37,8 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: AWS-LC build environment preflight
         run: bash scripts/assert-aws-lc-env.sh
       - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
@@ -109,6 +111,8 @@ jobs:
             args: -p routectl-usage
           - name: testkit (default features)
             args: -p routectl-testkit
+          - name: wiremock (default features)
+            args: -p routectl-wiremock
           - name: cli (default features)
             args: -p routectl-cli
           - name: router (default features)
@@ -133,6 +137,8 @@ jobs:
             args: -p routectl-auth --no-default-features
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: AWS-LC build environment preflight
         run: bash scripts/assert-aws-lc-env.sh
       - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
@@ -198,6 +204,8 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: AWS-LC build environment preflight
         run: bash scripts/assert-aws-lc-env.sh
       - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
@@ -219,6 +227,8 @@ jobs:
     timeout-minutes: 164
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: AWS-LC build environment preflight
         run: bash scripts/assert-aws-lc-env.sh
       - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
@@ -288,7 +298,7 @@ jobs:
             --nocapture --test-threads=1 2>&1 | tee "$log"
 
           block="$RUNNER_TEMP/conservation-committed-corpus.log"
-          awk '/^test conservation_over_both_fixture_roots \.\.\./ { inblock = 1 }
+          awk '/^test conservation_over_the_committed_corpus \.\.\./ { inblock = 1 }
                inblock { print }
                inblock && /^(ok|FAILED)$/ { exit }' "$log" > "$block"
           if ! grep -q . "$block"; then
@@ -306,17 +316,19 @@ jobs:
             exit 1
           }
           echo "$lane"
-          if printf '%s\n' "$lane" | grep -qE 'asserted=0([^0-9]|$)'; then
+          if grep -qE 'asserted=0([^0-9]|$)' <<<"$lane"; then
             echo "conservation: the gated lane asserted 0 fixtures; a gate at zero" >&2
             echo "coverage is decorative green." >&2
             exit 1
           fi
 
-  # The only per-PR check of the shipped profile. Every test leg builds with
-  # test-release (no LTO, unwind, symbols kept), so a failure that only thin
-  # LTO, codegen-units = 1, panic = "abort" or strip produces -- a link
-  # error, a binary that dies at startup -- would otherwise surface first
-  # in the release workflow. The smoke needs no network and no credential:
+  # The only per-PR check of the shipped profile. No test leg builds with it:
+  # the workspace suite uses test-release (opt-level "z", no LTO, unwind,
+  # symbols kept), the debug lanes and the Windows tests plain debug. So a
+  # failure that only opt-level 3, thin LTO, codegen-units = 1,
+  # panic = "abort" or strip produces -- a link error, a binary that dies at
+  # startup -- would otherwise surface first in the release workflow.
+  # The smoke needs no network and no credential:
   # HOME and XDG_CONFIG_HOME point at a fresh temp dir, `config check`
   # validates the shipped example config (its unresolved credential
   # references are warnings, not errors), and `serve` boots on a
@@ -328,6 +340,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: AWS-LC build environment preflight
         run: bash scripts/assert-aws-lc-env.sh
       - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
@@ -412,6 +426,8 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: AWS-LC build environment preflight
         run: bash scripts/assert-aws-lc-env.sh
       - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
@@ -434,6 +450,8 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: AWS-LC build environment preflight
         run: bash scripts/assert-aws-lc-env.sh
       - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
@@ -454,6 +472,7 @@ jobs:
       # fetch-depth: 0 so the full history is present; a shallow
       # checkout would leave the base ref unresolvable and the diff
       # range would silently scan nothing.
+      # The stored credential is kept: the base-branch fetch below uses it.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -719,6 +738,8 @@ jobs:
     continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: AWS-LC build environment preflight
         run: bash scripts/assert-aws-lc-env.sh
 
@@ -732,7 +753,7 @@ jobs:
           set -euo pipefail
           nightly="$(grep -oE '^PUBLIC_API_NIGHTLY=.*' scripts/public-api.sh | cut -d= -f2)"
           version="$(grep -oE 'cargo-public-api --version [0-9]+\.[0-9]+\.[0-9]+' \
-            scripts/public-api.sh | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
+            scripts/public-api.sh | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | sed -n 1p)"
           # Fail closed: an empty pin would silently install a floating
           # nightly or the latest tool, and the surface listing is only
           # reproducible because both are fixed.
@@ -794,8 +815,8 @@ jobs:
         run: |
           set -euo pipefail
           echo "dependency results: $RESULTS"
-          if printf '%s' "$RESULTS" | grep -Eq '"(failure|cancelled|skipped)"'; then
+          if grep -Eq '"(failure|cancelled|skipped)"' <<<"$RESULTS"; then
             echo "required: at least one job did not succeed" >&2
             exit 1
           fi
-          printf '%s' "$RESULTS" | grep -q '"success"' || { echo "required: no results" >&2; exit 1; }
+          grep -q '"success"' <<<"$RESULTS" || { echo "required: no results" >&2; exit 1; }

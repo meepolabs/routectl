@@ -15,7 +15,10 @@ use routectl_core::{
 use super::attempt_opening::{AttemptGuard, AttemptOpening};
 use super::breaker_transition;
 use super::outcome_rule::{BreakerOutcome, breaker_outcome, reset_hint_clamped_to};
-use super::precontent::{is_carriage_only, is_empty_reasoning_only, precontent_summary};
+use super::precontent::{
+    ends_refused_or_cut, finish_reason_words, is_carriage_only, is_empty_reasoning_only,
+    precontent_summary,
+};
 
 /// Wrap an upstream stream so the breaker settles exactly once, on whichever
 /// of three exits the stream takes first:
@@ -38,7 +41,7 @@ use super::precontent::{is_carriage_only, is_empty_reasoning_only, precontent_su
 /// never parks.
 ///
 /// For a half-open PROBE the call site already closed the breaker and
-/// released the probe slot on first content, so a mid-stream failure here
+/// released the probe slot at the commit, so a mid-stream failure here
 /// debits the just-closed breaker. For a HEALTHY (closed) breaker the call
 /// site did NOT touch the breaker, so this wrap is where mid-stream failures
 /// accumulate toward the threshold and a natural end resets the counter.
@@ -200,11 +203,12 @@ pub(super) const MAX_PRECONTENT_CHUNKS: usize = 8;
 /// They carry what a same-dialect client gets back on events that produced
 /// no canonical chunk (one per Responses output item opened, one per
 /// Anthropic block start or stop), so they get their own bound and never
-/// spend the metadata budget above.
+/// spend the metadata budget above. A parser must not send one per piece of an
+/// item's output: a long item would reach this bound before its content.
 pub(super) const MAX_PRECONTENT_CARRIAGE_CHUNKS: usize = 64;
 
 /// True when `chunk` carries client-visible generated content: non-empty
-/// text or reasoning text, typed reasoning blocks, tool-call requests, or
+/// text, refusal text or reasoning text, typed reasoning blocks, tool-call requests, or
 /// opaque SSE blocks. Content-free metadata -- a leading role delta,
 /// id/model/upstream_meta stamps, a usage-only tail, a bare finish_reason,
 /// or empty choices -- returns false: those are not the content-commit
@@ -227,6 +231,7 @@ pub(super) fn is_content_bearing(chunk: &ChatChunk) -> bool {
     chunk.choices.iter().any(|choice| {
         let delta = &choice.delta;
         delta.content.as_deref().is_some_and(|t| !t.is_empty())
+            || delta.refusal.as_deref().is_some_and(|t| !t.is_empty())
             || delta.reasoning.as_deref().is_some_and(|t| !t.is_empty())
             || !delta.reasoning_details.is_empty()
             || delta
@@ -246,7 +251,11 @@ pub(super) fn is_content_bearing(chunk: &ChatChunk) -> bool {
 /// first content chunk, then the rest of the upstream stream -- mid-stream
 /// errors propagate.
 ///
-/// The buffer is never released before content commits: the API cannot both
+/// One end of stream commits too: when every choice that finished was refused,
+/// blocked or cut at the length limit (`ends_refused_or_cut`), the buffered
+/// chunks are the whole answer.
+///
+/// The buffer is never released before the attempt commits: the API cannot both
 /// surface those chunks and re-enter the outer fallback loop. When `opening`
 /// is installed, a copy of the attempt's first-event `opening_usage` is
 /// offered to it (see [`AttemptGuard`]); no chunk leaves the buffer.
@@ -337,7 +346,7 @@ pub(super) async fn try_stream_with_first_content(
             Some(Ok(chunk)) if is_carriage_only(&chunk) => {
                 if carriage >= MAX_PRECONTENT_CARRIAGE_CHUNKS {
                     let summary = precontent_summary(buffered.iter().chain([&chunk]));
-                    return Err(Error::Streaming(format!(
+                    return Err(Error::streaming(format!(
                         "{provider_name} emitted more than {MAX_PRECONTENT_CARRIAGE_CHUNKS} \
                          carriage-only chunks before any content (buffered: {summary})",
                     )));
@@ -352,7 +361,7 @@ pub(super) async fn try_stream_with_first_content(
                     // reached the client) and fall over. Fallbackable
                     // per `outcome_rule::decide`; the breaker records it.
                     let summary = precontent_summary(buffered.iter().chain([&chunk]));
-                    return Err(Error::Streaming(format!(
+                    return Err(Error::streaming(format!(
                         "{provider_name} emitted more than {MAX_PRECONTENT_CHUNKS} \
                          content-free chunks before any content (buffered: {summary})",
                     )));
@@ -361,20 +370,32 @@ pub(super) async fn try_stream_with_first_content(
                 buffered.push(chunk);
             }
             Some(Err(e)) => return Err(e),
-            // Upstream ended before any content (empty stream, or only
-            // content-free chunks). This is NOT a successful empty
-            // completion -- a healthy provider always emits content
-            // (even a role opener is followed by content or an error).
-            // Discard the buffer and treat as a fallbackable streaming
-            // error so the chain walks to the next provider AND the
-            // breaker records a failed probe. Without this, an upstream
-            // that closes before producing content would be reported as
-            // a successful completion to both the client and the
-            // router's health accounting.
+            // A reply refused, blocked or cut at the length limit before any
+            // content is the provider's answer: another target would be asked
+            // to answer what this one refused, and the seat is healthy. Every
+            // other empty end, an ordinary finish included, is a fallbackable
+            // streaming error, so that a provider closing early is never
+            // reported as a completion to the client or to the breaker.
             None => {
+                let reasons = finish_reason_words(&buffered);
+                if ends_refused_or_cut(&buffered) {
+                    tracing::debug!(
+                        provider = provider_name,
+                        upstream = upstream_model,
+                        finish_reason = %reasons,
+                        "stream ended without content; delivering its finish reason",
+                    );
+                    guard.commit();
+                    return Ok(futures::stream::iter(buffered.into_iter().map(Ok)).boxed());
+                }
+                let named = if reasons.is_empty() {
+                    String::new()
+                } else {
+                    format!(", finish reason: {reasons}")
+                };
                 let summary = precontent_summary(&buffered);
-                return Err(Error::Streaming(format!(
-                    "{provider_name} stream closed before any content arrived \
+                return Err(Error::streaming(format!(
+                    "{provider_name} stream closed before any content arrived{named} \
                      (buffered: {summary})",
                 )));
             }

@@ -161,12 +161,12 @@ fn build_router_with_chain(
     let mut config = Config::default();
     config.providers.insert(
         "bedrock-prov".into(),
-        ProviderEntry::openai_compat("https://placeholder.invalid/v1", "literal:k"),
+        ProviderEntry::anthropic_api("literal:k"),
     );
     insert_unsupported_override(&mut config, "bedrock-prov", unsupported_first);
     config.providers.insert(
         "anthropic-prov".into(),
-        ProviderEntry::openai_compat("https://placeholder.invalid/v1", "literal:k"),
+        ProviderEntry::anthropic_api("literal:k"),
     );
     insert_unsupported_override(&mut config, "anthropic-prov", unsupported_second);
     config.aliases.insert(
@@ -251,6 +251,55 @@ async fn empty_chain_after_filter_returns_not_implemented() {
     }
     assert_eq!(captured_bedrock.lock().len(), 0);
     assert_eq!(captured_anthropic.lock().len(), 0);
+}
+
+#[tokio::test]
+async fn an_emptied_chain_names_each_feature_that_dropped_a_target_once_in_request_order() {
+    for (case, first, second, expected) in [
+        (
+            "both drop the same one",
+            "computer_use",
+            "computer_use",
+            "computer_use",
+        ),
+        (
+            "each drops a different one",
+            "computer_use",
+            "advisor",
+            "advisor, computer_use",
+        ),
+    ] {
+        // Arrange: no target refuses `web_search`.
+        let (router, captured_first, captured_second) =
+            build_router_with_chain(vec![first.into()], vec![second.into()]);
+        let mut req = web_search_request("alias");
+        req.tools.as_mut().expect("tools").extend([
+            ToolDef::Other(json!({"type": "advisor"})),
+            ToolDef::Other(json!({"type": "computer_20250124", "name": "computer"})),
+        ]);
+
+        // Act
+        let (result, events) = routectl_testkit::with_capture(router.complete(req)).await;
+
+        // Assert
+        let Err(Error::NotImplemented(alias, text)) = result else {
+            panic!("{case}: expected Error::NotImplemented; got {result:?}");
+        };
+        assert_eq!(alias, "alias", "{case}");
+        assert_eq!(
+            text,
+            format!("no provider in chain supports features: {expected}"),
+            "{case}"
+        );
+        let warned: Vec<Option<&str>> = events
+            .iter()
+            .filter(|event| event.message.starts_with("alias chain filtered to empty"))
+            .map(|event| event.field("features"))
+            .collect();
+        assert_eq!(warned, [Some(expected)], "{case}");
+        assert!(captured_first.lock().is_empty(), "{case}");
+        assert!(captured_second.lock().is_empty(), "{case}");
+    }
 }
 
 #[tokio::test]

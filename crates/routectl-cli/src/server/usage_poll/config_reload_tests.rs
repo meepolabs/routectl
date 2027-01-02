@@ -1,7 +1,7 @@
 //! The poll schedule follows the live config across a reload: a seat a
 //! reload adds is scheduled on the next sweep, and a seat a reload removes
 //! leaves the schedule with all of its state. Only `due` runs, so nothing
-//! is ever sent; the credential store is an empty tempdir file.
+//! is ever sent; the credential store is a tempdir file with both logins.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -59,7 +59,11 @@ impl ReloadRig {
     async fn new(labels: &[&str]) -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
         let creds = dir.path().join("credentials.json");
-        super::rig::write_credentials(&creds, &[]);
+        let expires_at = super::rig::unix_now() + 3600;
+        super::rig::write_credentials(
+            &creds,
+            &[SEAT_A, SEAT_B].map(|seat| (seat, "tok", expires_at, None)),
+        );
         let store = Arc::new(OAuthStore::open(&creds).await.expect("open the store"));
         let usage_db = dir.path().join("usage.db");
         let config_path = dir.path().join("config.toml");
@@ -76,7 +80,6 @@ impl ReloadRig {
         let job = UsagePollJob::with_parts(
             store,
             UsagePollClient::with_fronts_for_tests(&[]),
-            routectl_usage::handle_with_closed_channel(),
             UsagePollState::new(RandomJitter::seeded(3), clock),
             Arc::clone(&swap),
         );

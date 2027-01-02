@@ -380,12 +380,13 @@ fn unknown_provider_is_unknown_matched_by_variant() {
 #[test]
 fn non_upstream_variants_are_unknown_matched_by_variant() {
     // Arrange: one representative of every non-upstream variant that
-    // has no confident classification. `Error::Streaming` (NetworkError),
+    // has no confident classification. `Error::Streaming` (NetworkError or
+    // RefusedReply), `Error::NormalizeResponse` (the same two),
     // `Error::Auth` (Auth) and egress refusals (BadRequest) are classified
     // by variant and covered by their own tests.
     let errs = [
-        Error::NormalizeResponse("p".into(), "m".into()),
         Error::UnknownAlias("a".into()),
+        Error::ModelNotLoaded("m".into()),
         Error::Config("bad config".into()),
         Error::Internal("boom".into()),
         Error::Validation("bad body".into(), crate::RefusalReason::FieldType),
@@ -404,6 +405,72 @@ fn non_upstream_variants_are_unknown_matched_by_variant() {
             },
             "variant {err:?}"
         );
+    }
+}
+
+/// A refused reply and a cut one are told apart in every variant a reader
+/// builds, and a limit of routectl's own or an error the provider reported is
+/// neither.
+#[test]
+fn a_refused_reply_is_its_own_class_and_a_cut_one_is_a_network_error() {
+    use crate::{ReplyDefect, ReplyFault};
+    use FailureClass::{NetworkError, RefusedReply, ServerError};
+    let defect = || ReplyDefect::at("a.b", "missing");
+    let rows = [
+        (
+            "whole, with a defect",
+            Error::normalize_response("p", defect()),
+            RefusedReply,
+        ),
+        (
+            "whole, with only a text",
+            Error::normalize_response("p", "m"),
+            RefusedReply,
+        ),
+        (
+            "whole, cut",
+            Error::normalize_response("p", ReplyFault::cut("reset")),
+            NetworkError,
+        ),
+        (
+            "status 0, refused",
+            Error::upstream_rejected("p", "t", defect()),
+            RefusedReply,
+        ),
+        ("status 0, cut", Error::upstream_cut("p", "t"), NetworkError),
+        (
+            "status 0, cut after a refused frame",
+            Error::upstream_cut_after_refusal("p", "t", defect()),
+            NetworkError,
+        ),
+        (
+            "status 0, unreachable",
+            Error::unreachable("p", "t"),
+            NetworkError,
+        ),
+        (
+            "status 0, reported by the provider",
+            Error::upstream("p", 0, "t"),
+            NetworkError,
+        ),
+        (
+            "chunk, refused",
+            Error::stream_rejected("t", defect()),
+            RefusedReply,
+        ),
+        ("chunk, cut", Error::stream_cut("t"), NetworkError),
+        ("chunk, no known cause", Error::streaming("t"), NetworkError),
+        (
+            "over the size limit",
+            Error::upstream("p", 502, "t"),
+            ServerError,
+        ),
+    ];
+    for (name, err, class) in rows {
+        assert_eq!(classify(&err, None).class, class, "{name}");
+        assert_eq!(err.is_refused_reply(), class == RefusedReply, "{name}");
+        let is_unreadable = class == RefusedReply || name == "status 0, cut after a refused frame";
+        assert_eq!(err.is_unreadable_reply(), is_unreadable, "{name}");
     }
 }
 
@@ -511,7 +578,7 @@ fn a_refusal_classifies_by_its_reason_scope() {
         (
             "normalize response control",
             Error::NormalizeResponse("p".into(), "m".into()),
-            FailureClass::Unknown,
+            FailureClass::RefusedReply,
         ),
     ];
     let covered: Vec<R> = rows
@@ -550,6 +617,7 @@ fn local_credential_variants_are_auth_matched_by_variant() {
     // Arrange: local credential failures with no HTTP status.
     let rows = [
         ("auth", Error::Auth("bad token".into())),
+        ("stored login", Error::StoredLogin("bad token".into())),
         (
             "credential",
             Error::Credential {
@@ -575,10 +643,10 @@ fn local_credential_variants_are_auth_matched_by_variant() {
     }
 }
 
-// --- Totality + Timeout is never produced ---
+// --- Totality + Timeout is never produced from a status ---
 
 #[test]
-fn classify_is_total_and_never_returns_timeout() {
+fn classify_is_total_and_never_returns_timeout_for_an_unmarked_error() {
     let kinds = [
         None,
         Some("anthropic-api"),
@@ -633,6 +701,7 @@ fn all_variants() -> Vec<FailureClass> {
         FailureClass::Timeout,
         FailureClass::NetworkError,
         FailureClass::Overloaded,
+        FailureClass::RefusedReply,
         FailureClass::FeatureUnsupported {
             capability: "some_upstream_token".to_string(),
         },
@@ -675,6 +744,7 @@ fn class_token_emits_the_expected_kebab_tokens() {
         (FailureClass::Timeout, Some("timeout")),
         (FailureClass::NetworkError, Some("network-error")),
         (FailureClass::Overloaded, Some("overloaded")),
+        (FailureClass::RefusedReply, Some("refused-reply")),
         (
             FailureClass::FeatureUnsupported {
                 capability: "x".to_string(),
@@ -706,6 +776,7 @@ fn from_failure_class_maps_each_variant_to_its_family() {
         ),
         (FailureClass::ServerError, LastOutcome::Http5xx),
         (FailureClass::Overloaded, LastOutcome::Http5xx),
+        (FailureClass::RefusedReply, LastOutcome::Http5xx),
         (FailureClass::Unknown, LastOutcome::Http5xx),
     ];
     for (class, expected) in cases {
@@ -1174,7 +1245,7 @@ const CROSS_ACCOUNT_REJECTION_BODY: &str = r#"{"error":{"code":"validation_error
 
 #[test]
 fn the_cross_account_rejection_classifies_by_attempt_and_anchor_position() {
-    // Arrange: (row, message body, carried gray artifacts, expected class).
+    // Arrange: (row, message body, encrypted reasoning sent, expected class).
     // The production reader leaves the canonical tokens empty, so every row
     // relies on the envelope's own type and code.
     let near_miss = r#"{"error":{"code":"validation_error","message":"the encrypted reasoning was created for a different account or provider","param":null,"type":"invalid_request_error"}}"#;
@@ -1182,34 +1253,112 @@ fn the_cross_account_rejection_classifies_by_attempt_and_anchor_position() {
         (
             "captured, carried",
             CROSS_ACCOUNT_REJECTION_BODY,
-            1,
+            true,
             replay_class(),
         ),
         (
             "captured, nothing carried",
             CROSS_ACCOUNT_REJECTION_BODY,
-            0,
+            false,
             FailureClass::BadRequest,
         ),
         (
             "anchor mid-message, carried",
             near_miss,
-            1,
+            true,
+            FailureClass::BadRequest,
+        ),
+        (
+            "content rejection, only accepted reasoning carried",
+            REPLAY_REJECTION_BODY,
+            true,
             FailureClass::BadRequest,
         ),
     ];
 
-    for (row, body, gray, expected) in rows {
+    for (row, body, sends, expected) in rows {
         let err = Error::upstream_full("p", 400, body, None, None, None);
 
         // Act
         let got = classify_with_attempt(
             &err,
             Some(REPLAY_KIND),
-            ReplayAttempt::with_gray_artifacts(gray),
+            ReplayAttempt::none().sending_encrypted_reasoning(sends),
         );
 
         // Assert
         assert_eq!(got.class, expected, "{row}");
+    }
+}
+
+// --- Router attempt deadline ---
+
+/// `err` rebuilt with `status`, keeping every other field and its extras,
+/// as a caller holding the public fields can do.
+fn with_status(err: Error, status: u16) -> Error {
+    let Error::Upstream {
+        provider,
+        body,
+        retry_after,
+        upstream_type,
+        upstream_code,
+        extras,
+        ..
+    } = err
+    else {
+        panic!("an upstream error");
+    };
+    Error::Upstream {
+        provider,
+        status,
+        body,
+        retry_after,
+        upstream_type,
+        upstream_code,
+        extras,
+    }
+}
+
+#[test]
+fn only_a_status_zero_error_with_the_deadline_marker_is_a_timeout() {
+    let text = "request timed out after 5ms";
+    let rows = [
+        (
+            "marked attempt deadline",
+            Error::attempt_deadline("p", text),
+            FailureClass::Timeout,
+            MatchedBy::Variant,
+        ),
+        (
+            "same text, no marker",
+            Error::upstream("p", 0, text),
+            FailureClass::NetworkError,
+            MatchedBy::Status,
+        ),
+        (
+            "transport failure",
+            Error::upstream("p", 0, "connection refused"),
+            FailureClass::NetworkError,
+            MatchedBy::Status,
+        ),
+        (
+            "marker kept on a 503",
+            with_status(Error::attempt_deadline("p", text), 503),
+            FailureClass::ServerError,
+            MatchedBy::Status,
+        ),
+        (
+            "marker kept on a 429",
+            with_status(Error::attempt_deadline("p", text), 429),
+            FailureClass::RateLimited,
+            MatchedBy::Status,
+        ),
+    ];
+    for (name, err, class, matched_by) in rows {
+        assert_eq!(
+            classify(&err, Some("anthropic-api")),
+            ClassifiedFailure { class, matched_by },
+            "{name}"
+        );
     }
 }

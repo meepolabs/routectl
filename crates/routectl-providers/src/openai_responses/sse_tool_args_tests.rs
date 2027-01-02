@@ -39,7 +39,7 @@ fn tool_deltas(chunks: &[ChatChunk]) -> Vec<(u64, String, String, String)> {
         .collect()
 }
 
-fn function_call_added(output_index: u32, call_id: &str, name: &str) -> Value {
+pub(super) fn function_call_added(output_index: u32, call_id: &str, name: &str) -> Value {
     json!({
         "type": "response.output_item.added",
         "output_index": output_index,
@@ -48,7 +48,12 @@ fn function_call_added(output_index: u32, call_id: &str, name: &str) -> Value {
     })
 }
 
-fn function_call_item_done(output_index: u32, call_id: &str, name: &str, args: &str) -> Value {
+pub(super) fn function_call_item_done(
+    output_index: u32,
+    call_id: &str,
+    name: &str,
+    args: &str,
+) -> Value {
     json!({
         "type": "response.output_item.done",
         "output_index": output_index,
@@ -57,7 +62,7 @@ fn function_call_item_done(output_index: u32, call_id: &str, name: &str, args: &
     })
 }
 
-fn args_done(output_index: u32, args: &str) -> Value {
+pub(super) fn args_done(output_index: u32, args: &str) -> Value {
     json!({
         "type": "response.function_call_arguments.done",
         "output_index": output_index,
@@ -65,7 +70,7 @@ fn args_done(output_index: u32, args: &str) -> Value {
     })
 }
 
-fn args_delta(output_index: u32, delta: &str) -> Value {
+pub(super) fn args_delta(output_index: u32, delta: &str) -> Value {
     json!({
         "type": "response.function_call_arguments.delta",
         "output_index": output_index,
@@ -489,13 +494,13 @@ fn item_done_with_non_string_arguments_logs_before_emitting_empty_object() {
 // each census delta is exactly what that test caused.
 // ---------------------------------------------------------------------------
 
-const READER: &str = "read_file";
-const EMPTY_PAGES: &str = r#"{"allow_large":false,"file_path":"/w/sentinel-path-9e2a","limit":2000,"offset":0,"pages":""}"#;
-const WITHOUT_PAGES: &str =
+pub(super) const READER: &str = "read_file";
+pub(super) const EMPTY_PAGES: &str = r#"{"allow_large":false,"file_path":"/w/sentinel-path-9e2a","limit":2000,"offset":0,"pages":""}"#;
+pub(super) const WITHOUT_PAGES: &str =
     r#"{"allow_large":false,"file_path":"/w/sentinel-path-9e2a","limit":2000,"offset":0}"#;
 const DROP_CLASS: &str = "codex_empty_optional_dropped";
 
-fn reader_tool(schema: Value) -> routectl_core::ToolDef {
+pub(super) fn reader_tool(schema: Value) -> routectl_core::ToolDef {
     routectl_core::ToolDef::Custom(routectl_core::CustomTool {
         name: READER.into(),
         description: None,
@@ -509,7 +514,7 @@ fn reader_tool(schema: Value) -> routectl_core::ToolDef {
     })
 }
 
-fn reader_schema() -> Value {
+pub(super) fn reader_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
@@ -738,15 +743,76 @@ fn only_a_call_to_a_filterable_tool_is_held_back_on_the_codex_lane() {
     assert_eq!(tool_deltas(&now_delta).len(), 1);
 }
 
+#[test]
+fn interleaved_deltas_of_two_open_calls_each_reach_their_own_call() {
+    const FIRST: &str = r#"{"file_path":"/w/first.txt","pages":"1-2","offset":10}"#;
+    const SECOND: &str = r#"{"file_path":"/w/second.txt","pages":"3-4","offset":20}"#;
+    // (row, lane, the called tool's schema, chunks expected)
+    let rows = [
+        ("api-key lane", AuthKind::ApiKey, reader_schema(), 6),
+        ("mantle lane", AuthKind::BedrockMantle, reader_schema(), 6),
+        (
+            "codex lane, nothing to filter",
+            AuthKind::ChatgptOauth,
+            json!({"type": "object"}),
+            6,
+        ),
+        (
+            "codex lane, calls held back",
+            AuthKind::ChatgptOauth,
+            reader_schema(),
+            2,
+        ),
+    ];
+    for (row, auth_kind, schema, chunk_count) in rows {
+        // Arrange
+        let mut state = lane_state(auth_kind, &[reader_tool(schema)], None);
+        let mut events = vec![
+            function_call_added(0, "call_a", READER),
+            function_call_added(1, "call_b", READER),
+        ];
+        for (first, second) in args_deltas(0, FIRST)
+            .into_iter()
+            .zip(args_deltas(1, SECOND))
+        {
+            events.push(first);
+            events.push(second);
+        }
+        events.extend([
+            function_call_item_done(0, "call_a", READER, FIRST),
+            function_call_item_done(1, "call_b", READER, SECOND),
+            completed(),
+        ]);
+
+        // Act
+        let deltas = tool_deltas(&drive(&mut state, events));
+
+        // Assert
+        let mut joined = std::collections::BTreeMap::<(u64, &str), String>::new();
+        for (index, id, _, args) in &deltas {
+            joined.entry((*index, id)).or_default().push_str(args);
+        }
+        assert_eq!(
+            joined.into_iter().collect::<Vec<_>>(),
+            vec![
+                ((0, "call_a"), FIRST.to_string()),
+                ((1, "call_b"), SECOND.to_string()),
+            ],
+            "{row}"
+        );
+        assert_eq!(deltas.len(), chunk_count, "{row}");
+    }
+}
+
 /// A terminal event whose body carries `output`, under `status`.
-fn terminal_with(kind: &str, status: &str, output: Vec<Value>) -> Value {
+pub(super) fn terminal_with(kind: &str, status: &str, output: Vec<Value>) -> Value {
     json!({
         "type": kind,
         "response": {"id": "r", "status": status, "model": "m", "output": output}
     })
 }
 
-fn body_call(call_id: &str, args: &str) -> Value {
+pub(super) fn body_call(call_id: &str, args: &str) -> Value {
     json!({"type": "function_call", "id": "fc_1", "call_id": call_id,
            "name": READER, "arguments": args, "status": "completed"})
 }
@@ -958,7 +1024,7 @@ fn drops_across_one_stream_count_once_in_the_census_and_the_observation() {
 
     // Act
     let chunks = drive(&mut state, events);
-    state.report_removed_empty_optionals("test");
+    state.report_stream_end("test");
 
     // Assert
     assert_eq!(tool_deltas(&chunks).len(), 2);
@@ -988,10 +1054,11 @@ mod through_the_provider {
         function_call_added, function_call_item_done, reader_schema, reader_tool, tool_deltas,
     };
     use crate::openai_responses::response::EMPTY_OPTIONAL_ARGUMENTS_PATH;
+    use crate::openai_responses::scratch_jar_test_support::provider_with_scratch_jar;
     use crate::openai_responses::{AuthKind, OpenAiResponsesConfig, OpenAiResponsesProvider};
 
     fn provider(base_url: &str) -> OpenAiResponsesProvider {
-        OpenAiResponsesProvider::new(OpenAiResponsesConfig {
+        provider_with_scratch_jar(OpenAiResponsesConfig {
             id: "responses-stream-empty-optional".into(),
             auth: Arc::new(StaticToken::new("test-jwt")) as Arc<dyn TokenSource>,
             account_id: Some("acct".into()),

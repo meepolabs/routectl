@@ -12,28 +12,34 @@
 //! `.complete`/`.stream`, or touch `.config`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
+use routectl_auth::oauth::known_provider_ids;
+use routectl_auth::{RenewalFailure, SecretRef};
 use routectl_core::{EligibilityReason, UpstreamReason};
 use routectl_router::prices::{PriceBook, PriceTable};
 use routectl_router::router::RouteTargetStatus;
+#[cfg(test)]
 use routectl_router::runtime_state::UnusableCause;
 use routectl_router::wire_check_state::{WireCheckSnapshot, WireTransitSnapshot};
 use routectl_router::{
     AccountIdentities, AccountReadings, AliasStep, EffectiveView, FidelitySnapshot,
     FieldRepairCounters, LaneBudgetExhaustions, LaneLossyRepairs, ObservationStamp,
-    PlacementStatus, PoolEligibility, Router, alias_steps, derive_effective_view,
-    resolve_alias_value, shipped_beta_seed_scope,
+    PlacementStatus, PoolEligibility, RequestLimitStatus, Router, alias_steps,
+    derive_effective_view, resolve_alias_value, shipped_beta_seed_scope,
 };
 use routectl_usage::{AggRow, RowCost};
 
-use crate::commands::doctor::attention::CredentialState as CredentialCondition;
+use super::daemon_meta::DaemonMeta;
+use crate::commands::doctor::attention::{
+    CredentialState as CredentialCondition, LoadFailureSnapshot, RefreshFailure, Remedy,
+    failure_behind, remedy_sentence,
+};
 use crate::commands::doctor::{
-    ParkedSeat, ResidentLearned, SeatFix, ServedInputs, ServedPrices, UnusableSeat,
-    capability_columns, unusable_seat_fix,
+    ParkedSeat, ResidentLearned, SeatFix, ServedInputs, ServedPrices, UnreadableFile, UnusableSeat,
+    capability_columns,
 };
 use crate::commands::pricing::{PriceSnapshot, is_subscription};
 use crate::commands::usage::cost_for_row;
@@ -51,18 +57,38 @@ use crate::server::usage_poll::{PollStateSnapshot, UsagePollState};
 /// raw router.
 pub struct StatusRouterHandle {
     inner: Arc<ArcSwap<Router>>,
+    /// Where each view reads the logins whose token refresh fails.
+    meta: Option<Arc<DaemonMeta>>,
 }
 
 impl StatusRouterHandle {
     pub const fn new(inner: Arc<ArcSwap<Router>>) -> Self {
-        Self { inner }
+        Self { inner, meta: None }
+    }
+
+    /// The same handle, whose views know the logins `meta`'s daemon fails to
+    /// refresh.
+    #[must_use]
+    pub fn with_daemon_meta(self, meta: Arc<DaemonMeta>) -> Self {
+        Self {
+            meta: Some(meta),
+            ..self
+        }
     }
 
     /// Snapshot the live router into a read-only view. `load_full` once per
-    /// panel build pins a consistent router for that build.
+    /// panel build pins a consistent router for that build, and with it the
+    /// logins whose token refresh fails.
     pub fn view(&self) -> StatusRouterView {
+        let router = self.inner.load_full();
+        let failures = self
+            .meta
+            .as_ref()
+            .map_or_else(BTreeMap::new, |meta| meta.renewal_failures());
         StatusRouterView {
-            router: self.inner.load_full(),
+            refresh_failures: refresh_failures_on(&router, failures),
+            unreadable_file: self.meta.as_ref().and_then(|meta| meta.unreadable_file()),
+            router,
         }
     }
 
@@ -126,13 +152,6 @@ impl QueryPricer {
         cost_for_row(&self.router.config, &self.prices, row)
     }
 
-    /// Provider entry -> account for the pinned snapshot's own-credential
-    /// entries, so a seat grouping labels its rows from the config that
-    /// prices them.
-    pub fn entry_accounts(&self) -> BTreeMap<String, String> {
-        AccountIdentities::from_config(&self.router.config).entry_accounts()
-    }
-
     /// The `config.toml` key that would price `dimension` (a missing-price
     /// label) for the fine model `model`, or `None` where no key can: a label
     /// that names no rate, a nickname a dotted path cannot spell, or a model
@@ -170,12 +189,85 @@ impl QueryPricer {
 /// the doctor gather can read).
 pub struct StatusRouterView {
     router: Arc<Router>,
+    refresh_failures: BTreeMap<String, RefreshFailure>,
+    unreadable_file: Option<UnreadableFile>,
+}
+
+/// `failures` with whether each login is refreshed again by itself. The
+/// background check covers the managed seats, a request every login that is
+/// built. A placeholder seat has nothing to send a request on.
+fn refresh_failures_on(
+    router: &Router,
+    failures: BTreeMap<String, RenewalFailure>,
+) -> BTreeMap<String, RefreshFailure> {
+    if failures.is_empty() {
+        return BTreeMap::new();
+    }
+    let checked: BTreeSet<String> = managed_seats(&router.config)
+        .into_iter()
+        .map(|seat| seat.account)
+        .collect();
+    failures
+        .into_iter()
+        .map(|(account, failure)| {
+            let failure = RefreshFailure {
+                since_ms: failure.since_ms,
+                reason: failure.reason,
+                is_retried: checked.contains(&account) || !router.is_placeholder_account(&account),
+            };
+            (account, failure)
+        })
+        .collect()
 }
 
 impl StatusRouterView {
     /// Per-dispatch-target health for the health panel.
     pub fn route_targets(&self, now: Instant) -> Vec<RouteTargetStatus> {
         self.router.status_targets(now)
+    }
+
+    /// Every configured model the router was built without and why, each with
+    /// the account and the fix the served config gives its provider entry. The
+    /// account is left out when the entry's credential names a login provider
+    /// this build does not know, as the cause leaves that text out.
+    pub fn load_failures(&self) -> Vec<LoadFailureSnapshot> {
+        self.router
+            .load_failures()
+            .iter()
+            .map(|failure| LoadFailureSnapshot {
+                failure: failure.clone(),
+                account: AccountIdentities::account_of_entry(
+                    &self.router.config,
+                    &failure.provider_entry,
+                )
+                .filter(|_| !self.reads_unknown_login(&failure.provider_entry)),
+                entry_fix: self.seat_fix(&failure.provider_entry),
+                unreadable_file: self.unreadable_file,
+            })
+            .collect()
+    }
+
+    /// What the request limit of every model that has one did with the
+    /// requests of the last five minutes.
+    pub fn request_limits(&self, now: Instant) -> Vec<RequestLimitStatus> {
+        self.router.request_limits(now)
+    }
+
+    /// Whether the credential of `[providers]` entry `entry` is an `oauth://`
+    /// reference to a login provider this build does not know.
+    fn reads_unknown_login(&self, entry: &str) -> bool {
+        let credential = self
+            .router
+            .config
+            .providers
+            .get(entry)
+            .and_then(routectl_router::ProviderEntry::api_key_ref)
+            .and_then(|uri| SecretRef::parse(uri).ok());
+        matches!(
+            credential,
+            Some(SecretRef::OAuth { provider, .. })
+                if !known_provider_ids().contains(&provider.as_str())
+        )
     }
 
     /// Every configured account's meter readings at `now`, with the stale
@@ -215,7 +307,29 @@ impl StatusRouterView {
     /// derived from the served config. Carries the entry, credential scheme,
     /// and `oauth://` provider and label only, never a ref's value.
     pub fn seat_fix(&self, entry: &str) -> SeatFix {
-        SeatFix::of(&self.router.config, entry)
+        SeatFix::of(&self.router.config, entry).under(self.unreadable_file)
+    }
+
+    /// Every stored login whose token refresh fails, by credential account,
+    /// as pinned with this view.
+    pub const fn refresh_failures(&self) -> &BTreeMap<String, RefreshFailure> {
+        &self.refresh_failures
+    }
+
+    /// The failing refresh behind the credential of `account` in `state`.
+    fn failure_behind(
+        &self,
+        state: &CredentialCondition,
+        account: Option<&str>,
+    ) -> Option<&RefreshFailure> {
+        failure_behind(state, self.refresh_failures.get(account?))
+    }
+
+    /// What readmits a `target` marked unusable, `None` for any other.
+    pub fn unusable_remedy(&self, target: &RouteTargetStatus, now_ms: i64) -> Option<Remedy> {
+        let state = unusable_condition(target, now_ms)?;
+        let failure = self.failure_behind(&state, target.account.as_deref());
+        Some(Remedy::of(&self.seat_fix(&target.provider_name), failure))
     }
 
     /// The `[pools]` keys whose members resolve to each configured account,
@@ -261,7 +375,7 @@ impl StatusRouterView {
         let identities = self.account_identities();
         let mut out = BTreeMap::new();
         for target in self.router.status_targets(now) {
-            let Some(account) = target.account else {
+            let Some(account) = target.account.clone() else {
                 continue;
             };
             if out.contains_key(&account) {
@@ -272,11 +386,14 @@ impl StatusRouterView {
                 .map_or(target.provider_name.as_str(), |identity| {
                     identity.provider_entry.as_str()
                 });
-            let credential = match (target.gate.credential_unusable, target.gate.credential_park) {
-                (Some(mark), _) => AccountCredential::unusable(
-                    mark.cause,
-                    epoch_ms_before(now_ms, mark.since_elapsed),
-                    &self.seat_fix(entry),
+            let unusable = unusable_condition(&target, now_ms);
+            let credential = match (unusable, target.gate.credential_park) {
+                (Some(state), _) => AccountCredential::readmitted_by(
+                    state,
+                    Remedy::of(
+                        &self.seat_fix(entry),
+                        self.failure_behind(&state, Some(&account)),
+                    ),
                 ),
                 (None, Some(park)) if !park.remaining.is_zero() => {
                     AccountCredential::parked(park.reason, epoch_ms_after(now_ms, park.remaining))
@@ -298,8 +415,8 @@ impl StatusRouterView {
     }
 
     /// Whether each configured account bills as a managed-OAuth
-    /// subscription, by the one predicate every cost surface uses, applied to
-    /// the entry the account is reported under.
+    /// subscription now, by the predicate the doctor pricing section uses,
+    /// applied to the entry the account is reported under.
     pub fn account_subscriptions(&self) -> BTreeMap<String, bool> {
         self.account_identities()
             .iter()
@@ -317,14 +434,15 @@ impl StatusRouterView {
     /// way the doctor matrix resolves it: same config, overrides, seed-clear
     /// markers and shipped beta seed.
     pub fn learned_capabilities(&self, now: (Instant, i64)) -> Vec<ResolvedEntry> {
-        let entries = self.router.learned_capability_snapshot();
+        let read = self.router.answered_capability_snapshot(|| now.0);
         let seed_clears = self.router.learned_seed_clear_snapshot();
         resolve_entries(&CellSources {
             config: &self.router.config,
             overrides: self.router.override_registry(),
             learned: LearnedSnapshot {
-                entries: &entries,
+                entries: &read.entries,
                 now: Some(now),
+                refusal_answers: &read.answers,
                 seed_clears: &seed_clears,
             },
             beta_seed: shipped_beta_seed_scope(),
@@ -336,21 +454,28 @@ impl StatusRouterView {
     /// overrides, resident learned layer and shipped beta seed as
     /// [`Self::learned_capabilities`].
     pub fn routed_lanes(&self, now: (Instant, i64)) -> Vec<ResolvedLane> {
-        let entries = self.router.learned_capability_snapshot();
+        let read = self.router.answered_capability_snapshot(|| now.0);
         let seed_clears = self.router.learned_seed_clear_snapshot();
         let sources = CellSources {
             config: &self.router.config,
             overrides: self.router.override_registry(),
             learned: LearnedSnapshot {
-                entries: &entries,
+                entries: &read.entries,
                 now: Some(now),
+                refusal_answers: &read.answers,
                 seed_clears: &seed_clears,
             },
             beta_seed: shipped_beta_seed_scope(),
         };
         let metas = lane_metas(sources.config, sources.learned.entries);
-        let columns = capability_columns(sources.beta_seed, &metas, &entries, sources.overrides);
+        let columns =
+            capability_columns(sources.beta_seed, &metas, &read.entries, sources.overrides);
         resolve_lanes(&metas, &columns, &sources)
+    }
+
+    /// Whether the served config has capability learning on.
+    pub fn learning_enabled(&self) -> bool {
+        self.router.config.capability.enabled
     }
 
     /// The per learned-lane response transit counts and the daemon start
@@ -430,8 +555,9 @@ impl StatusRouterView {
     ///
     /// The config comes off this one pinned router and is not re-read from
     /// disk. The learned layer is the
-    /// resident registry, read once; its clock anchors are taken after that
-    /// read, so every entry's instants lie at or before them. `warm` is the
+    /// resident registry, read once; its clock anchors are taken under that
+    /// read or after it, so every entry's `first_seen` and `last_seen` lie at or
+    /// before them. `warm` is the
     /// boot warm that filled the registry. The credential-parked and unusable
     /// seats come off one per-target status read, the same one the health
     /// panel uses, which changes no gate state.
@@ -440,23 +566,19 @@ impl StatusRouterView {
     /// book the daemon's cost reads use, pinned by the gather on its
     /// blocking worker.
     ///
-    /// `usage_db_path` is the ledger the daemon opened at boot, which the
-    /// cache-ignore read opens whatever the reloaded config names.
-    ///
     /// The returned value's fields are private to the doctor module: a panel
     /// holding it can pass it to the gather and nothing else.
     pub(crate) fn served_doctor_inputs(
         &self,
         warm: WarmReport,
         prices: Arc<PriceBook>,
-        usage_db_path: PathBuf,
     ) -> ServedInputs {
-        let entries = self.router.learned_capability_snapshot();
-        let seed_clears = self.router.learned_seed_clear_snapshot();
+        let read = self.router.answered_capability_snapshot(Instant::now);
         let learned = ResidentLearned {
-            entries,
-            seed_clears,
-            now: Instant::now(),
+            refusal_answers: read.answers,
+            entries: read.entries,
+            seed_clears: self.router.learned_seed_clear_snapshot(),
+            now: read.now,
             now_ms: crate::local_time::unix_ms(time::OffsetDateTime::now_utc()),
         };
         let (parked, unusable) = self.credential_marked_seats();
@@ -465,7 +587,6 @@ impl StatusRouterView {
             learned,
             warm,
             ServedPrices::Book(prices),
-            usage_db_path,
         )
         .with_parked_seats(parked)
         .with_unusable_seats(unusable)
@@ -489,14 +610,19 @@ impl StatusRouterView {
                     parked_until_ms: now_ms.saturating_add(remaining_ms),
                 });
             }
-            if let Some(mark) = target.gate.credential_unusable {
-                let elapsed_ms = i64::try_from(mark.since_elapsed.as_millis()).unwrap_or(i64::MAX);
+            if let Some(CredentialCondition::Unusable { cause, since_ms }) =
+                unusable_condition(&target, now_ms)
+            {
+                let state = CredentialCondition::Unusable { cause, since_ms };
                 unusable.push(UnusableSeat {
-                    fix: unusable_seat_fix(&self.router.config, &target.provider_name),
+                    fix: remedy_sentence(
+                        &self.seat_fix(&target.provider_name),
+                        self.failure_behind(&state, target.account.as_deref()),
+                    ),
                     state_key: target.state_key,
                     reason: EligibilityReason::CredentialUnusable,
-                    cause: mark.cause,
-                    since_ms: now_ms.saturating_sub(elapsed_ms),
+                    cause,
+                    since_ms,
                 });
             }
         }
@@ -553,11 +679,17 @@ impl AccountCredential {
 
     /// An account marked unusable for `cause` since `since_ms`, readmitted
     /// by `fix`: its bare command, else its correction.
+    #[cfg(test)]
     pub fn unusable(cause: UnusableCause, since_ms: i64, fix: &SeatFix) -> Self {
+        let state = CredentialCondition::Unusable { cause, since_ms };
+        Self::readmitted_by(state, Remedy::of(fix, None))
+    }
+
+    fn readmitted_by(condition: CredentialCondition, remedy: Remedy) -> Self {
         Self {
-            condition: CredentialCondition::Unusable { cause, since_ms },
-            fix: fix.bare_command(),
-            remediation: fix.correction(),
+            condition,
+            fix: remedy.fix,
+            remediation: remedy.remediation,
         }
     }
 
@@ -596,12 +728,29 @@ impl AccountCredential {
     }
 }
 
+/// The unusable mark of `target`, dated against `now_ms`.
+fn unusable_condition(target: &RouteTargetStatus, now_ms: i64) -> Option<CredentialCondition> {
+    let mark = target.gate.credential_unusable?;
+    Some(CredentialCondition::Unusable {
+        cause: mark.cause,
+        since_ms: epoch_ms_before(now_ms, mark.since_elapsed),
+    })
+}
+
 fn epoch_ms_before(now_ms: i64, elapsed: Duration) -> i64 {
     now_ms.saturating_sub(i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX))
 }
 
 fn epoch_ms_after(now_ms: i64, remaining: Duration) -> i64 {
     now_ms.saturating_add(i64::try_from(remaining.as_millis()).unwrap_or(i64::MAX))
+}
+
+#[cfg(test)]
+impl StatusRouterView {
+    /// The unusable seats of [`Self::served_doctor_inputs`].
+    pub fn unusable_seats_for_tests(&self) -> Vec<UnusableSeat> {
+        self.credential_marked_seats().1
+    }
 }
 
 #[cfg(test)]
@@ -647,11 +796,40 @@ mod tests {
         let book = Arc::new(PriceBook::new(std::path::PathBuf::from(
             "absent-prices.json",
         )));
-        let _served: ServedInputs = view.served_doctor_inputs(
-            WarmReport::not_run(),
-            book,
-            std::path::PathBuf::from("absent-usage.db"),
-        );
+        let _served: ServedInputs = view.served_doctor_inputs(WarmReport::not_run(), book);
+    }
+
+    /// Each learned surface takes its rows and what the router does about them
+    /// from one read of the registry.
+    ///
+    /// Mutation check: take the rows from `learned_capability_snapshot` beside
+    /// the paired read in any of the three -> red at that surface.
+    #[test]
+    fn each_learned_surface_reads_the_registry_once() {
+        let handle = handle();
+        let view = handle.view();
+        let now = (Instant::now(), 0);
+        let reads = || view.router.learned_registry().snapshot_reads();
+        type Surface<'a> = (&'a str, &'a dyn Fn());
+        let surfaces: [Surface; 3] = [
+            ("health", &|| drop(view.learned_capabilities(now))),
+            ("models", &|| drop(view.routed_lanes(now))),
+            ("doctor", &|| {
+                drop(view.served_doctor_inputs(
+                    WarmReport::not_run(),
+                    Arc::new(PriceBook::new(std::path::PathBuf::from(
+                        "absent-prices.json",
+                    ))),
+                ));
+            }),
+        ];
+        for (name, surface) in surfaces {
+            let before = reads();
+
+            surface();
+
+            assert_eq!(reads() - before, 1, "{name}");
+        }
     }
 
     #[test]

@@ -105,7 +105,7 @@ pub(crate) mod http_client;
     feature = "gemini",
     feature = "bedrock"
 ))]
-pub use http_client::is_valid_user_agent;
+pub use http_client::{is_valid_user_agent, loggable_url, unreachable_text};
 
 // Shared single-shot reachability probe for the HTTP-based egresses
 // (`Provider::probe`). Gated on the three OpenAI/Anthropic-shape
@@ -135,6 +135,62 @@ pub mod translation_drop_metrics;
 // reason as `translation_drop_metrics`: the router's metrics snapshot reads it
 // whatever provider features this crate was built with.
 pub mod stream_terminal_metrics;
+
+// What each egress tells the router about the thinking, structured-output and
+// forced-choice controls its finished body went out without.
+pub(crate) mod withheld_capability;
+pub use withheld_capability::{
+    egress_can_forbid_calls, egress_carries_tool, egress_states_one_call, egress_withholds_choice,
+};
+
+// A choice that limits a turn to some of its tools, per egress format.
+pub(crate) mod allowed_tools;
+pub use allowed_tools::without_allowed_list;
+
+// The carried-tool rule agrees with the body each egress builds.
+#[cfg(all(
+    test,
+    feature = "bedrock",
+    feature = "openai-compat",
+    feature = "openai-responses",
+    feature = "gemini"
+))]
+mod carried_tool_egress_tests;
+
+// Tools that are no functions reach an Anthropic-shaped body only from a client
+// of that format.
+#[cfg(all(
+    test,
+    feature = "bedrock",
+    feature = "openai-compat",
+    feature = "openai-responses",
+    feature = "gemini"
+))]
+mod foreign_tool_kind_egress_tests;
+
+// What each egress sends for a choice that limits a turn to some of its tools.
+#[cfg(all(
+    test,
+    feature = "bedrock",
+    feature = "openai-compat",
+    feature = "openai-responses",
+    feature = "gemini"
+))]
+mod allowed_tools_tests;
+
+// The effort answer agrees with the body each egress builds.
+#[cfg(all(
+    test,
+    feature = "bedrock",
+    feature = "openai-compat",
+    feature = "openai-responses",
+    feature = "gemini"
+))]
+mod effort_egress_tests;
+
+// Each egress reports the controls its finished body went out without.
+#[cfg(all(test, feature = "anthropic-api", feature = "bedrock"))]
+mod withheld_capability_egress_tests;
 
 // Shared helpers for the Bedrock mantle lanes. The URL builders and the
 // service-scope constant are pure and dependency-free, so they stay
@@ -189,6 +245,24 @@ pub(crate) mod upstream_log;
     feature = "gemini"
 ))]
 pub(crate) mod stream_completion;
+
+// The one reader of event streams, for every lane whose wire is one.
+#[cfg(any(
+    feature = "openai-compat",
+    feature = "anthropic-api",
+    feature = "openai-responses",
+    feature = "gemini"
+))]
+pub(crate) mod event_stream;
+
+// The error a broken event stream ends in, and the log of tolerated defects.
+#[cfg(any(
+    feature = "openai-compat",
+    feature = "anthropic-api",
+    feature = "openai-responses",
+    feature = "gemini"
+))]
+pub(crate) mod reply_read;
 
 // Shared parser for the standard HTTP `Retry-After` response header.
 // Gated on the provider features that bring in `reqwest` + `time`
@@ -251,6 +325,26 @@ pub(crate) mod upstream_scope;
 ))]
 mod seat_reason_tests;
 
+#[cfg(all(
+    test,
+    feature = "anthropic-api",
+    feature = "bedrock",
+    feature = "gemini",
+    feature = "openai-compat",
+    feature = "openai-responses"
+))]
+mod rate_limit_line_tests;
+
+#[cfg(all(
+    test,
+    feature = "anthropic-api",
+    feature = "bedrock",
+    feature = "gemini",
+    feature = "openai-compat",
+    feature = "openai-responses"
+))]
+mod error_text_log_tests;
+
 // Shared tool-call id charset sanitizer. Anthropic and Bedrock Converse
 // require `tool_use.id` to match `^[a-zA-Z0-9_-]+$`; an OpenAI-origin id
 // with `.`/`:`/`/` 400s the upstream. Applied at every id-emit site and
@@ -269,14 +363,18 @@ pub(crate) mod tool_id;
 // blocks for another wire.
 pub(crate) mod tool_result_blocks;
 
-// Shared parse step for OpenAI-shape `Message.tool_calls` entries. The
+// Shared reading of OpenAI-shape `Message.tool_calls` entries. The
 // bedrock-converse and openai-responses egresses re-emit those calls as
 // their native tool-use items so a following tool_result turn is not
-// orphaned upstream; both consume this helper. Gated on those two
-// features so a lean build (openai-compat + anthropic-api only) doesn't
-// carry dead code -- the anthropic-api egress keeps its own inline parse
-// to stay byte-identical on the empty-id path.
-#[cfg(any(feature = "bedrock", feature = "openai-responses"))]
+// orphaned upstream; both consume its parse step, while the anthropic-api
+// and gemini egresses keep their own. All four refuse a past freeform call
+// through it; the openai-compat egress sends one as written.
+#[cfg(any(
+    feature = "anthropic-api",
+    feature = "bedrock",
+    feature = "gemini",
+    feature = "openai-responses"
+))]
 pub(crate) mod tool_calls;
 
 // Shared filter that drops the Claude Code billing/attribution system
@@ -326,6 +424,8 @@ pub(crate) mod anthropic_error;
 // build carries it and an openai-compat-only build does not.
 #[cfg(any(feature = "anthropic-api", feature = "bedrock"))]
 pub(crate) mod beta_withhold;
+#[cfg(any(feature = "anthropic-api", feature = "bedrock"))]
+pub use beta_withhold::THINKING_DISPLAY_UPDATES_BETA;
 
 // Shared redaction + token lift for AWS/Bedrock upstream error envelopes. A
 // 403 AccessDenied body names the caller principal ARN, account id, and
@@ -389,6 +489,16 @@ pub(crate) mod cache_marker_members;
 ))]
 pub(crate) mod managed_keys;
 
+// The client's choice about parallel tool calls, which every egress reads
+// from either form it is written in.
+#[cfg(any(
+    feature = "anthropic-api",
+    feature = "openai-compat",
+    feature = "openai-responses",
+    feature = "gemini"
+))]
+pub(crate) mod parallel_tools;
+
 // Plain-text prior-turn reasoning, which the egresses that replay only signed
 // or encrypted reasoning remove, declare and count.
 #[cfg(any(
@@ -397,6 +507,16 @@ pub(crate) mod managed_keys;
     feature = "gemini"
 ))]
 pub(crate) mod plaintext_reasoning;
+
+// Prior-turn refusals, which each egress sends as text when its wire has no
+// place for the form the client wrote. Bedrock implies `anthropic-api`.
+#[cfg(any(
+    feature = "anthropic-api",
+    feature = "openai-compat",
+    feature = "openai-responses",
+    feature = "gemini"
+))]
+pub(crate) mod history_refusal;
 
 // The Responses-dialect reasoning remainder, which the Anthropic-shaped and
 // Converse egresses declare removed and count when a control is lost.
@@ -465,6 +585,26 @@ mod hosted_web_search_tool_egress_tests;
 ))]
 mod chat_function_tool_egress_tests;
 
+// Conversion of a hosted web search between Claude's format and OpenAI
+// Responses. Gated on the egresses that send or receive one of the two.
+#[cfg(any(feature = "anthropic-api", feature = "openai-responses"))]
+pub(crate) mod hosted_search;
+#[cfg(feature = "anthropic-api")]
+pub use hosted_search::converted_search_ran;
+
+// Which client search results Bedrock Converse is sent as its own block.
+#[cfg(feature = "bedrock")]
+pub(crate) mod search_results;
+#[cfg(feature = "bedrock")]
+pub use search_results::converse_can_send_search_results_as_json;
+
+/// Always false: a build without `bedrock` has no Converse egress. The router
+/// asks whatever provider features it has.
+#[cfg(not(feature = "bedrock"))]
+pub const fn converse_can_send_search_results_as_json(_: &routectl_core::ChatRequest) -> bool {
+    false
+}
+
 // Every lane's request entry counts a client request once per observation
 // slot, and once per call without one.
 #[cfg(all(
@@ -489,6 +629,18 @@ mod translation_drop_observation_tests;
 ))]
 mod stream_terminal_observation_tests;
 
+// Every lane tells a reply it could not read from a cut, a stop of its own and
+// a provider error by the error the reply ends in.
+#[cfg(all(
+    test,
+    feature = "openai-compat",
+    feature = "anthropic-api",
+    feature = "openai-responses",
+    feature = "bedrock",
+    feature = "gemini"
+))]
+mod reply_read_failure_tests;
+
 // Every lane carrying its own excerpt of an upstream error body renders the
 // error with each credential redacted before the excerpt cut.
 #[cfg(all(
@@ -500,6 +652,22 @@ mod stream_terminal_observation_tests;
     feature = "bedrock"
 ))]
 mod carried_excerpt_scrub_tests;
+
+// An absent, a zero and a positive cache-read count on every adapter.
+#[cfg(all(
+    test,
+    feature = "openai-compat",
+    feature = "anthropic-api",
+    feature = "openai-responses",
+    feature = "gemini",
+    feature = "bedrock"
+))]
+mod cache_read_presence_tests;
+
+// Several thinking blocks and tool calls in one Messages reply stay in order
+// through both lanes that parse that reply shape.
+#[cfg(all(test, feature = "anthropic-api", feature = "bedrock"))]
+mod anthropic_reply_order_tests;
 
 // Each provider's own `provider_kind=` token agrees with the shared table.
 #[cfg(test)]

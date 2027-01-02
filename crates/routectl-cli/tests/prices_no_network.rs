@@ -25,6 +25,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use routectl_router::CURRENT_CONFIG_VERSION as CURRENT;
+use routectl_testkit::reserve_port;
 
 const BIN: &str = env!("CARGO_BIN_EXE_routectl");
 
@@ -150,11 +151,6 @@ impl Drop for Reaped {
     }
 }
 
-fn free_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
-    listener.local_addr().expect("bound address").port()
-}
-
 /// The status line of one plain request to the daemon, or `None` when it
 /// does not answer.
 fn request(port: u16, head: &str, body: &str) -> Option<String> {
@@ -190,7 +186,7 @@ fn a_started_daemon_opens_no_connection_and_prices_refresh_opens_one() {
     // Arrange
     let proxy = Recorder::start();
     let upstream = Recorder::start();
-    let port = free_port();
+    let port = reserve_port();
     let (home, config_path) = hermetic_home(port, &upstream.url());
 
     // Act: start, serve, price one status query (it reads the table), wait.

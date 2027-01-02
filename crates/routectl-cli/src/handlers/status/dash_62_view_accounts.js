@@ -16,15 +16,6 @@
   var ACCT_HOUR_MS = 3600000;
   var ACCT_DAY_MS = 86400000;
 
-  // The words for each credential state; a token this build does not know
-  // is shown as sent, neutrally.
-  var ACCT_LOGIN_WORDS = {
-    usable: 'usable',
-    unusable: 'unusable',
-    parked: 'parked',
-    not_built: 'not built'
-  };
-
   // The usage poll's applicability, in words, for the states worth a line.
   // Every one is neutral: the needs-attention list, not this line, says
   // when a poll is a problem. An account the poll does not read draws no
@@ -95,27 +86,35 @@
     wrap.appendChild(sectionHead('Background jobs', 'Since restart'));
     var list = document.createElement('div');
     list.className = 'card acct-drivers';
-    list.appendChild(acctDriverBlock('refresh', 'Credential refresh', data.refresh_driver, nowMs));
-    list.appendChild(acctDriverBlock('poll', 'Usage poll', data.poll_driver, nowMs));
+    list.appendChild(acctDriverBlock('refresh', 'Credential refresh', data.refresh_driver, false, nowMs));
+    list.appendChild(acctDriverBlock('poll', 'Usage poll', data.poll_driver,
+      data.poll_switched_off === true, nowMs));
     wrap.appendChild(list);
     return wrap;
   }
 
   // One job in the jobs card. A stopped driver reads amber: nothing keeps
-  // its seats' logins or readings fresh while it is down.
-  function acctDriverBlock(key, name, driver, nowMs) {
-    var running = driver.running === true;
+  // its seats' logins or readings fresh while it is down. A running driver
+  // whose job the config switches off does no work by choice, so it reads
+  // off, neutrally, with no counts: its loop still counts sweeps that ask
+  // nothing. One that is not running reads stopped, with its counts, whatever
+  // the switch says, as the needs-attention list has it.
+  var ACCT_DRIVER_WORDS = { running: 'Running', off: 'Off', stopped: 'Stopped' };
+
+  function acctDriverBlock(key, name, driver, isSwitchedOff, nowMs) {
+    var state = driver.running !== true ? 'stopped' : (isSwitchedOff ? 'off' : 'running');
     var cardEl = document.createElement('div');
     cardEl.id = 'accounts-driver-' + key;
-    cardEl.className = 'acct-driver acct-driver--' + (running ? 'running' : 'stopped');
+    cardEl.className = 'acct-driver acct-driver--' + state;
     var head = document.createElement('div');
     head.className = 'acct-driver-head';
     head.appendChild(acctText('span', 'acct-driver-name', name));
-    var state = acctText('span', 'acct-driver-state', null);
-    state.appendChild(acctText('span', 'acct-state-dot', null));
-    state.appendChild(document.createTextNode(running ? 'Running' : 'Stopped'));
-    head.appendChild(state);
+    var said = acctText('span', 'acct-driver-state', null);
+    said.appendChild(acctText('span', 'acct-state-dot', null));
+    said.appendChild(document.createTextNode(ACCT_DRIVER_WORDS[state]));
+    head.appendChild(said);
     cardEl.appendChild(head);
+    if (state === 'off') { return cardEl; }
     var pairs = [['Last sweep', acctStamp(driver.last_sweep_ms, nowMs), acctSweepsText(driver.sweeps)]];
     if (driver.last_good_sweep_ms !== driver.last_sweep_ms) {
       pairs.push(['Last clean sweep', acctStamp(driver.last_good_sweep_ms, nowMs)]);
@@ -166,7 +165,7 @@
       cols: acctWindowColumns(rows.map(acctWindowsByKey)),
       nowMs: panelNowMs(rec),
       traffic: acctSeatTraffic(SOURCES[QUERY_SEATS_SOURCE]),
-      places: acctPlacementIndex(rec.data.placement),
+      places: acctPlacementIndex(rec.data.placement, rows),
       usablePools: poolsWithUsableLogin(rows)
     };
     var counts = acctPoolCounts(SOURCES.health);
@@ -176,7 +175,6 @@
     });
     var loose = rows.filter(function (row) { return !row.pools.length; });
     if (loose.length) { wrap.appendChild(acctLooseGroup(loose, ctx)); }
-    if (hasApiPriceStar(wrap)) { wrap.appendChild(acctApiPriceNote()); }
     return wrap;
   }
 
@@ -186,19 +184,11 @@
     return shared ? 'Listed under each of its pools' : null;
   }
 
-  // The one note under the pools that explains the API-price star on any
-  // traffic figure above it.
-  function acctApiPriceNote() {
-    var note = acctText('p', 'footnote', API_PRICE_NOTE);
-    note.id = 'accounts-api-price-note';
-    return note;
-  }
-
   // The shape every row must have before any of it is drawn: a row missing
   // its key, its window list or its standing is a malformed payload.
   function acctCheckRow(row) {
     if (!isPlainObject(row) || typeof row.account !== 'string' ||
-        typeof row.provider_entry !== 'string' || !Array.isArray(row.windows) ||
+        typeof row.display_name !== 'string' || !Array.isArray(row.windows) ||
         !Array.isArray(row.pools) || !isPlainObject(row.credential) ||
         !isPlainObject(row.poll)) {
       throw new Error('accounts payload carries a malformed account row');
@@ -296,7 +286,7 @@
     cap.textContent = caption;
     t.appendChild(cap);
     t.appendChild(acctColumns(Math.max(cols.length, 1)));
-    t.appendChild(acctTableHead(seatHead, cols));
+    t.appendChild(acctTableHead(groupId, seatHead, cols));
     var span = 1 + Math.max(cols.length, 1) + ACCT_TRAFFIC_COLS;
     rows.forEach(function (row, i) {
       var id = pool === null
@@ -329,7 +319,7 @@
   // The head: the account, each window named by its length with "used",
   // said here once for every figure under it, then the traffic. A table
   // whose accounts report no window has one column for the words saying so.
-  function acctTableHead(seatHead, cols) {
+  function acctTableHead(groupId, seatHead, cols) {
     var thead = document.createElement('thead');
     var tr = document.createElement('tr');
     tr.appendChild(acctHeadCell(seatHead, null));
@@ -338,9 +328,18 @@
       tr.appendChild(acctHeadCell(acctColumnHead(col.sample), null));
     });
     tr.appendChild(acctHeadCell('Requests', 'num'));
-    tr.appendChild(acctHeadCell('Cost', 'num'));
+    tr.appendChild(acctCostHead(groupId));
     thead.appendChild(tr);
     return thead;
+  }
+
+  // The cost head with its hint. The hint is hidden text in the cell, so
+  // `abbr` keeps it out of what a screen reader repeats for each figure.
+  function acctCostHead(groupId) {
+    var th = acctHeadCell('', 'num');
+    th.abbr = COST_LABEL;
+    th.appendChild(hintLabel(groupId + '-cost-head', COST_LABEL, COST_METHOD));
+    return th;
   }
 
   function acctHeadCell(text, cls) {
@@ -480,16 +479,19 @@
   // opening is held to the entry's last character and its close to its own
   // last character, so no line holds a label alone; a long label breaks
   // after its separators. The text is the name exactly, so a copy of it
-  // reads as one.
-  function acctSeatName(entry, label) {
-    var whole = String(entry);
+  // reads as one: the daemon decides whether it ends in the label, and
+  // `label` only says where the entry ends.
+  function acctSeatName(displayName, label) {
+    var close = label ? ' (' + label + ')' : '';
+    var shown = close !== '' && displayName.slice(-close.length) === close;
+    var whole = shown ? displayName.slice(0, -close.length) : displayName;
     var cut = seatNameCut(whole);
     var rest = whole.slice(cut);
     var name = cfgName('');
     if (cut > 0) { name.appendChild(seatNameHead(whole.slice(0, cut))); }
     var tail = acctText('span', 'acct-name-tail', null);
     if (rest.length > 1) { tail.appendChild(acctText('span', '', rest.slice(0, -1))); }
-    appendSeatLabel(tail, rest.slice(-1), label ? String(label) : '');
+    appendSeatLabel(tail, rest.slice(-1), shown ? label : '');
     name.appendChild(tail);
     var node = document.createElement('span');
     node.className = 'acct-name';
@@ -543,7 +545,7 @@
   function appendSeatLabel(tail, last, label) {
     var glue = seatLabelGlue(label);
     if (glue >= label.length) {
-      tail.appendChild(acctText('span', 'acct-name-end', seatName(last, label)));
+      tail.appendChild(acctText('span', 'acct-name-end', label ? last + ' (' + label + ')' : last));
       return;
     }
     tail.appendChild(acctText('span', 'acct-name-end', last + ' (' + label.slice(0, glue)));
@@ -562,14 +564,14 @@
     return SEAT_LABEL_GLUE;
   }
 
-  // "provider_entry (login_label)", or the entry alone for an unlabeled
-  // credential, with its login state under it: a dot in the state's color
-  // and the word. The account key other panels join on rides in the title.
+  // The account as the daemon names it, with its login state under it: a dot
+  // in the state's color and the word. The account key other panels join on
+  // rides in the title.
   function acctHead(row, kind) {
     var th = document.createElement('th');
     th.scope = 'row';
     th.className = 'acct-seat-head';
-    var name = acctSeatName(row.provider_entry, row.login_label);
+    var name = acctSeatName(row.display_name, row.login_label);
     name.title = row.account;
     th.appendChild(name);
     var login = document.createElement('span');
@@ -580,19 +582,18 @@
     return th;
   }
 
-  function acctLoginWord(state, subscription) {
-    if (state === 'usable' && subscription) { return 'logged in'; }
-    return Object.prototype.hasOwnProperty.call(ACCT_LOGIN_WORDS, state)
-      ? ACCT_LOGIN_WORDS[state]
-      : String(state);
+  // The shared word; a state this build does not know is shown as sent.
+  function acctLoginWord(state, isSubscription) {
+    var word = loginWord(state, isSubscription);
+    return word === null ? String(state) : word;
   }
 
   // The daemon's plain-words cause (a park's already says when it is tried
-  // again), then when it began. An unbuilt account has no router state
-  // at all, which is said rather than left blank.
+  // again), then when it began. The daemon sends no cause for an account
+  // that was not loaded, so the line says where the cause is.
   function acctCauseText(cred, nowMs) {
     if (cred.state === 'not_built') {
-      return 'provider failed to build; no router state';
+      return 'not loaded at the last start or reload; routectl\'s log says why';
     }
     var parts = [];
     if (cred.cause) { parts.push(String(cred.cause)); }
@@ -673,7 +674,7 @@
   function acctNoWindowText(row) {
     if (row.subscription !== true) { return ACCT_NO_WINDOWS; }
     if (row.report === 'no_windows') { return 'last reading had no usage windows'; }
-    return 'no reading yet';
+    return NO_READING;
   }
 
   // The shared usage meter (usageMeter) in its column: the column head names
@@ -732,8 +733,12 @@
   // A panel without a ranking ranks nothing. A ranking with no seats, or
   // naming one account twice, has no "rank N of M" that reads true, so it
   // is a malformed payload rather than a line drawn twice or not at all.
-  function acctPlacementIndex(placement) {
+  // `isUnread` marks a seat the meter holds nothing for: a ranking also says
+  // `no_reading` of a seat whose windows do not cover the ranked model.
+  function acctPlacementIndex(placement, rows) {
     var byAccount = Object.create(null);
+    var unread = Object.create(null);
+    rows.forEach(function (row) { unread[row.account] = row.report === 'no_reading'; });
     if (placement === undefined || placement === null) { return byAccount; }
     if (!isPlainObject(placement) || !Array.isArray(placement.pools)) {
       throw new Error('accounts payload carries a malformed placement');
@@ -750,7 +755,7 @@
         }
         ranked[seat.account] = true;
         var list = byAccount[seat.account] || (byAccount[seat.account] = []);
-        list.push({ ranking: entry, seat: seat });
+        list.push({ ranking: entry, seat: seat, isUnread: unread[seat.account] === true });
       });
     });
     return byAccount;
@@ -842,6 +847,11 @@
       : 'not ranked';
   }
 
+  function acctReasonText(token, isUnread) {
+    if (token === 'no_reading' && isUnread) { return NO_READING; }
+    return Object.prototype.hasOwnProperty.call(ACCT_REASON_WORDS, token) ? ACCT_REASON_WORDS[token] : token;
+  }
+
   // "rank N of M in <pool>[ for <model>] - <reason>"; an unranked seat says
   // so with its reason and no number.
   function acctPlaceEntry(place, withModel) {
@@ -856,8 +866,7 @@
     }
     line.appendChild(document.createTextNode(' - '));
     var token = String(place.seat.reason);
-    var reason = acctText('span', 'acct-place-reason',
-      Object.prototype.hasOwnProperty.call(ACCT_REASON_WORDS, token) ? ACCT_REASON_WORDS[token] : token);
+    var reason = acctText('span', 'acct-place-reason', acctReasonText(token, place.isUnread));
     reason.title = token;
     line.appendChild(reason);
     return line;
@@ -869,11 +878,13 @@
   // there is none. A group whose account is null (the unattributed rows) or
   // names no configured account (a retired login) has no row to land on.
   // Guarded as acctPoolCounts guards health: an answer that is not current,
-  // or not grouped by seat, costs the traffic cells alone.
+  // or not grouped by seat, costs the traffic cells alone. `stale` is the
+  // words for figures that are kept and not current, null for current ones;
+  // `isStaleSaid` is whether the view's status line says the same already.
   function acctSeatTraffic(rec) {
-    if (rec.state === 'loading') { return { note: 'Loading', byAccount: null, stale: false }; }
+    if (rec.state === 'loading') { return acctNoTraffic('Loading'); }
     var view = queryViewOf(rec.name);
-    if (!view) { return { note: 'not available', byAccount: null, stale: false }; }
+    if (!view) { return acctNoTraffic('not available'); }
     try {
       var byAccount = Object.create(null);
       rec.data.groups.forEach(function (g, i) {
@@ -883,38 +894,54 @@
         if (typeof g.account === 'string') { byAccount[g.account] = view.groups[i].metrics; }
       });
       markRenderAttempt(rec.name);
-      return { note: null, byAccount: byAccount, stale: rec.state === 'stale' };
+      return {
+        note: null,
+        byAccount: byAccount,
+        stale: rec.state === 'stale' ? notCurrentText('stale', rec.liveAt) : null,
+        isStaleSaid: saidOnStatusLine(rec)
+      };
     } catch (e) {
       recordRenderFault(rec.name);
-      return { note: 'not available', byAccount: null, stale: false };
+      return acctNoTraffic('not available');
     }
+  }
+
+  function acctNoTraffic(note) {
+    return { note: note, byAccount: null, stale: null, isStaleSaid: false };
   }
 
   // The account's requests and cost in the range, each in its own
   // right-aligned column; with no group in range, one cell across both
-  // says why in words, never a zero.
+  // says why in words, never a zero. Cells that are not current say since
+  // when in their tooltip, and the first one in hidden text, once a row.
   function acctTrafficCells(row, traffic, id) {
     var m = traffic.byAccount ? traffic.byAccount[row.account] : null;
-    var stale = traffic.stale ? ' acct-traffic--stale' : '';
+    var first = acctTrafficCell(id, 'acct-traffic', traffic);
+    var cells = [first];
     if (!m) {
-      var note = document.createElement('td');
-      note.id = id;
-      note.className = 'num acct-traffic' + stale;
-      note.colSpan = ACCT_TRAFFIC_COLS;
-      note.appendChild(acctText('span', 'acct-traffic-note', traffic.note || acctNoTrafficText()));
-      return [note];
+      first.colSpan = ACCT_TRAFFIC_COLS;
+      first.appendChild(acctText('span', 'acct-traffic-note', traffic.note || acctNoTrafficText()));
+    } else {
+      var count = acctText('span', 'acct-traffic-req', null);
+      count.appendChild(figure(humanCount(m.requests), null, null));
+      first.appendChild(count);
+      var cost = acctTrafficCell(id + '-cost', 'acct-cost', traffic);
+      cost.appendChild(acctCostNode(m));
+      cells.push(cost);
     }
-    var req = document.createElement('td');
-    req.id = id;
-    req.className = 'num acct-traffic' + stale;
-    var count = acctText('span', 'acct-traffic-req', null);
-    count.appendChild(figure(humanCount(m.requests), null, null));
-    req.appendChild(count);
-    var cost = document.createElement('td');
-    cost.id = id + '-cost';
-    cost.className = 'num acct-cost' + stale;
-    cost.appendChild(acctCostNode(m));
-    return [req, cost];
+    if (traffic.stale && !traffic.isStaleSaid) { first.appendChild(srOnlyText(' - ' + traffic.stale)); }
+    return cells;
+  }
+
+  function acctTrafficCell(id, cls, traffic) {
+    var cell = document.createElement('td');
+    cell.id = id;
+    cell.className = 'num ' + cls;
+    if (traffic.stale) {
+      cell.classList.add('acct-traffic--stale');
+      cell.title = traffic.stale;
+    }
+    return cell;
   }
 
   // A configured account with no seat group carried nothing in the range,
@@ -924,11 +951,14 @@
     return 'no traffic' + through + ' ' + WINDOW_SPAN[selectedWindow];
   }
 
-  // The account's estimated cost, the one figure every view draws.
+  // The account's estimated cost, the one figure every view draws, over the
+  // note on prices it is missing.
   function acctCostNode(m) {
     var cost = document.createElement('span');
     cost.className = 'acct-traffic-cost';
     cost.appendChild(estimatedCostFigure(m));
+    var missing = pricesMissingNote(m);
+    if (missing) { cost.appendChild(missing); }
     return cost;
   }
 

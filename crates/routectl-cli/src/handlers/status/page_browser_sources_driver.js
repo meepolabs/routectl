@@ -41,18 +41,32 @@
     };
   }
 
-  // The second /status answer carries an attention envelope of another wire
-  // version, so the record it lands in must refuse it while accounts, in the
-  // same answer, stays live.
-  function otherAttentionVersion(text) {
+  // The second /status answer carries attention and models envelopes of another
+  // wire version, so the records they land in must refuse them while accounts,
+  // in the same answer, stays live.
+  function otherVersions(text) {
     var agg = JSON.parse(text);
     agg.panels.attention.schema_version += 1;
+    agg.panels.models.schema_version += 1;
     return JSON.stringify(agg);
+  }
+
+  // The Models view as it opens on the records held now.
+  function openModels() {
+    document.getElementById('tab-models').click();
+    var body = document.getElementById('body-models');
+    var notice = body.querySelector('.incompatible-msg');
+    return {
+      notice: notice ? d.shownText(notice) : null,
+      failures: body.querySelectorAll('.unavailable-msg').length,
+      list: !!document.getElementById('models-lanes'),
+      poll: document.getElementById('poll-label').textContent
+    };
   }
 
   d.scenario('sources-aggregate-records', function () {
     d.rewrite(function (url, text, n) {
-      return (url.pathname === '/status' && n === 1) ? otherAttentionVersion(text) : text;
+      return (url.pathname === '/status' && n === 1) ? otherVersions(text) : text;
     });
     var out = {};
     out.before = observe();
@@ -61,6 +75,7 @@
       return d.waitFor('/status', 1);
     }).then(function () {
       out.refused = observe();
+      out.models_view = openModels();
       return out;
     });
   });

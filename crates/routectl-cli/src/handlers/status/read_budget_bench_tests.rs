@@ -28,9 +28,9 @@ use std::time::{Duration, Instant};
 use arc_swap::ArcSwap;
 use routectl_router::prices::PriceBook;
 use routectl_router::{Config, ProviderEntry, Router};
+use routectl_usage::test_support::{drain_writer, start_writer};
 use routectl_usage::{
-    CHANNEL_CAPACITY, QueryResult, ReadLimit, UsageCounters, UsageRecord, UsageWriter, open,
-    open_readonly,
+    CHANNEL_CAPACITY, QueryResult, ReadLimit, UsageCounters, UsageRecord, open, open_readonly,
 };
 use tempfile::TempDir;
 use time::OffsetDateTime;
@@ -364,7 +364,7 @@ impl Bench<'_> {
     /// steady rate: the read's time, and the writer's persist latency before
     /// and during it. Returns the read's time.
     fn writer_contention(&self) -> Duration {
-        let (handle, writer) = UsageWriter::start(self.ledger.to_path_buf(), CHANNEL_CAPACITY, 0);
+        let (handle, writer) = start_writer(self.ledger.to_path_buf(), CHANNEL_CAPACITY, 0);
         let counters = Arc::clone(writer.counters());
         let interval = Duration::from_millis(1_000 / PROBE_ROWS_PER_SEC);
         let reading = std::sync::atomic::AtomicBool::new(false);
@@ -396,7 +396,7 @@ impl Bench<'_> {
             let (before, during) = probe.join().expect("probe thread");
             (before, during, elapsed, requests)
         });
-        writer.shutdown();
+        drain_writer(writer);
         let (mut before, mut during) = (before, during);
         let (before_p50, before_p99) = percentiles(&mut before);
         let (during_p50, during_p99) = percentiles(&mut during);

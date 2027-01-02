@@ -162,7 +162,10 @@ async fn a_provider_refusal_on_complete_walks_to_the_next_target_without_a_retry
     dispatched.result.expect("the second target serves");
     assert_eq!(dispatched.meta.served_provider.as_deref(), Some(SERVING));
     assert_eq!(dispatched.meta.fallback_count, 1, "one fallback hop");
-    assert_eq!(dispatched.meta.attempt_count, 2, "no same-seat retry");
+    assert_eq!(
+        dispatched.meta.attempt_count, 1,
+        "only the second target was sent to"
+    );
     assert_eq!(
         refusing.calls.load(Ordering::SeqCst),
         1,
@@ -180,7 +183,10 @@ async fn a_provider_refusal_on_stream_walks_to_the_next_target_without_a_retry()
     assert!(dispatched.result.is_ok(), "the second target serves");
     assert_eq!(dispatched.meta.served_provider.as_deref(), Some(SERVING));
     assert_eq!(dispatched.meta.fallback_count, 1, "one fallback hop");
-    assert_eq!(dispatched.meta.attempt_count, 2, "no same-seat retry");
+    assert_eq!(
+        dispatched.meta.attempt_count, 1,
+        "only the second target was sent to"
+    );
     assert_eq!(
         refusing.calls.load(Ordering::SeqCst),
         1,
@@ -224,6 +230,7 @@ fn a_refusal_ignores_a_raised_bad_request_retry_cap_and_a_target_scoped_4xx_does
             native_class: &class,
             class: &class,
             native_capability_typed: false,
+            account_refused_model: false,
             is_probe: false,
             surface: DispatchSurface::Complete,
             deadline_fired: false,

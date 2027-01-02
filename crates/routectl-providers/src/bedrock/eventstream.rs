@@ -32,7 +32,9 @@ use futures::stream::{BoxStream, Stream};
 use serde_json::Value;
 
 use routectl_core::wire_check::{SseFrame, WireTap};
-use routectl_core::{ChatChunk, Error, OpeningUsageOrigin, RequestObservation, Result};
+use routectl_core::{
+    ChatChunk, Error, OpeningUsageOrigin, ReplyDefect, RequestObservation, Result,
+};
 
 use super::BedrockApiShape;
 use super::frame::{self, FrameHandler, FrameLabel};
@@ -49,6 +51,9 @@ struct InvokeFrameHandler {
     sse_state: SseState,
     completion: StreamCompletion<SseEvent>,
     had_output: bool,
+    /// Whether the last frame was skipped because its payload did not parse,
+    /// so an end without `message_stop` may be the loss of that very event.
+    last_frame_unparsed: bool,
     response_tap: Option<WireTap>,
 }
 
@@ -57,11 +62,13 @@ impl FrameHandler for InvokeFrameHandler {
         if let Some(tap) = self.response_tap.as_ref() {
             fold_invoke_frame(tap, &message);
         }
+        self.last_frame_unparsed = false;
         let chunk = handle_invoke_frame(
             provider_id,
             message,
             &mut self.sse_state,
             &mut self.completion,
+            &mut self.last_frame_unparsed,
         )?;
         self.had_output |= chunk.is_some();
         Ok(chunk.into_iter().collect())
@@ -75,6 +82,13 @@ impl FrameHandler for InvokeFrameHandler {
                 had_output = self.had_output,
                 "bedrock invoke stream: upstream closed before message_stop"
             );
+            if self.last_frame_unparsed {
+                return Err(crate::stream_completion::unread_terminal(
+                    PROVIDER_KIND,
+                    provider_id,
+                    ReplyDefect::whole("unreadable last frame"),
+                ));
+            }
             return Err(e);
         }
         Ok(Vec::new())
@@ -149,6 +163,7 @@ where
         completion: StreamCompletion::new(PROVIDER_KIND, sse::is_terminal_event)
             .with_observation(observation),
         had_output: false,
+        last_frame_unparsed: false,
         response_tap,
     };
     frame::decode_frames(provider_id, byte_stream, handler, FrameLabel::Invoke)
@@ -157,9 +172,11 @@ where
 /// Decode a Bedrock streaming response body for `shape`, attributing its
 /// usage to the vendor only when `endpoint` -- the URL that actually
 /// answered -- is the Bedrock-runtime endpoint for `region`. A stream that
-/// ends before its terminal event is counted on `observation`. An Invoke
-/// stream keeps the members the canonical chunk has no slot for when
-/// `captures_unknowns`; a Converse stream never does.
+/// ends before its terminal event is counted on `observation`.
+/// `captures_unknowns` is set for a Messages client: an Invoke stream then
+/// keeps the members the canonical chunk has no slot for, and a Converse
+/// stream the bounds and citations of its text blocks. A Converse stream
+/// counts the citations it leaves out unless `is_background_probe`.
 #[expect(clippy::too_many_arguments)]
 pub(crate) fn response_stream<S>(
     shape: BedrockApiShape,
@@ -168,6 +185,7 @@ pub(crate) fn response_stream<S>(
     endpoint: &reqwest::Url,
     byte_stream: S,
     captures_unknowns: bool,
+    is_background_probe: bool,
     response_tap: Option<WireTap>,
     observation: Option<RequestObservation>,
 ) -> BoxStream<'static, Result<ChatChunk>>
@@ -188,6 +206,8 @@ where
             provider_id,
             byte_stream,
             from_vendor,
+            captures_unknowns,
+            is_background_probe,
             observation,
         ),
     }
@@ -211,12 +231,14 @@ where
 /// Map a single decoded eventstream frame into an optional ChatChunk.
 /// Returns `Ok(None)` for non-content frames (no-op) and `Err` for
 /// upstream exception frames. Every decoded inner Anthropic event is
-/// shown to `completion` before it is applied.
+/// shown to `completion` before it is applied. `skipped` is set when the
+/// payload did not parse and the frame was passed over.
 fn handle_invoke_frame(
     provider_id: &str,
     message: Message,
     sse_state: &mut SseState,
     completion: &mut StreamCompletion<SseEvent>,
+    skipped: &mut bool,
 ) -> Result<Option<ChatChunk>> {
     let payload_bytes = message.payload();
     let event_type = match frame::frame_type(&message) {
@@ -255,6 +277,7 @@ fn handle_invoke_frame(
                         raw_len = payload_bytes.len(),
                         "bedrock chunk payload not JSON; skipping"
                     );
+                    *skipped = true;
                     return Ok(None);
                 }
             };
@@ -270,10 +293,14 @@ fn handle_invoke_frame(
                     provider = %provider_id,
                     "bedrock chunk payload missing `bytes` field; skipping"
                 );
+                *skipped = true;
                 return Ok(None);
             };
             let decoded = B64_STANDARD.decode(b64).map_err(|e| {
-                Error::Streaming(format!("bedrock chunk bytes not valid base64: {e}"))
+                Error::stream_rejected(
+                    format!("bedrock chunk bytes not valid base64: {e}"),
+                    ReplyDefect::at("bytes", "not valid base64"),
+                )
             })?;
             // Use `from_utf8_lossy` rather than strict `from_utf8`.
             // A multi-byte char (emoji, CJK character) split exactly
@@ -305,15 +332,14 @@ fn handle_invoke_frame(
                     tracing::warn!(
                         provider = %provider_id,
                         event_type = err_type,
-                        message = %routectl_core::upstream_text_for_log(err_msg),
+                        message = %routectl_core::upstream_words_for_log(err_msg),
                         "bedrock in-stream auth/permission exception",
                     );
                 }
-                return Err(Error::upstream(
-                    provider_id,
-                    status,
-                    format!("{err_type}: {err_msg}"),
-                ));
+                return Err(
+                    Error::upstream(provider_id, status, format!("{err_type}: {err_msg}"))
+                        .with_own_words(crate::anthropic_error::leading_type_bytes(err_type)),
+                );
             }
             sse::decode_event(inner).and_then(|ev| {
                 completion.observe(&ev);
@@ -402,6 +428,7 @@ mod tests {
             make_frame(event_type, payload),
             &mut sse_state,
             &mut invoke_completion(),
+            &mut false,
         )
     }
 
@@ -507,6 +534,7 @@ mod tests {
             make_exception_frame("throttlingException", r#"{"message":"slow down"}"#),
             &mut sse_state,
             &mut invoke_completion(),
+            &mut false,
         )
         .unwrap_err();
         match err {
@@ -529,6 +557,7 @@ mod tests {
             make_exception_frame("someFutureAwsException", r#"{"message":"nope"}"#),
             &mut sse_state,
             &mut invoke_completion(),
+            &mut false,
         )
         .unwrap_err();
         match err {
@@ -548,6 +577,7 @@ mod tests {
             bare,
             &mut sse_state,
             &mut invoke_completion(),
+            &mut false,
         );
         assert!(matches!(res, Ok(None)), "got {res:?}");
     }
@@ -892,6 +922,7 @@ mod tests {
             make_frame("chunk", "not even close to json"),
             &mut sse_state,
             &mut invoke_completion(),
+            &mut false,
         );
         match res {
             Ok(None) => {} // expected
@@ -1013,6 +1044,30 @@ mod tests {
 
         assert_eq!(items.len(), 1, "items: {items:?}");
         assert_ends_with_one_missing_terminal(&items);
+    }
+
+    /// A close after a frame that could not be read is still a cut stream for
+    /// routing, and names the frame's fault.
+    #[tokio::test]
+    async fn invoke_stream_cut_after_an_unreadable_frame_is_a_network_error() {
+        use routectl_core::failure_class::{FailureClass, classify};
+
+        let mut wire = Vec::new();
+        let unreadable = make_frame("chunk", r#"{"other":1}"#);
+        aws_smithy_eventstream::frame::write_message_to(&unreadable, &mut wire).expect("encode");
+        let byte_stream = futures::stream::iter(vec![Ok(Bytes::from(wire))]);
+
+        let items: Vec<_> = invoke_stream("test-bedrock".to_string(), byte_stream)
+            .collect()
+            .await;
+
+        assert_ends_with_one_missing_terminal(&items);
+        let err = items[0].as_ref().expect_err("the only item");
+        assert_eq!(classify(err, None).class, FailureClass::NetworkError);
+        assert_eq!(
+            err.reply_defect().map(ToString::to_string).as_deref(),
+            Some("unreadable last frame")
+        );
     }
 
     /// Positive control for the rows above: the same stream closed by

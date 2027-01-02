@@ -11,6 +11,7 @@ use routectl_router::{CapabilityMatrixPanel, LearnedRegistryEntry, beta_capabili
 use super::lane_matrix_tests::{available, cell, context, negative};
 use super::matrix::build_capability_matrix_panel;
 use super::*;
+use crate::commands::doctor_panels::cell_token;
 
 const PINNED_FLAG: &str = "fx-pinned";
 const CLIENT_FLAG: &str = "fx-client";
@@ -89,6 +90,8 @@ fn a_pinned_beta_flag_with_an_acting_learned_negative_shows_the_send_dispatch_ta
     assert_eq!(pinned.source, Some("pin"));
     assert_eq!(pinned.verdict, "forced_supported");
     assert_eq!(pinned.supported, Some(true));
+    assert_eq!(pinned.evidence, None, "a pin is not learned evidence");
+    assert_eq!(cell_token(pinned), "forced_supported[pin]->allow value=-");
 }
 
 /// Mutation check: build the cell context without the lane's egress kind ->
@@ -110,6 +113,11 @@ fn a_converse_lane_whose_model_refuses_the_beta_bag_key_withholds_a_client_flag(
     assert_eq!(refused.source, Some("representability"));
     assert_eq!(refused.verdict, "unrepresentable");
     assert_eq!(refused.supported, Some(false));
+    assert_eq!(refused.evidence, None);
+    assert_eq!(
+        cell_token(refused),
+        "unrepresentable[representability]->withhold value=-"
+    );
 }
 
 #[test]

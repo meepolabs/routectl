@@ -39,7 +39,7 @@ fn traffic_scenario(
 
 /// The route's own answer to `body` over a ledger seeded with `seeds`,
 /// priced and named against `config`, serialized as the page receives it.
-fn served_answer(
+pub(super) fn served_answer(
     config: routectl_router::Config,
     seeds: &[crate::handlers::status::query::fixture::Seed<'_>],
     body: &Value,
@@ -170,7 +170,7 @@ const NESTED_SEEDS: [crate::handlers::status::query::fixture::Seed<'static>; 8] 
         "top",
         Some("codex-mini"),
         Some("codex"),
-        None,
+        Some("codex"),
         "ok",
         None,
     ),
@@ -288,12 +288,12 @@ fn page_browser_traffic_fourteen_groups_fit_one_screen() {
             "Details",
             "Group",
             "Requests",
+            "Estimated cost",
             "Error rate",
             "Input",
             "Output",
             "Cache read",
             "Cache write",
-            "Cost",
             "Cache hit"
         ]),
         "{out:#}"
@@ -434,7 +434,8 @@ fn assert_pending_until_answered(click: &str, out: &Value) {
 /// labelled "Step <n>", a step that is another alias reading "via alias
 /// mid", then the off-chain and never-dispatched lines, which carry
 /// requests here. The step counts plus
-/// the two remainders equal the row's requests, all read off the screen.
+/// the two remainders equal the row's requests, all of them sent, all read off
+/// the screen.
 ///
 /// Mutation check: drop the `via alias ` prefix in aliasChainBlock -> red.
 #[test]
@@ -464,7 +465,13 @@ fn page_browser_traffic_alias_chain_reads_in_order_and_adds_up() {
         .collect();
     assert_eq!(
         labels,
-        ["Step 1", "Step 2", "Step 3", "off chain", "not dispatched"],
+        [
+            "Step 1",
+            "Step 2",
+            "Step 3",
+            "off chain",
+            "no provider recorded"
+        ],
         "{out:#}"
     );
     let names: Vec<&str> = lines[..3]
@@ -500,6 +507,164 @@ fn page_browser_traffic_alias_chain_reads_in_order_and_adds_up() {
     );
 }
 
+/// `top` with sent and never-sent requests on one step, off its chain and with
+/// no provider recorded; `mid` with nothing sent.
+fn never_sent_alias_answer() -> Value {
+    let rows = [
+        ("top-1", "top", Some(("sonnet", "anthropic")), "ok"),
+        ("top-2", "top", Some(("sonnet", "anthropic")), "ok"),
+        (
+            "top-3",
+            "top",
+            Some(("sonnet", "anthropic")),
+            "gate_blocked",
+        ),
+        (
+            "top-4",
+            "top",
+            Some(("sonnet", "anthropic")),
+            "gate_blocked",
+        ),
+        ("top-5", "top", Some(("glm", "compat")), "upstream_error"),
+        ("top-6", "top", Some(("codex-mini", "codex")), "ok"),
+        (
+            "top-7",
+            "top",
+            Some(("codex-mini", "codex")),
+            "gate_blocked",
+        ),
+        ("top-8", "top", None, "client_disconnect"),
+        ("top-9", "top", None, "gate_blocked"),
+        ("top-10", "top", None, "gate_blocked"),
+        ("mid-1", "mid", Some(("glm", "compat")), "gate_blocked"),
+        ("mid-2", "mid", None, "gate_blocked"),
+    ];
+    let seeds = rows.map(|(id, alias, served, outcome)| {
+        (
+            id,
+            1,
+            alias,
+            served.map(|(model, _)| model),
+            served.map(|(_, provider)| provider),
+            None,
+            outcome,
+            None,
+        )
+    });
+    served_answer(
+        nested_alias_config(),
+        &seeds,
+        &json!({"window": "today", "group_by": "alias"}),
+    )
+}
+
+/// The alias chain of an opened row counts the requests that were sent, and
+/// its shares are of those; the ones never sent are in the row's Requests and
+/// under "Not in error rate". With none sent, each step reads `0 req` and no
+/// share.
+///
+/// Mutation check: total the shares over `g.metrics.requests` in
+/// aliasChainBlock -> red (20% for 40%).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_traffic_the_alias_chain_counts_sent_requests_only() {
+    type Line = (&'static str, i64, Option<&'static str>);
+    let answer = never_sent_alias_answer();
+    let cases: [(&str, i64, &str, &[Line]); 2] = [
+        (
+            "top",
+            10,
+            "5",
+            &[
+                ("Step 1", 2, Some("40%")),
+                ("Step 2", 1, Some("20%")),
+                ("Step 3", 0, Some("0%")),
+                ("off chain", 1, Some("20%")),
+                ("no provider recorded", 1, Some("20%")),
+            ],
+        ),
+        ("mid", 2, "2", &[("Step 1", 0, None), ("Step 2", 0, None)]),
+    ];
+    for (label, requests, not_sent, want) in cases {
+        let out = detail_run("traffic?group=alias", "alias", answer.clone(), label);
+
+        let lines: Vec<(&str, i64, Option<&str>)> = block_lines(&out, "chain")
+            .iter()
+            .map(|l| {
+                (
+                    l["label"].as_str().expect("a line label"),
+                    l["req"].as_i64().expect("a count"),
+                    l["share"].as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(lines, want, "{label}: {out:#}");
+        assert_eq!(out["requests"], requests, "{label}: {out:#}");
+        let ended = tally_rows(&out["detail"]["ended"]);
+        assert_eq!(
+            ended[0],
+            ("Not sent".to_owned(), not_sent.to_owned()),
+            "{label}: {out:#}"
+        );
+        let sent: i64 = lines.iter().map(|(_, n, _)| n).sum();
+        let not_sent: i64 = not_sent.parse().expect("a count");
+        assert_eq!(sent + not_sent, requests, "{label}: {out:#}");
+    }
+}
+
+/// Every label of an alias chain, the longest remainder included, stays on one
+/// line and clear of its value, and every value starts at one x, at every
+/// supported size.
+///
+/// Mutation check: `--col-chain-step` back at 6.5rem -> red (the last label
+/// wraps).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_traffic_alias_chain_labels_keep_one_line_and_one_column() {
+    let answer = nested_alias_answer();
+    for setup in &WIDTH_SETUPS {
+        let preferences =
+            json!({ "webkit": { "webprefs": { "default_font_size": setup.font_px } } });
+        let out = browser::run_scenario_in_profile(
+            &traffic_scenario(
+                "traffic-observe",
+                "traffic?group=alias",
+                &[
+                    ("routectlTrafficAnswers", json!({ "alias": answer })),
+                    ("routectlTrafficOpen", json!([id_key("top")])),
+                ],
+            ),
+            &[setup.window],
+            &preferences,
+        )
+        .result;
+
+        let lines = out["details"][id_key("top")]["chain"]["lines"]
+            .as_array()
+            .expect("chain lines");
+        assert_eq!(lines.len(), 5, "{}: {out:#}", setup.name);
+        let height =
+            |l: &Value| box_edge(&l["label_box"], "bottom") - box_edge(&l["label_box"], "top");
+        for line in lines {
+            let at = format!("{} at {}", line["label"], setup.name);
+            assert!(
+                (height(line) - height(&lines[0])).abs() < 1.0,
+                "{at}: {line:#}"
+            );
+            assert!(
+                box_edge(&line["value_box"], "left") >= box_edge(&line["label_box"], "right"),
+                "{at}: {line:#}"
+            );
+            assert!(
+                (box_edge(&line["value_box"], "left") - box_edge(&lines[0]["value_box"], "left"))
+                    .abs()
+                    < 1.0,
+                "{at}: {line:#}"
+            );
+        }
+    }
+}
+
 /// The shared fixture config plus `wide`, a chain whose first step is the
 /// glob alias key `son*` and whose second names the plain alias `mid`.
 fn glob_alias_config() -> routectl_router::Config {
@@ -524,12 +689,14 @@ fn glob_alias_config() -> routectl_router::Config {
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_traffic_a_glob_alias_step_explains_its_star() {
     let seeds: Vec<crate::handlers::status::query::fixture::Seed<'_>> = [
-        ("wide-1", "sonnet", "anthropic"),
-        ("wide-2", "glm", "compat"),
-        ("wide-3", "codex-mini", "codex"),
+        ("wide-1", "sonnet", "anthropic", None),
+        ("wide-2", "glm", "compat", None),
+        ("wide-3", "codex-mini", "codex", Some("codex")),
     ]
     .into_iter()
-    .map(|(id, model, provider)| (id, 1, "wide", Some(model), Some(provider), None, "ok", None))
+    .map(|(id, model, provider, seat)| {
+        (id, 1, "wide", Some(model), Some(provider), seat, "ok", None)
+    })
     .collect();
     let answer = served_answer(
         glob_alias_config(),
@@ -572,7 +739,8 @@ fn every_error_class() -> Value {
     json!({
         "rate-limited": 11, "auth": 10, "bad-request": 9, "content-policy": 8,
         "context-window": 7, "server-error": 6, "timeout": 5, "network-error": 4,
-        "overloaded": 3, "feature-unsupported": 2, "unclassified": 1,
+        "overloaded": 3, "feature-unsupported": 2, "refused-reply": 1,
+        "unclassified": 1,
     })
 }
 
@@ -593,7 +761,7 @@ fn page_browser_traffic_every_detail_value_sits_beside_its_label() {
             "cache_write_present": 1,
             "cache_write_tokens": 2_000_000,
             "cache_write_unknown_tokens": 1_234_567,
-            "errors": 66,
+            "errors": 67,
             "errors_by_class": every_error_class(),
         }),
     )]);
@@ -710,12 +878,14 @@ fn long_glob_answer() -> Value {
         chain(&["claude-sonnet-long-family*", "mid", "codex-mini"]),
     );
     let seeds: Vec<crate::handlers::status::query::fixture::Seed<'_>> = [
-        ("wide-1", "sonnet", "anthropic"),
-        ("wide-2", "glm", "compat"),
-        ("wide-3", "codex-mini", "codex"),
+        ("wide-1", "sonnet", "anthropic", None),
+        ("wide-2", "glm", "compat", None),
+        ("wide-3", "codex-mini", "codex", Some("codex")),
     ]
     .into_iter()
-    .map(|(id, model, provider)| (id, 1, "wide", Some(model), Some(provider), None, "ok", None))
+    .map(|(id, model, provider, seat)| {
+        (id, 1, "wide", Some(model), Some(provider), seat, "ok", None)
+    })
     .collect();
     served_answer(
         config,
@@ -1139,6 +1309,29 @@ fn the_alias_step_fields_are_the_served_group_keys() {
     }
 }
 
+/// The name field the page reads is a key of every seat group, with a name on
+/// one and null on another, and no model group carries it.
+#[test]
+fn the_seat_name_field_is_a_served_seat_group_key() {
+    use crate::handlers::status::query::fixture::populated_query_panel;
+    let groups_by = |dim| {
+        let panel = serde_json::to_value(populated_query_panel(dim, None)).expect("it serializes");
+        panel["data"]["groups"].as_array().expect("groups").clone()
+    };
+    let seats = groups_by(routectl_usage::GroupDim::Seat);
+    let models = groups_by(routectl_usage::GroupDim::Model);
+    let declared = string_array("SEAT_GROUP_NULLABLE_TEXT");
+
+    assert!(!declared.is_empty() && !models.is_empty());
+    for key in &declared {
+        let values: Vec<&Value> = seats.iter().filter_map(|g| g.get(key)).collect();
+        assert_eq!(values.len(), seats.len(), "`{key}`: {seats:#?}");
+        assert!(values.iter().any(|v| v.is_string()), "`{key}`: {seats:#?}");
+        assert!(values.iter().any(|v| v.is_null()), "`{key}`: {seats:#?}");
+        assert!(models.iter().all(|g| g.get(key).is_none()), "{models:#?}");
+    }
+}
+
 /// The dense answer with each named group's metrics overwritten by `set`.
 fn dense_with(set: &[(&str, Value)]) -> Value {
     let mut answer = dense_answer();
@@ -1190,34 +1383,21 @@ fn row<'a>(out: &'a Value, label: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("a `{label}` row in {out:#}"))
 }
 
-use super::browser_tiles::{API_PRICE_NOTE, assert_cost_figure, cost_rows};
-
-/// `observe` with the API-price note handed to the driver, so it can count
-/// the times the card says it.
-fn observe_costs(hash: &'static str, answer: Value, open: &[&str]) -> Value {
-    let keys: Vec<String> = open.iter().map(|l| id_key(l)).collect();
-    browser::run_scenario(&traffic_scenario(
-        "traffic-observe",
-        hash,
-        &[
-            ("routectlTrafficAnswers", json!({ "model": answer })),
-            ("routectlTrafficOpen", json!(keys)),
-            ("routectlApiPriceNote", json!(API_PRICE_NOTE)),
-        ],
-    ))
-    .result
-}
+use super::browser_tiles::{
+    COST_LABEL, COST_METHOD, NOT_SENT_MEANING, assert_boxes_unmoved, assert_cost_figure,
+    assert_hint_beside, assert_hint_on_focus, assert_no_old_cost_mark, assert_not_sent_label,
+    cost_fields, cost_rows,
+};
 
 /// Each Traffic row draws its cost as one estimated figure in one cost
-/// column, by the same table of rows the Now tile is checked against: the
-/// priced cost plus the API-price value, starred when any of it is
-/// API-price value, a faint dash when nothing was priced or valued, and the
-/// gap on hover, never a word in place of the figure. The card says what the
-/// star means exactly once.
+/// column, by the same table of rows the Now tile is checked against: every
+/// credential source's estimate added up, a faint dash when nothing was
+/// priced, and the gap on hover, never a word in place of the figure. No
+/// star or note is left in the card, the opened rows' hidden text included.
 ///
-/// Mutation checks: the cost column handed the old priced-only figure -> red
-/// (subscription only reads `-`); the star note drawn per starred row -> red
-/// (five notes); leftOutText dropped -> red (the unknown-lifetime title).
+/// Mutation checks: estimatedCost summing `cost_usd` and
+/// `equivalent_cost_usd` -> red (configured credential only); a star
+/// appended to the figure -> red; leftOutText dropped -> red (the unknown-lifetime title).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_traffic_cost_is_one_estimated_figure_per_row() {
@@ -1229,12 +1409,12 @@ fn page_browser_traffic_cost_is_one_estimated_figure_per_row() {
         .map(|(label, row)| (label.as_str(), row.metrics.clone()))
         .collect();
 
-    let out = observe_costs("traffic", dense_with(&set), &[]);
+    let out = observe("traffic", dense_with(&set), &[]);
 
     for (label, cost_row) in labels.iter().zip(&rows) {
         assert_cost_figure(&row(&out, label)["cost"], cost_row, label);
     }
-    assert_eq!(out["star_notes"], 1, "{out:#}");
+    assert_no_old_cost_mark(&out["old_marks"], "every row");
     for r in out["rows"].as_array().expect("rows") {
         let cell = r["cost_cell"].as_str().expect("a cost cell");
         for word in ["partial", "subscription", "unpriced"] {
@@ -1243,52 +1423,124 @@ fn page_browser_traffic_cost_is_one_estimated_figure_per_row() {
     }
 }
 
-/// With no API-price value on any row, the card does not explain a star it
-/// never draws. Positive control: the same table with one subscription row
-/// draws the note.
+/// A sortable column head with a hint hands it to a pointer (the head's
+/// title), to a screen reader (the button's own title, its description, the
+/// name staying the label) and to the keyboard: focus on the button shows it
+/// beside the head, inside the window, with nothing moving. Error rate,
+/// Estimated cost and Cache hit have one. Control: every other head has none
+/// and shows none.
 ///
-/// Mutation check: trafficNotes always drawing the note -> red.
+/// Mutation checks: drop the setHint call in headerCell -> red; drop the
+/// focusin listener in initHints -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
-fn page_browser_traffic_the_star_note_shows_only_beside_a_star() {
-    let rows = cost_rows();
-    let priced = &rows[0].metrics;
-    let all_priced: Vec<(String, Value)> = (1..=14)
-        .map(|n| (format!("model-{n:02}"), priced.clone()))
-        .collect();
-    let set: Vec<(&str, Value)> = all_priced
-        .iter()
-        .map(|(l, m)| (l.as_str(), m.clone()))
-        .collect();
-
-    let plain = observe_costs("traffic", dense_with(&set), &[]);
-    let mut starred_set = set.clone();
-    starred_set[0].1 = rows[1].metrics.clone();
-    let starred = observe_costs("traffic", dense_with(&starred_set), &[]);
-
-    assert_eq!(plain["star_notes"], 0, "{plain:#}");
-    assert_eq!(starred["star_notes"], 1, "positive control: {starred:#}");
+fn page_browser_traffic_a_head_with_a_hint_shows_it_on_keyboard_focus() {
+    let hints = [
+        (
+            "errors",
+            "Error rate",
+            "errors over successes plus errors; disconnected, cancelled and not sent requests are left out",
+        ),
+        ("cost", COST_LABEL, COST_METHOD),
+        (
+            "cache",
+            "Cache hit",
+            "Reported hits and misses, weighted by prompt tokens.",
+        ),
+    ];
+    for setup in &WIDTH_SETUPS {
+        let preferences =
+            json!({ "webkit": { "webprefs": { "default_font_size": setup.font_px } } });
+        let out = browser::run_scenario_in_profile(
+            &traffic_scenario(
+                "traffic-head-hints",
+                "traffic",
+                &[("routectlTrafficAnswers", json!({ "model": dense_answer() }))],
+            ),
+            &[setup.window],
+            &preferences,
+        )
+        .result;
+        assert_eq!(
+            out["root_font_px"].as_f64(),
+            Some(f64::from(setup.font_px)),
+            "{out:#}"
+        );
+        let heads = out["heads"].as_object().expect("heads");
+        assert_eq!(heads.len(), 9, "{out:#}");
+        for (id, head) in heads {
+            let at = format!("{id} at {}", setup.name);
+            let Some((_, label, hint)) = hints.iter().find(|(want, _, _)| want == id) else {
+                assert_eq!(head["title"], Value::Null, "{at}: {head:#}");
+                assert_eq!(head["trigger_title"], Value::Null, "{at}: {head:#}");
+                assert_eq!(head["hint"]["focus_visible"], true, "{at}: {head:#}");
+                assert_eq!(head["hint"]["shown"], false, "{at}: {head:#}");
+                continue;
+            };
+            assert_eq!(head["shown"], *label, "{at}: {head:#}");
+            assert_eq!(head["name"], *label, "{at}: {head:#}");
+            assert_eq!(head["title"], *hint, "{at}: {head:#}");
+            assert_eq!(head["trigger_title"], *hint, "{at}: {head:#}");
+            assert_hint_on_focus(&head["hint"], hint, &at);
+        }
+    }
 }
 
-/// Sorting by cost orders by the figure shown: a row whose priced cost is
-/// the smallest but whose API-price value makes its figure the largest sorts
-/// last ascending and first descending, and a row with no figure sorts last
+/// A shown hint stays beside its head when a refresh finds the head lower on
+/// the page, and goes with it when an answer with no rows takes the table
+/// away.
+///
+/// Mutation check: drop the syncHint call in morphPanel -> red (the hint
+/// stays where the head was).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_traffic_a_hint_follows_its_head_and_goes_with_it() {
+    let mut empty = dense_answer();
+    empty["data"]["groups"] = json!([]);
+    let out = browser::run_scenario(&traffic_scenario(
+        "traffic-hint-follows",
+        "traffic",
+        &[(
+            "routectlTrafficAnswers",
+            json!({ "model": [dense_answer(), dense_answer(), empty] }),
+        )],
+    ))
+    .result;
+
+    let px = |at: &str, key: &str| out[at][key].as_f64().expect("a length");
+    for at in ["first", "pushed"] {
+        assert_eq!(out[at]["open"], true, "{at}: {out:#}");
+    }
+    assert!(
+        px("pushed", "head_top") > px("first", "head_top") + 50.0,
+        "positive control: the head moved: {out:#}"
+    );
+    assert!(
+        (px("pushed", "gap") - px("first", "gap")).abs() <= 1.0,
+        "the hint left its head: {out:#}"
+    );
+    assert_eq!(out["open_after"], false, "{out:#}");
+}
+
+/// Sorting by cost orders by the figure shown: a row whose configured
+/// credential's part is the smallest but whose managed login's part makes its
+/// figure the largest sorts last ascending and first descending, and a row with no figure sorts last
 /// both ways.
 ///
-/// Mutation check: the cost column's sort value back on `cost_usd` -> red
-/// (the starred row sorts first ascending).
+/// Mutation check: the cost column sorting by the configured credential's
+/// part alone -> red (`model-01` sorts first ascending).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_traffic_sorting_by_cost_orders_by_the_shown_figure() {
-    let fields = |cost: Option<f64>, equivalent: Option<f64>| {
-        json!({
-            "cost_status": if equivalent.is_some() { "partial" } else { "priced" },
-            "cost_usd": cost,
-            "equivalent_cost_usd": equivalent,
-            "equivalent_status": if equivalent.is_some() { "complete" } else { "none" },
-            "missing_prices": [],
-            "missing_price_dimensions": [],
-        })
+    let fields = |configured: Option<f64>, managed: Option<f64>| {
+        cost_fields(
+            &[
+                ("configured_credential", configured),
+                ("managed_login", managed),
+            ],
+            &[],
+            0,
+        )
     };
     let mut set: Vec<(String, Value)> = (1..=14)
         .map(|n| (format!("model-{n:02}"), fields(Some(f64::from(n)), None)))
@@ -1297,7 +1549,7 @@ fn page_browser_traffic_sorting_by_cost_orders_by_the_shown_figure() {
     set[1].1 = fields(None, None);
     let set: Vec<(&str, Value)> = set.iter().map(|(l, m)| (l.as_str(), m.clone())).collect();
     let order = |hash: &'static str| -> Vec<String> {
-        observe_costs(hash, dense_with(&set), &[])["rows"]
+        observe(hash, dense_with(&set), &[])["rows"]
             .as_array()
             .expect("rows")
             .iter()
@@ -1327,7 +1579,7 @@ fn page_browser_traffic_sorting_by_cost_orders_by_the_shown_figure() {
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_traffic_a_saved_api_price_sort_falls_back_to_cost() {
-    let out = observe_costs(
+    let out = observe(
         "traffic?sort=traffic-groups.equivalent.desc",
         dense_answer(),
         &[],
@@ -1341,7 +1593,7 @@ fn page_browser_traffic_a_saved_api_price_sort_falls_back_to_cost() {
         .as_array()
         .expect("titles")
         .iter()
-        .any(|t| t[0] == "Cost");
+        .any(|t| t[0] == COST_LABEL);
     assert!(cost_title, "{out:#}");
 }
 
@@ -1366,10 +1618,9 @@ fn page_browser_traffic_unknown_lifetime_writes_are_named_on_the_cost_hover() {
     };
     let writes = |unknown_tokens: i64, missing: Value| {
         json!({
-            "cost_status": "subscription",
-            "cost_usd": null,
-            "equivalent_cost_usd": 3.5,
-            "equivalent_status": "partial",
+            "credential_sources": {
+                "managed_login": {"requests": 1, "estimated_cost_usd": 3.5}
+            },
             "cache_write_present": 1,
             "cache_write_tokens": 16_017,
             "cache_write_unknown_tokens": unknown_tokens,
@@ -1392,7 +1643,7 @@ fn page_browser_traffic_unknown_lifetime_writes_are_named_on_the_cost_hover() {
         ("model-04", writes(0, gap(&[(unknown, None)]))),
     ]);
 
-    let out = observe_costs(
+    let out = observe(
         "traffic",
         answer,
         &["model-01", "model-02", "model-03", "model-04"],
@@ -1476,7 +1727,7 @@ fn page_browser_traffic_a_no_price_line_names_its_pricing_table_once() {
     ]);
     let answer = dense_with(&[("model-01", json!({"missing_prices": missing}))]);
 
-    let out = observe_costs("traffic", answer, &["model-01"]);
+    let out = observe("traffic", answer, &["model-01"]);
 
     let lines = out["details"][id_key("model-01")]["prices"]["lines"]
         .as_array()
@@ -1505,7 +1756,8 @@ fn page_browser_traffic_a_no_price_line_names_its_pricing_table_once() {
     );
 }
 
-/// An error rate is a plain figure at every share of a group's requests:
+/// An error rate is a plain figure at every share of a group's successes and
+/// failures:
 /// no state class and neither the degraded nor the broken color, from one
 /// error in a thousand to every request failing; a zero is faint. Positive
 /// control: the degraded and broken colors differ from the text color, so
@@ -1516,7 +1768,7 @@ fn page_browser_traffic_a_no_price_line_names_its_pricing_table_once() {
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_traffic_error_rate_is_a_plain_figure_at_every_share() {
-    let rate = |errors: i64| json!({"requests": 1000, "errors": errors});
+    let rate = |errors: i64| json!({"requests": 1000, "ok": 1000 - errors, "errors": errors});
     let cases: [(&str, i64, &str); 6] = [
         ("model-01", 0, "0%"),
         ("model-02", 1, "0.1%"),
@@ -1541,6 +1793,956 @@ fn page_browser_traffic_error_rate_is_a_plain_figure_at_every_share() {
     }
 }
 
+/// One group of the outcomes ledger: its label and how many of its requests
+/// ended each way. The first `undispatched` of the `disconnected` left before
+/// a model was picked, so they are listed under the name they asked for.
+struct OutcomeGroup {
+    label: &'static str,
+    ok: usize,
+    errors: usize,
+    disconnected: usize,
+    undispatched: usize,
+    cancelled: usize,
+    not_sent: usize,
+    rate: &'static str,
+}
+
+impl OutcomeGroup {
+    fn requests(&self) -> usize {
+        self.ok + self.errors + self.disconnected + self.cancelled + self.not_sent
+    }
+
+    /// The lines a closed row draws under its Requests figure.
+    fn ended_lines(&self) -> Vec<String> {
+        [
+            (self.not_sent, "not sent"),
+            (self.disconnected, "disconnected"),
+            (self.cancelled, "cancelled"),
+        ]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, word)| format!("{n} {word}"))
+        .collect()
+    }
+
+    /// The rows an opened row lists under "Not in error rate".
+    fn ended_rows(&self) -> Vec<(String, String)> {
+        [
+            ("Not sent", self.not_sent),
+            ("Client disconnected", self.disconnected),
+            ("Cancelled", self.cancelled),
+        ]
+        .into_iter()
+        .filter(|(_, n)| *n > 0)
+        .map(|(name, n)| (name.to_owned(), n.to_string()))
+        .collect()
+    }
+}
+
+/// `busy` is `steady` with cancellations, disconnects, some of them before a
+/// model was picked, and requests never sent added. `lone` has one failure and
+/// nothing else that settled. The last three groups hold no success and no
+/// failure: all of `abandoned` left before a model was picked, and none of
+/// `held` was sent.
+const OUTCOME_GROUPS: [OutcomeGroup; 8] = [
+    OutcomeGroup {
+        label: "clean",
+        ok: 8,
+        errors: 0,
+        disconnected: 0,
+        undispatched: 0,
+        cancelled: 0,
+        not_sent: 0,
+        rate: "0%",
+    },
+    OutcomeGroup {
+        label: "steady",
+        ok: 9,
+        errors: 1,
+        disconnected: 0,
+        undispatched: 0,
+        cancelled: 0,
+        not_sent: 0,
+        rate: "10.0%",
+    },
+    OutcomeGroup {
+        label: "busy",
+        ok: 9,
+        errors: 1,
+        disconnected: 11,
+        undispatched: 4,
+        cancelled: 10,
+        not_sent: 13,
+        rate: "10.0%",
+    },
+    OutcomeGroup {
+        label: "failing",
+        ok: 1,
+        errors: 3,
+        disconnected: 0,
+        undispatched: 0,
+        cancelled: 1,
+        not_sent: 2,
+        rate: "75.0%",
+    },
+    OutcomeGroup {
+        label: "lone",
+        ok: 0,
+        errors: 1,
+        disconnected: 0,
+        undispatched: 0,
+        cancelled: 2,
+        not_sent: 0,
+        rate: "100.0%",
+    },
+    OutcomeGroup {
+        label: "withdrawn",
+        ok: 0,
+        errors: 0,
+        disconnected: 0,
+        undispatched: 0,
+        cancelled: 3,
+        not_sent: 0,
+        rate: "-",
+    },
+    OutcomeGroup {
+        label: "abandoned",
+        ok: 0,
+        errors: 0,
+        disconnected: 2,
+        undispatched: 2,
+        cancelled: 0,
+        not_sent: 0,
+        rate: "-",
+    },
+    OutcomeGroup {
+        label: "held",
+        ok: 0,
+        errors: 0,
+        disconnected: 0,
+        undispatched: 0,
+        cancelled: 0,
+        not_sent: 4,
+        rate: "-",
+    },
+];
+
+/// Hours each group's rows are spread over: long enough that the all-time
+/// read is cut into slices.
+const OUTCOME_SPREAD_HOURS: usize = 28 * 24;
+
+/// The shortest span the query reads in slices.
+const SLICED_SPAN_MS: i64 = 7 * 86_400_000;
+
+/// The all-time answer by model over a ledger holding `OUTCOME_GROUPS`.
+fn outcomes_answer() -> Value {
+    outcomes_answer_of(&OUTCOME_GROUPS)
+}
+
+/// The all-time answer by model over a ledger holding `groups`.
+fn outcomes_answer_of(groups: &[OutcomeGroup]) -> Value {
+    let rows: Vec<(String, i64, &OutcomeGroup, &str, bool)> = groups
+        .iter()
+        .flat_map(|g| {
+            let outcomes = [
+                ("ok", true, g.ok),
+                ("upstream_error", true, g.errors),
+                ("client_disconnect", false, g.undispatched),
+                ("client_disconnect", true, g.disconnected - g.undispatched),
+                ("cancelled", true, g.cancelled),
+                ("gate_blocked", true, g.not_sent),
+            ];
+            outcomes
+                .into_iter()
+                .flat_map(|(outcome, has_model, n)| std::iter::repeat_n((outcome, has_model), n))
+                .enumerate()
+                .map(move |(i, (outcome, has_model))| {
+                    let hours_ago = 1 + i * OUTCOME_SPREAD_HOURS / g.requests();
+                    let id = format!("{}-{i}", g.label);
+                    let hours_ago = i64::try_from(hours_ago).expect("hours");
+                    (id, hours_ago, g, outcome, has_model)
+                })
+        })
+        .collect();
+    let seeds: Vec<crate::handlers::status::query::fixture::Seed<'_>> = rows
+        .iter()
+        .map(|(id, hours_ago, g, outcome, has_model)| {
+            (
+                id.as_str(),
+                *hours_ago,
+                g.label,
+                has_model.then_some(g.label),
+                has_model.then_some("anthropic"),
+                None,
+                *outcome,
+                matches!(*outcome, "upstream_error" | "gate_blocked").then_some("rate-limited"),
+            )
+        })
+        .collect();
+    served_answer(
+        crate::handlers::status::panel_fixtures::fixture_config(),
+        &seeds,
+        &json!({"window": "all", "group_by": "model"}),
+    )
+}
+
+/// The error rate is failures over successes plus failures: cancellations,
+/// disconnects and requests never sent added to a group leave its rate where it
+/// was, and a group of nothing else has no rate (a faint `-`), while Requests
+/// counts every arrival. The opened row lists each non-zero count on its own
+/// line under "Not in error rate", a request that left before a model was picked
+/// counted once, and has no such block when all are zero. "Not sent" says what
+/// it means on hover and to a screen reader. The column's hint says what the
+/// rate leaves out. Read through the route from a ledger long enough to be
+/// read in slices.
+///
+/// Mutation checks: errorRate dividing by `m.requests` -> red (`busy` reads
+/// 2.3%); endedEarlyBlock left out of trafficRow -> red; its disconnect line
+/// adding `client_disconnect_pre_dispatch` -> red (4 for 2); the column's
+/// title dropped -> red; `hint` left out of the Not sent entry -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_traffic_error_rate_leaves_out_requests_that_ended_early() {
+    use crate::handlers::status::panel_fixtures::FIXTURE_NOW_MS;
+    let answer = outcomes_answer();
+    let earliest = answer["data"]["earliest_ms"].as_i64().expect("an instant");
+    assert!(
+        FIXTURE_NOW_MS - earliest > SLICED_SPAN_MS,
+        "positive control: the read is sliced"
+    );
+    let early = &group(&answer, "abandoned")["metrics"];
+    assert_eq!(
+        early["client_disconnect_pre_dispatch"], early["client_disconnect_total"],
+        "positive control: every disconnect here came before a model: {early:#}"
+    );
+    let mixed = &group(&answer, "busy")["metrics"];
+    assert_eq!(
+        (
+            &mixed["client_disconnect_pre_dispatch"],
+            &mixed["client_disconnect_total"]
+        ),
+        (&json!(4), &json!(11)),
+        "positive control: disconnects before and after a model: {mixed:#}"
+    );
+    let labels: Vec<&str> = OUTCOME_GROUPS.iter().map(|g| g.label).collect();
+
+    let out = observe("traffic?range=all", answer, &labels);
+
+    for g in &OUTCOME_GROUPS {
+        let label = g.label;
+        let r = row(&out, label);
+        assert_eq!(r["rate"], g.rate, "`{label}`: {r:#}");
+        assert_eq!(
+            r["rate_faint"],
+            matches!(g.rate, "-" | "0%"),
+            "`{label}`: {r:#}"
+        );
+        assert_eq!(r["requests"], g.requests().to_string(), "`{label}`: {r:#}");
+        let want = g.ended_rows();
+        let ended = &out["details"][id_key(label)]["ended"];
+        if want.is_empty() {
+            assert_eq!(*ended, Value::Null, "`{label}`: {ended:#}");
+        } else {
+            assert_eq!(ended["head"], "Not in error rate", "`{label}`: {ended:#}");
+            assert_eq!(tally_rows(ended), want, "`{label}`: {ended:#}");
+            for r in ended["rows"].as_array().expect("rows") {
+                let (title, read) = if r["name"] == "Not sent" {
+                    let read = format!("Not sent - {NOT_SENT_MEANING}");
+                    (json!(NOT_SENT_MEANING), json!(read))
+                } else {
+                    (Value::Null, r["name"].clone())
+                };
+                assert_eq!(r["name_title"], title, "`{label}`: {r:#}");
+                assert_eq!(r["name_read"], read, "`{label}`: {r:#}");
+            }
+        }
+    }
+    let hint = out["titles"]
+        .as_array()
+        .expect("titles")
+        .iter()
+        .find(|t| t[0] == "Error rate")
+        .unwrap_or_else(|| panic!("an `Error rate` column in {out:#}"))[1]
+        .as_str()
+        .unwrap_or_else(|| panic!("the `Error rate` column has a hint: {out:#}"));
+    assert!(
+        hint.contains("disconnected, cancelled and not sent requests are left out"),
+        "{hint}"
+    );
+}
+
+/// A closed row counts the requests its error rate leaves out under its Requests
+/// figure: one line per kind with any, in the opened row's order, each
+/// disconnect once whether or not a model had been picked, in the faint color
+/// of a note (requests not sent in the failure color) and right-aligned under the figure and the column's head. A row
+/// with none draws its figure alone. At every supported size the page
+/// never scrolls sideways, the lines add no scroll inside the card where the
+/// table fits, and the row opens from its focused toggle to the
+/// same counts under their full names, its lines staying.
+///
+/// Mutation checks: requestsFigure returning the figure alone -> red; its
+/// lines drawn for a zero count -> red (`steady`); earlyEndings reading
+/// `client_disconnect_pre_dispatch` -> red (`busy`); `.ended-line` losing
+/// `display: block` -> red (two kinds on one line); its negative margin
+/// dropped -> red at 1024 px (the table scrolls in its card); the
+/// `.ended-line.neg` rule dropped -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_traffic_a_closed_row_counts_the_requests_that_ended_early() {
+    let answer = outcomes_answer();
+    for setup in &WIDTH_SETUPS {
+        let preferences =
+            json!({ "webkit": { "webprefs": { "default_font_size": setup.font_px } } });
+        let out = browser::run_scenario_in_profile(
+            &traffic_scenario(
+                "traffic-ended-lines",
+                "traffic?range=all&sort=traffic-groups.requests.desc",
+                &[
+                    ("routectlTrafficAnswers", json!({ "model": answer })),
+                    ("routectlTrafficOpen", json!([id_key("busy")])),
+                ],
+            ),
+            &[setup.window],
+            &preferences,
+        )
+        .result;
+        let at = setup.name;
+        assert_eq!(
+            out["root_font_px"].as_f64(),
+            Some(f64::from(setup.font_px)),
+            "{at}: {out:#}"
+        );
+        assert_eq!(out["page_scrolls_sideways"], false, "{at}: {out:#}");
+        assert_eq!(out["overflows"], !setup.must_fit, "{at}: {out:#}");
+        let drawn = out["rows"].as_array().expect("rows");
+        let requests: Vec<usize> = drawn
+            .iter()
+            .map(|r| {
+                let g = OUTCOME_GROUPS.iter().find(|g| r["label"] == g.label);
+                g.expect("a known group").requests()
+            })
+            .collect();
+        assert_eq!(requests.len(), OUTCOME_GROUPS.len(), "{at}: {out:#}");
+        assert!(
+            requests.is_sorted_by(|a, b| a >= b),
+            "{at}: sorted by requests: {requests:?}"
+        );
+        for g in &OUTCOME_GROUPS {
+            assert_ended_lines(row(&out, g.label), g, &out, at);
+        }
+        let opened = &out["opened"];
+        assert_eq!(opened["focused"], true, "{at}: {opened:#}");
+        assert_eq!(opened["expanded"], "true", "{at}: {opened:#}");
+        assert_eq!(
+            tally_rows(&opened["ended"]),
+            rows_of(&[
+                ("Not sent", "13"),
+                ("Client disconnected", "11"),
+                ("Cancelled", "10")
+            ]),
+            "{at}: {opened:#}"
+        );
+        assert_eq!(
+            opened["lines"],
+            json!(["13 not sent", "11 disconnected", "10 cancelled"]),
+            "{at}: {opened:#}"
+        );
+    }
+}
+
+/// A closed row's lines and an opened row's list name the requests not sent
+/// first, then the disconnected, then the cancelled, with any one kind missing
+/// and with the errors missing.
+///
+/// Mutation check: move the Not sent entry of earlyEndings last -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_traffic_not_sent_leads_the_left_out_requests_with_any_kind_missing() {
+    let group = |label, [errors, not_sent, disconnected, cancelled]: [usize; 4]| OutcomeGroup {
+        label,
+        ok: 1,
+        errors,
+        disconnected,
+        undispatched: 0,
+        cancelled,
+        not_sent,
+        rate: "",
+    };
+    let groups = [
+        group("all-kinds", [1, 2, 3, 4]),
+        group("no-errors", [0, 2, 3, 4]),
+        group("no-not-sent", [1, 0, 3, 4]),
+        group("no-disconnected", [1, 2, 0, 4]),
+        group("no-cancelled", [1, 2, 3, 0]),
+    ];
+    let answer = outcomes_answer_of(&groups);
+    for g in &groups {
+        let out = browser::run_scenario(&traffic_scenario(
+            "traffic-ended-lines",
+            "traffic?range=all",
+            &[
+                ("routectlTrafficAnswers", json!({ "model": answer })),
+                ("routectlTrafficOpen", json!([id_key(g.label)])),
+            ],
+        ))
+        .result;
+
+        let at = g.label;
+        let closed: Vec<&str> = row(&out, at)["lines"]
+            .as_array()
+            .expect("lines")
+            .iter()
+            .map(|l| l["text"].as_str().expect("a line's text"))
+            .collect();
+        assert_eq!(closed, g.ended_lines(), "{at}: {out:#}");
+        let opened = &out["opened"];
+        assert_eq!(tally_rows(&opened["ended"]), g.ended_rows(), "{at}");
+        assert_eq!(opened["lines"], json!(g.ended_lines()), "{at}");
+    }
+}
+
+/// "Not sent" in an opened row is a keyboard stop that explains itself on
+/// focus as on hover, at every supported size and with nothing placed
+/// differently than by a plain name; two opened rows share no id. A closed
+/// row's one stop is its toggle, with requests not sent or without. Focus and
+/// the open hint stay through a refresh that changes the count.
+///
+/// Mutation checks: requestsFigure passing an id prefix to earlyEndingLines ->
+/// red (a stop per closed row); endedEarlyBlock given one prefix for every row
+/// -> red (repeated ids); its hint left out -> red (no stop).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_traffic_not_sent_explains_itself_in_opened_rows_only() {
+    let first = outcomes_answer();
+    let mut second = first.clone();
+    let busy = second["data"]["groups"]
+        .as_array_mut()
+        .expect("groups")
+        .iter_mut()
+        .find(|g| g["label"] == "busy")
+        .expect("the busy group");
+    busy["metrics"]["not_sent_total"] = json!(14);
+    let opened = ["busy", "held"];
+    for setup in &WIDTH_SETUPS {
+        let preferences =
+            json!({ "webkit": { "webprefs": { "default_font_size": setup.font_px } } });
+        let out = browser::run_scenario_in_profile(
+            &traffic_scenario(
+                "traffic-not-sent-hint",
+                "traffic?range=all",
+                &[
+                    (
+                        "routectlTrafficAnswers",
+                        json!({ "model": [&first, &second] }),
+                    ),
+                    ("routectlTrafficOpen", json!(opened.map(id_key))),
+                ],
+            ),
+            &[setup.window],
+            &preferences,
+        )
+        .result;
+        let at = setup.name;
+        assert_eq!(
+            out["root_font_px"].as_f64(),
+            Some(f64::from(setup.font_px)),
+            "{at}: {out:#}"
+        );
+        let closed: Vec<&str> = out["stops_closed"]
+            .as_array()
+            .expect("stops")
+            .iter()
+            .map(|s| s.as_str().expect("an id"))
+            .collect();
+        assert_eq!(closed.len(), OUTCOME_GROUPS.len(), "{at}: {closed:?}");
+        assert!(
+            closed.iter().all(|s| s.ends_with("-toggle")),
+            "{at}: {closed:?}"
+        );
+        let want: Vec<String> = closed
+            .iter()
+            .flat_map(|toggle| {
+                let row = toggle.trim_end_matches("-toggle");
+                let is_open = opened
+                    .iter()
+                    .any(|label| row == format!("traffic-groups-{}", id_key(label)));
+                let hint = is_open.then(|| format!("{row}-{}", id_key("Not sent")));
+                std::iter::once((*toggle).to_owned()).chain(hint)
+            })
+            .collect();
+        assert_eq!(out["stops_open"], json!(want), "{at}");
+        assert_eq!(out["repeated_ids"], json!([]), "{at}");
+        for (label, seen) in opened.iter().zip(out["labels"].as_array().expect("labels")) {
+            assert_not_sent_label(seen, "Not sent", &format!("`{label}` at {at}"));
+        }
+        for (state, count) in [("before", "13"), ("after", "14")] {
+            let hint = &out[state]["hint"];
+            assert_eq!(out[state]["count"], count, "{at}: {out:#}");
+            assert_eq!(hint["focused"], true, "{state} at {at}: {out:#}");
+            assert_eq!(hint["shown"], true, "{state} at {at}: {out:#}");
+            assert_eq!(hint["text"], NOT_SENT_MEANING, "{state} at {at}: {out:#}");
+            assert_hint_beside(hint, &format!("{state} at {at}"));
+        }
+        assert_boxes_unmoved(&out["boxes"], at);
+    }
+}
+
+/// One closed row of `traffic-ended-lines` against its group.
+fn assert_ended_lines(r: &Value, g: &OutcomeGroup, out: &Value, at: &str) {
+    let at = format!("`{}` at {at}", g.label);
+    assert_eq!(r["closed"], true, "{at}: {r:#}");
+    assert_eq!(
+        r["toggle_name"],
+        format!("Details for {}", g.label),
+        "{at}: {r:#}"
+    );
+    let lines = r["lines"].as_array().expect("lines");
+    let texts: Vec<&str> = lines
+        .iter()
+        .map(|l| l["text"].as_str().expect("a line's text"))
+        .collect();
+    assert_eq!(texts, g.ended_lines(), "{at}: {r:#}");
+    let spoken: Vec<String> = std::iter::once(g.requests().to_string())
+        .chain(g.ended_lines())
+        .collect();
+    assert_eq!(r["spoken"], spoken.join(" "), "{at}: {r:#}");
+    let edge = box_edge_of(&r["cell_right"]);
+    assert!(
+        (edge - box_edge_of(&out["head_right"])).abs() <= 1.0,
+        "{at}: {r:#}"
+    );
+    assert!(
+        (box_edge(&r["figure_box"], "right") - edge).abs() <= 1.0,
+        "{at}: the figure is right-aligned: {r:#}"
+    );
+    let mut above = box_edge(&r["figure_box"], "bottom");
+    for line in lines {
+        assert!(
+            (box_edge(&line["box"], "right") - edge).abs() <= 1.0,
+            "{at}: the line is right-aligned: {r:#}"
+        );
+        assert!(
+            box_edge(&line["box"], "top") >= above - 1.0,
+            "{at}: one kind per line: {r:#}"
+        );
+        assert!(
+            box_edge(&line["box"], "top") >= box_edge(&r["name_box"], "bottom") - 1.0,
+            "{at}: the line is clear of the row's name: {r:#}"
+        );
+        above = box_edge(&line["box"], "bottom");
+        let is_unsent = line["text"]
+            .as_str()
+            .is_some_and(|t| t.ends_with("not sent"));
+        let color = if is_unsent { "neg" } else { "faint" };
+        assert_eq!(line["color"], out[color], "{at}: {r:#}");
+    }
+}
+
+fn box_edge_of(edge: &Value) -> f64 {
+    edge.as_f64().expect("an edge")
+}
+
+/// Sorted by error rate, a group with no rate comes last ascending and
+/// descending alike, never among the zero rates.
+///
+/// Mutation check: errorRate returning 0 with no success and no failure ->
+/// red (the three groups sort first ascending).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_traffic_a_group_with_no_error_rate_sorts_last_both_ways() {
+    let answer = outcomes_answer();
+    let unrated = ["abandoned", "held", "withdrawn"];
+
+    for (dir, rated) in [
+        ("asc", ["clean", "busy", "steady", "failing", "lone"]),
+        ("desc", ["lone", "failing", "busy", "steady", "clean"]),
+    ] {
+        let hash: &'static str = Box::leak(
+            format!("traffic?range=all&sort=traffic-groups.errors.{dir}").into_boxed_str(),
+        );
+        let out = observe(hash, answer.clone(), &[]);
+        assert_eq!(
+            out["sorted_headers"],
+            json!(["Error rate"]),
+            "{dir}: {out:#}"
+        );
+        let drawn: Vec<&str> = out["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .map(|r| r["label"].as_str().expect("a label"))
+            .collect();
+        assert_eq!(drawn, [&rated[..], &unrated[..]].concat(), "{dir}");
+    }
+}
+
+/// One ledger row of the sourced fixture: the credential that served it, its
+/// provider, its model, its input tokens in millions and its age in days.
+type Sourced = (
+    crate::handlers::status::query::fixture::RowCredential<'static>,
+    &'static str,
+    &'static str,
+    i64,
+    i64,
+);
+
+mod sourced {
+    use crate::handlers::status::query::fixture::RowCredential;
+
+    /// The provider name every source is served under, and its model, priced
+    /// at a dollar per million input tokens.
+    pub(super) const PROVIDER: &str = "shared";
+    pub(super) const MODEL: &str = "sourced-model";
+    /// A second provider whose one model has no price.
+    pub(super) const UNPRICED_PROVIDER: &str = "unlisted";
+    pub(super) const UNPRICED_MODEL: &str = "unlisted-model";
+
+    pub(super) const LOGIN: RowCredential<'static> = RowCredential::Login("anthropic#work");
+    pub(super) const KEY: RowCredential<'static> = RowCredential::Key;
+    pub(super) const CLIENT: RowCredential<'static> = RowCredential::Client;
+    pub(super) const UNRECORDED: RowCredential<'static> = RowCredential::Unrecorded;
+}
+
+/// All four sources under one provider name, $31 in all, over a span the
+/// query reads in slices.
+pub(super) const FOUR_SOURCES: &[Sourced] = &[
+    (sourced::LOGIN, sourced::PROVIDER, sourced::MODEL, 1, 1),
+    (sourced::KEY, sourced::PROVIDER, sourced::MODEL, 2, 2),
+    (sourced::KEY, sourced::PROVIDER, sourced::MODEL, 16, 19),
+    (sourced::CLIENT, sourced::PROVIDER, sourced::MODEL, 4, 12),
+    (sourced::UNRECORDED, sourced::PROVIDER, sourced::MODEL, 8, 6),
+];
+
+/// The names the page gives the four sources, in its order, with their dollars
+/// in `FOUR_SOURCES`.
+const FOUR_SOURCE_LINES: [(&str, &str); 4] = [
+    ("Managed login", "$1.00"),
+    ("Configured credential", "$18.00"),
+    ("Client-provided", "$4.00"),
+    ("Unknown", "$8.00"),
+];
+
+/// The route's all-time answer by `group_by` over a ledger holding `rows`, in
+/// day-wide buckets when `is_bucketed`. Positive control: the read is sliced.
+pub(super) fn sourced_answer(rows: &[Sourced], group_by: &str, is_bucketed: bool) -> Value {
+    use crate::handlers::status::panel_fixtures::{FIXTURE_NOW_MS, fixture_config};
+    use crate::handlers::status::query::fixture::{LedgerRow, query_answer, seed_rows};
+    let mut config = fixture_config();
+    for (provider, model, usd) in [
+        (sourced::PROVIDER, sourced::MODEL, Some(1.0)),
+        (sourced::UNPRICED_PROVIDER, sourced::UNPRICED_MODEL, None),
+    ] {
+        config.providers.insert(
+            provider.to_owned(),
+            routectl_router::ProviderEntry::anthropic_api("env://ROUTECTL_PAGE_KEY_TEST"),
+        );
+        let mut entry = routectl_router::ModelEntry::new(provider, "up-sourced");
+        entry.pricing = usd.map(|usd| routectl_router::PricingConfig {
+            input_per_mtok: Some(usd),
+            ..Default::default()
+        });
+        config.models.insert(model.to_owned(), entry);
+    }
+    let ledger: Vec<LedgerRow<'_>> = rows
+        .iter()
+        .enumerate()
+        .map(
+            |(i, &(credential, provider, model, mtok, days))| LedgerRow {
+                id: format!("sourced-{i}"),
+                ts_ms: FIXTURE_NOW_MS - days * 86_400_000,
+                model,
+                upstream: "up-sourced",
+                provider,
+                kind: "anthropic-api",
+                credential,
+                outcome: "ok",
+                class: None,
+                tokens: (mtok * 1_000_000, 0, 0, 0),
+                latency_ms: 900,
+                ttfb_ms: 200,
+            },
+        )
+        .collect();
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let db_path = dir.path().join("usage.db");
+    seed_rows(&db_path, &ledger);
+    let mut body = json!({"window": "all", "group_by": group_by});
+    if is_bucketed {
+        body["bucket"] = json!("day");
+    }
+    let panel = query_answer(
+        &db_path,
+        config,
+        body.to_string().as_bytes(),
+        FIXTURE_NOW_MS,
+    )
+    .expect("the route takes the body");
+    assert!(panel.unavailable.is_none(), "the fixture read succeeds");
+    let answer = serde_json::to_value(panel).expect("the query panel serializes");
+    let earliest = answer["data"]["earliest_ms"].as_i64().expect("an instant");
+    assert!(
+        FIXTURE_NOW_MS - earliest > SLICED_SPAN_MS,
+        "the read is sliced"
+    );
+    answer
+}
+
+/// `observe` for any grouping, every group of `answer` opened.
+fn observe_sources(group_by: &str, answer: &Value) -> Value {
+    let keys: Vec<String> = answer["data"]["groups"]
+        .as_array()
+        .expect("groups")
+        .iter()
+        .map(|g| id_key(g["label"].as_str().expect("a label")))
+        .collect();
+    let hash: &'static str =
+        Box::leak(format!("traffic?range=all&group={group_by}").into_boxed_str());
+    browser::run_scenario(&traffic_scenario(
+        "traffic-observe",
+        hash,
+        &[
+            ("routectlTrafficAnswers", json!({ group_by: answer })),
+            ("routectlTrafficOpen", json!(keys)),
+        ],
+    ))
+    .result
+}
+
+/// A dollar text as drawn (`$4.00`), in cents.
+fn cents(text: &str) -> i64 {
+    let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+    assert!(text.starts_with('$') && text.contains('.'), "`{text}`");
+    digits.parse().expect("cents")
+}
+
+/// All four credential sources under one provider name are one $31
+/// figure under every grouping, each priced dollar in it once, and the opened
+/// rows list each source's part. By model, alias, provider and client the sources are
+/// one group, which lists all four in one fixed order; by seat each is a group
+/// of its own, and their figures and lines add up to the same.
+///
+/// Mutation checks: `unknown` left out of the sum -> red; costSourcesBlock left out of
+/// trafficRow -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_traffic_cost_holds_every_credential_source_under_every_grouping() {
+    for dim in routectl_usage::GroupDim::ALL {
+        let by = dim.as_str();
+        let answer = sourced_answer(FOUR_SOURCES, by, false);
+
+        let out = observe_sources(by, &answer);
+        let details_of = |row: &Value| {
+            let key = row["key"].as_str().expect("a row key");
+            &out["details"][key]["sources"]
+        };
+
+        let rows = out["rows"].as_array().expect("rows");
+        let total: i64 = rows
+            .iter()
+            .map(|r| cents(r["cost"]["shown"].as_str().expect("a figure")))
+            .sum();
+        assert_eq!(total, 3_100, "by {by}: {out:#}");
+        assert_no_old_cost_mark(&out["old_marks"], by);
+        let mut lines: std::collections::BTreeMap<String, i64> = Default::default();
+        for r in rows {
+            let block = details_of(r);
+            let listed = if block.is_null() {
+                let shown = r["cost"]["shown"].as_str().expect("a figure");
+                rows_of(&[("Configured credential", shown)])
+            } else {
+                tally_rows(block)
+            };
+            for (name, usd) in listed {
+                *lines.entry(name).or_default() += cents(&usd);
+            }
+        }
+        let want: std::collections::BTreeMap<String, i64> = FOUR_SOURCE_LINES
+            .iter()
+            .map(|(name, usd)| ((*name).to_owned(), cents(usd)))
+            .collect();
+        assert_eq!(lines, want, "by {by}: {out:#}");
+        if dim == routectl_usage::GroupDim::Seat {
+            let mut seats: Vec<(&str, &str)> = rows
+                .iter()
+                .map(|r| {
+                    let shown = r["cost"]["shown"].as_str().expect("a figure");
+                    (r["key"].as_str().expect("a row key"), shown)
+                })
+                .collect();
+            seats.sort_unstable();
+            assert_eq!(
+                seats,
+                [
+                    (id_key("#shared").as_str(), "$18.00"),
+                    (id_key("(client-provided)").as_str(), "$4.00"),
+                    (id_key("(unattributed)").as_str(), "$8.00"),
+                    (id_key("anthropic#work").as_str(), "$1.00"),
+                ],
+                "{out:#}"
+            );
+        } else {
+            assert_eq!(rows.len(), 1, "by {by}: {out:#}");
+            let block = details_of(&rows[0]);
+            assert_eq!(rows[0]["cost"]["shown"], "$31.00", "by {by}: {out:#}");
+            assert_eq!(block["head"], "Cost by credential", "by {by}: {block:#}");
+            assert_eq!(tally_rows(block), rows_of(&FOUR_SOURCE_LINES), "by {by}");
+        }
+    }
+}
+
+/// Traffic by seat draws a configured account by its name, with its key in
+/// the title, and a group with no name (an account the config no longer
+/// names, a request with no credential recorded) as its key, with no title.
+/// The key still identifies the row: its id and the row the page opens. A
+/// sort by Group follows the drawn text both ways, which by key would be
+/// another order.
+///
+/// Mutation checks: draw `g.label` in groupName -> red; leave the title out
+/// of groupCell -> red; sort the Group column by `g.label` -> red; key the
+/// rows by groupName -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_traffic_by_seat_draws_names_and_keeps_keys() {
+    let want = |key: &str, name: &str, title: Option<&str>| {
+        json!([id_key(key), name, title, format!("Details for {name}")])
+    };
+    let ascending = [
+        want("(unattributed)", "(unattributed)", None),
+        want("#anthropic", "anthropic", Some("#anthropic")),
+        want("anthropic#retired", "anthropic#retired", None),
+        want("anthropic#a", "claude-seat (a)", Some("anthropic#a")),
+        want("#compat", "compat", Some("#compat")),
+    ];
+    let descending: Vec<Value> = ascending.iter().rev().cloned().collect();
+    for (hash, expected) in [
+        (
+            "traffic?group=seat&sort=traffic-groups.group.asc",
+            ascending.to_vec(),
+        ),
+        (
+            "traffic?group=seat&sort=traffic-groups.group.desc",
+            descending,
+        ),
+    ] {
+        let out = browser::run_scenario(&traffic_scenario(
+            "traffic-observe",
+            hash,
+            &[("routectlTrafficOpen", json!([id_key("anthropic#a")]))],
+        ))
+        .result;
+
+        let drawn: Vec<Value> = out["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .map(|r| json!([r["key"], r["label"], r["label_title"], r["toggle_name"]]))
+            .collect();
+        assert_eq!(drawn, expected, "{hash}");
+        assert_eq!(out["hash"], format!("#{hash}"));
+    }
+}
+
+/// Client-provided traffic is named in the opened row of the provider that
+/// served it when it has no price, with a dash for its dollars, and a provider
+/// that served nothing but its configured credential has no such block.
+///
+/// Mutation checks: costSourcesBlock listing priced sources alone -> red;
+/// drawing the block for a configured credential alone -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_traffic_an_unpriced_client_request_is_named_under_its_provider() {
+    use sourced::{CLIENT, KEY, MODEL, PROVIDER, UNPRICED_MODEL, UNPRICED_PROVIDER};
+    let answer = sourced_answer(
+        &[
+            (CLIENT, UNPRICED_PROVIDER, UNPRICED_MODEL, 4, 12),
+            (KEY, PROVIDER, MODEL, 2, 1),
+        ],
+        "provider",
+        false,
+    );
+
+    let out = observe_sources("provider", &answer);
+
+    let unpriced = row(&out, UNPRICED_PROVIDER);
+    assert_eq!(unpriced["cost"]["shown"], "-", "{unpriced:#}");
+    assert_eq!(unpriced["cost"]["faint"], true, "{unpriced:#}");
+    assert_eq!(
+        unpriced["cost"]["title"], "leaves out unlisted-model requests (no price)",
+        "{unpriced:#}"
+    );
+    assert_eq!(
+        tally_rows(&out["details"][id_key(UNPRICED_PROVIDER)]["sources"]),
+        rows_of(&[("Client-provided", "-")]),
+        "{out:#}"
+    );
+    assert_eq!(row(&out, PROVIDER)["cost"]["shown"], "$2.00", "{out:#}");
+    assert_eq!(
+        out["details"][id_key(PROVIDER)]["sources"],
+        Value::Null,
+        "{out:#}"
+    );
+}
+
+/// An opened row follows its sources from one poll to the next: a source the
+/// page has no name for is listed last under its own token, and once only the
+/// configured credential is left, the list is gone while the row stays open.
+///
+/// Mutation check: credentialSourceTokens dropping a token it has no name for
+/// -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_traffic_the_source_list_follows_the_next_answer() {
+    let configured = ("configured_credential", Some(2.0));
+    let with = |sources: &[(&str, Option<f64>)]| {
+        let mut answer = dense_with(&[("model-01", cost_fields(sources, &[], 0))]);
+        let groups = answer["data"]["groups"].as_array_mut().expect("groups");
+        groups.retain(|g| g["label"] == "model-01");
+        answer
+    };
+    let answers = [
+        with(&[("later_source", Some(16.0)), configured, ("unknown", None)]),
+        with(&[configured]),
+        with(&[configured, ("client_provided", Some(4.0))]),
+    ];
+
+    let out = browser::run_scenario(&traffic_scenario(
+        "traffic-sources-across-answers",
+        "traffic",
+        &[
+            ("routectlTrafficAnswers", json!({ "model": answers })),
+            ("routectlTrafficOpen", json!([id_key("model-01")])),
+        ],
+    ))
+    .result;
+
+    let seen = out.as_array().expect("one observation per answer");
+    assert_eq!(seen.len(), answers.len(), "{out:#}");
+    for obs in seen {
+        assert_eq!(obs["detail_shown"], true, "{out:#}");
+    }
+    assert_eq!(seen[0]["cost"]["shown"], "$18.00", "{out:#}");
+    assert_eq!(
+        tally_rows(&seen[0]["sources"]),
+        rows_of(&[
+            ("Configured credential", "$2.00"),
+            ("Unknown", "-"),
+            ("later_source", "$16.00"),
+        ]),
+        "{out:#}"
+    );
+    assert_eq!(seen[1]["cost"]["name"], "$2.00", "{out:#}");
+    assert_eq!(seen[1]["sources"], Value::Null, "{out:#}");
+    assert_eq!(seen[2]["cost"]["shown"], "$6.00", "{out:#}");
+    assert_eq!(
+        tally_rows(&seen[2]["sources"]),
+        rows_of(&[
+            ("Configured credential", "$2.00"),
+            ("Client-provided", "$4.00"),
+        ]),
+        "{out:#}"
+    );
+}
+
 /// The population each timing is read over is said once, on its own
 /// keys: no line under the table repeats it, and every latency and time to
 /// first token key of an opened row carries it as its hover and in its
@@ -1556,9 +2758,8 @@ fn page_browser_traffic_error_rate_is_a_plain_figure_at_every_share() {
 fn page_browser_traffic_timing_population_is_said_once_on_its_labels() {
     let out = observe("traffic", dense_answer(), &["model-01"]);
 
-    let latency = "over every request, failures included";
+    let latency = "over every request sent to a provider, failures included";
     let ttft = "over streamed successes";
-    assert_eq!(out["notes"], json!([]), "{out:#}");
     let visible = out["visible_text"].as_str().expect("the view's text");
     for population in [latency, ttft] {
         assert!(
@@ -1606,7 +2807,10 @@ fn page_browser_traffic_timing_population_is_said_once_on_its_labels() {
         .find(|t| t[0] == "Cache hit")
         .unwrap_or_else(|| panic!("a `Cache hit` column in {out:#}"))[1]
         .clone();
-    assert_eq!(cache_hit, "weighted by prompt tokens");
+    assert_eq!(
+        cache_hit,
+        "Reported hits and misses, weighted by prompt tokens."
+    );
 }
 
 /// An opened row's errors are one class per row, most frequent first, each
@@ -1622,7 +2826,7 @@ fn page_browser_traffic_detail_lists_one_error_class_per_row() {
     let classes = every_error_class();
     let answer = dense_with(&[(
         "model-01",
-        json!({"errors": 66, "errors_by_class": classes.clone()}),
+        json!({"errors": 67, "errors_by_class": classes.clone()}),
     )]);
 
     let out = observe("traffic", answer, &["model-01"]);
@@ -1754,6 +2958,203 @@ fn page_browser_traffic_a_failed_read_says_what_failed_in_plain_words() {
             .as_str()
             .is_some_and(|c| c == "db_unavailable"),
         "{warm:#}"
+    );
+}
+
+/// The served answer of the client grouping over a ledger with rows of every
+/// stored client token, a token this page has no name for, and none.
+fn clients_answer() -> Value {
+    use crate::handlers::status::panel_fixtures::FIXTURE_NOW_MS;
+    use crate::handlers::status::query::fixture::{Seed, query_answer, seed_ledger};
+    let clients: [(Option<&str>, usize); 5] = [
+        (Some("claude_code"), 5),
+        (Some("new_client"), 4),
+        (Some("other"), 1),
+        (None, 2),
+        (Some("codex_cli"), 1),
+    ];
+    let ids: Vec<(String, Option<&str>)> = clients
+        .iter()
+        .flat_map(|&(token, n)| (0..n).map(move |i| (format!("{token:?}-{i}"), token)))
+        .collect();
+    let seeds: Vec<Seed<'_>> = ids
+        .iter()
+        .map(|(id, _)| (id.as_str(), 1, "a", Some("m"), Some("p"), None, "ok", None))
+        .collect();
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let db_path = dir.path().join("usage.db");
+    seed_ledger(&db_path, &seeds, FIXTURE_NOW_MS);
+    let db = routectl_usage::open(&db_path).expect("open the ledger");
+    for (id, token) in &ids {
+        db.conn()
+            .execute(
+                "UPDATE requests SET harness = ?2 WHERE request_id = ?1",
+                rusqlite::params![id, token],
+            )
+            .expect("set the client");
+    }
+    let panel = query_answer(
+        &db_path,
+        routectl_router::Config::default(),
+        br#"{"window":"all","group_by":"client"}"#,
+        FIXTURE_NOW_MS,
+    )
+    .expect("the route takes the body");
+    serde_json::to_value(panel).expect("the query panel serializes")
+}
+
+/// The client grouping names the clients it knows, shows a token it does not
+/// know as sent, and sorts by the names it shows; the picker stays one line
+/// inside the window at every supported size. A client's name is a word, not
+/// an identifier to copy, so it is in the sans.
+///
+/// Mutation checks: return g.label from groupName -> red; leave the row name
+/// out of trafficRow -> red (the toggles); build the Group column with K for
+/// every grouping -> red (monospace).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_traffic_names_each_client_and_shows_an_unknown_one_as_sent() {
+    let answer = clients_answer();
+    for setup in &PANEL_SETUPS {
+        let preferences =
+            json!({ "webkit": { "webprefs": { "default_font_size": setup.font_px } } });
+
+        let out = browser::run_scenario_in_profile(
+            &traffic_scenario(
+                "traffic-names",
+                "traffic?range=all&group=client",
+                &[("routectlTrafficAnswers", json!({ "client": answer }))],
+            ),
+            &[setup.window],
+            &preferences,
+        )
+        .result;
+
+        let at = setup.name;
+        let names = ["Claude Code", "new_client", "Other", "Codex"];
+        assert_eq!(out["view"]["title"], "By client", "{at}: {out:#}");
+        assert_eq!(out["view"]["pressed"], "Client", "{at}: {out:#}");
+        assert_eq!(out["view"]["rows"], json!(names), "{at}: {out:#}");
+        assert_eq!(out["view"]["monospace"], json!([]), "{at}: {out:#}");
+        assert_eq!(
+            out["toggles"],
+            json!(names.map(|name| format!("Details for {name}"))),
+            "{at}"
+        );
+        assert_eq!(out["sort"], "ascending", "{at}: {out:#}");
+        assert_eq!(
+            out["sorted"],
+            json!(["Claude Code", "Codex", "Other", "new_client"]),
+            "{at}: {out:#}"
+        );
+        let picker = out["picker"].as_array().expect("the picker");
+        let texts: Vec<&str> = picker.iter().filter_map(|b| b["text"].as_str()).collect();
+        assert_eq!(texts, ["Model", "Alias", "Provider", "Seat", "Client"]);
+        for button in picker {
+            assert_eq!(button["box"]["top"], picker[0]["box"]["top"], "{at}");
+            assert!(
+                button["box"]["right"].as_f64() <= out["inner_width"].as_f64(),
+                "{at}: {out:#}"
+            );
+        }
+        assert_eq!(out["page_scrolls_sideways"], false, "{at}");
+    }
+}
+
+/// The answer the route gives in place of `answer` when it reads nothing.
+fn unavailable_answer(answer: &Value, code: &str) -> Value {
+    json!({
+        "schema_version": answer["schema_version"],
+        "as_of": null,
+        "data": null,
+        "unavailable": code,
+    })
+}
+
+/// A client read that ran out of time says so under its own heading, with no
+/// table of another grouping beside it at any repaint; another grouping then
+/// draws its table, and going back says it again. Any other failure keeps the
+/// general sentence, and the retry the card promises draws the table once a
+/// read succeeds. A page the daemon then refuses has stopped for that reason,
+/// and says so with the general sentence.
+///
+/// Mutation checks: return null from trafficRetryingText for every code ->
+/// red; return TRAFFIC_READ_TIMED_OUT for every code -> red; keep `data` in
+/// resetMovedQuerySources -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_traffic_a_timed_out_client_read_leaves_the_other_groupings_working() {
+    const TIMED_OUT: &str = "This range took too long to read; retrying. Try a shorter one";
+    const FAILED: &str = "Couldn't read traffic from routectl";
+    let good = clients_answer();
+    let run = |client: Value, steps: Value, stop: bool| {
+        browser::run_scenario(&traffic_scenario(
+            "traffic-switch-groupings",
+            "traffic",
+            &[
+                ("routectlTrafficAnswers", json!({ "client": client })),
+                ("routectlTrafficSteps", steps),
+                ("routectlTrafficStop", json!(stop)),
+            ],
+        ))
+        .result
+    };
+    let there_and_back = json!([
+        ["client", "card"],
+        ["provider", "table"],
+        ["client", "card"]
+    ]);
+
+    let failed = format!("{FAILED}; retrying");
+    for (code, sentence) in [("query_timeout", TIMED_OUT), ("db_unavailable", &failed)] {
+        let out = run(
+            unavailable_answer(&good, code),
+            there_and_back.clone(),
+            false,
+        );
+
+        for step in [0, 2] {
+            let view = &out["steps"][step];
+            assert_eq!(view["title"], "By client", "{code}: {out:#}");
+            assert_eq!(view["rows"], Value::Null, "{code}: {out:#}");
+            assert_eq!(view["card"]["lead"], sentence);
+            assert_eq!(view["card"]["code"], code);
+        }
+        let provider = &out["steps"][1];
+        assert_eq!(provider["title"], "By provider", "{code}: {out:#}");
+        assert_eq!(provider["card"], Value::Null, "{code}: {out:#}");
+        assert!(provider["rows"].as_array().is_some_and(|r| !r.is_empty()));
+        assert_eq!(
+            provider["monospace"], provider["rows"],
+            "{code}: provider names are identifiers: {out:#}"
+        );
+        let seen = out["seen"].as_array().expect("the repaints");
+        let of_client = || seen.iter().filter(|s| s["pressed"] == "Client");
+        assert!(of_client().count() > 0, "{code}: no repaint was seen");
+        for view in of_client() {
+            assert_eq!(view["rows"], Value::Null, "{code}: an old table: {view:#}");
+        }
+    }
+
+    let recovered = run(
+        json!([unavailable_answer(&good, "query_timeout"), good]),
+        json!([["client", "card"], ["client", "table"]]),
+        false,
+    );
+    assert_eq!(recovered["steps"][1]["card"], Value::Null, "{recovered:#}");
+    assert_eq!(recovered["steps"][1]["rows"][0], "Claude Code");
+    assert_eq!(recovered["first"]["monospace"], recovered["first"]["rows"]);
+    assert_eq!(recovered["steps"][1]["monospace"], json!([]));
+
+    let stopped = run(
+        unavailable_answer(&good, "query_timeout"),
+        json!([["client", "card"]]),
+        true,
+    );
+    assert_eq!(
+        stopped["stopped"]["card"]["lead"],
+        format!("{FAILED}; polling has stopped"),
+        "{stopped:#}"
     );
 }
 
@@ -2409,5 +3810,139 @@ fn page_browser_traffic_token_columns_fit_without_page_scroll() {
                 "{at}: the table scrolls inside its card: {out:#}"
             );
         }
+    }
+}
+
+/// The names a day's traffic is grouped under: `(provider, seat, model)`,
+/// the last request gone before a model was picked.
+const GROUPED_ROWS: [(Option<&str>, Option<&str>, Option<&str>); 6] = [
+    (Some("seat-a"), Some("anthropic#a"), Some("sonnet")),
+    (Some("seat-b"), Some("anthropic#b"), Some("haiku")),
+    (Some("relay"), None, Some("qwen")),
+    (Some("bed-east"), None, Some("bed")),
+    (Some("keyed"), None, Some("glm")),
+    (None, None, None),
+];
+
+/// The route's answer by `group_by` over `GROUPED_ROWS`, every group given
+/// `ended` requests of each kind its error rate leaves out.
+fn grouped_answer(group_by: &str, ended: i64) -> Value {
+    let ids: Vec<String> = (0..GROUPED_ROWS.len())
+        .map(|i| format!("row-{i}"))
+        .collect();
+    let seeds: Vec<crate::handlers::status::query::fixture::Seed<'_>> = ids
+        .iter()
+        .zip(GROUPED_ROWS)
+        .map(|(id, (provider, seat, model))| {
+            let outcome = model.map_or("client_disconnect", |_| "ok");
+            (id.as_str(), 1, "fast", model, provider, seat, outcome, None)
+        })
+        .collect();
+    let mut answer = served_answer(
+        crate::handlers::status::panel_fixtures::fixture_config(),
+        &seeds,
+        &json!({"window": "today", "group_by": group_by}),
+    );
+    for g in answer["data"]["groups"].as_array_mut().expect("groups") {
+        for count in [
+            "client_disconnect_total",
+            "cancelled_total",
+            "not_sent_total",
+        ] {
+            g["metrics"][count] = json!(ended);
+        }
+    }
+    answer
+}
+
+/// By every grouping, with ordinary names and early endings, the whole table
+/// fits its card at 1024 and 1440 px, and the page never scrolls sideways.
+/// The headings make the room: the cost heading runs over two lines where the
+/// table is short of width and stays on one at 1440 px. Control: at 720 px the
+/// table is wider than its card, with the cost column in view.
+///
+/// Mutation check: drop `white-space` from `#traffic-groups thead th` ->
+/// red by provider and by seat at 1024 px.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_traffic_every_grouping_fits_its_card() {
+    let mut too_wide = Vec::new();
+    for dim in routectl_usage::GroupDim::ALL {
+        let by = dim.as_str();
+        for ended in [0, 128, 12_800] {
+            let answer = grouped_answer(by, ended);
+            let hash: &'static str = Box::leak(format!("traffic?group={by}").into_boxed_str());
+            for setup in &WIDTH_SETUPS {
+                let out = browser::run_scenario_in_profile(
+                    &traffic_scenario(
+                        "traffic-dense",
+                        hash,
+                        &[("routectlTrafficAnswers", json!({ by: answer }))],
+                    ),
+                    &[setup.window],
+                    &json!({ "webkit": { "webprefs": { "default_font_size": setup.font_px } } }),
+                )
+                .result;
+
+                let at = format!("by {by}, {ended} of each kind left out, {}", setup.name);
+                let table = out["table_width"].as_f64().expect("a table width");
+                let wrap = out["wrap_width"].as_f64().expect("a scroller width");
+                let lines = out["cost_head_lines"].as_u64().expect("lines");
+                eprintln!("WIDTH {at}: table {table} px in a {wrap} px card, heading {lines}");
+                assert_eq!(out["page_scrolls_sideways"], false, "{at}: {out:#}");
+                assert_eq!(out["cost_head_seen"], true, "{at}: {out:#}");
+                if setup.must_fit && table > wrap {
+                    too_wide.push(format!("{at}: {table} of {wrap} px"));
+                }
+                if setup.window.contains("=1440,") && setup.font_px == 16 {
+                    assert_eq!(lines, 1, "{at}: {out:#}");
+                }
+                if setup.window.contains("=720,") {
+                    assert!(table > wrap, "control: {at}: {out:#}");
+                }
+            }
+        }
+    }
+    assert!(too_wide.is_empty(), "{too_wide:#?}");
+}
+
+/// The Estimated cost column follows Requests and is inside the table's card
+/// before any sideways scroll at every supported width. Control: at 720 px
+/// and at 1440 px with 200% text the table does overflow, and Cache hit is
+/// out of view.
+///
+/// Mutation check: move the cost column back before Cache hit in
+/// trafficTable and trafficRow -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_traffic_cost_is_in_view_without_scrolling() {
+    for setup in &WIDTH_SETUPS {
+        let preferences =
+            json!({ "webkit": { "webprefs": { "default_font_size": setup.font_px } } });
+        let out = browser::run_scenario_in_profile(
+            &traffic_scenario("traffic-columns-in-view", "traffic", &[]),
+            &[setup.window],
+            &preferences,
+        )
+        .result;
+
+        let at = setup.name;
+        assert_eq!(
+            out["root_font_px"].as_f64(),
+            Some(f64::from(setup.font_px)),
+            "{at}"
+        );
+        assert_eq!(out["scrolled"], 0, "{at}: {out:#}");
+        let columns = out["columns"].as_array().expect("columns");
+        assert_eq!(columns[2]["label"], "Requests", "{at}: {out:#}");
+        assert_eq!(
+            columns[3],
+            json!({ "label": "Estimated cost", "in_view": true }),
+            "{at}: {out:#}"
+        );
+        let last = columns.last().expect("a last column");
+        assert_eq!(last["label"], "Cache hit", "{at}: {out:#}");
+        assert_eq!(last["in_view"], setup.must_fit, "{at}: {out:#}");
+        assert_eq!(out["overflows"], !setup.must_fit, "{at}: {out:#}");
     }
 }

@@ -57,6 +57,7 @@ fn failure<'a>(err: &'a Error, class: &'a FailureClass, target: WalkTarget<'a>) 
         native_class: class,
         class,
         native_capability_typed: false,
+        account_refused_model: false,
         is_probe: false,
         surface: DispatchSurface::Complete,
         deadline_fired: false,
@@ -178,6 +179,14 @@ fn each_scope_source_sets_its_scope_retry_and_exclusion() {
             FailureClass::NetworkError,
             FailureScope::Target,
             true,
+            Target,
+        ),
+        (
+            "refused reply",
+            Error::normalize_response("p", "x"),
+            FailureClass::RefusedReply,
+            FailureScope::Target,
+            false,
             Target,
         ),
         (
@@ -512,12 +521,14 @@ fn an_unknown_class_is_terminal() {
 
 /// Only a completion retries the same target. A health error walks on
 /// the message surfaces; a count walks on one only when the attempt's own
-/// deadline fired, and otherwise ends the request.
+/// deadline fired, and otherwise ends the request. A refused reply is no
+/// health error and walks on every surface.
 #[test]
 fn surfaces_retry_and_walk_by_their_own_rules() {
     let cfg = seats();
     let server = Error::upstream("p", 500, "x");
     let network = Error::upstream("p", 0, "timed out");
+    let refused = Error::normalize_response("p", "x");
     let policy = RetryPolicy::default();
     let rows = [
         (
@@ -562,6 +573,15 @@ fn surfaces_retry_and_walk_by_their_own_rules() {
             &network,
             FailureClass::Timeout,
             true,
+            false,
+            Next::Walk,
+        ),
+        (
+            "count_tokens refused reply",
+            DispatchSurface::CountTokens,
+            &refused,
+            FailureClass::RefusedReply,
+            false,
             false,
             Next::Walk,
         ),
@@ -700,6 +720,7 @@ fn a_bad_request_is_model_scoped_only_on_a_resolver_hit() {
         let failure = Failure {
             native_class: &bad_request,
             native_capability_typed,
+            account_refused_model: false,
             ..failure(&err, remapped, target)
         };
 

@@ -126,6 +126,7 @@ fn refusal_of(
         Error::LocallyUnavailable {
             reason,
             retry_after,
+            ..
         } => (kind, reason, retry_after),
         other => panic!("a gate refusal is a local refusal, got {other:?}"),
     }

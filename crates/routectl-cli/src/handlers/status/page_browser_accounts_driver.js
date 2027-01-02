@@ -388,7 +388,8 @@
   function seatGroup(data, account, metrics) {
     var copy = JSON.parse(JSON.stringify(group(data, 'anthropic#a').metrics));
     Object.keys(metrics).forEach(function (k) { copy[k] = metrics[k]; });
-    return { label: account, account: account, provider_entry: null, login_label: null, metrics: copy };
+    return { label: account, account: account, provider_entry: null, login_label: null, display_name: null,
+      metrics: copy };
   }
 
   // What one estimated-cost figure shows and says (see the tiles driver).
@@ -396,7 +397,6 @@
     if (!fig) { return null; }
     return {
       shown: d.shownText(fig),
-      star: !!fig.querySelector('.cost-star'),
       faint: fig.classList.contains('mag-zero'),
       title: fig.title || null,
       name: d.accessibleName(fig)
@@ -412,6 +412,7 @@
       text: Array.prototype.map.call(cells, function (c) { return d.shownText(c); }).join(' | '),
       req: textIn(row, '.acct-traffic-req'),
       cost: costFigureSeen(row.querySelector('.acct-traffic-cost .cost-fig')),
+      cost_cell_name: d.accessibleName(row.querySelector('td.acct-cost')),
       note: textIn(row, '.acct-traffic-note')
     };
   }
@@ -438,21 +439,20 @@
   }
 
   // The seat answer gains a decoy group keyed `CODEX` (configured: `codex`);
-  // the served API-key group is priced and the compat one partial; the
-  // labeled seat's group is subscription traffic with an API-price
-  // equivalent. The retired login's group stays as served.
+  // the served API-key and compat groups are priced configured-credential
+  // traffic and the labeled seat's is a managed login's. The retired login's
+  // group stays as served.
   d.scenario('accounts-traffic', function () {
     rewriteSeatAnswers(function (data) {
       setMetrics(data, 'anthropic#a', {
-        cost_status: 'subscription', cost_usd: null, equivalent_cost_usd: 1.234,
-        equivalent_status: 'complete'
+        credential_sources: { managed_login: { requests: 1, estimated_cost_usd: 1.234 } }
       });
       data.groups.push(seatGroup(data, 'CODEX', { requests: 777 }));
       setMetrics(data, '#anthropic', {
-        cost_status: 'priced', cost_usd: 0.5, equivalent_cost_usd: null
+        credential_sources: { configured_credential: { requests: 1, estimated_cost_usd: 0.5 } }
       });
       setMetrics(data, '#compat', {
-        cost_status: 'partial', cost_usd: 0.25, equivalent_cost_usd: null
+        credential_sources: { configured_credential: { requests: 1, estimated_cost_usd: 0.25 } }
       });
     });
     return trafficSettled(SEAT_TRAFFIC).then(function () {
@@ -479,8 +479,8 @@
 
   // One answer per row of `window.routectlCostRows` ([{name, metrics}]): the
   // row's cost fields on the labeled seat's group. Every row is read off
-  // the seat's traffic line once its answer lands, with the count of notes
-  // saying what the star means.
+  // the seat's traffic line once its answer lands, with the name of its
+  // column and the earlier cost marks anywhere on the view.
   d.scenario('accounts-traffic-cost-rows', function () {
     var rows = window.routectlCostRows;
     var served = 0;
@@ -497,11 +497,11 @@
         return d.sleep(200);
       }).then(function () {
         var body = byId(BODY);
+        var head = byId(SEAT_TRAFFIC).closest('table').querySelector('thead th:last-child');
         out.push({
           seat: trafficSeen(SEAT_TRAFFIC),
-          star_notes: Array.prototype.filter.call(body.querySelectorAll('*'), function (n) {
-            return n.children.length === 0 && n.textContent === window.routectlApiPriceNote;
-          }).length
+          label: d.metricLabel(head, head),
+          old_marks: d.oldCostMarks(body)
         });
       });
     });
@@ -539,6 +539,7 @@
         delete g.account;
         delete g.provider_entry;
         delete g.login_label;
+        delete g.display_name;
       });
     });
     return d.waitUntil('the seat answer', function () { return seatAnswers.length > 0; })
@@ -851,6 +852,33 @@
 
   // ---- drivers -------------------------------------------------------------
 
+  function neutralColor() {
+    var probe = document.createElement('span');
+    probe.style.backgroundColor = 'var(--faint)';
+    document.body.appendChild(probe);
+    var value = color(probe, 'backgroundColor');
+    probe.remove();
+    return value;
+  }
+
+  // The jobs with no account configured and the poll switched off, its
+  // driver running or not as `window.routectlPollRunning` says, after two
+  // sweeps, the last one not clean.
+  d.scenario('accounts-poll-switched-off', function () {
+    rewriteAccounts(function (data) {
+      data.accounts = [];
+      data.placement = null;
+      data.poll_switched_off = true;
+      data.poll_driver.running = window.routectlPollRunning;
+      data.poll_driver.sweeps = 2;
+      data.poll_driver.last_sweep_ms = data.refresh_driver.last_sweep_ms;
+      data.poll_driver.last_good_sweep_ms = data.poll_driver.last_sweep_ms - 60000;
+    });
+    return d.waitForElement('accounts-driver-poll').then(function () {
+      return { refresh: driverSeen('refresh'), poll: driverSeen('poll') };
+    });
+  });
+
   function driverSeen(key) {
     var card = byId('accounts-driver-' + key);
     var state = card.querySelector('.acct-driver-state');
@@ -859,10 +887,12 @@
       keys: Array.prototype.map.call(card.querySelectorAll('.deflist dt'), function (dt) {
         return d.shownText(dt);
       }),
-      sweep_title: sweep.title || null,
+      shown: d.shownText(card),
+      sweep_title: sweep ? sweep.title || null : null,
       sweep_name: d.accessibleName(sweep),
       state: state.textContent,
       stopped_class: card.classList.contains('acct-driver--stopped'),
+      neutral: neutralColor(),
       state_color: color(state, 'color'),
       dot: color(state.querySelector('.acct-state-dot'), 'backgroundColor')
     };

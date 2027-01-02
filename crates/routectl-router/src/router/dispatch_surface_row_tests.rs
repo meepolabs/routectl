@@ -74,9 +74,9 @@ fn only_the_message_surfaces_shape_an_attempt_as_a_message() {
 }
 
 #[test]
-fn only_the_message_surfaces_hold_a_recovered_error_as_the_last_error() {
+fn only_the_message_surfaces_record_the_refusal_of_a_rolled_back_strip() {
     assert_eq!(
-        row(DispatchSurface::holds_recovered_errors),
+        row(DispatchSurface::records_strip_refusals),
         [
             ("complete", true),
             ("stream", true),
@@ -89,6 +89,18 @@ fn only_the_message_surfaces_hold_a_recovered_error_as_the_last_error() {
 fn a_breaker_or_rate_limit_gate_refusal_walks_only_on_the_message_surfaces() {
     assert_eq!(
         row(DispatchSurface::gate_refusal_walks),
+        [
+            ("complete", true),
+            ("stream", true),
+            ("count_tokens", false)
+        ],
+    );
+}
+
+#[test]
+fn only_the_message_surfaces_count_for_a_request_limit() {
+    assert_eq!(
+        row(DispatchSurface::counts_for_request_limit),
         [
             ("complete", true),
             ("stream", true),

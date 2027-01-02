@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, HashSet};
 use routectl_core::wire_check::IngressDialect;
 use routectl_core::{
     ChatChunk, ChatRequest, ChatResponse, ContentPart, Error, KnownContentPart, Message,
-    MessageContent, RefusalReason, Result, Role, SystemBlock, SystemContent,
+    MessageContent, RefusalReason, Result, Role, SystemBlock, SystemContent, renders_unknowns,
 };
 use routectl_providers::{is_billing_attribution_block, is_client_safe_token};
 use serde_json::Value;
@@ -32,9 +32,11 @@ pub mod anthropic;
 pub(crate) mod conversation_key;
 pub mod openai;
 pub mod openai_responses;
+mod openai_search;
 mod openai_tool_identity;
 mod response_edits;
 pub mod session_key;
+pub(crate) mod shown_choice;
 mod shown_opening;
 
 pub use conversation_key::ConversationKeySalt;
@@ -371,16 +373,28 @@ pub(crate) fn lift_system_messages(req: &mut ChatRequest) -> LiftedSystem {
     lifted
 }
 
-/// The joined text of a response `content` made only of text parts, at
-/// least one of which carries members: a parser keeps such parts apart only
-/// so a same-dialect render can return those members. A render that does
-/// not return them gives the client the single text it gets for any text
-/// answer.
-pub(crate) fn text_kept_apart_for_members(content: &MessageContent) -> Option<String> {
+/// Join each choice's text answer into the single text a client of another
+/// dialect gets for it. The Messages parser keeps text blocks apart so a
+/// Messages render can return their boundaries, citations and members;
+/// other parsers keep them apart only for members. Text parts another
+/// upstream sent apart with no members, and content with any other part,
+/// stay as they are.
+pub(crate) fn join_text_kept_apart(resp: &mut ChatResponse) {
+    let from_messages = renders_unknowns(IngressDialect::Anthropic, resp.upstream_meta.as_ref());
+    for choice in &mut resp.choices {
+        if let Some(text) = text_kept_apart(&choice.message.content, from_messages) {
+            choice.message.content = MessageContent::Text(text);
+        }
+    }
+}
+
+/// The joined text of a `content` made only of text parts, when they come
+/// from a Messages upstream or at least one carries members.
+fn text_kept_apart(content: &MessageContent, from_messages: bool) -> Option<String> {
     let MessageContent::Parts(parts) = content else {
         return None;
     };
-    let mut carries_members = false;
+    let mut kept_apart = from_messages;
     let mut text = String::new();
     for part in parts {
         let ContentPart::Known(KnownContentPart::Text {
@@ -391,10 +405,10 @@ pub(crate) fn text_kept_apart_for_members(content: &MessageContent) -> Option<St
         else {
             return None;
         };
-        carries_members |= !extras.is_empty();
+        kept_apart |= !extras.is_empty();
         text.push_str(piece);
     }
-    carries_members.then_some(text)
+    kept_apart.then_some(text)
 }
 
 /// Whether [`lift_system_messages`] may move `m` into `req.system` when it
@@ -866,6 +880,20 @@ impl SseEvent {
         }
     }
 
+    /// Ends the client's stream in place of a closed channel, and is never
+    /// written: its sender can then see the connection let go of the stream.
+    pub const fn end_of_stream() -> Self {
+        Self {
+            event: Some(String::new()),
+            data: String::new(),
+        }
+    }
+
+    /// Whether this is [`Self::end_of_stream`]; no format has an empty name.
+    pub fn is_end_of_stream(&self) -> bool {
+        self.event.as_deref() == Some("")
+    }
+
     pub fn named(event: impl Into<String>, data: impl Into<String>) -> Self {
         Self {
             event: Some(event.into()),
@@ -978,6 +1006,12 @@ pub trait IngressAdapter: Send + Sync {
     /// ingress refuses is counted under. NO default impl, like
     /// [`Self::error_envelope_shape`].
     fn dialect(&self) -> IngressDialect;
+
+    /// Whether a reply in this dialect holds one answer, so a stream of
+    /// several choices is reduced to one before it is rendered.
+    fn holds_one_answer(&self) -> bool {
+        self.dialect() != IngressDialect::Chat
+    }
 
     /// Wire shape this ingress uses to render error envelopes. The
     /// generic ingress driver (`handlers::ingress_handle`) branches on
@@ -1174,6 +1208,10 @@ pub trait IngressAdapter: Send + Sync {
         Vec::new()
     }
 }
+
+#[cfg(test)]
+#[path = "cache_read_presence_render_tests.rs"]
+mod cache_read_presence_render_tests;
 
 #[cfg(test)]
 #[path = "opening_usage_render_tests.rs"]

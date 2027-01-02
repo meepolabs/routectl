@@ -20,13 +20,9 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::attention::Attention;
 use super::daemon_attention::ATTENTION_PATH;
+use super::daemon_model_access::HEALTH_PATH;
 use super::{build_report, gather_context, overall_exit, run_within};
 
-/// Set only in a child's environment, naming the one case it runs.
-const CHILD_ENV: &str = "ROUTECTL_DOCTOR_ATTENTION_RUN_CHILD";
-/// Printed by a child after its case passed, so the parent can tell a child
-/// that ran the case from one whose filter selected nothing.
-const CHILD_PASSED: &str = "doctor-attention-run-child-passed";
 /// Read timeout for every case that is not about the timeout.
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 /// The first check section's title line.
@@ -39,58 +35,14 @@ type Case = fn(PathBuf) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()
 /// Run `case` in a child of this test binary with a fresh scratch config
 /// home and `extra_env`, or, inside that child, run it here.
 fn in_child(test: &'static str, extra_env: &[(&str, String)], case: Case) {
-    if std::env::var_os(CHILD_ENV).is_some_and(|named| named == test) {
-        let xdg = PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").expect("scratch XDG set"));
+    crate::test_child::in_child(module_path!(), test, extra_env, |xdg| {
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .build()
             .expect("a runtime")
-            .block_on(case(xdg));
-        println!("\n{CHILD_PASSED}");
-        return;
-    }
-    let scratch = tempfile::tempdir().expect("scratch config home");
-    let module = module_path!()
-        .split_once("::")
-        .map_or("", |(_crate, rest)| rest);
-    let program = std::env::current_exe().expect("the running test binary");
-    let mut command = std::process::Command::new(&program);
-    command
-        .args([
-            &format!("{module}::{test}"),
-            "--exact",
-            "--nocapture",
-            "--test-threads=1",
-        ])
-        .env(CHILD_ENV, test)
-        .env("XDG_CONFIG_HOME", scratch.path())
-        .env_remove("ROUTECTL_CONFIG")
-        .env_remove("ROUTECTL_LOG");
-    for proxy in [
-        "HTTP_PROXY",
-        "http_proxy",
-        "ALL_PROXY",
-        "all_proxy",
-        "NO_PROXY",
-        "no_proxy",
-    ] {
-        command.env_remove(proxy);
-    }
-    for (key, value) in extra_env {
-        command.env(key, value);
-    }
-    let run = command
-        .output()
-        .unwrap_or_else(|why| panic!("run child {}: {why}", program.display()));
-    let stdout = String::from_utf8_lossy(&run.stdout);
-    let stderr = String::from_utf8_lossy(&run.stderr);
-    assert!(
-        run.status.success() && stdout.lines().any(|line| line == CHILD_PASSED),
-        "the {test} child must pass and print its marker; status {}\n\
-         --- child stdout ---\n{stdout}\n--- child stderr ---\n{stderr}",
-        run.status
-    );
+            .block_on(case(xdg.to_path_buf()));
+    });
 }
 
 // --- Fixtures ---
@@ -194,7 +146,7 @@ struct Baseline {
 }
 
 async fn daemon_less(config_path: &Path) -> Baseline {
-    let ctx = gather_context(config_path, &[], &crate::local_time::LocalZone::load()).await;
+    let ctx = gather_context(config_path, &[]).await;
     let report = build_report(&ctx);
     let value = serde_json::to_value(&report).expect("report serializes");
     Baseline {
@@ -535,10 +487,16 @@ fn json_adds_attention_beside_an_unchanged_report() {
                     sorted.sort_unstable();
                     assert_eq!(
                         sorted,
-                        ["attention", "findings", "panels", "schema_version"],
+                        [
+                            "attention",
+                            "findings",
+                            "model_access",
+                            "panels",
+                            "schema_version"
+                        ],
                         "{name}"
                     );
-                    assert_eq!(value["schema_version"], json!(32), "{name}");
+                    assert_eq!(value["schema_version"], json!(35), "{name}");
                     assert_eq!(value["findings"], baseline.findings, "{name}");
                     assert_eq!(value["panels"], baseline.panels, "{name}");
                     assert_eq!(exit, baseline.exit, "{name}");
@@ -636,6 +594,294 @@ fn json_stdout_is_ascii_and_round_trips_planted_controls() {
                         "{name}: round trip"
                     );
                 }
+            })
+        },
+    );
+}
+
+// --- Model restrictions ---
+
+/// A `/status/health` answer whose learned rows are `rows`.
+fn health_with(rows: &[Value]) -> Value {
+    json!({
+        "schema_version": crate::handlers::status::HEALTH_SCHEMA_VERSION,
+        "as_of": "2026-11-20T10:00:00Z",
+        "unavailable": null,
+        "data": {"learned_negatives": rows},
+    })
+}
+
+/// A daemon with nothing in its attention list, answering
+/// `/status/health` with `health`.
+async fn mock_with_health(health: ResponseTemplate) -> MockServer {
+    let daemon = mock_serving(ResponseTemplate::new(200).set_body_json(healthy_envelope())).await;
+    Mock::given(method("GET"))
+        .and(path(HEALTH_PATH))
+        .respond_with(health)
+        .mount(&daemon)
+        .await;
+    daemon
+}
+
+/// Doctor's `[Model access]` text, its JSON member, and whether the exit
+/// code stayed the findings' own.
+async fn model_access_of(config_path: &Path, timeout: Duration) -> (String, Value, bool) {
+    let baseline = daemon_less(config_path).await;
+    let (stdout, exit) = human(config_path, timeout).await;
+    let output = run_within(config_path, &[], true, timeout)
+        .await
+        .expect("serializes");
+    let value: Value = serde_json::from_str(&output.stdout).expect("stdout is JSON");
+    let block: Vec<&str> = stdout
+        .lines()
+        .skip_while(|line| !line.starts_with("[Model access]"))
+        .take_while(|line| !line.is_empty())
+        .collect();
+    let exits = exit == baseline.exit && output.exit == baseline.exit;
+    (block.join("\n"), value["model_access"].clone(), exits)
+}
+
+#[test]
+fn a_model_restriction_shows_its_lane_action_age_and_expiry_and_nothing_else() {
+    in_child(
+        "a_model_restriction_shows_its_lane_action_age_and_expiry_and_nothing_else",
+        &[],
+        |xdg| {
+            Box::pin(async move {
+                const PLANTED: [&str; 3] = ["acct-planted", "login-planted", "body-planted"];
+                let row = |lane: &str| {
+                    json!({
+                        "state_key": lane, "capability_key": "model_access",
+                        "action": "route_away", "age_ms": 7_200_000,
+                        "expires_at_ms": 1_800_000_000_000_i64,
+                        "account_id": PLANTED[0], "login_label": PLANTED[1],
+                        "body": PLANTED[2],
+                    })
+                };
+                let other = json!({"state_key": "p#m", "capability_key": "web_search"});
+                for (name, lane, found) in [
+                    ("plain", "codex-a#gpt-x", false),
+                    ("control", "acct-planted login-planted body-planted", true),
+                ] {
+                    // Arrange
+                    let health = health_with(&[other.clone(), row(lane)]);
+                    let daemon =
+                        mock_with_health(ResponseTemplate::new(200).set_body_json(health)).await;
+                    let config_path =
+                        write_config(&xdg.join(name), "127.0.0.1", port_of(&daemon), "");
+
+                    // Act
+                    let (text, member, exits) = model_access_of(&config_path, READ_TIMEOUT).await;
+
+                    // Assert
+                    assert_eq!(
+                        text,
+                        format!(
+                            "[Model access]\n  {lane}: route_away, learned 2 h ago, \
+                             expires 2027-01-15T08:00:00Z"
+                        ),
+                        "{name}"
+                    );
+                    assert_eq!(member["source"], json!("daemon"), "{name}");
+                    assert_eq!(
+                        member["data"],
+                        json!({"restrictions": [{
+                            "lane": lane, "action": "route_away", "age_ms": 7_200_000,
+                            "expires_at_ms": 1_800_000_000_000_i64,
+                        }]}),
+                        "{name}"
+                    );
+                    for planted in PLANTED {
+                        assert_eq!(text.contains(planted), found, "{name}: text {planted}");
+                        assert_eq!(
+                            member.to_string().contains(planted),
+                            found,
+                            "{name}: json {planted}"
+                        );
+                    }
+                    assert!(exits, "{name}: exit code");
+                }
+            })
+        },
+    );
+}
+
+/// The reader against the status routes' own answer, not a replica of it.
+#[test]
+fn doctor_shows_the_restriction_the_status_routes_serve() {
+    in_child(
+        "doctor_shows_the_restriction_the_status_routes_serve",
+        &[],
+        |xdg| Box::pin(served_restriction_case(xdg)),
+    );
+}
+
+async fn served_restriction_case(xdg: PathBuf) {
+    use routectl_core::capability::{EvidenceSource, FailurePhase, MODEL_ACCESS, SignalTier};
+    use routectl_router::{LearnKey, NegativeEvidence, Router};
+
+    // Arrange
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback");
+    let port = listener.local_addr().expect("addr").port();
+    let config_path = write_config(
+        &xdg,
+        "127.0.0.1",
+        port,
+        "[providers.codex-a]\nformat = \"openai-responses\"\n\
+         base_url = \"https://chatgpt.com/backend-api/codex\"\n\
+         credential = \"oauth://codex#seat-a\"\nauth = \"bearer\"\n\
+         [models.x]\nprovider = \"codex-a\"\nupstream = \"gpt-x\"\n",
+    );
+    let config = crate::server::parse_config_only(&config_path).expect("config parses");
+    let router = Router::new(Arc::new(config));
+    router
+        .observe_learned_capability(
+            LearnKey {
+                state_key: "codex-a#gpt-x",
+                feature_key_raw: MODEL_ACCESS,
+                provider_kind: "openai-responses",
+            },
+            NegativeEvidence {
+                tier: SignalTier::SelfIdentifying,
+                phase: FailurePhase::F2,
+                source: EvidenceSource::Live,
+                evidence_class: None,
+            },
+            std::time::Instant::now(),
+        )
+        .value()
+        .expect("planted");
+    let app = crate::server::AppState::for_test(Arc::new(arc_swap::ArcSwap::from_pointee(router)));
+    let state = Arc::new(crate::handlers::status::StatusState::from_app(
+        &app,
+        None,
+        crate::handlers::status::DaemonMeta::for_test(),
+    ));
+    let served = axum::serve(
+        listener,
+        crate::handlers::status::status_router().with_state(state),
+    );
+    let daemon = tokio::spawn(async move { served.await });
+
+    // Act
+    let (text, member, exits) = model_access_of(&config_path, READ_TIMEOUT).await;
+
+    // Assert
+    assert!(
+        text.starts_with(
+            "[Model access]\n  codex-a#gpt-x: route_away, learned under 1 min ago, expires 20"
+        ),
+        "{text}"
+    );
+    let row = &member["data"]["restrictions"][0];
+    assert_eq!(row["lane"], json!("codex-a#gpt-x"));
+    assert_eq!(row["action"], json!("route_away"));
+    assert!(
+        row["age_ms"].is_i64() && row["expires_at_ms"].is_i64(),
+        "{row}"
+    );
+    assert!(exits, "exit code");
+    daemon.abort();
+}
+
+#[test]
+fn a_daemon_with_no_model_restriction_prints_no_block() {
+    in_child(
+        "a_daemon_with_no_model_restriction_prints_no_block",
+        &[],
+        |xdg| {
+            Box::pin(async move {
+                let no_list = json!({"schema_version": 8, "data": {}});
+                for (name, health) in [
+                    ("empty", health_with(&[])),
+                    ("rows without a key", health_with(&[json!({}), json!(3)])),
+                    ("an older daemon with no list", no_list),
+                ] {
+                    // Arrange
+                    let daemon =
+                        mock_with_health(ResponseTemplate::new(200).set_body_json(health)).await;
+                    let dir = xdg.join(name.replace(' ', "_"));
+                    let config_path = write_config(&dir, "127.0.0.1", port_of(&daemon), "");
+
+                    // Act
+                    let (text, member, exits) = model_access_of(&config_path, READ_TIMEOUT).await;
+
+                    // Assert
+                    assert_eq!(text, "", "{name}");
+                    assert_eq!(member["data"], json!({"restrictions": []}), "{name}");
+                    assert!(exits, "{name}: exit code");
+                }
+            })
+        },
+    );
+}
+
+#[test]
+fn an_unread_model_list_is_one_line_and_never_moves_the_exit_code() {
+    in_child(
+        "an_unread_model_list_is_one_line_and_never_moves_the_exit_code",
+        &[],
+        |xdg| {
+            Box::pin(async move {
+                // Arrange
+                let newer = json!({"schema_version": 1000, "data": {"learned_negatives": []}});
+                let daemons = [
+                    ("404", ResponseTemplate::new(404), "not_served"),
+                    ("503", ResponseTemplate::new(503), "busy"),
+                    (
+                        "newer",
+                        ResponseTemplate::new(200).set_body_json(newer),
+                        "unrecognized",
+                    ),
+                ];
+                for (name, health, reason) in daemons {
+                    let daemon = mock_with_health(health).await;
+                    let config_path =
+                        write_config(&xdg.join(name), "127.0.0.1", port_of(&daemon), "");
+
+                    // Act
+                    let (text, member, exits) = model_access_of(&config_path, READ_TIMEOUT).await;
+
+                    // Assert
+                    assert_eq!(text, format!("[Model access] unavailable ({reason})"));
+                    assert_eq!(member["source"], json!("unavailable"), "{name}");
+                    assert_eq!(member["reason"], json!(reason), "{name}");
+                    assert!(exits, "{name}: exit code");
+                }
+
+                let down = write_config(&xdg.join("down"), "127.0.0.1", refused_port(), "");
+                let (text, member, exits) = model_access_of(&down, READ_TIMEOUT).await;
+                assert_eq!(text, "[Model access] unavailable, for the same reason");
+                assert_eq!(member["reason"], json!("not_running"));
+                assert!(exits, "down: exit code");
+            })
+        },
+    );
+}
+
+#[test]
+fn a_silent_daemon_costs_one_timeout_for_both_lists() {
+    in_child(
+        "a_silent_daemon_costs_one_timeout_for_both_lists",
+        &[],
+        |xdg| {
+            Box::pin(async move {
+                // Arrange
+                let timeout = Duration::from_millis(1_500);
+                let (port, _holder) = silent_listener();
+                let config_path = write_config(&xdg, "127.0.0.1", port, "");
+                let _ = daemon_less(&config_path).await;
+
+                // Act
+                let started = std::time::Instant::now();
+                let (stdout, _) = human(&config_path, timeout).await;
+                let took = started.elapsed();
+
+                // Assert
+                assert!(stdout.contains("(timeout"), "{stdout}");
+                assert!(took < timeout * 2, "one wait, not two: {took:?}");
             })
         },
     );
@@ -776,7 +1022,7 @@ const PROXY_CONTROL_PATH: &str = "/proxy-control";
 #[test]
 fn a_proxy_in_the_environment_never_carries_the_daemon_read() {
     const TEST: &str = "a_proxy_in_the_environment_never_carries_the_daemon_read";
-    if std::env::var_os(CHILD_ENV).is_some_and(|named| named == TEST) {
+    if crate::test_child::is_child() {
         in_child(TEST, &[], |xdg| Box::pin(proxied_child_case(xdg)));
         return;
     }

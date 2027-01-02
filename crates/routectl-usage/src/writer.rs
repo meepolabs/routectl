@@ -21,18 +21,20 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::RecvTimeoutError;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::Connection;
 use tokio::sync::mpsc;
 
 use crate::cache_writes::cache_write_columns;
+use crate::capability_address::store_addresses;
 use crate::capability_event::{CapabilityEvent, insert_capability_event};
-use crate::db::{self, UsageDb};
+use crate::db::{self, OpenError, UsageDb};
 use crate::handle::{UsageCounters, UsageHandle};
 use crate::ledger_gap::GapTracker;
 use crate::record::UsageRecord;
 use crate::retention::{self, PruneOutcome};
+use crate::speculative_clear::{SpeculativeClear, Stopped, Turn};
 
 /// A message on the producer -> writer channel, as an OPAQUE envelope.
 ///
@@ -97,9 +99,12 @@ enum WriterCommand {
     /// it, so a partial application would evict live routing state. See the
     /// `capability_batch` module for the acknowledged-commit contract.
     CapabilityBatch(crate::capability_batch::CapabilityBatch),
-    /// One account-meter observation's history rows, committed together or
-    /// not at all. Best effort: the outcome is counted, never reported back.
+    /// One account-meter observation's history rows, stored under the slot
+    /// rule together or not at all. Best effort: the outcome is counted, never reported back.
     AccountReadings(Vec<crate::account_reading::AccountReadingRow>),
+    /// Nothing to write itself: wakes the writer to store the address changes
+    /// waiting in the shared address book.
+    AddressesChanged,
 }
 
 impl WriterMessage {
@@ -130,6 +135,11 @@ impl WriterMessage {
         rows: Vec<crate::account_reading::AccountReadingRow>,
     ) -> Self {
         Self::new(WriterCommand::AccountReadings(rows))
+    }
+
+    /// A wake-up for pending address changes.
+    pub(crate) const fn addresses_changed() -> Self {
+        Self::new(WriterCommand::AddressesChanged)
     }
 }
 
@@ -229,7 +239,7 @@ impl UsageWriter {
         let join = std::thread::Builder::new()
             .name("routectl-usage-writer".to_string())
             .spawn(move || {
-                run_writer(db_path, retention_days, rx, thread_counters);
+                run_writer(db::open(&db_path), retention_days, rx, thread_counters);
                 let _ = done_tx.send(());
             })
             .expect("a test fixture must be able to spawn the writer thread");
@@ -254,6 +264,27 @@ impl UsageWriter {
     /// returns the `Clone` [`UsageHandle`] for callers plus this shutdown
     /// handle.
     pub fn start(db_path: PathBuf, capacity: usize, retention_days: u32) -> (UsageHandle, Self) {
+        Self::spawn(move || db::open(&db_path), capacity, retention_days)
+    }
+
+    /// Start the writer subsystem over an open that already ran.
+    ///
+    /// Like [`Self::start`], except that a failed open is final: the writer
+    /// reports it and drops records, and never opens the ledger itself.
+    pub fn start_opened(
+        opened: Result<UsageDb, OpenError>,
+        capacity: usize,
+        retention_days: u32,
+    ) -> (UsageHandle, Self) {
+        Self::spawn(move || opened, capacity, retention_days)
+    }
+
+    /// Spawn the consumer thread; `open` runs on it.
+    fn spawn(
+        open: impl FnOnce() -> Result<UsageDb, OpenError> + Send + 'static,
+        capacity: usize,
+        retention_days: u32,
+    ) -> (UsageHandle, Self) {
         let counters = Arc::new(UsageCounters::default());
         let (tx, rx) = mpsc::channel::<WriterMessage>(capacity.max(1));
         let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
@@ -262,7 +293,7 @@ impl UsageWriter {
         let spawn_result = std::thread::Builder::new()
             .name("routectl-usage-writer".to_string())
             .spawn(move || {
-                run_writer(db_path, retention_days, rx, thread_counters);
+                run_writer(open(), retention_days, rx, thread_counters);
                 let _ = done_tx.send(());
             });
 
@@ -350,7 +381,15 @@ impl UsageWriter {
     /// The drain finishes only once every producer handle is dropped too: a
     /// [`UsageHandle`] still alive keeps the channel open, and the drain then
     /// waits out its deadline and reports [`ShutdownOutcome::TimedOut`].
-    pub fn shutdown(mut self) -> ShutdownOutcome {
+    pub fn shutdown(self) -> ShutdownOutcome {
+        self.shutdown_with(std::sync::mpsc::Receiver::recv_timeout)
+    }
+
+    /// [`Self::shutdown`], with `wait` as the wait for the drain's end.
+    fn shutdown_with(
+        mut self,
+        wait: impl Fn(&std::sync::mpsc::Receiver<()>, Duration) -> Result<(), RecvTimeoutError>,
+    ) -> ShutdownOutcome {
         self.sender.take();
         // A degraded writer (no thread) has nothing to drain or join.
         let Some(done) = self.done.take() else {
@@ -358,7 +397,7 @@ impl UsageWriter {
         };
         let persisted_before = self.counters.persisted();
 
-        match done.recv_timeout(self.drain_deadline) {
+        match wait(&done, self.drain_deadline) {
             Ok(()) => {
                 self.join_once();
                 tracing::info!(
@@ -495,47 +534,80 @@ fn report_prune(
     }
 }
 
-/// Consumer-thread entry point: open the DB (or degrade), prune once,
-/// then drain the channel until all senders are gone.
+/// Consumer-thread entry point: take the opened DB (or degrade), prune once, then
+/// handle messages until all senders are gone. The one-time clear, while it is
+/// pending, runs between messages; see [`drain`].
 fn run_writer(
-    db_path: PathBuf,
+    opened: Result<UsageDb, OpenError>,
     retention_days: u32,
     mut rx: mpsc::Receiver<WriterMessage>,
     counters: Arc<UsageCounters>,
 ) {
-    let mut state = WriterState::open(db_path, &counters);
+    let mut state = WriterState::over(opened, &counters);
     state.prune_once(retention_days, &counters);
+    let clear = state.pending_clear();
+    drain(&mut state, clear, &mut rx, &counters);
+}
 
-    while let Some(msg) = rx.blocking_recv() {
+/// Handle messages until all senders are gone, and run `clear` in between.
+///
+/// A look at the queue that finds it empty and still open is the decision to
+/// run one unit. A message or a close that arrives after that look can wait
+/// behind that one unit, and never behind a second one without a new look.
+fn drain(
+    state: &mut WriterState,
+    mut clear: Option<PendingClear>,
+    rx: &mut mpsc::Receiver<WriterMessage>,
+    counters: &Arc<UsageCounters>,
+) {
+    loop {
+        let received = match clear.take() {
+            None => rx.blocking_recv(),
+            Some(pending) => match receive_until(rx, pending.due) {
+                Err(Due) => {
+                    clear = state.run_clear_unit(pending, counters);
+                    continue;
+                }
+                Ok(received) => {
+                    clear = Some(pending);
+                    received
+                }
+            },
+        };
+        let Some(msg) = received else { break };
         let _handling = counters.begin_handling_message();
+        // Before every message, whatever it carries: a capability row must find
+        // the pending changes stored, and a change whose wake-up the full queue
+        // refused is stored with the next message.
+        state.store_addresses(counters);
         match msg.into_command() {
-            WriterCommand::Request(record) => state.persist(&record, &counters),
+            WriterCommand::Request(record) => state.persist(&record, counters),
             WriterCommand::CapabilityEvent(event, stamp) => {
                 // Best effort: the outcome is discarded, because nothing waits on
                 // it. The ACKNOWLEDGED variant below is the one whose caller acts
                 // on the answer.
-                let _ = state.persist_capability_event(&event, stamp, &counters);
+                let _ = state.persist_capability_event(&event, stamp, counters);
             }
             WriterCommand::AcknowledgedCapabilityEvent(command) => {
                 let outcome =
-                    state.persist_capability_event(&command.event, command.stamp, &counters);
+                    state.persist_capability_event(&command.event, command.stamp, counters);
                 // A dropped receiver (the caller left) makes this fail silently,
                 // which is correct: the writer must never block on a caller that
                 // is gone, and the row it wrote stays written either way.
                 let _ = command.ack.send(outcome);
             }
-            WriterCommand::CapabilityBatch(batch) => {
-                state.commit_capability_batch(batch, &counters)
-            }
+            WriterCommand::CapabilityBatch(batch) => state.commit_capability_batch(batch, counters),
             WriterCommand::AccountReadings(rows) => {
-                state.persist_account_readings(&rows, &counters);
+                state.persist_account_readings(&rows, counters);
             }
+            WriterCommand::AddressesChanged => {}
         }
-        state.persist_ledger_gaps(&counters);
+        state.persist_ledger_gaps(state.last_write_landed, counters);
     }
-    // Drops counted after the last message (a burst right before shutdown)
-    // would otherwise never reach a gap row.
-    state.persist_ledger_gaps(&counters);
+    // The last chance for losses still pending: a burst of drops right before
+    // shutdown, or failed inserts no later write followed.
+    state.persist_ledger_gaps(true, counters);
+    state.store_addresses(counters);
 }
 
 /// The in-memory sequencing metadata a capability event carries to the writer.
@@ -588,6 +660,9 @@ pub enum CapabilityEventWrite {
     /// was written, and nothing should be: that verdict is already recorded as
     /// removed.
     SupersededByPurge,
+    /// The event was learned before its provider entry got another address.
+    /// Nothing was written, and nothing should be: it describes the old one.
+    SupersededByAddressChange,
     /// The durable write was attempted and did not land, or could not be
     /// submitted at all (no connection, a saturated channel, a closed channel).
     ///
@@ -615,6 +690,7 @@ impl CapabilityEventWrite {
             Self::Committed => "committed",
             Self::SupersededByBoundary => "superseded_by_boundary",
             Self::SupersededByPurge => "superseded_by_purge",
+            Self::SupersededByAddressChange => "superseded_by_address_change",
             Self::WriteFailed => "write_failed",
         }
     }
@@ -673,6 +749,9 @@ fn purge_floor_key(event: &CapabilityEvent) -> PurgeFloorKey {
 pub(crate) struct WriterState {
     conn: Option<Connection>,
     degraded: bool,
+    /// The last write tried landed. Unlike `degraded`, this turns on a row that
+    /// landed even while an address store keeps failing.
+    last_write_landed: bool,
     /// Per-key purge floors: the newest incarnation each key was cleared at.
     ///
     /// NEVER evicted (see `fresh_purge_floors`) and updated ONLY after a
@@ -687,8 +766,11 @@ pub(crate) struct WriterState {
     /// was still in flight when the boundary landed. Starts at zero: before any
     /// boundary commits, nothing is stale.
     boundary_generation: u64,
-    /// Queue-full drops already recorded as `ledger_gaps` rows.
+    /// Lost request rows not yet recorded as `ledger_gaps` rows.
     gaps: GapTracker,
+    /// The last [`Self::store_addresses`] failed. No capability row may land
+    /// then: the next start could not tell which address it was learned at.
+    is_address_store_failing: bool,
 }
 
 /// Run the one-shot legacy capability purge on a freshly opened DB.
@@ -710,21 +792,78 @@ fn purge_legacy_capability_rows(conn: &Connection) {
     }
 }
 
+/// After a unit that wrote, so another process waiting for the write lock gets it.
+const PAUSE_AFTER_WRITING: Duration = Duration::from_millis(10);
+
+/// Before trying again after another connection was in the way.
+const PAUSE_WHEN_BLOCKED: Duration = Duration::from_millis(250);
+
+/// Before reading the whole table again because another process wrote to it.
+const PAUSE_BEFORE_A_NEW_PASS: Duration = Duration::from_secs(5);
+
+/// A clear that still has units to run, the next one not before `due`.
+struct PendingClear {
+    clear: SpeculativeClear,
+    due: Instant,
+}
+
+fn warn_clear_stopped(err: &rusqlite::Error) {
+    tracing::warn!(
+        target: "routectl_usage::writer",
+        error = %err,
+        "speculative measurement clear stopped -- continuing at the next start"
+    );
+}
+
+/// The queue was still empty when the time came.
+struct Due;
+
+struct UnparkOnWake(std::thread::Thread);
+
+impl std::task::Wake for UnparkOnWake {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark();
+    }
+}
+
+/// Wait until `due` for the next message, or for `None` once every sender is
+/// gone and the queue is empty. A waiting message always wins, even when `due`
+/// has passed.
+fn receive_until(
+    rx: &mut mpsc::Receiver<WriterMessage>,
+    due: Instant,
+) -> Result<Option<WriterMessage>, Due> {
+    let waker = Arc::new(UnparkOnWake(std::thread::current())).into();
+    let mut context = std::task::Context::from_waker(&waker);
+    loop {
+        if let std::task::Poll::Ready(message) = rx.poll_recv(&mut context) {
+            return Ok(message);
+        }
+        let left = due.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(Due);
+        }
+        std::thread::park_timeout(left);
+    }
+}
+
 impl WriterState {
-    /// Open the DB, degrading to a no-connection drain loop on failure.
+    /// Take the opened DB, degrading to a no-connection drain loop on failure.
     /// A failed open is logged once and counted; the thread keeps running
     /// so callers are never affected.
-    fn open(db_path: PathBuf, counters: &Arc<UsageCounters>) -> Self {
-        match db::open(&db_path) {
+    fn over(opened: Result<UsageDb, OpenError>, counters: &Arc<UsageCounters>) -> Self {
+        match opened {
             Ok(db) => {
                 let conn = UsageDb::into_conn(db);
                 purge_legacy_capability_rows(&conn);
                 Self {
                     conn: Some(conn),
                     degraded: false,
+                    last_write_landed: false,
                     boundary_generation: 0,
                     purge_floors: fresh_purge_floors(),
                     gaps: GapTracker::default(),
+                    is_address_store_failing: false,
                 }
             }
             Err(err) => {
@@ -737,9 +876,11 @@ impl WriterState {
                 Self {
                     conn: None,
                     degraded: true,
+                    last_write_landed: false,
                     boundary_generation: 0,
                     purge_floors: fresh_purge_floors(),
                     gaps: GapTracker::default(),
+                    is_address_store_failing: false,
                 }
             }
         }
@@ -781,11 +922,61 @@ impl WriterState {
         );
     }
 
+    /// The clear of the speculative measurements earlier releases recorded, or
+    /// `None` when this database has had it. A prune that failed does not stop
+    /// it: it does not depend on which rows were removed.
+    fn pending_clear(&self) -> Option<PendingClear> {
+        let clear = SpeculativeClear::pending(self.conn.as_ref()?).unwrap_or_else(|err| {
+            warn_clear_stopped(&err);
+            None
+        })?;
+        Some(PendingClear {
+            clear,
+            due: Instant::now(),
+        })
+    }
+
+    /// Run one unit of `pending` and return what remains. After an error
+    /// nothing does until the next start; the connection stays usable.
+    fn run_clear_unit(
+        &mut self,
+        mut pending: PendingClear,
+        counters: &Arc<UsageCounters>,
+    ) -> Option<PendingClear> {
+        let pause = match pending.clear.turn(self.conn.as_ref()?) {
+            Ok(Turn::Scanned) => Duration::ZERO,
+            Ok(Turn::Cleared) => PAUSE_AFTER_WRITING,
+            Ok(Turn::Blocked) => PAUSE_WHEN_BLOCKED,
+            Ok(Turn::PassVoided) => PAUSE_BEFORE_A_NEW_PASS,
+            Ok(Turn::Finished { cleared }) => {
+                tracing::info!(
+                    target: "routectl_usage::writer",
+                    cleared,
+                    "speculative measurements cleared"
+                );
+                return None;
+            }
+            Err(Stopped::Failed(err)) => {
+                warn_clear_stopped(&err);
+                return None;
+            }
+            Err(Stopped::ConnectionLost(err)) => {
+                self.conn = None;
+                self.record_failure(Some(err), counters);
+                return None;
+            }
+        };
+        pending.due = Instant::now() + pause;
+        Some(pending)
+    }
+
     /// Persist one record, tracking degraded-state transitions. A real
     /// insert (1 row) bumps `persisted`; an `INSERT OR IGNORE` no-op (0
     /// rows -- duplicate request_id) is healthy but not counted. A write
     /// error (or a missing connection) drops the row, counts the error,
-    /// and -- on the healthy->degraded edge -- logs once at ERROR.
+    /// and -- on the healthy->degraded edge -- logs once at ERROR. The row is
+    /// never retried; one a write error lost is counted for `ledger_gaps`
+    /// under the time its request started.
     fn persist(&mut self, record: &UsageRecord, counters: &Arc<UsageCounters>) {
         let Some(conn) = self.conn.as_ref() else {
             self.record_failure(None, counters);
@@ -817,7 +1008,10 @@ impl WriterState {
                     "usage writer insert affected unexpected row count"
                 );
             }
-            Err(err) => self.record_failure(Some(err), counters),
+            Err(err) => {
+                self.gaps.record_lost_write(record.ts_start);
+                self.record_failure(Some(err), counters);
+            }
         }
     }
 
@@ -882,6 +1076,24 @@ impl WriterState {
             );
             return CapabilityEventWrite::SupersededByPurge;
         }
+        if self.is_address_store_failing {
+            return CapabilityEventWrite::WriteFailed;
+        }
+        // Looked for after the store at the start of the message, not before: a
+        // change arriving in between would otherwise be stored with a cutoff
+        // below the late row it supersedes.
+        if counters
+            .addresses()
+            .supersedes(&event.lane_key, stamp.incarnation)
+        {
+            counters.incr_capability_events_superseded();
+            tracing::debug!(
+                target: "routectl_usage::writer",
+                event_incarnation = stamp.incarnation,
+                "dropped a capability event learned before its provider entry's address changed"
+            );
+            return CapabilityEventWrite::SupersededByAddressChange;
+        }
         let Some(conn) = self.conn.as_ref() else {
             self.record_failure(None, counters);
             return CapabilityEventWrite::WriteFailed;
@@ -919,12 +1131,29 @@ impl WriterState {
     /// stay committed.
     fn commit_capability_batch(
         &mut self,
-        batch: crate::capability_batch::CapabilityBatch,
+        mut batch: crate::capability_batch::CapabilityBatch,
         counters: &Arc<UsageCounters>,
     ) {
         use crate::capability_batch::BatchCommit;
 
+        if self.is_address_store_failing {
+            let _ = batch.ack.send(BatchCommit::WriteFailed);
+            return;
+        }
+        let submitted = batch.events.len();
+        batch.events.retain(|event| {
+            !counters
+                .addresses()
+                .supersedes(&event.lane_key, batch.incarnation)
+        });
         let rows = batch.events.len();
+        for _ in rows..submitted {
+            counters.incr_capability_events_superseded();
+        }
+        if rows == 0 && submitted > 0 {
+            let _ = batch.ack.send(BatchCommit::Superseded);
+            return;
+        }
         let Some(conn) = self.conn.as_ref() else {
             self.record_failure(None, counters);
             let _ = batch.ack.send(BatchCommit::WriteFailed);
@@ -971,6 +1200,29 @@ impl WriterState {
         }
     }
 
+    /// Store every address change still pending, in one attempt. A missing
+    /// connection is not counted here; the write that needed it counts it.
+    fn store_addresses(&mut self, counters: &Arc<UsageCounters>) {
+        self.is_address_store_failing = false;
+        let pending = counters.addresses().unstored();
+        if pending.is_empty() {
+            return;
+        }
+        let Some(conn) = self.conn.as_ref() else {
+            return;
+        };
+        match store_addresses(conn, &pending) {
+            Ok(()) => {
+                counters.addresses().mark_stored(&pending);
+                self.mark_healthy();
+            }
+            Err(err) => {
+                self.is_address_store_failing = true;
+                self.record_failure(Some(err), counters);
+            }
+        }
+    }
+
     /// Record that a `cleared` row for `key` at `incarnation` has COMMITTED.
     ///
     /// MAX, never overwrite: a later clear of the same key at a lower incarnation
@@ -981,18 +1233,20 @@ impl WriterState {
         *floor = (*floor).max(incarnation);
     }
 
-    /// Record queue-full request drops counted since the last gap row as one
-    /// new `ledger_gaps` row. Without a connection there is nowhere to write
-    /// it; the drops stay pending and `write_errors` already marks the
-    /// window incomplete. A failed insert is a write failure like any other
-    /// and leaves the drops pending for the next check.
-    fn persist_ledger_gaps(&mut self, counters: &Arc<UsageCounters>) {
+    /// Record the request rows lost since the last gap row, to a full queue or
+    /// to a failed insert, as new `ledger_gaps` rows; see
+    /// [`GapTracker::persist_new_losses`] for `can_write`. Without a
+    /// connection there is nowhere to write them; the losses stay pending and
+    /// `write_errors` already marks the window incomplete. A failed gap insert
+    /// is a write failure like any other and leaves the losses pending for a
+    /// later check.
+    fn persist_ledger_gaps(&mut self, can_write: bool, counters: &Arc<UsageCounters>) {
         let Some(conn) = self.conn.as_ref() else {
             return;
         };
         match self
             .gaps
-            .persist_new_drops(conn, counters.dropped_full(), now_epoch_ms())
+            .persist_new_losses(conn, counters.dropped_full(), now_epoch_ms(), can_write)
         {
             Ok(None) => {}
             Ok(Some(_)) => self.mark_healthy(),
@@ -1012,7 +1266,7 @@ impl WriterState {
         use crate::account_reading::{HistoryWrite, persist_account_readings};
         match persist_account_readings(self.conn.as_ref(), rows, counters) {
             HistoryWrite::Committed => self.mark_healthy(),
-            HistoryWrite::Dropped => {}
+            HistoryWrite::Unchanged | HistoryWrite::Dropped => {}
             HistoryWrite::StorageFailed(err) => self.record_failure(Some(err), counters),
         }
     }
@@ -1021,6 +1275,7 @@ impl WriterState {
     /// healthy->degraded transition exactly once on its leading edge.
     fn record_failure(&mut self, err: Option<rusqlite::Error>, counters: &Arc<UsageCounters>) {
         let prior = counters.incr_write_errors();
+        self.last_write_landed = false;
         if !self.degraded {
             self.degraded = true;
             tracing::error!(
@@ -1037,9 +1292,12 @@ impl WriterState {
         }
     }
 
-    /// Log the degraded->healthy recovery edge exactly once.
+    /// Note a write that landed and log the degraded->healthy recovery edge
+    /// exactly once. A row that landed is no recovery while an address change
+    /// still cannot be stored.
     fn mark_healthy(&mut self) {
-        if self.degraded {
+        self.last_write_landed = true;
+        if self.degraded && !self.is_address_store_failing {
             self.degraded = false;
             tracing::info!(
                 target: "routectl_usage::writer",
@@ -1057,10 +1315,9 @@ fn json_text(value: &Option<serde_json::Value>) -> Option<String> {
 }
 
 /// `INSERT OR IGNORE` one record, binding every column `UsageRecord`
-/// carries, in schema order. The four write-stopped legacy columns
-/// (`strategy`, `reduction_strategy`, `selection_decision`,
-/// `would_trim_raw_marks`) are intentionally omitted, so a newly inserted
-/// row stores NULL for them.
+/// carries. The write-stopped legacy columns (listed in the `schema.rs`
+/// header) are intentionally omitted, so a newly inserted row stores NULL
+/// for them.
 /// Duplicate `request_id`s are silently ignored (the idempotency
 /// contract). All values are bound parameters. Returns the number of rows
 /// actually inserted (1 for a new row, 0 for an ignored duplicate).
@@ -1114,16 +1371,6 @@ fn insert_record(conn: &Connection, r: &UsageRecord) -> Result<usize, rusqlite::
             r.quota_reset,
             quota_extras,
             extra,
-            r.would_trim_tokens,
-            r.would_trim_break_even_k,
-            r.would_trim_k_floor,
-            r.would_trim_shadow_misfire,
-            r.would_trim_dedup_tokens,
-            r.would_trim_supersession_tokens,
-            r.would_trim_path_units,
-            r.would_trim_path_extractable,
-            r.would_trim_recorder_version,
-            r.would_trim_context_fraction,
             r.resolved_class,
             r.calib_estimated_tokens,
             r.calib_prompt_tokens,
@@ -1160,9 +1407,9 @@ fn insert_record(conn: &Connection, r: &UsageRecord) -> Result<usize, rusqlite::
     )
 }
 
-/// The bound `INSERT OR IGNORE`. Column order mirrors `record.rs` /
-/// `schema.rs` exactly; `?1..?84` positions match the params list above.
-/// The DDL's four write-stopped legacy columns are absent from this list on
+/// The bound `INSERT OR IGNORE`. `?1..?74` positions match the params list
+/// above, in the same order as the column list.
+/// The DDL's write-stopped legacy columns are absent from this list on
 /// purpose -- an omitted nullable column stores NULL. That
 /// includes `reduction_strategy`: the current context-reduction outcome
 /// lands in `reduction_decision`, so a NULL in the legacy column keeps
@@ -1181,16 +1428,6 @@ INSERT OR IGNORE INTO requests (
     quota_claim, quota_status, quota_overage_status, quota_utilization,
     quota_overage_utilization, quota_reset, quota_extras,
     extra,
-    would_trim_tokens,
-    would_trim_break_even_k,
-    would_trim_k_floor,
-    would_trim_shadow_misfire,
-    would_trim_dedup_tokens,
-    would_trim_supersession_tokens,
-    would_trim_path_units,
-    would_trim_path_extractable,
-    would_trim_recorder_version,
-    would_trim_context_fraction,
     resolved_class,
     calib_estimated_tokens,
     calib_prompt_tokens,
@@ -1232,33 +1469,42 @@ INSERT OR IGNORE INTO requests (
     ?51,
     ?52,
     ?53,
-    ?54,
-    ?55,
-    ?56,
-    ?57,
-    ?58,
-    ?59,
-    ?60,
-    ?61,
-    ?62,
-    ?63,
-    ?64, ?65, ?66,
-    ?67, ?68, ?69, ?70, ?71,
-    ?72, ?73, ?74,
-    ?75, ?76, ?77,
-    ?78, ?79, ?80,
-    ?81, ?82,
-    ?83, ?84
+    ?54, ?55, ?56,
+    ?57, ?58, ?59, ?60, ?61,
+    ?62, ?63, ?64,
+    ?65, ?66, ?67,
+    ?68, ?69, ?70,
+    ?71, ?72,
+    ?73, ?74
 )";
+
+#[cfg(test)]
+#[path = "writer_address_tests.rs"]
+mod address_tests;
+
+#[cfg(test)]
+#[path = "writer_gap_tests.rs"]
+mod gap_tests;
 
 #[cfg(test)]
 #[path = "writer_history_tests.rs"]
 mod history_tests;
 
 #[cfg(test)]
+#[path = "writer_clear_tests.rs"]
+mod clear_tests;
+
+#[cfg(test)]
+#[path = "writer_columns_tests.rs"]
+mod columns_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::record::Outcome;
+    use crate::test_support::{
+        Losses, WRITER_HANG_LIMIT, drain_writer, drain_writer_with_losses, start_writer,
+    };
     use rusqlite::Connection;
     use serde_json::json;
     use std::path::PathBuf;
@@ -1313,16 +1559,6 @@ mod tests {
             quota_reset: None,
             quota_extras: None,
             extra: None,
-            would_trim_tokens: None,
-            would_trim_break_even_k: None,
-            would_trim_k_floor: None,
-            would_trim_shadow_misfire: None,
-            would_trim_dedup_tokens: None,
-            would_trim_supersession_tokens: None,
-            would_trim_path_units: None,
-            would_trim_path_extractable: None,
-            would_trim_recorder_version: None,
-            would_trim_context_fraction: None,
             calib_estimated_tokens: None,
             calib_prompt_tokens: None,
             reduction_decision: None,
@@ -1370,7 +1606,7 @@ mod tests {
     /// Spin until the persisted counter reaches `want` or a deadline
     /// passes; returns whether it was reached.
     fn wait_persisted(counters: &Arc<UsageCounters>, want: u64) -> bool {
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + WRITER_HANG_LIMIT;
         while counters.persisted() < want {
             if std::time::Instant::now() > deadline {
                 return false;
@@ -1405,9 +1641,9 @@ mod tests {
         }
 
         // Act
-        let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+        let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
         drop(handle);
-        writer.shutdown();
+        drain_writer(writer);
 
         // Assert: the two pre-boundary legacy observations are gone; the
         // versioned row, the tombstone and the post-boundary row remain.
@@ -1427,29 +1663,30 @@ mod tests {
         assert_eq!(remaining, 3);
     }
 
-    #[tokio::test]
-    async fn try_send_round_trips_a_representative_row() {
-        // Arrange: `would_trim_tokens` is the first column bound after the
-        // write-stopped legacy gap and `resolved_class` is the last bound
-        // column, so distinct values in both catch a placeholder shift.
+    #[test]
+    fn try_send_round_trips_a_representative_row() {
+        // Arrange: `resolved_class` is the first column bound after the
+        // write-stopped legacy gap and `cache_write_tokens` is next to last,
+        // so distinct values in both catch a placeholder shift.
         let (_dir, path) = temp_path();
-        let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+        let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
         let mut rec = record("rt-1");
         rec.outcome = Outcome::Timeout;
         rec.stream = true;
         rec.input_tokens = Some(42);
         rec.quota_extras = Some(json!({"plan": "pro"}));
-        rec.would_trim_tokens = Some(31_337);
+        rec.cache_write_tokens = Some(31_337);
         rec.resolved_class = Some("upstream-timeout".into());
 
         // Act
         handle.try_send(rec);
         assert!(wait_persisted(handle.counters(), 1), "row not persisted");
-        writer.shutdown();
+        drop(handle);
+        drain_writer(writer);
 
         // Assert: exact bound values for the representative row.
         let conn = Connection::open(&path).expect("read");
-        let (outcome, stream, input, extras, would_trim_tokens, resolved_class): (
+        let (outcome, stream, input, extras, cache_write_tokens, resolved_class): (
             String,
             i64,
             i64,
@@ -1458,7 +1695,7 @@ mod tests {
             String,
         ) = conn
             .query_row(
-                "SELECT outcome, stream, input_tokens, quota_extras, would_trim_tokens, resolved_class FROM requests WHERE request_id='rt-1'",
+                "SELECT outcome, stream, input_tokens, quota_extras, cache_write_tokens, resolved_class FROM requests WHERE request_id='rt-1'",
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
             )
@@ -1467,107 +1704,48 @@ mod tests {
         assert_eq!(stream, 1);
         assert_eq!(input, 42);
         assert_eq!(extras, "{\"plan\":\"pro\"}");
-        assert_eq!(would_trim_tokens, 31_337);
+        assert_eq!(cache_write_tokens, 31_337);
         assert_eq!(resolved_class, "upstream-timeout");
     }
 
-    /// The four write-stopped legacy columns survive in the DDL but are no
-    /// longer bound by the INSERT, so every newly written row stores NULL.
+    /// The write-stopped legacy columns survive in the DDL but are no longer
+    /// bound by the INSERT, so every newly written row stores NULL, never 0.
     /// Fails loudly if a binding is ever re-added.
-    #[tokio::test]
-    async fn insert_leaves_write_stopped_legacy_columns_null() {
+    #[test]
+    fn insert_leaves_write_stopped_legacy_columns_null() {
         // Arrange
         let (_dir, path) = temp_path();
-        let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+        let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
 
         // Act
         handle.try_send(record("ws-1"));
         assert!(wait_persisted(handle.counters(), 1), "row not persisted");
-        writer.shutdown();
+        drop(handle);
+        drain_writer(writer);
 
         // Assert
         let conn = Connection::open(&path).expect("read");
-        let (strategy, reduction, selection, raw_marks): (
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-        ) = conn
-            .query_row(
-                "SELECT strategy, reduction_strategy, selection_decision, would_trim_raw_marks \
-                 FROM requests WHERE request_id='ws-1'",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .expect("row");
-        assert_eq!(strategy, None, "strategy must be write-stopped");
-        assert_eq!(reduction, None, "reduction_strategy must be write-stopped");
-        assert_eq!(selection, None, "selection_decision must be write-stopped");
-        assert_eq!(
-            raw_marks, None,
-            "would_trim_raw_marks must be write-stopped"
-        );
+        for column in columns_tests::WRITE_STOPPED {
+            let value: rusqlite::types::Value = conn
+                .query_row(
+                    &format!("SELECT {column} FROM requests WHERE request_id='ws-1'"),
+                    [],
+                    |r| r.get(0),
+                )
+                .expect(column);
+            assert_eq!(
+                value,
+                rusqlite::types::Value::Null,
+                "{column} must be write-stopped"
+            );
+        }
     }
 
-    #[tokio::test]
-    async fn try_send_round_trips_every_v8_attribution_column() {
-        // Arrange: every v8 column carries a non-NULL value.
-        let (_dir, path) = temp_path();
-        let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
-        let mut rec = record("rt-v8");
-        rec.would_trim_dedup_tokens = Some(1_200);
-        rec.would_trim_supersession_tokens = Some(800);
-        rec.would_trim_path_units = Some(10);
-        rec.would_trim_path_extractable = Some(7);
-        rec.would_trim_recorder_version = Some(1);
-        rec.would_trim_context_fraction = Some(0.25);
-
-        // Act
-        handle.try_send(rec);
-        assert!(wait_persisted(handle.counters(), 1), "row not persisted");
-        writer.shutdown();
-
-        // Assert: every new column reads back exactly what was sent.
-        let conn = Connection::open(&path).expect("read");
-        let (
-            dedup,
-            supersession,
-            path_units,
-            path_extractable,
-            recorder_version,
-            context_fraction,
-        ): (i64, i64, i64, i64, i64, f64) = conn
-            .query_row(
-                "SELECT would_trim_dedup_tokens, would_trim_supersession_tokens, \
-                 would_trim_path_units, would_trim_path_extractable, \
-                 would_trim_recorder_version, would_trim_context_fraction \
-                 FROM requests WHERE request_id='rt-v8'",
-                [],
-                |r| {
-                    Ok((
-                        r.get(0)?,
-                        r.get(1)?,
-                        r.get(2)?,
-                        r.get(3)?,
-                        r.get(4)?,
-                        r.get(5)?,
-                    ))
-                },
-            )
-            .expect("row");
-        assert_eq!(dedup, 1_200);
-        assert_eq!(supersession, 800);
-        assert_eq!(path_units, 10);
-        assert_eq!(path_extractable, 7);
-        assert_eq!(recorder_version, 1);
-        assert_eq!(context_fraction, 0.25);
-    }
-
-    #[tokio::test]
-    async fn try_send_round_trips_resolved_class() {
+    #[test]
+    fn try_send_round_trips_resolved_class() {
         // Arrange: a row carrying the v12 resolved_class token.
         let (_dir, path) = temp_path();
-        let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+        let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
         let mut rec = record("rt-v12");
         rec.outcome = Outcome::UpstreamError;
         rec.resolved_class = Some("rate-limited".to_string());
@@ -1575,7 +1753,8 @@ mod tests {
         // Act
         handle.try_send(rec);
         assert!(wait_persisted(handle.counters(), 1), "row not persisted");
-        writer.shutdown();
+        drop(handle);
+        drain_writer(writer);
 
         // Assert: the token binds at the last column position and reads back.
         let conn = Connection::open(&path).expect("read");
@@ -1589,12 +1768,12 @@ mod tests {
         assert_eq!(resolved_class, Some("rate-limited".to_string()));
     }
 
-    #[tokio::test]
-    async fn try_send_round_trips_the_calibration_evidence_pair() {
+    #[test]
+    fn try_send_round_trips_the_calibration_evidence_pair() {
         // Arrange: the pair binds at the two LAST column positions, so
         // distinct values catch a placeholder shift at the tail.
         let (_dir, path) = temp_path();
-        let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+        let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
         let mut rec = record("rt-calib");
         rec.calib_estimated_tokens = Some(48_120);
         rec.calib_prompt_tokens = Some(51_003);
@@ -1602,7 +1781,8 @@ mod tests {
         // Act
         handle.try_send(rec);
         assert!(wait_persisted(handle.counters(), 1), "row not persisted");
-        writer.shutdown();
+        drop(handle);
+        drain_writer(writer);
 
         // Assert: both raw values read back exactly, never pre-averaged.
         let conn = Connection::open(&path).expect("read");
@@ -1623,11 +1803,11 @@ mod tests {
     /// `reduction_strategy` column stays NULL. Distinct counter values catch a
     /// placeholder shift at the tail; the NULL assertion fails loudly if a
     /// future change ever re-points the outcome token at the legacy column.
-    #[tokio::test]
-    async fn try_send_writes_reduction_decision_and_leaves_reduction_strategy_null() {
+    #[test]
+    fn try_send_writes_reduction_decision_and_leaves_reduction_strategy_null() {
         // Arrange
         let (_dir, path) = temp_path();
-        let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+        let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
         let mut rec = record("rt-v15");
         rec.reduction_decision = Some("applied".to_string());
         rec.reduction_strings_compressed = Some(11);
@@ -1638,7 +1818,8 @@ mod tests {
         // Act
         handle.try_send(rec);
         assert!(wait_persisted(handle.counters(), 1), "row not persisted");
-        writer.shutdown();
+        drop(handle);
+        drain_writer(writer);
 
         // Assert
         let conn = Connection::open(&path).expect("read");
@@ -1679,24 +1860,24 @@ mod tests {
         );
     }
 
-    /// The v16 decision set binds at the three LAST column positions and must
-    /// land in the NEW `cache_front_decision` / `cache_terminal_decision`
-    /// columns while the write-stopped v1 `strategy` column stays NULL.
+    /// The v16 decision set must land in the NEW `cache_front_decision` /
+    /// `cache_terminal_decision` columns while the write-stopped v1 `strategy`
+    /// column stays NULL.
     ///
-    /// Distinct values are set at an EARLY (`input_tokens`), a MIDDLE
-    /// (`would_trim_shadow_misfire`) and the three TAIL positions, and all five
-    /// are asserted together: appending placeholders shifts every later index
-    /// if the VALUES list and the params list ever disagree, and a shift is
-    /// only detectable when the surrounding columns carry values distinct from
-    /// each other.
-    #[tokio::test]
-    async fn try_send_writes_cache_decisions_without_shifting_earlier_columns() {
+    /// Distinct values are set before the write-stopped gap (`input_tokens`),
+    /// just after it (`calib_estimated_tokens`) and in the three decision
+    /// columns, and all five are asserted together: adding or removing
+    /// placeholders shifts every later index if the VALUES list and the params
+    /// list ever disagree, and a shift is only detectable when the surrounding
+    /// columns carry values distinct from each other.
+    #[test]
+    fn try_send_writes_cache_decisions_without_shifting_earlier_columns() {
         // Arrange
         let (_dir, path) = temp_path();
-        let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+        let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
         let mut rec = record("rt-v16");
         rec.input_tokens = Some(7_101);
-        rec.would_trim_shadow_misfire = Some(1);
+        rec.calib_estimated_tokens = Some(8_202);
         rec.cache_front_decision = Some("auto_emitted".to_string());
         rec.cache_terminal_decision = Some("auto_skipped:breakpoint_cap".to_string());
         rec.prefix_epoch_event = Some(2);
@@ -1704,11 +1885,12 @@ mod tests {
         // Act
         handle.try_send(rec);
         assert!(wait_persisted(handle.counters(), 1), "row not persisted");
-        writer.shutdown();
+        drop(handle);
+        drain_writer(writer);
 
         // Assert
         let conn = Connection::open(&path).expect("read");
-        let (input_tokens, misfire, front, terminal, epoch, legacy): (
+        let (input_tokens, calib_estimated, front, terminal, epoch, legacy): (
             i64,
             i64,
             Option<String>,
@@ -1717,7 +1899,7 @@ mod tests {
             Option<String>,
         ) = conn
             .query_row(
-                "SELECT input_tokens, would_trim_shadow_misfire, cache_front_decision, \
+                "SELECT input_tokens, calib_estimated_tokens, cache_front_decision, \
                  cache_terminal_decision, prefix_epoch_event, strategy \
                  FROM requests WHERE request_id='rt-v16'",
                 [],
@@ -1734,7 +1916,7 @@ mod tests {
             )
             .expect("row");
         assert_eq!(input_tokens, 7_101);
-        assert_eq!(misfire, 1);
+        assert_eq!(calib_estimated, 8_202);
         assert_eq!(front, Some("auto_emitted".to_string()));
         assert_eq!(
             terminal,
@@ -1774,8 +1956,8 @@ mod tests {
     /// that field, so a bind landing in the wrong column (or not at all)
     /// fails the row that names it. The all-default row pins what a record
     /// with nothing observed persists: values, never NULL.
-    #[tokio::test]
-    async fn try_send_round_trips_each_request_observation_field() {
+    #[test]
+    fn try_send_round_trips_each_request_observation_field() {
         // Arrange
         let defaults: ObservationRow = ("inference".into(), 0, "other".into(), 0, 0, 0, 0, 0);
         type Setter = fn(&mut UsageRecord);
@@ -1823,7 +2005,7 @@ mod tests {
             ),
         ];
         let (_dir, path) = temp_path();
-        let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+        let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
 
         // Act
         for (request_id, set, _) in &cases {
@@ -1836,7 +2018,8 @@ mod tests {
             wait_persisted(handle.counters(), cases.len() as u64),
             "rows not persisted"
         );
-        writer.shutdown();
+        drop(handle);
+        drain_writer(writer);
 
         // Assert
         let conn = Connection::open(&path).expect("read");
@@ -1880,8 +2063,8 @@ mod tests {
     /// field, so a bind landing in the wrong column (or not at all) fails the
     /// row that names it. The all-default row pins that a record with nothing
     /// skipped persists 0s, never NULL.
-    #[tokio::test]
-    async fn try_send_round_trips_each_skip_count_field() {
+    #[test]
+    fn try_send_round_trips_each_skip_count_field() {
         // Arrange
         type Setter = fn(&mut UsageRecord);
         let cases: [(&str, Setter, SkipRow); 7] = [
@@ -1918,7 +2101,7 @@ mod tests {
             ),
         ];
         let (_dir, path) = temp_path();
-        let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+        let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
 
         // Act
         for (request_id, set, _) in &cases {
@@ -1931,7 +2114,8 @@ mod tests {
             wait_persisted(handle.counters(), cases.len() as u64),
             "rows not persisted"
         );
-        writer.shutdown();
+        drop(handle);
+        drain_writer(writer);
 
         // Assert
         let conn = Connection::open(&path).expect("read");
@@ -1970,8 +2154,8 @@ mod tests {
     /// existed). Each other row carries a non-zero value in exactly one walk
     /// field, so a bind landing in the wrong column, or not at all, fails the
     /// row that names it.
-    #[tokio::test]
-    async fn the_writer_binds_zero_not_null_for_a_default_record() {
+    #[test]
+    fn the_writer_binds_zero_not_null_for_a_default_record() {
         // Arrange
         type Setter = fn(&mut UsageRecord);
         let some = |v: [i64; 5]| v.map(Some);
@@ -2004,7 +2188,7 @@ mod tests {
             ),
         ];
         let (_dir, path) = temp_path();
-        let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+        let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
 
         // Act
         for (request_id, set, _) in &cases {
@@ -2017,7 +2201,8 @@ mod tests {
             wait_persisted(handle.counters(), cases.len() as u64),
             "rows not persisted"
         );
-        writer.shutdown();
+        drop(handle);
+        drain_writer(writer);
 
         // Assert
         let conn = Connection::open(&path).expect("read");
@@ -2037,56 +2222,66 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn duplicate_request_id_persists_one_row() {
+    #[test]
+    fn duplicate_request_id_persists_one_row() {
         // Arrange
         let (_dir, path) = temp_path();
-        let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+        let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
+        let counters = Arc::clone(handle.counters());
 
         // Act
         handle.try_send(record("dup"));
         handle.try_send(record("dup"));
-        assert!(wait_persisted(handle.counters(), 1), "first not persisted");
-        writer.shutdown();
+        assert!(wait_persisted(&counters, 1), "first not persisted");
+        drop(handle);
+        drain_writer(writer);
 
         // Assert: INSERT OR IGNORE collapsed the duplicate, and the
         // persisted counter reflects the single real insert (not the
         // ignored duplicate).
         assert_eq!(row_count(&path), 1);
-        assert_eq!(handle.counters().persisted(), 1);
+        assert_eq!(counters.persisted(), 1);
     }
 
-    #[tokio::test]
-    async fn unopenable_db_degrades_but_handle_still_accepts() {
+    #[test]
+    fn unopenable_db_degrades_but_handle_still_accepts() {
         // Arrange: point at a path whose parent is a file, so open fails.
         let dir = TempDir::new().expect("tempdir");
         let blocker = dir.path().join("not-a-dir");
         std::fs::write(&blocker, b"x").expect("write blocker");
         let bad_path = blocker.join("usage.db");
         let (handle, writer) = UsageWriter::start(bad_path, CHANNEL_CAPACITY, 0);
+        let counters = Arc::clone(handle.counters());
 
         // Act: try_send must not panic or error even with no DB.
         handle.try_send(record("degraded"));
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while handle.counters().write_errors() == 0 {
+        let deadline = std::time::Instant::now() + WRITER_HANG_LIMIT;
+        while counters.write_errors() == 0 {
             assert!(
                 std::time::Instant::now() < deadline,
                 "no write error counted"
             );
             std::thread::sleep(Duration::from_millis(5));
         }
-        writer.shutdown();
+        drop(handle);
+        let losses = drain_writer_with_losses(writer);
 
         // Assert: open failure + dropped row both counted; nothing persisted.
-        assert!(handle.counters().write_errors() >= 1);
-        assert_eq!(handle.counters().persisted(), 0);
+        assert_eq!(
+            losses,
+            Losses {
+                write_errors: 2,
+                ..Losses::default()
+            }
+        );
+        assert_eq!(counters.persisted(), 0);
     }
 
-    #[tokio::test]
-    async fn shutdown_drains_queued_rows() {
+    #[test]
+    fn shutdown_drains_queued_rows() {
         // Arrange
         let (_dir, path) = temp_path();
-        let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+        let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
 
         // Act: enqueue many, then shut down and let the bounded drain run.
         let n = 200;
@@ -2094,48 +2289,107 @@ mod tests {
             handle.try_send(record(&format!("drain-{i}")));
         }
         drop(handle);
-        let outcome = writer.shutdown();
+        let outcome = writer.with_drain_deadline(WRITER_HANG_LIMIT).shutdown();
 
         // Assert: a healthy DB drains every queued row before stopping.
         assert_eq!(outcome, ShutdownOutcome::Drained);
         assert_eq!(row_count(&path), n as i64);
     }
 
+    /// What `call` returns. It runs on a thread of its own, so that one that
+    /// waits for good fails the test instead of hanging it.
+    fn returned_by<T: Send + 'static>(call: impl FnOnce() -> T + Send + 'static) -> T {
+        let (returns, returned) = std::sync::mpsc::channel();
+        std::thread::spawn(move || returns.send(call()));
+        returned
+            .recv_timeout(WRITER_HANG_LIMIT)
+            .expect("the call returns and does not block")
+    }
+
     #[tokio::test]
     async fn drop_without_shutdown_is_non_blocking() {
-        // Arrange: a live writer with rows queued behind it.
+        // Arrange: a writer with rows queued behind it that stands still until
+        // the test ends, and whose drain has no deadline to give up at.
         let (_dir, path) = temp_path();
-        let (handle, writer) = UsageWriter::start(path, CHANNEL_CAPACITY, 0);
+        let (_lets_go, stands_still) = std::sync::mpsc::channel::<()>();
+        let opened = db::open(&path);
+        let open = move || {
+            let _ = stands_still.recv();
+            opened
+        };
+        let (handle, writer) = UsageWriter::spawn(open, CHANNEL_CAPACITY, 0);
+        let writer = writer.with_drain_deadline(Duration::MAX);
         for i in 0..100 {
             handle.try_send(record(&format!("drop-{i}")));
         }
 
-        // Act: drop the writer instead of calling shutdown. Drop must
-        // signal-and-detach, never run the 5s drain.
-        let start = std::time::Instant::now();
-        drop(writer);
-        let elapsed = start.elapsed();
+        // Act: drop the writer on a runtime instead of calling shutdown. Drop
+        // must signal-and-detach, never drain or join: either would wait for
+        // the writer for good.
+        let runtime = tokio::runtime::Handle::current();
+        returned_by(move || runtime.block_on(async move { drop(writer) }));
 
-        // Assert: returns effectively instantly (well under the 5s drain
-        // deadline); at-most-once durability means queued rows may be lost.
-        assert!(
-            elapsed < Duration::from_millis(500),
-            "Drop blocked: took {elapsed:?}"
-        );
+        // Assert: every row was still queued; at-most-once durability means
+        // they may be lost.
+        assert_eq!(handle.counters().enqueued(), 100);
+        assert_eq!(handle.counters().persisted(), 0);
     }
 
-    #[tokio::test]
-    async fn shutdown_then_drop_does_not_double_join() {
+    /// A writer as the daemon starts it. It goes on until the handle is dropped.
+    fn running_writer() -> (TempDir, UsageHandle, UsageWriter) {
+        let (dir, path) = temp_path();
+        let (handle, writer) = UsageWriter::start_opened(db::open(&path), CHANNEL_CAPACITY, 0);
+        (dir, handle, writer)
+    }
+
+    #[test]
+    fn shutdown_waits_once_for_five_seconds_and_leaves_a_writer_that_goes_on() {
+        // Arrange
+        let (_dir, _handle, writer) = running_writer();
+        let (asks, asked) = std::sync::mpsc::channel();
+
+        // Act: every wait ends at once, as if its limit had passed.
+        let outcome = returned_by(move || {
+            writer.shutdown_with(|_, limit| {
+                let _ = asks.send(limit);
+                Err(RecvTimeoutError::Timeout)
+            })
+        });
+
+        // Assert
+        let limits: Vec<Duration> = asked.iter().collect();
+        assert_eq!(limits, [Duration::from_secs(5)]);
+        let queue = QueueAtDeadline::Empty;
+        assert_eq!(outcome, ShutdownOutcome::TimedOut { queue });
+    }
+
+    #[test]
+    fn shutdown_ends_at_its_deadline_while_the_writer_goes_on() {
+        // Arrange
+        let (_dir, _handle, writer) = running_writer();
+        let writer = writer.with_drain_deadline(Duration::ZERO);
+
+        // Act
+        let outcome = returned_by(move || writer.shutdown());
+
+        // Assert
+        let queue = QueueAtDeadline::Empty;
+        assert_eq!(outcome, ShutdownOutcome::TimedOut { queue });
+    }
+
+    #[test]
+    fn shutdown_then_drop_does_not_double_join() {
         // Arrange
         let (_dir, path) = temp_path();
-        let (handle, writer) = UsageWriter::start(path, CHANNEL_CAPACITY, 0);
+        let (handle, writer) = start_writer(path, CHANNEL_CAPACITY, 0);
         handle.try_send(record("once"));
         assert!(wait_persisted(handle.counters(), 1), "row not persisted");
 
         // Act + Assert: explicit shutdown takes the join handle and
         // sender; the implicit Drop that runs as `shutdown` returns must
         // not panic or re-join (join/sender already taken).
-        writer.shutdown();
+        drop(handle);
+        drain_writer(writer);
     }
 
     #[test]
@@ -2148,21 +2402,22 @@ mod tests {
         drop(rx);
         let counters = Arc::new(UsageCounters::default());
         let (handle, writer) = UsageWriter::degraded(tx, counters);
+        let writer = writer.with_drain_deadline(Duration::MAX);
 
         // Act: try_send accepts-and-drops (channel closed, not full);
-        // shutdown returns immediately with no thread to join.
+        // shutdown has no thread to join and no drain to wait for, which
+        // would never reach its deadline.
         handle.try_send(record("degraded"));
-        let start = std::time::Instant::now();
-        writer.shutdown();
+        let outcome = returned_by(move || writer.shutdown());
 
         // Assert
-        assert!(start.elapsed() < Duration::from_millis(100));
+        assert_eq!(outcome, ShutdownOutcome::Drained);
         assert_eq!(handle.counters().dropped_closed(), 1);
         assert_eq!(handle.counters().dropped_full(), 0);
     }
 
-    #[tokio::test]
-    async fn startup_prune_deletes_old_keeps_new() {
+    #[test]
+    fn startup_prune_deletes_old_keeps_new() {
         // Arrange: seed an old and a new row directly, then start the
         // writer with a retention window that should drop the old one.
         let (_dir, path) = temp_path();
@@ -2184,8 +2439,9 @@ mod tests {
         }
 
         // Act: 30-day retention prunes "old" at startup.
-        let (_handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 30);
-        writer.shutdown();
+        let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 30);
+        drop(handle);
+        drain_writer(writer);
 
         // Assert
         let conn = Connection::open(&path).expect("read");
@@ -2196,8 +2452,8 @@ mod tests {
         assert_eq!(row_count(&path), 1);
     }
 
-    #[tokio::test]
-    async fn startup_prune_drops_old_gap_rows_and_keeps_in_window_ones() {
+    #[test]
+    fn startup_prune_drops_old_gap_rows_and_keeps_in_window_ones() {
         // Arrange: one gap row past a 30-day retention and one inside it.
         let (_dir, path) = temp_path();
         {
@@ -2216,8 +2472,9 @@ mod tests {
         }
 
         // Act
-        let (_handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 30);
-        writer.shutdown();
+        let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 30);
+        drop(handle);
+        drain_writer(writer);
 
         // Assert: only the in-window row survives.
         let conn = Connection::open(&path).expect("read");
@@ -2231,8 +2488,8 @@ mod tests {
         assert_eq!(survivors, vec![3]);
     }
 
-    #[tokio::test]
-    async fn retention_zero_keeps_everything_at_startup() {
+    #[test]
+    fn retention_zero_keeps_everything_at_startup() {
         // Arrange
         let (_dir, path) = temp_path();
         {
@@ -2249,8 +2506,9 @@ mod tests {
         }
 
         // Act
-        let (_handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
-        writer.shutdown();
+        let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
+        drop(handle);
+        drain_writer(writer);
 
         // Assert: retention=0 means no prune.
         assert_eq!(row_count(&path), 1);
@@ -2284,7 +2542,7 @@ mod tests {
     /// Spin until the capability-event persisted counter reaches `want` or a
     /// deadline passes; returns whether it was reached.
     fn wait_capability_events_persisted(counters: &Arc<UsageCounters>, want: u64) -> bool {
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + WRITER_HANG_LIMIT;
         while counters.capability_events_persisted() < want {
             if std::time::Instant::now() > deadline {
                 return false;
@@ -2294,11 +2552,11 @@ mod tests {
         true
     }
 
-    #[tokio::test]
-    async fn capability_event_round_trips_through_the_shared_writer() {
+    #[test]
+    fn capability_event_round_trips_through_the_shared_writer() {
         // Arrange
         let (_dir, path) = temp_path();
-        let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+        let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
 
         // Act
         handle.try_send_capability_event_in_generation(capability_event("web_search"), 1);
@@ -2306,10 +2564,8 @@ mod tests {
             wait_capability_events_persisted(handle.counters(), 1),
             "capability event not persisted"
         );
-        // Drop the handle's sender clone before draining, or shutdown blocks
-        // on the deadline waiting for a channel that never closes.
         drop(handle);
-        writer.shutdown();
+        drain_writer(writer);
 
         // Assert: the row round-trips through the one actor / one connection
         // with every column intact, and request rows are untouched.
@@ -2340,22 +2596,21 @@ mod tests {
         let counters = Arc::new(UsageCounters::default());
         let handle = UsageHandle::new(tx, Arc::clone(&counters));
 
-        // Act: send well past capacity, timing the loop to prove the enqueue
-        // never blocks.
+        // Act: send well past capacity on a runtime. An enqueue that waited for
+        // a free slot would wait for good.
         let sends = 50usize;
-        let start = std::time::Instant::now();
-        for i in 0..sends {
-            handle
-                .try_send_capability_event_in_generation(capability_event(&format!("cap-{i}")), 1);
-        }
-        let elapsed = start.elapsed();
+        let runtime = tokio::runtime::Handle::current();
+        returned_by(move || {
+            runtime.block_on(async move {
+                for i in 0..sends {
+                    let event = capability_event(&format!("cap-{i}"));
+                    handle.try_send_capability_event_in_generation(event, 1);
+                }
+            });
+        });
 
-        // Assert: no blocking; exact split of enqueued (capacity) vs overflow
-        // drops (the rest), tracked on the capability-event counters.
-        assert!(
-            elapsed < Duration::from_millis(100),
-            "capability-event send loop blocked: took {elapsed:?} for {sends} sends"
-        );
+        // Assert: exact split of enqueued (capacity) vs overflow drops (the
+        // rest), tracked on the capability-event counters.
         assert_eq!(counters.capability_events_enqueued(), capacity as u64);
         assert_eq!(
             counters.capability_events_dropped_full(),

@@ -401,7 +401,8 @@ fn old_v1_db_migrates_to_current_preserving_rows() {
             attempt_count INTEGER NOT NULL,
             fallback_count INTEGER NOT NULL,
             cache_write_5m INTEGER,
-            cache_write_1h INTEGER
+            cache_write_1h INTEGER,
+            extra TEXT
         );
         CREATE TABLE meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
         INSERT INTO meta (key, value) VALUES ('schema_version', '1');
@@ -499,6 +500,7 @@ fn old_v2_db_migrates_to_v3_preserving_rows() {
             fallback_count INTEGER NOT NULL,
             cache_write_5m INTEGER,
             cache_write_1h INTEGER,
+            extra TEXT,
             strategy TEXT
         );
         CREATE TABLE meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
@@ -581,6 +583,7 @@ fn old_v3_db_migrates_to_v4_preserving_rows() {
             fallback_count INTEGER NOT NULL,
             cache_write_5m INTEGER,
             cache_write_1h INTEGER,
+            extra TEXT,
             strategy TEXT,
             reduction_strategy TEXT
         );
@@ -676,6 +679,7 @@ fn old_v4_db_migrates_to_v5_preserving_rows() {
             fallback_count INTEGER NOT NULL,
             cache_write_5m INTEGER,
             cache_write_1h INTEGER,
+            extra TEXT,
             strategy TEXT,
             reduction_strategy TEXT,
             selection_decision TEXT
@@ -785,6 +789,7 @@ fn old_v5_db_migrates_to_v6_preserving_rows() {
             fallback_count INTEGER NOT NULL,
             cache_write_5m INTEGER,
             cache_write_1h INTEGER,
+            extra TEXT,
             strategy TEXT,
             reduction_strategy TEXT,
             selection_decision TEXT,
@@ -887,6 +892,7 @@ fn old_v7_db_migrates_to_v8_preserving_rows() {
             fallback_count INTEGER NOT NULL,
             cache_write_5m INTEGER,
             cache_write_1h INTEGER,
+            extra TEXT,
             strategy TEXT,
             reduction_strategy TEXT,
             selection_decision TEXT,
@@ -1057,7 +1063,8 @@ fn old_v8_db_migrates_to_v9_creating_learn_events_table() {
             attempt_count INTEGER NOT NULL,
             fallback_count INTEGER NOT NULL,
             cache_write_5m INTEGER,
-            cache_write_1h INTEGER
+            cache_write_1h INTEGER,
+            extra TEXT
         );
         CREATE TABLE meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
         INSERT INTO meta (key, value) VALUES ('schema_version', '8');
@@ -1132,7 +1139,8 @@ fn v9_to_v10_truncates_stale_pre_change_learn_rows() {
              attempt_count   INTEGER NOT NULL,
              fallback_count  INTEGER NOT NULL,
              cache_write_5m  INTEGER,
-             cache_write_1h  INTEGER
+             cache_write_1h  INTEGER,
+             extra TEXT
          )",
     )
     .expect("create v9 requests table");
@@ -1221,7 +1229,8 @@ fn v10_to_v11_renames_feature_key_to_capability_key() {
              attempt_count   INTEGER NOT NULL,
              fallback_count  INTEGER NOT NULL,
              cache_write_5m  INTEGER,
-             cache_write_1h  INTEGER
+             cache_write_1h  INTEGER,
+             extra TEXT
          )",
     )
     .expect("create v10 requests table");
@@ -1298,7 +1307,8 @@ fn v11_to_v12_adds_resolved_class_idempotently_preserving_rows() {
             attempt_count INTEGER NOT NULL,
             fallback_count INTEGER NOT NULL,
             cache_write_5m INTEGER,
-            cache_write_1h INTEGER
+            cache_write_1h INTEGER,
+            extra TEXT
         );
         CREATE TABLE meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
         INSERT INTO meta (key, value) VALUES ('schema_version', '11');
@@ -1433,6 +1443,7 @@ fn old_v12_db_migrates_to_v13_creating_capability_events_table() {
             fallback_count INTEGER NOT NULL,
             cache_write_5m INTEGER,
             cache_write_1h INTEGER,
+            extra TEXT,
             resolved_class TEXT
         );
         {create_ts_index};
@@ -2450,16 +2461,16 @@ fn a_v1_db_climbs_the_whole_ladder_to_the_fresh_v18_shape() {
 
 /// Pins the physical `requests` DDL shape: 88 columns, in this exact
 /// order, with this exact null-ability. The set intentionally EXCEEDS the
-/// `UsageRecord` field set by four write-stopped legacy columns
-/// (`strategy`, `reduction_strategy`, `selection_decision`,
-/// `would_trim_raw_marks`), which the DDL
-/// retains so old databases keep opening and historical values stay
-/// readable. This test fails loudly if the physical schema drifts.
+/// `UsageRecord` field set by fourteen write-stopped legacy columns
+/// (`strategy`, `reduction_strategy`, `selection_decision` and the eleven
+/// `would_trim_*` columns), which the DDL
+/// retains so old databases keep opening and older binaries can still
+/// insert. This test fails loudly if the physical schema drifts.
 #[test]
 fn requests_columns_match_physical_schema() {
     // Arrange: (column name, expected NOT NULL). Written columns mirror
     // record.rs -- non-Option fields are NOT NULL, Option<T> fields are
-    // NULLable; the four retained write-stopped columns are NULLable, and
+    // NULLable; the fourteen retained write-stopped columns are NULLable, and
     // so are the v18 request-observation columns (NULL on pre-v18 rows), the
     // v19 skip counts (NULL on pre-v19 rows) and the v20 walk counts (NULL on
     // pre-v20 rows). The v21 cache-write pair is `Option` in the record.

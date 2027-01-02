@@ -45,10 +45,12 @@
 //! suites already do) so it can use a plain-`http` wiremock server as the
 //! upstream double.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
 use routectl_router::{Config, MitmConfig, ServerAuth};
+use routectl_testkit::reserve_port;
 use rustls_pki_types::pem::PemObject;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -60,38 +62,6 @@ use common::readiness::{READY_DEADLINE, await_health, sleep_until_cadence_or_dea
 
 use routectl_cli::proxy::pin::MITM_HOST;
 const CONNECT_ESTABLISHED: &[u8] = b"HTTP/1.1 200 Connection Established\r\n\r\n";
-
-/// Binds an ephemeral loopback port, reads it back, then drops the
-/// listener -- reserving a free port NUMBER for `[mitm] listen_port`,
-/// which must be a concrete `u16` in the config before the code under
-/// test binds it (and, in the `[mitm]`-absent test, the number a probe
-/// then asserts stayed free).
-///
-/// Keeping the socket bound instead is not an option here, because what
-/// this call site needs is a bindable port rather than an occupied one:
-/// `serve_on_listener` opens the proxy front itself from
-/// `config.mitm.listen_port`, and the only listener it accepts as an
-/// argument is the main HTTP one, so a pre-bound proxy socket cannot be
-/// handed in.
-///
-/// The residual exposure is a concurrent bind claiming the number
-/// between the drop here and that bind, which degrades the proxy start
-/// (logged by `serve_on_listener`, deliberately non-fatal there) --
-/// accepted for a single-process run, because the alternative needs the
-/// OS-assigned port of a socket only the booted server holds, reported
-/// back out through a surface that does not exist yet.
-///
-/// What is NOT accepted is that exposure surfacing as a confusing
-/// failure: [`spawn_test_server`] gates on the proxy actually answering
-/// CONNECT on this number before the test dials it, so a lost race fails
-/// at the gate naming the race rather than as a bare "connection
-/// refused" from a much later dial.
-async fn reserve_free_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-    port
-}
 
 fn mitm_config(cert_dir: &Path, listen_port: u16) -> MitmConfig {
     MitmConfig {
@@ -112,9 +82,16 @@ fn mitm_config(cert_dir: &Path, listen_port: u16) -> MitmConfig {
 /// backlog well before the router (or the MITM front) can answer. Both
 /// fronts are polled against a deadline instead -- a fixed wait is a
 /// latent flake the moment the suite runs loaded and in parallel.
+///
+/// A `listen_port` of 0 leaves the proxy's port to the OS, so there is no
+/// number to poll here; the proxy is bound before `/health` can answer.
 async fn spawn_test_server(config: Arc<Config>) -> String {
     let config = common::isolate_usage_db(config);
-    let proxy_front = config.mitm.as_ref().map(|mitm| mitm.listen_port);
+    let proxy_front = config
+        .mitm
+        .as_ref()
+        .map(|mitm| mitm.listen_port)
+        .filter(|port| *port != 0);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let base_url = format!("http://{addr}");
@@ -138,12 +115,11 @@ async fn spawn_test_server(config: Arc<Config>) -> String {
 /// answers without dialing anything) or the readiness deadline elapses.
 ///
 /// A completed CONNECT handshake is the readiness signal specifically
-/// because it discriminates: the port merely being connectable would
-/// also be true of a sibling test that claimed the number
-/// `reserve_free_port` handed back (see its doc on that residual
-/// exposure). So a lost port race fails HERE, naming the race, instead
-/// of surfacing as a misleading "connection refused" (proxy startup
-/// failed, logged and swallowed as non-fatal) at a later CONNECT dial.
+/// because it discriminates: a connectable port could belong to another
+/// process, since [`reserve_port`] keeps the number only on Linux. A
+/// proxy that did not start (logged by `serve_on_listener`, deliberately
+/// non-fatal there) fails HERE, naming the port, instead of surfacing as
+/// a misleading "connection refused" at a later CONNECT dial.
 ///
 /// Each attempt is bounded by the remaining deadline for the same reason
 /// as [`await_health`]: a peer that accepts but never answers must fail
@@ -161,8 +137,7 @@ async fn await_proxy_front(port: u16, mitm_host: &str) {
     }
     panic!(
         "the MITM proxy front never answered CONNECT on 127.0.0.1:{port}: it either failed to \
-         start (a sibling claimed the reserved port number before the proxy bound it) or another \
-         process holds that port"
+         start or another process holds that port"
     );
 }
 
@@ -240,7 +215,7 @@ async fn tls_handshake(
 #[tokio::test]
 async fn blind_tunnel_relays_bytes_through_the_booted_server() {
     let dir = tempfile::tempdir().unwrap();
-    let mitm_port = reserve_free_port().await;
+    let mitm_port = reserve_port();
 
     let config = Config {
         mitm: Some(mitm_config(dir.path(), mitm_port)),
@@ -280,7 +255,7 @@ async fn blind_tunnel_relays_bytes_through_the_booted_server() {
 #[tokio::test]
 async fn connect_to_mitm_host_reinjects_v1_models_to_the_live_main_listener() {
     let dir = tempfile::tempdir().unwrap();
-    let mitm_port = reserve_free_port().await;
+    let mitm_port = reserve_port();
 
     let config = Config {
         mitm: Some(mitm_config(dir.path(), mitm_port)),
@@ -336,7 +311,7 @@ async fn connect_to_mitm_host_reinjects_v1_models_to_the_live_main_listener() {
 async fn mitm_enabled_on_a_non_loopback_bind_is_hard_refused() {
     let dir = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind("0.0.0.0:0").await.unwrap();
-    let mitm_port = reserve_free_port().await;
+    let mitm_port = reserve_port();
 
     let config = Config {
         mitm: Some(mitm_config(dir.path(), mitm_port)),
@@ -418,22 +393,96 @@ async fn mitm_absent_does_not_trip_the_hard_refuse_on_a_non_loopback_bind() {
 // default-off: [mitm] absent means zero proxy behavior
 // ---------------------------------------------------------------------------
 
-/// With `[mitm]` absent, the port a hypothetical MITM proxy would have
-/// bound must stay completely free -- proof that `serve_on_listener`
-/// spawns no proxy task, binds no extra socket, and changes no
-/// behavior when the feature is off.
-#[tokio::test]
-async fn mitm_absent_binds_no_extra_port() {
-    let reserved_port = reserve_free_port().await;
+/// The port of every TCP socket this process listens on, sorted, one entry
+/// per socket. Linux only: joins the kernel's socket tables to this
+/// process's open descriptors by inode.
+fn own_listening_ports() -> Vec<u16> {
+    const LISTEN: &str = "0A";
 
-    let config = Config::default();
-    let _base_url = spawn_test_server(Arc::new(config)).await;
+    let own_sockets: HashSet<String> = std::fs::read_dir("/proc/self/fd")
+        .expect("list this process's descriptors")
+        .filter_map(|entry| std::fs::read_link(entry.ok()?.path()).ok())
+        .filter_map(|target| {
+            let inode = target
+                .to_str()?
+                .strip_prefix("socket:[")?
+                .strip_suffix(']')?;
+            Some(inode.to_owned())
+        })
+        .collect();
 
-    // If the (nonexistent) proxy task had bound `reserved_port`, this
-    // bind would fail with `AddrInUse`.
-    let probe = TcpListener::bind(("127.0.0.1", reserved_port)).await;
-    assert!(
-        probe.is_ok(),
-        "the MITM proxy must not have bound any port when [mitm] is absent"
+    let mut tables = std::fs::read_to_string("/proc/self/net/tcp").expect("read the IPv4 table");
+    // Absent on a kernel booted without IPv6.
+    if Path::new("/proc/self/net/tcp6").exists() {
+        tables += &std::fs::read_to_string("/proc/self/net/tcp6").expect("read the IPv6 table");
+    }
+
+    let mut ports: Vec<u16> = tables
+        .lines()
+        .filter_map(|row| {
+            let columns: Vec<&str> = row.split_whitespace().collect();
+            let (local, state, inode) = (columns.get(1)?, columns.get(3)?, columns.get(9)?);
+            if *state != LISTEN || !own_sockets.contains(*inode) {
+                return None;
+            }
+            let (_, port) = local.rsplit_once(':')?;
+            Some(u16::from_str_radix(port, 16).expect("a hex port"))
+        })
+        .collect();
+    ports.sort_unstable();
+    ports
+}
+
+fn port_of(base_url: &str) -> u16 {
+    let (_, port) = base_url.rsplit_once(':').expect("a base URL with a port");
+    port.parse().expect("a numeric port")
+}
+
+/// With `[mitm]` absent, the server's own port is the only one its process
+/// listens on. Runs in a child process, where no other test's sockets can
+/// be counted.
+#[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "reads the Linux socket tables")]
+fn mitm_absent_binds_no_extra_port() {
+    common::in_child(module_path!(), "mitm_absent_binds_no_extra_port", async {
+        let base_url = spawn_test_server(Arc::new(Config::default())).await;
+
+        assert_eq!(
+            own_listening_ports(),
+            [port_of(&base_url)],
+            "with [mitm] absent the process must listen on the server's port alone"
+        );
+    });
+}
+
+/// The control for [`mitm_absent_binds_no_extra_port`]: the same count sees
+/// the proxy's listener once `[mitm]` is present, and that extra port is
+/// the one answering CONNECT.
+#[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "reads the Linux socket tables")]
+fn mitm_present_binds_exactly_one_extra_port() {
+    common::in_child(
+        module_path!(),
+        "mitm_present_binds_exactly_one_extra_port",
+        async {
+            let dir = tempfile::tempdir().unwrap();
+            let config = Config {
+                mitm: Some(mitm_config(dir.path(), 0)),
+                ..Config::default()
+            };
+            let server_port = port_of(&spawn_test_server(Arc::new(config)).await);
+
+            let ports = own_listening_ports();
+            let extra: Vec<u16> = ports
+                .iter()
+                .copied()
+                .filter(|port| *port != server_port)
+                .collect();
+            assert!(
+                ports.len() == 2 && extra.len() == 1,
+                "expected the server's port {server_port} and one more, found {ports:?}"
+            );
+            await_proxy_front(extra[0], MITM_HOST).await;
+        },
     );
 }

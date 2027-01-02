@@ -90,6 +90,7 @@ fn insert_equiv_row(
     cache_read: Option<i64>,
     cache_write_5m: Option<i64>,
     cache_write_1h: Option<i64>,
+    served_by: ServedBy,
 ) {
     db.conn()
         .execute(
@@ -97,9 +98,10 @@ fn insert_equiv_row(
              requested_model, alias, model, provider, upstream, provider_kind, \
              stream, outcome, latency_ms, tool_count, msg_count, attempt_count, \
              fallback_count, input_tokens, output_tokens, cache_read, \
-             cache_write_5m, cache_write_1h) \
+             cache_write_5m, cache_write_1h, operation, seat) \
              VALUES (?1, ?1, ?2, 'openai', 'req-model', 'al', 'm', ?3, ?4, \
-             'anthropic-api', 0, 'ok', 10, 0, 0, 1, 0, 500000, 500000, ?5, ?6, ?7)",
+             'anthropic-api', 0, 'ok', 10, 0, 0, 1, 0, 500000, 500000, ?5, ?6, ?7, \
+             'inference', ?8)",
             rusqlite::params![
                 ts_start,
                 request_id,
@@ -108,13 +110,15 @@ fn insert_equiv_row(
                 cache_read,
                 cache_write_5m,
                 cache_write_1h,
+                served_by.seat(),
             ],
         )
         .expect("insert equivalence row");
 }
 
-/// Seed the two-row cache-active ledger the oracle above is computed from.
-fn seed_equiv_ledger(db: &UsageDb) {
+/// Seed the two-row cache-active ledger the oracle above is computed from,
+/// both rows served with the `served_by` credential.
+fn seed_equiv_ledger(db: &UsageDb, served_by: ServedBy) {
     insert_equiv_row(
         db,
         "e1",
@@ -122,6 +126,7 @@ fn seed_equiv_ledger(db: &UsageDb) {
         Some(1_000_000),
         Some(500_000),
         Some(500_000),
+        served_by,
     );
     insert_equiv_row(
         db,
@@ -130,6 +135,7 @@ fn seed_equiv_ledger(db: &UsageDb) {
         Some(1_000_000),
         Some(500_000),
         Some(500_000),
+        served_by,
     );
 }
 
@@ -155,15 +161,18 @@ fn equiv_verdict(db: &UsageDb, config: &Config) -> RowCost {
 
 #[test]
 fn a_subscription_equivalent_equals_what_the_same_row_would_cost_priced() {
-    // Arrange: ONE ledger, two configs differing only in the credential the
-    // provider carries. Under complete rates the equivalent has no licence to
-    // differ from the real price by a cent -- both go through one cost body.
-    let (_dir, _path, db) = temp_db();
-    seed_equiv_ledger(&db);
+    // Arrange: the same usage served once with a key and once by a login,
+    // each under the config naming that credential. Under complete rates the
+    // equivalent has no licence to differ from the priced figure by a cent: both
+    // go through one cost body.
+    let (_key_dir, _key_path, key_db) = temp_db();
+    seed_equiv_ledger(&key_db, ServedBy::Key);
+    let (_login_dir, _login_path, login_db) = temp_db();
+    seed_equiv_ledger(&login_db, ServedBy::Login);
 
     // Act
-    let priced = equiv_verdict(&db, &equiv_config_api_key(complete_rates()));
-    let subscription = equiv_verdict(&db, &equiv_config_subscription(complete_rates()));
+    let priced = equiv_verdict(&key_db, &equiv_config_api_key(complete_rates()));
+    let subscription = equiv_verdict(&login_db, &equiv_config_subscription(complete_rates()));
 
     // Assert
     assert_eq!(priced, RowCost::Priced(EQUIV_COMPLETE_USD));
@@ -186,7 +195,7 @@ fn an_operator_model_price_is_the_equivalence_basis_for_a_subscription_row() {
     // declared API price, so it is exactly what their subscription usage is
     // valued at.
     let (_dir, _path, db) = temp_db();
-    seed_equiv_ledger(&db);
+    seed_equiv_ledger(&db, ServedBy::Login);
     let halved = PricingConfig {
         input_per_mtok: Some(1.5),
         ..complete_rates()
@@ -209,7 +218,7 @@ fn a_cache_active_row_without_a_cache_read_rate_reads_absent_not_base_only() {
     // base dimensions but not cache reads -- the shape a table row with no
     // cache prices has.
     let (_dir, _path, db) = temp_db();
-    seed_equiv_ledger(&db);
+    seed_equiv_ledger(&db, ServedBy::Login);
     let no_cache_read = PricingConfig {
         cache_read_per_mtok: None,
         ..complete_rates()
@@ -242,7 +251,7 @@ fn each_cache_write_bucket_alone_can_withhold_the_equivalent() {
     // its own must be enough -- a check that only covered the 5m bucket would
     // pass a 1h-only gap through.
     let (_dir, _path, db) = temp_db();
-    seed_equiv_ledger(&db);
+    seed_equiv_ledger(&db, ServedBy::Login);
 
     for (pricing, missing) in [
         (
@@ -273,7 +282,7 @@ fn a_known_zero_rate_on_a_used_dimension_keeps_the_equivalent() {
     // complete and that dimension contributes nothing. Presence decides
     // completeness, never the sign of the rate.
     let (_dir, _path, db) = temp_db();
-    seed_equiv_ledger(&db);
+    seed_equiv_ledger(&db, ServedBy::Login);
     let free_cache_reads = PricingConfig {
         cache_read_per_mtok: Some(0.0),
         ..complete_rates()
@@ -295,7 +304,7 @@ fn a_negative_rate_on_a_used_dimension_withholds_the_equivalent() {
     // one in `[models.X.pricing]` and the tables drop one; this pins the rule
     // for any path that still carries one.
     let (_dir, _path, db) = temp_db();
-    seed_equiv_ledger(&db);
+    seed_equiv_ledger(&db, ServedBy::Login);
     let credited_cache_reads = PricingConfig {
         cache_read_per_mtok: Some(-0.30),
         ..complete_rates()
@@ -315,8 +324,8 @@ fn a_dimension_the_row_never_used_needs_no_rate() {
     // only. Requiring a cache rate here would withhold the equivalent from
     // every uncached row for no reason.
     let (_dir, _path, db) = temp_db();
-    insert_equiv_row(&db, "e1", 1_000, None, None, None);
-    insert_equiv_row(&db, "e2", 2_000, Some(0), Some(0), Some(0));
+    insert_equiv_row(&db, "e1", 1_000, None, None, None, ServedBy::Login);
+    insert_equiv_row(&db, "e2", 2_000, Some(0), Some(0), Some(0), ServedBy::Login);
     let base_only = PricingConfig {
         input_per_mtok: Some(3.0),
         output_per_mtok: Some(15.0),
@@ -338,16 +347,18 @@ fn a_used_unpriced_dimension_withholds_the_figure_on_both_arms() {
     // The same rate gap withholds the priced figure and the equivalent alike:
     // a missing rate is never counted as zero, so neither arm reports the
     // base-only subtotal.
-    let (_dir, _path, db) = temp_db();
-    seed_equiv_ledger(&db);
+    let (_key_dir, _key_path, key_db) = temp_db();
+    seed_equiv_ledger(&key_db, ServedBy::Key);
+    let (_login_dir, _login_path, login_db) = temp_db();
+    seed_equiv_ledger(&login_db, ServedBy::Login);
     let no_cache_rates = PricingConfig {
         input_per_mtok: Some(3.0),
         output_per_mtok: Some(15.0),
         ..Default::default()
     };
 
-    let priced = equiv_verdict(&db, &equiv_config_api_key(no_cache_rates.clone()));
-    let subscription = equiv_verdict(&db, &equiv_config_subscription(no_cache_rates));
+    let priced = equiv_verdict(&key_db, &equiv_config_api_key(no_cache_rates.clone()));
+    let subscription = equiv_verdict(&login_db, &equiv_config_subscription(no_cache_rates));
 
     let missing = labels(&["cache read", "cache write 1h", "cache write 5m"]);
     assert_eq!(priced, RowCost::Unpriced(missing.clone()));
@@ -362,7 +373,15 @@ fn a_kindless_subscription_row_on_a_removed_provider_resolves_no_equivalent() {
     // provider. The kinded sibling is the positive control proving the table
     // path resolves for this fixture.
     let (_dir, _path, db) = temp_db();
-    insert_table_row(&db, "kindless", TABLE_PROVIDER, TABLE_UPSTREAM, None, None);
+    insert_table_row(
+        &db,
+        "kindless",
+        TABLE_PROVIDER,
+        TABLE_UPSTREAM,
+        None,
+        None,
+        ServedBy::Login,
+    );
     insert_table_row(
         &db,
         "kinded",
@@ -370,6 +389,7 @@ fn a_kindless_subscription_row_on_a_removed_provider_resolves_no_equivalent() {
         TABLE_UPSTREAM,
         Some("anthropic-api"),
         None,
+        ServedBy::Login,
     );
     let mut config = Config::default();
     config.providers.insert(
@@ -384,17 +404,17 @@ fn a_kindless_subscription_row_on_a_removed_provider_resolves_no_equivalent() {
         .map(|row| cost_for_row(&config, &both_tables(), row))
         .collect();
 
-    // Assert: a removed provider is not a subscription any more, so the kinded
-    // row prices and the kindless one does not.
+    // Assert: both rows recorded a login, so both stay managed-login usage
+    // with the provider gone, and only the kinded one has a value.
     assert_eq!(verdicts.len(), 2);
-    assert!(verdicts.contains(&RowCost::Unpriced(labels(&["input", "output"]))));
-    assert!(verdicts.contains(&RowCost::Priced(REFRESHED_USD)));
+    assert!(verdicts.contains(&RowCost::Subscription(None, labels(&["input", "output"]))));
+    assert!(verdicts.contains(&RowCost::Subscription(Some(REFRESHED_USD), Vec::new())));
 }
 
 // --- rollup + render ----------------------------------------------------
 
 #[test]
-fn a_mixed_group_never_folds_notional_value_into_real_spend() {
+fn a_mixed_group_never_adds_the_login_amount_to_the_configured_one() {
     // Arrange: one alias group spanning a priced API-key row, a resolvable
     // subscription row, and a subscription row whose rates leave it absent.
     let (_dir, _path, mut db) = temp_db();
@@ -411,20 +431,33 @@ fn a_mixed_group_never_folds_notional_value_into_real_spend() {
     // is loaded, so no rate resolves for it at all. The subscription row
     // carries HALF the priced row's tokens, so the two channels hold distinct
     // figures -- a cell that copied one channel into the other would show up.
-    for (provider, upstream, request_id, tokens) in [
-        (EQUIV_PROVIDER, EQUIV_UPSTREAM, "priced", 1_000_000),
-        ("sub-ok", EQUIV_UPSTREAM, "sub-ok", 500_000),
-        ("sub-dark", "up-nowhere", "sub-dark", 1_000_000),
+    for (provider, upstream, request_id, tokens, served_by) in [
+        (
+            EQUIV_PROVIDER,
+            EQUIV_UPSTREAM,
+            "priced",
+            1_000_000,
+            ServedBy::Key,
+        ),
+        ("sub-ok", EQUIV_UPSTREAM, "sub-ok", 500_000, ServedBy::Login),
+        (
+            "sub-dark",
+            "up-nowhere",
+            "sub-dark",
+            1_000_000,
+            ServedBy::Login,
+        ),
     ] {
         db.conn()
             .execute(
                 "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
                  requested_model, alias, model, provider, upstream, provider_kind, \
                  stream, outcome, latency_ms, tool_count, msg_count, attempt_count, \
-                 fallback_count, input_tokens, output_tokens) \
+                 fallback_count, input_tokens, output_tokens, operation, seat) \
                  VALUES (1000, 1000, ?1, 'openai', 'req-model', 'shared', 'm', ?2, ?3, \
-                 'anthropic-api', 0, 'ok', 10, 0, 0, 1, 0, ?4, ?4)",
-                rusqlite::params![request_id, provider, upstream, tokens],
+                 'anthropic-api', 0, 'ok', 10, 0, 0, 1, 0, ?4, ?4, \
+                 'inference', ?5)",
+                rusqlite::params![request_id, provider, upstream, tokens, served_by.seat()],
             )
             .expect("insert mixed row");
     }
@@ -434,11 +467,13 @@ fn a_mixed_group_never_folds_notional_value_into_real_spend() {
         &mut db,
         &config,
         &no_prices(),
-        "t".into(),
-        window_bounds(
-            &crate::local_time::LocalZone::utc(),
-            WindowFlag::All,
-            fixed_now(),
+        report_window(
+            "t",
+            window_bounds(
+                &crate::local_time::LocalZone::utc(),
+                WindowFlag::All,
+                fixed_now(),
+            ),
         ),
         Some(GroupDim::Alias),
         false,
@@ -446,7 +481,7 @@ fn a_mixed_group_never_folds_notional_value_into_real_spend() {
     .expect("window report");
     let row = find(&report, "shared");
 
-    // Assert: real spend is the priced row alone and the equivalent counts only
+    // Assert: the dollar figure is the priced row alone and the equivalent counts only
     // the row that resolved -- two DISTINCT figures, never each other's value
     // and never their $27.00 sum.
     assert_eq!(row.metrics.cost_usd, Some(EQUIV_BASE_ONLY_USD));
@@ -454,225 +489,207 @@ fn a_mixed_group_never_folds_notional_value_into_real_spend() {
         row.metrics.equivalent_cost_usd,
         Some(EQUIV_BASE_ONLY_USD / 2.0)
     );
-    assert!(row.any_subscription);
     assert_eq!(row.metrics.equivalent_status, EquivalentStatus::Partial);
     assert_eq!(
         cost_cell(row),
         format!(
-            "${EQUIV_BASE_ONLY_USD:.2} partial (+sub ~${:.2} partial)",
+            "${EQUIV_BASE_ONLY_USD:.2} (+sub ~${:.2}) partial",
             EQUIV_BASE_ONLY_USD / 2.0
         )
     );
 }
 
-/// A display row carrying only the cost figures `cost_cell` reads.
-fn cost_row(priced: Option<f64>, any_subscription: bool, equivalent: Option<f64>) -> DisplayRow {
+/// A display row holding `sources`, each with its amount, and one missing
+/// price when `has_gap`. The older cost fields hold figures no case expects,
+/// so a cell that read one would show it.
+fn cost_row(sources: &[(CredentialSource, Option<f64>)], has_gap: bool) -> DisplayRow {
+    let gap = MissingPrice {
+        model: "m".to_string(),
+        dimension: "input".to_string(),
+        config_key: None,
+    };
     DisplayRow {
         label: "g".to_string(),
         metrics: QueryMetrics {
-            cost_usd: priced,
-            equivalent_cost_usd: equivalent,
+            cost_usd: Some(777.0),
+            cost_status: if has_gap {
+                CostStatus::Priced
+            } else {
+                CostStatus::Partial
+            },
+            equivalent_cost_usd: Some(888.0),
+            equivalent_status: if has_gap {
+                EquivalentStatus::Complete
+            } else {
+                EquivalentStatus::Partial
+            },
+            missing_prices: has_gap.then_some(gap).into_iter().collect(),
+            credential_sources: sources
+                .iter()
+                .map(|&(source, estimated_cost_usd)| {
+                    let share = SourceUsage {
+                        requests: 1,
+                        estimated_cost_usd,
+                    };
+                    (source, share)
+                })
+                .collect(),
             ..QueryMetrics::default()
         },
-        any_subscription,
     }
 }
 
-/// [`cost_row`] with the two completeness statuses the query folded.
-fn cost_row_with(
-    priced: Option<f64>,
-    any_subscription: bool,
-    equivalent: Option<f64>,
-    cost_status: CostStatus,
-    equivalent_status: EquivalentStatus,
-) -> DisplayRow {
-    let mut row = cost_row(priced, any_subscription, equivalent);
-    row.metrics.cost_status = cost_status;
-    row.metrics.equivalent_status = equivalent_status;
-    row
-}
-
 #[test]
-fn the_cost_cell_labels_the_equivalent_and_leaves_the_old_strings_untouched() {
-    use CostStatus::{Partial, Priced, Subscription, Unpriced};
-    use EquivalentStatus::{Complete, NoSubscription, Partial as EquivPartial};
-    // Each cost cell shape is exercised straight from a display row, without
-    // a ledger standing between the state and the string it renders.
-    // (name, cost_usd, any_subscription, equivalent, cost_status, equivalent_status, cell)
-    let cases = [
-        // Resolvable subscription value: labelled as the approximation it
-        // is, beside rather than inside the real figure.
+fn the_cost_cell_names_every_source_and_marks_a_row_with_a_missing_price() {
+    use CredentialSource::{
+        ClientProvided as Client, ConfiguredCredential as Configured, ManagedLogin as Login,
+        Unknown,
+    };
+    // (name, sources, a price is missing, cell)
+    type Case<'a> = (
+        &'a str,
+        &'a [(CredentialSource, Option<f64>)],
+        bool,
+        &'a str,
+    );
+    let cases: [Case<'_>; 24] = [
+        ("no source", &[], false, "n/a"),
+        ("configured", &[(Configured, Some(5.0))], false, "$5.00"),
         (
-            "subscription equivalent",
-            None,
+            "configured, gap",
+            &[(Configured, Some(5.0))],
             true,
-            Some(12.34),
-            Subscription,
-            Complete,
-            "n/a (sub ~$12.34)",
-        ),
-        (
-            "priced beside a subscription equivalent",
-            Some(5.0),
-            true,
-            Some(12.34),
-            Priced,
-            Complete,
-            "$5.00 (+sub ~$12.34)",
-        ),
-        // Unresolvable, and the two subscription-free shapes: byte-identical
-        // to what they rendered before the equivalent existed.
-        (
-            "subscription with no equivalent",
-            None,
-            true,
-            None,
-            Subscription,
-            Complete,
-            "n/a (subscription)",
-        ),
-        (
-            "priced beside a subscription with no equivalent",
-            Some(5.0),
-            true,
-            None,
-            Priced,
-            Complete,
-            "$5.00+sub",
-        ),
-        (
-            "priced only",
-            Some(5.0),
-            false,
-            None,
-            Priced,
-            NoSubscription,
-            "$5.00",
-        ),
-        (
-            "unpriced only",
-            None,
-            false,
-            None,
-            Unpriced,
-            NoSubscription,
-            "n/a",
-        ),
-        // A figure that is a subtotal carries the mark; its complete twin
-        // above does not.
-        (
-            "api key: priced plus unpriced is the priced subtotal",
-            Some(5.0),
-            false,
-            None,
-            Partial,
-            NoSubscription,
             "$5.00 partial",
         ),
+        ("configured, no amount", &[(Configured, None)], true, "n/a"),
         (
-            "subscription: equivalent leaves some usage unpriced",
-            None,
+            "configured, sub-dollar",
+            &[(Configured, Some(0.243))],
+            false,
+            "$0.243",
+        ),
+        ("login", &[(Login, Some(12.34))], false, "n/a (sub ~$12.34)"),
+        (
+            "login, gap",
+            &[(Login, Some(12.34))],
             true,
-            Some(12.34),
-            Subscription,
-            EquivPartial,
             "n/a (sub ~$12.34 partial)",
         ),
         (
-            "mixed: both figures subtotals",
-            Some(5.0),
+            "login, no amount",
+            &[(Login, None)],
             true,
-            Some(12.34),
-            Partial,
-            EquivPartial,
-            "$5.00 partial (+sub ~$12.34 partial)",
+            "n/a (subscription)",
         ),
         (
-            "mixed: complete equivalent beside the priced subtotal",
-            Some(5.0),
-            true,
-            Some(12.34),
-            Partial,
-            Complete,
-            "$5.00 partial (+sub ~$12.34)",
-        ),
-        (
-            "mixed: no equivalent beside the priced subtotal",
-            Some(5.0),
-            true,
-            None,
-            Partial,
-            EquivPartial,
-            "$5.00 partial (+sub)",
-        ),
-        (
-            "partial with no priced row has no subtotal to mark",
-            None,
+            "login, sub-dollar",
+            &[(Login, Some(0.005))],
             false,
-            None,
-            Partial,
-            NoSubscription,
-            "n/a",
-        ),
-        // Below a dollar every figure keeps tenths of a cent, as the
-        // dashboard shows it; a dollar and a zero keep cents.
-        (
-            "sub-dollar priced only",
-            Some(0.243),
-            false,
-            None,
-            Priced,
-            NoSubscription,
-            "$0.243",
-        ),
-        (
-            "sub-dollar subscription equivalent",
-            None,
-            true,
-            Some(0.005),
-            Subscription,
-            Complete,
             "n/a (sub ~$0.005)",
         ),
         (
-            "mixed: sub-dollar subtotals on both channels",
-            Some(0.243),
-            true,
-            Some(0.005),
-            Partial,
-            EquivPartial,
-            "$0.243 partial (+sub ~$0.005 partial)",
+            "client",
+            &[(Client, Some(4.0))],
+            false,
+            "n/a (client ~$4.00)",
         ),
         (
-            "one dollar keeps cents",
-            Some(1.0),
+            "client, gap",
+            &[(Client, Some(4.0))],
             true,
-            Some(1.0),
-            Priced,
-            Complete,
-            "$1.00 (+sub ~$1.00)",
+            "n/a (client ~$4.00 partial)",
+        ),
+        ("client, no amount", &[(Client, None)], true, "n/a (client)"),
+        (
+            "unknown",
+            &[(Unknown, Some(8.0))],
+            false,
+            "n/a (unknown ~$8.00)",
         ),
         (
-            "a zero keeps cents",
-            Some(0.0),
+            "unknown, no amount",
+            &[(Unknown, None)],
             true,
-            None,
-            Priced,
-            Complete,
-            "$0.00+sub",
+            "n/a (unknown)",
+        ),
+        (
+            "every source",
+            &[
+                (Configured, Some(5.0)),
+                (Login, Some(12.34)),
+                (Client, Some(4.0)),
+                (Unknown, Some(8.0)),
+            ],
+            false,
+            "$5.00 (+sub ~$12.34, +client ~$4.00, +unknown ~$8.00)",
+        ),
+        (
+            "every source, gap",
+            &[
+                (Configured, Some(5.0)),
+                (Login, Some(12.34)),
+                (Client, Some(4.0)),
+                (Unknown, Some(8.0)),
+            ],
+            true,
+            "$5.00 (+sub ~$12.34, +client ~$4.00, +unknown ~$8.00) partial",
+        ),
+        (
+            "every source, only the configured one with an amount",
+            &[
+                (Configured, Some(5.0)),
+                (Login, None),
+                (Client, None),
+                (Unknown, None),
+            ],
+            true,
+            "$5.00 (+sub, +client, +unknown) partial",
+        ),
+        (
+            "a source with no usage to price beside an amount",
+            &[(Configured, Some(5.0)), (Login, None)],
+            false,
+            "$5.00 (+sub)",
+        ),
+        (
+            "login and client",
+            &[(Login, Some(12.34)), (Client, Some(4.0))],
+            false,
+            "n/a (sub ~$12.34, client ~$4.00)",
+        ),
+        (
+            "login with no amount beside client",
+            &[(Login, None), (Client, Some(4.0))],
+            true,
+            "n/a (sub, client ~$4.00) partial",
+        ),
+        (
+            "configured with no amount beside login",
+            &[(Configured, None), (Login, Some(12.34))],
+            true,
+            "n/a (sub ~$12.34) partial",
+        ),
+        (
+            "configured and login, neither with an amount",
+            &[(Configured, None), (Login, None)],
+            true,
+            "n/a (subscription)",
+        ),
+        (
+            "login and client, neither with an amount",
+            &[(Login, None), (Client, None)],
+            true,
+            "n/a (sub, client)",
+        ),
+        (
+            "a zero amount is shown",
+            &[(Configured, Some(0.0)), (Login, Some(0.0))],
+            false,
+            "$0.00 (+sub ~$0.00)",
         ),
     ];
-    for (name, priced, any_subscription, equivalent, cost_status, equivalent_status, expected) in
-        cases
-    {
-        let row = cost_row_with(
-            priced,
-            any_subscription,
-            equivalent,
-            cost_status,
-            equivalent_status,
-        );
-        assert_eq!(cost_cell(&row), expected, "{name}");
+    for (name, sources, has_gap, expected) in cases {
+        assert_eq!(cost_cell(&cost_row(sources, has_gap)), expected, "{name}");
     }
 }
 
@@ -726,7 +743,7 @@ fn a_per_row_equivalent_that_overflows_reads_absent() {
     // An unfiltered infinity would reach the accumulator, where it poisons
     // every other subscription row's value in the same group.
     let (_dir, _path, db) = temp_db();
-    seed_equiv_ledger(&db);
+    seed_equiv_ledger(&db, ServedBy::Login);
     let overflowing = PricingConfig {
         input_per_mtok: Some(f64::MAX),
         ..complete_rates()
@@ -754,7 +771,7 @@ fn a_non_finite_equivalent_total_degrades_to_absent() {
     // only from a future pricing bug -- which the shared fold must absorb
     // rather than hand the cost cell an "inf".
     let (_dir, _path, mut db) = temp_db();
-    seed_equiv_ledger(&db);
+    seed_equiv_ledger(&db, ServedBy::Login);
     let spec = routectl_usage::QuerySpec {
         from_ms: 0,
         to_ms: i64::MAX,
@@ -763,7 +780,6 @@ fn a_non_finite_equivalent_total_degrades_to_absent() {
         provider_filter: None,
         model_filter: None,
         bucket: None,
-        entry_accounts: Default::default(),
     };
     let fold = |db: &mut UsageDb, usd: f64| {
         let deadline = Instant::now() + std::time::Duration::from_mins(10);
@@ -782,8 +798,8 @@ fn a_non_finite_equivalent_total_degrades_to_absent() {
 
     assert_eq!(overflowed.equivalent_cost_usd, None);
     let row = DisplayRow {
+        label: "g".to_string(),
         metrics: overflowed,
-        ..cost_row(None, true, None)
     };
     assert_eq!(cost_cell(&row), "n/a (subscription)");
     assert!(control.equivalent_cost_usd.is_some());

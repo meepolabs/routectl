@@ -3,17 +3,15 @@
 //! Reads the local SQLite usage DB (never writes it) through the same grouped
 //! query `/status/query` serves, pricing each fine row at read time from the
 //! effective per-field prices (`[models.X.pricing]`, then the refreshed and
-//! shipped price tables), and prints an ASCII report. Subscription providers (managed-OAuth,
-//! `credential` starting `oauth://`) carry no per-token dollar cost; their
-//! dollar column reads `n/a (subscription)` and the quota line is the real
-//! spend signal.
+//! shipped price tables), and prints an ASCII report. The cost column names the
+//! credential source recorded with the requests; the quota line shows how much
+//! of an account's window was used at its last recorded reading.
 //!
 //! The clap parsing, the window math, the pricer, and the stdout formatting
 //! are deliberately separate so the correctness-critical pieces (window
 //! bounds, cost bifurcation) are unit-testable against a temp DB with a fixed
 //! reference instant.
 
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -23,25 +21,22 @@ use time::{Date, Duration as TimeDuration, OffsetDateTime, PrimitiveDateTime, Ti
 
 use crate::local_time::{self, CivilInstant, LocalZone, unix_ms};
 
+use routectl_core::provider_kind::config::{ANTHROPIC_API, OPENAI_RESPONSES};
 use routectl_core::render_operator_text;
 use routectl_router::prices::{PriceSubject, effective_pricing};
 use routectl_router::{AccountIdentities, Config, PriceDimension};
 use routectl_usage::{
-    AggRow, BucketSpec, CacheDecisionSummary, CostStatus, EquivalentStatus, GroupDim, KCalibration,
-    NearLosslessAttributionSummary, ObservationTotals, OpenError, QueryError, QueryMetrics,
-    QuerySpec, QuotaSnapshot, Rates, ReductionSummary, RowCost, SUPPRESSED_SESSION_CAP,
-    ShadowMisfireSummary, SuppressedSessions, UsageDb, WouldTrimSummary, cache_decision_summary,
-    estimate_cost_tokens, k_calibration_summary, latest_quota_by_seat,
-    near_lossless_attribution_summary, observation_totals, open_readonly, query, reduction_summary,
-    shadow_misfire_summary, suppressed_sessions, would_trim_summary,
+    AggRow, BucketSpec, CacheDecisionSummary, CredentialSource, GroupDim, ObservationTotals,
+    OpenError, QueryError, QueryMetrics, QuerySpec, QuotaSnapshot, Rates, ReductionSummary,
+    RowCost, UsageDb, cache_decision_summary, estimate_cost_tokens, latest_quota_by_seat,
+    observation_totals, open_readonly, query, reduction_summary,
 };
 
+use crate::commands::doctor::attention::span;
 use crate::commands::pricing::{
-    PriceSnapshot, default_price_book, dimension_label, is_subscription, rate_covers,
-    rates_from_pricing,
+    PriceSnapshot, default_price_book, dimension_label, rate_covers, rates_from_pricing,
 };
 use crate::commands::text_table::render_table;
-use crate::commands::usage_cache_ignore::{CACHE_IGNORE_READ_BUDGET, cache_ignore_block};
 
 /// Parsed `routectl usage` arguments, already validated by clap.
 #[derive(Debug, Clone)]
@@ -53,8 +48,6 @@ pub struct UsageArgs {
     pub by: Option<GroupDim>,
     pub detail: bool,
     pub db: Option<PathBuf>,
-    /// When true, emit only the k-calibration diagnostic and return.
-    pub k_calibration: bool,
 }
 
 /// The `routectl usage` window flags. clap's `window` group admits at most
@@ -483,26 +476,22 @@ fn parse_local_date_end(zone: &LocalZone, s: &str) -> Result<i64, UsageError> {
 // --- rollup + cost ------------------------------------------------------
 
 /// One display row: a group's figures exactly as the shared grouped query
-/// folded them, plus the one thing that query does not carry: whether any of
-/// the group's rows were subscription usage (the `+sub` cost marker).
+/// folded them.
 #[derive(Debug, Clone)]
 pub struct DisplayRow {
     pub label: String,
     /// The group's metrics as `/status/query` reports them.
     pub metrics: QueryMetrics,
-    /// True when at least one of the group's rows was priced as subscription
-    /// usage. The query's `cost_status` cannot say this for a `partial` group,
-    /// whose mix may be priced plus unpriced rather than priced plus
-    /// subscription.
-    pub any_subscription: bool,
 }
 
 /// The full report for one window: the display rows, the window total, the
-/// latest quota snapshot per seat (subscription spend signal), and the
-/// `--detail` diagnostics.
+/// latest quota snapshot per seat, and the `--detail` diagnostics.
 #[derive(Debug, Clone)]
 pub struct WindowReport {
     pub title: String,
+    /// When the report was made, epoch-ms: what the quota readings' ages are
+    /// measured from.
+    pub now_ms: i64,
     pub by_header: &'static str,
     pub detail: bool,
     /// One row per group, in label order.
@@ -514,16 +503,6 @@ pub struct WindowReport {
     /// windowed (a quota snapshot is a seat's latest known state); empty when
     /// nothing reported.
     pub quota: Vec<QuotaSnapshot>,
-    /// Steady-state would-trim opportunity over the window (advisory; only
-    /// populated and surfaced under `--detail`).
-    pub would_trim: WouldTrimSummary,
-    /// Shadow misfire monitor summary over the window (advisory; only
-    /// populated and surfaced under `--detail`).
-    pub shadow_misfire: ShadowMisfireSummary,
-    /// Near-lossless per-heuristic attribution over the window (advisory;
-    /// only populated and surfaced under `--detail`). Restricted at the
-    /// query layer to `would_trim_recorder_version IS NOT NULL`.
-    pub near_lossless_attribution: NearLosslessAttributionSummary,
     /// Lossless-minifier outcome summary over the window (only populated and
     /// surfaced under `--detail`). Its ratios hold only for windows the usage
     /// channel dropped nothing in -- the rendered block carries that caveat.
@@ -532,11 +511,6 @@ pub struct WindowReport {
     /// emitted counts plus the prefix-epoch breakdown; only populated and
     /// surfaced under `--detail`).
     pub cache_decision: CacheDecisionSummary,
-    /// The window's K-suppressed `(session, provider_kind, model)` triples,
-    /// bounded and newest-first (only populated and surfaced under `--detail`).
-    /// The detection surface for a session wrongly latched off caching, whose
-    /// cost accrues at HTTP 200 with every health signal green.
-    pub suppressed_sessions: SuppressedSessions,
     /// The window's ledger observation totals: the dispatch walk counts that
     /// the walk line prints, and the gap fields that make them a lower bound.
     pub observation: ObservationTotals,
@@ -613,45 +587,42 @@ pub(crate) const UNKNOWN_LIFETIME_LABEL: &str = "cache write (unknown lifetime)"
 /// does not say whether they bill on their own.
 pub(super) const UNKNOWN_REASONING_LABEL: &str = "reasoning";
 
-/// Classify and cost one fine-grained row. Subscription detection runs
-/// first (it overrides pricing); then a priced API-key row prices its
-/// summed tokens; everything else is unpriced.
+/// Estimate one fine-grained row at API prices, under the verdict of the
+/// credential source recorded with it: a configured credential is `Priced`,
+/// `PricedPart` or `Unpriced`, a managed login is `Subscription`, and the
+/// client's own credential or an unknown source is `Estimated`. A row with no
+/// source is `NoUsage`. Current config decides the rates, never the verdict.
 ///
-/// A subscription row carries no dollar cost, but it does carry the
-/// API-EQUIVALENT value of its usage when every dimension it used resolved a
-/// rate -- computed through the SAME rate resolution and token math a priced
-/// row goes through, so the two can never disagree on reasoning structure,
-/// cache-read basis, or persisted-kind keying. That equivalent is
-/// complete-or-absent (see [`uncovered_used_dimensions`]), and so is a priced
-/// row, with one exception: a row whose ONLY gap is cache writes of no
-/// reported lifetime (see [`RowPrice::Covered`]).
+/// Every source goes through the SAME rate resolution and token math, so no
+/// two can disagree on reasoning structure, cache-read basis, or
+/// persisted-kind keying. An amount is complete-or-absent (see
+/// [`uncovered_used_dimensions`]), with one exception: a row whose ONLY gap is
+/// cache writes of no reported lifetime (see [`RowPrice::Covered`]).
 ///
 /// Rates resolve through `routectl_router::prices::effective_pricing` against
 /// `prices`, field by field: `[models.X.pricing]` on the served model, then
 /// the refreshed and shipped tables.
 /// The subject is the served `[providers]` entry the row recorded (never a
 /// pool), and the row's persisted kind selects a first-party table provider
-/// when that entry no longer exists. No price for any field leaves the row
-/// `Unpriced` (or, on the subscription arm, with no equivalent), never `$0`.
+/// when that entry is gone or is now of another kind. No price for any field leaves the row
+/// with no amount, never `$0`.
 ///
 /// Cache writes price per lifetime, and no rate is ever matched to written
 /// tokens with no reported lifetime. When those tokens are the row's only gap,
-/// everything else it used is priced and the row is `PricedPart` (or a
-/// subscription row carries that covered value as its equivalent), still
-/// naming [`UNKNOWN_LIFETIME_LABEL`]. A lifetime split summing above its total
-/// leaves the row `Unpriced` (or with no equivalent) whatever priced it.
+/// everything else it used is priced and the row carries that covered value,
+/// still naming [`UNKNOWN_LIFETIME_LABEL`]. A lifetime split summing above its
+/// total leaves the row with no amount whatever priced it.
 ///
 /// Reasoning is priced from the row's PERSISTED `provider_kind`, so a provider
 /// whose kind an operator later changed keeps each era priced by what it was.
-/// A row with NO persisted kind and NONZERO reasoning tokens fails CLOSED as
-/// `Unpriced`: both answers (charge or do not charge reasoning) are wrong for
+/// A row with NO persisted kind and NONZERO reasoning tokens fails CLOSED with
+/// no amount: both answers (charge or do not charge reasoning) are wrong for
 /// one of the two possible structures, and guessing from current config is the
 /// defect this avoids. A kindless row with ZERO reasoning tokens still prices,
 /// since its structure cannot affect the result.
 ///
-/// An unpriced row, and a subscription row with no equivalent, name what was
-/// missing: the used dimensions with no rate; every used dimension when no
-/// pricing resolves at all; [`UNKNOWN_LIFETIME_LABEL`] for writes no lifetime
+/// A row with no amount names what was missing: the used dimensions with no
+/// rate; every used dimension when no pricing resolves at all; [`UNKNOWN_LIFETIME_LABEL`] for writes no lifetime
 /// can be matched to; [`UNKNOWN_REASONING_LABEL`] for reasoning of an unknown
 /// structure. A row with no recorded provider names nothing.
 ///
@@ -659,29 +630,28 @@ pub(super) const UNKNOWN_REASONING_LABEL: &str = "reasoning";
 /// query layer's pricing closure must yield -- so the CLI report and the
 /// `/status/query` endpoint price a row through exactly one function.
 pub(crate) fn cost_for_row(config: &Config, prices: &PriceSnapshot, row: &AggRow) -> RowCost {
-    let Some(provider) = row.key.provider.as_deref() else {
-        return RowCost::Unpriced(Vec::new());
+    let Some(source) = row.key.source else {
+        return RowCost::NoUsage;
     };
-    let priced = complete_price(config, prices, row, provider);
-    if is_subscription(config, provider) {
-        // A non-finite product reads as absent rather than propagating into
-        // the equivalent channel's sum, where it would poison every other
-        // row's value.
-        return match priced {
-            RowPrice::Complete(usd) => {
-                RowCost::Subscription(usd.filter(|usd| usd.is_finite()), Vec::new())
-            }
-            RowPrice::Covered(usd, missing) => {
-                RowCost::Subscription(Some(usd).filter(|usd| usd.is_finite()), missing)
-            }
-            RowPrice::Absent(missing) => RowCost::Subscription(None, missing),
-        };
-    }
-    match priced {
-        RowPrice::Complete(Some(usd)) => RowCost::Priced(usd),
-        RowPrice::Complete(None) => RowCost::Unpriced(Vec::new()),
-        RowPrice::Covered(usd, missing) => RowCost::PricedPart(usd, missing),
-        RowPrice::Absent(missing) => RowCost::Unpriced(missing),
+    let price = row.key.provider.as_deref().map_or_else(
+        || RowPrice::Absent(Vec::new()),
+        |provider| complete_price(config, prices, row, provider),
+    );
+    match source {
+        CredentialSource::ConfiguredCredential => match price {
+            RowPrice::Complete(Some(usd)) => RowCost::Priced(usd),
+            RowPrice::Complete(None) => RowCost::Unpriced(Vec::new()),
+            RowPrice::Covered(usd, missing) => RowCost::PricedPart(usd, missing),
+            RowPrice::Absent(missing) => RowCost::Unpriced(missing),
+        },
+        CredentialSource::ManagedLogin => {
+            let (usd, missing) = price.into_amount();
+            RowCost::Subscription(usd, missing)
+        }
+        CredentialSource::ClientProvided | CredentialSource::Unknown => {
+            let (usd, missing) = price.into_amount();
+            RowCost::Estimated(usd, missing)
+        }
     }
 }
 
@@ -700,6 +670,19 @@ enum RowPrice {
     Absent(Vec<String>),
 }
 
+impl RowPrice {
+    /// The row's value and its missing labels. A non-finite value reads as
+    /// absent, so it cannot poison the sum of every other row's.
+    fn into_amount(self) -> (Option<f64>, Vec<String>) {
+        let (usd, missing) = match self {
+            Self::Complete(usd) => (usd, Vec::new()),
+            Self::Covered(usd, missing) => (Some(usd), missing),
+            Self::Absent(missing) => (None, missing),
+        };
+        (usd.filter(|usd| usd.is_finite()), missing)
+    }
+}
+
 /// The dollar value of one row's usage at its resolved rates, or the labels
 /// of everything that kept it from being complete.
 ///
@@ -707,10 +690,9 @@ enum RowPrice {
 /// row with no value. The one exception is a row whose ONLY gap is written
 /// tokens of no reported lifetime and which used some other dimension: it
 /// yields the covered value of the rest (see [`RowPrice::Covered`]). A table gap or a partial `[models.X.pricing]` block is
-/// not a statement that the dimension is free. The rule applies to the
-/// subscription equivalent as much as to a real price: a subscription
-/// operator's workload runs at a high cache-hit rate, so a figure that
-/// silently dropped an unpriced cache dimension would understate the value by
+/// not a statement that the dimension is free. The rule applies to every
+/// credential source alike: a workload can run at a high cache-hit rate, so a
+/// figure that silently dropped an unpriced cache dimension would understate the value by
 /// most of its magnitude -- worse than absent for exactly the workload this
 /// number serves.
 ///
@@ -847,7 +829,7 @@ fn lifetime_split_writes(row: &AggRow) -> (BTreeMap<u32, i64>, LifetimeCoverage)
     (lifetimes.tokens_by_lifetime.clone(), coverage)
 }
 
-/// The token math shared by the real price and the API-equivalent value.
+/// The token math every credential source's estimate shares.
 ///
 /// cache_read is billed PER TURN, so the cost basis is the summed cache-read
 /// volume (`cache_read_billed`), not the peak. The peak / avg are display-only
@@ -932,6 +914,14 @@ fn uncovered_used_dimensions(resolved: &RowRates, row: &AggRow) -> Vec<String> {
 /// read reaches.
 const REPORT_READ_HORIZON: Duration = Duration::from_hours(24);
 
+/// The window one report covers, and when it is made.
+#[derive(Debug, Clone)]
+pub struct ReportWindow {
+    pub title: String,
+    pub bounds: WindowBounds,
+    pub now_ms: i64,
+}
+
 /// Build the full window report: the shared grouped query over the window,
 /// grouped by `by` (model when absent) and priced row by row through
 /// `cost_for_row` -- the same query and pricer `/status/query` runs -- plus
@@ -940,11 +930,15 @@ pub fn build_window_report(
     db: &mut UsageDb,
     config: &Config,
     prices: &PriceSnapshot,
-    title: String,
-    bounds: WindowBounds,
+    window: ReportWindow,
     by: Option<GroupDim>,
     detail: bool,
 ) -> Result<WindowReport, UsageError> {
+    let ReportWindow {
+        title,
+        bounds,
+        now_ms,
+    } = window;
     let dim = by.unwrap_or(GroupDim::Model);
     let spec = QuerySpec {
         from_ms: bounds.from_ms,
@@ -954,26 +948,18 @@ pub fn build_window_report(
         provider_filter: None,
         model_filter: None,
         bucket: None,
-        entry_accounts: AccountIdentities::from_config(config).entry_accounts(),
     };
-    let subscription_labels = RefCell::new(BTreeSet::new());
-    let price = |row: &AggRow| {
-        let cost = cost_for_row(config, prices, row);
-        if matches!(cost, RowCost::Subscription(..)) {
-            subscription_labels
-                .borrow_mut()
-                .insert(spec.group_label(&row.key));
-        }
-        cost
-    };
-    let result = query(db, &spec, price, Instant::now() + REPORT_READ_HORIZON)?;
-    let subscription_labels = subscription_labels.into_inner();
+    let result = query(
+        db,
+        &spec,
+        |row| cost_for_row(config, prices, row),
+        Instant::now() + REPORT_READ_HORIZON,
+    )?;
 
     let groups = result
         .groups
         .into_iter()
         .map(|group| DisplayRow {
-            any_subscription: subscription_labels.contains(&group.label),
             label: group.label,
             metrics: group.metrics,
         })
@@ -981,7 +967,6 @@ pub fn build_window_report(
     let total = DisplayRow {
         label: "total".to_string(),
         metrics: result.totals,
-        any_subscription: !subscription_labels.is_empty(),
     };
 
     let diagnostics = if detail {
@@ -992,17 +977,14 @@ pub fn build_window_report(
 
     Ok(WindowReport {
         title,
+        now_ms,
         by_header: dim.as_str(),
         detail,
         groups,
         total,
         quota: configured_quota(config, latest_quota_by_seat(db)?),
-        would_trim: diagnostics.would_trim,
-        shadow_misfire: diagnostics.shadow_misfire,
-        near_lossless_attribution: diagnostics.near_lossless_attribution,
         reduction: diagnostics.reduction,
         cache_decision: diagnostics.cache_decision,
-        suppressed_sessions: diagnostics.suppressed_sessions,
         observation: observation_totals(db, bounds.from_ms, bounds.to_ms)?,
     })
 }
@@ -1027,25 +1009,16 @@ fn configured_quota(config: &Config, snapshots: Vec<QuotaSnapshot>) -> Vec<Quota
 /// (and unrendered) without `--detail`.
 #[derive(Default)]
 struct DetailDiagnostics {
-    would_trim: WouldTrimSummary,
-    shadow_misfire: ShadowMisfireSummary,
-    near_lossless_attribution: NearLosslessAttributionSummary,
     reduction: ReductionSummary,
     cache_decision: CacheDecisionSummary,
-    suppressed_sessions: SuppressedSessions,
 }
 
 /// Read the `--detail` window summaries.
 fn detail_diagnostics(db: &UsageDb, bounds: WindowBounds) -> Result<DetailDiagnostics, UsageError> {
     let (from_ms, to_ms) = (bounds.from_ms, bounds.to_ms);
     Ok(DetailDiagnostics {
-        would_trim: would_trim_summary(db, from_ms, to_ms)?,
-        shadow_misfire: shadow_misfire_summary(db, from_ms, to_ms)?,
-        // Restricted at the query layer to recorder-version rows.
-        near_lossless_attribution: near_lossless_attribution_summary(db, from_ms, to_ms)?,
         reduction: reduction_summary(db, from_ms, to_ms)?,
         cache_decision: cache_decision_summary(db, from_ms, to_ms)?,
-        suppressed_sessions: suppressed_sessions(db, from_ms, to_ms)?,
     })
 }
 
@@ -1073,63 +1046,68 @@ fn tok_per_s_cell(metrics: &QueryMetrics) -> String {
         .map_or_else(|| "-".to_string(), |v| (v.round() as i64).to_string())
 }
 
-/// Render the cost cell for a display row given its tri-state. A display
-/// group can aggregate BOTH priced API-key rows and subscription rows; the
-/// `+sub` marker flags that the dollar figure omits a subscription portion.
+/// Render the cost cell of a display row from its `credential_sources` alone:
+/// the estimate for requests sent with a configured credential first, then
+/// each other source by its word, its own estimate marked `~$`. The amounts
+/// are never added up, and a source with requests but no amount keeps its
+/// word.
 ///
-/// When the subscription portion resolved an API-equivalent value, that value
-/// is shown as an explicit `~$` approximation ALONGSIDE the real figure, never
-/// summed into it: one cell, two clearly-labelled channels. An unresolvable
-/// subscription portion shows no `~$` figure at all.
-///
-/// A figure that is a subtotal carries [`PARTIAL_MARK`], under the rule the
-/// dashboard applies: the dollar figure whenever `cost_status` is partial,
-/// the `~$` figure whenever `equivalent_status` is.
+/// [`PARTIAL_MARK`] says that an amount shown leaves out usage with no price.
+/// It covers the whole row, so it follows the last amount; a cell with one
+/// source keeps it beside that amount. A cell with no amount has no subtotal
+/// to mark.
 fn cost_cell(row: &DisplayRow) -> String {
-    let m = &row.metrics;
-    let is_subtotal = m.cost_status == CostStatus::Partial;
-    let equivalent = m
-        .equivalent_cost_usd
-        .map(|sub| equivalent_text(sub, m.equivalent_status));
-    match (m.cost_usd, row.any_subscription) {
-        (Some(usd), true) => {
-            let dollars = dollar_text(usd, is_subtotal);
-            match equivalent {
-                Some(sub) => format!("{dollars} (+sub {sub})"),
-                None if is_subtotal => format!("{dollars} (+sub)"),
-                None => format!("{dollars}+sub"),
-            }
+    let sources = &row.metrics.credential_sources;
+    let configured = sources
+        .get(&CredentialSource::ConfiguredCredential)
+        .and_then(|share| share.estimated_cost_usd);
+    let named: Vec<(&str, Option<f64>)> = sources
+        .iter()
+        .filter_map(|(source, share)| Some((source_word(*source)?, share.estimated_cost_usd)))
+        .collect();
+    let has_amount = configured.is_some() || named.iter().any(|(_, usd)| usd.is_some());
+    let mark = if has_amount && !row.metrics.missing_prices.is_empty() {
+        format!(" {PARTIAL_MARK}")
+    } else {
+        String::new()
+    };
+    let head = configured.map_or_else(|| "n/a".to_string(), |usd| format!("${}", money_text(usd)));
+    match named.as_slice() {
+        [] => format!("{head}{mark}"),
+        [(LOGIN_WORD, None)] if configured.is_none() => format!("{head} (subscription)"),
+        [(word, Some(usd))] if sources.len() == 1 => {
+            format!("{head} ({word} ~${}{mark})", money_text(*usd))
         }
-        (Some(usd), false) => dollar_text(usd, is_subtotal),
-        (None, true) => match equivalent {
-            Some(sub) => format!("n/a (sub {sub})"),
-            None => "n/a (subscription)".to_string(),
-        },
-        (None, false) => "n/a".to_string(),
+        _ => {
+            let sign = if configured.is_some() { "+" } else { "" };
+            let parts: Vec<String> = named
+                .iter()
+                .map(|(word, usd)| match usd {
+                    Some(usd) => format!("{sign}{word} ~${}", money_text(*usd)),
+                    None => format!("{sign}{word}"),
+                })
+                .collect();
+            format!("{head} ({}){mark}", parts.join(", "))
+        }
+    }
+}
+
+/// The cost cell's word for a managed login.
+const LOGIN_WORD: &str = "sub";
+
+/// The word that names `source` in the cost cell. A configured credential has
+/// none: its amount leads the cell.
+const fn source_word(source: CredentialSource) -> Option<&'static str> {
+    match source {
+        CredentialSource::ConfiguredCredential => None,
+        CredentialSource::ManagedLogin => Some(LOGIN_WORD),
+        CredentialSource::ClientProvided => Some("client"),
+        CredentialSource::Unknown => Some("unknown"),
     }
 }
 
 /// The word beside a figure that is a subtotal, as the dashboard shows it.
 const PARTIAL_MARK: &str = "partial";
-
-/// A real dollar figure, marked when it is the priced subtotal only.
-fn dollar_text(usd: f64, is_subtotal: bool) -> String {
-    let amount = money_text(usd);
-    if is_subtotal {
-        format!("${amount} {PARTIAL_MARK}")
-    } else {
-        format!("${amount}")
-    }
-}
-
-/// An API-price figure, marked when it leaves out some subscription usage.
-fn equivalent_text(usd: f64, status: EquivalentStatus) -> String {
-    let amount = money_text(usd);
-    match status {
-        EquivalentStatus::Partial => format!("~${amount} {PARTIAL_MARK}"),
-        EquivalentStatus::Complete | EquivalentStatus::NoSubscription => format!("~${amount}"),
-    }
-}
 
 /// A dollar amount, without its `$`, at the dashboard's precision: zero as
 /// `0.00`, cents at a dollar and above, tenths of a cent below it, and an
@@ -1225,7 +1203,8 @@ fn hit_pct_cell(cache_hit_pct: Option<f64>) -> String {
 /// Displayed `input`: all prompt tokens NOT served from cache, i.e. fresh
 /// input plus the cache-write total of both ledger eras. Applied uniformly to
 /// every provider (a row reporting no write adds 0). With
-/// `cache_read_billed`, this reconciles with the `cache_hit_pct` denominator.
+/// `cache_read_billed` it is the whole prompt of every request, while the
+/// `cache_hit_pct` denominator holds only those that reported a cache read.
 /// NOT the cost basis -- cost prices the disjoint stored buckets separately.
 const fn display_input(metrics: &QueryMetrics) -> i64 {
     metrics.input_tokens + metrics.cache_write_tokens
@@ -1289,14 +1268,11 @@ pub fn render_report(report: &WindowReport, zone: &LocalZone) -> String {
 
     if report.detail {
         out.push_str(&render_latency_summary(report));
-        out.push_str(&render_would_trim(report));
-        out.push_str(&render_shadow_misfire(report));
         out.push_str(&render_reduction(report));
         out.push_str(&render_cache_decisions(report));
-        out.push_str(&render_suppressed_sessions(report, zone));
     }
     for q in &report.quota {
-        out.push_str(&render_quota(q, zone));
+        out.push_str(&render_quota(q, zone, report.now_ms));
     }
     out.push_str(&render_footer(report));
     out
@@ -1317,7 +1293,7 @@ fn render_latency_summary(report: &WindowReport) -> String {
     };
     format!(
         "latency: TTFT {ttft} (streaming)  |  throughput {toks} tok/s  |  {pct}% streaming\n\
-         latency: end-to-end {latency} (every request)\n"
+         latency: end-to-end {latency} (every request sent)\n"
     )
 }
 
@@ -1327,85 +1303,6 @@ fn percentile_triple(p50: Option<i64>, p90: Option<i64>, p99: Option<i64>) -> St
         ms_cell(p50),
         ms_cell(p90),
         ms_cell(p99)
-    )
-}
-
-/// One-line steady-state would-trim opportunity summary: the count of
-/// requests the trimmer flagged with a would-cut candidate and the summed
-/// candidate tokens over the window. Advisory (non-mutating recording);
-/// emitted only under `--detail`, and only when there is an opportunity, so a
-/// window with no candidates stays uncluttered.
-///
-/// The verdict line is derived at render time from the persisted numeric
-/// columns; it is never a stored token and never touches `reduction_strategy`.
-///
-/// Appends the near-lossless attribution block when the recorder ran in
-/// the window, independent of whether the baseline would-cut candidate line
-/// above it is present -- the two summaries are gated separately because a
-/// window can carry near-lossless recordings with zero baseline candidates (or
-/// vice versa) without either implying the other.
-fn render_would_trim(report: &WindowReport) -> String {
-    let wt = &report.would_trim;
-    let near_lossless = &report.near_lossless_attribution;
-    if wt.candidate_requests == 0 && near_lossless.recorder_requests == 0 {
-        return String::new();
-    }
-    let mut out = String::new();
-    if wt.candidate_requests > 0 {
-        out.push_str(&format!(
-            "would-trim: {} reqs with a would-cut candidate, {} tokens (advisory; not applied)\n  verdict: met={} unmet={} cold={} unpriced={}\n",
-            wt.candidate_requests,
-            human_count(wt.would_trim_tokens),
-            wt.verdict_met,
-            wt.verdict_unmet,
-            wt.verdict_cold,
-            wt.verdict_unpriced,
-        ));
-    }
-    if near_lossless.recorder_requests > 0 {
-        out.push_str(&render_near_lossless_attribution(near_lossless));
-    }
-    out
-}
-
-/// The near-lossless attribution block: the recorder candidate count, the
-/// per-heuristic freed-token breakdown (dedup vs supersession), and the
-/// path-extractability rate (summed counts divided AFTER summing, never a
-/// per-row average). Advisory (measurement candidates; nothing is cut).
-fn render_near_lossless_attribution(summary: &NearLosslessAttributionSummary) -> String {
-    let path_rate = if summary.path_units > 0 {
-        format!(
-            "{}%",
-            (100.0 * summary.path_extractable as f64 / summary.path_units as f64).round() as i64
-        )
-    } else {
-        "-".to_string()
-    };
-    format!(
-        "near-lossless-attribution: {} reqs recorded (advisory; not applied)\n  dedup={} supersession={} tokens  |  path-extractable {}\n",
-        summary.recorder_requests,
-        human_count(summary.dedup_tokens),
-        human_count(summary.supersession_tokens),
-        path_rate,
-    )
-}
-
-/// One-line shadow misfire monitor advisory: the number of candidate turns
-/// compared and the misfire count. Advisory (recording-only); emitted only
-/// under `--detail`, and only when comparisons have been made.
-fn render_shadow_misfire(report: &WindowReport) -> String {
-    let s = &report.shadow_misfire;
-    if s.compared_turns == 0 {
-        return String::new();
-    }
-    let pct = if s.compared_turns > 0 {
-        (100.0 * s.misfire_turns as f64 / s.compared_turns as f64).round() as i64
-    } else {
-        0
-    };
-    format!(
-        "shadow: {} candidate turns compared, {} misfires ({}%)\n",
-        s.compared_turns, s.misfire_turns, pct,
     )
 }
 
@@ -1489,86 +1386,11 @@ fn render_cache_decisions(report: &WindowReport) -> String {
     out
 }
 
-/// Format a `ts_start` epoch-ms as a local timestamp, to the second: an
-/// operator reading the finder is correlating with service logs and with a
-/// kill-switch flip, so the seconds matter and the date must be unambiguous.
-/// Falls back to the raw millisecond value when the instant is not
-/// representable locally, so the row still identifies its window position.
-fn format_suppression_ts(zone: &LocalZone, ts_ms: i64) -> String {
-    local_time::format_seconds(zone, ts_ms)
-}
-
-/// The K-suppression finder's validity caveat. Same shape and the same three
-/// counters as [`REDUCTION_VALIDITY_NOTE`]: the finder reports what the ledger
-/// recorded, and a window the usage channel dropped records in under-reports
-/// both the triple list and each count by an unknown amount.
-const SUPPRESSED_SESSIONS_VALIDITY_NOTE: &str = "  validity: sessions seen, not a rate -- \
-a ratio or cost claim needs the service's usage-channel dropped_full / \
-dropped_closed / write_errors counters flat across the window\n";
-
-/// The session-reference scope caveat, printed alongside the finder rows so
-/// an operator does not try to match a reference against a serve log or a
-/// second `usage` run. The digests are salted per process on purpose (see
-/// `routectl_usage`'s session-reference module), so they group only within
-/// the report that printed them.
-const SUPPRESSED_SESSIONS_SCOPE_NOTE: &str = "  scope: the session reference is \
-salted per process -- it groups rows within THIS report only, and never matches \
-a serve-log session hash or another usage run\n";
-
-/// The K-suppressed-session finder block: one line per
-/// `(session, provider_kind, model)` triple that had a marker withheld on
-/// economic grounds, newest suppression first, plus the drop-counter validity
-/// caveat. Emitted only under `--detail`, and only when the window carries at
-/// least one suppression, so an ordinary window stays uncluttered.
-///
-/// This block exists to make a latched session FINDABLE rather than merely
-/// counted: a wrong suppression keeps paying uncached prices at HTTP 200 with
-/// every availability, latency, and error signal green, so the loss is bounded
-/// only by how fast the session is located and the kill switch thrown.
-///
-/// `session` renders the opaque per-process reference, never the raw
-/// client-supplied session key. It is scoped to THIS report: the reference
-/// is salted per process, so it does not match the router's session hash in
-/// a serve log, nor the same session's reference in another `usage` run.
-/// Grouping is within one report only, deliberately -- a cross-surface join
-/// would need a persistent shared secret the digest construction forbids.
-fn render_suppressed_sessions(report: &WindowReport, zone: &LocalZone) -> String {
-    let found = &report.suppressed_sessions;
-    if found.rows.is_empty() {
-        return String::new();
-    }
-    let mut out = format!(
-        "k-suppressed sessions: {} (session, provider_kind, model) triples with a \
-         marker withheld below break-even\n",
-        found.rows.len(),
-    );
-    for row in &found.rows {
-        out.push_str(&format!(
-            "  session={:016x} kind={} model={} reqs={} first={} last={}\n",
-            row.session_ref,
-            render_operator_text(&row.provider_kind),
-            render_operator_text(&row.model),
-            row.suppressed_requests,
-            format_suppression_ts(zone, row.first_suppressed_ms),
-            format_suppression_ts(zone, row.last_suppressed_ms),
-        ));
-    }
-    if found.truncated {
-        out.push_str(&format!(
-            "  ... more triples than the {SUPPRESSED_SESSION_CAP}-row cap; \
-             showing the newest by last suppression\n",
-        ));
-    }
-    out.push_str(SUPPRESSED_SESSIONS_SCOPE_NOTE);
-    out.push_str(SUPPRESSED_SESSIONS_VALIDITY_NOTE);
-    out
-}
-
 /// One quota line for one seat. An absent `status` renders as `unknown`
 /// (codex sends no status token); the other unreported fields -- `seat`
 /// (pre-seat history, forwarded client credentials), `utilization`,
-/// `overage`, `reset` -- render as `-`.
-fn render_quota(q: &QuotaSnapshot, zone: &LocalZone) -> String {
+/// `overage_status`, `reset` -- render as `-`.
+fn render_quota(q: &QuotaSnapshot, zone: &LocalZone, now_ms: i64) -> String {
     let seat = q.seat.as_deref().map_or("-".into(), render_operator_text);
     let status = q
         .status
@@ -1581,10 +1403,27 @@ fn render_quota(q: &QuotaSnapshot, zone: &LocalZone) -> String {
         .overage_status
         .as_deref()
         .map_or("-".into(), render_operator_text);
-    let reset = q
-        .reset
-        .map_or_else(|| "-".to_string(), |epoch_s| format_reset(zone, epoch_s));
-    format!("quota[{seat}]: status={status} utilization={util} overage={overage} reset={reset}\n")
+    let reset = matching_reset(q, zone).unwrap_or_else(|| "-".to_string());
+    let age = span(now_ms.saturating_sub(q.ts_start));
+    format!(
+        "quota[{seat}]: status={status} utilization={util} overage_status={overage} \
+         reset={reset} read={age} ago\n"
+    )
+}
+
+/// The reset of the window `utilization` measures. Anthropic's `reset` column
+/// is the general reset, which can belong to another window, so an unusable
+/// 5h reset is never replaced by it.
+fn matching_reset(q: &QuotaSnapshot, zone: &LocalZone) -> Option<String> {
+    match q.provider_kind.as_deref()? {
+        ANTHROPIC_API => {
+            let raw = q.extras.as_ref()?.get("5h-reset")?.as_str()?;
+            let epoch_s = raw.parse::<i64>().ok().filter(|secs| *secs > 0)?;
+            local_time::local_text(zone, epoch_s, local_time::TextLayout::Minutes)
+        }
+        OPENAI_RESPONSES => q.reset.map(|epoch_s| format_reset(zone, epoch_s)),
+        _ => None,
+    }
 }
 
 /// Format a quota-reset epoch (seconds) as a local timestamp. Quota
@@ -1601,10 +1440,11 @@ fn render_footer(report: &WindowReport) -> String {
         None => "cache hit n/a".to_string(),
     };
     format!(
-        "{hit}\nclient disconnects: {} ({} pre-dispatch)\ncancelled: {}\n{}",
+        "{hit}\nclient disconnects: {} ({} pre-dispatch)\ncancelled: {}\nnot sent: {}\n{}",
         totals.client_disconnect_total,
         totals.client_disconnect_pre_dispatch,
         totals.cancelled_total,
+        totals.not_sent_total,
         render_walk_line(&report.observation),
     )
 }
@@ -1637,15 +1477,22 @@ fn render_walk_line(o: &ObservationTotals) -> String {
 /// after the final window block (see `build_blocks`).
 const LEGEND: &str = concat!(
     "legend:\n",
+    "  err         = requests that failed after routectl sent them to a provider or tried to; those that\n",
+    "                disconnected, were cancelled or were not sent are in reqs only, counted under the table\n",
+    "  not sent    = the request was not sent to a provider: routectl held it back, refused it or could not prepare it\n",
     "  input       = prompt tokens not served from cache (fresh + cache-write); excludes cache_read\n",
     "  cache_read  = prompt tokens served from cache (billed volume)\n",
-    "  hit%        = token-weighted cache-hit rate: cache_read / cache-inclusive prompt tokens\n",
+    "  hit%        = token-weighted cache-hit rate: cache_read / cache-inclusive prompt tokens,\n",
+    "                over the requests that reported a cache read\n",
     "  \"-\"         = metric not reported by that provider\n",
-    "  \"n/a (sub)\" = managed subscription (see quota)\n",
-    "  partial     = priced subtotal only: some of the usage is subscription or has no price\n",
-    "  \"~$\"        = At API prices: what subscription usage would cost on pay-as-you-go API pricing;\n",
-    "                never added to the dollar figure, absent when no subscription row could be priced,\n",
-    "                and marked partial when some could not\n",
+    "  quota       = the last recorded reading for that account name, not a live check: read is its age,\n",
+    "                reset is for the window utilization measures, overage_status is not proof of billing\n",
+    "  \"$\"         = estimate at API prices for requests sent with a configured credential;\n",
+    "                charges are not recorded, and \"n/a\" in its place means no such estimate\n",
+    "  \"~$\"        = the same estimate for the source named beside it, never added to \"$\":\n",
+    "                sub (a managed login, see quota), client (the client's own credential, forwarded),\n",
+    "                unknown (the request does not record which)\n",
+    "  partial     = priced subtotal only: some of the row's usage has no price\n",
     "  unknown-lifetime cache writes (written tokens with no reported lifetime) are never priced\n",
     "  --detail    = adds cost, ctx_peak/ctx_avg (largest and mean per-request prompt:\n",
     "                fresh input + cache read + cache write, not a flow),\n",
@@ -1653,55 +1500,16 @@ const LEGEND: &str = concat!(
     "                ttft_p50/ttft_p90/ttft_p99 (nearest-rank time to first token over streamed successes),\n",
     "                tok/s, srv_tools (server-side tool calls),\n",
     "                a latency line (window TTFT p50/p90/p99, throughput, streaming share),\n",
-    "                an end-to-end latency line (p50/p90/p99 over every request),\n",
-    "                and a would-trim opportunity line (advisory steady-state-trim candidates; never applied),\n",
+    "                an end-to-end latency line (p50/p90/p99 over every request sent),\n",
     "                a reduction line (lossless-minifier outcomes actually applied; counts, not rates),\n",
-    "                and a cache-breakpoint line (per-region injection decisions + prefix-epoch events),\n",
-    "                and a k-suppressed-session finder (triples whose cache marker was withheld below break-even)",
+    "                and a cache-breakpoint line (per-region injection decisions + prefix-epoch events)",
 );
-
-// --- k-calibration report -----------------------------------------------
-
-const K_CALIBRATION_COVERAGE_PASS: f64 = 0.90;
-const K_CALIBRATION_ACCURACY_PASS: f64 = 0.40;
-const K_CALIBRATION_SUFFICIENCY_PASS: usize = 200;
-
-const fn gate_label(pass: bool) -> &'static str {
-    if pass { "PASS" } else { "FAIL" }
-}
-
-/// Render the k-calibration ASCII report. Consistent with the usage output
-/// style. Returns a no-data message when `cal.n == 0`.
-pub fn render_k_calibration(cal: &KCalibration) -> String {
-    if cal.n == 0 {
-        return "no calibrated predictions recorded yet\n".to_string();
-    }
-    let cov_pass = cal.coverage >= K_CALIBRATION_COVERAGE_PASS;
-    let suf_pass = cal.n >= K_CALIBRATION_SUFFICIENCY_PASS;
-    let overall = cov_pass && suf_pass;
-    format!(
-        "== k-calibration (all history) ==\ncoverage     {:.2}   (>= {:.2})  {}\naccuracy     {:.2}   (<= {:.2})  (diagnostic, not a gate)\nsufficiency  {}    (>= {})   {}\nhazard_decay {:+.3}         (diagnostic; age-conditioning trigger, not a gate)\noverall: {}\n",
-        cal.coverage,
-        K_CALIBRATION_COVERAGE_PASS,
-        gate_label(cov_pass),
-        cal.accuracy,
-        K_CALIBRATION_ACCURACY_PASS,
-        cal.n,
-        K_CALIBRATION_SUFFICIENCY_PASS,
-        gate_label(suf_pass),
-        cal.hazard_decay,
-        gate_label(overall),
-    )
-}
 
 // --- entry point --------------------------------------------------------
 
 /// Run `routectl usage`. Resolves the DB path, opens read-only, builds the
 /// requested report(s), and prints them. `NoData` is a friendly message +
 /// exit 0; `VersionTooNew` is a hard error.
-///
-/// When `--k-calibration` is set, emits only the calibration report over all
-/// history and returns immediately (window/by/detail flags are ignored).
 ///
 /// The price tables are read once, here, so every block of one run prices
 /// against the same snapshot.
@@ -1736,9 +1544,9 @@ pub fn run(config: &Config, args: &UsageArgs) -> Result<(), Box<dyn std::error::
     Ok(())
 }
 
-/// Build the output string for the usage command: the k-calibration report
-/// when `args.k_calibration` is set, else the joined window blocks. Separated
-/// from `run` so it is testable without touching stdout or the clock.
+/// Build the output string for the usage command: the joined window blocks.
+/// Separated from `run` so it is testable without touching stdout or the
+/// clock.
 pub fn build_output(
     db: &mut UsageDb,
     config: &Config,
@@ -1747,10 +1555,6 @@ pub fn build_output(
     zone: &LocalZone,
     now: OffsetDateTime,
 ) -> Result<String, UsageError> {
-    if args.k_calibration {
-        let cal = k_calibration_summary(db)?;
-        return Ok(render_k_calibration(&cal));
-    }
     let blocks = build_blocks(db, config, prices, args, zone, now)?;
     Ok(blocks.join("\n"))
 }
@@ -1768,20 +1572,9 @@ pub fn build_blocks(
     now: OffsetDateTime,
 ) -> Result<Vec<String>, UsageError> {
     let mut blocks = build_window_blocks(db, config, prices, args, zone, now)?;
-    // Keep the legend and the cache-ignore block out of the block count:
-    // append them to the last block so a multi-window summary still yields
-    // exactly one block per window.
+    // Keep the legend out of the block count: append it to the last block so
+    // a multi-window summary still yields exactly one block per window.
     if let Some(last) = blocks.last_mut() {
-        if args.detail {
-            let deadline = Instant::now() + CACHE_IGNORE_READ_BUDGET;
-            last.push_str(&cache_ignore_block(
-                db,
-                config,
-                zone,
-                unix_ms(now),
-                deadline,
-            ));
-        }
         last.push_str(LEGEND);
         last.push('\n');
     }
@@ -1837,7 +1630,12 @@ pub(crate) fn build_window_reports(
     windows
         .into_iter()
         .map(|(title, bounds)| {
-            build_window_report(db, config, prices, title, bounds, args.by, args.detail)
+            let window = ReportWindow {
+                title,
+                bounds,
+                now_ms: unix_ms(now),
+            };
+            build_window_report(db, config, prices, window, args.by, args.detail)
         })
         .collect()
 }

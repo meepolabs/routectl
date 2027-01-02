@@ -109,19 +109,33 @@ fn is_openai_envelope(body: &Value) -> bool {
             .all(|k| null_or_str(error, k) || error.get(*k).is_some_and(Value::is_number))
 }
 
+/// The one flat body the openai-compat parser reads: a lone `message` that is
+/// exactly the refusal a public report quotes.
+fn is_flat_chat_refusal(body: &Value) -> bool {
+    *body
+        == serde_json::json!({
+            "message": "feature 'parallel_tool_calls=false' is not currently supported"
+        })
+}
+
 fn envelope_matches_dialect(dialect: &str, body: &Value) -> bool {
     match dialect {
         "anthropic-api" => is_anthropic_envelope(body),
         "bedrock" => is_bedrock_envelope(body),
-        "openai-compat" | "openai-responses" => is_openai_envelope(body),
+        "openai-compat" => is_openai_envelope(body) || is_flat_chat_refusal(body),
+        "openai-responses" => is_openai_envelope(body),
         _ => false,
     }
 }
 
-/// Tier 1 names the dialect it was captured on; tier 2 cites a public URL.
+/// Tier 1 names the dialect it was captured on; tier 2 says whether the vendor
+/// documents it or a public report quotes it, and cites a public URL.
 fn note_states_tier(dialect: &str, note: &str) -> bool {
     note.starts_with(&format!("Tier 1, captured on {dialect} "))
-        || (note.starts_with("Tier 2, vendor-documented") && note.contains("https://"))
+        || (["vendor-documented", "quoted public report"]
+            .iter()
+            .any(|source| note.starts_with(&format!("Tier 2, {source}")))
+            && note.contains("https://"))
 }
 
 fn check_fixture(dialect: &str, text: &str) -> Result<(), String> {
@@ -287,7 +301,14 @@ fn a_note_without_its_evidence_tier_is_rejected() {
         )
         .is_err()
     );
-    assert!(check_fixture("bedrock", &fixture("Tier 2, vendor-documented, no source.")).is_err());
+    for tier in ["vendor-documented", "quoted public report"] {
+        let cited = format!("Tier 2, {tier}, https://example.test/1.");
+        assert_eq!(check_fixture("bedrock", &fixture(&cited)), Ok(()));
+        let uncited = format!("Tier 2, {tier}, no source.");
+        assert!(check_fixture("bedrock", &fixture(&uncited)).is_err());
+    }
+    let unnamed = "Tier 2, https://example.test/1.";
+    assert!(check_fixture("bedrock", &fixture(unnamed)).is_err());
     assert_eq!(
         check_fixture("bedrock", &fixture("Tier 1, captured on bedrock (x).")),
         Ok(())

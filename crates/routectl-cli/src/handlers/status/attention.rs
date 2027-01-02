@@ -2,8 +2,9 @@
 //! counts and how complete its doctor input was.
 //!
 //! One read gathers plain snapshots from one pinned router snapshot (pools,
-//! dispatch targets, credential marks, account readings), the daemon facts
-//! (both seat drivers' health, the refresh driver's current failures, the
+//! dispatch targets, request limits, models that did not load, credential
+//! marks, account readings), the daemon facts
+//! (both seat drivers' health, the logins whose token refresh fails, the
 //! usage poll state), the request-row loss counters and the Fail findings of
 //! a no-network doctor report. The pure builder turns them into items, and
 //! the per-daemon [`AttentionMemory`] adds first-seen ages and recovered
@@ -20,12 +21,14 @@ use axum::extract::State;
 use routectl_router::router::RouteTargetStatus;
 use routectl_router::runtime_state::CircuitPhase;
 use routectl_router::{
-    AccountIdentities, AccountIdentity, AccountReading, AccountReadings, AccountWindow, Billing,
-    Finding, ObservationStamp, PoolEligibility,
+    AccountIdentities, AccountReading, AccountReadings, AccountWindow, Billing, Finding,
+    ObservationStamp, PoolEligibility, RequestLimitStatus,
 };
 use serde::Serialize;
 
-use super::attention_memory::{AttentionMemory, DoctorCoverage};
+use super::attention_memory::{
+    AttentionMemory, DoctorCoverage, DoctorGather, DoctorRead, GatherBegan, SampleTicket,
+};
 use super::router_view::{AccountCredential, StatusRouterView};
 use super::usage_health::LedgerHealth;
 use super::vocabulary::codes;
@@ -33,10 +36,10 @@ use super::{Panel, StatusState, guard_panel, utc_rfc3339};
 use crate::commands::doctor::SeatFix;
 use crate::commands::doctor::attention::{
     AccountSnapshot, AttentionInputs, AttentionItem, Counts, CredentialState, DriverSnapshot,
-    PollFailure, PoolSnapshot, RecordLoss, RouteSnapshot, Verdict, WindowSnapshot,
-    cause_key_for_route,
+    LoadFailureSnapshot, PollFailure, PoolSnapshot, RecordLoss, RefreshFailure, Remedy,
+    RouteSnapshot, Verdict, WindowSnapshot, cause_key_for_route, failure_behind,
 };
-use crate::server::seat_driver::{RefreshFailure, SeatDriverHealthSnapshot};
+use crate::server::seat_driver::SeatDriverHealthSnapshot;
 use crate::server::usage_poll::{PollStateSnapshot, UsagePollState};
 
 /// Wire-shape version of the attention panel payload. A removed field, or a
@@ -91,20 +94,60 @@ impl AttentionState {
         }
     }
 
-    fn build(&self, sources: AttentionSources) -> AttentionPanel {
-        let coverage = match sources.doctor_findings {
-            Some(_) => DoctorCoverage::Current,
-            None => DoctorCoverage::Unavailable,
+    /// Marks this daemon's next doctor gather as begun, before its first I/O.
+    pub(super) fn doctor_gather_began(&self) -> GatherBegan {
+        self.memory.doctor_gather_began()
+    }
+
+    /// Marks the doctor gather that `began` as ended, once it returned.
+    pub(super) fn doctor_gather_ended(&self, began: GatherBegan) -> DoctorGather {
+        self.memory.doctor_gather_ended(began)
+    }
+
+    /// The panel for the read that sampled `sources` under `ticket`, its
+    /// doctor findings (when it has any) gathered over `gather`.
+    #[cfg(test)]
+    fn build_sampled(
+        &self,
+        ticket: SampleTicket,
+        gather: DoctorGather,
+        sources: AttentionSources,
+    ) -> AttentionPanel {
+        let doctor = match sources.doctor_findings {
+            Some(_) => DoctorRead::Current(gather),
+            None => DoctorRead::Unavailable,
         };
-        let attention = self.memory.build(inputs_from(sources), coverage);
+        self.build_read(ticket, doctor, sources)
+    }
+
+    /// The panel for the read that sampled `sources` under `ticket`, with
+    /// what its doctor gather gave it.
+    fn build_read(
+        &self,
+        ticket: SampleTicket,
+        doctor: DoctorRead,
+        sources: AttentionSources,
+    ) -> AttentionPanel {
+        let attention = self
+            .memory
+            .build_sampled(ticket, inputs_from(sources), doctor);
         AttentionPanel {
             verdict: attention.verdict,
             counts: attention.counts,
             coverage: Coverage {
-                doctor: coverage_token(coverage),
+                doctor: coverage_token(doctor.coverage()),
             },
             items: attention.items,
         }
+    }
+
+    /// [`Self::build_sampled`] for sources gathered and sampled now, as the
+    /// next read.
+    #[cfg(test)]
+    fn build(&self, sources: AttentionSources) -> AttentionPanel {
+        let gather = self.memory.gathered_now();
+        let (ticket, ()) = self.memory.sample_with(|| ());
+        self.build_sampled(ticket, gather, sources)
     }
 }
 
@@ -121,6 +164,10 @@ pub(super) struct AttentionSources {
     pub(super) now_ms: i64,
     pub(super) pools: Vec<PoolEligibility>,
     pub(super) targets: Vec<RouteTargetStatus>,
+    /// Every configured model the served router was built without.
+    pub(super) load_failures: Vec<LoadFailureSnapshot>,
+    /// What the request limit of every model that has one did lately.
+    pub(super) request_limits: Vec<RequestLimitStatus>,
     /// Every configured account with its display identity.
     pub(super) identities: AccountIdentities,
     /// The credential state of each account a built target names.
@@ -153,6 +200,8 @@ fn inputs_from(sources: AttentionSources) -> AttentionInputs {
         now_ms,
         pools,
         targets,
+        load_failures,
+        request_limits,
         identities,
         credentials,
         fixes,
@@ -173,14 +222,18 @@ fn inputs_from(sources: AttentionSources) -> AttentionInputs {
         .iter()
         .map(|(account, identity)| {
             let (windows, billing, billing_fresh) = reading_parts(by_account.remove(account));
-            let fix = fixes.get(account);
+            let credential = credential_state(credentials.get(account));
+            let failure = refresh_failures.get(account);
+            let explaining = failure_behind(&credential, failure);
+            let remedy = fixes.get(account).map(|fix| Remedy::of(fix, explaining));
+            let (fix, remediation) = remedy.map_or((None, None), |r| (r.fix, r.remediation));
             AccountSnapshot {
                 account: account.to_string(),
-                display: display_of(identity),
-                credential: credential_state(credentials.get(account)),
-                fix: fix.and_then(SeatFix::bare_command),
-                remediation: fix.and_then(SeatFix::correction),
-                refresh_failure: refresh_failures.get(account).copied(),
+                display: identity.display_name(),
+                credential,
+                fix,
+                remediation,
+                refresh_failure: failure.copied(),
                 poll_failure: poll_failure(poll.as_ref(), account),
                 windows,
                 billing,
@@ -195,6 +248,8 @@ fn inputs_from(sources: AttentionSources) -> AttentionInputs {
             .into_iter()
             .map(|target| route_snapshot(target, now_ms))
             .collect(),
+        load_failures,
+        request_limits,
         accounts,
         drivers: driver_snapshot(drivers),
         managed_accounts,
@@ -289,18 +344,11 @@ fn credential_only_snapshot(account: &str, credential: &AccountCredential) -> Ac
 
 /// An account's credential as the builder reads it. An account no built
 /// target names carries no mark the router could hold, so nothing is known
-/// against it: it raises no credential item, and its refresh, poll and
-/// window conditions are still listed.
+/// against it: it raises no credential item, and its poll and window
+/// conditions are still listed. So is a failing refresh, unless the item of
+/// a model that did not load names it.
 fn credential_state(credential: Option<&AccountCredential>) -> CredentialState {
     credential.map_or(CredentialState::Usable, |credential| credential.condition)
-}
-
-/// `provider_entry (login_label)`, or the bare entry with no label.
-fn display_of(identity: &AccountIdentity) -> String {
-    match &identity.login_label {
-        Some(label) => format!("{} ({label})", identity.provider_entry),
-        None => identity.provider_entry.clone(),
-    }
 }
 
 /// The account's current run of failed usage polls. Only a recorded run
@@ -365,10 +413,9 @@ fn duration_ms(duration: Duration) -> i64 {
     i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
 }
 
-/// The daemon facts a read copies, taken on the async side.
+/// The daemon facts a read copies.
 struct DaemonReads {
     poll_state: Option<UsagePollState>,
-    refresh_failures: BTreeMap<String, RefreshFailure>,
     refresh_driver: SeatDriverHealthSnapshot,
     poll_driver: SeatDriverHealthSnapshot,
     record_loss: LedgerHealth,
@@ -378,7 +425,6 @@ impl DaemonReads {
     fn of(state: &StatusState) -> Self {
         Self {
             poll_state: state.daemon_meta.usage_poll_state().cloned(),
-            refresh_failures: state.daemon_meta.refresh_failures(),
             refresh_driver: state.daemon_meta.seat_driver(),
             poll_driver: state.daemon_meta.usage_poll_driver(),
             record_loss: state.usage_health.ledger_health(),
@@ -386,9 +432,24 @@ impl DaemonReads {
     }
 }
 
+/// One read's sources and the ticket that orders it against every other read
+/// of the daemon's list. The router snapshot and the daemon facts are both
+/// taken inside the ticketed sample, so a read's ticket orders all of them.
+fn read_sources(
+    state: &StatusState,
+    doctor_findings: Option<Vec<Finding>>,
+) -> (SampleTicket, AttentionSources) {
+    let attention = &state.attention;
+    attention.memory.sample_with(|| {
+        let view = state.router.view();
+        let daemon = DaemonReads::of(state);
+        sample_sources(&view, daemon, attention.started, doctor_findings)
+    })
+}
+
 /// Read every router source from one snapshot at one pinned instant: the
 /// monotonic half of the account readings' stamp anchors every elapsed age.
-fn read_sources(
+fn sample_sources(
     view: &StatusRouterView,
     daemon: DaemonReads,
     started: Instant,
@@ -406,6 +467,8 @@ fn read_sources(
         now_ms,
         pools: view.pool_eligibility(now),
         targets: view.route_targets(now),
+        load_failures: view.load_failures(),
+        request_limits: view.request_limits(now),
         credentials: view.account_credentials((now, now_ms)),
         identities,
         fixes,
@@ -414,7 +477,7 @@ fn read_sources(
             .poll_state
             .as_ref()
             .map(|state| view.usage_poll_snapshot(state)),
-        refresh_failures: daemon.refresh_failures,
+        refresh_failures: view.refresh_failures().clone(),
         drivers: DriverReads {
             refresh: daemon.refresh_driver,
             poll: daemon.poll_driver,
@@ -428,29 +491,40 @@ fn read_sources(
 
 /// The panel for the standalone route: gathers its own no-network doctor
 /// report first, then builds the list from it.
-pub(super) async fn build(state: &StatusState) -> Panel<AttentionPanel> {
-    let doctor_findings = super::doctor::report_fail_findings(state).await;
-    build_with_doctor(state, doctor_findings).await
+pub(super) async fn build(state: &Arc<StatusState>) -> Panel<AttentionPanel> {
+    #[cfg(test)]
+    state.test_hooks.hold_before_gather.pass().await;
+    let began = state.attention.doctor_gather_began();
+    let doctor_read = super::doctor::report_fail_findings(state, began).await;
+    build_with_doctor(state, doctor_read).await
 }
 
-/// The panel over doctor Fail findings the caller already holds (`None` when
-/// it could build no report), so a caller that built the doctor panel in the
-/// same request does not gather a second report.
+/// The panel over doctor Fail findings the caller already holds, with the
+/// gather that built them (`None` when it could build no report), so a
+/// caller that built the doctor panel in the same request does not gather a
+/// second report.
 pub(super) async fn build_with_doctor(
-    state: &StatusState,
-    doctor_findings: Option<Vec<Finding>>,
+    state: &Arc<StatusState>,
+    doctor_read: Option<(Vec<Finding>, DoctorGather)>,
 ) -> Panel<AttentionPanel> {
-    let view = state.router.view();
-    let daemon = DaemonReads::of(state);
-    let attention = Arc::clone(&state.attention);
+    let (doctor_findings, doctor) = match doctor_read {
+        Some((findings, gather)) => (Some(findings), DoctorRead::Current(gather)),
+        None => (None, DoctorRead::Unavailable),
+    };
+    #[cfg(test)]
+    state.test_hooks.hold_before_sample.pass().await;
+    let sampled = Arc::clone(state);
     let panel = guard_panel(
         &state.builder_capacity,
         SCHEMA_VERSION,
         codes::DB_UNAVAILABLE,
         move || {
-            let sources = read_sources(&view, daemon, attention.started, doctor_findings);
+            let (ticket, sources) = read_sources(&sampled, doctor_findings);
+            #[cfg(test)]
+            futures::executor::block_on(sampled.test_hooks.hold_before_reconcile.pass());
             let as_of = utc_rfc3339(sources.now_ms);
-            Panel::available(SCHEMA_VERSION, as_of, attention.build(sources))
+            let data = sampled.attention.build_read(ticket, doctor, sources);
+            Panel::available(SCHEMA_VERSION, as_of, data)
         },
     )
     .await;
@@ -473,5 +547,13 @@ mod tests;
 mod wire_tests;
 
 #[cfg(test)]
+#[path = "attention_order_wire_tests.rs"]
+mod order_wire_tests;
+
+#[cfg(test)]
 #[path = "attention_retrying_tests.rs"]
 mod retrying_tests;
+
+#[cfg(test)]
+#[path = "attention_outcome_tests.rs"]
+mod outcome_tests;

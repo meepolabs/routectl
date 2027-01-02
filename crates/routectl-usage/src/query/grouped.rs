@@ -2,40 +2,68 @@
 //!
 //! The read (see the `slices` module) returns the window's rows at the finest
 //! cost-relevant grain (`model, provider, upstream, alias, provider_kind,
-//! seat` -- the kind is part of the grain because reasoning pricing depends on
-//! the structure the row was written under, not on current config, and the
-//! seat so a seat grouping reads the persisted column), with each fine row's
-//! cache-write lifetimes and error classes beside it; the fold in this module
+//! seat, source` -- the kind is part of the grain because reasoning pricing
+//! depends on the structure the row was written under, not on current config,
+//! the seat so a seat grouping reads the persisted column, and the credential
+//! source so no priced row mixes two; a client grouping adds the client), with each fine row's cache-write lifetimes and error classes beside it; the fold in this module
 //! prices each fine row through a caller-supplied closure BEFORE the upstream dimension is
 //! discarded, rolls the priced fine rows up to the requested coarse dimension,
-//! and derives the display metrics. Totals are folded from the SAME per-group
+//! and derives the display metrics. Totals are folded from per-group
 //! accumulators rather than from a second SQL pass: a grouped SELECT over an
 //! empty window returns zero ROWS, while an ungrouped one returns a single
 //! all-NULL row, so accumulating locally removes that failure class entirely.
+//! They are the groups' own accumulators, except under the client grouping,
+//! where they are folded from the rows merged back across clients.
 //!
 //! Cost never enters this crate as a dependency -- only as the closure's
 //! [`RowCost`] verdict, which keeps `routectl-usage` a leaf.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
 use crate::db::UsageDb;
 
-use super::aggregate::ClassesByRow;
-use super::cache_lifetimes::attach;
+use super::aggregate::{ClassesByRow, Grain};
+use super::cache_lifetimes::attach_all;
 use super::deadline::{DeadlineGuard, ReadLimit};
 use super::slices::{MergedRead, ReadPlan, WindowRows, read_merged};
 use super::timings::{Percentiles, TimingRanks};
-use super::{AggRow, GroupKey, QueryError};
+use super::{AggRow, CredentialSource, GroupKey, QueryError};
 
 /// The most buckets a series may carry. The caller resolves the bucket width so
 /// its count fits under this cap; this crate re-checks it as its own trust
 /// boundary, since an unbounded count would densify an unbounded vector.
 const SERIES_BUCKET_CAP: usize = 1000;
 
-/// Label for a group whose grouping column is NULL (no target was dispatched).
+/// Label for a group whose grouping column is NULL (no target was dispatched),
+/// and for a seat group whose rows do not say which credential served them.
 pub const UNATTRIBUTED: &str = "(unattributed)";
+
+/// Label of the seat group of the requests served with the client's own
+/// credential. It names no account.
+pub const CLIENT_PROVIDED: &str = "(client-provided)";
+
+/// The seat label of a row, from what was recorded with it and never from
+/// current config: its seat, else `#<provider>` for a configured credential,
+/// which is the account the router names such an entry by. The aggregate and
+/// the timing read both label by this, so a group's percentiles are of its own
+/// rows.
+pub(super) fn seat_label<'r>(
+    seat: Option<&'r str>,
+    provider: Option<&'r str>,
+    source: Option<CredentialSource>,
+) -> Cow<'r, str> {
+    match (seat, source, provider) {
+        (Some(seat), _, _) => Cow::Borrowed(seat),
+        (None, Some(CredentialSource::ConfiguredCredential), Some(entry)) => {
+            Cow::Owned(format!("#{entry}"))
+        }
+        (None, Some(CredentialSource::ClientProvided), _) => Cow::Borrowed(CLIENT_PROVIDED),
+        _ => Cow::Borrowed(UNATTRIBUTED),
+    }
+}
 
 /// A resolved time-bucket grid: uniform-width buckets anchored at
 /// [`QuerySpec::from_ms`].
@@ -100,32 +128,16 @@ pub struct QuerySpec {
     /// asks for no series at all, and reads the ledger exactly as it would
     /// without this field.
     pub bucket: Option<BucketSpec>,
-    /// Provider entry -> credential account, for the entries whose account is
-    /// the entry itself (an API key or a cloud credential). Read only by the
-    /// seat grouping, and only for a row with no persisted seat; empty leaves
-    /// every such row `(unattributed)`.
-    pub entry_accounts: BTreeMap<String, String>,
 }
 
 impl QuerySpec {
     /// The label a fine row rolls up under for this spec's grouping: the one
     /// rule every reader of a grouped result labels its rows by.
     ///
-    /// Under the seat grouping a persisted seat always wins; a row with none
-    /// takes the account its served provider entry maps to in
-    /// [`Self::entry_accounts`]; anything else reads as `(unattributed)`.
-    /// Every other grouping reads its own column and ignores the map.
+    /// Every grouping reads its own column; the seat grouping reads the row's
+    /// credential evidence, `(client-provided)` included.
     #[must_use]
     pub fn group_label(&self, key: &GroupKey) -> String {
-        if self.group_by == GroupDim::Seat
-            && key.seat.is_none()
-            && let Some(account) = key
-                .provider
-                .as_ref()
-                .and_then(|entry| self.entry_accounts.get(entry))
-        {
-            return account.clone();
-        }
         self.group_by.label(key)
     }
 }
@@ -144,15 +156,23 @@ pub enum GroupDim {
     Alias,
     /// Served provider name.
     Provider,
-    /// The credential account the row was served under: the persisted
-    /// `seat` column, or for a row without one, the account of its served
-    /// provider entry (see [`QuerySpec::group_label`]).
+    /// The credential the row was served under: the persisted `seat` column,
+    /// or for a row without one, what its credential source says.
     Seat,
+    /// The client that sent the request: the persisted `harness` token, and
+    /// `other` for a row written before that column existed.
+    Client,
 }
 
 impl GroupDim {
     /// Every grouping, in display order.
-    pub const ALL: [Self; 4] = [Self::Model, Self::Alias, Self::Provider, Self::Seat];
+    pub const ALL: [Self; 5] = [
+        Self::Model,
+        Self::Alias,
+        Self::Provider,
+        Self::Seat,
+        Self::Client,
+    ];
 
     /// The wire token for this grouping.
     pub const fn as_str(self) -> &'static str {
@@ -161,6 +181,7 @@ impl GroupDim {
             Self::Alias => "alias",
             Self::Provider => "provider",
             Self::Seat => "seat",
+            Self::Client => "client",
         }
     }
 
@@ -169,49 +190,85 @@ impl GroupDim {
         Self::ALL.into_iter().find(|dim| dim.as_str() == token)
     }
 
-    /// The grouping column of `key`, or `(unattributed)` when it is NULL.
-    /// Readers label rows through [`QuerySpec::group_label`].
+    /// The grain the ledger is read at for this grouping. Only the client
+    /// grouping needs a column the base grain leaves out.
+    pub(super) const fn grain(self) -> Grain {
+        match self {
+            Self::Model | Self::Alias | Self::Provider | Self::Seat => Grain::Base,
+            Self::Client => Grain::Client,
+        }
+    }
+
+    /// The grouping column of `key`, or `(unattributed)` when it is NULL; the
+    /// seat grouping's is [`seat_label`]. Readers label rows through
+    /// [`QuerySpec::group_label`].
     pub(crate) fn label(self, key: &GroupKey) -> String {
         let column = match self {
             Self::Model => key.model.as_deref(),
             Self::Alias => Some(key.alias.as_str()),
             Self::Provider => key.provider.as_deref(),
-            Self::Seat => key.seat.as_deref(),
+            Self::Client => key.client.as_deref(),
+            Self::Seat => {
+                return seat_label(key.seat.as_deref(), key.provider.as_deref(), key.source)
+                    .into_owned();
+            }
         };
         column.unwrap_or(UNATTRIBUTED).to_string()
     }
 }
 
 /// The cost verdict for one fine-grained [`AggRow`], as decided by the caller's
-/// pricing closure. The four states are exclusive and drive [`CostStatus`].
+/// pricing closure. The states are exclusive; every one but
+/// [`RowCost::NoUsage`] drives [`CostStatus`].
 ///
 /// The label lists name the dimensions the row used that had no rate, in the
 /// caller's vocabulary; they feed [`QueryMetrics::missing_prices`] and
 /// [`QueryMetrics::missing_price_dimensions`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum RowCost {
-    /// A managed-subscription row: real usage, no per-token dollar cost, plus
-    /// the API-equivalent value of that usage, and the used dimensions with no
-    /// rate. The value is either the whole row's or, when the labels are not
-    /// empty, a covered subtotal of the dimensions that had a rate; a row with
-    /// labels marks its set's [`QueryMetrics::equivalent_status`] partial,
+    /// A row served with a managed login: the API-equivalent value of its
+    /// usage, and the used dimensions with no rate. The value is either the
+    /// whole row's or, when the labels are not empty, a covered subtotal of
+    /// the dimensions that had a rate; a row with labels marks its set's [`QueryMetrics::equivalent_status`] partial,
     /// so a reader never needs to infer completeness from the value being
     /// present. The value feeds [`QueryMetrics::equivalent_cost_usd`] only --
-    /// never `cost_usd`, which stays real spend.
+    /// never `cost_usd`.
     Subscription(Option<f64>, Vec<String>),
-    /// A priced row and its dollar cost.
+    /// A fully priced configured-credential row and its estimate.
     Priced(f64),
-    /// A row priced only in part: the dollar cost of the dimensions that had
-    /// a rate, and the used dimensions that did not. The covered cost feeds
-    /// `cost_usd` like a priced row; the row also counts as unpriced, so its
+    /// A configured-credential row priced only in part: the estimate for the
+    /// dimensions that had a rate, and the used dimensions that did not. The
+    /// covered amount feeds `cost_usd` like a priced row; the row also counts as unpriced, so its
     /// metric set reads [`CostStatus::Partial`].
     PricedPart(f64, Vec<String>),
-    /// A row with no usable price, and the used dimensions that had no rate:
-    /// counts toward usage, contributes no cost.
+    /// A configured-credential row with no usable price, and the used
+    /// dimensions that had no rate: counts toward usage, contributes no cost.
     Unpriced(Vec<String>),
+    /// A row served with the client's own credential, or whose source is
+    /// unknown: its estimate, and the used dimensions with no rate. The
+    /// estimate reaches [`QueryMetrics::credential_sources`] and neither cost
+    /// field, so the row counts as unpriced in [`CostStatus`].
+    Estimated(Option<f64>, Vec<String>),
+    /// A row with no credential source, which used nothing that has a price.
+    /// It changes no amount and no status.
+    NoUsage,
 }
 
-/// How completely a group's cost could be resolved.
+impl RowCost {
+    /// The row's dollars, whichever cost field they feed.
+    const fn dollars(&self) -> Option<f64> {
+        match self {
+            Self::Subscription(usd, _) | Self::Estimated(usd, _) => *usd,
+            Self::Priced(usd) | Self::PricedPart(usd, _) => Some(*usd),
+            Self::Unpriced(_) | Self::NoUsage => None,
+        }
+    }
+}
+
+/// How completely `cost_usd` covers a metric set. It describes that field
+/// alone: a set can read `unpriced` and still have estimates in
+/// [`QueryMetrics::credential_sources`]. A [`RowCost::NoUsage`] row is left
+/// out of it.
 ///
 /// The serialized form is the lowercase token [`CostStatus::as_str`] returns;
 /// those four tokens are a wire contract, so the rename and `as_str` must stay
@@ -219,19 +276,21 @@ pub enum RowCost {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CostStatus {
-    /// Every row was priced; `cost_usd` is the group's full cost.
+    /// Every row used a configured credential and was fully priced; `cost_usd`
+    /// is the estimate for all of them.
     Priced,
-    /// Every row was unpriced; `cost_usd` is absent (never a misleading 0). A
-    /// metric set with no rows at all also reads as unpriced, since nothing was
-    /// priced -- claiming a cost of zero would be a stronger statement than the
-    /// data supports.
+    /// Nothing is in `cost_usd` and no row used a managed login: the rows had
+    /// no price, or were served with the client's own or an unknown credential.
+    /// `cost_usd` is absent (never a misleading 0). A metric set with no rows at
+    /// all also reads as unpriced, since nothing was priced -- claiming a cost
+    /// of zero would be a stronger statement than the data supports.
     #[default]
     Unpriced,
-    /// Every row was a subscription row; `cost_usd` is absent.
+    /// Every row used a managed login; `cost_usd` is absent.
     Subscription,
-    /// The group mixes cost kinds, or holds a row priced only in part;
-    /// `cost_usd` is the PRICED SUBTOTAL only (a part-priced row adds its
-    /// covered cost), and is absent when nothing in the group was priced.
+    /// The set mixes the kinds above, or holds a row priced only in part;
+    /// `cost_usd` is the estimate for the priced configured-credential usage
+    /// only, and is absent when there is none.
     Partial,
 }
 
@@ -247,8 +306,8 @@ impl CostStatus {
     }
 }
 
-/// How completely a metric set's API-equivalent value covers its subscription
-/// rows.
+/// How completely a metric set's API-equivalent value covers its managed-login
+/// rows, the "subscription rows" below.
 ///
 /// The serialized form is the lowercase token [`EquivalentStatus::as_str`]
 /// returns; those three tokens are a wire contract, so the renames and
@@ -301,8 +360,9 @@ pub struct QueryMetrics {
     pub requests: i64,
     /// Requests whose outcome was `ok`.
     pub ok: i64,
-    /// Requests whose outcome was an error, excluding `client_disconnect`
-    /// and `cancelled`.
+    /// Requests that failed after they were sent to a provider or tried.
+    /// Client hangups, cancellations and requests never sent are counted in
+    /// `client_disconnect_total`, `cancelled_total` and `not_sent_total`.
     pub errors: i64,
     /// Summed input tokens.
     pub input_tokens: i64,
@@ -338,7 +398,10 @@ pub struct QueryMetrics {
     pub client_disconnect_pre_dispatch: i64,
     /// Count of rows whose terminal outcome was `cancelled`.
     pub cancelled_total: i64,
-    /// Count of requests served only after a fallback (`fallback_count > 0`).
+    /// Count of requests never sent to a provider (outcome `gate_blocked`).
+    pub not_sent_total: i64,
+    /// Count of requests that succeeded at a later chain position
+    /// (`outcome = 'ok'` and `fallback_count > 0`).
     pub fallback_served: i64,
     /// `errors` split by failure class: class token -> count, summing exactly
     /// to `errors`. An error row with no recorded class counts as
@@ -357,16 +420,20 @@ pub struct QueryMetrics {
     pub ttft_p90_ms: Option<i64>,
     /// 99th-percentile time-to-first-token over streaming successes, ms.
     pub ttft_p99_ms: Option<i64>,
-    /// Mean end-to-end latency over every request, ms.
+    /// Mean end-to-end latency over every request sent to a provider, failures
+    /// included, ms. Absent when the set has none.
     pub latency_avg_ms: Option<i64>,
-    /// Observed maximum end-to-end latency, ms.
+    /// Observed maximum end-to-end latency, ms. Same population as
+    /// `latency_avg_ms`.
     pub latency_max_ms: Option<i64>,
-    /// Median end-to-end latency over every request, ms (nearest rank). Same
-    /// population as `latency_avg_ms`.
+    /// Median end-to-end latency, ms (nearest rank). Same population as
+    /// `latency_avg_ms`.
     pub latency_p50_ms: Option<i64>,
-    /// 90th-percentile end-to-end latency over every request, ms.
+    /// 90th-percentile end-to-end latency, ms. Same population as
+    /// `latency_avg_ms`.
     pub latency_p90_ms: Option<i64>,
-    /// 99th-percentile end-to-end latency over every request, ms.
+    /// 99th-percentile end-to-end latency, ms. Same population as
+    /// `latency_avg_ms`.
     pub latency_p99_ms: Option<i64>,
     /// Generation throughput, output tokens/second: the output tokens of
     /// streaming successes over their summed generation time (latency after
@@ -379,23 +446,28 @@ pub struct QueryMetrics {
     pub ctx_peak: Option<i64>,
     /// Share of prompt tokens served from cache, percent, token-weighted:
     /// summed cache reads over summed input + cache read + cache write, both
-    /// taken over the fine rows that report cache reads. Absent when that
+    /// taken over the requests that reported a cache read. A reported zero adds
+    /// its prompt; a request with no report adds nothing. Absent when that
     /// prompt total is zero.
     pub cache_hit_pct: Option<f64>,
-    /// Dollar cost, per [`CostStatus`]. Absent whenever no priced row
-    /// contributed.
+    /// The estimate at API prices for the requests served with a configured
+    /// credential: always the amount [`Self::credential_sources`] holds for
+    /// that source. It is not real spending and does not say who paid. Usage of
+    /// a managed login, of the client's own credential or of an unknown source
+    /// is never in it. Absent when none of it was priced; see [`CostStatus`].
     pub cost_usd: Option<f64>,
-    /// API-equivalent USD value of this metric set's SUBSCRIPTION rows, at the
+    /// API-equivalent USD value of this metric set's MANAGED-LOGIN rows, at the
     /// rates a priced row would have used. A present value may be a subtotal:
     /// read [`Self::equivalent_status`] for whether it covers every
-    /// subscription row, never the value's presence. Absent when no
-    /// subscription row was valued -- never `0`, and never summed with
-    /// `cost_usd`: this is notional replacement value, not spend.
+    /// managed-login row, never the value's presence. Absent when no
+    /// managed-login row was valued -- never `0`, and never summed with
+    /// `cost_usd`. Always the amount [`Self::credential_sources`] holds for
+    /// managed logins.
     pub equivalent_cost_usd: Option<f64>,
-    /// How completely `equivalent_cost_usd` covers the set's subscription
+    /// How completely `equivalent_cost_usd` covers the set's managed-login
     /// rows.
     pub equivalent_status: EquivalentStatus,
-    /// How completely the cost could be resolved.
+    /// How completely `cost_usd` covers the set.
     pub cost_status: CostStatus,
     /// The dimensions this metric set's rows used that had no rate, sorted
     /// and deduplicated: the reason a cost or an API-equivalent value is
@@ -409,6 +481,23 @@ pub struct QueryMetrics {
     /// [`super::CacheWriteLifetimes::unknown_tokens`]). A ledger row whose
     /// lifetime split sums above its total adds nothing.
     pub cache_write_unknown_tokens: i64,
+    /// Requests and estimated dollars per credential source, with an entry
+    /// only for a source the set holds a row of. The amounts add up to every
+    /// priced dollar of the set once. `cost_usd` and `equivalent_cost_usd`
+    /// repeat two of them, so neither is ever added to them. A row with no
+    /// source is in no entry.
+    pub credential_sources: BTreeMap<CredentialSource, SourceUsage>,
+}
+
+/// One credential source's share of a metric set.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct SourceUsage {
+    /// Requests served with this source.
+    pub requests: i64,
+    /// Estimated dollars of those requests, at the rates that priced them. It
+    /// does not say who paid, and a dimension with no rate is left out. Absent
+    /// when nothing was priced or the sum is not finite.
+    pub estimated_cost_usd: Option<f64>,
 }
 
 /// One dimension a model's rows used that had no rate.
@@ -429,22 +518,24 @@ pub struct MissingPrice {
 /// metrics.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct QueryGroup {
-    /// The grouping column's value, or `(unattributed)` when it is NULL.
+    /// The label [`QuerySpec::group_label`] gives the group's rows.
     pub label: String,
     /// The group's display figures.
     pub metrics: QueryMetrics,
-    /// Requests per served fine model (the model label the model grouping
-    /// reads), over the rows that recorded a served provider. `Some` only
-    /// under the alias grouping, where `requests` minus the map's sum is the
-    /// group's requests that were never dispatched. Not part of the wire
-    /// shape.
+    /// Sent requests per fine model (the model label the model grouping
+    /// reads), over the rows that recorded a provider; a model whose every
+    /// request was never sent has no entry. `Some` only under the alias
+    /// grouping, where `requests` minus `not_sent_total` minus the map's sum is
+    /// the group's sent requests with no provider recorded. Not part of the
+    /// wire shape.
     #[serde(skip)]
     pub requests_by_model: Option<BTreeMap<String, i64>>,
 }
 
-/// Window-wide totals. Identical in shape to a group's metrics by
-/// construction: they are folded from the same per-group accumulators, so
-/// totals and groups can never disagree.
+/// Window-wide totals, identical in shape to a group's metrics. They are folded
+/// from the groups' own accumulators, except under [`GroupDim::Client`]: there
+/// they are priced from the rows merged back across clients, so a client's
+/// group can have a price that the totals leave out.
 pub type QueryTotals = QueryMetrics;
 
 /// A grouped query's result: the coarse groups in label order, plus the totals
@@ -462,10 +553,8 @@ pub struct QueryResult {
     ///
     /// A bucket's figures are priced and derived over that bucket's rows
     /// alone. The additive counts of the buckets sum to the totals, but the
-    /// costs and the cache-hit share need not: a fine row unpriced over the
-    /// window (a cache write of unknown lifetime) can be priced in the buckets
-    /// that hold none of it, and a row counts toward the hit share in a bucket
-    /// only when it reported cache reads there.
+    /// costs need not: a fine row unpriced over the window (a cache write of
+    /// unknown lifetime) can be priced in the buckets that hold none of it.
     pub series: Option<QuerySeries>,
 }
 
@@ -541,6 +630,11 @@ pub(super) fn query_with(
 /// The groups and totals are priced over the whole window and each series
 /// bucket over itself, so the additive counts reconcile by construction and
 /// the priced and ratio figures need not (see [`QueryResult::series`]).
+///
+/// A row's price depends on everything it holds, so splitting the fine rows by
+/// client can price usage the unsplit row could not. The client grouping's
+/// totals and buckets are therefore priced from the rows merged back across
+/// clients, which makes them the figures every other grouping reports.
 fn read_and_fold(
     db: &UsageDb,
     spec: &QuerySpec,
@@ -554,13 +648,24 @@ fn read_and_fold(
     let mut read = read_merged(db, spec, limit, plan)?;
     let ranks =
         std::mem::take(&mut read.timings).finish(spec.bucket.map(|bucket| bucket.count), limit)?;
-    let (groups, buckets) = fold(spec, read, &price, limit)?;
-
-    let mut totals = GroupAcc::default();
-    for acc in groups.values() {
-        limit.check()?;
-        totals.merge(acc);
-    }
+    let (groups, totals, buckets) = match spec.group_by.grain() {
+        Grain::Base => {
+            let (groups, buckets) = fold(spec, spec.bucket, read, &price, limit)?;
+            let totals = sum_groups(&groups, limit)?;
+            (groups, totals, buckets)
+        }
+        Grain::Client => {
+            let (whole, buckets) = fold(
+                spec,
+                spec.bucket,
+                read.across_clients(limit)?,
+                &price,
+                limit,
+            )?;
+            let (groups, _) = fold(spec, None, read, &price, limit)?;
+            (groups, sum_groups(&whole, limit)?, buckets)
+        }
+    };
     let TimingRanks {
         groups: group_ranks,
         totals: total_ranks,
@@ -588,17 +693,30 @@ fn read_and_fold(
     })
 }
 
+/// The window's accumulator: every group's, summed.
+fn sum_groups(
+    groups: &BTreeMap<String, GroupAcc>,
+    limit: &ReadLimit,
+) -> Result<GroupAcc, QueryError> {
+    let mut totals = GroupAcc::default();
+    for acc in groups.values() {
+        limit.check()?;
+        totals.merge(acc);
+    }
+    Ok(totals)
+}
+
 /// The coarse groups by label and, on the series path, the buckets by index.
 type Folded = (BTreeMap<String, GroupAcc>, BTreeMap<i64, GroupAcc>);
 
-/// Fold the merged fine rows into the coarse groups and, on the series path,
-/// the buckets.
+/// Fold the merged fine rows into the coarse groups and, with a `grid`, the
+/// buckets.
 ///
 /// A bucket is priced from its own fine rows. The groups are priced from the
 /// same fine rows merged across their buckets first, so a group's figures are
-/// the whole window's whether or not a series was requested: a row's price and
-/// its cache-hit eligibility depend on what it holds over the span it is
-/// priced over, not on the sum of its slices.
+/// the whole window's whether or not a series was requested: a row's price
+/// depends on what it holds over the span it is priced over, not on the sum of
+/// its slices.
 ///
 /// A row whose bucket index falls outside the grid is refused before it
 /// reaches EITHER accumulator: [`densify`] emits only `0..count`, so counting
@@ -608,28 +726,29 @@ type Folded = (BTreeMap<String, GroupAcc>, BTreeMap<i64, GroupAcc>);
 /// fails.
 fn fold(
     spec: &QuerySpec,
+    grid: Option<BucketSpec>,
     read: MergedRead,
     price: &impl Fn(&AggRow) -> RowCost,
     limit: &ReadLimit,
 ) -> Result<Folded, QueryError> {
     let MergedRead {
-        rows,
-        mut lifetimes,
+        mut rows,
+        lifetimes,
         mut classes,
         timings: _,
     } = read;
+    attach_all(&mut rows, lifetimes, limit)?;
     let mut window = WindowRows::default();
     let mut buckets: BTreeMap<i64, GroupAcc> = BTreeMap::new();
-    for (mut fine, bucket_ix) in rows {
+    for (fine, bucket_ix) in rows {
         limit.check()?;
-        if let Some(bucket) = spec.bucket
+        if let Some(bucket) = grid
             && (bucket_ix < 0 || bucket_ix >= bucket.count as i64)
         {
             return Err(QueryError::InvalidBucket);
         }
-        attach(&mut fine.agg, bucket_ix, &mut lifetimes);
         let row_classes = take_classes(&fine.agg.key, bucket_ix, &mut classes);
-        if spec.bucket.is_some() {
+        if grid.is_some() {
             let cost = price(&fine.agg);
             buckets
                 .entry(bucket_ix)
@@ -753,6 +872,7 @@ struct GroupAcc {
     client_disconnect_total: i64,
     client_disconnect_pre_dispatch: i64,
     cancelled_total: i64,
+    not_sent_total: i64,
     fallback_served: i64,
     errors_by_class: BTreeMap<String, i64>,
     ttft_sum: i64,
@@ -765,13 +885,12 @@ struct GroupAcc {
     ctx_count: i64,
     gen_output_tokens: i64,
     gen_window_ms: i64,
-    cache_hit_num: i64,
-    cache_hit_den: i64,
+    cache_hit_base: i64,
     priced_usd: f64,
     any_priced: bool,
     /// Summed API-equivalent value of the subscription rows that resolved one.
-    /// Kept strictly apart from `priced_usd` so a notional dollar can never
-    /// reach the real-spend channel.
+    /// Kept strictly apart from `priced_usd`, so a managed login's dollar can
+    /// never reach `cost_usd`.
     equivalent_usd: f64,
     any_equivalent: bool,
     /// A subscription row named a dimension with no rate, so the summed
@@ -782,9 +901,44 @@ struct GroupAcc {
     /// (fine model, dimension) pairs that had no rate.
     missing_prices: BTreeSet<(String, String)>,
     cache_write_unknown_tokens: i64,
-    /// Requests per served fine model; `Some` only on a coarse group under
+    sources: BTreeMap<CredentialSource, SourceAcc>,
+    /// Sent requests per fine model; `Some` only on a coarse group under
     /// the alias grouping, so bucket and totals accumulators never carry it.
     requests_by_model: Option<BTreeMap<String, i64>>,
+}
+
+/// One credential source's requests and priced dollars.
+#[derive(Default)]
+struct SourceAcc {
+    requests: i64,
+    usd: f64,
+    any_priced: bool,
+}
+
+impl SourceAcc {
+    fn add(&mut self, requests: i64, dollars: Option<f64>) {
+        self.requests += requests;
+        if let Some(usd) = dollars {
+            self.usd += usd;
+            self.any_priced = true;
+        }
+    }
+
+    fn merge(&mut self, other: &Self) {
+        self.requests += other.requests;
+        self.usd += other.usd;
+        self.any_priced |= other.any_priced;
+    }
+
+    fn finish(self) -> SourceUsage {
+        SourceUsage {
+            requests: self.requests,
+            estimated_cost_usd: self
+                .any_priced
+                .then_some(self.usd)
+                .filter(|usd| usd.is_finite()),
+        }
+    }
 }
 
 impl GroupAcc {
@@ -822,16 +976,19 @@ impl GroupAcc {
         self.client_disconnect_total += agg.client_disconnect_total;
         self.client_disconnect_pre_dispatch += agg.client_disconnect_pre_dispatch;
         self.cancelled_total += agg.cancelled_total;
+        self.not_sent_total += agg.not_sent_total;
         self.fallback_served += fine.fallback_served;
         if let Some(lifetimes) = &agg.cache_write_lifetimes {
             self.cache_write_unknown_tokens = self
                 .cache_write_unknown_tokens
                 .saturating_add(lifetimes.unknown_tokens);
         }
+        let sent = agg.requests - agg.not_sent_total;
         if let Some(by_model) = &mut self.requests_by_model
             && agg.key.provider.is_some()
+            && sent > 0
         {
-            *by_model.entry(GroupDim::Model.label(&agg.key)).or_default() += agg.requests;
+            *by_model.entry(GroupDim::Model.label(&agg.key)).or_default() += sent;
         }
         add_classes(&mut self.errors_by_class, classes);
         self.ttft_sum += fine.ttft_sum;
@@ -844,11 +1001,12 @@ impl GroupAcc {
         self.ctx_count += fine.ctx_count;
         self.gen_output_tokens += agg.gen_output_tokens;
         self.gen_window_ms += agg.gen_window_ms;
-        // The CLI footer's rule: a fine row counts toward the hit share only
-        // when it reports cache reads, and then with its whole prompt.
-        if agg.cache_read_present > 0 {
-            self.cache_hit_num += agg.cache_read_billed;
-            self.cache_hit_den += agg.input_tokens + agg.cache_read_billed + agg.cache_write_tokens;
+        self.cache_hit_base += fine.cache_hit_base;
+        if let Some(source) = agg.key.source {
+            self.sources
+                .entry(source)
+                .or_default()
+                .add(agg.requests, cost.dollars());
         }
         match cost {
             RowCost::Subscription(equivalent, missing) => {
@@ -880,10 +1038,11 @@ impl GroupAcc {
                 self.any_unpriced = true;
                 self.add_missing(&agg.key, missing);
             }
-            RowCost::Unpriced(missing) => {
+            RowCost::Unpriced(missing) | RowCost::Estimated(_, missing) => {
                 self.any_unpriced = true;
                 self.add_missing(&agg.key, missing);
             }
+            RowCost::NoUsage => {}
         }
     }
 
@@ -921,6 +1080,7 @@ impl GroupAcc {
         self.client_disconnect_total += other.client_disconnect_total;
         self.client_disconnect_pre_dispatch += other.client_disconnect_pre_dispatch;
         self.cancelled_total += other.cancelled_total;
+        self.not_sent_total += other.not_sent_total;
         self.fallback_served += other.fallback_served;
         add_classes(&mut self.errors_by_class, &other.errors_by_class);
         self.ttft_sum += other.ttft_sum;
@@ -933,8 +1093,7 @@ impl GroupAcc {
         self.ctx_count += other.ctx_count;
         self.gen_output_tokens += other.gen_output_tokens;
         self.gen_window_ms += other.gen_window_ms;
-        self.cache_hit_num += other.cache_hit_num;
-        self.cache_hit_den += other.cache_hit_den;
+        self.cache_hit_base += other.cache_hit_base;
         self.priced_usd += other.priced_usd;
         self.any_priced |= other.any_priced;
         self.equivalent_usd += other.equivalent_usd;
@@ -947,6 +1106,9 @@ impl GroupAcc {
         self.cache_write_unknown_tokens = self
             .cache_write_unknown_tokens
             .saturating_add(other.cache_write_unknown_tokens);
+        for (source, share) in &other.sources {
+            self.sources.entry(*source).or_default().merge(share);
+        }
     }
 
     /// Resolve the derived metrics and the cost tri-state, with the set's
@@ -977,6 +1139,7 @@ impl GroupAcc {
             client_disconnect_total: self.client_disconnect_total,
             client_disconnect_pre_dispatch: self.client_disconnect_pre_dispatch,
             cancelled_total: self.cancelled_total,
+            not_sent_total: self.not_sent_total,
             fallback_served: self.fallback_served,
             errors_by_class: self.errors_by_class,
             ttft_avg_ms: mean_i64(self.ttft_sum, self.ttft_count),
@@ -984,7 +1147,7 @@ impl GroupAcc {
             ttft_p50_ms: ranks.ttft_p50_ms,
             ttft_p90_ms: ranks.ttft_p90_ms,
             ttft_p99_ms: ranks.ttft_p99_ms,
-            latency_avg_ms: mean_i64(self.latency_sum, self.requests),
+            latency_avg_ms: mean_i64(self.latency_sum, self.requests - self.not_sent_total),
             latency_max_ms: self.latency_max,
             latency_p50_ms: ranks.latency_p50_ms,
             latency_p90_ms: ranks.latency_p90_ms,
@@ -992,7 +1155,7 @@ impl GroupAcc {
             throughput_tok_s: ratio(self.gen_output_tokens as f64 * 1000.0, self.gen_window_ms),
             ctx_avg: mean_i64(self.ctx_sum, self.ctx_count),
             ctx_peak: self.ctx_max,
-            cache_hit_pct: ratio(self.cache_hit_num as f64 * 100.0, self.cache_hit_den),
+            cache_hit_pct: ratio(self.cache_read_billed as f64 * 100.0, self.cache_hit_base),
             cost_usd,
             equivalent_cost_usd,
             equivalent_status,
@@ -1000,6 +1163,11 @@ impl GroupAcc {
             missing_price_dimensions,
             missing_prices,
             cache_write_unknown_tokens: self.cache_write_unknown_tokens,
+            credential_sources: self
+                .sources
+                .into_iter()
+                .map(|(source, share)| (source, share.finish()))
+                .collect(),
         }
     }
 

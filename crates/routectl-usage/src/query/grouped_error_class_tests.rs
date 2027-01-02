@@ -4,15 +4,22 @@
 // scope. All imports come from the host file -- do not add `use` lines here.
 
 /// Error rows over two aliases, two providers and three buckets of 1000 ms,
-/// plus a success, a client hangup and a cancellation that each carry a class
-/// a breakdown must not count.
+/// plus a success, and a client hangup, a cancellation and a request never sent
+/// that each carry a class a breakdown must not count.
 fn seed_error_classes(db: &UsageDb) {
     let rows = [
         ("e1", 100, "al", "pa", "upstream_error", Some("http-5xx")),
         ("e2", 1500, "al", "pa", "upstream_error", None),
         ("ok", 1600, "al", "pa", "ok", None),
         ("e3", 200, "bl", "pb", "upstream_error", Some("timeout")),
-        ("e4", 2500, "bl", "pa", "gate_blocked", Some("future-token")),
+        (
+            "e4",
+            2500,
+            "bl",
+            "pa",
+            "upstream_error",
+            Some("future-token"),
+        ),
         (
             "e5",
             2600,
@@ -23,6 +30,7 @@ fn seed_error_classes(db: &UsageDb) {
         ),
         ("cd", 300, "al", "pa", "client_disconnect", Some("timeout")),
         ("cx", 400, "bl", "pb", "cancelled", Some("timeout")),
+        ("ns", 1700, "al", "pa", "gate_blocked", Some("timeout")),
     ];
     for (request_id, ts_start, alias, provider, outcome, resolved_class) in rows {
         insert(
@@ -259,6 +267,7 @@ fn an_expired_deadline_interrupts_the_error_class_read() {
         alias_filter: None,
         provider_filter: None,
         model_filter: None,
+        grain: Grain::Base,
         watermark: i64::MAX,
         anchor_ms: 0,
     };

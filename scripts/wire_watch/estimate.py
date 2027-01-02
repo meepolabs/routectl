@@ -3,7 +3,7 @@ an estimate of use.
 
 Stdlib only. Nothing here starts a cell or writes a file. render() takes
 the ledger run.py's plan() built, and optionally an earlier run's ledger
-(--estimate-from, schema 1 or 2), and returns plain text for an operator
+(--estimate-from, schema 1, 2 or 3), and returns plain text for an operator
 to read before a run starts.
 
 Before the cell counts it prints what the run would record: the image,

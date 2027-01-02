@@ -13,6 +13,7 @@
 //! half-open release paths never touch the map. Nothing takes the map while
 //! holding a slot.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Instant;
@@ -22,10 +23,12 @@ use routectl_core::{EligibilityReason, Error, UpstreamReason, sanitize_for_log};
 use super::Router;
 use super::runtime_gate::ProbeSlotGuard;
 use crate::config::Config;
+use crate::pool_build::KnownPoolMembers;
 use crate::runtime_state::{
     AccountCredential, AccountReset, MarkOutcome, RefreshSettlement, SuccessSettlement, Unusable,
     UnusableCause,
 };
+use crate::seat_pool::is_login_account;
 
 /// Every credential account's park and generation, keyed by
 /// [`crate::seat_pool::credential_account`]. Shared whole across a hot-reload,
@@ -73,23 +76,25 @@ fn run_within_success_settle_hook() {
     }
 }
 
-/// The refusal a credential-parked account answers with, its wait read against
-/// `now`, the admission's own instant. A park that has already lapsed refuses
-/// only because its single re-test is in flight, whose outcome decides the
-/// recovery, so its wait is unknown.
-pub(super) fn parked_seat_error(until: Instant, now: Instant) -> Error {
+/// The refusal the credential-parked `account` answers with, its wait read
+/// against `now`, the admission's own instant. A park that has already lapsed
+/// refuses only because its single re-test is in flight, whose outcome
+/// decides the recovery, so its wait is unknown.
+pub(super) fn parked_seat_error(account: Option<&str>, until: Instant, now: Instant) -> Error {
     Error::LocallyUnavailable {
         reason: EligibilityReason::AccountParked,
         retry_after: (until > now).then(|| until.saturating_duration_since(now)),
+        stored_login: is_login_account(account),
     }
 }
 
-/// The refusal an account with an unusable credential answers with. No wait
-/// is known: only a credential change readmits the account.
-pub(super) const fn unusable_seat_error() -> Error {
+/// The refusal `account` answers with while its credential is unusable. No
+/// wait is known: only a credential change readmits the account.
+pub(super) fn unusable_seat_error(account: Option<&str>) -> Error {
     Error::LocallyUnavailable {
         reason: EligibilityReason::CredentialUnusable,
         retry_after: None,
+        stored_login: is_login_account(account),
     }
 }
 
@@ -97,8 +102,13 @@ pub(super) const fn unusable_seat_error() -> Error {
 /// account record says, so it answers the unusable refusal, logged here and
 /// returned for the walk to fold like any other gate refusal.
 #[must_use]
-pub(super) fn refuse_placeholder_seat(provider: &str, model: &str, message: &'static str) -> Error {
-    let refusal = unusable_seat_error();
+pub(super) fn refuse_placeholder_seat(
+    provider: &str,
+    model: &str,
+    account: Option<&str>,
+    message: &'static str,
+) -> Error {
+    let refusal = unusable_seat_error(account);
     log_gate_refusal(
         provider,
         model,
@@ -114,7 +124,8 @@ pub(super) fn refuse_placeholder_seat(provider: &str, model: &str, message: &'st
 /// refusals the reason and the wait fold independently: the reason with the
 /// higher [`EligibilityReason::priority`] names the refusal, and the wait is
 /// the earliest known one, so a refusal with an unknown wait never erases a
-/// known one.
+/// known one. The fold is about a stored login when a refusal with the kept
+/// reason is.
 pub(super) fn merge_gate_refusal(last_err: &mut Option<Error>, refusal: Error) {
     match (last_err.as_ref(), refusal) {
         (None, refusal) => *last_err = Some(refusal),
@@ -122,16 +133,18 @@ pub(super) fn merge_gate_refusal(last_err: &mut Option<Error>, refusal: Error) {
             Some(Error::LocallyUnavailable {
                 reason: held_reason,
                 retry_after: held_wait,
+                stored_login: held_login,
             }),
             Error::LocallyUnavailable {
                 reason,
                 retry_after,
+                stored_login,
             },
         ) => {
-            let reason = if reason.priority() > held_reason.priority() {
-                reason
-            } else {
-                *held_reason
+            let (reason, stored_login) = match reason.priority().cmp(&held_reason.priority()) {
+                Ordering::Greater => (reason, stored_login),
+                Ordering::Equal => (reason, *held_login || stored_login),
+                Ordering::Less => (*held_reason, *held_login),
             };
             let retry_after = match (*held_wait, retry_after) {
                 (Some(held), Some(new)) => Some(held.min(new)),
@@ -140,6 +153,7 @@ pub(super) fn merge_gate_refusal(last_err: &mut Option<Error>, refusal: Error) {
             *last_err = Some(Error::LocallyUnavailable {
                 reason,
                 retry_after,
+                stored_login,
             });
         }
         _ => {}
@@ -179,7 +193,7 @@ pub(super) fn log_gate_refusal(
 /// entry is not identical in both. Entries are compared serialized, whole,
 /// so no field can be missed; an entry that fails to serialize counts as
 /// changed.
-fn changed_provider_entries<'a>(
+pub(super) fn changed_provider_entries<'a>(
     previous: &'a Config,
     next: &'a Config,
 ) -> impl Iterator<Item = &'a str> {
@@ -280,8 +294,8 @@ impl Router {
     /// with the same cause keeps the original `since` and reports
     /// [`MarkOutcome::Unchanged`]; a new or different cause reports
     /// [`MarkOutcome::Transitioned`]. The account then refuses every
-    /// admission until a reload resets it or a successful refresh clears an
-    /// expired mark.
+    /// admission until a reload resets it, or, for an expired mark, a
+    /// successful refresh or a check that finds the token valid clears it.
     ///
     /// A transition logs one `seat_unusable` WARN; an unchanged or stale mark
     /// logs nothing, so repeated evidence for the same cause stays quiet.
@@ -338,6 +352,25 @@ impl Router {
             self.log_seat_recovered(account, UnusableCause::Expired);
         }
         settlement
+    }
+
+    /// Settle a check that found `account`'s stored token valid: while the
+    /// `generation` acquired before the check is current, an expired mark is
+    /// cleared, with one `seat_recovered` INFO. Any other mark, a park and
+    /// the generation itself stay as they are. A placeholder keeps its mark:
+    /// it has no provider, so only a rebuild can readmit it.
+    pub fn credential_valid_in_generation(&self, account: &str, generation: u64) {
+        if self.is_placeholder_account(account) {
+            return;
+        }
+        let cleared = self
+            .credential_accounts
+            .lock()
+            .get_mut(account)
+            .is_some_and(|record| record.clear_expired_in_generation(generation));
+        if cleared {
+            self.log_seat_recovered(account, UnusableCause::Expired);
+        }
     }
 
     /// The credential account of the dispatch target keyed by `state_key`,
@@ -547,10 +580,75 @@ impl Router {
             .collect()
     }
 
+    /// Record `ready`, every placeholder account whose stored token can serve
+    /// at this credentials reload, and return whether one of them could not at
+    /// the reload before. An account left out may ask again later. One marked
+    /// `revoked` is left out whatever time its token has left.
+    #[must_use]
+    pub fn note_ready_placeholders(&self, mut ready: BTreeSet<String>) -> bool {
+        ready.retain(|account| {
+            let mark = self
+                .account_record(Some(account))
+                .and_then(|r| r.unusable());
+            mark.is_none_or(|mark| mark.cause != UnusableCause::Revoked)
+        });
+        let mut noted = self.ready_placeholder_accounts.lock();
+        let has_new = !ready.is_subset(&noted);
+        *noted = ready;
+        has_new
+    }
+
+    /// Carry [`Self::note_ready_placeholders`]' record across a rebuild a
+    /// credentials reload asked for: a login that stays a placeholder with a
+    /// usable token would otherwise ask again at every reload. A config
+    /// reload does not carry it.
+    pub fn carry_over_ready_placeholders_from(&mut self, previous: &Self) {
+        let noted = previous.ready_placeholder_accounts.lock().clone();
+        *self.ready_placeholder_accounts.get_mut() = noted;
+    }
+
+    /// Every pool member a rebuild takes over unprobed: those of the accounts
+    /// in `stored`, but for the logins [`Self::note_ready_placeholders`]
+    /// recorded, whose probe makes no token call. The caller leaves out of
+    /// `stored` every account without a stored record, whose probe makes none
+    /// either and which this Router can hold as built when the rebuild for its
+    /// logout failed, and every account whose record the rebuild must read.
+    #[must_use]
+    pub fn known_pool_members(&self, stored: &BTreeSet<String>) -> KnownPoolMembers {
+        let ready = self.ready_placeholder_accounts.lock();
+        let mut known = KnownPoolMembers::new();
+        for report in &self.pool_reports {
+            let model = report
+                .models
+                .iter()
+                .find_map(|m| self.resolved_models.get(m));
+            for seat in model.and_then(|m| m.seats.as_deref()).unwrap_or_default() {
+                let placeholder = report
+                    .placeholders
+                    .iter()
+                    .find(|placeholder| placeholder.member == seat.provider_name);
+                let is_ready =
+                    placeholder.is_some() && seat.account().is_some_and(|a| ready.contains(a));
+                let is_stored = seat.account().is_some_and(|a| stored.contains(a));
+                if is_ready || !is_stored {
+                    continue;
+                }
+                let key = (report.pool.clone(), seat.provider_name.clone());
+                known.insert(key, placeholder.map(|placeholder| placeholder.cause));
+            }
+        }
+        known
+    }
+
+    /// Record the members this Router's build took over unprobed.
+    pub fn install_known_pool_members(&mut self, known: Option<Arc<KnownPoolMembers>>) {
+        self.known_pool_members = known;
+    }
+
     /// Reset every account the outgoing Router held as a placeholder seat
-    /// that this Router builds a target on and holds no placeholder on, while
-    /// its record still holds the mark recorded at carry-over. Called at a
-    /// reload's commit point ([`Self::commit_carried_state`]). An account no
+    /// that this Router builds a target on and holds no placeholder on, unless
+    /// the build could not use its login, while its record still holds the
+    /// mark recorded at carry-over. Called at a reload's commit point ([`Self::commit_carried_state`]). An account no
     /// target of this Router uses is not reset, and neither is one marked
     /// again since the carry-over: that is newer evidence than the build. The
     /// carried accounts are taken on the first call, so a second resets
@@ -560,7 +658,13 @@ impl Router {
         let readmitted: Vec<CarriedPlaceholder> = carried
             .into_iter()
             .filter(|carried| {
-                !self.is_placeholder_account(&carried.account)
+                let may_reset = self.known_pool_members.is_none()
+                    || carried
+                        .unusable
+                        .is_some_and(|mark| mark.cause != UnusableCause::Revoked);
+                may_reset
+                    && !self.is_placeholder_account(&carried.account)
+                    && !self.is_login_read_unusable(&carried.account)
                     && self.has_built_target_on_account(&carried.account)
             })
             .collect();

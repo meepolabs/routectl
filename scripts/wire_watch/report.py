@@ -12,7 +12,8 @@ landed fixture legs) -- gives every cell exactly one final outcome
                   limit (run.json cell_timeout_s), image, harness
                   pins (with their as_of) and the compiled-vs-harness
                   client lines the run recorded (harness_summary), and
-                  the baseline by stamp and commit; then what changed
+                  the baseline by stamp and commit, and what an older
+                  run.json of either cannot say (left_out); then what changed
                   against the baseline and one row per new finding
                   (compare, rendered by decide_md); the per-lane
                   verdict; per lane, how many PASS or FINDING cells had
@@ -22,6 +23,10 @@ landed fixture legs) -- gives every cell exactly one final outcome
                   versions, commit and date (lane_verdict); the
                   standing findings; the findings set apart
                   (set_apart: kept in the cell's outcome, never new);
+                  the findings kept from stopped or refused sessions
+                  (classify uncounted: shown, never coverage or new);
+                  the failed attempts and who answered, why routectl refused
+                  a reply, and the counts that decide nothing (traffic_md);
                   the per-lane model sources table and "models refreshed:
                   N of M lanes" (sources_summary); the use per lane
                   (lane_use; paid lanes from the root's paid_lanes.tsv
@@ -33,7 +38,7 @@ landed fixture legs) -- gives every cell exactly one final outcome
                   ids differ from the planned matrix (`partial`, also
                   true when the matrix does not expand) and the sha256 of
                   the run.json copy; then each cell's outcome, reason,
-                  driver exit, findings and markers
+                  driver exit, findings, markers and learned verdicts
   run.json        the exact bytes read from <report-dir>/run.json, read
                   once: the ledger, the copy and the header digest all
                   come from those bytes. A run.json that cannot be
@@ -51,7 +56,7 @@ document has one canonical shape. cells.jsonl values are the raw
 strings, JSON-escaped; a reader that renders them as Markdown must pass
 them through mdtext.esc itself.
 
-Only a schema 2 run.json with an identity, an image and a cell_timeout_s
+Only a schema 2 or 3 run.json with an identity, an image and a cell_timeout_s
 is rendered: a schema 1 file, or one whose identity, image or
 cell_timeout_s is null, is refused like an
 unreadable one, and so is one that is not ASCII (the ledger writer
@@ -61,22 +66,29 @@ against disk. The compiled-vs-harness gap is shown, never part of the
 status. The run is COMPLETE only when run.json, cells.tsv and
 paid_lanes.tsv load, run.json was expanded from the cells.tsv and
 models.tsv on disk, the planned matrix expands (lane_verdict.denominator
-over the on-disk cells.tsv, models.tsv, lane configs and cases), run.json
+over the on-disk cells.tsv, models.tsv, lane configs and cases), every
+planned cell the run's --only globs did not leave out has a record in
+run.json (left_out; each one without is named, except under a table that
+changed, which is the one reason then, and in a run.json from before the
+globs were recorded), run.json
 records no run_stop (shown as the reason), and no cell is INCOMPLETE,
 TIMEOUT, CAP_REACHED, INTERRUPTED or non-terminal. FAILED and NOT_RUN
-cells (NOT_RUN(token-budget) included) do not make a run incomplete; they
-leave their row uncovered in the lane verdict, which is never run health:
-a COMPLETE run can hold a not-tested lane. When the planned matrix does
-not expand the verdict section says so and shows no lane.
+cells (NOT_RUN(token-budget) included) do not make a run incomplete, and
+neither does a FINDING whose driver failed, whose wire check did not finish,
+whose reply was cut off or in which no request was answered; they leave
+their row uncovered in the lane verdict (classify.covers), which is never run
+health: the run's status says whether Wire Watch itself worked, and a COMPLETE
+run can hold a not-tested lane. When the planned matrix does not expand the
+verdict section says so and shows no lane.
 
 --baseline names a kept report dir (a published dir plus the triage
 step's triage.md) and is loaded by baseline.load before anything is
 classified or staged; a refused one exits 2 naming its token and nothing
 is published. An accepted one is compared cell by cell
-(compare.diff_inputs, compare.compare_cells): a FINDING row is new unless
-every key it carries is standing or set apart, and the lane verdict and
-harness x lane rows both ask that one predicate. Without --baseline every finding is
-new. No block or pass is computed.
+(compare.diff_inputs, compare.compare_cells), and the lane verdict and
+harness x lane rows both count each cell's new, standing and set-apart
+findings from that one comparison. Without --baseline every finding that is not
+set apart is new. No block or pass is computed.
 
 Every driver a cells.tsv row or a run.json entry names must belong to a
 harness family (lane_verdict.family); one that does not is refused with
@@ -84,8 +96,9 @@ exit 2 and nothing is published, so no harness drops out of the table.
 
 The report is staged under a temp name and checked with
 scripts/scrub-fixture.sh --check, together with a scratch copy of every
-container-sourced string it shows in raw form (escaping can split a
-key-shaped string past the check's patterns); the scratch copy is removed
+container-sourced string it shows, and of the text a refused run.json is
+refused with, in raw form (escaping can split a key-shaped string past the
+check's patterns); the scratch copy is removed
 and only a clean check renames the report into place, so a reader never
 sees a half-made report or one carrying a key-shaped string.
 
@@ -95,6 +108,10 @@ Usage
     key (refusal.py); without it a Bedrock 403 is NOT_RUN(model-access).
     A --key-dir the key reader would refuse (matrix.key_dir_problem) is a
     usage error.
+
+A refused input is logged by a fixed word (a reason token or an error class).
+A driver with no harness family is logged by its name, a refused --key-dir
+with its reason.
 
 Exit: 0 COMPLETE, 1 INCOMPLETE (report published), 2 usage, a driver
 with no harness family, a refused baseline or runs that cannot be
@@ -114,7 +131,7 @@ import tempfile
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
+from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -127,6 +144,7 @@ import decide_md  # noqa: E402
 import harness_summary  # noqa: E402
 import lane_use  # noqa: E402
 import lane_verdict  # noqa: E402
+import left_out  # noqa: E402
 import ledger  # noqa: E402
 import matrix  # noqa: E402
 import mdtext  # noqa: E402
@@ -134,9 +152,10 @@ import paid_lanes  # noqa: E402
 import refusal  # noqa: E402
 import set_apart  # noqa: E402
 import sources_summary  # noqa: E402
+import traffic_md  # noqa: E402
 from classify import CellResult, Context  # noqa: E402
 from lane_use import LaneUse  # noqa: E402
-from lane_verdict import Verdicts  # noqa: E402
+from lane_verdict import FindingCounts, Verdicts  # noqa: E402
 from ledger import CellSpec, Outcome, RunIdentity, RunInputs, RunLedger  # noqa: E402
 from paid_lanes import PaidLane  # noqa: E402
 from mdtext import Md, cat, esc, join, lit, num  # noqa: E402
@@ -173,12 +192,15 @@ class Run:
     planned: Optional[Tuple[CellSpec, ...]] = None
     # The run.json bytes as read, ASCII-decoded; None when unreadable.
     run_json: Optional[str] = None
+    # Refusal texts shown among `problems` that can quote the refused file,
+    # unescaped.
+    quoted: Tuple[str, ...] = ()
 
 
 # --- inputs ----------------------------------------------------------------
 
 def _unrenderable(led: RunLedger) -> Optional[Md]:
-    if led.schema_version != 2:
+    if led.schema_version < 2:
         return cat(lit("`run.json` refused: schema "), num(led.schema_version),
                    lit(" records no identity (commit, binary sha256)"))
     if led.identity is None:
@@ -199,13 +221,14 @@ def _read_run_json(run_dir: str, problems: List[Md]) -> Optional[str]:
         return None
 
 
-def _load_ledger(text: Optional[str], problems: List[Md]) -> Optional[RunLedger]:
+def _load_ledger(text: Optional[str], problems: List[Md], quoted: List[str]) -> Optional[RunLedger]:
     if text is None:
         return None
     try:
         led = ledger.RunLedger.from_json(text)
     except ledger.LedgerError as exc:
         problems.append(cat(lit("`run.json` refused: "), esc(str(exc))))
+        quoted.append(str(exc))
         return None
     refused = _unrenderable(led)
     if refused is not None:
@@ -237,9 +260,11 @@ def _digest_drift(path: str, recorded: str, name: str) -> Optional[Md]:
 
 def load_run(run_dir: str, paths: matrix.Paths) -> Run:
     problems: List[Md] = []
+    quoted: List[str] = []
     rows: Tuple[matrix.CellRow, ...] = ()
+    drifts: List[Md] = []
     run_json = _read_run_json(run_dir, problems)
-    led = _load_ledger(run_json, problems)
+    led = _load_ledger(run_json, problems, quoted)
     try:
         rows = matrix.load_rows(paths)
     except matrix.MatrixError as exc:
@@ -253,10 +278,14 @@ def load_run(run_dir: str, paths: matrix.Paths) -> Run:
         for path, recorded, name in checks:
             drift = _digest_drift(path, recorded, name)
             if drift is not None:
-                problems.append(drift)
+                drifts.append(drift)
+    problems += drifts
     paid = _load_paid(paths, problems)
     planned = _load_planned(paths, rows, problems)
-    return Run(led=led, rows=rows, problems=tuple(problems), paid=paid, planned=planned, run_json=run_json)
+    if led is not None and planned is not None and not drifts:
+        problems += left_out.missing_reasons(led, planned)
+    return Run(led=led, rows=rows, problems=tuple(problems), paid=paid, planned=planned, run_json=run_json,
+               quoted=tuple(quoted))
 
 
 def _load_planned(paths: matrix.Paths, rows: Tuple[matrix.CellRow, ...],
@@ -311,14 +340,14 @@ def run_problems(run: Run, results: Sequence[CellResult]) -> List[Md]:
 def lane_verdicts(run: Run, results: Sequence[CellResult], cmp: Comparison) -> Optional[Verdicts]:
     if run.planned is None:
         return None
-    return lane_verdict.verdicts(run.planned, results, cmp.has_new_key)
+    return lane_verdict.verdicts(run.planned, results, cmp.counts)
 
 
 def harness_rows(run: Run, results: Sequence[CellResult],
                  cmp: Comparison) -> Optional[Tuple[lane_verdict.HarnessLaneRow, ...]]:
     if run.planned is None:
         return None
-    return lane_verdict.harness_lane_rows(run.planned, results, cmp.has_new_key)
+    return lane_verdict.harness_lane_rows(run.planned, results, cmp.counts)
 
 
 def check_drivers(run: Run) -> None:
@@ -336,12 +365,11 @@ class Comparison:
     baseline: Optional[baseline_mod.Baseline]
     inputs: Optional[compare.InputsDiff]
     cells: compare.CellsDiff
-    # Cells whose every key is standing or set apart; a FINDING with no
-    # key at all reads new.
-    no_new_key: FrozenSet[str]
+    # Per cell id, for the cells with a finding.
+    findings: Mapping[str, FindingCounts]
 
-    def has_new_key(self, result: CellResult) -> bool:
-        return result.entry.spec.id not in self.no_new_key
+    def counts(self, result: CellResult) -> FindingCounts:
+        return self.findings.get(result.entry.spec.id, FindingCounts())
 
 
 def load_baseline(run: Run, directory: str) -> baseline_mod.Baseline:
@@ -361,19 +389,9 @@ def compare_run(led: Optional[RunLedger], kept: Optional[baseline_mod.Baseline],
         cells = compare.compare_cells(current, None, frozenset(), apart)
     else:
         cells = compare.compare_cells(current, kept.records, inputs.baseline_less, apart)
-    no_new_key = frozenset(k.cell for k in cells.cells if (k.standing or k.apart) and not k.new)
-    return Comparison(None if inputs is None else kept, inputs, cells, no_new_key)
-
-
-def set_apart_rule(paths: matrix.Paths) -> compare.Apart:
-    """The findings the report shows apart (set_apart), with the tool-sort
-    lanes read from the checkout's cells.tsv and lane configs; none when
-    cells.tsv does not load (that problem is already listed)."""
-    try:
-        lanes = matrix.tool_sort_lanes(paths)
-    except (matrix.MatrixError, OSError, UnicodeDecodeError):
-        lanes = frozenset()
-    return set_apart.classifier(lanes)
+    findings = {k.cell: FindingCounts(new=len(k.new), standing=len(k.standing), apart_unheld=len(k.apart_unheld))
+                for k in cells.cells}
+    return Comparison(None if inputs is None else kept, inputs, cells, findings)
 
 
 # --- report.md -------------------------------------------------------------
@@ -424,12 +442,24 @@ def _recorded_inputs(inputs: Optional[RunInputs]) -> List[Md]:
     return lines + [lit("")]
 
 
+BASELINE_V1_LINE = ("The baseline does not record whether a wire check ended incomplete, so whether it covered a "
+                    "FINDING cell with driver exit 0 is not known")
+BASELINE_EARLIER_LINE = ("The baseline did not record request errors, requests never sent to a provider, a session in "
+                         "which no request was answered, a wire check beside a finding that stopped at its size "
+                         "limit, or which verdict was learned; a finding of these kinds that it could not hold is "
+                         "marked so, never as a regression")
+
+
 def _baseline_line(kept: Optional[baseline_mod.Baseline]) -> List[Md]:
-    """Named by stamp and commit, never by path."""
+    """Named by stamp and commit, never by path, with what its schema lacks."""
     if kept is None:
-        return [lit("Baseline: none (every finding is new)"), lit("")]
-    return [cat(lit("Baseline: " + REPORT_PREFIX), esc(kept.stamp), lit(" (commit "), esc(kept.commit), lit(")")),
-            lit("")]
+        return [lit("Baseline: none (every finding not set apart is new)"), lit("")]
+    lines = [cat(lit("Baseline: " + REPORT_PREFIX), esc(kept.stamp), lit(" (commit "), esc(kept.commit), lit(")"))]
+    if kept.header.schema == cells_record.SCHEMA_V1:
+        lines.append(lit(BASELINE_V1_LINE))
+    if kept.header.schema != cells_record.SCHEMA:
+        lines.append(lit(BASELINE_EARLIER_LINE))
+    return lines + [lit("")]
 
 
 def _header(complete: bool, why: Sequence[Md], generated: str, led: Optional[RunLedger],
@@ -437,7 +467,7 @@ def _header(complete: bool, why: Sequence[Md], generated: str, led: Optional[Run
     lines = [lit("# Wire watch report"), lit(""), cat(lit("Generated: "), lit(generated)), lit("")]
     if led is not None:
         lines += _identity(led.identity) + _cell_timeout(led.cell_timeout_s) + _recorded_inputs(led.inputs)
-    lines += _baseline_line(kept)
+    lines += _baseline_line(kept) + left_out.older_lines(led, None if kept is None else kept.ledger)
     lines.append(lit("Status: COMPLETE") if complete else lit("Status: INCOMPLETE"))
     lines.append(lit(""))
     lines += [cat(lit("- "), reason) for reason in why]
@@ -549,9 +579,17 @@ def _detail(result: CellResult) -> Md:
                          lit(" - "), esc(error.excerpt, EXCERPT_CAP)))
     if result.detail:
         parts.append(esc(result.detail))
+    parts += traffic_md.answered_anyway_detail(result)
+    parts += decide_md.requests_detail(result.requests, result.markers)
+    if result.outcome is Outcome.FINDING and not classify.completed(result.driver_rc):
+        exit_code = lit("no driver exit recorded") if result.driver_rc is None else cat(
+            lit("driver exit "), num(result.driver_rc))
+        parts.append(cat(exit_code, lit(", so the session did not complete and the cell is not covered")))
+    parts += decide_md.uncovered_detail(result.markers)
     if result.outcome is Outcome.FAILED and result.reason == "ingress":
         traced = join([esc(t) for t in result.ingress_kinds]) if result.ingress_kinds else lit("none")
         parts.append(cat(lit("traced ingress: "), traced))
+    parts += traffic_md.translated_detail(result)
     return join(parts, lit("; ")) if parts else lit("-")
 
 
@@ -579,11 +617,18 @@ def render(complete: bool, why: Sequence[Md], generated: str, run: Run, cmp: Com
                                             None if led is None else led.identity, generated)
     lines += decide_md.standing_findings_section(cmp.cells, results, inputs)
     lines += decide_md.set_apart_section(cmp.cells, results, inputs)
+    lines += decide_md.uncounted_section(results, inputs)
+    lines += traffic_md.failed_attempts_section(results) + traffic_md.refused_replies_section(results)
+    lines += traffic_md.counts_section(results)
     lines += sources_table(inputs)
     if led is not None:
         lines += use_table(lane_use.use_by_lane(led), led.token_budgets, run.paid)
     lines += _cells_table(results)
     return mdtext.lines_text(lines)
+
+
+def learned_texts(learned: Sequence[classify.LearnedVerdict]) -> List[str]:
+    return [text for v in learned for text in (v.capability, v.value or "", v.verdict) if text]
 
 
 def container_texts(results: Sequence[CellResult]) -> List[str]:
@@ -593,8 +638,14 @@ def container_texts(results: Sequence[CellResult]) -> List[str]:
     too closes that gap."""
     texts: List[str] = []
     for r in results:
-        texts += [r.reason or "", r.detail or "", *r.ingress_kinds]
-        texts += [f.path or "" for f in r.findings] + [f.lane for f in r.findings]
+        texts += [r.reason or "", r.detail or "", *r.ingress_kinds, *learned_texts(r.learned),
+                  *traffic_md.texts(r.traffic), *[x.reason or "" for x in r.refused_replies or ()]]
+        findings = r.findings
+        if r.uncounted is not None:
+            findings += r.uncounted.findings
+            texts += [r.uncounted.unreadable or "", r.uncounted.detail or "", *learned_texts(r.uncounted.learned),
+                      *traffic_md.texts(r.uncounted.traffic)]
+        texts += [f.path or "" for f in findings] + [f.lane for f in findings]
         if r.refused_by is not None:
             texts += [r.refused_by.provider_kind, r.refused_by.excerpt]
     return [t for t in texts if t]
@@ -725,10 +776,12 @@ def build(run_dir: str, paths: matrix.Paths, ctx: Context, generated: str,
     kept = None if baseline_dir is None else load_baseline(run, baseline_dir)
     results = classify_run(run.led, run_dir, ctx) if run.led is not None else ()
     why = run_problems(run, results)
-    cmp = compare_run(run.led, kept, results, set_apart_rule(paths))
+    cmp = compare_run(run.led, kept, results, set_apart.classifier)
     text = render(not why, why, generated, run, cmp, results)
     files = published_files(run, not why, results, text)
-    raw = container_texts(results) + recorded_texts(run.led) + recorded_texts(None if kept is None else kept.ledger)
+    raw = container_texts(results) + recorded_texts(run.led) + list(run.quoted)
+    if kept is not None:
+        raw += recorded_texts(kept.ledger) + [t for r in kept.records for t in learned_texts(r.learned)]
     return Built(not why, files, tuple(raw), tuple(results))
 
 
@@ -759,8 +812,9 @@ def main(argv: Sequence[str]) -> int:
     except KeyDirRefused as refused:
         LOG.error("event=key-dir-refused detail=%s", refused.detail)
         return EXIT_USAGE
-    except (OSError, refusal.RefusalError, matrix.lane_configs.ParseError) as exc:
-        LOG.error("event=inputs-refused error=%s", exc)
+    except (OSError, UnicodeDecodeError, refusal.RefusalError, matrix.MatrixError,
+            matrix.lane_configs.ParseError) as exc:
+        LOG.error("event=inputs-refused error=%s", exc.__class__.__name__)
         return EXIT_USAGE
     now = datetime.now(timezone.utc)
     try:
@@ -770,10 +824,10 @@ def main(argv: Sequence[str]) -> int:
         LOG.error("event=unmapped-driver drivers=%s", ",".join(exc.drivers))
         return EXIT_USAGE
     except baseline_mod.BaselineRefused as refused:
-        LOG.error("event=baseline-refused reason=%s detail=%s", refused.token, refused.detail)
+        LOG.error("event=baseline-refused reason=%s", refused.token)
         return EXIT_USAGE
     except compare.CompareError as exc:
-        LOG.error("event=compare-refused error=%s", exc)
+        LOG.error("event=compare-refused reason=%s", exc.reason)
         return EXIT_USAGE
     except Unpublishable as exc:
         LOG.error("event=publish-refused error=%s", exc)

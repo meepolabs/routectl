@@ -64,6 +64,9 @@ pub enum UiCase {
     /// words. A third seat, logged out too, has a label with two spaces in
     /// a row.
     KeyUnusable,
+    /// A three-seat pool, two seats logged out: one on an entry that ends in
+    /// its login label, one on an entry that ends in another word.
+    NamedSeats,
     /// One seat whose usage poll has failed for 15 minutes.
     PollFailing,
     /// Three models on one passthrough entry, each its own upstream, all
@@ -79,13 +82,14 @@ pub enum UiCase {
 }
 
 impl UiCase {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Empty,
         Self::OneSeat,
         Self::FiveSeatPool,
         Self::PacedPool,
         Self::LoggedOut,
         Self::KeyUnusable,
+        Self::NamedSeats,
         Self::PollFailing,
         Self::PassthroughHop,
         Self::Dense,
@@ -100,6 +104,7 @@ impl UiCase {
             Self::PacedPool => "paced-pool",
             Self::LoggedOut => "logged-out",
             Self::KeyUnusable => "key-unusable",
+            Self::NamedSeats => "named-seats",
             Self::PollFailing => "poll-failing",
             Self::PassthroughHop => "passthrough-hop",
             Self::Dense => "dense",
@@ -214,6 +219,32 @@ impl UiCase {
                     ..layout
                 }
             }
+            Self::NamedSeats => Layout {
+                pool: Some("seats"),
+                seats: vec![
+                    SeatSpec {
+                        windows: vec![(FIVE_HOURS, 0.42, 1, false), (SEVEN_DAYS, 0.22, 1, false)],
+                        requests_hours_ago: vec![1, 2],
+                        ..SeatSpec::new("seat-a", "a")
+                    },
+                    SeatSpec {
+                        windows: vec![(FIVE_HOURS, 0.30, 1, false), (SEVEN_DAYS, 0.18, 1, false)],
+                        unusable_min: Some(40),
+                        requests_hours_ago: vec![2],
+                        ..SeatSpec::new("anthropic-laboratory", "laboratory")
+                    },
+                    SeatSpec {
+                        windows: vec![(FIVE_HOURS, 0.36, 1, false), (SEVEN_DAYS, 0.20, 1, false)],
+                        unusable_min: Some(40),
+                        requests_hours_ago: vec![2],
+                        ..SeatSpec::new("anthropic-lab-west", "plant")
+                    },
+                ],
+                keyed_entries: false,
+                unusable_keyed: None,
+                hop: false,
+                dense: false,
+            },
             Self::PollFailing => Layout {
                 pool: Some("main"),
                 seats: vec![SeatSpec {
@@ -674,6 +705,8 @@ impl CaseSource {
         super::query::fixture::seed_ledger(&db_path, &seeds, now_ms);
         if layout.dense {
             super::query::fixture::seed_rows(&db_path, &dense::ledger_rows(now_ms));
+            std::fs::write(db_path.with_file_name("prices.json"), dense::prices_json())
+                .expect("write the case price table");
         }
         Self {
             layout,
@@ -744,7 +777,6 @@ impl CaseSource {
         let report = dense::doctor_report(
             &self.config,
             &self.raw_config,
-            &self.db_path,
             self.layout
                 .seats
                 .iter()
@@ -757,7 +789,7 @@ impl CaseSource {
             dense::models_panel(&self.config, state, now_ms),
             super::config::fixture::config_panel_priced(
                 &self.config,
-                routectl_router::prices::shipped_table(),
+                Some(&dense::price_table()),
                 &self.listen_addr,
                 as_of.clone(),
             ),
@@ -926,6 +958,7 @@ impl CaseSource {
             })
             .collect();
         AccountSources {
+            refresh_failures: BTreeMap::new(),
             identities,
             readings: readings(state.readings.clone()),
             poll: Some(poll_snapshot(state.poll.clone())),
@@ -958,6 +991,8 @@ impl CaseSource {
             now_ms,
             pools: state.pools,
             targets: state.targets,
+            load_failures: Vec::new(),
+            request_limits: Vec::new(),
             identities,
             credentials: state.credentials,
             fixes,

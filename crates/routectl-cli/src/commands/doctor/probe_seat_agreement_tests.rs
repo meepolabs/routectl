@@ -16,7 +16,6 @@ use super::tests::ctx;
 use super::{Config, DoctorContext};
 use crate::commands::probe::fixture::{Seat, seed_seats};
 use crate::commands::probe::{PROBE_DEADLINE, login_hint_for, probe_finding, probe_stores_at};
-use crate::local_time::LocalZone;
 
 /// What a surface says about one entry's own seat.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -73,11 +72,11 @@ fn config_verdict(config: &[Finding]) -> Verdict {
 
 /// Doctor's seat answer for the entry: presence from the seat-pools section
 /// (the seat-key join), usability from the auth section's per-seat finding.
+/// Only a ref to an unknown login provider has no row there.
 fn seat_verdict(pools: &[Finding], auth: &[Finding], seat: &str) -> Verdict {
-    let row = pools
-        .iter()
-        .find(|f| f.name == ENTRY)
-        .unwrap_or_else(|| panic!("no seat-pools row for the entry: {pools:?}"));
+    let Some(row) = pools.iter().find(|f| f.name == ENTRY) else {
+        return Verdict::UnknownProvider;
+    };
     if row.detail.contains("store presence unknown") {
         return Verdict::StoreUnknown;
     }
@@ -116,8 +115,7 @@ struct Row {
     store: Store,
     /// What `provider probe` and doctor's config and probe sections say.
     expected: Verdict,
-    /// What doctor's seat-pools and auth sections say. They report the
-    /// seat's presence and know no provider ids.
+    /// What doctor's seat-pools and auth sections say.
     expected_seat: Verdict,
 }
 
@@ -187,7 +185,7 @@ const ROWS: &[Row] = &[
         seat: "made-up#work",
         store: Store::Seats(&[("anthropic#work", false, true)]),
         expected: Verdict::UnknownProvider,
-        expected_seat: Verdict::NotStored,
+        expected_seat: Verdict::UnknownProvider,
     },
     Row {
         name: "store unavailable: no config folder",
@@ -280,8 +278,7 @@ async fn verdicts_for(row: &Row, config_path: &Path, credentials: Option<&Path>)
     let probe = probe_stores_at(&config, credentials, PROBE_DEADLINE)
         .await
         .expect("the composite store opens");
-    let doctor: DoctorContext =
-        gather_context_at(config_path, &[], &LocalZone::utc(), credentials).await;
+    let doctor: DoctorContext = gather_context_at(config_path, &[], credentials).await;
     let (_, doctor_outcome) = doctor
         .probe_results
         .iter()

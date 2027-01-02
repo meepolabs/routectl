@@ -42,6 +42,19 @@ fn warn_log_text_drops_a_credential_the_error_body_bound_splits() {
     );
 }
 
+/// The WARN text of a body with a credential-named key is written anew, also
+/// when the key's value reads like a redacted one.
+#[test]
+fn warn_log_text_is_written_anew_with_a_credential_named_key() {
+    let body = r#"{"access_token":["TOKEN-SENTINEL"],"access_token":"<redacted len=7>"}"#;
+    let read = UpstreamErrorRead::from_parts(500, &HeaderMap::new(), body, false);
+
+    assert_eq!(
+        read.upstream_log_text(),
+        r#"{"access_token":"<redacted len=7>"}"#
+    );
+}
+
 #[cfg(feature = "gemini")]
 #[test]
 fn status_lift_reads_gemini_status_and_stringifies_code() {
@@ -213,7 +226,7 @@ mod success_body {
 
     #[test]
     fn over_cap_maps_to_502_with_the_fixed_message() {
-        let err = map_success_body("prov", 200, b"partial-json", true)
+        let err = map_success_body("prov", b"partial-json", true)
             .expect_err("a capped 2xx body must be an error");
 
         match err {
@@ -233,7 +246,7 @@ mod success_body {
 
     #[test]
     fn under_cap_parses_json() {
-        let value = map_success_body("prov", 200, br#"{"ok":true,"n":7}"#, false)
+        let value = map_success_body("prov", br#"{"ok":true,"n":7}"#, false)
             .expect("valid json must parse");
 
         assert_eq!(value["ok"], serde_json::json!(true));
@@ -241,13 +254,13 @@ mod success_body {
     }
 
     #[test]
-    fn under_cap_invalid_json_keeps_the_success_status() {
+    fn under_cap_invalid_json_is_a_response_normalization_error() {
         let err =
-            map_success_body("prov", 200, b"not json", false).expect_err("invalid json must error");
+            map_success_body("prov", b"not json", false).expect_err("invalid json must error");
 
         match err {
-            Error::Upstream { status, .. } => assert_eq!(status, 200),
-            other => panic!("expected Error::Upstream, got {other:?}"),
+            Error::NormalizeResponse(provider, _) => assert_eq!(provider, "prov"),
+            other => panic!("expected Error::NormalizeResponse, got {other:?}"),
         }
     }
 }

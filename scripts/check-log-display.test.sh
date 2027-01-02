@@ -205,6 +205,14 @@ assert_reject "the escaping formatter removed from the builder" \
 assert_reject "the escaping formatter swapped for DefaultFields" \
     "patch_file $S '.fmt_fields(EscapingFields)' '.fmt_fields(DefaultFields::new())'" \
     "differs from the pinned chain"
+assert_reject "a span setting passed to the builder that is not the pinned one" \
+    "patch_file $S '.with_span_events(span_events)' '.with_span_events(FmtSpan::FULL)'" \
+    "differs from the pinned chain"
+assert_reject "a different level for the span setting" \
+    "patch_file $S 'tracing::Level::DEBUG' 'tracing::Level::INFO'" "differs from the pinned chain"
+assert_reject "a statement between the span setting and the builder" \
+    "patch_file $S '    let configured' '    let span_events = FmtSpan::FULL;
+    let configured'" "differs from the pinned chain"
 assert_reject "an appended builder method that replaces event formatting" \
     "patch_file $S '        .with_writer(writer);' '        .with_writer(writer)
         .event_format(tracing_subscriber::fmt::format().json());'" "differs from the pinned chain"

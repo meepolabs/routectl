@@ -37,6 +37,9 @@
 //!   mint. The rejection a local hop returns is not attributable to the wire
 //!   format that hop was configured with: the configured kind answers "what
 //!   dialect did the operator write", not "what actually rejected this".
+//!   The dispatch path still repairs such a rejection for the request that
+//!   drew it, through a plan that asks for no admission here; the refusal
+//!   below is what keeps any other caller from minting.
 //!   Suppression therefore keys on the base URL, never on the kind and never
 //!   on "the base differs from the kind default" -- a remote mirror on a
 //!   custom base does reject with its own envelope and is not suppressed.
@@ -301,19 +304,31 @@ pub struct FieldVerdictRegistry {
     /// applied and before its value is recorded. See
     /// [`Self::set_value_record_pause_hook`].
     #[cfg(test)]
-    value_record_pause: ValueRecordPause,
+    value_record_pause: PauseHook,
+    /// Test-only hook fired inside a canary disproof, immediately before its
+    /// claim settles. See [`Self::set_canary_settle_pause_hook`].
+    #[cfg(test)]
+    canary_settle_pause: PauseHook,
+    /// Test-only hook fired by a status read, after the learned rows were read
+    /// and before the canary states and values are. See
+    /// [`Self::set_state_read_pause_hook`].
+    #[cfg(test)]
+    state_read_pause: PauseHook,
 }
 
-/// The one-shot hook a test parks between a commit's learned mutation and its
-/// value record. A newtype only so the registry can keep deriving `Debug`.
+/// One lifecycle of a verdict: its identity and the incarnation it was read at.
+pub type Lifecycle = (FieldVerdictKey, u64);
+
+/// A one-shot hook a test parks at a fixed point of a settlement. A newtype
+/// only so the registry can keep deriving `Debug`.
 #[cfg(test)]
 #[derive(Default)]
-struct ValueRecordPause(Mutex<Option<Box<dyn Fn() + Send + Sync>>>);
+struct PauseHook(Mutex<Option<Box<dyn Fn() + Send + Sync>>>);
 
 #[cfg(test)]
-impl std::fmt::Debug for ValueRecordPause {
+impl std::fmt::Debug for PauseHook {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("ValueRecordPause")
+        f.write_str("PauseHook")
     }
 }
 
@@ -327,7 +342,11 @@ impl FieldVerdictRegistry {
             canaries: Arc::new(FieldCanaryRegistry::new()),
             values: Arc::new(FieldValueStore::default()),
             #[cfg(test)]
-            value_record_pause: ValueRecordPause::default(),
+            value_record_pause: PauseHook::default(),
+            #[cfg(test)]
+            canary_settle_pause: PauseHook::default(),
+            #[cfg(test)]
+            state_read_pause: PauseHook::default(),
         }
     }
 
@@ -345,7 +364,11 @@ impl FieldVerdictRegistry {
             canaries: Arc::clone(&self.canaries),
             values: Arc::clone(&self.values),
             #[cfg(test)]
-            value_record_pause: ValueRecordPause::default(),
+            value_record_pause: PauseHook::default(),
+            #[cfg(test)]
+            canary_settle_pause: PauseHook::default(),
+            #[cfg(test)]
+            state_read_pause: PauseHook::default(),
         }
     }
 
@@ -372,6 +395,13 @@ impl FieldVerdictRegistry {
         &self.canaries
     }
 
+    /// Drop the canary state and the value kept for `key`, whose learned entry
+    /// is gone.
+    pub(crate) fn forget(&self, key: &FieldVerdictKey) {
+        self.canaries.reset(key);
+        self.values.forget(key);
+    }
+
     /// The value the verdict on `key` applies at `incarnation`, or `None` when
     /// none was recorded for that exact lifecycle. Pre-flight passes the
     /// incarnation its authorization rests on, so a value can only ever be
@@ -379,6 +409,19 @@ impl FieldVerdictRegistry {
     #[must_use]
     pub fn verdict_value(&self, key: &FieldVerdictKey, incarnation: u64) -> Option<VerdictValue> {
         self.values.value_at(key, incarnation)
+    }
+
+    /// The value held for `key` whatever incarnation recorded it.
+    #[cfg(test)]
+    pub(crate) fn values_held_for_tests(&self, key: &FieldVerdictKey) -> Option<VerdictValue> {
+        self.values.latest(key)
+    }
+
+    /// [`Self::verdict_value`] for each lifecycle, in order, from one read of
+    /// the stored values.
+    #[must_use]
+    pub fn verdict_values(&self, lifecycles: &[Option<Lifecycle>]) -> Vec<Option<VerdictValue>> {
+        self.values.values_at(lifecycles)
     }
 
     /// Record the value a warm rebuild restored for `key`'s resident verdict at
@@ -514,11 +557,7 @@ impl FieldVerdictRegistry {
         if snapshot.preflight_suspended {
             return None;
         }
-        if snapshot.incarnation != before.incarnation
-            || snapshot.confirmations < MINIMUM_CONFIRMATIONS
-        {
-            return None;
-        }
+        let confirmations = snapshot.confirmations_backing(before.incarnation)?;
         between_eligibility_reads();
         // Re-read under the same generation: the confirmation above is only
         // authorization if the verdict it backs is STILL the acting one. Compared
@@ -527,7 +566,7 @@ impl FieldVerdictRegistry {
         // the read must refuse rather than report the pre-read provenance.
         (acting_facts(()) == Some(before)).then_some(PreflightAuthorization {
             incarnation: before.incarnation,
-            confirmations: snapshot.confirmations,
+            confirmations,
             tier: before.tier,
             phase: before.phase,
             source: before.source,
@@ -586,6 +625,11 @@ impl FieldVerdictRegistry {
     /// vouches for nothing, so the identity's `modified_since_confirmation`
     /// tally must survive for a later disproof to charge to the alarm.
     ///
+    /// `None` too when learning was closed after the canary was admitted,
+    /// but that claim settles nothing, not even INCONCLUSIVE: it is released
+    /// as an unsettled claim, so its cadence, tally and last outcome stay as
+    /// they were and a later canary may claim the identity.
+    ///
     /// `None` also for a claim whose incarnation has been SUPERSEDED, and that
     /// check runs BEFORE the observation: observing refreshes the learned row's
     /// decay and increments its `observations`, so a straggler reaching it would
@@ -600,7 +644,7 @@ impl FieldVerdictRegistry {
         &self,
         key: &FieldVerdictKey,
         claim: crate::field_canary::CanaryClaimGuard<'_>,
-        generation: u64,
+        admission: crate::learned_capability::LearningAdmission,
         tier: SignalTier,
         upstream_status: u16,
         request_features: Vec<String>,
@@ -619,8 +663,8 @@ impl FieldVerdictRegistry {
             drop(claim);
             return None;
         }
-        let observed = self.learned.observe_field_verdict_in_generation(
-            generation,
+        let observed = self.learned.observe_field_verdict_admitted(
+            admission,
             key,
             crate::learned_capability::NegativeEvidence {
                 tier,
@@ -630,6 +674,17 @@ impl FieldVerdictRegistry {
             },
             now,
         );
+        let Ok(observed) = observed else {
+            tracing::debug!(
+                event = "field_canary_confirmation_closed",
+                state_key = %routectl_core::sanitize_for_log(key.registry_key()),
+                capability_key = %key.capability_key,
+                "canary confirmation refused: learning was closed after this \
+                 canary was admitted; its claim is released and nothing settles"
+            );
+            drop(claim);
+            return None;
+        };
         let crate::learned_capability::GenerationOutcome::Applied {
             value: (outcome, observations),
             incarnation,
@@ -676,6 +731,8 @@ impl FieldVerdictRegistry {
             phase: FailurePhase::F1,
             source: EvidenceSource::Live,
             value: None,
+            evidence_class: None,
+            settled_at: None,
         })
     }
 
@@ -700,7 +757,11 @@ impl FieldVerdictRegistry {
     /// suspends pre-flight and transfers the affected-request tally into the
     /// alarm, and both must be true before the durable clear is attempted -- the
     /// clear can be refused, and a verdict known to be wrong must stop moving
-    /// traffic regardless.
+    /// traffic regardless. The one exception is a canary whose learning
+    /// lifetime closed after it was admitted: its evidence may no longer teach,
+    /// so it settles nothing, suspends nothing, charges nothing, and only
+    /// releases its claim. The check and the settlement are one step against
+    /// that close.
     ///
     /// The removal itself is the same one [`FieldRepairGuard::clear`] performs,
     /// for the same reason and through the same guarded call, so a disproof and an
@@ -738,12 +799,29 @@ impl FieldVerdictRegistry {
         &self,
         key: &FieldVerdictKey,
         claim: crate::field_canary::CanaryClaimGuard<'_>,
-        generation: u64,
+        admission: crate::learned_capability::LearningAdmission,
     ) -> Option<CapabilityClearedEvent> {
         // Ownership and the effects it authorizes, in one critical section:
         // nothing durable may happen on behalf of a claim whose lifecycle was
-        // already carried forward.
-        if !claim.settle_disproved_if_current() {
+        // already carried forward. The settlement suspends pre-flight and
+        // charges the alarm, so it runs only while the admission may still
+        // teach, checked under the guard that closing learning must wait for.
+        // A refused settlement drops the claim unsettled, which releases it.
+        let settled = self.learned.with_open_admission(admission, || {
+            self.pause_before_canary_settle();
+            claim.settle_disproved_if_current()
+        });
+        let Ok(owned) = settled else {
+            tracing::debug!(
+                event = "field_canary_disproof_closed",
+                state_key = %routectl_core::sanitize_for_log(key.registry_key()),
+                capability_key = %key.capability_key,
+                "canary disproof refused: learning was closed after this canary \
+                 was admitted; its claim is released and nothing settles"
+            );
+            return None;
+        };
+        if !owned {
             tracing::debug!(
                 event = "field_canary_disproof_stale",
                 state_key = %routectl_core::sanitize_for_log(key.registry_key()),
@@ -753,17 +831,17 @@ impl FieldVerdictRegistry {
             );
             return None;
         }
-        let removed = self.learned.remove_keyed_in_generation(
-            generation,
+        let removed = self.learned.remove_keyed_admitted(
+            admission,
             key.registry_key(),
             &key.capability_key,
             &key.provider_kind,
         );
-        let crate::learned_capability::GenerationOutcome::Applied {
+        let Ok(crate::learned_capability::GenerationOutcome::Applied {
             value: cleared,
             incarnation,
             generation: persistence_generation,
-        } = removed
+        }) = removed
         else {
             tracing::debug!(
                 event = "field_canary_clear_refused",
@@ -936,16 +1014,19 @@ impl FieldVerdictRegistry {
     ///
     /// [`FieldAdmission::Admitted`] means THIS request may repair and settle
     /// the identity. [`FieldAdmission::Contended`] means another request holds
-    /// the slot with its repair unresolved and no verdict acts: this request may
-    /// still repair its own attempt, but settles nothing.
+    /// the slot with its repair unresolved: this request may still repair its own
+    /// attempt, but settles nothing.
     /// [`FieldAdmission::Acting`] means a verdict already acts on the identity:
     /// the request may repair its own attempt but settles nothing, since the
     /// verdict is already resident. [`FieldAdmission::Refused`] means it may not
-    /// act on the identity at all: the target is loopback and can never mint,
-    /// or this generation may not read the key.
+    /// act on the identity at all: this generation may not read the key, or the
+    /// target is loopback and can never mint. The dispatch path repairs a
+    /// loopback target without asking for an admission, so there a refusal
+    /// always means the former.
     ///
     /// A lapsed verdict is admissible: exactly one caller gets the guard and
     /// re-verifies the field against live upstream behavior.
+    #[cfg(test)]
     pub fn admit_provisional(
         &self,
         key: &FieldVerdictKey,
@@ -953,6 +1034,41 @@ impl FieldVerdictRegistry {
         generation: u64,
         now: Instant,
     ) -> FieldAdmission<'_> {
+        let admission = crate::learned_capability::LearningAdmission::new(
+            generation,
+            self.learned.learning_lifetime(),
+        );
+        self.admit_provisional_as(key, target_base_url, admission, now)
+    }
+
+    /// Claim `key`'s single-flight repair slot under `admission`, the
+    /// permission the admitting Router minted; see [`Self::admit_provisional`].
+    /// The guard's settlement teaches only while that admission's learning
+    /// lifetime is current.
+    pub(crate) fn admit_provisional_as(
+        &self,
+        key: &FieldVerdictKey,
+        target_base_url: &str,
+        admission: crate::learned_capability::LearningAdmission,
+        now: Instant,
+    ) -> FieldAdmission<'_> {
+        self.admit_repair_as(key, target_base_url, admission, None, now)
+    }
+
+    /// [`Self::admit_provisional_as`] for a repair that wrote `replacement`,
+    /// the value a self-identifying refusal lets the lane learn, or `None`
+    /// when it lets it learn none. An acting verdict holding another value
+    /// is admitted too: the guard's commit retires that value for the new one,
+    /// and a guard dropped or refused leaves it standing.
+    pub(crate) fn admit_repair_as(
+        &self,
+        key: &FieldVerdictKey,
+        target_base_url: &str,
+        admission: crate::learned_capability::LearningAdmission,
+        replacement: Option<VerdictValue>,
+        now: Instant,
+    ) -> FieldAdmission<'_> {
+        let generation = admission.generation();
         // Checked before the slot is claimed: a suppressed target must not
         // even hold a slot, or it would refuse a sibling request that could
         // legitimately mint.
@@ -975,17 +1091,22 @@ impl FieldVerdictRegistry {
             return FieldAdmission::Refused;
         };
         match state {
-            NegativeState::Acting => FieldAdmission::Acting,
-            NegativeState::Absent | NegativeState::Lapsed if in_flight.contains(key) => {
-                FieldAdmission::Contended
+            NegativeState::Acting if replacement.is_none() => FieldAdmission::Acting,
+            _ if in_flight.contains(key) => FieldAdmission::Contended,
+            NegativeState::Acting if self.values.latest(key) == replacement => {
+                FieldAdmission::Acting
             }
-            NegativeState::Absent | NegativeState::Lapsed => {
+            NegativeState::Acting | NegativeState::Absent | NegativeState::Lapsed => {
                 in_flight.insert(key.clone());
                 FieldAdmission::Admitted(FieldRepairGuard {
                     registry: self,
                     key: key.clone(),
                     settled: false,
-                    generation: admitted_generation,
+                    replaces_acting: matches!(state, NegativeState::Acting),
+                    admission: crate::learned_capability::LearningAdmission::new(
+                        admitted_generation,
+                        admission.lifetime(),
+                    ),
                 })
             }
         }
@@ -1042,6 +1163,11 @@ impl FieldVerdictRegistry {
         self.learned.snapshot().len()
     }
 
+    /// Every identity whose repair or re-test a request holds now.
+    pub(crate) fn held_keys(&self) -> HashSet<FieldVerdictKey> {
+        self.in_flight.lock().clone()
+    }
+
     fn release_slot(&self, key: &FieldVerdictKey) {
         self.in_flight.lock().remove(key);
     }
@@ -1068,6 +1194,52 @@ impl FieldVerdictRegistry {
     #[inline]
     const fn pause_before_value_record(&self) {}
 
+    /// Install a one-shot hook the next canary disproof fires immediately
+    /// before its claim settles, so a test can try to close the learning
+    /// lifetime at that point.
+    #[cfg(test)]
+    pub(crate) fn set_canary_settle_pause_hook(&self, hook: Box<dyn Fn() + Send + Sync>) {
+        *self.canary_settle_pause.0.lock() = Some(hook);
+    }
+
+    #[cfg(test)]
+    fn pause_before_canary_settle(&self) {
+        let hook = self.canary_settle_pause.0.lock().take();
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
+    #[cfg(not(test))]
+    #[inline]
+    const fn pause_before_canary_settle(&self) {}
+
+    /// Install a one-shot hook the next status read fires between its learned
+    /// rows and their states, with no lock held, so a test can land a clear or
+    /// a relearn inside that window.
+    #[cfg(test)]
+    pub(crate) fn set_state_read_pause_hook(&self, hook: Box<dyn Fn() + Send + Sync>) {
+        *self.state_read_pause.0.lock() = Some(hook);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pause_before_state_read(&self) {
+        let hook = self.state_read_pause.0.lock().take();
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
+    #[cfg(not(test))]
+    #[inline]
+    pub(crate) const fn pause_before_state_read(&self) {}
+
+    /// How many reads at an incarnation have locked the value store.
+    #[cfg(test)]
+    pub(crate) fn value_reads(&self) -> usize {
+        self.values.value_reads()
+    }
+
     /// The field `key` names was proven ACCEPTED by a request whose own guard
     /// on it, if any, settles elsewhere: drop any resident verdict, read as
     /// `generation`, and return the cleared row for the ledger.
@@ -1086,12 +1258,12 @@ impl FieldVerdictRegistry {
     /// leaves the verdict resident and acting. That window closes on its own:
     /// a completed purge removes the row, and a failed one releases the lease
     /// so the next accepted request clears it again.
-    pub fn clear_accepted(
+    pub(crate) fn clear_accepted(
         &self,
         key: &FieldVerdictKey,
-        generation: u64,
+        admission: crate::learned_capability::LearningAdmission,
     ) -> Option<CapabilityClearedEvent> {
-        self.remove_accepted(key, generation, false)
+        self.remove_accepted(key, admission, false)
     }
 
     /// The body of every clear: the guarded removal, then the canary and
@@ -1106,62 +1278,68 @@ impl FieldVerdictRegistry {
     fn remove_accepted(
         &self,
         key: &FieldVerdictKey,
-        generation: u64,
+        admission: crate::learned_capability::LearningAdmission,
         reset_if_absent: bool,
     ) -> Option<CapabilityClearedEvent> {
-        let removed = self.learned.remove_keyed_in_generation(
-            generation,
+        let removed = self.learned.remove_keyed_admitted(
+            admission,
             key.registry_key(),
             &key.capability_key,
             &key.provider_kind,
         );
         let refusal = match removed {
-            crate::learned_capability::GenerationOutcome::Applied {
-                value: cleared,
-                incarnation,
-                generation: persistence_generation,
-            } => {
-                // The identity's verdict is gone: drop its canary/quorum state
-                // too, so a later re-learn starts a clean incarnation rather
-                // than inheriting a stale cadence, claim, or confirmation count.
-                if cleared || reset_if_absent {
-                    self.canaries.reset(key);
-                    self.values.forget(key);
-                }
-                if !cleared {
-                    return None;
-                }
-                tracing::info!(
-                    event = "field_verdict_clear",
-                    state_key = %routectl_core::sanitize_for_log(key.registry_key()),
-                    capability_key = %key.capability_key,
-                    "envelope-field verdict cleared by an accepted request",
-                );
-                return Some(CapabilityClearedEvent {
-                    persistence_generation,
+            Err(crate::learned_capability::LearningClosed) => (
+                "field_verdict_clear_closed",
+                "field-verdict clear refused: learning was closed after this request was admitted",
+            ),
+            Ok(removed) => match removed {
+                crate::learned_capability::GenerationOutcome::Applied {
+                    value: cleared,
                     incarnation,
-                    state_key: key.registry_key().to_string(),
-                    capability_key: key.capability_key.clone(),
-                    provider_kind: key.provider_kind.clone(),
-                });
-            }
-            crate::learned_capability::GenerationOutcome::Stale => (
-                "field_verdict_clear_stale",
-                "field-verdict clear refused: its admission predates the live capability generation",
-            ),
-            // The verdict stays resident and acting until the purge holding
-            // the lease settles; see `clear_accepted`.
-            crate::learned_capability::GenerationOutcome::Reserved => (
-                "field_verdict_clear_reserved",
-                "field-verdict clear refused: an operator purge holds this key's lease",
-            ),
-            crate::learned_capability::GenerationOutcome::Exhausted => (
-                "field_verdict_clear_exhausted",
-                "field-verdict clear refused: the incarnation sequence is exhausted",
-            ),
-            // Unreachable for this identity: the namespace refusal applies only
-            // to the generic entry points, never to this one's own key.
-            crate::learned_capability::GenerationOutcome::FieldNamespace => return None,
+                    generation: persistence_generation,
+                } => {
+                    // The identity's verdict is gone: drop its canary/quorum state
+                    // too, so a later re-learn starts a clean incarnation rather
+                    // than inheriting a stale cadence, claim, or confirmation count.
+                    if cleared || reset_if_absent {
+                        self.canaries.reset(key);
+                        self.values.forget(key);
+                    }
+                    if !cleared {
+                        return None;
+                    }
+                    tracing::info!(
+                        event = "field_verdict_clear",
+                        state_key = %routectl_core::sanitize_for_log(key.registry_key()),
+                        capability_key = %key.capability_key,
+                        "envelope-field verdict cleared by an accepted request",
+                    );
+                    return Some(CapabilityClearedEvent {
+                        persistence_generation,
+                        incarnation,
+                        state_key: key.registry_key().to_string(),
+                        capability_key: key.capability_key.clone(),
+                        provider_kind: key.provider_kind.clone(),
+                    });
+                }
+                crate::learned_capability::GenerationOutcome::Stale => (
+                    "field_verdict_clear_stale",
+                    "field-verdict clear refused: its admission predates the live capability generation",
+                ),
+                // The verdict stays resident and acting until the purge holding
+                // the lease settles; see `clear_accepted`.
+                crate::learned_capability::GenerationOutcome::Reserved => (
+                    "field_verdict_clear_reserved",
+                    "field-verdict clear refused: an operator purge holds this key's lease",
+                ),
+                crate::learned_capability::GenerationOutcome::Exhausted => (
+                    "field_verdict_clear_exhausted",
+                    "field-verdict clear refused: the incarnation sequence is exhausted",
+                ),
+                // Unreachable for this identity: the namespace refusal applies only
+                // to the generic entry points, never to this one's own key.
+                crate::learned_capability::GenerationOutcome::FieldNamespace => return None,
+            },
         };
         let (event, reason) = refusal;
         tracing::debug!(
@@ -1184,16 +1362,18 @@ impl FieldVerdictRegistry {
 pub enum FieldAdmission<'a> {
     /// This request holds the slot: it may repair and settle the identity.
     Admitted(FieldRepairGuard<'a>),
-    /// Another request holds the slot and no verdict acts. This request may
-    /// repair its own attempt from the same rejection, but commits nothing.
+    /// Another request holds the slot. This request may repair its own attempt
+    /// from the same rejection, but commits nothing.
     Contended,
     /// A verdict already acts on the identity, yet this request still carries
-    /// the field: pre-flight did not drop it (the verdict is unacknowledged,
-    /// canary-suspended, or capability writes are not durable). This request
+    /// the field: pre-flight wrote the verdict's value, or stood down (the
+    /// verdict is unacknowledged, canary-suspended, or capability writes are not
+    /// durable). This request names no value to replace the verdict's, so it
     /// may repair its own attempt from the same rejection, but commits nothing.
     Acting,
-    /// This request may not act on the identity: a loopback target, or a
-    /// generation (or purge lease) that may not read the key.
+    /// This request may not act on the identity: a generation (or purge lease)
+    /// that may not read the key, or a loopback target, which the dispatch path
+    /// repairs without asking for an admission.
     Refused,
 }
 
@@ -1234,6 +1414,9 @@ pub struct FieldRepairGuard<'a> {
     /// Set by whichever settlement runs, so the subsequent `Drop` cannot free
     /// a slot a different request has since claimed.
     settled: bool,
+    /// Whether a verdict acted on the identity when this guard was claimed,
+    /// so its commit may only replace that verdict's value.
+    replaces_acting: bool,
     /// The generation TOKEN this guard presents to the guarded registry
     /// operations at settlement -- what the barrier validates its admission
     /// against, captured from the guarded negative-state read.
@@ -1251,7 +1434,10 @@ pub struct FieldRepairGuard<'a> {
     /// and a settlement crossing a catalog revision still applies -- correct,
     /// because an upstream statement about its own request envelope is not
     /// invalidated by a catalog revision.
-    generation: u64,
+    ///
+    /// The admission also carries the learning lifetime the repair was admitted
+    /// in. Once that lifetime is closed, this repair never teaches.
+    admission: crate::learned_capability::LearningAdmission,
 }
 
 impl FieldRepairGuard<'_> {
@@ -1280,6 +1466,10 @@ impl FieldRepairGuard<'_> {
     /// retires the resident entry first, so the verdict restarts from one
     /// observation rather than inheriting evidence gathered for another value.
     ///
+    /// A guard claimed over an ACTING verdict commits only a self-identifying
+    /// refusal of another value than the one it holds; anything else releases
+    /// the slot and leaves that verdict as it was.
+    ///
     /// `request_features` is the request's derived in-flight feature set; no
     /// request body can enter the row.
     #[must_use]
@@ -1289,12 +1479,11 @@ impl FieldRepairGuard<'_> {
     /// rides out -- the caller must never emit a learn row for a verdict it
     /// did not persist.
     ///
-    /// For a valid `field:` key that arm is DEFENSIVE rather than expected: the
-    /// key class is catalog-independent, so the barrier admits it from any
-    /// generation. It exists because this lifecycle calls the same generic
-    /// registry API the catalog-scoped lifecycles use, and silently treating a
-    /// refusal as success there would emit a row for a mutation that never
-    /// happened.
+    /// The barrier admits every key from any generation, so a refusal here
+    /// comes from a purge lease, a closed learning lifetime or an exhausted
+    /// incarnation sequence. This lifecycle calls the same generic registry
+    /// API every other lifecycle uses, and silently treating a refusal as
+    /// success would emit a row for a mutation that never happened.
     pub fn commit(
         mut self,
         tier: SignalTier,
@@ -1303,8 +1492,13 @@ impl FieldRepairGuard<'_> {
         request_features: Vec<String>,
         now: Instant,
     ) -> Option<CapabilityLearnEvent> {
-        self.settled = true;
         let key = self.key.clone();
+        if self.replaces_acting
+            && (tier != SignalTier::SelfIdentifying || self.registry.values.latest(&key) == value)
+        {
+            return None;
+        }
+        self.settled = true;
         self.retire_on_value_change(&key, value);
         // Through the generation barrier with the admission's own generation.
         // The persistence_generation comes from the Applied outcome, atomically
@@ -1314,8 +1508,8 @@ impl FieldRepairGuard<'_> {
         // unguarded `snapshot()` call after the guard releases -- a
         // concurrent purge or sibling mutation between those two calls could
         // otherwise report a count this mutation never produced.
-        let observed = self.registry.learned.observe_field_verdict_in_generation(
-            self.generation,
+        let observed = self.registry.learned.observe_field_verdict_admitted(
+            self.admission,
             &key,
             crate::learned_capability::NegativeEvidence {
                 tier,
@@ -1325,6 +1519,17 @@ impl FieldRepairGuard<'_> {
             },
             now,
         );
+        let Ok(observed) = observed else {
+            self.registry.release_slot(&key);
+            tracing::debug!(
+                event = "field_verdict_commit_closed",
+                state_key = %routectl_core::sanitize_for_log(key.registry_key()),
+                capability_key = %key.capability_key,
+                "field-verdict commit refused: learning was closed after this \
+                 repair was admitted"
+            );
+            return None;
+        };
         let (acting, observations, persistence_generation, incarnation) = match observed {
             crate::learned_capability::GenerationOutcome::Applied {
                 value: (outcome, observations),
@@ -1422,23 +1627,31 @@ impl FieldRepairGuard<'_> {
             phase: FailurePhase::F1,
             source: EvidenceSource::Live,
             value,
+            evidence_class: None,
+            settled_at: None,
         })
     }
 
     /// Retire `key`'s resident entry when the value it was recorded for is not
     /// `value`. Runs under the single-flight slot this guard holds, so no
     /// sibling repair can commit in between. A refused removal leaves the
-    /// entry; the observation that follows is refused by the same barrier.
+    /// entry and its canary and value state as they were; the observation
+    /// that follows is refused by the same barrier.
     fn retire_on_value_change(&self, key: &FieldVerdictKey, value: Option<VerdictValue>) {
         if self.registry.values.latest(key) == value {
             return;
         }
-        let _ = self
+        let removed = self
             .registry
             .learned
-            .remove_field_verdict_in_generation(self.generation, key);
-        self.registry.canaries.reset(key);
-        self.registry.values.forget(key);
+            .remove_field_verdict_admitted(self.admission, key);
+        if matches!(
+            removed,
+            Ok(crate::learned_capability::GenerationOutcome::Applied { .. })
+        ) {
+            self.registry.canaries.reset(key);
+            self.registry.values.forget(key);
+        }
     }
 
     /// The field was ACCEPTED: drop any resident verdict so the request shape
@@ -1459,7 +1672,7 @@ impl FieldRepairGuard<'_> {
         self.settled = true;
         let removed = self
             .registry
-            .remove_accepted(&self.key, self.generation, true);
+            .remove_accepted(&self.key, self.admission, true);
         self.registry.release_slot(&self.key);
         removed
     }

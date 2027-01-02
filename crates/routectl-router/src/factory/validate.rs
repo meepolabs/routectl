@@ -1,7 +1,8 @@
 //! Config-row validation family + validation collection.
 
 use super::build::ipv4_compatible_embedded;
-use super::plan::plan_coherent_entry;
+use super::plan::{names_unknown_login, plan_coherent_entry, unknown_login_rule};
+use crate::alias_walk::ALIAS_DEPTH_BOUND;
 use crate::config::entry_shape::{parse_base_url, shape_refusals};
 use crate::config::provider_descriptor::{Format, vendor_containment, vendor_row};
 use crate::config::{Config, PoolEntry, PoolKey, PoolKeyField, ProviderEntry};
@@ -333,9 +334,12 @@ pub fn validate_alias_patterns(config: &crate::config::Config) -> Result<()> {
 ///
 ///   - cycle in the alias graph (e.g. `A = ["B"]`, `B = ["A"]`).
 ///     Detected via DFS over the alias keys; the error message names
-///     the cycle path so the operator can break the loop. The
-///     dispatch path also carries a runtime depth cap as belt-and-
-///     suspenders, but cycles caught here never reach it.
+///     the cycle path so the operator can break the loop.
+///
+///   - alias nesting over `ALIAS_DEPTH_BOUND`, the bound dispatch fails
+///     the whole chain at. Depth is the number of alias-to-alias edges on
+///     one path; leaf targets and the number of fallbacks do not count. An
+///     alias that reaches a cycle gets the cycle message only.
 ///
 /// Call once per process startup BEFORE `build_resolved_models`. Glob keys
 /// (`claude-*` etc.) are validated identically to exact keys -- the chain target must
@@ -377,15 +381,14 @@ pub fn validate_alias_chain_targets(config: &crate::config::Config) -> Result<()
         }
     }
 
-    // Pass 2: cycle detection via DFS. Each connected component is
-    // walked once -- `globally_visited` short-circuits keys that have
-    // already been fully explored from another start point. Cycles
-    // are recorded with the offending path so the operator can break
-    // the loop.
-    let mut globally_visited: std::collections::BTreeSet<String> =
-        std::collections::BTreeSet::new();
+    // Pass 2: cycle detection via DFS, which also records how deep each
+    // alias nests. Each alias is walked once -- `explored` short-circuits
+    // keys that have already been fully explored from another start
+    // point. Cycles are recorded with the offending path so the operator
+    // can break the loop.
+    let mut explored: BTreeMap<String, AliasNesting> = BTreeMap::new();
     for start in config.aliases.keys() {
-        if globally_visited.contains(start) {
+        if explored.contains_key(start) {
             continue;
         }
         let mut path: Vec<String> = Vec::new();
@@ -395,10 +398,11 @@ pub fn validate_alias_chain_targets(config: &crate::config::Config) -> Result<()
             start,
             &mut path,
             &mut path_set,
-            &mut globally_visited,
+            &mut explored,
             &mut errors,
         );
     }
+    errors.extend(alias_depth_findings(&explored));
 
     if errors.is_empty() {
         Ok(())
@@ -410,8 +414,8 @@ pub fn validate_alias_chain_targets(config: &crate::config::Config) -> Result<()
 /// DFS helper for cycle detection in the alias graph. `path` /
 /// `path_set` track the currently-active recursion stack; a chain
 /// entry that hits the stack means we have a back-edge (cycle).
-/// `globally_visited` is the standard DFS "fully explored" set so
-/// each connected component is traversed once.
+/// `explored` holds the nesting of every fully explored alias, so each
+/// alias is traversed once however many paths reach it.
 ///
 /// Errors are pushed into `errors` and accumulate alongside the
 /// per-entry diagnostics from pass 1 of
@@ -423,7 +427,7 @@ fn detect_alias_cycles_dfs(
     current: &str,
     path: &mut Vec<String>,
     path_set: &mut std::collections::BTreeSet<String>,
-    globally_visited: &mut std::collections::BTreeSet<String>,
+    explored: &mut BTreeMap<String, AliasNesting>,
     errors: &mut Vec<String>,
 ) {
     if path_set.contains(current) {
@@ -451,7 +455,7 @@ fn detect_alias_cycles_dfs(
         ));
         return;
     }
-    if globally_visited.contains(current) {
+    if explored.contains_key(current) {
         return;
     }
     let Some(value) = aliases.get(current) else {
@@ -463,11 +467,145 @@ fn detect_alias_cycles_dfs(
     path.push(current.to_string());
     path_set.insert(current.to_string());
     for entry in value.nicknames() {
-        detect_alias_cycles_dfs(aliases, entry, path, path_set, globally_visited, errors);
+        detect_alias_cycles_dfs(aliases, entry, path, path_set, explored, errors);
     }
     path.pop();
     path_set.remove(current);
-    globally_visited.insert(current.to_string());
+    let nesting = alias_nesting(aliases, value, explored);
+    explored.insert(current.to_string(), nesting);
+}
+
+/// How deep the aliases below one alias nest.
+enum AliasNesting {
+    /// The alias reaches a cycle, so it has no finite depth.
+    Cyclic,
+    /// The longest path of alias-to-alias edges below the alias, and the
+    /// entry that path takes first (`None` when every entry is a leaf).
+    Finite { edges: usize, next: Option<String> },
+}
+
+/// The nesting of an alias holding `value`, from the nesting of the aliases
+/// it names. Run once those are walked: one absent from `explored` is still
+/// on the active path, so it closes a cycle.
+fn alias_nesting(
+    aliases: &BTreeMap<String, crate::config::AliasValue>,
+    value: &crate::config::AliasValue,
+    explored: &BTreeMap<String, AliasNesting>,
+) -> AliasNesting {
+    let mut longest = 0;
+    let mut next = None;
+    for entry in value.nicknames() {
+        if !aliases.contains_key(entry) {
+            continue;
+        }
+        let Some(AliasNesting::Finite { edges, .. }) = explored.get(entry) else {
+            return AliasNesting::Cyclic;
+        };
+        if edges + 1 > longest {
+            longest = edges + 1;
+            next = Some(entry.to_string());
+        }
+    }
+    AliasNesting::Finite {
+        edges: longest,
+        next,
+    }
+}
+
+/// The most over-long alias chains named one by one; the rest are counted
+/// in one closing line.
+const MAX_ALIAS_DEPTH_FINDINGS: usize = 5;
+
+/// The aliases over [`ALIAS_DEPTH_BOUND`] whose longest path runs through
+/// one alias that nests exactly to the bound.
+struct OverlongChain<'a> {
+    start: &'a str,
+    edges: usize,
+    aliases: usize,
+}
+
+/// One finding per over-long chain, naming the alias its longest path starts
+/// from: every other alias over the bound through that chain shares the path
+/// to shorten.
+fn alias_depth_findings(explored: &BTreeMap<String, AliasNesting>) -> Vec<String> {
+    let mut chains: BTreeMap<&str, OverlongChain<'_>> = BTreeMap::new();
+    for (alias, nesting) in explored {
+        let AliasNesting::Finite { edges, .. } = nesting else {
+            continue;
+        };
+        if *edges <= ALIAS_DEPTH_BOUND {
+            continue;
+        }
+        let Some(at_bound) = longest_alias_path(explored, alias).nth(edges - ALIAS_DEPTH_BOUND)
+        else {
+            continue;
+        };
+        let chain = chains.entry(at_bound).or_insert(OverlongChain {
+            start: alias,
+            edges: *edges,
+            aliases: 0,
+        });
+        chain.aliases += 1;
+        if *edges > chain.edges {
+            chain.start = alias;
+            chain.edges = *edges;
+        }
+    }
+
+    let mut findings: Vec<String> = chains
+        .iter()
+        .take(MAX_ALIAS_DEPTH_FINDINGS)
+        .map(|(at_bound, chain)| overlong_chain_finding(explored, at_bound, chain))
+        .collect();
+    let unnamed = chains.len().saturating_sub(MAX_ALIAS_DEPTH_FINDINGS);
+    if unnamed > 0 {
+        findings.push(format!(
+            "aliases: other chains nested over the limit of {ALIAS_DEPTH_BOUND}: {unnamed}"
+        ));
+    }
+    findings
+}
+
+fn overlong_chain_finding(
+    explored: &BTreeMap<String, AliasNesting>,
+    at_bound: &str,
+    chain: &OverlongChain<'_>,
+) -> String {
+    // The shortest refused path holds this many aliases, so it is shown whole.
+    let shown = ALIAS_DEPTH_BOUND + 2;
+    let mut path: Vec<_> = longest_alias_path(explored, chain.start)
+        .take(shown)
+        .map(render_operator_name)
+        .collect();
+    if chain.edges >= shown {
+        path.push("...".into());
+    }
+    let mut finding = format!(
+        "alias `{}`: nested {} aliases deep, over the limit of {ALIAS_DEPTH_BOUND}: {}; \
+         to shorten the path, point one of these aliases at a later one",
+        render_operator_name(chain.start),
+        chain.edges,
+        path.join(" -> "),
+    );
+    let others = chain.aliases - 1;
+    if others > 0 {
+        finding.push_str(&format!(
+            " (other aliases over the limit through `{}`: {others})",
+            render_operator_name(at_bound)
+        ));
+    }
+    finding
+}
+
+/// `alias`, then each alias on its longest path, outermost first.
+fn longest_alias_path<'a>(
+    explored: &'a BTreeMap<String, AliasNesting>,
+    alias: &'a str,
+) -> impl Iterator<Item = &'a str> {
+    std::iter::successors(Some(alias), |alias| match explored.get(*alias) {
+        Some(AliasNesting::Finite { next, .. }) => next.as_deref(),
+        _ => None,
+    })
 }
 
 /// Validate the optional `[mitm]` block: `Ok` when the block is
@@ -998,6 +1136,22 @@ fn provider_entry_errors(name: &str, entry: &ProviderEntry) -> Vec<String> {
     errors
 }
 
+/// One refusal per `[server.auth].tokens` entry whose login provider is
+/// unknown, by 1-based position. Every other fault of a token is found where
+/// the tokens are resolved.
+fn listener_token_errors(config: &Config) -> impl Iterator<Item = String> + '_ {
+    let auth = config.server.auth.iter();
+    auth.flat_map(|auth| auth.tokens.iter().enumerate())
+        .filter(|(_, uri)| names_unknown_login(uri))
+        .map(|(index, _)| {
+            format!(
+                "[server.auth].tokens entry #{}: {}",
+                index + 1,
+                unknown_login_rule("it names")
+            )
+        })
+}
+
 /// Run the whole `validate_*` suite in ONE deterministic order and
 /// collect every error + warning. This is the single ordered invocation
 /// point every config surface (`config check`, `test`, `prompt-size`, and
@@ -1036,6 +1190,7 @@ pub fn collect_config_validation(config: &Config) -> ConfigValidation {
     for (name, entry) in &config.providers {
         errors.extend(provider_entry_errors(name, entry));
     }
+    errors.extend(listener_token_errors(config));
     if let Err(e) = validate_cloud_responses_store(config) {
         errors.push(bare_validation_message(e));
     }
@@ -1069,6 +1224,7 @@ pub fn collect_config_validation(config: &Config) -> ConfigValidation {
     let mut warnings = super::warnings::codex_identity_warnings(config);
     warnings.extend(super::warnings::cloudcode_host_warnings(config));
     warnings.extend(super::warnings::cloudcode_model_warnings(config));
+    warnings.extend(super::warnings::payload_extras_warnings(config));
     warnings.extend(super::beta_floor_warnings::beta_floor_override_warnings(
         config,
     ));
@@ -1103,3 +1259,7 @@ mod account_id_tests;
 #[cfg(test)]
 #[path = "validate_user_agent_tests.rs"]
 mod user_agent_tests;
+
+#[cfg(test)]
+#[path = "validate_alias_depth_tests.rs"]
+mod alias_depth_tests;

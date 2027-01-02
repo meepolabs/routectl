@@ -1,12 +1,10 @@
 //! What a key derived at arrival turns on in the readers that use it as a
-//! key: live K samples on the complete and streamed paths, the context
-//! anchor, the calibration cohort, and the K rebuild from the ledger. Each
-//! case sends a real request with no conversation id through
-//! `ingress_handle`, beside the same request on an unsalted daemon, which
-//! stays keyless.
+//! key: the context anchor, and the calibration cohort on the complete and
+//! streamed paths and after a rebuild from the ledger. Each case sends real
+//! requests with no conversation id through `ingress_handle`, beside the same
+//! requests on an unsalted daemon, which stay keyless.
 
 use routectl_core::Usage;
-use routectl_router::{KSessionKey, KSessionStore};
 
 use super::*;
 use crate::handlers::ingress_handle::opening_rig::{
@@ -14,63 +12,13 @@ use crate::handlers::ingress_handle::opening_rig::{
     session_headers, translated_config,
 };
 
-/// The keys of every K window `store` holds, ordered for comparison.
-fn k_keys(store: &KSessionStore) -> Vec<KSessionKey> {
-    let mut keys: Vec<KSessionKey> = store.export_entries().into_iter().map(|e| e.0).collect();
-    keys.sort_by(|a, b| a.session_key.cmp(&b.session_key));
-    keys
-}
-
-fn live_k_keys(rig: &Rig) -> Vec<KSessionKey> {
-    k_keys(&rig.state.router.load().k_session_store)
-}
-
-fn k_key(session: &str, provider_kind: &str, model: &str) -> KSessionKey {
-    KSessionKey {
-        session_key: session.to_owned(),
-        provider_kind: provider_kind.to_owned(),
-        model: model.to_owned(),
-    }
-}
-
-// ---------------------------------------------------------- live K samples
-
-#[tokio::test]
-async fn a_completed_request_records_its_k_sample_under_the_derived_key() {
-    for format in FORMATS {
-        for salted in [true, false] {
-            // Arrange
-            let (rig, _) = Rig::recording(salted);
-
-            // Act
-            rig.send(
-                format,
-                json_headers(&[]),
-                &format.body(OPENING, false),
-                "t1",
-            )
-            .await;
-
-            // Assert
-            let rows = rig.rows(1).await;
-            let expected = rows[0]
-                .1
-                .as_deref()
-                .map(|session| vec![k_key(session, "anthropic-api", NICK)])
-                .unwrap_or_default();
-            assert_eq!(rows[0].1.is_some(), salted, "{format:?}: {rows:?}");
-            assert_eq!(live_k_keys(&rig), expected, "{format:?} salted={salted}");
-        }
-    }
-}
-
 /// A translated stream with no upstream opener, so a second turn's opening
 /// can only come from an anchor the first turn published.
-async fn streamed_rig(upstream: &Upstream, salted: bool) -> Rig {
+async fn streamed_rig(upstream: &Upstream, salted: bool, prompt: u64) -> Rig {
     upstream.mount(
         "/compat/v1/chat/completions",
         "",
-        Script::sse(openai_stream(Some(STREAM_PROMPT))),
+        Script::sse(openai_stream(Some(prompt))),
     );
     Rig::new(
         build(translated_config(upstream.base(), "glm-4.6")).await,
@@ -110,28 +58,6 @@ async fn stream_turn(rig: &Rig, body: &Value, request_id: &str) -> u64 {
     turn.opening_input()
 }
 
-#[tokio::test]
-async fn a_streamed_request_records_its_k_sample_under_the_derived_key() {
-    for salted in [true, false] {
-        // Arrange
-        let upstream = Upstream::start().await;
-        let rig = streamed_rig(&upstream, salted).await;
-
-        // Act
-        stream_turn(&rig, &first_turn(), "s1").await;
-
-        // Assert
-        let rows = rig.rows(1).await;
-        assert_eq!(rows[0].1.is_some(), salted, "{rows:?}");
-        let expected = rows[0]
-            .1
-            .as_deref()
-            .map(|session| vec![k_key(session, "openai-compat", "glm")])
-            .unwrap_or_default();
-        assert_eq!(live_k_keys(&rig), expected, "salted={salted}");
-    }
-}
-
 // ---------------------------------------------------------- context anchor
 
 #[tokio::test]
@@ -143,7 +69,7 @@ async fn a_derived_key_anchors_the_next_turn_and_a_keyless_one_does_not() {
 
     for (salted, expected) in [(true, anchored), (false, raw)] {
         let upstream = Upstream::start().await;
-        let rig = streamed_rig(&upstream, salted).await;
+        let rig = streamed_rig(&upstream, salted, STREAM_PROMPT).await;
 
         // Act
         stream_turn(&rig, &first_turn(), "a1").await;
@@ -198,66 +124,118 @@ impl Provider for UsageEcho {
 /// its own cohort.
 const CALIBRATION_OPENINGS: [&str; 3] = [OPENING, OTHER_OPENING, "Review the retry policy."];
 
+/// A rig over a [`UsageEcho`] lane after every calibration conversation has
+/// run through `format`, and the sessions its rows recorded.
+async fn calibrated_rig(
+    format: Format,
+    salted: bool,
+) -> (Rig, std::collections::BTreeSet<Option<String>>) {
+    let rig = Rig::new(usage_echo_router(), salted);
+    for (i, opening) in CALIBRATION_OPENINGS.iter().enumerate() {
+        for turn in 0..3 {
+            let id = format!("c{i}-{turn}");
+            let body = format.body(opening, turn > 0);
+            rig.send(format, json_headers(&[]), &body, &id).await;
+        }
+    }
+    let rows = rig.rows(9).await;
+    for (id, _, extra) in &rows {
+        assert_eq!(
+            mark(extra),
+            salted.then_some(DERIVED_MARK),
+            "{format:?} {id}"
+        );
+    }
+    (rig, rows.into_iter().map(|r| r.1).collect())
+}
+
+fn usage_echo_router() -> Router {
+    let entry = ProviderEntry::anthropic_api("literal:k");
+    router_over(entry, Arc::new(UsageEcho))
+}
+
+fn echo_lane_correction(router: &Router) -> Option<u64> {
+    router.calibrated_estimate("anthropic-api", "upstream", 1_000)
+}
+
 #[tokio::test]
 async fn derived_keys_count_as_distinct_calibration_cohorts() {
+    for format in FORMATS {
+        for salted in [true, false] {
+            // Act
+            let (rig, sessions) = calibrated_rig(format, salted).await;
+
+            // Assert
+            let router = rig.state.router.load();
+            assert_eq!(
+                router.calibration_sample_counts_for_tests(),
+                [("anthropic-api".to_owned(), "upstream".to_owned(), 9)],
+                "control: every sample landed in one lane, {format:?} salted={salted}"
+            );
+            let corrected = echo_lane_correction(&router);
+            if salted {
+                assert_eq!(sessions.len(), 3, "{format:?}: {sessions:?}");
+                assert!(
+                    corrected.is_some_and(|c| c > 1_000),
+                    "{format:?}: {corrected:?}"
+                );
+            } else {
+                assert_eq!(sessions, [None].into(), "{format:?}");
+                assert_eq!(corrected, None, "one keyless cohort never calibrates");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn streamed_derived_keys_count_as_distinct_calibration_cohorts() {
+    // The reported total stays within the accepted ratio of every opening's
+    // own estimate.
+    let prompt = raw_estimate(&first_turn()) * 3 / 2;
     for salted in [true, false] {
         // Arrange
-        let entry = ProviderEntry::anthropic_api("literal:k");
-        let rig = Rig::new(router_over(entry, Arc::new(UsageEcho)), salted);
+        let upstream = Upstream::start().await;
+        let rig = streamed_rig(&upstream, salted, prompt).await;
 
         // Act
         for (i, opening) in CALIBRATION_OPENINGS.iter().enumerate() {
+            let body = streamed(&[json!({"role": "user", "content": opening})]);
             for turn in 0..3 {
-                let id = format!("c{i}-{turn}");
-                rig.send(
-                    Format::Chat,
-                    json_headers(&[]),
-                    &Format::Chat.body(opening, turn > 0),
-                    &id,
-                )
-                .await;
+                stream_turn(&rig, &body, &format!("s{i}-{turn}")).await;
             }
         }
 
         // Assert
         let rows = rig.rows(9).await;
-        let sessions: std::collections::BTreeSet<_> = rows.iter().map(|r| r.1.clone()).collect();
+        assert!(rows.iter().all(|r| r.1.is_some() == salted), "{rows:?}");
         let router = rig.state.router.load();
         assert_eq!(
-            router.calibration_lanes(),
-            vec![("anthropic-api".to_owned(), "upstream".to_owned())],
+            router.calibration_sample_counts_for_tests(),
+            [("openai-compat".to_owned(), "glm-4.6".to_owned(), 9)],
             "control: every sample landed in one lane, salted={salted}"
         );
-        let corrected = router.calibrated_estimate("anthropic-api", "upstream", 1_000);
-        if salted {
-            assert_eq!(sessions.len(), 3, "{rows:?}");
-            assert!(corrected.is_some_and(|c| c > 1_000), "{corrected:?}");
-        } else {
-            assert_eq!(sessions, [None].into(), "{rows:?}");
-            assert_eq!(corrected, None, "one keyless cohort never calibrates");
-        }
+        let corrected = router.calibrated_estimate("openai-compat", "glm-4.6", 1_000);
+        assert_eq!(corrected.is_some(), salted, "{corrected:?}");
     }
 }
 
-// --------------------------------------------------------------- K rebuild
-
 #[tokio::test]
-async fn the_k_rebuild_restores_the_derived_key_the_live_store_recorded() {
+async fn a_rebuild_restores_the_cohorts_the_live_store_recorded() {
     for salted in [true, false] {
         // Arrange
-        let (rig, _) = Rig::recording(salted);
-        let body = Format::Chat.body(OPENING, false);
-        rig.send(Format::Chat, json_headers(&[]), &body, "r1").await;
-        let rows = rig.rows(1).await;
-        assert_eq!(mark(&rows[0].2), salted.then_some(DERIVED_MARK), "{rows:?}");
-        let rebuilt = KSessionStore::new();
+        let (rig, _) = calibrated_rig(Format::Chat, salted).await;
+        let rebuilt = usage_echo_router();
 
         // Act
-        crate::server::k_rebuild::warm_k_store_from_ledger(&rig.ledger, &rebuilt);
+        let summary = crate::server::calibration_rebuild::warm_calibration_from_ledger(
+            &routectl_usage::open(&rig.ledger),
+            &rebuilt,
+        );
 
         // Assert
-        let live = live_k_keys(&rig);
-        assert_eq!(live.len(), usize::from(salted), "control: {live:?}");
-        assert_eq!(k_keys(&rebuilt), live, "salted={salted}");
+        assert_eq!(summary.accepted, 9, "control: salted={salted}");
+        let live = echo_lane_correction(&rig.state.router.load());
+        assert_eq!(live.is_some(), salted, "control: {live:?}");
+        assert_eq!(echo_lane_correction(&rebuilt), live, "salted={salted}");
     }
 }

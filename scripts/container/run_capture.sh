@@ -54,10 +54,11 @@
 #   --max-seconds
 #               Wall-clock bound on the whole cell, in seconds: a positive
 #               integer, default 3600. The container's command is
-#               `timeout --kill-after=120s <n> bash capture_driver.sh ...`,
-#               so the runner gets SIGTERM at <n> seconds and SIGKILL 120
-#               seconds later. The 120 seconds cover the runner's own
-#               cleanup (daemon stop, then the evidence write). timeout is
+#               `timeout --foreground --kill-after=120s <n> bash
+#               capture_driver.sh ...`, so the runner gets SIGTERM at <n>
+#               seconds and SIGKILL 120 seconds later. The 120 seconds
+#               cover the runner's own cleanup (client stop, snapshots,
+#               daemon stop, evidence write, kept trace). timeout is
 #               PID 1, so the bound holds even when whatever launched this
 #               script has died. A caller that runs its own timeout sets
 #               this above it, so its own stop fires first.
@@ -65,8 +66,8 @@
 #               (no leading zero) and one of k, m or g, nothing else, so
 #               no mount option can ride along. A ceiling, not a
 #               reservation. The runner's whole workspace (trace, client
-#               HOME, work dir) lives under /tmp, so this caps a run's
-#               bulk writes.
+#               HOME, work dir) lives under /tmp unless its `--work` names
+#               another place, so this caps a run's bulk writes.
 #   --provider  A provider whose upstream credential this run needs.
 #               Repeatable; default `anthropic`. Named from routectl's own
 #               provider vocabulary (`anthropic`, `openai`, `gemini`,
@@ -209,11 +210,13 @@
 # on a separate, empty config root), mode 0600, seat key `anthropic`,
 # holding the forwarded access token, its expiry and an EMPTY refresh
 # token. The runner removes it with the run workspace when it exits. That
-# removal is an exit trap, which a SIGKILL skips; the file still dies with
-# the cell, because /tmp is a tmpfs and the container runs with --rm. (A
-# capture_driver.sh run directly on a host has no such backstop: SIGKILLed,
-# it leaves the file in its 0700 mktemp workspace.) It holds no refresh
-# token and no other seat.
+# removal is an exit trap, which a SIGKILL skips. In the default workspace
+# the file still dies with the cell, because /tmp is a tmpfs and the
+# container runs with --rm. A runner `--work` under /scratch has no such
+# backstop: that workspace is on the host, under --scratch, and a SIGKILLed
+# run leaves the file there, in its 0700 mktemp directory, until someone
+# deletes it. (So does a SIGKILLed capture_driver.sh run directly on a
+# host.) The file holds no refresh token and no other seat.
 #
 # The expiry crosses as ROUTECTL_DRIVER_ANTHROPIC_EXPIRES_AT and comes
 # from the SAME source as the token: the seat record's `expires_at_unix`
@@ -274,7 +277,7 @@
 # differently; that cost is smaller than a mount flag reaching docker
 # because it sat after the driver separator.
 #
-# Exit codes 0 and 2-9 are the runner's, propagated verbatim. 2 doubles as
+# Exit codes 0-9 are the runner's, propagated verbatim. 2 doubles as
 # this script's own usage error, which is the same class of fault; a bad
 # --max-seconds or --tmp-size is one, refused before docker is consulted.
 #
@@ -364,8 +367,9 @@ AWS_PROFILE_LIB="$HERE/aws_profile.py"
 DEFAULT_IMAGE="routectl-capture:default"
 DEFAULT_MAX_SECONDS=3600
 DEFAULT_TMP_SIZE="1g"
-# Covers the runner's cleanup trap after the bound's SIGTERM: a daemon
-# stop of up to 60 s and the evidence write after it.
+# Covers the runner's cleanup trap after SIGTERM. Its steps are bounded at
+# 117 s together, the command a signal has to wait out included (test_run.py
+# adds up capture_driver.sh's own numbers).
 KILL_AFTER_SECONDS=120
 # The near-expiry refusal: a usable token that cannot outlast this cell.
 # Its own code, apart from 20, because the fix is "renew the seat", not
@@ -869,7 +873,7 @@ resolve_credential() {
     FORWARD_VARS="${FORWARD_VARS:+$FORWARD_VARS }$var"
 }
 
-# Seconds before expiry inside which routectl refreshes a managed login
+# The most seconds before expiry at which routectl refreshes a managed login
 # (REFRESH_LEAD_SECS in the credential store). A cell must end before its
 # token enters that window.
 REFRESH_LEAD_SECONDS=300
@@ -953,6 +957,7 @@ AWS_STAGE=""
 AWS_MOUNT_FLAGS=()
 AWS_RUNNER_FLAGS=()
 
+# shellcheck disable=SC2329 # invoked indirectly, by the EXIT trap below
 cleanup_aws_stage() {
     [ -z "$AWS_STAGE" ] || rm -rf "$AWS_STAGE"
 }
@@ -1022,9 +1027,23 @@ NAME_FLAGS=()
 # scripts they write into it. Docker's tmpfs default is noexec.
 #
 # `timeout` is the container's PID 1, so the wall-clock bound needs no
-# host process to enforce it, and it signals the runner's whole process
-# group.
+# host process to enforce it. `--foreground` makes it signal the runner
+# alone: signalling the group would end the daemon before the runner's
+# cleanup can read its snapshots.
+#
+# A stop signals this script's whole process group. Without a trap this
+# shell would die of it at once, and a caller watching this pid would take
+# the cell for ended while the runner inside is still writing its evidence.
+# With one, the shell waits for the docker client, which passes the signal
+# on, and then exits as signalled. 9, a daemon that would not die, stands
+# where the image's `timeout` reports it.
+STOP_CODE=""
+trap 'STOP_CODE=143' TERM
+trap 'STOP_CODE=130' INT
+trap 'STOP_CODE=129' HUP
 
+docker_rc=0
+[ -z "$STOP_CODE" ] || exit "$STOP_CODE"
 docker run \
     --rm \
     ${NAME_FLAGS[@]+"${NAME_FLAGS[@]}"} \
@@ -1041,9 +1060,13 @@ docker run \
     -e "ROUTECTL_BIN=$CELL_BIN" \
     -e "ROUTECTL_DRIVER_OUT_ROOT=$CELL_SCRATCH" \
     "$IMAGE" \
-    timeout "--kill-after=${KILL_AFTER_SECONDS}s" "$MAX_SECONDS" \
+    timeout --foreground "--kill-after=${KILL_AFTER_SECONDS}s" "$MAX_SECONDS" \
     bash "$CELL_REPO/scripts/capture_driver.sh" \
     --out "$CELL_SCRATCH" \
     --out-root "$CELL_SCRATCH" \
     ${AWS_RUNNER_FLAGS[@]+"${AWS_RUNNER_FLAGS[@]}"} \
-    "$@"
+    "$@" || docker_rc=$?
+if [ -n "$STOP_CODE" ] && [ "$docker_rc" != 9 ]; then
+    exit "$STOP_CODE"
+fi
+exit "$docker_rc"

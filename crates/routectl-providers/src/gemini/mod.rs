@@ -11,16 +11,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use eventsource_stream::Eventsource;
 use futures::stream::{BoxStream, StreamExt};
 use reqwest::Client;
 use serde_json::Value;
 
 use routectl_core::identity::antigravity::antigravity_user_agent;
 use routectl_core::{
-    ChatChunk, ChatRequest, ChatResponse, CloudProjectCache, Error, Provider, Result, StaticToken,
-    TokenSource, debug_upstream_error_body, sanitize_for_log, trace_outgoing_body,
-    trace_upstream_success_body, upstream_message_or_excerpt,
+    AuthRecovery, ChatChunk, ChatRequest, ChatResponse, CloudProjectCache, Error, Provider,
+    ReplyDefect, Result, StaticToken, TokenSource, debug_upstream_error_body, sanitize_for_log,
+    trace_outgoing_body, trace_upstream_success_body, upstream_message_or_excerpt,
 };
 
 use crate::stream_completion::StreamCompletion;
@@ -360,8 +359,8 @@ impl Provider for GeminiProvider {
     }
 
     fn normalize_response(&self, raw: Value) -> Result<ChatResponse> {
-        let typed: types::GenerateContentResponse = serde_json::from_value(raw)
-            .map_err(|e| Error::normalize_response(&self.cfg.id, e.to_string()))?;
+        let typed: types::GenerateContentResponse = routectl_core::read_reply(&raw)
+            .map_err(|defect| Error::normalize_response(&self.cfg.id, defect))?;
         response::translate(&self.cfg.id, typed)
     }
 
@@ -381,8 +380,12 @@ impl Provider for GeminiProvider {
         }
     }
 
-    async fn on_auth_failure(&self) -> Result<()> {
+    async fn on_auth_failure(&self) -> Result<AuthRecovery> {
         self.cfg.auth.on_auth_failure().await
+    }
+
+    async fn on_credential_rejected(&self) -> Result<AuthRecovery> {
+        self.cfg.auth.on_credential_rejected().await
     }
 }
 
@@ -398,7 +401,7 @@ impl GeminiProvider {
         let (body_bytes, hit_cap) =
             crate::http_client::read_body_capped(resp, crate::http_client::MAX_RESPONSE_BODY_BYTES)
                 .await
-                .map_err(|e| Error::upstream(&self.cfg.id, 0, e.to_string()))?;
+                .map_err(|e| Error::upstream_cut(&self.cfg.id, e.to_string()))?;
         if hit_cap {
             crate::http_client::warn_body_cap(
                 &self.cfg.id,
@@ -406,14 +409,16 @@ impl GeminiProvider {
                 content_length,
                 "complete_success_body",
             );
-            return Err(Error::upstream(
+            return Err(Error::upstream_own(
                 &self.cfg.id,
                 502,
                 crate::http_client::body_cap_exceeded_message(),
             ));
         }
-        serde_json::from_slice(&body_bytes)
-            .map_err(|e| Error::upstream(&self.cfg.id, 0, e.to_string()))
+        serde_json::from_slice(&body_bytes).map_err(|e| {
+            let defect = ReplyDefect::in_json::<Value>(&body_bytes, &e);
+            Error::upstream_rejected(&self.cfg.id, e.to_string(), defect)
+        })
     }
 
     /// Read a `>= 400` error body through the shared upstream-error read and
@@ -421,8 +426,10 @@ impl GeminiProvider {
     /// status and reset hint. The caller runs the upstream header trace
     /// BEFORE this consumes `resp` where that path traces on the error
     /// branch.
-    async fn map_error_response(&self, resp: reqwest::Response) -> Error {
-        let read = UpstreamErrorRead::read(&self.cfg.id, resp).await;
+    async fn map_error_response(&self, req: &ChatRequest, resp: reqwest::Response) -> Error {
+        let read = UpstreamErrorRead::read(&self.cfg.id, resp)
+            .await
+            .caller_logs_rate_limit(req.routectl_internal.caller_logs_rate_limit);
         map_gemini_upstream_error(&self.cfg.id, read)
     }
 
@@ -443,11 +450,9 @@ impl GeminiProvider {
             .map_err(|e| crate::http_client::local_build_error(&self.cfg.id, e))?;
 
         crate::header_trace::outgoing(PROVIDER_KIND, &self.cfg.id, request.headers());
-        let resp = self
-            .client
-            .execute(request)
-            .await
-            .map_err(|e| Error::upstream(&self.cfg.id, 0, e.to_string()))?;
+        let resp = self.client.execute(request).await.map_err(|e| {
+            crate::http_client::send_error(&self.cfg.id, Some(&self.cfg.base_url), &e)
+        })?;
 
         let status = resp.status().as_u16();
         crate::header_trace::upstream(PROVIDER_KIND, &self.cfg.id, resp.headers());
@@ -458,7 +463,7 @@ impl GeminiProvider {
             ));
         }
         if status >= 400 {
-            return Err(self.map_error_response(resp).await);
+            return Err(self.map_error_response(&req, resp).await);
         }
 
         let raw_body: Value = self.read_success_json(resp, status).await?;
@@ -495,11 +500,9 @@ impl GeminiProvider {
             .map_err(|e| crate::http_client::local_build_error(&self.cfg.id, e))?;
 
         crate::header_trace::outgoing(PROVIDER_KIND, &self.cfg.id, request.headers());
-        let resp = self
-            .client
-            .execute(request)
-            .await
-            .map_err(|e| Error::upstream(&self.cfg.id, 0, e.to_string()))?;
+        let resp = self.client.execute(request).await.map_err(|e| {
+            crate::http_client::send_error(&self.cfg.id, Some(&self.cfg.base_url), &e)
+        })?;
 
         let status = resp.status().as_u16();
         crate::header_trace::upstream(PROVIDER_KIND, &self.cfg.id, resp.headers());
@@ -511,7 +514,7 @@ impl GeminiProvider {
         }
         if status >= 400 {
             let err = cloudcode::annotate_host_rejection(
-                self.map_error_response(resp).await,
+                self.map_error_response(&req, resp).await,
                 &cloudcode::host_label(&self.cfg.base_url),
             );
             self.handle_project_rejection(&err, &project).await;
@@ -550,11 +553,9 @@ impl GeminiProvider {
             .map_err(|e| crate::http_client::local_build_error(&self.cfg.id, e))?;
 
         crate::header_trace::outgoing(PROVIDER_KIND, &self.cfg.id, request.headers());
-        let resp = self
-            .client
-            .execute(request)
-            .await
-            .map_err(|e| Error::upstream(&self.cfg.id, 0, e.to_string()))?;
+        let resp = self.client.execute(request).await.map_err(|e| {
+            crate::http_client::send_error(&self.cfg.id, Some(&self.cfg.base_url), &e)
+        })?;
 
         let status = resp.status().as_u16();
         if (300..400).contains(&status) {
@@ -563,7 +564,7 @@ impl GeminiProvider {
             ));
         }
         if status >= 400 {
-            return Err(self.map_error_response(resp).await);
+            return Err(self.map_error_response(&req, resp).await);
         }
 
         crate::header_trace::upstream(PROVIDER_KIND, &self.cfg.id, resp.headers());
@@ -593,11 +594,9 @@ impl GeminiProvider {
             .map_err(|e| crate::http_client::local_build_error(&self.cfg.id, e))?;
 
         crate::header_trace::outgoing(PROVIDER_KIND, &self.cfg.id, request.headers());
-        let resp = self
-            .client
-            .execute(request)
-            .await
-            .map_err(|e| Error::upstream(&self.cfg.id, 0, e.to_string()))?;
+        let resp = self.client.execute(request).await.map_err(|e| {
+            crate::http_client::send_error(&self.cfg.id, Some(&self.cfg.base_url), &e)
+        })?;
 
         let status = resp.status().as_u16();
         if (300..400).contains(&status) {
@@ -607,7 +606,7 @@ impl GeminiProvider {
         }
         if status >= 400 {
             let err = cloudcode::annotate_host_rejection(
-                self.map_error_response(resp).await,
+                self.map_error_response(&req, resp).await,
                 &cloudcode::host_label(&self.cfg.base_url),
             );
             self.handle_project_rejection(&err, &project).await;
@@ -630,7 +629,7 @@ impl GeminiProvider {
         let provider_id = self.cfg.id.clone();
         let observation = req.routectl_internal.observation.clone();
         let byte_stream = resp.bytes_stream();
-        let event_stream = byte_stream.eventsource();
+        let event_stream = crate::event_stream::events(byte_stream);
 
         let stream = async_stream::stream! {
             let mut state = sse::GeminiStreamState::default();
@@ -640,7 +639,7 @@ impl GeminiProvider {
             while let Some(result) = event_stream.next().await {
                 match result {
                     Err(e) => {
-                        yield Err(Error::Streaming(e.to_string()));
+                        yield Err(crate::reply_read::event_stream_error(e.to_string(), &e));
                         return;
                     }
                     Ok(event) => {
@@ -708,9 +707,16 @@ fn map_gemini_upstream_error(provider_id: &str, read: UpstreamErrorRead) -> Erro
         .hit_cap()
         .then(crate::http_client::body_cap_exceeded_message);
     let log_text = cap_message.unwrap_or_else(|| read.upstream_log_text());
-    crate::upstream_log::warn_upstream_failure(provider_id, status, None, &log_text, "gemini");
+    crate::upstream_log::warn_upstream_failure(
+        provider_id,
+        status,
+        None,
+        &log_text,
+        "gemini",
+        read.is_rate_limit_logged_by_caller(),
+    );
     let carried = if read.hit_cap() {
-        CarriedBody::Replacement(crate::http_client::body_cap_exceeded_message())
+        CarriedBody::Own(crate::http_client::body_cap_exceeded_message())
     } else if read.is_native_envelope() || msg == read.text() {
         CarriedBody::Original
     } else {
@@ -1368,9 +1374,12 @@ mod e2e_tests {
             async fn token(&self) -> Result<String> {
                 Ok("key".into())
             }
-            async fn on_auth_failure(&self) -> Result<()> {
+            async fn on_auth_failure(&self) -> Result<AuthRecovery> {
                 self.calls.fetch_add(1, Ordering::SeqCst);
-                Ok(())
+                Ok(AuthRecovery::Renewed)
+            }
+            async fn on_credential_rejected(&self) -> Result<AuthRecovery> {
+                Ok(AuthRecovery::NotRenewable)
             }
         }
 
@@ -1382,6 +1391,10 @@ mod e2e_tests {
         provider.on_auth_failure().await.expect("ok");
         provider.on_auth_failure().await.expect("ok");
         assert_eq!(src.calls.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            provider.on_credential_rejected().await.expect("ok"),
+            AuthRecovery::NotRenewable
+        );
     }
 
     // -----------------------------------------------------------------

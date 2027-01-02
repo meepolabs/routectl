@@ -247,14 +247,14 @@ const EXPECTED_UNMARKED_LOSS_LOGS: &[(&str, &str, &str, &str)] = &[
     (
         "bedrock/converse/messages.rs",
         "record",
-        "dropping unrecognized document citations value",
+        "dropping unrecognized citations value",
         "per-document DEBUG of the citations tally, whose arm is marked at the document \
          translation that feeds it",
     ),
     (
         "bedrock/converse/messages.rs",
         "flush",
-        "dropping unrecognized document citations value",
+        "dropping unrecognized citations value",
         "the citations tally's aggregate WARN, which records no counter of its own, so the \
          emitter derivation does not cover it; its arm is marked at the document translation",
     ),
@@ -351,9 +351,15 @@ const EXPECTED_UNMARKED_LOSS_LOGS: &[(&str, &str, &str, &str)] = &[
 /// symbol passes every weld in this repository. Content-pinned by
 /// `(file, symbol)`, so a count that moves either way is a review moment.
 const EXPECTED_RESOLVED_LOG_COUNTS: &[(&str, &str, usize)] = &[
+    ("anthropic_api/mod.rs", "count_lost_citations", 1),
+    ("anthropic_api/mod.rs", "count_lost_thinking", 1),
+    ("anthropic_api/mod.rs", "count_unsent_blocks", 1),
+    ("anthropic_api/request.rs", "count_allowed_list", 1),
     ("anthropic_api/request.rs", "build_wire_system", 1),
+    ("anthropic_api/request.rs", "count_own_search_blocks", 1),
     ("anthropic_api/request.rs", "count_plaintext_reasoning", 1),
     ("anthropic_api/request.rs", "count_reasoning_remainder", 1),
+    ("anthropic_api/request.rs", "count_search_setting", 1),
     ("anthropic_api/request.rs", "flush_foreign_dialect_tally", 1),
     ("anthropic_api/request.rs", "flush_marker_member_tally", 1),
     ("anthropic_api/request.rs", "flush_system_part_tally", 1),
@@ -377,6 +383,7 @@ const EXPECTED_RESOLVED_LOG_COUNTS: &[(&str, &str, usize)] = &[
         "withhold_mantle_credential_fields",
         1,
     ),
+    ("bedrock/converse/citations.rs", "count_lost", 1),
     (
         "bedrock/converse/extras.rs",
         "flush_foreign_dialect_tally",
@@ -400,6 +407,8 @@ const EXPECTED_RESOLVED_LOG_COUNTS: &[(&str, &str, usize)] = &[
         "withhold_developer_billing_block",
         1,
     ),
+    ("bedrock/converse/request.rs", "count_allowed_list", 1),
+    ("bedrock/converse/request.rs", "count_own_search_blocks", 1),
     (
         "bedrock/converse/request.rs",
         "count_plaintext_reasoning",
@@ -453,12 +462,15 @@ const EXPECTED_RESOLVED_LOG_COUNTS: &[(&str, &str, usize)] = &[
         "translate_typed_tool_choice",
         3,
     ),
+    ("bedrock/invoke.rs", "count_allowed_list", 1),
+    ("bedrock/invoke.rs", "count_own_search_blocks", 1),
     ("bedrock/invoke.rs", "count_plaintext_reasoning", 1),
     ("bedrock/invoke.rs", "count_reasoning_remainder", 1),
     ("bedrock/invoke.rs", "flush_foreign_dialect_tally", 1),
     ("bedrock/invoke.rs", "flush_marker_member_tally", 1),
     ("bedrock/invoke.rs", "flush_system_part_tally", 1),
     ("bedrock/invoke.rs", "flush_tool_result_media_tally", 1),
+    ("gemini/request.rs", "note_list_loss", 1),
     ("gemini/request.rs", "build_response_format", 1),
     ("gemini/request.rs", "build_system_instruction", 2),
     ("gemini/request.rs", "build_tools_and_config", 2),
@@ -477,6 +489,7 @@ const EXPECTED_RESOLVED_LOG_COUNTS: &[(&str, &str, usize)] = &[
     ("gemini/request.rs", "tool_call_to_function_call_part", 1),
     ("gemini/request.rs", "withhold_developer_billing_block", 1),
     ("gemini/request.rs", "withhold_foreign_carried_members", 1),
+    ("openai_compat/request.rs", "count_allowed_list", 1),
     (
         "openai_compat/request.rs",
         "check_dropped_anthropic_fields",
@@ -491,6 +504,7 @@ const EXPECTED_RESOLVED_LOG_COUNTS: &[(&str, &str, usize)] = &[
     ("openai_compat/request.rs", "project_system", 2),
     ("openai_compat/request.rs", "select_client_extras", 2),
     ("openai_compat/request.rs", "withholds_client_user", 1),
+    ("openai_compat/wire_lift/content.rs", "flush", 1),
     ("openai_compat/wire_lift/mod.rs", "drop_unrepresentable", 1),
     (
         "openai_compat/wire_lift/response_format.rs",
@@ -535,9 +549,13 @@ const EXPECTED_RESOLVED_LOG_COUNTS: &[(&str, &str, usize)] = &[
     ("openai_responses/messages.rs", "translate_user_message", 1),
     ("openai_responses/messages.rs", "unknown_content_part", 1),
     ("openai_responses/messages.rs", "walk_assistant_part", 3),
+    ("openai_responses/mod.rs", "count_lost_citations", 1),
     ("openai_responses/mod.rs", "gate_unmodeled_output_items", 1),
     ("openai_responses/sse.rs", "drop_unrepresentable_item", 1),
     ("openai_responses/sse.rs", "skip_item_beyond_cap", 2),
+    ("openai_responses/sse.rs", "report_refusal_cap", 1),
+    ("openai_responses/request.rs", "count_allowed_list", 1),
+    ("openai_responses/request.rs", "apply_search_limit", 1),
     (
         "openai_responses/request.rs",
         "count_plaintext_reasoning",
@@ -566,6 +584,7 @@ const EXPECTED_RESOLVED_LOG_COUNTS: &[(&str, &str, usize)] = &[
         "warn_on_cache_control_loss",
         1,
     ),
+    ("openai_responses/tools.rs", "body_tool_choice", 1),
     ("openai_responses/tools.rs", "translate_mantle_tools", 1),
     (
         "openai_responses/tools.rs",
@@ -575,6 +594,17 @@ const EXPECTED_RESOLVED_LOG_COUNTS: &[(&str, &str, usize)] = &[
     (
         "openai_responses/tools.rs",
         "translate_tool_choice_string",
+        1,
+    ),
+    (
+        "openai_responses/tools.rs",
+        "withhold_chat_freeform_tools",
+        1,
+    ),
+    ("openai_responses/tools.rs", "without_lost_entries", 1),
+    (
+        "openai_responses/tools.rs",
+        "withhold_choice_of_unsent_tool",
         1,
     ),
 ];
@@ -589,6 +619,13 @@ const EXPECTED_RESOLVED_LOG_COUNTS: &[(&str, &str, usize)] = &[
 /// instead of one per dropped block. The counter and the log are at the
 /// flush; the verdict is at the arm, which is where the grammar puts it.
 const EXPECTED_UNDECLARED_LOSS_MARKERS: &[(&str, &str, &str, &str)] = &[
+    (
+        "gemini/request.rs",
+        "note_freeform_loss",
+        "freeform_tool_unrepresentable",
+        "sets a flag on the lane's drop tally, whose flush counts it once per request; the WARN \
+         is the shared freeform one",
+    ),
     (
         "bedrock/converse/messages.rs",
         "emit_reasoning_blocks_converse",

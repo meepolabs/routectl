@@ -69,6 +69,73 @@ fn a_bucket_token_returns_a_series_at_the_resolved_width() {
     assert_eq!(json["data"]["totals"]["requests"], 2);
 }
 
+#[test]
+fn the_response_shares_cache_hits_over_the_requests_that_reported_a_read() {
+    // Arrange: 500 tokens with no cache report, 100 with a reported zero and
+    // 300 beside 600 read, each in its own bucket. The same day is read as one
+    // slice; an all-time window over three weeks of rows is read as several.
+    const HOUR_MS: i64 = 3_600_000;
+    let hit_alone = 600.0 * 100.0 / 900.0;
+    let utc = crate::local_time::LocalZone::utc();
+    let now = fixed_now();
+    let now_ms = crate::local_time::unix_ms(now);
+    for (window, bucket, step_ms) in [("today", "hour", HOUR_MS), ("all", "day", 240 * HOUR_MS)] {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("usage.db");
+        seed_ledger(&path, &[now_ms - 2 * step_ms, now_ms - step_ms, now_ms]);
+        let db = open(&path).expect("open ledger");
+        for (id, input, read) in [
+            ("r0", 500, None),
+            ("r1", 100, Some(0)),
+            ("r2", 300, Some(600)),
+        ] {
+            db.conn()
+                .execute(
+                    "UPDATE requests SET input_tokens = ?2, cache_read = ?3 WHERE request_id = ?1",
+                    rusqlite::params![id, input, read],
+                )
+                .expect("set the row's prompt");
+        }
+        let body = format!(r#"{{"window":"{window}","group_by":"model","bucket":"{bucket}"}}"#);
+        let (spec, unit) = spec_from_body(body.as_bytes(), &utc, now).expect("in vocabulary");
+        let pricer = state_with_ledger(path.clone()).pricer().pin();
+
+        // Act
+        let panel = build_panel(
+            &path,
+            spec,
+            unit,
+            &pricer,
+            crate::handlers::status::utc_rfc3339(now_ms),
+            &utc,
+            now,
+            &ReadLimit::from(far_deadline()),
+        );
+        let json = serde_json::to_value(&panel).expect("the panel renders");
+
+        // Assert
+        assert!(json["unavailable"].is_null(), "{window}: {json}");
+        let group = &group_by_label(&json, "m")["metrics"];
+        for metrics in [group, &json["data"]["totals"]] {
+            assert_eq!(metrics["requests"], 3, "{window}");
+            assert_eq!(metrics["cache_hit_pct"], 60.0, "{window}");
+        }
+        let shares: Vec<&Value> = json["data"]["series"]["buckets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| &b["metrics"])
+            .filter(|m| m["requests"] == 1)
+            .map(|m| &m["cache_hit_pct"])
+            .collect();
+        assert_eq!(
+            shares,
+            [&Value::Null, &json!(0.0), &json!(hit_alone)],
+            "{window}"
+        );
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_trailing_window_series_anchors_its_grid_at_the_window_start() {
@@ -332,9 +399,9 @@ fn seed_deep_ledger(path: &Path, rows: usize, days: i64) -> (i64, i64) {
                 "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
                  requested_model, alias, model, provider, upstream, stream, outcome, \
                  latency_ms, ttfb_ms, tool_count, msg_count, attempt_count, fallback_count, \
-                 input_tokens, output_tokens) \
+                 input_tokens, output_tokens, operation) \
                  VALUES (?1, ?1, ?2, 'openai', ?3, ?4, ?3, 'p', 'u', 1, 'ok', \
-                 50, 10, 0, 0, 1, 0, 100, 20)",
+                 50, 10, 0, 0, 1, 0, 100, 20, 'inference')",
             )
             .expect("prepare seed");
         for i in 0..rows {
@@ -380,9 +447,9 @@ fn reference_scan(db: &UsageDb, from_ms: i64, to_ms: i64) -> Duration {
 /// The 100k-row COST CHECK. Release-only: a debug build's SQLite fold is several
 /// times slower for reasons the shipped binary never pays, so timing it there
 /// would flake without telling us anything about production. The plan-shape half
-/// of this guarantee -- that the series statement rides `idx_requests_ts_start`
-/// rather than scanning -- is asserted unconditionally in the leaf crate's
-/// `the_series_statement_uses_the_ts_start_index`.
+/// of this guarantee -- that the series statement searches its window through
+/// the covering index rather than scanning -- is asserted unconditionally in
+/// the leaf crate's `schema_index_tests.rs`.
 ///
 /// What this asserts is a RATIO, not a wall-clock ceiling: the day series may
 /// cost at most [`MAX_COST_RATIO`] times a trivial indexed scan of the same
@@ -445,7 +512,6 @@ fn a_day_series_over_a_hundred_thousand_rows_stays_inside_the_query_budget() {
             width_ms: 86_400_000,
             count: 401,
         }),
-        entry_accounts: Default::default(),
     };
     let budget = Duration::from_millis(QUERY_BUDGET_MS);
     // Warm the page cache so the first reference scan is not the one paying for

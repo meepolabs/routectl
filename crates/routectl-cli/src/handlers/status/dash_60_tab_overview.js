@@ -24,7 +24,7 @@
   var TTFT_POPULATION = 'over streamed successes';
 
   // How the cache hit share is computed, said on its tile and its column.
-  var CACHE_HIT_METHOD = 'weighted by prompt tokens';
+  var CACHE_HIT_METHOD = 'Reported hits and misses, weighted by prompt tokens.';
 
   // Whether the overflow list under the provider row is open. View state only:
   // it survives the per-poll rebuild and reaches no fetch.
@@ -38,7 +38,9 @@
   // design requires every card to stay on screen while scoped, so the operator
   // can move the scope or reset it there. Held from the unscoped read and
   // refreshed every time one lands, so the row is never older than the last
-  // unscoped poll and never invented from the scoped totals.
+  // unscoped poll and never invented from the scoped totals: until one has
+  // landed for the window, the aggregate card says it is not read and no
+  // provider card claims a share.
   //
   // Keyed by the window it was read for: a retained row from another window
   // would put one window's shares beside another window's tiles.
@@ -144,7 +146,7 @@
     seat.setAttribute('data-account', String(row.account));
     var head = document.createElement('div');
     head.className = 'glance-seat-head';
-    head.appendChild(namedText('span', 'glance-seat-name', seatName(row.provider_entry, row.login_label)));
+    head.appendChild(namedText('span', 'glance-seat-name', row.display_name));
     head.appendChild(glanceLogin(row.credential, poolHasUsable));
     seat.appendChild(head);
     seat.appendChild(glanceReading(row, nowMs));
@@ -157,13 +159,6 @@
   // reader still hears the state. The daemon's cause and fix for a login
   // that needs one are the attention item's and the Accounts view's to show:
   // on Now one cause appears once.
-  var GLANCE_LOGIN_WORDS = {
-    unusable: 'unusable',
-    parked: 'parked',
-    not_built: 'not built'
-  };
-  var GLANCE_LOGGED_IN = 'logged in';
-
   function glanceLogin(credential, poolHasUsable) {
     var c = isPlainObject(credential) ? credential : {};
     var span = document.createElement('span');
@@ -172,21 +167,21 @@
     dot.className = 'glance-login-dot';
     dot.setAttribute('aria-hidden', 'true');
     span.appendChild(dot);
+    var word = loginWord(c.state, true);
     if (c.state === 'usable') {
-      var spoken = srOnlyText(GLANCE_LOGGED_IN);
+      var spoken = srOnlyText(word);
       spoken.classList.add('glance-login-text');
       span.appendChild(spoken);
       return span;
     }
-    var words = Object.prototype.hasOwnProperty.call(GLANCE_LOGIN_WORDS, c.state)
-      ? GLANCE_LOGIN_WORDS[c.state] : 'login state unknown';
-    span.appendChild(attentionText('span', 'glance-login-text', words));
+    span.appendChild(attentionText('span', 'glance-login-text',
+      word === null ? 'login state unknown' : word));
     return span;
   }
 
   // What the account has reported: its windows, the statement that it
-  // reports none, or that nothing has been read yet. Never a meter at zero
-  // standing in for a missing reading.
+  // reports none, or that nothing was read since the restart. Never a meter
+  // at zero standing in for a missing reading.
   function glanceReading(row, nowMs) {
     var windows = Array.isArray(row.windows) ? row.windows : [];
     if (row.report === 'windows' && windows.length) {
@@ -194,7 +189,7 @@
       windows.forEach(function (w) { list.appendChild(glanceMeter(w, nowMs)); });
       return list;
     }
-    var text = row.report === 'no_windows' ? 'reports no usage windows' : 'no reading yet';
+    var text = row.report === 'no_windows' ? 'reports no usage windows' : NO_READING;
     return attentionText('div', 'glance-noreading', text);
   }
 
@@ -243,9 +238,9 @@
     }
     var row = providerRowWindow === selectedWindow ? providerRowView : null;
     var stack = tabStack();
-    var providers = providerRowSection(row || view);
-    stack.appendChild(providers);
-    stack.appendChild(kpiSection(view, hasApiPriceStar(providers)));
+    var isTotalRead = row !== null || !hasQueryScope();
+    stack.appendChild(providerRowSection(row || view, isTotalRead));
+    stack.appendChild(kpiSection(view));
     return stack;
   }
 
@@ -359,12 +354,18 @@
     renderActiveTab();
   }
 
-  // The reset affordance of last resort: shown only when a provider-scoped
-  // query is unavailable or refused. The state card that replaces the content
-  // then carries no provider card, so without it the scope would be
-  // irreversible.
+  // The reset affordance of last resort: shown only when a scoped query has
+  // nothing to draw: still out, unavailable or refused. The state card that
+  // replaces the content then carries no provider card, so without it the
+  // scope would be irreversible. The sentence waits until the read has ended
+  // without data, and stands after the button so that its arrival does not
+  // move it.
   function scopeRecovery() {
-    return scopeStrip('overview', 'No data for this scope');
+    var isWaiting = SOURCES[QUERY_SERIES_SOURCE].state === 'loading';
+    var strip = scopeStrip('overview', isWaiting ? null : 'No data for this scope');
+    var hint = strip.querySelector('.card-hint');
+    if (hint) { hint.parentNode.appendChild(hint); }
+    return strip;
   }
 
   // A scoped header naming the provider and model scope, carrying the
@@ -411,11 +412,14 @@
   // after this one, so it is THIS tab that loses: its row call would run the
   // table builder and throw on the view it is handed, while Config keeps
   // rendering correctly.
-  function providerRowSection(view) {
+  //
+  // `isTotalRead` is false when `view` is itself scoped: its totals are then
+  // the scope's, not every provider's.
+  function providerRowSection(view, isTotalRead) {
     var wrap = markRefreshUnit(document.createElement('div'), 'providers');
     wrap.className = 'ovsection';
     wrap.appendChild(sectionHead(PROVIDERS_TITLE, 'Click to scope'));
-    var totalReq = num0(view.totals.requests);
+    var totalReq = isTotalRead ? num0(view.totals.requests) : null;
     var ranked = view.groups.slice().sort(function (a, b) {
       return num0(b.metrics.requests) - num0(a.metrics.requests);
     });
@@ -423,7 +427,7 @@
     var rest = ranked.slice(PROVIDER_CARD_CAP);
     var grid = document.createElement('div');
     grid.className = 'provgrid';
-    grid.appendChild(aggregateCard(view.totals));
+    grid.appendChild(isTotalRead ? aggregateCard(view.totals) : unreadAggregateCard());
     shown.forEach(function (g) {
       grid.appendChild(providerCard(g, totalReq));
     });
@@ -444,18 +448,49 @@
     return card;
   }
 
+  // The leading card before any unscoped read: a dash for the cost and why in
+  // place of the requests, the reason in full aloud and on hover, and still
+  // the way out of the scope.
+  function unreadAggregateCard() {
+    var card = provCardShell(null, null, 'All providers', 'not read while scoped', null);
+    card.classList.add('provcard--all');
+    var cost = card.querySelector('.provcard-cost');
+    var facts = card.querySelector('.provcard-facts');
+    var why = scopedOnlyText();
+    [cost, facts].forEach(function (node) { node.setAttribute('aria-hidden', 'true'); });
+    cost.title = why;
+    facts.title = why;
+    facts.parentNode.insertBefore(srOnlyText(why), facts.nextSibling);
+    return card;
+  }
+
+  function scopedOnlyText() {
+    return 'not read while scoped to one ' + (selectedProvider ? 'provider' : 'model');
+  }
+
+  // The share a count is of every provider's requests, null when that total
+  // is not read.
+  function requestShare(requests, totalReq) {
+    if (totalReq === null) { return null; }
+    return totalReq > 0 ? num0(requests) / totalReq * 100 : 0;
+  }
+
   function providerCard(group, totalReq) {
     var m = group.metrics;
-    var share = totalReq > 0 ? num0(m.requests) / totalReq * 100 : 0;
+    var share = requestShare(m.requests, totalReq);
     return provCardShell(group.label, m, group.label,
       humanCount(m.requests) + ' req', share);
   }
 
   // The shared card face: name, cost, the design's two facts (requests and the
   // share of traffic they are) and the share bar, all inside the card's scope
-  // button.
+  // button. The cost has no label here, so its figure's hover says how it is
+  // estimated before what it leaves out, and the cost tile's label describes
+  // the button. Null `m` is a cost not read; null `share` is a share of a
+  // total not read, which draws neither a percentage nor a bar. The aggregate
+  // card (null `label`) is the current choice only while nothing is scoped.
   function provCardShell(label, m, name, reqFact, share) {
-    var scoped = selectedProvider === label;
+    var scoped = label === null ? !hasQueryScope() : selectedProvider === label;
     var cardEl = document.createElement('div');
     cardEl.className = 'provcard' + (scoped ? ' provcard--on' : '');
 
@@ -473,20 +508,29 @@
 
     var cost = document.createElement('span');
     cost.className = 'provcard-cost';
-    cost.appendChild(estimatedCostFigure(m));
+    if (m === null) {
+      cost.appendChild(faintFigure('-'));
+    } else {
+      var fig = estimatedCostFigure(m);
+      fig.title = fig.title ? COST_METHOD + '\n' + fig.title : COST_METHOD;
+      cost.appendChild(fig);
+    }
     btn.appendChild(cost);
+    var missing = m === null ? null : pricesMissingNote(m);
+    if (missing) { btn.appendChild(missing); }
 
     var facts = document.createElement('span');
     facts.className = 'provcard-facts';
-    facts.textContent = reqFact + ' - ' + Math.round(share) + '%';
+    facts.textContent = share === null ? reqFact : reqFact + ' - ' + Math.round(share) + '%';
     btn.appendChild(facts);
 
-    btn.appendChild(shareBar(share));
+    if (share !== null) { btn.appendChild(shareBar(share)); }
     if (label === null || isScopeLabel(label)) {
       setAction(btn, 'provider-scope', label);
+      btn.setAttribute('aria-describedby', tileLabelId(COST_LABEL));
     } else {
       btn.disabled = true;
-      btn.title = 'requests that never reached a provider - not a scope';
+      btn.title = 'requests with no provider recorded - not a scope';
     }
     cardEl.appendChild(btn);
     return cardEl;
@@ -497,7 +541,7 @@
   // of providers is not a provider, and the QUERY scopes to one.
   function overflowCard(rest, totalReq) {
     var reqs = rest.reduce(function (a, g) { return a + num0(g.metrics.requests); }, 0);
-    var share = totalReq > 0 ? reqs / totalReq * 100 : 0;
+    var share = requestShare(reqs, totalReq);
     var cardEl = document.createElement('div');
     cardEl.className = 'provcard provcard--more';
     var btn = document.createElement('button');
@@ -517,7 +561,7 @@
       (providerOverflowOpen ? 'hide' : 'show all');
     btn.appendChild(facts);
 
-    btn.appendChild(shareBar(share));
+    if (share !== null) { btn.appendChild(shareBar(share)); }
     setAction(btn, 'provider-overflow', null);
     cardEl.appendChild(btn);
     return cardEl;
@@ -544,7 +588,7 @@
   // are the figures the scope moves: a label further up the page would leave the
   // reader to remember which block it governs. The heading names the scope,
   // so it carries no hint.
-  function kpiSection(view, isStarredAbove) {
+  function kpiSection(view) {
     var t = view.totals;
     var series = view.series;
     var gap = num0(series.bucket_ms) * SERIES_GAP_FACTOR;
@@ -562,7 +606,7 @@
       tokensTile(t, series, gap),
       cacheTrafficTile(t, series, gap),
       cacheHitTile(t, series, gap),
-      costTile(t, series, gap, isStarredAbove)
+      costTile(t, series, gap)
     ].forEach(function (tile) { grid.appendChild(tile); });
     wrap.appendChild(grid);
     return wrap;
@@ -577,11 +621,26 @@
   }
 
   function requestsTile(t, reqSpark, gap) {
-    var errs = num0(t.errors);
     return kpiTile('Requests',
       magSpan(t.requests),
-      subNote(errs === 0 ? 'no errors' : humanCount(errs) + ' errors', errs > 0),
+      requestsLines(t),
       sparkline(reqSpark, gap));
+  }
+
+  function requestsLines(t) {
+    var lines = document.createDocumentFragment();
+    var note = requestsNote(t);
+    if (note !== null) { lines.appendChild(subNote(note, num0(t.errors) > 0)); }
+    lines.appendChild(earlyEndingLines(t, 'overview-requests'));
+    return lines;
+  }
+
+  // Null when nothing succeeded or failed, or when nothing failed but some
+  // requests were not sent: earlyEndingLines then says what happened.
+  function requestsNote(t) {
+    var errs = num0(t.errors);
+    if (errs > 0) { return humanCount(errs) + phrase(errs, ' error', ' errors'); }
+    return num0(t.ok) > 0 && num0(t.not_sent_total) === 0 ? 'no errors' : null;
   }
 
   // Time to first token at p50 over streamed successes, each bucket's own p50
@@ -600,10 +659,12 @@
 
   function fallbackTile(t, series, gap) {
     var req = num0(t.requests), served = num0(t.fallback_served);
-    var pct = req > 0 ? Math.round(served / req * 100) : 0;
+    var share = req > 0
+      ? figure(String(Math.round(served / req * 100)), '%', null)
+      : figure('-', null, null);
     return kpiTile('Served by fallback',
-      figure(String(pct), '%', null),
-      subNote(served === 0 ? '' : humanCount(served) + ' of ' + humanCount(req) + ' req', false),
+      share,
+      subNote(req > 0 ? humanCount(served) + ' of ' + humanCount(req) + ' req' : '', false),
       sparkArea(bucketSamples(series, function (m) { return m.fallback_served; }), gap));
   }
 
@@ -654,9 +715,9 @@
   // Cache volumes come from the ledger's own billed read and write counters,
   // never from a ratio of the input tokens.
   function cacheTrafficTile(t, series, gap) {
-    var read = num0(t.cache_read_billed);
+    var read = cacheReadTokens(t);
     var written = cacheWritten(t);
-    var readSpark = bucketSamples(series, function (m) { return m.cache_read_billed; });
+    var readSpark = bucketSamples(series, cacheReadTokens);
     var writeSpark = bucketSamples(series, cacheWritten);
     return kpiSplitTile('Cache traffic',
       [['Read', magSpan(read), false], ['Write', magSpan(written), true]],
@@ -673,9 +734,13 @@
     return num0(m.cache_write_present) > 0 ? num0(m.cache_write_tokens) : null;
   }
 
+  // The note under both cache tiles when no request reported a cache read.
+  var NO_CACHE_READ_NOTE = 'no cache read reported';
+
   // How many times over the window read back what it wrote. Undefined without
-  // a write, so it says so instead of dividing by zero.
+  // a reported read or without a write, so it says so instead.
   function cacheAmplification(read, written) {
+    if (read === null) { return NO_CACHE_READ_NOTE; }
     if (written === null) { return 'no cache write reported'; }
     if (written <= 0) {
       return read > 0 ? 'read from an earlier window' : 'nothing written to cache yet';
@@ -683,41 +748,43 @@
     return (read / written).toFixed(1) + 'x read amplification';
   }
 
-  // How the share is computed is the label's tooltip. The line under the
-  // figure stays empty while there are hits: the prompt tokens behind the
-  // share are the Tokens tile's "in" figure beside it.
+  // How the share is computed is the label's tooltip, so the line under the
+  // figure stays empty while there are hits.
   function cacheHitTile(t, series, gap) {
-    var hit = num0(t.cache_hit_pct);
     var text = cacheHitText(t.cache_hit_pct);
     var shown = text === '-' ? figure('-', null, null)
       : figure(text.slice(0, text.length - 1), '%', null);
     return kpiTile(methodLabel('Cache hit', CACHE_HIT_METHOD),
       shown,
-      subNote(hit > 0 ? '' : 'no cache hits yet', false),
+      subNote(cacheHitNote(t), false),
       sparkArea(bucketSamples(series, function (m) { return m.cache_hit_pct; }), gap));
   }
 
-  // A tile label whose method is its title and visually hidden text, so the
-  // method reaches a keyboard and a screen reader as well as a pointer.
-  function methodLabel(label, method) {
-    var node = document.createElement('span');
-    node.className = 'kpi-method';
-    node.title = method;
-    node.appendChild(document.createTextNode(label));
-    node.appendChild(srOnlyText(' (' + method + ')'));
-    return node;
+  // A share of zero is a measurement and says so. With no reported read there
+  // is no share, which is not the same as no hits.
+  function cacheHitNote(t) {
+    if (cacheReadTokens(t) === null) { return NO_CACHE_READ_NOTE; }
+    return t.cache_hit_pct === 0 ? 'no cache hits yet' : '';
+  }
+
+  // A tile label whose method is its hint, so the method reaches a keyboard
+  // and a screen reader as well as a pointer. `drawnOnly` as in hintLabel.
+  function methodLabel(label, method, drawnOnly) {
+    return hintLabel(tileLabelId(label), label, method, drawnOnly);
+  }
+
+  function tileLabelId(label) {
+    return 'overview-tile-' + idKey(label);
   }
 
   // The window's estimated cost, its trend drawn over the same figure per
-  // bucket. The tile's note is the one place Now explains the API-price star,
-  // whether the star is on this figure or on a provider card above it.
-  function costTile(t, series, gap, isStarredAbove) {
-    var fig = estimatedCostFigure(t);
-    var explained = isStarredAbove || estimatedCost(t).atApiPrices;
-    return kpiTile('Est. cost',
-      fig,
-      subNote(explained ? API_PRICE_NOTE : '', false),
-      sparkArea(bucketSamples(series, function (m) { return estimatedCost(m).usd; }), gap));
+  // bucket. The label's hint also names what the figure leaves out, for a
+  // keyboard, which the figure's title does not reach.
+  function costTile(t, series, gap) {
+    return kpiTile(methodLabel(COST_LABEL, COST_METHOD, leftOutText(t)),
+      estimatedCostFigure(t),
+      pricesMissingNote(t) || subNote('', false),
+      sparkArea(bucketSamples(series, estimatedCost), gap));
   }
 
   function kpiTile(label, valueNode, subNode, sparkNode) {

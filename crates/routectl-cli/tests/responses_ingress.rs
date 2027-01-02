@@ -288,8 +288,10 @@ async fn auth_rejects_bogus_token() {
 // ---------------------------------------------------------------------------
 
 /// Chain `[no-search, fallback]`, each on its own upstream. `no-search`
-/// declares `web_search` unsupported, so the capability pre-filter skips
-/// it for any request whose canonical tools carry a web_search tool.
+/// declares `computer_use` and `web_search` unsupported, so the capability
+/// pre-filter skips it for any request whose canonical tools carry a
+/// computer tool. Neither target is sent a hosted web search tool, so that
+/// one alone skips nothing.
 fn capability_chain_config(no_search_base: &str, fallback_base: &str) -> Arc<Config> {
     let mut providers = BTreeMap::new();
     providers.insert(
@@ -332,7 +334,7 @@ fn capability_chain_config(no_search_base: &str, fallback_base: &str) -> Arc<Con
     config.capability.overrides.insert(
         "no-search:no-search-model".to_string(),
         OverrideEntry {
-            unsupported: vec!["web_search".to_string()],
+            unsupported: vec!["computer_use".to_string(), "web_search".to_string()],
             ..OverrideEntry::default()
         },
     );
@@ -372,6 +374,7 @@ fn mixed_inline_item() -> Value {
                 "parameters": {"type": "object", "properties": {"cmd": {"type": "string"}}}
             },
             {"type": "web_search", "search_context_size": "marker_hosted_size"},
+            {"type": "computer", "display": "marker_computer"},
             {
                 "type": "mcp",
                 "server_label": "marker_mcp_label",
@@ -400,6 +403,7 @@ fn mixed_inline_item() -> Value {
 const OPAQUE_MARKERS: &[&str] = &[
     "web_search",
     "marker_hosted_size",
+    "marker_computer",
     "marker_mcp_label",
     "marker-mcp.example.invalid",
     "marker-mcp-credential",
@@ -513,7 +517,7 @@ async fn a_top_level_hosted_tool_still_participates_in_capability_routing() {
     let base = helpers::spawn(capability_chain_config(&no_search.uri(), &fallback.uri())).await;
     let body = json!({
         "model": "tool-chain",
-        "tools": [{"type": "web_search"}],
+        "tools": [{"type": "computer"}],
         "input": [user_input_item()]
     });
 
@@ -533,7 +537,7 @@ async fn a_top_level_hosted_tool_still_participates_in_capability_routing() {
             .await
             .expect("requests")
             .is_empty(),
-        "the web_search-incapable target must be skipped"
+        "the target declared unable to take the computer tool must be skipped"
     );
     assert_eq!(
         fallback.received_requests().await.expect("requests").len(),
@@ -602,7 +606,8 @@ async fn a_later_inline_function_definition_is_the_one_routed_and_serialized_cro
                         "strict": true
                     },
                     {"type": "namespace", "name": "ns_tell", "tools": [{"type": "function", "name": "nested_tell"}]},
-                    {"type": "web_search"}
+                    {"type": "web_search"},
+                    {"type": "computer"}
                 ]
             },
             user_input_item()
@@ -653,81 +658,92 @@ async fn a_later_inline_function_definition_is_the_one_routed_and_serialized_cro
     assert!(!rendered.contains("web_search"), "{rendered}");
 }
 
-#[tokio::test]
-async fn same_dialect_replay_carries_the_mixed_inline_item_verbatim_and_no_duplicate_top_level_tool()
- {
-    // Arrange: same fixture shape as the cross-dialect test, routed to a
-    // Responses upstream.
-    let (upstream, base) = spawn_responses_upstream().await;
-    let declaring_item = mixed_inline_item();
-    let body = json!({
-        "model": "tool-chain",
-        "tools": [
-            {"type": "function", "name": "shell", "description": "stale top-level", "strict": false},
-            {"type": "function", "name": "top_only"}
-        ],
-        "input": [declaring_item.clone(), user_input_item()]
-    });
+#[test]
+fn same_dialect_replay_carries_the_mixed_inline_item_verbatim_and_no_duplicate_top_level_tool() {
+    common::in_child(
+        module_path!(),
+        "same_dialect_replay_carries_the_mixed_inline_item_verbatim_and_no_duplicate_top_level_tool",
+        async {
+            // Arrange: same fixture shape as the cross-dialect test, routed to a
+            // Responses upstream.
+            let (upstream, base) = spawn_responses_upstream().await;
+            let declaring_item = mixed_inline_item();
+            let body = json!({
+                "model": "tool-chain",
+                "tools": [
+                    {"type": "function", "name": "shell", "description": "stale top-level", "strict": false},
+                    {"type": "function", "name": "top_only"}
+                ],
+                "input": [declaring_item.clone(), user_input_item()]
+            });
 
-    // Act
-    let upstream_body = post_to_responses_upstream(&upstream, &base, &body).await;
+            // Act
+            let upstream_body = post_to_responses_upstream(&upstream, &base, &body).await;
 
-    // Assert
-    assert_eq!(
-        serde_json::to_vec(&upstream_body["input"][0]).unwrap(),
-        serde_json::to_vec(&declaring_item).unwrap(),
-        "the declaring item replays byte-for-byte: {upstream_body}"
-    );
-    let replayed = upstream_body["input"][0].to_string();
-    for marker in OPAQUE_MARKERS {
-        assert!(replayed.contains(marker), "{marker} missing: {replayed}");
-    }
-    let top_level: Vec<&str> = upstream_body["tools"]
-        .as_array()
-        .expect("tools array")
-        .iter()
-        .filter_map(|t| t["name"].as_str())
-        .collect();
-    assert_eq!(top_level, vec!["top_only"], "{upstream_body}");
-    assert!(
-        !upstream_body.to_string().contains("stale"),
-        "{upstream_body}"
+            // Assert
+            assert_eq!(
+                serde_json::to_vec(&upstream_body["input"][0]).unwrap(),
+                serde_json::to_vec(&declaring_item).unwrap(),
+                "the declaring item replays byte-for-byte: {upstream_body}"
+            );
+            let replayed = upstream_body["input"][0].to_string();
+            for marker in OPAQUE_MARKERS {
+                assert!(replayed.contains(marker), "{marker} missing: {replayed}");
+            }
+            let top_level: Vec<&str> = upstream_body["tools"]
+                .as_array()
+                .expect("tools array")
+                .iter()
+                .filter_map(|t| t["name"].as_str())
+                .collect();
+            assert_eq!(top_level, vec!["top_only"], "{upstream_body}");
+            assert!(
+                !upstream_body.to_string().contains("stale"),
+                "{upstream_body}"
+            );
+        },
     );
 }
 
-#[tokio::test]
-async fn a_malformed_inline_function_does_not_hide_a_valid_same_name_top_level_tool() {
-    // Arrange: the inline `shell` carries a non-string description, so it is
-    // not a function declaration routectl can normalize; the top-level
-    // `shell` is the only valid definition of that name.
-    let (upstream, base) = spawn_responses_upstream().await;
-    let declaring_item = json!({
-        "type": "additional_tools",
-        "role": "developer",
-        "tools": [{"type": "function", "name": "shell", "description": 42}]
-    });
-    let body = json!({
-        "model": "tool-chain",
-        "tools": [{"type": "function", "name": "shell", "description": "valid top-level"}],
-        "input": [declaring_item.clone(), user_input_item()]
-    });
+#[test]
+fn a_malformed_inline_function_does_not_hide_a_valid_same_name_top_level_tool() {
+    common::in_child(
+        module_path!(),
+        "a_malformed_inline_function_does_not_hide_a_valid_same_name_top_level_tool",
+        async {
+            // Arrange: the inline `shell` carries a non-string description, so it is
+            // not a function declaration routectl can normalize; the top-level
+            // `shell` is the only valid definition of that name.
+            let (upstream, base) = spawn_responses_upstream().await;
+            let declaring_item = json!({
+                "type": "additional_tools",
+                "role": "developer",
+                "tools": [{"type": "function", "name": "shell", "description": 42}]
+            });
+            let body = json!({
+                "model": "tool-chain",
+                "tools": [{"type": "function", "name": "shell", "description": "valid top-level"}],
+                "input": [declaring_item.clone(), user_input_item()]
+            });
 
-    // Act
-    let upstream_body = post_to_responses_upstream(&upstream, &base, &body).await;
+            // Act
+            let upstream_body = post_to_responses_upstream(&upstream, &base, &body).await;
 
-    // Assert
-    assert_eq!(
-        serde_json::to_vec(&upstream_body["input"][0]).unwrap(),
-        serde_json::to_vec(&declaring_item).unwrap(),
-        "the inline item replays byte-for-byte: {upstream_body}"
-    );
-    let top_level = upstream_body["tools"].as_array().expect("tools array");
-    assert_eq!(top_level.len(), 1, "{upstream_body}");
-    assert_eq!(top_level[0]["type"], "function", "{upstream_body}");
-    assert_eq!(top_level[0]["name"], "shell", "{upstream_body}");
-    assert_eq!(
-        top_level[0]["description"], "valid top-level",
-        "{upstream_body}"
+            // Assert
+            assert_eq!(
+                serde_json::to_vec(&upstream_body["input"][0]).unwrap(),
+                serde_json::to_vec(&declaring_item).unwrap(),
+                "the inline item replays byte-for-byte: {upstream_body}"
+            );
+            let top_level = upstream_body["tools"].as_array().expect("tools array");
+            assert_eq!(top_level.len(), 1, "{upstream_body}");
+            assert_eq!(top_level[0]["type"], "function", "{upstream_body}");
+            assert_eq!(top_level[0]["name"], "shell", "{upstream_body}");
+            assert_eq!(
+                top_level[0]["description"], "valid top-level",
+                "{upstream_body}"
+            );
+        },
     );
 }
 
@@ -776,14 +792,16 @@ async fn post_to_responses_upstream(upstream: &MockServer, base: &str, body: &Va
         .send()
         .await
         .unwrap();
-    assert_eq!(resp.status(), 200);
+    let status = resp.status();
+    let reply = resp.text().await.unwrap();
+    assert_eq!(status, 200, "{reply}");
     let received = upstream.received_requests().await.expect("requests");
     assert_eq!(received.len(), 1);
     serde_json::from_slice(&received[0].body).unwrap()
 }
 
-/// A single terminal Responses SSE event; the egress drains `complete` as
-/// a stream.
+/// A Responses SSE reply of one message and the terminal event; the egress
+/// drains `complete` as a stream.
 fn responses_completed_sse() -> String {
     let completed = json!({
         "id": "resp_01",
@@ -798,7 +816,15 @@ fn responses_completed_sse() -> String {
         }],
         "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}
     });
-    format!("data: {{\"type\":\"response.completed\",\"response\":{completed}}}\n\n")
+    let added = json!({"type": "response.output_item.added", "output_index": 0,
+                       "item": {"type": "message", "id": "msg_1", "role": "assistant",
+                                "status": "in_progress", "content": []}});
+    let delta = json!({"type": "response.output_text.delta", "item_id": "msg_1",
+                       "output_index": 0, "content_index": 0, "delta": "ok"});
+    format!(
+        "data: {added}\n\ndata: {delta}\n\n\
+         data: {{\"type\":\"response.completed\",\"response\":{completed}}}\n\n"
+    )
 }
 
 fn single_alias_config(
@@ -893,7 +919,7 @@ fn top_level_namespace_body() -> Value {
 }
 
 #[tokio::test]
-async fn namespaced_tools_reach_an_anthropic_upstream_under_their_bare_names() {
+async fn namespaced_functions_reach_an_anthropic_upstream_under_their_bare_names() {
     // Arrange
     let upstream = MockServer::start().await;
     Mock::given(method("POST"))
@@ -936,10 +962,11 @@ async fn namespaced_tools_reach_an_anthropic_upstream_under_their_bare_names() {
         .collect();
     assert_eq!(
         names,
-        ["exec", "alpha_wait", "beta_read", "beta_list"],
+        ["alpha_wait", "beta_read", "beta_list"],
         "{upstream_body}"
     );
     let rendered = upstream_body.to_string();
+    assert!(!rendered.contains("exec"), "the freeform tool: {rendered}");
     assert!(!rendered.contains(r#""namespace""#), "{rendered}");
     assert!(!rendered.contains("ns_alpha"), "{rendered}");
     assert!(!rendered.contains("ns_beta"), "{rendered}");
@@ -1020,42 +1047,108 @@ tool-chain = "target"
     );
 }
 
-#[tokio::test]
-async fn same_dialect_replays_inline_namespaces_verbatim_and_declares_nothing_twice() {
-    // Arrange
-    let (upstream, base) = spawn_responses_upstream().await;
-    let body = codex_shaped_body();
+#[test]
+fn same_dialect_replays_inline_namespaces_verbatim_and_declares_nothing_twice() {
+    common::in_child(
+        module_path!(),
+        "same_dialect_replays_inline_namespaces_verbatim_and_declares_nothing_twice",
+        async {
+            // Arrange
+            let (upstream, base) = spawn_responses_upstream().await;
+            let body = codex_shaped_body();
 
-    // Act
-    let upstream_body = post_to_responses_upstream(&upstream, &base, &body).await;
+            // Act
+            let upstream_body = post_to_responses_upstream(&upstream, &base, &body).await;
 
-    // Assert
-    assert_eq!(
-        serde_json::to_vec(&upstream_body["input"][0]).unwrap(),
-        serde_json::to_vec(&body["input"][0]).unwrap(),
-        "the declaring item replays byte-for-byte: {upstream_body}"
-    );
-    assert!(
-        upstream_body.get("tools").is_none(),
-        "no member is declared top-level: {upstream_body}"
+            // Assert
+            assert_eq!(
+                serde_json::to_vec(&upstream_body["input"][0]).unwrap(),
+                serde_json::to_vec(&body["input"][0]).unwrap(),
+                "the declaring item replays byte-for-byte: {upstream_body}"
+            );
+            assert!(
+                upstream_body.get("tools").is_none(),
+                "no member is declared top-level: {upstream_body}"
+            );
+        },
     );
 }
 
-#[tokio::test]
-async fn same_dialect_sends_top_level_namespaces_back_in_their_original_order() {
-    // Arrange
-    let (upstream, base) = spawn_responses_upstream().await;
-    let body = top_level_namespace_body();
+#[test]
+fn same_dialect_sends_top_level_namespaces_back_in_their_original_order() {
+    common::in_child(
+        module_path!(),
+        "same_dialect_sends_top_level_namespaces_back_in_their_original_order",
+        async {
+            // Arrange
+            let (upstream, base) = spawn_responses_upstream().await;
+            let body = top_level_namespace_body();
 
-    // Act
-    let upstream_body = post_to_responses_upstream(&upstream, &base, &body).await;
+            // Act
+            let upstream_body = post_to_responses_upstream(&upstream, &base, &body).await;
 
-    // Assert
-    assert_eq!(
-        serde_json::to_vec(&upstream_body["tools"]).unwrap(),
-        serde_json::to_vec(&body["tools"]).unwrap(),
-        "{upstream_body}"
+            // Assert
+            assert_eq!(
+                serde_json::to_vec(&upstream_body["tools"]).unwrap(),
+                serde_json::to_vec(&body["tools"]).unwrap(),
+                "{upstream_body}"
+            );
+        },
     );
+}
+
+/// Choices only the Responses format has, each beside the tool it selects.
+fn own_format_choices() -> Vec<(Value, Value)> {
+    let mcp = json!({"type": "mcp", "server_label": "docs",
+                     "server_url": "https://mcp.example.com"});
+    let search = json!({"type": "web_search"});
+    let list = json!({"type": "allowed_tools", "mode": "required", "tools": [
+        {"type": "function", "name": "look"},
+        {"type": "mcp", "server_label": "docs", "name": "find"},
+        {"type": "web_search"}
+    ]});
+    vec![
+        (
+            mcp.clone(),
+            json!({"type": "mcp", "server_label": "docs", "name": "find"}),
+        ),
+        (mcp, json!({"type": "mcp", "server_label": "docs"})),
+        (search.clone(), search.clone()),
+        (search, list),
+        (
+            json!({"type": "future_tool"}),
+            json!({"type": "future_tool"}),
+        ),
+    ]
+}
+
+fn body_choosing(tool: &Value, choice: &Value) -> Value {
+    json!({
+        "model": "tool-chain",
+        "input": [user_input_item()],
+        "store": false,
+        "tools": [ns_function("look"), tool],
+        "tool_choice": choice
+    })
+}
+
+#[tokio::test]
+async fn a_choice_only_the_responses_format_has_reaches_a_responses_upstream_as_written() {
+    for (tool, choice) in own_format_choices() {
+        for stream in [false, true] {
+            // Arrange
+            let (upstream, base) = spawn_responses_upstream().await;
+            let mut body = body_choosing(&tool, &choice);
+            body["stream"] = json!(stream);
+
+            // Act
+            let sent = post_to_responses_upstream(&upstream, &base, &body).await;
+
+            // Assert
+            assert_eq!(sent["tool_choice"], choice, "stream={stream}");
+            assert_eq!(sent["tools"], body["tools"], "stream={stream}: {choice}");
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1162,11 +1255,11 @@ async fn a_codex_turn_with_hosted_web_search_completes_on_an_anthropic_upstream(
             .collect();
         assert_eq!(
             names,
-            ["shell", "apply_patch", "view_image"],
+            ["shell", "apply_patch", "view_image", "web_search"],
             "{upstream_body}"
         );
-        assert!(
-            !upstream_body.to_string().contains("web_search"),
+        assert_eq!(
+            upstream_body["tools"][3]["type"], "web_search_20250305",
             "{upstream_body}"
         );
         assert_eq!(
@@ -1193,11 +1286,12 @@ mod item_normalization {
 
     const LANES: [AuthKind; 2] = [AuthKind::ApiKey, AuthKind::BedrockMantle];
 
-    fn provider(auth_kind: AuthKind) -> OpenAiResponsesProvider {
+    fn provider(auth_kind: AuthKind, cookie_jar: &std::path::Path) -> OpenAiResponsesProvider {
         let mut cfg = OpenAiResponsesConfig::new("openai-responses:test", "test-key");
         cfg.base_url = "https://example.invalid/v1".into();
         cfg.auth_kind = auth_kind;
-        OpenAiResponsesProvider::new(cfg)
+        cfg.persist_cookie_jar = false;
+        OpenAiResponsesProvider::new_with_cookie_path_for_tests(cfg, cookie_jar.to_path_buf())
     }
 
     /// Every undeclared finding of `client` through the ingress and the
@@ -1213,7 +1307,8 @@ mod item_normalization {
             .expect("responses ingress parse");
         let tap = WireTap::admitted();
         req.routectl_internal.wire_tap = Some(tap.clone());
-        let mut sent = provider(auth_kind)
+        let scratch = tempfile::tempdir().expect("cookie scratch");
+        let mut sent = provider(auth_kind, &scratch.path().join("chatgpt.json"))
             .normalize_request(&req)
             .expect("responses egress normalize");
         // The body is built non-streaming; the send then sets `stream` to
@@ -1410,6 +1505,66 @@ mod item_normalization {
                 assert_eq!(found, want, "{name} on {lane:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_choice_only_the_responses_format_has_leaves_no_undeclared_difference() {
+        for (tool, choice) in super::own_format_choices() {
+            // Mantle is not sent a list.
+            let is_list = choice["type"] == "allowed_tools";
+            for lane in LANES {
+                if is_list && lane == AuthKind::BedrockMantle {
+                    continue;
+                }
+                // Arrange
+                let mut client = super::body_choosing(&tool, &choice);
+                client["stream"] = json!(false);
+
+                // Act
+                let found = findings(&client, lane, |_| {});
+                let tampered = findings(&client, lane, |sent| {
+                    sent["tool_choice"] = json!("auto");
+                });
+
+                // Assert
+                assert_eq!(found, Vec::<String>::new(), "{choice} on {lane:?}");
+                assert!(
+                    lane == AuthKind::BedrockMantle || !tampered.is_empty(),
+                    "{choice} on {lane:?}: a changed choice is reported"
+                );
+            }
+        }
+    }
+
+    /// Functions a client declares only inside an `additional_tools` item
+    /// go to Mantle as a `tools` array the client never sent.
+    #[test]
+    fn mantle_tools_a_client_declared_only_inline_report_an_undeclared_entry_alone() {
+        // Arrange
+        let client = json!({"model": "m", "stream": false, "store": false, "input": [
+            {"type": "additional_tools", "role": "developer",
+             "tools": [super::ns_function("alpha_wait"), super::ns_function("beta_read")]},
+            super::user_input_item()
+        ]});
+        let tool_findings = |tamper: fn(&mut Value)| -> Vec<String> {
+            findings(&client, AuthKind::BedrockMantle, tamper)
+                .into_iter()
+                .filter(|f| f.contains(" /tools"))
+                .collect()
+        };
+
+        // Act
+        let as_sent = tool_findings(|sent| {
+            assert_eq!(sent["tools"].as_array().map(Vec::len), Some(2), "{sent}");
+        });
+        let with_one_more = tool_findings(|sent| {
+            let tools = sent["tools"].as_array_mut().expect("tools array");
+            tools.push(super::ns_function("undeclared"));
+        });
+
+        // Assert
+        assert_eq!(as_sent, Vec::<String>::new());
+        assert_eq!(with_one_more, ["added /tools/2"]);
     }
 
     #[test]

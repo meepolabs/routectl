@@ -8,10 +8,11 @@ members = [
     "crates/routectl-cli",
     "crates/routectl-usage",
     "crates/routectl-testkit",
+    "crates/routectl-wiremock",
 ]
 
 [workspace.package]
-version = "0.10.0"
+version = "0.10.1"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
@@ -73,7 +74,7 @@ bytes = "1"
 url = "2"
 
 # Streaming
-eventsource-stream = "0.2"
+sse-stream = { version = "0.3", default-features = false }
 tokio-stream = "0.1"
 
 # ChatGPT-oauth Cloudflare cookie jar (openai-responses provider).
@@ -101,7 +102,8 @@ lru = "0.18"
 # Filesystem watch + atomic Router hot-swap. `notify` is the
 # cross-platform fs-watch backend (inotify on Linux, FSEvents on
 # macOS, ReadDirectoryChangesW on Windows). `notify-debouncer-full`
-# coalesces a burst of events into one delivery. `arc-swap` is the
+# debounces each event on its own timestamp, so one burst can arrive as
+# more than one batch. `arc-swap` is the
 # lock-free Arc<T> hot-swap primitive used to publish a freshly-built
 # Router to handlers without per-request locking.
 notify = "8"
@@ -148,7 +150,9 @@ http-body-util = { version = "0.1" }
 http-body = { version = "1" }
 
 # Test deps (used in dev-dependencies of individual crates)
-wiremock = "0.6"
+# The workspace's own package under the published crate's name: a mock server
+# that can be dropped at any point of a tokio task.
+wiremock = { package = "routectl-wiremock", path = "crates/routectl-wiremock" }
 insta = { version = "1", features = ["yaml", "json"] }
 tokio-test = "0.4"
 # Micro-benchmark harness (perf benches only, dev-dependency). Default
@@ -166,23 +170,16 @@ debug = "line-tables-only"
 strip = true
 lto = "thin"
 codegen-units = 1
-# `opt-level = "z"` optimizes for binary size at the cost of runtime
-# speed (roughly 10-30% smaller binary, ~5-15% slower hot paths
-# depending on benchmark). routectl is a local LLM gateway that streams,
-# where per-request latency directly affects user-visible streaming
-# feel, so this trade is debatable. Kept at "z" because (a) the
-# default deploy target is a single-binary CLI where size matters,
-# (b) the dominant cost in practice is upstream provider latency
-# (~tens-of-ms to seconds per request), not routectl's own
-# translation overhead (~hundreds of us). Flip to "3" (max speed)
-# if benchmarking shows routectl's overhead becomes the bottleneck
-# or the deploy target stops caring about binary size.
-opt-level = "z"
+# Speed over size. Median time from a client's send to the arrival of the
+# whole request at a loopback stub provider, 30 Claude requests of 200,000
+# tokens and 109 messages, one at a time, at d80f29e6a: 6.7 ms at 3, 13.9 ms
+# at "z". The Linux x86_64 binary is 34.1 MB at 3, 24.7 MB at "z".
+opt-level = 3
 panic = "abort"
 
 [profile.bench]
 # Bench builds inherit the shipped release codegen (lto=thin,
-# codegen-units=1, opt-level="z") so measurements reflect the real binary.
+# codegen-units=1, opt-level=3) so measurements reflect the real binary.
 # `debug = 1` adds line-table debug info so the dhat heap-profile call
 # sites symbolize to file:line; `strip = false` is required alongside it
 # because [profile.release] sets `strip = true`, which would otherwise
@@ -195,10 +192,14 @@ strip = false
 
 [profile.test-release]
 # Test gates (`--profile test-release`, see scripts/test-gate.sh) run with the
-# release profile's correctness semantics -- opt-level, debug-assertions off,
-# overflow-checks off are all inherited unchanged -- so tests exercise the
-# arithmetic and assertion behavior that ships. Only build-cost and
-# diagnostics settings differ:
+# release profile's correctness semantics -- debug-assertions off and
+# overflow-checks off are inherited unchanged -- so tests exercise the
+# arithmetic and assertion behavior that ships. They do not run at the
+# shipped optimization level. Only build-cost and diagnostics settings differ:
+#   opt-level = "z"      builds faster than the inherited 3. All workspace
+#                        tests on 24 cores at 2fe8cf21f, one pass each: cold
+#                        build 193 s at "z" and 302 s at 3, test run 190 s
+#                        and 196 s.
 #   lto = false          link-time optimization is a large per-binary link
 #                        cost multiplied across every test binary.
 #   codegen-units = 8    parallel codegen; codegen-units = 1 serializes it.
@@ -215,6 +216,7 @@ strip = false
 # The built-in [profile.test] is deliberately left alone: plain `cargo test`
 # stays the fast debug default for local work and IDEs.
 inherits = "release"
+opt-level = "z"
 lto = false
 codegen-units = 8
 strip = "debuginfo"
@@ -222,7 +224,7 @@ panic = "unwind"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
-# All 6 workspace crates are internal (publish = false). The CI gate runs
+# All workspace crates are internal (publish = false). The CI gate runs
 # `-D warnings`, which promotes every warn to an error -- so
 # missing_debug_implementations cannot sit at "warn" without failing the gate
 # on ~285 private struct fields / variants. Enforcing full Debug coverage

@@ -15,10 +15,14 @@ use serde_json::json;
 
 use super::super::{DispatchTarget, Router};
 use crate::beta_capability::beta_capability_key;
+use crate::capability_precedence::CellContext;
 use crate::config::{Config, OverrideEntry, ProviderEntry};
 use crate::learned_capability::{EntryVerdict, ExportedEntry, ProbeClaim};
+use crate::override_registry::OverrideVerdict;
 use crate::resolved::ResolvedModel;
 use crate::router::class_observe::DispatchSurface;
+use crate::router::dispatch_carries_out;
+use crate::state_key::StateKey;
 
 const BEDROCK: &str = "bedrock";
 
@@ -399,6 +403,83 @@ fn a_forwarded_target_withholds_nothing() {
         out.is_empty(),
         "a forwarded target withholds nothing: {out:?}"
     );
+}
+
+/// The same learned refusal on an own-credential entry and on a forwarded one:
+/// the shown effect says `removed` only where the flag is withheld.
+///
+/// Mutation check: drop the forwarded test from `resolution_holds` -> red on
+/// the forwarded entry.
+#[test]
+fn a_learned_refusal_shows_removed_only_where_the_flag_is_withheld() {
+    for (entry, effect) in [("bed", Some("removed")), ("fw", None)] {
+        // Arrange
+        let router = router(&capability(true));
+        let target = target_on(&router, entry);
+        router.learned_capabilities.observe(
+            crate::learned_capability::LearnKey {
+                state_key: &lane_of(&target),
+                feature_key_raw: &key("fx-unknown"),
+                provider_kind: target.provider_kind.expect("a configured entry"),
+            },
+            crate::learned_capability::NegativeEvidence {
+                tier: SignalTier::SelfIdentifying,
+                phase: FailurePhase::F1,
+                source: EvidenceSource::Live,
+                evidence_class: None,
+            },
+            Instant::now(),
+        );
+
+        // Act
+        let shown = router.shown_refusal_for_tests(&lane_of(&target), &key("fx-unknown"));
+        let out = withheld(&router, &target, &["fx-unknown"]);
+
+        // Assert
+        assert_eq!(shown, ("withhold", effect), "{entry}");
+        assert_eq!(!out.is_empty(), effect.is_some(), "{entry}: {out:?}");
+    }
+}
+
+/// An `unsupported` override of a flag on an own-credential entry and on a
+/// forwarded one: said to be carried out only where the flag is withheld. An
+/// entry the config does not hold carries nothing out.
+///
+/// Mutation check: drop the forwarded test from `resolution_holds` -> red on
+/// the forwarded entry.
+#[test]
+fn a_flag_override_is_carried_out_only_where_the_flag_is_withheld() {
+    use crate::capability_precedence::{Stage, resolve_operator};
+    let flag = key("fx-unknown");
+    let ctx = CellContext::new(&flag, &crate::config::CapabilityConfig::default(), None, "");
+    let Stage::Decided(withhold) = resolve_operator(false, Some(OverrideVerdict::RouteAway), ctx)
+    else {
+        panic!("premise: an override decides the cell");
+    };
+    for (entry, is_withheld) in [("bed", true), ("fw", false)] {
+        // Arrange
+        let router = router(&format!(
+            "[capability.overrides.{entry}]\nunsupported = [\"{flag}\"]\n"
+        ));
+        let target = target_on(&router, entry);
+        let lane = StateKey::parse(&lane_of(&target)).expect("a lane key");
+
+        // Act
+        let out = withheld(&router, &target, &["fx-unknown"]);
+        let is_told = dispatch_carries_out(&router.config, &lane, &flag, &withhold);
+
+        // Assert
+        assert_eq!(!out.is_empty(), is_withheld, "{entry}: {out:?}");
+        assert_eq!(is_told, is_withheld, "{entry}");
+    }
+    let gone = StateKey::parse("gone#anthropic.claude-test-v1:0").expect("a lane key");
+    let router = router("");
+    assert!(!dispatch_carries_out(
+        &router.config,
+        &gone,
+        &flag,
+        &withhold
+    ));
 }
 
 /// The `bed` router with one installed model `m` whose provider records.
@@ -852,7 +933,7 @@ fn purge_on(router: &Router, target: &DispatchTarget, flag: &str) -> super::supe
 }
 
 #[test]
-fn a_finalized_seed_lift_sends_the_flag_and_carries_a_zero_incarnation_clear() {
+fn a_finalized_seed_lift_sends_the_flag_and_carries_its_own_incarnation() {
     // Arrange
     let router = routed_router();
     let target = target_on(&router, "bed");
@@ -869,10 +950,14 @@ fn a_finalized_seed_lift_sends_the_flag_and_carries_a_zero_incarnation_clear() {
         vec!["fx-seed-only"],
         "the seed still withholds until the lift is finalized",
     );
-    let events = routectl_testkit::capture_events(|| router.finalize_seed_lift(lift));
+    let events = routectl_testkit::capture_events(|| assert!(router.finalize_seed_lift(lift)));
 
     // Assert
-    assert_eq!(settlement.incarnation, 0);
+    assert_eq!(
+        settlement.incarnation,
+        router.learned_capabilities.incarnation_high_water(),
+    );
+    assert_ne!(settlement.incarnation, 0);
     assert_eq!(settlement.persistence_generation, generation);
     assert_eq!(settlement.state_key, lane_of(&target));
     assert_eq!(settlement.capability_key, key("fx-seed-only"));
@@ -1221,6 +1306,7 @@ fn displayed_resolution(
             BEDROCK,
         ),
         learned,
+        refusal_answer: None,
         seed,
         ctx: CellContext::for_lane(config, &target.provider_name, &target.upstream, &key),
     })
@@ -1413,5 +1499,54 @@ fn the_withheld_set_equals_the_display_resolution_of_the_same_inputs() {
             usize::from(expected.reprobe()),
             "{name}: re-probe"
         );
+    }
+}
+
+/// A replayed refusal of a seeded flag reads the same whether or not the clock
+/// can hold its time: an expired one is re-probed past the seed, and one
+/// inferred signal leaves the flag to the seed.
+#[test]
+fn an_expired_seeded_refusal_reads_the_same_when_the_clock_began_after_it() {
+    let aged = Instant::now()
+        .checked_sub(std::time::Duration::from_hours(1000))
+        .expect("the clock reaches back this far");
+    for (tier, want_withheld, want_admissions) in [
+        (SignalTier::SelfIdentifying, 0, 1),
+        (SignalTier::Inferred, 1, 0),
+    ] {
+        for lead in [std::time::Duration::ZERO, std::time::Duration::MAX] {
+            let router = router(&capability(true));
+            let target = target_on(&router, "bed");
+            router.learned_capabilities.observe(
+                crate::learned_capability::LearnKey {
+                    state_key: &lane_of(&target),
+                    feature_key_raw: &key("fx-seed-only"),
+                    provider_kind: BEDROCK,
+                },
+                crate::learned_capability::NegativeEvidence {
+                    tier,
+                    phase: FailurePhase::F1,
+                    source: EvidenceSource::Live,
+                    evidence_class: None,
+                },
+                aged,
+            );
+            router.learned_capabilities.settle_replayed_times(lead);
+            let mut admissions = Vec::new();
+
+            let out = router.withheld_betas_for_target(
+                &target,
+                &betas(&["fx-seed-only"]),
+                ProbeClaim::Claim,
+                &mut admissions,
+                Instant::now(),
+            );
+
+            assert_eq!(
+                (out.len(), admissions.len()),
+                (want_withheld, want_admissions),
+                "{tier:?}, lead {lead:?}",
+            );
+        }
     }
 }

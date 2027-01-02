@@ -33,6 +33,27 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   Handled by `#[serde(default)]` on the optional fields in
   `ChatResponse` / `ChatChunk`.
 
+- **A stream choice without `delta`.** Azure OpenAI's asynchronous
+  content filter sends its annotations, and the `content_filter` finish
+  of a blocked answer, on a choice with no `delta`. Handled by
+  `#[serde(default)]` on `ChunkChoice.delta`.
+
+- **`null` where other hosts leave a member out.** OpenCode with
+  `deepseek-v4.1-flash` sends `"reasoning_details": null` in some stream
+  chunks. In a whole reply and in a chunk, every modeled member that may
+  be absent may also be `null` and then reads as absent:
+  `null_as_default` in `crates/routectl-core/src/schema.rs`, on each
+  defaulted member of the Chat reply types that is not an `Option`. The
+  `null` is not passed on: a Chat client gets the reply it would get
+  without the member. An unmodeled member, such as a streamed
+  `logprobs`, still reaches it as sent. A member that has to be there
+  (`choices`, `message` and its `role` in a whole reply, the `type` of a
+  reasoning detail) is still refused when `null`, and so is a value of
+  another type, with two exceptions in a stream: a `refusal` that is not
+  a string is left out, and the `<think>`-tag reader takes a value of the
+  wrong type as absent. The DeepSeek and vLLM reasoning lift runs before
+  that read and treats `null` details as none too.
+
 - **Post-`[DONE]` SSE trailers**. Some openai-compat hosts emit a
   bookkeeping chunk (e.g. `data: {"choices":[],"cost":"0"}`) after
   the `[DONE]` terminator. Handled by an explicit `return` in the SSE
@@ -75,7 +96,9 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   when the body carries several. For `temperature`, `top_p`,
   `presence_penalty` and `frequency_penalty` the refusal resolves to a
   field-repair drop row: one retry without the parameter, learned for
-  the lane when the retry succeeds; a body carrying several refused
+  the lane once it is
+  [proven](CONFIGURATION.md#learned-capability-tempo-capability)
+  (never for a loopback `base_url`); a body carrying several refused
   parameters is repaired one parameter per retry. Ids the OpenAI
   chat-lane rule matches never reach that refusal:
   `uses_modern_chat_shape` in `model_profile.rs` (the id, lowercased
@@ -92,6 +115,26 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   Responses lane.
   The grounding envelopes are under
   `crates/routectl-router/tests/fixtures/rejections/openai-compat/`.
+
+- **A temperature out of range is refused in prose, with no usable `param`.**
+  DeepSeek answers `Invalid temperature value, the valid range of temperature
+  is [0, 2] (request_id: ...)` with a null `param`, OpenRouter `Expected
+  temperature to be at most 2, received 5` with none. `temperature_out_of_range`
+  in `rejection_parser.rs` reads these two forms on the direct Chat lane alone,
+  whole, and the request is sent again at the nearest allowed value, for that
+  request only and under the conditions in
+  [CONFIGURATION.md](CONFIGURATION.md#context-window-and-output-ceiling)
+  (`a_temperature_out_of_range_is_moved_on_every_request_and_learned_on_none`).
+  A range that allows the value sent, or an echo of another value, moves
+  nothing and proves no earlier repair, even with `error.param` `temperature`. A
+  message with any other text or numbers is not one of the forms and goes
+  through the ordinary classifier like any other refusal
+  (`a_near_miss_of_a_known_form_is_read_like_any_other_refusal`). If the moved
+  value is then refused as an unsupported parameter, the field is removed under
+  the ordinary learning rules (nothing is learned for a server on this
+  machine). The
+  grounding envelopes are `temperature-out-of-range-deepseek.json` and
+  `temperature-out-of-range-openrouter.json` in the folder named above.
 
 - **Client extras forward only from the Chat ingress.** A Chat client's
   unmodeled top-level fields (`metadata`, `service_tier`, `prediction`,
@@ -168,7 +211,11 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   `content: []`, for every client, and declared as a removal at its index
   in the egress wire body (which can differ from the client's index when
   an ingress lifted system turns out of the request); a system turn sent
-  with no blocks is left alone. Claude Code's tool search also returns
+  with no blocks is left alone. An assistant turn from another ingress that
+  lost every block, such as one that held only a web search, is removed and
+  declared the same way, unless it still carries tool calls, a refusal or
+  reasoning that is sent; it then ships with `content: null`, as a call-only
+  turn does. Claude Code's tool search also returns
   `tool_reference` blocks, at the top level and inside a `tool_result`,
   which DeepSeek answers with `422 unknown variant tool_reference`. From
   another ingress such a block with a string `tool_name` becomes the text
@@ -189,12 +236,16 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   'web_search' found using 'type' does not match any of the expected tags`
   for the Responses hosted tool Codex sends on every request (`{"type":
   "web_search", "external_web_access": true}`); Bedrock Invoke answers 400
-  `tool type 'web_search' is not supported for this model`. The
+  `tool type 'web_search' is not supported for this model`. Off Bedrock
+  Mantle, the anthropic-api egress converts a Responses client's tool to
+  `web_search_20250305` (`crates/routectl-providers/src/hosted_search.rs`).
+  Where it does not (another tool is called `web_search`, a client of another
+  format sent the tool itself, or the target is on Bedrock), the
   anthropic-api and bedrock-invoke egresses withhold the four Responses
   hosted web search types the Responses API reference lists
   (`web_search`, `web_search_2025_08_26`, `web_search_preview`,
-  `web_search_preview_2025_03_11`), matched exactly, so a dated Anthropic
-  type still ships byte for byte. A `tool_choice` naming one becomes
+  `web_search_preview_2025_03_11`), matched exactly, so an Anthropic
+  client's dated type still ships byte for byte. A `tool_choice` naming one becomes
   `{"type":"auto"}` when other tools ship, so a turn the client limited
   to a search may call any of its other declared tools; when the withhold
   leaves no tool (for this tool or the hosted-MCP one), the body carries
@@ -203,7 +254,125 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   reported on its translation report; a background probe request is
   withheld the same way but not counted or reported
   (`RESPONSES_HOSTED_WEB_SEARCH_TYPES` in
-  `crates/routectl-providers/src/anthropic_api/tools.rs`).
+  `crates/routectl-core/src/tool_def.rs`).
+
+- **A tool that is no function belongs to its client's format.** A Responses
+  client's `local_shell`, `file_search` or `code_interpreter` has no
+  counterpart in the Messages format. The anthropic-api egress, its Mantle
+  form and Bedrock Invoke send such a tool only for an Anthropic client or a
+  library caller, by the rule Bedrock Converse reads too (`carries_tool` in
+  `crates/routectl-providers/src/anthropic_api/tools.rs`). The client's format
+  decides, not the tool's type, so a Chat or Responses client's
+  `bash_20250124` is left out as well. The web search routectl itself writes
+  for such a client is sent. A `tool_choice` that selects a left-out tool
+  becomes `{"type":"auto"}`, or is not sent when no tool is left. Each request
+  counts once as `builtin_tool_unrepresentable` on its lane.
+
+- **An upstream can refuse a web search without naming it.** "Web search is not
+  enabled for this organization", an unknown tool variant, or a missing
+  `input_schema` in the search tool's place read like any other 400 or 422. For
+  a search the turn runs without, the router asks the target once more without
+  it and remembers nothing (`UnrecognizedProposer` in
+  `crates/routectl-router/src/router/learn_proposers.rs`).
+
+- **A Chat request asks for a search by an option, not a tool.**
+  `web_search_options` nests its location under `user_location.approximate`;
+  the search tools of the Responses and the Messages formats have the same
+  members flat. The Chat ingress offers a hosted search made from the option
+  beside the client's tools (`offer_search` in
+  `crates/routectl-cli/src/ingress/openai_search.rs`) and leaves the option where it
+  was, so an openai-compat body is the same as without the conversion. An
+  egress that sends the search reads the settings from the option
+  (`crates/routectl-providers/src/hosted_search.rs`); every other one leaves
+  the tool out and counts it as it does any hosted search. The option counts
+  as `foreign_dialect_extra` only when the request offers no search for it.
+
+- **A Chat reply has one text, so every citation is moved to its place in it.**
+  OpenAI counts a `url_citation` from the start of its own `output_text` part,
+  and Claude's stands for a whole text block. Both parsers count the characters
+  sent so far (`ChatSources` and `ClaudeSearches::for_chat` in
+  `crates/routectl-providers/src/hosted_search.rs`). A streamed part whose text
+  went out in pieces around another part has no single place, and one whose
+  finished text is not the text sent has a wrong one, so the citations of both
+  count as `citation_unrepresentable`. openai-python joins the lists of two
+  deltas by an `index` in each entry and raises on an entry without one, so the
+  sources are held and go out once, before the finish (`HeldSources` in
+  `crates/routectl-cli/src/ingress/openai_search.rs`).
+
+- **A Chat client cannot send a search back, so thinking after one loses its
+  signature.** A Chat history has no place for a search, and Claude's signed
+  thinking is only valid behind what it followed. `unsigns_thinking` and
+  `take_unsigned_thinking` in `crates/routectl-providers/src/hosted_search.rs`
+  take it off the reply before it is parsed and before the context-management
+  cache reads it, else that cache would put it back by the call it led to. It
+  goes out as the plain `reasoning` value, which every Claude lane leaves out of
+  a request and counts as `reasoning_plaintext_unsupported`. An unsigned
+  `reasoning_details` entry would log a warning on each later request.
+
+- **A search is two blocks at Claude and one item at OpenAI.** Claude sends
+  a `server_tool_use` block, whose query streams as `input_json_delta`, and
+  later a `web_search_tool_result` with the same id, which arrives whole with
+  the event that opens it. A Responses client gets one `web_search_call` item
+  when the result closes, with an id that starts with `ws_routectl_`. The
+  result's `encrypted_content` never reaches it. Results can come in another
+  order than their calls, so they are matched by id; a result with no call is
+  dropped and counted. A result past the size limit keeps its addresses and
+  does not degrade the stream, as a block captured for a Messages client
+  would. Message items are split only around these items. In a whole reply that
+  searched or cites a page, thinking keeps its place too, as in a stream.
+
+- **A citation is a block at Claude and a span at OpenAI.** Claude splits its
+  answer into text blocks and puts the pages one rests on in that block's
+  `citations`, which stream as `citations_delta` before or between its text. A
+  Responses client gets one `output_text` part with a `url_citation` for each
+  page of a block. `start_index` and `end_index` are the block's place in the
+  part, in Unicode characters, the end not included, so a stream can send
+  `response.output_text.annotation.added` only once the block has closed. A
+  page cited twice on one block is sent once. `cited_text` and
+  `encrypted_index` never reach the client; another kind of citation counts as
+  the `citation_unrepresentable` drop class. A block whose stop never came is
+  over when the next one starts or the reply ends, so its citations, or its
+  search, still go out. Only on Claude's own API
+  (`crates/routectl-providers/src/hosted_search.rs`).
+
+- **Converse wraps cited text in a block of its own.** A whole reply holds
+  `{"citationsContent": {"content": [{"text"}], "citations": [...]}}` between
+  its text blocks. A stream sends the same block as `text` deltas and
+  `{"citation": {...}}` deltas in any order under one `contentBlockIndex`.
+  Both become a Claude text block with `citations`
+  (`crates/routectl-providers/src/bedrock/converse/citations.rs`). A streamed
+  citation waits for the block's first text, so a block without text is never
+  opened; then it goes out as `citations_delta`. Only a Messages client's
+  stream carries these events, and only its whole reply keeps text blocks
+  apart. A location with no Claude form counts as `citation_unrepresentable`
+  on the `bedrock-converse` lane: `web` is one, because Claude's web citation
+  requires an `encrypted_index` that Converse does not send.
+
+- **A Responses reply keeps its message items, parts and `annotations` for a
+  Responses client.** Positions in `annotations` count from the start of their
+  own part, so parts are never joined, whole or streamed. A live
+  `response.output_text.annotation.added` event is re-stamped with the
+  `content_index` its part has at the client, and waits until that part is
+  open. A part with no text is left out of an answer that is text alone, with
+  the live events for its sources, and so is an item with nothing in it: a
+  stream opens a part at its first text, and a Claude target refuses empty
+  text when the client sends the reply back. Other clients get the text alone.
+  The client sends non-empty `annotations` back with its next request; they are
+  forwarded on `openai-responses`, not on Bedrock Mantle, and to no provider of
+  another format.
+
+- **A search result needs Claude's own encrypted copy.** Claude refuses a
+  request whose history holds a `web_search_tool_result` it cannot decrypt.
+  A search that ran at OpenAI has no such copy, so the blocks routectl makes
+  from one (`crates/routectl-providers/src/hosted_search.rs`) get ids that
+  start with `srvtoolu_routectl_`, and every block with such an id is left
+  out of the anthropic-api, Bedrock Mantle, Bedrock Invoke and Bedrock
+  Converse bodies. Each half is judged by its own id, and a turn left empty
+  is dropped. The id alone decides: Claude's own failed and empty results
+  have no encrypted copy either, and they stay. Each client request counts
+  once as the `foreign_search_result` drop class on its lane
+  (`converted_search_blocks_are_declared_and_counted_once_on_every_claude_lane`,
+  `only_blocks_with_an_own_id_are_left_out_of_a_claude_body`).
 
 - **A mispaired tool transcript is forwarded; of its pairing defects only
   a Gemini target refuses one.** A transcript whose tool calls and tool
@@ -223,11 +392,21 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   because its `functionResponse` must name the call it answers, and the
   chain moves on. An upstream 400 or 422 on a defective transcript
   (`is_transcript_rejection`) is the client's defect, not the lane's: it is
-  not retried, does not walk the chain, is not field-repaired, and teaches
-  no learned capability; it counts once as unlocalized. The one exception,
+  scoped like any other native 400 or 422: not retried on the same target,
+  and its endpoint (or its model, when the rejection names a model limit)
+  is excluded for the rest of the request. The walk moves on to a target
+  the exclusion does not cover only where the surface and fallback policy
+  allow it (complete and stream, a class that falls back, fallback not
+  disabled by a truthy `x-routectl-disable-fallbacks`); otherwise this
+  error is returned at once, and a walk that runs out of targets returns
+  the error the exhausted-chain ranking chooses. It is not field-repaired
+  and teaches no learned capability; where learning is on and the target
+  is not a forwarded-credential one, it counts once as unlocalized
+  (`observe_transcript_rejection`). The one exception,
   on complete and stream only: when the rejection names one declared
-  routectl edit (an operator payload extra or an auto-placed cache marker),
-  routectl undoes it and retries the same target once. The anthropic-api
+  routectl edit, routectl undoes it and retries the same target: once for an
+  auto-placed cache marker, and once for each operator payload extra, within
+  the request's repair budget. The anthropic-api
   egress, and bedrock-invoke through the same normalizer, still refuse a
   `Role::Tool` result turn with an empty or absent id, wherever it sits and
   whichever ingress it came from (`tool-call-id-missing`,
@@ -246,6 +425,28 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   request bound for a forwarded-credential target that carries no bearer
   (`forwarded-bearer-missing`) ends instead: it is never retried on
   another target.
+
+- **A past Chat freeform call reaches only a Chat upstream.** An assistant
+  turn's `{type: "custom", custom: {name, input}}` entry in `tool_calls`
+  rides to openai-compat as written. Every other egress refuses the request
+  (`unrepresentable`, `refuse_past_freeform_calls` in
+  `crates/routectl-providers/src/tool_calls.rs`), declared tool or not: no
+  capture shows a Responses upstream accepting a `custom_tool_call` whose
+  tool is not declared, and the other wires have no slot for its raw input.
+  An entry typed `custom` with neither a `custom` body nor a named
+  `function` is refused too.
+
+- **A freeform tool reaches only an upstream of its own dialect.** The nested
+  Chat form goes to openai-compat, the flat Responses form
+  (`{type: "custom", name, format?}`) to openai-responses except on Bedrock
+  Mantle. No other format has a member for a grammar, so every other egress
+  leaves the tool out, with a `tool_choice` naming it, and never sends it as
+  a function (`FreeformLoss` in `crates/routectl-core/src/tool_def.rs`). A
+  Responses client's past `custom_tool_call` and the
+  `custom_tool_call_output` that answers it are left out together rather than
+  refused: a refusal would end every such conversation on another format. A
+  choice that demands some call (`required`, `any`) is left out when no tool
+  is left; openai-responses keeps `auto` and `none`, which demand none.
 
 - **A canonical field that duplicates a wire field creates a both-present
   case, and a translation arm written as "already handled elsewhere"
@@ -369,6 +570,15 @@ Surfaces: [openai-compat](#openai-compat-surface) -
     `top_k` request starts failing on the OAuth lane, this is the first
     place to look.
 
+- **A subscription login refuses `inference_geo`, whatever its value.** The
+  400 reads `inference_geo is not supported for this organization type.`,
+  with no path prefix, so `rejection_parser.rs` matches that whole message
+  (`INFERENCE_GEO_UNSUPPORTED`) and nothing near it. The carried-member
+  repair then removes the field only when it holds exactly `global`
+  (`is_chosen_region`), before and after the refusal is learned: any other
+  value is a data-residency choice. See
+  [PROVIDER-QUIRKS.md](PROVIDER-QUIRKS.md#inference_geo-refused-for-a-subscription-login).
+
 - **`max_tokens` is required, so routectl fills it, and the fill can be
   refused.** The Messages API 400s a body without `max_tokens`, so the
   `anthropic-api` egress (Mantle included) and Bedrock Invoke send the
@@ -380,7 +590,9 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   number of output tokens for <model>`, on Messages and on Invoke
   alike. That refusal resolves to the `max_tokens` ceiling row: one
   retry with the value lowered to N, learned as the lane's ceiling
-  when the retry succeeds. Because a declared default cannot be undone
+  when N is 4096 or more and is
+  [proven](CONFIGURATION.md#learned-capability-tempo-capability).
+  Because a declared default cannot be undone
   (dropping a required field trades one 400 for another), a refusal
   that matches it still reaches field repair instead of stopping at
   the declaration. Lowering the fill writes the per-model ceiling slot,
@@ -395,8 +607,9 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   (`enabled`, `disabled`, `adaptive`) on the Anthropic lane;
   the `top_p`, `presence_penalty` and `frequency_penalty` drops on the
   Chat Completions lane; the `minimal` and `max` effort levels on the
-  Responses lane. Chat Completions `reasoning_effort` and `temperature` (refused
-  with `unsupported_value`) are not admitted there.
+  Responses lane; and an effort of `none` on both. The other levels of Chat
+  Completions `reasoning_effort` and `temperature` (refused with
+  `unsupported_value`) are not admitted there.
 
 - **Anthropic `tool_choice` rejects bare-string OpenAI shape**.
   Bedrock validators 400 on `tool_choice: "auto"` (OpenAI) where
@@ -491,14 +704,33 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   per-stop-reason error handling for `pause_turn`, `refusal`, and
   `model_context_window_exceeded` works.
 
+- **A Responses client reads an unfinished reply as `incomplete`.** From
+  every provider format the status is `incomplete`, `incomplete_details`
+  gives the reason, and a stream ends with the event `response.incomplete`,
+  because Codex reads the ending by the event's name and not by the status.
+  Exception: a Gemini reply that holds a tool call reads as completed however
+  it ended (`map_finish_reason` in `gemini/response.rs`).
+  The reason is `max_output_tokens` for a reply cut at the token limit or at
+  the context window (`model_context_window_exceeded`), `content_filter` for
+  a filtered one (`content_filter`, and Bedrock's `guardrail_intervened` and
+  `content_filtered`), `pause_turn` for a turn Claude paused, and `refusal`
+  for one Claude refused. Any other reason reads as completed. `refusal` is
+  routectl's own reason, not one of OpenAI's: by its source code, Codex sends
+  a turn that ends with `content_filter` again, by default up to five times,
+  and a refused one would be refused again. After the other reasons it stops
+  the turn with an error. This was read in its source, not run. Chat clients
+  still read `content_filter` for a refusal.
+
 - **Matched `stop_sequence` round-trip.** The canonical schema
   carries the matched value via `Choice.matched_stop_sequence:
   Option<String>` (and `ChunkChoice.matched_stop_sequence`). The
   Anthropic egress (and Bedrock-Invoke transitively) lifts the wire
   `stop_sequence` into this field on both non-streaming and SSE
-  `MessageDelta` paths. The Anthropic ingress's `render_response`
-  and `emit_message_delta` emit wire `stop_reason:"stop_sequence"` +
-  `stop_sequence:"<value>"` when the field is set. For openai-compat
+  `MessageDelta` paths. The Anthropic ingress's
+  `render_messages_response` and `emit_message_delta` emit wire
+  `stop_reason:"stop_sequence"` + `stop_sequence:"<value>"` when the
+  field is set, except in a reply that shows refusal text: that one
+  sends a null `stop_sequence`. For openai-compat
   upstreams, where the wire spec carries no equivalent field,
   `openai_compat::response::apply_stop_sequence_heuristic` runs
   after `normalize_response` and on terminal stream chunks: it
@@ -537,13 +769,24 @@ Surfaces: [openai-compat](#openai-compat-surface) -
     byte-identical to the committed driver captures,
     `committed_driver_captures_reach_the_wire_byte_identical`). No config
     key edits it any more (see
-    [CONFIGURATION.md](CONFIGURATION.md#removed-model-keys)); a forcing
-    `tool_choice` and a learned thinking repair are the only edits, and
-    each is declared.
-    A native `budget_tokens` below Anthropic's 1024 minimum is NOT raised:
-    the upstream judges it, where a budget routectl translates from
-    canonical reasoning is still floored
+    [CONFIGURATION.md](CONFIGURATION.md#removed-model-keys)). Three things
+    still do, and each is declared: a forcing `tool_choice` and a missed
+    context-management cache remove it, and a field repair changes it, either
+    learned (the type, the display) or for the one request (the budget below).
+    A native `budget_tokens` below Anthropic's 1024 minimum is sent as it
+    is, where a budget routectl translates from canonical reasoning is
+    floored before sending
     (`a_sub_floor_budget_is_forwarded_on_sent_and_floored_on_translation`).
+    Only once the upstream refuses it and names the minimum is it raised,
+    for that request alone
+    (`a_budget_below_the_minimum_is_raised_on_every_request_and_learned_on_none`),
+    and never to or above the output limit sent beside it, or, on a token
+    count that sends none, the one the completion would carry
+    (`a_budget_is_raised_only_below_the_limit_sent`).
+    The refusal says `thinking.enabled.budget_tokens`, the type tag standing
+    in for a key the body does not have; its text is grounded on public user
+    reports, not on a capture. So such a client pays one extra call for each
+    repair, on every request.
     An unknown type cannot cross dialects: openai-compat,
     openai-responses and gemini build their reasoning from the default and
     count one `thinking_type_unrepresentable` translation drop per request
@@ -589,8 +832,9 @@ Surfaces: [openai-compat](#openai-compat-surface) -
     baked in rather than learned because the rejection names no field
     path, so the rejection parser cannot attribute it, and no envelope of
     it is captured to ground a learned repair. Its Claude Code trigger is
-    the WebSearch sub-request, which forces `web_search` beside adaptive
-    thinking.
+    the WebSearch sub-request, in the versions that force `web_search`
+    beside adaptive thinking. Newer versions are reported to send
+    `tool_choice: {"type":"auto"}` with the search as the only tool.
 
   A thinking type the upstream refuses (`thinking.type.enabled` on Opus
   4.7+, `thinking.type.disabled` on Opus 5.5 and Bedrock Sonnet 5.5) is
@@ -646,7 +890,11 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   block, then emits one aggregated `ReasoningDetail` at
   `content_block_stop` carrying both. When Anthropic 4.5 omits the
   `signature_delta` event on a tool-only thinking turn, the terminal
-  detail emits with `signature: ""`. The replay path
+  detail emits with `signature: ""`. A whole reply whose thinking block
+  has no `signature` (an Anthropic-compatible service leaves it out for a
+  model that does not sign, as `thinking_block_with_optional_signature`
+  in `crates/routectl-cli/src/ingress/anthropic/render.rs` does) keeps it
+  absent on the detail. The replay path
   (`anthropic_api/messages.rs::emit_reasoning_blocks`) WARNs and
   skips any detail with an empty signature -- because Anthropic 400s
   on a `Thinking` block missing the field, and a partial echo is
@@ -690,6 +938,19 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   (`event=empty_content_backstop`) is folded into the same per-attempt
   tally with a `backstop_count`, so a Null-content transcript's WARN
   count stays independent of turn count.
+  An assistant turn that held nothing but reasoning this wire does not
+  send (a Responses client's own reasoning item, or a Chat client's plain
+  text) is left out whole, under every policy but `preserve`; its details
+  still count in the lines above. Observed 2026-12-29 on the Claude API with
+  a login and `claude-haiku-5-5`: an assistant turn of one text block `""`
+  draws a 400 `invalid_request_error`, `messages: text content blocks must
+  be non-empty`. The API key, Bedrock Mantle and Bedrock Invoke send the same
+  body and were not asked. A turn a Messages client sent empty itself goes
+  out as it came, so that client gets the refusal.
+  An emptied turn right after a system turn that a Messages client placed
+  itself is kept too, and goes out as one empty text block: without it that
+  system turn could stand before a user turn, a position this format does not
+  take (see "A canonical field that duplicates a wire field").
   The Converse egress
   (`bedrock/converse/messages.rs`, `emit_reasoning_blocks_converse`)
   mirrors ONLY the unsigned aggregation, under its own distinct message
@@ -753,13 +1014,13 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   ledger input-only numbers. The opening value can legitimately differ from
   the terminal `message_delta` usage (server-side tools add input
   mid-response). The router's pre-content buffer replays it only for the
-  attempt that reaches first content; a failed attempt's opener is dropped
+  attempt that commits; a failed attempt's opener is dropped
   with its buffer, and no failed attempt's opener reaches a later attempt.
   The Anthropic ingress renders it into the client `message_start` when the
   dispatch resolved inside the 2500ms flush grace. When the grace expires
   first, a metered turn reads once, at the grace mark, a copy the router
   keeps of the in-flight attempt's opener (`RouterOptions.attempt_opening`;
-  the buffer itself is still released only on first content). If that
+  the buffer itself is still released only when an attempt commits). If that
   attempt's first event had arrived, the early `message_start` carries it
   field for field; otherwise it carries an estimate (session anchor, session
   ratio, model ratio, calibrated or raw). Either way the opening is
@@ -784,9 +1045,12 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   an input report, and every component it states is authoritative, zero
   included (zero uncached input beside a cache read is a fully cached
   prompt); only a delta with no positive input component has its zeros
-  treated as placeholders. `ExplicitFinal` additionally requires the delta
-  to state `input_tokens` itself (an absent cache field reads as zero); a
-  delta stating only cache components, with nothing positive carried over,
+  treated as placeholders. When no positive cache read is kept, a zero read
+  that either event stated is still reported as zero; it changes neither
+  the prompt total nor the source. A zero cache write follows the same rule,
+  and is left out where it would replace a lifetime split. `ExplicitFinal`
+  additionally requires the delta to state `input_tokens` itself (an absent
+  cache field reads as zero); a delta stating only cache components, with nothing positive carried over,
   is `PartialFinal`. Only `ExplicitFinal` and `VendorOpening` anchor
   the context meter, and `ExplicitFinal` from a compatible proxy (a routectl
   back hop included) is what that immediate upstream reported, not proof of
@@ -822,9 +1086,14 @@ Surfaces: [openai-compat](#openai-compat-surface) -
 - **Converse forwards what its wire types can hold.** A value the
   Converse type has a slot for is forwarded even when the upstream may
   object: an empty or absent image or document media type (an empty
-  `format`), an empty payload, an empty data-URI payload, an empty or
-  absent reasoning signature, and a tool result without a tool id
-  (`toolUseId: ""`). Only a value with no slot is refused locally
+  `format`), an empty payload, an empty data-URI payload, reasoning
+  without a signature, and a tool result without a tool id
+  (`toolUseId: ""`). An empty reasoning signature says the same as none
+  and is left out, since a model that does not sign its reasoning can
+  refuse the member even when it is empty (observed on gpt-oss-120b: `This
+  model doesn't support the reasoningContent.reasoningText.signature
+  field`).
+  Only a value with no slot is refused locally
   (`unrepresentable`): a source that is not an object, a source with no
   type, an image url source (`ConverseImageSource` carries bytes only),
   and a non-string media type or payload. Handled by
@@ -833,7 +1102,7 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   by `empty_image_media_type_forwards_as_empty_format_on_every_carrier`,
   `empty_document_media_type_forwards_as_empty_format_on_every_carrier`,
   `image_url_data_uri_with_empty_payload_forwards_as_empty_bytes`,
-  `thinking_block_signature_forwards_verbatim_when_absent_or_empty` and
+  `thinking_block_signature_is_left_out_only_when_absent_or_empty` and
   `tool_message_without_id_forwards_an_empty_tool_use_id`.
 
 - **Converse refuses `temperature` and an over-limit `maxTokens` with
@@ -844,7 +1113,8 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   requested exceeds the model limit of N. Try again with a maximum
   tokens value that is lower than N.` Because neither names a field,
   `rejection_parser.rs` matches each template verbatim (a near-miss
-  wording localizes nothing) and maps it to a const path: the first to
+  wording localizes nothing; the first may also say `field for user
+  messages`) and maps it to a const path: the first to
   the `temperature` drop row, the second to the `max_tokens` ceiling
   row. N is read from both positions; it counts only as canonical
   digits of a nonzero `u32` and only when both copies agree, and the
@@ -862,6 +1132,30 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   and `max-tokens-above-model-limit.json` beside it. Invoke's refusal is
   the Anthropic `max_tokens: SENT > N` form (see the
   [Anthropic API surface](#anthropic-api-surface)).
+
+- **A Converse `searchResult` block has rules of its own in a tool result.**
+  Converse refuses a tool result that holds the block beside any other part,
+  one with `status: "error"` that holds it, an empty `title` or `source`, and a
+  request whose search results do not all have the same citations setting. An
+  empty text is accepted. A model that does not take the block refuses it by
+  name, without a path:
+  `crates/routectl-router/tests/fixtures/rejections/bedrock/search-result-field-unsupported.json`.
+
+- **An output limit below the minimum is refused under any of its three
+  names.** `Invalid '<field>': integer below minimum value. Expected a value
+  >= N, but got SENT instead.` names `max_tokens`, `max_completion_tokens` or
+  `max_output_tokens`, and Converse names `max_output_tokens` for a body that
+  sent `inferenceConfig.maxTokens`. `output_minimum` in `rejection_parser.rs`
+  reads the three as one setting, so it checks SENT against the limit that
+  went out instead of the name. The limit is raised only where the recorded
+  body carries it, so a Converse token count, whose body has none, is not sent
+  again. A Chat body can carry a second limit under a name routectl does not
+  write there (an operator's `payload_extras`): a refusal using that name is
+  about that setting only when that member holds SENT, compared as a number
+  (`5.0` is 5). Otherwise SENT is checked against the limit routectl wrote. A
+  SENT that is no plain whole number is not usable to raise that limit. The form is grounded on public user
+  reports, not on a capture, and is read on the direct Chat and Responses
+  lanes and on Converse alone.
 
 - **Bedrock rejects unsupported `anthropic_beta` values + unknown
   body fields.** Bedrock validates each entry of `anthropic_beta`
@@ -944,11 +1238,12 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   the tool like a custom one. So for an Anthropic-dialect or library
   request on a Claude target, `bedrock/converse/tools.rs` writes each
   `ToolDef::Other` into the bag as the anthropic-api egress serializes it
-  (Responses hosted tools withheld as there), leaves `toolConfig` to the
-  custom tools, and sends no `toolConfig` when none ship and the
-  transcript carries no `toolResult`. Other dialects' non-function tools
-  and any tool on a non-Claude target still drop, counted as
-  `builtin_tool_unrepresentable`. Unmeasured: a `tool_choice` naming a
+  (the Responses hosted tools and any freeform tool withheld as there), leaves `toolConfig` to the custom tools, and sends no
+  `toolConfig` when none ship and the transcript carries no
+  `toolResult`. Other dialects' non-function tools and any tool on a
+  non-Claude target still drop, counted as
+  `builtin_tool_unrepresentable`, a freeform one as
+  `freeform_tool_unrepresentable`. Unmeasured: a `tool_choice` naming a
   bag tool; it maps onto `toolConfig.toolChoice` only when a custom tool
   ships a `toolConfig`. With bag tools only, a forcing choice has no
   carrier and is not sent, counted as `forcing_tool_choice_without_tools`.
@@ -1072,12 +1367,31 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   whose only carrier is `file_url` (`translate_file_part`): the Mantle lane
   forwards no client-supplied file url, so a file must arrive inline or by
   file id; beside `file_data` or `file_id` the url is left off the wire.
+  An image named by `file_id` ships as `input_image {file_id, detail}` on
+  every Responses surface, and is refused in an assistant message and by
+  every other egress (`refuse_images_by_file_id` in
+  `crates/routectl-providers/src/tool_result_blocks.rs`), except that
+  openai-compat outside Bedrock Mantle forwards a Chat client's own part
+  verbatim.
   Pinned by `an_absent_or_empty_tool_output_id_reaches_the_body_as_an_empty_call_id`,
   `user_image_url_part_with_empty_or_absent_url_forwards_an_empty_image_url`,
   `user_file_with_no_carrier_forwards_as_a_bare_input_file`,
   `user_file_url_only_forwards_on_the_api_key_and_chatgpt_oauth_lanes`,
   `user_file_url_only_is_refused_on_the_mantle_lane` and
   `tool_result_with_absent_or_non_string_tool_use_id_forwards_it_verbatim`.
+
+- **A failed tool result says so in its output text.** An Anthropic
+  `tool_result` carries `is_error: true`; neither a `function_call_output`
+  item nor a Chat Completions tool message has such a field. On every
+  Responses lane a flat string output gains the prefix `Error: `, and an
+  output of typed items gains a leading `{"type":"input_text","text":"Error: "}`
+  item. A result left empty, by the client or by a part the lane cannot
+  hold, ships as `Error: `. With `is_error` false or absent the output is
+  unchanged (`mark_failed_output` in
+  `crates/routectl-providers/src/openai_responses/messages.rs`). The
+  openai-compat lift applies the same rule to its tool messages
+  (`mark_error_content` in
+  `crates/routectl-providers/src/openai_compat/wire_lift/tool_result.rs`).
 
 - **OpenAI Responses chatgpt-oauth endpoint is stream-only.** Sending
   `stream:false` returns HTTP 400 `{"detail":"Stream must be set to true"}`.
@@ -1090,7 +1404,14 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   one that reports an exceeded context window (code `context_length_exceeded`,
   or, with no code, Bedrock Mantle's "Your input exceeds the context window
   of this model" wording), which becomes a 400 with that code so the router
-  treats it as a context-window failure. The streaming tests
+  treats it as a context-window failure. A stream that ends with none of
+  those four events after a bare `error` event ends as `response.failed`
+  with the same error does, when the event carries a non-empty string code:
+  `{"type":"error","code":...,"message":...}` or
+  `{"type":"error","error":{...}}`. The first such event counts, and a
+  terminal event anywhere in the stream overrides it (`HeldErrorEvent` in
+  `openai_responses/sse.rs`). An `error` event without such a code is
+  skipped. The streaming tests
   in `mod.rs::e2e_tests` use a wiremock that returns an SSE
   `response.completed` event rather than a plain JSON body.
 
@@ -1105,6 +1426,22 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   `"Unknown parameter: 'tool_choice.function'"`. Both are handled in
   `openai_responses/types.rs` (`ResponsesTool::Function` variant) and
   `openai_responses/tools.rs` (`translate_tool_choice_object`).
+
+- **An unknown request member is refused as `Unknown parameter`.** Measured on
+  the ChatGPT login: an unknown member on an assistant `message` item draws a
+  400 with code `unknown_parameter`, `param` `input[1].zz_probe` and the message
+  `"Unknown parameter: 'input[1].zz_probe'."`; an unknown member on an
+  `output_text` part is ignored. `rejection_parser.rs` reads the sentence, whole,
+  as it reads `"Unsupported parameter: ..."`, and only when a `param` that is
+  there names the same path (`the_unknown_parameter_template_names_its_member`).
+  It is taken at its word, also where the host objects to something else.
+  A client sends past replies back as history, so a refused member there would
+  fail every later turn: `Carrier::position` in `field_repair_step_member.rs`
+  names a member of a message item `input.<name>` and one of its parts
+  `input.content.<name>`, and it is left out like any other member the client
+  sent; the item keeps its position, role and text. Known limits: a refusal of a value inside a member (code `invalid_value`
+  on `input[1].content[0].annotations[0].type`) leaves the member in, and a
+  member of a `function_call` or `reasoning` item is not repaired.
 
 - **OpenAI Responses `instructions` field must always serialize.** The
   chatgpt-oauth backend returns HTTP 400 `{"detail":"Instructions are
@@ -1121,7 +1458,10 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   surface every system turn that rides `input[]` (a later turn, or a
   leading one kept in place for a non-text part or unmodeled members)
   ships as `developer`, declared as a role rewrite on the wire tap; only
-  the leading run joins `instructions`. The api-key and Bedrock Mantle
+  the rest of the leading run joins `instructions`. The Responses ingress
+  lifts that rest itself, so no system turn it left in `messages` joins:
+  a turn kept for a member rides `input[]` also after a repair left that
+  member out (`SystemTurns` in `openai_responses/system.rs`). The api-key and Bedrock Mantle
   surfaces keep the client's `system` role. See
   `openai_responses/messages.rs` (`InPlaceSystemRole`).
 
@@ -1246,7 +1586,11 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   (`rsn_` / `smry_`) and ignores the id, 400ing with
   `encrypted content missing recognized prefix` on a foreign blob, and
   with `encrypted reasoning was created for a different account or
-  provider` on a blob minted under another account. Both
+  provider` on a blob minted under another account. So a `Carry` pair can
+  still be refused on Mantle: the tag names the family, not the account.
+  The router answers that refusal once per target by removing every
+  Responses-family artifact the egress sends, `redacted_thinking`
+  envelopes included, and learns nothing from it. Both
   lanes mint `rs_`-prefixed ids, so id shape can never discriminate --
   only the tag can. `openai-responses-v1` maps to `ReplayScheme::Gray`
   because both lanes emitted it, so a detail bearing it is genuinely
@@ -1359,8 +1703,8 @@ section is the contributor-facing maintenance contract.
 
 **Pinned default** (source of truth for the baked-in `codex_version`):
 
-- Tag: `rust-v0.177.1` (the codex release the capture image in `scripts/container/Dockerfile` pins)
-- Commit: `68bee04c62461278e97c4b88a9b04770aaa8539b`
+- Tag: `rust-v0.180.0` (the codex release the capture image in `scripts/container/Dockerfile` pins)
+- Commit: `cc8ab2ea5654c15673ca3095fee461c88429a0c3`
 - Source: `[workspace.package].version` in `codex-rs/Cargo.toml` at
   that commit (`codex-rs/cli/Cargo.toml` inherits it via
   `version.workspace = true`; tip-of-tree carries a dev placeholder,
@@ -1388,12 +1732,13 @@ breaks the client-compatibility contract):
 | `x-codex-window-id`                 | `core/src/client.rs::X_CODEX_WINDOW_ID_HEADER`                | Per-window correlation; codex bumps on each new shell window.        |
 | `thread-id`                         | `core/src/client.rs::X_CODEX_PARENT_THREAD_ID_HEADER` family  | Per-conversation; new value on every fresh `ChatRequest`.            |
 | `x-client-request-id`               | `codex-api/src/endpoint/responses.rs:92`                      | Per-request UUID; carries the `thread_id` for upstream correlation.  |
-| `x-openai-internal-codex-residency` | `login/src/auth/default_client.rs::RESIDENCY_HEADER_NAME`     | Set when `--residency us` is configured; absent otherwise.           |
+| `x-openai-internal-codex-residency` | `login/src/auth/default_client.rs::default_headers`           | codex sends it only when a residency requirement is configured. routectl sends the region the login's access token names (`chatgpt_data_residency`, else `chatgpt_compute_residency`), and no header when it names none. |
 
 The OAuth refresh client (used for `grant_type=refresh_token` POSTs to
 `https://auth.openai.com/oauth/token`) carries its OWN header set
-distinct from the responses-API client; both must carry the pinned
-codex client headers.
+distinct from the responses-API client; both carry the codex
+`User-Agent` and `originator`, and the region when the login being sent
+or renewed names one.
 
 **Defense-in-depth for the bearer JWT**: the `authorization` header on
 every outgoing request to `chatgpt.com/backend-api/codex` carries an

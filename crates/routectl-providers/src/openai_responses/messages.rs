@@ -29,12 +29,14 @@
 //!   `file_url` is refused on that lane after translation.
 //! - REFUSED (`unrepresentable`): no slot can hold the value -- an
 //!   `image_url` that is not an object, an image `data` / `url` that is
-//!   not a string, or a file part whose only carriers are not strings.
+//!   not a string, a file part whose only carriers are not strings, or an
+//!   image named by file id in an assistant message.
 //!   A user file whose only carrier is `file_url` is refused on Bedrock
 //!   Mantle too, though the slot exists (see `translate_file_part`); so is
 //!   an unmodeled `input_file` part of that shape from the Responses
 //!   dialect, which that lane rebuilds as a modeled file part.
-//!   The request FAILS with a `normalize_request` error that names the
+//!   The request FAILS with a `normalize_request` error (a `LocalRefusal`,
+//!   whose text the client reads, for the image by file id) that names the
 //!   offending field and content location, and never echoes a
 //!   caller-controlled type tag or any raw content value.
 //! - DROPPED: the part is well-formed but this egress has no slot for it (a
@@ -91,8 +93,9 @@ use serde_json::Value;
 use routectl_core::wire_check::{EditKind, EditSite, WireTap, forwards_unknowns};
 use routectl_core::{
     ChatRequest, ContentPart, Error, KnownContentPart, Message, MessageContent, Replayability,
-    RequestProvenance, Result, Role, is_replayable, is_responses_family, reasoning_envelope,
-    sanitize_for_log, scheme_of,
+    RequestProvenance, ResponsesTurnItemKind, ResponsesTurnItems, Result, Role,
+    details_send_reasoning, image_file_id, is_replayable, is_replayed_format, is_responses_family,
+    replayed_envelope, sanitize_for_log, scheme_of, sent_signature,
 };
 use serde_json::Map;
 
@@ -100,12 +103,14 @@ use crate::bounded_diagnostics::BoundedLogSample;
 use crate::skipped_format::render_skipped_format;
 
 use super::extras::{PromptCacheField, PromptCacheWithheldTally, UnknownMemberWithheldTally};
+use super::item_order::{self, Placement, TurnReasoning};
 use super::mantle_guard::{ITEM_MEMBER, PART_MEMBER, TOOL_OUTPUT_PART_MEMBER, WithheldCarriers};
+use super::system::SystemTurns;
 use super::types::{
     CarriedMembers, FUNCTION_CALL_OUTPUT_ITEM_KEYS, FunctionCallOutputBody,
-    FunctionCallOutputContentItem, INPUT_IMAGE_KEYS, INPUT_TEXT_KEYS, MESSAGE_ITEM_KEYS,
-    OUTPUT_TEXT_KEYS, ReasoningContentItem, ReasoningSummaryItem, ResponseInputItem,
-    ResponsesContentItem, TOOL_OUTPUT_TEXT_KEYS,
+    FunctionCallOutputContentItem, INPUT_TEXT_KEYS, ImageRef, MESSAGE_ITEM_KEYS, OUTPUT_TEXT_KEYS,
+    ReasoningContentItem, ReasoningSummaryItem, ResponseInputItem, ResponsesContentItem,
+    TOOL_OUTPUT_TEXT_KEYS,
 };
 use super::{AuthKind, lane_scheme};
 use crate::tool_result_blocks;
@@ -318,9 +323,8 @@ struct InputPolicy<'a> {
     carriers: Carriers<'a>,
     /// Indices of the system turns that were `developer` items inbound.
     developer_turns: &'a [usize],
-    /// Length of the leading run of system turns, the ones `system.rs`
-    /// lifts into `instructions`.
-    leading_system_turns: usize,
+    /// Which system turns `system.rs` lifts into `instructions`.
+    system_turns: SystemTurns,
 }
 
 /// What becomes of the members a message or modeled part carries (see
@@ -396,7 +400,7 @@ impl InputPolicy<'_> {
     /// The role system turn `index` rides `input[]` under, or `None` when it
     /// is a leading turn `system.rs` lifts into `instructions`.
     fn in_place_system_role(&self, index: usize, msg: &Message) -> Option<InPlaceSystemRole> {
-        if index < self.leading_system_turns && !msg.stays_in_place() {
+        if self.system_turns.joins_instructions(index, msg) {
             return None;
         }
         Some(if self.developer_turns.binary_search(&index).is_ok() {
@@ -427,6 +431,24 @@ impl InputPolicy<'_> {
                 .any(|(key, _)| !TOOL_OUTPUT_TEXT_KEYS.contains(&key.as_str()))
     }
 
+    /// Whether the client wrote this tool output as a list for this wire, so
+    /// it goes out as one. A library caller's parts were not written for it.
+    fn keeps_tool_output_list(
+        &self,
+        turn: Option<&ResponsesTurnItems>,
+        content: &MessageContent,
+    ) -> bool {
+        let sent_as_list = || {
+            turn.is_some_and(|turn| {
+                turn.items
+                    .iter()
+                    .any(|item| item.kind == ResponsesTurnItemKind::ToolOutput { is_list: true })
+            })
+        };
+        self.unknown != UnknownParts::Drop
+            && (matches!(content, MessageContent::Parts(_)) || sent_as_list())
+    }
+
     fn tool_output_text_carried(&self, part: &KnownContentPart) -> CarriedMembers {
         self.carriers.carried(
             part.forwardable_extras(),
@@ -439,7 +461,8 @@ impl InputPolicy<'_> {
 /// [`build_input`] for a whole request: its provenance, messages and the
 /// Responses ingress's record of which kept system turns were `developer`
 /// items. A carried member Bedrock Mantle withholds is declared and recorded
-/// on `member_withheld`, on the Ok and the Err arm alike.
+/// on `member_withheld`, on the Ok and the Err arm alike. `placement` learns
+/// the client's position of each item.
 pub(super) fn build_request_input(
     id: &str,
     auth_kind: AuthKind,
@@ -447,6 +470,7 @@ pub(super) fn build_request_input(
     tap: Option<&WireTap>,
     cache_withheld: &mut PromptCacheWithheldTally,
     member_withheld: &mut UnknownMemberWithheldTally,
+    placement: &mut Placement<'_>,
 ) -> Result<Vec<ResponseInputItem>> {
     let provenance = req.routectl_internal.provenance;
     let withheld = WithheldCarriers::default();
@@ -455,7 +479,7 @@ pub(super) fn build_request_input(
         unknown: UnknownParts::for_request(provenance, auth_kind),
         carriers: Carriers::of(provenance, auth_kind, &withheld),
         developer_turns: &req.routectl_internal.responses_developer_turns,
-        leading_system_turns: routectl_core::leading_system_turn_count(&req.messages),
+        system_turns: SystemTurns::of(provenance, &req.messages),
     };
     let mut rewritten = Vec::new();
     let out = build_input_with(
@@ -465,6 +489,7 @@ pub(super) fn build_request_input(
         tap,
         cache_withheld,
         &mut rewritten,
+        placement,
     );
     declare_system_role_rewrites(req, &rewritten);
     withheld.flush(id, tap, member_withheld);
@@ -474,10 +499,8 @@ pub(super) fn build_request_input(
 /// Declare the role rewrite of each system turn in `rewritten`, the
 /// canonical indices of the turns that went out as a `developer` item for
 /// the ChatGPT backend. Messages are named by the client's index; a
-/// Responses client's turns are `input[]` items, and this egress keeps no
-/// map from a canonical message to its item (calls and reasoning attach to
-/// messages, lifted items leave), so that rewrite is declared once under a
-/// wildcard item, only when some turn was rewritten.
+/// Responses client's turns are `input[]` items, so that rewrite is declared
+/// once under a wildcard item, only when some turn was rewritten.
 fn declare_system_role_rewrites(req: &ChatRequest, rewritten: &[usize]) {
     let Some(tap) = crate::wire_declare::tap(req) else {
         return;
@@ -506,11 +529,11 @@ fn declare_system_role_rewrites(req: &ChatRequest, rewritten: &[usize]) {
 }
 
 /// Walk the canonical `messages[]` and produce a flat `input[]` array
-/// in Responses-shape. The leading run of system messages is dropped here
-/// (lifted into `instructions` by `system.rs`); a later system message rides
-/// in place; each non-system turn may produce
-/// 1+ input items (e.g. an assistant turn with both thinking and text
-/// emits `Reasoning` + `Message`).
+/// in Responses-shape. A system message that joins `instructions`
+/// ([`SystemTurns`]) is dropped here; any other rides in place; each
+/// non-system turn may produce 1+ input items (e.g. an assistant turn with
+/// both thinking and text emits `Reasoning` + `Message`), in the client's
+/// order where it is known (see [`item_order`]).
 ///
 /// `auth_kind` names the lane this request is bound for: replay
 /// portability is a property of the (artifact lane, target lane) pair,
@@ -536,12 +559,20 @@ pub(super) fn build_input(
         unknown: UnknownParts::for_request(provenance, auth_kind),
         carriers: Carriers::of(provenance, auth_kind, &withheld),
         developer_turns: &[],
-        leading_system_turns: routectl_core::leading_system_turn_count(messages),
+        system_turns: SystemTurns::of(provenance, messages),
     };
-    let out = build_input_with(id, policy, messages, tap, cache_withheld, &mut Vec::new());
+    let out = build_input_with(
+        id,
+        policy,
+        messages,
+        tap,
+        cache_withheld,
+        &mut Vec::new(),
+        &mut Placement::default(),
+    );
     let mut member_withheld = UnknownMemberWithheldTally::default();
     withheld.flush(id, tap, &mut member_withheld);
-    member_withheld.flush();
+    member_withheld.flush(&routectl_core::ChatRequest::default());
     out
 }
 
@@ -552,9 +583,10 @@ fn build_input_with(
     tap: Option<&WireTap>,
     cache_withheld: &mut PromptCacheWithheldTally,
     rewritten: &mut Vec<usize>,
+    placement: &mut Placement<'_>,
 ) -> Result<Vec<ResponseInputItem>> {
     let mut tally = ResponsesDropTally::default();
-    let out = build_input_tallied(id, policy, messages, &mut tally, rewritten);
+    let out = build_input_tallied(id, policy, messages, &mut tally, rewritten, placement);
     // Flushed before the `?`-free return so a request that FAILS after
     // dropping something still reports the drop it already made.
     tally.flush(tap, cache_withheld);
@@ -567,6 +599,7 @@ fn build_input_tallied(
     messages: &[Message],
     tally: &mut ResponsesDropTally,
     rewritten: &mut Vec<usize>,
+    placement: &mut Placement<'_>,
 ) -> Result<Vec<ResponseInputItem>> {
     let mut out: Vec<ResponseInputItem> = Vec::with_capacity(messages.len());
     for (index, msg) in messages.iter().enumerate() {
@@ -574,11 +607,10 @@ fn build_input_tallied(
             // A leading system turn is not lost here: `system.rs` lifts its
             // text into `instructions` after the top-level `req.system`, with
             // the billing/attribution block withheld, so emitting it again as
-            // an input item would duplicate it. A later system turn, or a
-            // leading one that stays in place (a non-text part, or unmodeled
-            // members), rides in place as a message item instead; `system.rs`
-            // skips it. On ChatGPT-OAuth it rides as `developer`, since that
-            // backend refuses a `system` message in `input[]`.
+            // an input item would duplicate it. Any other system turn (see
+            // `SystemTurns`) rides in place as a message item instead;
+            // `system.rs` skips it. On ChatGPT-OAuth it rides as `developer`,
+            // since that backend refuses a `system` message in `input[]`.
             // TRANSLATION-DROP: structural -- a leading system turn is lifted into `instructions` by the system translation, and any other system turn is emitted in place below
             Role::System => {
                 if let Some(role) = policy.in_place_system_role(index, msg) {
@@ -591,9 +623,13 @@ fn build_input_tallied(
             }
             Role::User => translate_user_message(id, policy, msg, &mut out, tally)?,
             Role::Assistant => {
-                translate_assistant_message(id, policy, msg, &mut out, tally)?;
+                let turn = placement.turn(index);
+                translate_assistant_message(id, policy, turn, msg, &mut out, tally, placement)?;
             }
-            Role::Tool => translate_tool_message(id, policy, msg, &mut out, tally)?,
+            Role::Tool => {
+                let turn = placement.turn(index);
+                translate_tool_message(id, policy, turn, msg, &mut out, tally)?;
+            }
             // This function serves callers whose ingress dialect is
             // openai_responses itself as well as callers translating in
             // from other dialects. Unlike Anthropic/Gemini/Converse, the
@@ -611,6 +647,7 @@ fn build_input_tallied(
                 translate_other_message(id, policy, tag, msg, &mut out, tally)?;
             }
         }
+        placement.fill(index, out.len());
     }
     Ok(out)
 }
@@ -754,12 +791,18 @@ fn extract_tool_results(
         let ContentPart::Known(KnownContentPart::ToolResult {
             tool_use_id,
             content,
+            is_error,
             ..
         }) = p
         else {
             continue;
         };
         let output = tool_result_to_output_body(id, policy, content, tally)?;
+        let output = if *is_error == Some(true) {
+            mark_failed_output(output)
+        } else {
+            output
+        };
         out.push(ResponseInputItem::FunctionCallOutput {
             call_id: crate::tool_id::sanitize_tool_id(tool_use_id).into_owned(),
             output,
@@ -769,12 +812,32 @@ fn extract_tool_results(
     Ok(())
 }
 
+/// Open `output` with [`tool_result_blocks::FAILED_RESULT_MARK`], since a
+/// `function_call_output` has no error flag: a prefix on a flat string, a
+/// leading text item before typed items.
+fn mark_failed_output(output: FunctionCallOutputBody) -> FunctionCallOutputBody {
+    let mark = tool_result_blocks::FAILED_RESULT_MARK;
+    match output {
+        FunctionCallOutputBody::Text(text) => FunctionCallOutputBody::Text(format!("{mark}{text}")),
+        FunctionCallOutputBody::Items(mut items) => {
+            items.insert(
+                0,
+                FunctionCallOutputContentItem::InputText {
+                    text: mark.to_string(),
+                    carried: CarriedMembers::default(),
+                },
+            );
+            FunctionCallOutputBody::Items(items)
+        }
+    }
+}
+
 /// Translate the Anthropic-shape `tool_result.content` value into a
 /// FunctionCallOutputBody. Anthropic's content slot is permissive: a
 /// flat string, an array of blocks, or any JSON value. An array of text
-/// blocks collapses to a flat string (codex parity); any other array goes
-/// through the same typed item build the canonical tool turn uses, so an
-/// image becomes an `input_image` item. A value outside an array keeps its
+/// blocks collapses to a flat string; any other array goes through the same
+/// typed item build the canonical tool turn uses, so an image becomes an
+/// `input_image` item. A value outside an array keeps its
 /// JSON text unless it holds inline media, which is built as a one-block
 /// array instead: media never rides as text.
 fn tool_result_to_output_body(
@@ -881,9 +944,10 @@ fn opaque_part(block: &Value) -> ContentPart {
 
 /// Assistant turn translation. Walks each part, splitting into a
 /// reasoning-item stream + a message-content stream + a tool-call
-/// stream, then emits items in the order [reasoning?, message?,
-/// tool_calls...] so multi-turn replay preserves the original ordering
-/// the model sees.
+/// stream, then emits the items in the order a Responses client sent them
+/// (`turn`, see [`item_order`]). Without that record the order is
+/// [reasoning?, message?, tool_calls...], since no other dialect says how
+/// they interleaved.
 ///
 /// Reasoning replay (critical correctness path): the Responses-side
 /// canonical channel for prior-turn reasoning is
@@ -902,12 +966,14 @@ fn opaque_part(block: &Value) -> ContentPart {
 fn translate_assistant_message(
     id: &str,
     policy: InputPolicy<'_>,
+    turn: Option<&ResponsesTurnItems>,
     msg: &Message,
     out: &mut Vec<ResponseInputItem>,
     tally: &mut ResponsesDropTally,
+    placement: &mut Placement<'_>,
 ) -> Result<()> {
     let auth_kind = policy.auth_kind;
-    let mut reasoning_items: Vec<ResponseInputItem> = Vec::new();
+    let mut reasoning = TurnReasoning::default();
     let mut message_content: Vec<ResponsesContentItem> = Vec::new();
     let mut tool_calls: Vec<ResponseInputItem> = Vec::new();
 
@@ -915,13 +981,14 @@ fn translate_assistant_message(
     // Only entries tagged with a Responses-family format participate;
     // other formats (e.g. Anthropic) ride a different replay shape that
     // the canonical hub doesn't translate here.
-    lift_reasoning_details(
-        &msg.reasoning_details,
-        auth_kind,
-        &mut reasoning_items,
-        tally,
-    );
-    let suppress_thinking_parts = !reasoning_items.is_empty();
+    for run in item_order::reasoning_runs(turn, &msg.reasoning_details) {
+        let mut lifted = Vec::new();
+        lift_reasoning_details(&run.details, auth_kind, &mut lifted, tally);
+        reasoning.extend(run.index, lifted);
+    }
+    let suppress_thinking_parts =
+        details_send_reasoning(&msg.reasoning_details, lane_scheme(auth_kind));
+    let mut thinking_items: Vec<ResponseInputItem> = Vec::new();
 
     let mut content_has_tool_use = false;
     match &msg.content {
@@ -949,7 +1016,7 @@ fn translate_assistant_message(
                         policy,
                         known,
                         suppress_thinking_parts,
-                        &mut reasoning_items,
+                        &mut thinking_items,
                         &mut message_content,
                         &mut tool_calls,
                     )?,
@@ -982,16 +1049,13 @@ fn translate_assistant_message(
     // non-empty string is sent as the client wrote it, never reparsed.
     append_function_calls_from_tool_calls(msg, content_has_tool_use, &mut tool_calls);
 
-    retain_replayable_reasoning(&mut reasoning_items);
-    out.extend(reasoning_items);
-    if !message_content.is_empty() {
-        out.push(ResponseInputItem::Message {
-            role: "assistant".into(),
-            content: message_content,
-            carried: policy.message_carried(msg, MESSAGE_ITEM_KEYS),
-        });
-    }
-    out.extend(tool_calls);
+    reasoning.extend(None, thinking_items);
+    let message = (!message_content.is_empty()).then(|| ResponseInputItem::Message {
+        role: "assistant".into(),
+        content: message_content,
+        carried: policy.message_carried(msg, MESSAGE_ITEM_KEYS),
+    });
+    item_order::emit_turn(turn, msg, reasoning, message, tool_calls, out, placement);
     Ok(())
 }
 
@@ -1009,24 +1073,14 @@ pub(super) fn sent_reasoning_text<'a>(
         return None;
     };
     let lane = lane_scheme(auth_kind);
-    let lifts = |d: &ReasoningDetail| {
-        let format = d.format.as_deref();
-        is_responses_family(format)
-            && is_replayable(scheme_of(format), lane) != Replayability::Strip
-    };
-    if !lifts(detail) {
+    if !is_replayed_format(detail.format.as_deref(), lane) {
         return None;
     }
     let sent = match detail.kind {
         ReasoningDetailKind::Summary => true,
-        ReasoningDetailKind::Text => msg
-            .reasoning_details
-            .iter()
-            .filter(|d| {
-                d.id == detail.id && matches!(d.kind, ReasoningDetailKind::Encrypted) && lifts(d)
-            })
-            .find_map(|d| d.payload.get("encrypted_content").and_then(Value::as_str))
-            .is_some_and(|signature| !signature.is_empty()),
+        ReasoningDetailKind::Text => {
+            sent_signature(&msg.reasoning_details, detail.id.as_deref(), lane).is_some()
+        }
         ReasoningDetailKind::Encrypted | ReasoningDetailKind::Other(_) => false,
     };
     sent.then(|| reasoning_item_text(detail)).flatten()
@@ -1342,16 +1396,32 @@ struct ReasoningGroup {
 ///
 /// An absent or empty `tool_call_id` forwards as an empty `call_id`; see
 /// `extract_tool_results` for the same rule on the Anthropic-shape lane.
+///
+/// `turn` is the client's record of the message. A Responses client's string
+/// stays a string and its list a list, less the items this lane cannot send;
+/// a list left with none goes out as an empty string.
 fn translate_tool_message(
     id: &str,
     policy: InputPolicy<'_>,
+    turn: Option<&ResponsesTurnItems>,
     msg: &Message,
     out: &mut Vec<ResponseInputItem>,
     tally: &mut ResponsesDropTally,
 ) -> Result<()> {
     let raw_call_id = msg.tool_call_id.as_deref().unwrap_or("");
     let call_id = crate::tool_id::sanitize_tool_id(raw_call_id).into_owned();
+    let is_list = policy.keeps_tool_output_list(turn, &msg.content);
     let output = match &msg.content {
+        MessageContent::Text(text) if is_list => {
+            FunctionCallOutputBody::Items(vec![FunctionCallOutputContentItem::InputText {
+                text: text.clone(),
+                carried: CarriedMembers::default(),
+            }])
+        }
+        MessageContent::Null if is_list => FunctionCallOutputBody::Items(Vec::new()),
+        MessageContent::Parts(parts) if is_list => {
+            build_tool_output_items(id, policy, parts, tally)?
+        }
         MessageContent::Text(t) => FunctionCallOutputBody::Text(t.clone()),
         MessageContent::Null => FunctionCallOutputBody::Text(String::new()),
         MessageContent::Parts(parts) => build_tool_output_body(id, policy, parts, tally)?,
@@ -1402,12 +1472,13 @@ fn build_user_content(
                         }
                     }
                     ContentPart::Known(known @ KnownContentPart::ImageUrl { image_url, .. }) => {
-                        let (image_url, detail) =
+                        let (image, detail) =
                             read_image_url(id, image_url, PartLocation::UserMessage)?;
+                        let carried = policy.part_carried(known, image.block_keys());
                         out.push(ResponsesContentItem::InputImage {
-                            image_url,
+                            image,
                             detail,
-                            carried: policy.part_carried(known, INPUT_IMAGE_KEYS),
+                            carried,
                         });
                     }
                     ContentPart::Known(KnownContentPart::ToolResult { .. }) => {
@@ -1553,6 +1624,13 @@ fn walk_assistant_part(
                 carried: CarriedMembers::default(),
             });
         }
+        KnownContentPart::ImageUrl { image_url, .. } if image_file_id(image_url).is_some() => {
+            return Err(tool_result_blocks::image_by_file_id_refusal(
+                id,
+                "an image given by file id cannot be sent in an assistant message: \
+                 send it in a user message",
+            ));
+        }
         other => {
             tracing::warn!(
                 provider = id,
@@ -1586,9 +1664,7 @@ fn replayable_signature(
     format: Option<&str>,
     auth_kind: AuthKind,
 ) -> Option<String> {
-    let replayable = is_responses_family(format)
-        && is_replayable(scheme_of(format), lane_scheme(auth_kind)) != Replayability::Strip;
-    if !replayable {
+    if !is_replayed_format(format, lane_scheme(auth_kind)) {
         return None;
     }
     signature.filter(|s| !s.is_empty()).map(str::to_string)
@@ -1613,13 +1689,12 @@ fn replayable_signature(
 /// The blob rides through byte-identical to the bytes the provider
 /// originally issued, so prompt-cache affinity upstream is untouched.
 fn decode_redacted_thinking(data: &str, auth_kind: AuthKind) -> Option<ResponseInputItem> {
-    let (claimed_scheme, claimed_id, blob) = reasoning_envelope::unwrap(data)?;
-    let encrypted_content = replayable_signature(Some(blob), Some(claimed_scheme), auth_kind)?;
+    let (_, claimed_id, blob) = replayed_envelope(data, lane_scheme(auth_kind))?;
     Some(ResponseInputItem::Reasoning {
         id: claimed_id.map(str::to_string),
         summary: Vec::new(),
         content: Vec::new(),
-        encrypted_content,
+        encrypted_content: blob.to_string(),
         carried: CarriedMembers::default(),
     })
 }
@@ -1889,9 +1964,21 @@ impl PartLocation {
 /// object. A value of any other JSON type has no string form to carry, so it
 /// fails the request.
 fn string_slot(id: &str, obj: &Value, key: &str, at: PartLocation, part: &str) -> Result<String> {
+    str_slot(id, obj, key, at, part).map(str::to_owned)
+}
+
+/// Borrowing form of [`string_slot`], for a value only read into a larger
+/// string.
+fn str_slot<'a>(
+    id: &str,
+    obj: &'a Value,
+    key: &str,
+    at: PartLocation,
+    part: &str,
+) -> Result<&'a str> {
     match obj.get(key) {
-        None | Some(Value::Null) => Ok(String::new()),
-        Some(Value::String(s)) => Ok(s.clone()),
+        None | Some(Value::Null) => Ok(""),
+        Some(Value::String(s)) => Ok(s.as_str()),
         Some(_) => Err(Error::normalize_request(
             id,
             format!(
@@ -1903,15 +1990,16 @@ fn string_slot(id: &str, obj: &Value, key: &str, at: PartLocation, part: &str) -
     }
 }
 
-/// Read an OpenAI-shape `image_url` object into the wire's url and
-/// optional `detail`. An absent or empty url forwards as `""`. An
+/// Read an OpenAI-shape `image_url` object into the wire's image reference
+/// and optional `detail`. An object naming its image by file id keeps the
+/// id; otherwise an absent or empty url forwards as `""`. An
 /// `image_url` that is not an object has no url field to read, so it fails
 /// the request.
 fn read_image_url(
     id: &str,
     image_url: &Value,
     at: PartLocation,
-) -> Result<(String, Option<String>)> {
+) -> Result<(ImageRef, Option<String>)> {
     if !image_url.is_object() {
         return Err(Error::normalize_request(
             id,
@@ -1919,12 +2007,15 @@ fn read_image_url(
             RefusalReason::Unrepresentable,
         ));
     }
-    let url = string_slot(id, image_url, "url", at, "image")?;
+    let image = match image_file_id(image_url) {
+        Some(file_id) => ImageRef::FileId(file_id.to_string()),
+        None => ImageRef::Url(string_slot(id, image_url, "url", at, "image")?),
+    };
     let detail = image_url
         .get("detail")
         .and_then(|d| d.as_str())
         .map(str::to_string);
-    Ok((url, detail))
+    Ok((image, detail))
 }
 
 /// Translate a canonical `Image` source block to a
@@ -1954,9 +2045,9 @@ fn translate_image_source(
                 .get("media_type")
                 .and_then(|m| m.as_str())
                 .unwrap_or("application/octet-stream");
-            let data = string_slot(id, source, "data", PartLocation::UserMessage, "image")?;
+            let data = str_slot(id, source, "data", PartLocation::UserMessage, "image")?;
             Ok(Some(ResponsesContentItem::InputImage {
-                image_url: format!("data:{media_type};base64,{data}"),
+                image: ImageRef::Url(format!("data:{media_type};base64,{data}")),
                 detail: None,
                 carried: CarriedMembers::default(),
             }))
@@ -1964,7 +2055,7 @@ fn translate_image_source(
         "url" => {
             let url = string_slot(id, source, "url", PartLocation::UserMessage, "image")?;
             Ok(Some(ResponsesContentItem::InputImage {
-                image_url: url,
+                image: ImageRef::Url(url),
                 detail: None,
                 carried: CarriedMembers::default(),
             }))
@@ -1982,12 +2073,13 @@ fn translate_image_source(
     }
 }
 
-/// Build a `FunctionCallOutputBody` from a parts slice. When every part is
-/// plain text with no member this lane emits, the result collapses to a flat
-/// string (codex parity, most-common path): a flat string has nowhere to keep
-/// a part's members. Otherwise each part becomes a typed item; a body left
-/// with no item after drops collapses to an empty string, as a null content
-/// does. An image or file part no slot can hold fails the request.
+/// Build a `FunctionCallOutputBody` from parts no Responses client listed
+/// (see [`InputPolicy::keeps_tool_output_list`]). When every part is plain
+/// text with no member this lane emits, the result collapses to a flat
+/// string, which has nowhere to keep a part's members. Otherwise each part
+/// becomes a typed item; a body left with no item after drops collapses to an
+/// empty string, as a null content does. An image or file part no slot can
+/// hold fails the request.
 fn build_tool_output_body(
     id: &str,
     policy: InputPolicy<'_>,
@@ -2116,8 +2208,8 @@ fn media_omitted_item(part: &ContentPart) -> Option<FunctionCallOutputContentIte
 
 /// Translate an OpenAI-shape `image_url` object inside a tool result.
 fn translate_tool_image_url(id: &str, image_url: &Value) -> Result<FunctionCallOutputContentItem> {
-    let (image_url, detail) = read_image_url(id, image_url, PartLocation::ToolResult)?;
-    Ok(FunctionCallOutputContentItem::InputImage { image_url, detail })
+    let (image, detail) = read_image_url(id, image_url, PartLocation::ToolResult)?;
+    Ok(FunctionCallOutputContentItem::InputImage { image, detail })
 }
 
 /// Translate an Anthropic-shape image source inside a tool result to a
@@ -2144,16 +2236,16 @@ fn translate_tool_image_source(
                 .get("media_type")
                 .and_then(|m| m.as_str())
                 .unwrap_or("application/octet-stream");
-            let data = string_slot(id, source, "data", PartLocation::ToolResult, "image")?;
+            let data = str_slot(id, source, "data", PartLocation::ToolResult, "image")?;
             Ok(Some(FunctionCallOutputContentItem::InputImage {
-                image_url: format!("data:{media_type};base64,{data}"),
+                image: ImageRef::Url(format!("data:{media_type};base64,{data}")),
                 detail: None,
             }))
         }
         "url" => {
             let url = string_slot(id, source, "url", PartLocation::ToolResult, "image")?;
             Ok(Some(FunctionCallOutputContentItem::InputImage {
-                image_url: url,
+                image: ImageRef::Url(url),
                 detail: None,
             }))
         }

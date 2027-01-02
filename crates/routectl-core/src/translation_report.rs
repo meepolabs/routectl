@@ -1,23 +1,26 @@
-//! Per-attempt slot through which an egress reports the tool translations it
-//! did not carry out faithfully.
+//! Per-attempt slot through which an egress reports the translations it did
+//! not carry out faithfully.
 //!
-//! An egress may withhold a hosted tool the upstream cannot receive, or drop
-//! a builtin its wire shape cannot express. The upstream then answers a
-//! request that differs from the one the client sent, so its success or
-//! rejection is not evidence about the withheld capability. The egress
-//! records the reason here; the router reads it after the call returns.
+//! An egress may withhold a hosted tool the upstream cannot receive, drop a
+//! builtin its wire shape cannot express, or send a body without a control
+//! the request asked for. The upstream then answers a request that differs
+//! from the one the router handed the egress, so its success or rejection is
+//! not evidence about the withheld capability. The egress records the reason
+//! here; the router reads it after the call returns.
 //!
 //! A reason carries only the canonical capability key -- never a tool label,
 //! server URL, header, or any other caller-supplied value.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
+use crate::capability::COMPUTER_USE;
 use crate::safe_token::is_safe_token;
 
 /// Canonical capability key for a tool type: the type with a trailing
 /// `-YYYYMMDD` / `_YYYYMMDD` suffix removed, so `web_search_20250305` and
-/// `web_search` share one key. Constructible only from a tool type, so it can
-/// never hold anything else the caller sent alongside it.
+/// `web_search` share one key, and [`COMPUTER_USE`] for the `computer` type.
+/// Constructible only from a tool type, so it can never hold anything else the
+/// caller sent alongside it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TranslationKey(String);
 
@@ -28,8 +31,18 @@ impl TranslationKey {
         if !is_safe_token(tool_type) {
             return None;
         }
-        let key = strip_date_suffix(tool_type);
+        let key = match strip_date_suffix(tool_type) {
+            "computer" => COMPUTER_USE,
+            key => key,
+        };
         (!key.is_empty()).then(|| Self(key.to_string()))
+    }
+
+    /// The key for a canonical capability key, or `None` when it is not
+    /// token-shaped. Unlike [`Self::from_tool_type`], no suffix is removed:
+    /// the key is already canonical.
+    pub fn from_capability_key(capability_key: &str) -> Option<Self> {
+        is_safe_token(capability_key).then(|| Self(capability_key.to_string()))
     }
 
     /// The canonical key string.
@@ -72,23 +85,47 @@ pub enum TranslationReason {
 #[derive(Debug, Clone, Default)]
 pub struct TranslationReport {
     reasons: Arc<Mutex<Vec<TranslationReason>>>,
+    withheld_capabilities: Arc<Mutex<Vec<TranslationKey>>>,
 }
 
 impl TranslationReport {
     /// Append `reason` unless it is already recorded, preserving first-seen
     /// order.
     pub fn record(&self, reason: TranslationReason) {
-        let mut slot = self.reasons.lock().unwrap_or_else(PoisonError::into_inner);
-        if !slot.contains(&reason) {
-            slot.push(reason);
-        }
+        push_once(&self.reasons, reason);
     }
 
     /// Return the recorded reasons in first-seen order and empty the slot.
     pub fn take(&self) -> Vec<TranslationReason> {
-        let mut slot = self.reasons.lock().unwrap_or_else(PoisonError::into_inner);
-        std::mem::take(&mut *slot)
+        take_all(&self.reasons)
     }
+
+    /// Record that the request asked for the capability `key` names and the
+    /// body was sent without it: the egress removed the control, or has no
+    /// way to express it on this upstream. Kept apart from the tool
+    /// [`TranslationReason`]s, preserving first-seen order.
+    pub fn record_withheld_capability(&self, key: TranslationKey) {
+        push_once(&self.withheld_capabilities, key);
+    }
+
+    /// Return the capabilities recorded by
+    /// [`Self::record_withheld_capability`] in first-seen order and empty
+    /// that slot.
+    pub fn take_withheld_capabilities(&self) -> Vec<TranslationKey> {
+        take_all(&self.withheld_capabilities)
+    }
+}
+
+fn push_once<T: PartialEq>(slot: &Mutex<Vec<T>>, item: T) {
+    let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    if !slot.contains(&item) {
+        slot.push(item);
+    }
+}
+
+fn take_all<T>(slot: &Mutex<Vec<T>>) -> Vec<T> {
+    let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    std::mem::take(&mut *slot)
 }
 
 #[cfg(test)]
@@ -165,10 +202,12 @@ mod tests {
     }
 
     #[test]
-    fn key_strips_a_trailing_date_suffix() {
+    fn key_is_the_one_the_router_derives_from_the_type() {
         for (tool_type, key) in [
             ("web_search_20250305", "web_search"),
-            ("computer-20241022", "computer"),
+            ("computer-20241022", "computer_use"),
+            ("computer", "computer_use"),
+            ("computer_toolset_20260801", "computer_toolset"),
             ("mcp", "mcp"),
             ("web_search", "web_search"),
             ("tool_2025030x", "tool_2025030x"),
@@ -176,6 +215,42 @@ mod tests {
         ] {
             let derived = TranslationKey::from_tool_type(tool_type).expect("token-shaped");
             assert_eq!(derived.as_str(), key, "{tool_type}");
+        }
+    }
+
+    fn capability(key: &str) -> TranslationKey {
+        TranslationKey::from_capability_key(key).expect("token-shaped key")
+    }
+
+    #[test]
+    fn withheld_capabilities_dedupe_share_one_slot_and_stay_apart_from_reasons() {
+        let router_copy = TranslationReport::default();
+        let provider_copy = router_copy.clone();
+
+        provider_copy.record_withheld_capability(capability("thinking"));
+        provider_copy.record_withheld_capability(capability("structured_output"));
+        provider_copy.record_withheld_capability(capability("thinking"));
+        provider_copy.record(withheld("mcp"));
+
+        assert_eq!(
+            router_copy.take_withheld_capabilities(),
+            vec![capability("thinking"), capability("structured_output")]
+        );
+        assert!(router_copy.take_withheld_capabilities().is_empty());
+        assert_eq!(router_copy.take(), vec![withheld("mcp")]);
+    }
+
+    #[test]
+    fn a_capability_key_is_kept_as_given() {
+        for key in ["thinking", "web_search_20250305"] {
+            let derived = TranslationKey::from_capability_key(key).expect("token-shaped");
+            assert_eq!(derived.as_str(), key);
+        }
+        for key in ["", "two words"] {
+            assert!(
+                TranslationKey::from_capability_key(key).is_none(),
+                "{key:?}"
+            );
         }
     }
 

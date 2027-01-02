@@ -160,7 +160,7 @@ fn opened_then_cut() -> String {
     format!("data: {role}\n\n")
 }
 
-async fn chain_router(first: &MockServer, second: &MockServer) -> Router {
+pub(super) async fn chain_router(first: &MockServer, second: &MockServer) -> Router {
     let provider = |server: &MockServer| {
         ProviderEntry::openai_compat(server.uri(), crate::test_secret::file_ref("k"))
     };

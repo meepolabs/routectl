@@ -11,7 +11,7 @@
 const VENDORED_PART: &str = "dash_05_idiomorph.js";
 
 /// Each GET panel's declared field list, by the `/status` aggregate key that
-/// carries the panel.
+/// carries the panel, or by its own route's name.
 const PANEL_FIELD_LISTS: &[(&str, &str)] = &[
     ("health", "HEALTH_FIELDS"),
     ("config", "CONFIG_FIELDS"),
@@ -19,7 +19,11 @@ const PANEL_FIELD_LISTS: &[(&str, &str)] = &[
     ("attention", "ATTENTION_FIELDS"),
     ("accounts", "ACCOUNTS_FIELDS"),
     ("models", "MODELS_FIELDS"),
+    (PROBLEMS_PANEL, "PROBLEMS_FIELDS"),
 ];
+
+/// The one GET panel the page reads from a route of its own.
+const PROBLEMS_PANEL: &str = "problems";
 
 /// The `/status` aggregate's own top-level keys the page reads, apart from
 /// any one panel's.
@@ -27,18 +31,23 @@ const AGGREGATE_FIELD_LIST: &str = "AGGREGATE_FIELDS";
 
 /// The query vocabulary lists, each pinned to the server's serialization by
 /// its own drift test (`dashboard_metric_tokens_are_in_the_query_vocabulary`,
-/// `missing_price_entry_fields_are_the_dto_fields` and the alias step weld).
+/// `missing_price_entry_fields_are_the_dto_fields`,
+/// `the_source_amounts_are_nullable_dto_fields` and the alias step and
+/// seat name welds).
 const QUERY_FIELD_LISTS: &[&str] = &[
     "QUERY_METRICS",
     "QUERY_TOKENS",
     "QUERY_MISSING_PRICE_LISTS",
     "QUERY_COUNT_MAPS",
+    "QUERY_SOURCE_MAPS",
+    "SOURCE_AMOUNTS",
     "MISSING_PRICE_TEXT",
     "MISSING_PRICE_NULLABLE_TEXT",
     "ALIAS_GROUP_LISTS",
     "ALIAS_GROUP_COUNTS",
     "ALIAS_STEP_TEXT",
     "ALIAS_STEP_COUNTS",
+    "SEAT_GROUP_NULLABLE_TEXT",
 ];
 
 /// Lowercase members of the JS language and the DOM the page calls or reads.
@@ -81,6 +90,7 @@ const BUILT_IN_MEMBERS: &[&str] = &[
     "now",
     "parse",
     // DOM, events, location, URLSearchParams, AbortController
+    "abbr",
     "add",
     "append",
     "closest",
@@ -98,11 +108,16 @@ const BUILT_IN_MEMBERS: &[&str] = &[
     "abort",
     "observe",
     "height",
+    "width",
     "bottom",
     "right",
     "matches",
     "click",
     "repeat",
+    "match",
+    "clipboard",
+    "close",
+    "href",
 ];
 
 /// The vendored library's public API, the one non-built-in the page calls on
@@ -243,9 +258,8 @@ fn keys_at_all_depths(value: &serde_json::Value, out: &mut std::collections::BTr
 }
 
 /// Serialized variants one populated panel cannot carry beside the variant it
-/// does: the doctor matrix and cache-markers panels are populated in the
-/// fixture, so their unavailable `code` comes from the same DTOs serialized in
-/// that state.
+/// does: the doctor matrix panel is populated in the fixture, so its
+/// unavailable `code` comes from the same DTO serialized in that state.
 fn other_variants(panel: &str) -> Vec<serde_json::Value> {
     match panel {
         "doctor" => vec![
@@ -253,24 +267,22 @@ fn other_variants(panel: &str) -> Vec<serde_json::Value> {
                 code: "no_data",
             })
             .expect("the matrix availability serializes"),
-            serde_json::to_value(routectl_router::CacheMarkersPanel::Unavailable {
-                code: "no_data",
-            })
-            .expect("the cache-markers panel serializes"),
         ],
         _ => Vec::new(),
     }
 }
 
 /// Every key the real DTOs serialize for one GET panel, read off the
-/// populated `/status` aggregate.
+/// populated `/status` aggregate or the panel's own populated answer.
 fn panel_keys(panel: &str) -> std::collections::BTreeSet<String> {
     let aggregate = crate::handlers::status::panel_fixtures::aggregate_json();
-    let envelope = &aggregate["panels"][panel];
-    assert!(
-        envelope.is_object(),
-        "the aggregate carries the {panel} panel"
-    );
+    let own = crate::handlers::status::problems::fixture::populated_panel();
+    let envelope = if panel == PROBLEMS_PANEL {
+        &own
+    } else {
+        &aggregate["panels"][panel]
+    };
+    assert!(envelope.is_object(), "the {panel} panel is served");
     let mut keys = std::collections::BTreeSet::new();
     keys_at_all_depths(envelope, &mut keys);
     for variant in other_variants(panel) {

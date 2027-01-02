@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::proxy::forward::{
     DEFAULT_MAX_CONCURRENT_STREAMS, ForwardBody, ForwardRequest, ForwardState, STREAM_IDLE_WINDOW,
-    forward,
+    forward, is_from_upstream,
 };
 use crate::proxy::metrics::{Leg, PathClass, ProxyMetrics};
 use crate::server::AppState;
@@ -54,7 +54,12 @@ pub async fn list_models(State(state): State<Arc<AppState>>, headers: HeaderMap)
 
     if let Some((outbound_headers, base_url)) =
         forwarded_proxy_target(&headers, &router, &state.mitm_seam_nonce)
-        && let Some(resp) = proxy_models_through(&base_url, outbound_headers).await
+        && let Some(resp) = proxy_models_through(
+            &base_url,
+            forwarded_provider_name(&router),
+            outbound_headers,
+        )
+        .await
     {
         return resp;
     }
@@ -212,6 +217,15 @@ fn forwarded_provider_base_url(router: &routectl_router::Router) -> Option<Strin
         .find_map(|entry| entry.forwarded_base_url().map(str::to_owned))
 }
 
+/// The name of the entry [`forwarded_provider_base_url`] reads.
+fn forwarded_provider_name(router: &routectl_router::Router) -> Option<String> {
+    router
+        .config
+        .providers
+        .iter()
+        .find_map(|(name, entry)| entry.forwarded_base_url().map(|_| name.clone()))
+}
+
 /// Proxy `/v1/models` through to `base_url` using
 /// `crate::proxy::forward`'s shared byte-forwarder -- the SAME
 /// machinery both MITM split legs reuse -- rather than building a
@@ -230,7 +244,11 @@ fn forwarded_provider_base_url(router: &routectl_router::Router) -> Option<Strin
 /// non-2xx response returns `None` so the caller degrades to the local
 /// model list rather than surfacing a proxy-side failure as a 5xx that
 /// would block discovery.
-async fn proxy_models_through(base_url: &str, headers: HeaderMap) -> Option<Response> {
+async fn proxy_models_through(
+    base_url: &str,
+    provider: Option<String>,
+    headers: HeaderMap,
+) -> Option<Response> {
     let state = forward_state()?;
     let upstream_base = reqwest::Url::parse(base_url).ok()?;
 
@@ -240,6 +258,7 @@ async fn proxy_models_through(base_url: &str, headers: HeaderMap) -> Option<Resp
         raw_path_and_query: "/v1/models".to_string(),
         headers,
         body: reqwest::Body::from(Vec::new()),
+        provider,
     };
     let response = forward(
         state,
@@ -252,6 +271,13 @@ async fn proxy_models_through(base_url: &str, headers: HeaderMap) -> Option<Resp
     .await;
 
     if !response.status().is_success() {
+        if is_from_upstream(&response) {
+            tracing::warn!(
+                status = response.status().as_u16(),
+                "the upstream did not return its model list for a forwarded /v1/models \
+                 request; serving the local model list"
+            );
+        }
         return None;
     }
     Some(into_axum_response(response))
@@ -681,7 +707,7 @@ mod tests {
             HeaderValue::from_static("Bearer sk-ant-oat01-tok"),
         );
 
-        let resp = proxy_models_through(&mock.uri(), headers)
+        let resp = proxy_models_through(&mock.uri(), None, headers)
             .await
             .expect("a successful upstream response must proxy through");
         assert_eq!(resp.status(), 200);
@@ -698,7 +724,7 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let resp = proxy_models_through(&mock.uri(), HeaderMap::new()).await;
+        let resp = proxy_models_through(&mock.uri(), None, HeaderMap::new()).await;
         assert!(
             resp.is_none(),
             "a non-2xx upstream response must degrade to the local list, never surface directly"
@@ -709,8 +735,96 @@ mod tests {
     async fn proxy_models_through_fails_soft_when_upstream_is_unreachable() {
         // A closed loopback port: `forward` returns a synthetic 502
         // (BAD_GATEWAY), which must also degrade to the local list.
-        let resp = proxy_models_through("http://127.0.0.1:1", HeaderMap::new()).await;
+        let resp = proxy_models_through("http://127.0.0.1:1", None, HeaderMap::new()).await;
         assert!(resp.is_none());
+    }
+
+    /// The WARN and ERROR lines one relayed list request writes, with whether
+    /// it was answered by the upstream's own list.
+    async fn relayed(base_url: &str) -> (bool, Vec<routectl_testkit::CapturedEvent>) {
+        let (resp, events) = routectl_testkit::with_capture(proxy_models_through(
+            base_url,
+            Some("claude".into()),
+            HeaderMap::new(),
+        ))
+        .await;
+        let loud = events
+            .into_iter()
+            .filter(|e| e.level <= tracing::Level::WARN)
+            .collect();
+        (resp.is_some(), loud)
+    }
+
+    #[tokio::test]
+    async fn a_list_the_upstream_does_not_give_is_logged_once_with_its_status() {
+        for status in [302_u16, 401, 404, 500] {
+            // Arrange
+            let mock = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/v1/models"))
+                .respond_with(ResponseTemplate::new(status).set_body_string("reply-text"))
+                .mount(&mock)
+                .await;
+
+            // Act
+            let (is_relayed, events) = relayed(&mock.uri()).await;
+
+            // Assert
+            assert!(!is_relayed, "{status}");
+            assert_eq!(events.len(), 1, "{status}: {events:#?}");
+            assert_eq!(events[0].level, tracing::Level::WARN, "{status}");
+            assert_eq!(events[0].target, "routectl_cli::handlers::models");
+            assert_eq!(
+                events[0].message,
+                "the upstream did not return its model list for a forwarded /v1/models \
+                 request; serving the local model list"
+            );
+            assert_eq!(
+                events[0].fields,
+                [("status".to_string(), status.to_string())],
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_upstream_that_never_answered_is_logged_without_a_status() {
+        // Arrange: a bound socket that does not listen, so connecting fails
+        // and no other test can take the port.
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let base_url = format!("http://{}", socket.local_addr().unwrap());
+
+        // Act
+        let (is_relayed, events) = relayed(&base_url).await;
+
+        // Assert
+        assert!(!is_relayed);
+        let messages: Vec<&str> = events.iter().map(|e| e.message.as_str()).collect();
+        assert_eq!(messages, ["upstream unreachable"]);
+        assert_eq!(events[0].field("status"), None);
+        assert_eq!(
+            events[0].field("error"),
+            Some(
+                format!(
+                    "could not reach {base_url}/v1/models (provider: claude): connection refused"
+                )
+                .as_str()
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn a_relayed_list_writes_no_warning() {
+        let mock = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": []})))
+            .mount(&mock)
+            .await;
+
+        let (is_relayed, events) = relayed(&mock.uri()).await;
+
+        assert!(is_relayed);
+        assert!(events.is_empty(), "{events:#?}");
     }
 
     // ---- list_models end-to-end: fallback paths never 5xx or hang on a live host ----

@@ -748,15 +748,17 @@ fn input_items_declare_their_normalization_at_client_indices() {
 }
 
 #[test]
-fn a_string_input_declares_no_item_normalization() {
+fn a_string_input_declares_only_its_rewrite_into_one_user_message() {
+    use routectl_core::wire_check::{DeclaredEdit, EditSite};
+    let rewrite = DeclaredEdit::text_to_user_message(EditSite::ResponsesItemNormalize, "/input");
+
     // Act
     let req = parse(json!({"model": "m", "input": "hi"}));
 
     // Assert
-    assert!(
-        req.routectl_internal.declared_edits.is_empty(),
-        "{:?}",
-        req.routectl_internal.declared_edits
+    assert_eq!(
+        req.routectl_internal.declared_edits,
+        [rewrite.expect("a matchable path")]
     );
 }
 
@@ -2366,10 +2368,13 @@ fn responses_egress_body(req: &ChatRequest) -> serde_json::Value {
     use routectl_core::Provider;
     use routectl_providers::openai_responses::{OpenAiResponsesConfig, OpenAiResponsesProvider};
 
-    OpenAiResponsesProvider::new(OpenAiResponsesConfig::new(
-        "openai-responses:test",
-        "literal:test",
-    ))
+    let mut cfg = OpenAiResponsesConfig::new("openai-responses:test", "literal:test");
+    cfg.persist_cookie_jar = false;
+    let scratch = tempfile::tempdir().expect("cookie scratch");
+    OpenAiResponsesProvider::new_with_cookie_path_for_tests(
+        cfg,
+        scratch.path().join("chatgpt.json"),
+    )
     .normalize_request(req)
     .expect("responses egress normalize")
 }
@@ -2382,9 +2387,14 @@ fn responses_egress_body_api_key(req: &ChatRequest) -> serde_json::Value {
 
     let mut cfg = OpenAiResponsesConfig::new("openai-responses:test", "literal:test");
     cfg.auth_kind = AuthKind::ApiKey;
-    OpenAiResponsesProvider::new(cfg)
-        .normalize_request(req)
-        .expect("responses egress normalize")
+    cfg.persist_cookie_jar = false;
+    let scratch = tempfile::tempdir().expect("cookie scratch");
+    OpenAiResponsesProvider::new_with_cookie_path_for_tests(
+        cfg,
+        scratch.path().join("chatgpt.json"),
+    )
+    .normalize_request(req)
+    .expect("responses egress normalize")
 }
 
 #[test]
@@ -3205,4 +3215,83 @@ fn an_assistant_message_after_native_reasoning_stays_its_own_turn() {
     // Assert
     assert_eq!(req.messages.len(), 3, "{:?}", req.messages);
     assert!(matches!(req.messages[1].content, MessageContent::Null));
+}
+
+#[cfg(unix)]
+#[test]
+fn the_responses_egress_helper_keeps_off_an_overriding_cookie_file() {
+    use routectl_testkit::cookie_probe::{CookieFileProbe, in_child_with_cookie_override};
+    in_child_with_cookie_override(
+        module_path!(),
+        "the_responses_egress_helper_keeps_off_an_overriding_cookie_file",
+        |over, _| {
+            // Arrange
+            let probe = CookieFileProbe::arm(over);
+            let req = parse(json!({"model": "gpt-5", "input": "hi"}));
+
+            // Act
+            let _ = responses_egress_body(&req);
+            let _ = responses_egress_body_api_key(&req);
+
+            // Assert
+            let settle = crate::test_child::COOKIE_PROBE_SETTLE;
+            assert!(
+                !probe.was_read_within(settle),
+                "the override must not be read"
+            );
+            assert!(
+                !probe.was_replaced_within(settle),
+                "the override must not be replaced"
+            );
+        },
+    );
+}
+
+/// An `input_image` block is an image by url when it has a string
+/// `image_url`, else an image by file id when it has a string `file_id`; one
+/// with neither names no image and is left out.
+#[test]
+fn an_input_image_names_its_image_by_url_or_by_file_id() {
+    let rows = [
+        (
+            "file id",
+            json!({"file_id": "f_1"}),
+            Some(json!({"file_id": "f_1"})),
+        ),
+        (
+            "file id, detail and a null url",
+            json!({"file_id": "f_1", "detail": "low", "image_url": null}),
+            Some(json!({"file_id": "f_1", "detail": "low"})),
+        ),
+        (
+            "both",
+            json!({"file_id": "f_1", "image_url": "https://e/a.png"}),
+            Some(json!({"url": "https://e/a.png"})),
+        ),
+        ("neither", json!({"detail": "low"}), None),
+        ("non-string file id", json!({"file_id": 7}), None),
+    ];
+    for (row, mut block, expected) in rows {
+        block["type"] = json!("input_image");
+        let input = json!([
+            {"type": "message", "role": "user", "content": [block]},
+            {"type": "function_call_output", "call_id": "c1", "output": [block]}
+        ]);
+
+        let req = parse(json!({"model": "m", "input": input}));
+
+        for message in req.messages.iter() {
+            let got = match &message.content {
+                MessageContent::Parts(parts) => match &parts[..] {
+                    [ContentPart::Known(KnownContentPart::ImageUrl { image_url, .. })] => {
+                        Some(image_url.clone())
+                    }
+                    other => panic!("{row}: expected one image, got {other:?}"),
+                },
+                MessageContent::Null => None,
+                MessageContent::Text(text) => panic!("{row}: unexpected text {text:?}"),
+            };
+            assert_eq!(got, expected, "{row}, {:?}", message.role);
+        }
+    }
 }

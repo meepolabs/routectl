@@ -362,3 +362,76 @@ async fn quota_on_the_configured_project_id_leaves_the_latch_clear() {
         .await
         .expect("the configured id must still serve after a quota failure");
 }
+
+/// Every request of the Cloud Code surface that cannot be sent: the two that
+/// find the project id, then the generate and stream calls once it is known.
+#[tokio::test]
+async fn an_unsent_cloud_code_request_shows_its_path_and_masks_the_configured_one() {
+    const BASE_MARK: &str = "PLANTEDBASE";
+    // (the request hung up on, project id known, streamed, path shown)
+    let rows = [
+        ("loadCodeAssist", false, false, "/v1internal:loadCodeAssist"),
+        ("onboardUser", false, false, "/v1internal:onboardUser"),
+        (
+            "generateContent",
+            true,
+            false,
+            "/v1internal:generateContent",
+        ),
+        (
+            "streamGenerateContent",
+            true,
+            true,
+            "/v1internal:streamGenerateContent",
+        ),
+    ];
+    for (hung_up_on, is_known, streamed, shown) in rows {
+        // Arrange: other requests get an empty object, which names no project.
+        let server = routectl_testkit::ClosingServer::start(move |head| {
+            if head.contains(hung_up_on) {
+                Vec::new()
+            } else {
+                b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}".to_vec()
+            }
+        })
+        .await;
+        let cache = if is_known {
+            routectl_core::InMemoryProjectCache::with("proj-1")
+        } else {
+            routectl_core::InMemoryProjectCache::new()
+        };
+        let origin = server.uri();
+        let provider =
+            make_configured_provider(&format!("{origin}/{BASE_MARK}"), Arc::new(cache), None);
+        let req = ChatRequest {
+            model: "gemini-2.5-pro".into(),
+            messages: vec![routectl_core::test_utils::user_msg("hi")].into(),
+            ..Default::default()
+        };
+
+        // Act
+        let err = if streamed {
+            provider.stream(req).await.err()
+        } else {
+            provider.complete(req).await.err()
+        }
+        .expect("the request cannot be sent");
+
+        // Assert
+        let sent = server.heads();
+        let sent = sent.last().expect("a request");
+        assert!(
+            sent.contains(BASE_MARK) && sent.contains(hung_up_on),
+            "{sent}"
+        );
+        assert_eq!(
+            err.unreachable_detail(),
+            Some(
+                format!(
+                    "could not reach {origin}/[redacted]{shown} (provider: test): connection closed"
+                )
+                .as_str()
+            )
+        );
+    }
+}

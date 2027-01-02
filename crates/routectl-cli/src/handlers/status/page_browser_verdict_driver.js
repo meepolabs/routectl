@@ -535,11 +535,11 @@
   // Traffic's query section as its pane shows it.
   function trafficSection() {
     var section = document.querySelector(TRAFFIC_SECTION);
-    var status = document.getElementById('status-traffic');
+    var hint = section && section.querySelector('.card-hint');
     return {
       present: !!section,
       stale: !!section && section.classList.contains('section--stale'),
-      status: status ? status.textContent : null
+      hint: hint ? hint.textContent : null
     };
   }
 

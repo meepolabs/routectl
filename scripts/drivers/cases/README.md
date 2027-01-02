@@ -149,8 +149,8 @@ effort of `none` is no request for reasoning.
 
 Some patterns cannot appear on some dialects, or from some clients, at all:
 `baseline` and `cache-breakpoints` are Anthropic shapes, codex sends a
-reasoning effort on every request, and only `claude-code-print.sh` hands its
-client an MCP server. `scripts/drivers/lib/pattern_applicability.tsv` lists
+reasoning effort on every request, and `external-agent-cli.sh` run directly
+cannot give an arbitrary client an MCP server. `scripts/drivers/lib/pattern_applicability.tsv` lists
 each such (pattern, dialect, driver) with its reason, and
 `scripts/capture_driver.sh` does not run the rig for a listed combination
 (the cell records `rig_skipped`; see docs/DEVELOPMENT.md "Per-cell

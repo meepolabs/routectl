@@ -55,8 +55,12 @@ pub enum BatchCommit {
     /// The bounded channel had no free slot, so the batch was never admitted.
     ChannelFull,
     /// The writer reached the batch and the transaction failed (or it holds
-    /// no connection). No row committed.
+    /// no connection, or could not store a pending address change first). No
+    /// row committed.
     WriteFailed,
+    /// Every row was learned before its provider entry got another address, so
+    /// none was appended. The writer is healthy.
+    Superseded,
 }
 
 /// A batch plus the one-shot channel its acknowledgement returns on. Sent as

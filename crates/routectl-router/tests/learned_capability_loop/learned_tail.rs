@@ -12,8 +12,8 @@ use super::*;
 
 #[tokio::test]
 async fn all_targets_refusing_outright_fail_before_dialing() {
-    let a = upstream_server(vec![(400, unsupported_body_for(WEB_SEARCH))]).await;
-    let b = upstream_server(vec![(400, unsupported_body_for(WEB_SEARCH))]).await;
+    let a = upstream_server(vec![(400, unsupported_body_for(COMPUTER_USE))]).await;
+    let b = upstream_server(vec![(400, unsupported_body_for(COMPUTER_USE))]).await;
     let router = build_router(
         vec![
             Upstream::openai("m_a", "prov_a", &a.uri()),
@@ -49,7 +49,7 @@ async fn all_targets_refusing_outright_fail_before_dialing() {
             d2.result,
         );
     };
-    assert_eq!(&**capability, WEB_SEARCH);
+    assert_eq!(&**capability, COMPUTER_USE);
     assert_eq!(lanes.len(), 2, "both lanes named");
     assert_eq!(
         hits(&a).await,
@@ -64,7 +64,7 @@ async fn all_targets_refusing_outright_fail_before_dialing() {
     assert!(
         events.iter().any(|e| e.level == tracing::Level::WARN
             && e.field("event") == Some("hard_exclusion")
-            && e.field("capability_key") == Some(WEB_SEARCH)),
+            && e.field("capability_key") == Some(COMPUTER_USE)),
         "the refusal must WARN with event=hard_exclusion",
     );
 }
@@ -76,7 +76,7 @@ async fn statically_unsupported_chain_returns_not_implemented() {
     let a = upstream_server(vec![(200, ok_body())]).await;
     let router = build_router(
         vec![Upstream {
-            unsupported: vec![WEB_SEARCH.to_string()],
+            unsupported: vec![COMPUTER_USE.to_string()],
             ..Upstream::openai("m_a", "prov_a", &a.uri())
         }],
         "solo",
@@ -106,11 +106,11 @@ async fn statically_unsupported_chain_returns_not_implemented() {
 #[tokio::test]
 async fn two_expired_negatives_on_one_target_both_reprobe_and_clear() {
     let a = upstream_server(vec![
-        (400, unsupported_body_for(WEB_SEARCH)),   // req 1: learn F1
-        (400, unsupported_body_for(COMPUTER_USE)), // req 2: learn F2
+        (400, unsupported_body_for(COMPUTER_USE)), // req 1: learn F1
+        (400, unsupported_body_for(STRUCTURED_OUTPUT)), // req 2: learn F2
         (200, ok_body()),                          // req 3: double re-probe clears both
-        (400, unsupported_body_for(WEB_SEARCH)),   // req 4: fresh learn F1 (proves clear)
-        (400, unsupported_body_for(COMPUTER_USE)), // req 5: fresh learn F2 (proves clear)
+        (400, unsupported_body_for(COMPUTER_USE)), // req 4: fresh learn F1 (proves clear)
+        (400, unsupported_body_for(STRUCTURED_OUTPUT)), // req 5: fresh learn F2 (proves clear)
     ])
     .await;
     let router = build_router(
@@ -121,25 +121,28 @@ async fn two_expired_negatives_on_one_target_both_reprobe_and_clear() {
     )
     .await;
 
-    let d1 = complete_with(&router, "solo", &[WEB_SEARCH]).await;
+    let d1 = complete_with(&router, "solo", &[COMPUTER_USE]).await;
     assert!(matches!(
         d1.result,
         Err(Error::Upstream { status: 400, .. })
     ));
     assert_eq!(d1.meta.learned_capabilities.len(), 1);
-    assert_eq!(d1.meta.learned_capabilities[0].capability_key, WEB_SEARCH);
+    assert_eq!(d1.meta.learned_capabilities[0].capability_key, COMPUTER_USE);
     assert_eq!(d1.meta.learned_capabilities[0].observations, 1);
 
-    let d2 = complete_with(&router, "solo", &[COMPUTER_USE]).await;
+    let d2 = complete_with(&router, "solo", &[STRUCTURED_OUTPUT]).await;
     assert!(matches!(
         d2.result,
         Err(Error::Upstream { status: 400, .. })
     ));
     assert_eq!(d2.meta.learned_capabilities.len(), 1);
-    assert_eq!(d2.meta.learned_capabilities[0].capability_key, COMPUTER_USE);
+    assert_eq!(
+        d2.meta.learned_capabilities[0].capability_key,
+        STRUCTURED_OUTPUT
+    );
     assert_eq!(hits(&a).await, 2);
 
-    let d3 = complete_with(&router, "solo", &[WEB_SEARCH, COMPUTER_USE]).await;
+    let d3 = complete_with(&router, "solo", &[COMPUTER_USE, STRUCTURED_OUTPUT]).await;
     assert!(
         d3.result.is_ok(),
         "the double re-probe must reach A and succeed: {:?}",
@@ -149,7 +152,7 @@ async fn two_expired_negatives_on_one_target_both_reprobe_and_clear() {
     assert!(d3.meta.learned_capabilities.is_empty());
     assert_eq!(hits(&a).await, 3, "one dispatch carried both probes");
 
-    let d4 = complete_with(&router, "solo", &[WEB_SEARCH]).await;
+    let d4 = complete_with(&router, "solo", &[COMPUTER_USE]).await;
     assert!(matches!(
         d4.result,
         Err(Error::Upstream { status: 400, .. })
@@ -159,7 +162,7 @@ async fn two_expired_negatives_on_one_target_both_reprobe_and_clear() {
         "F1 must relearn from scratch -- its probe slot did not leak",
     );
 
-    let d5 = complete_with(&router, "solo", &[COMPUTER_USE]).await;
+    let d5 = complete_with(&router, "solo", &[STRUCTURED_OUTPUT]).await;
     assert!(matches!(
         d5.result,
         Err(Error::Upstream { status: 400, .. })

@@ -23,7 +23,7 @@ use serde_json::{Map, Value, json};
 
 use routectl_core::wire_check::IngressDialect;
 use routectl_core::{
-    CacheCreation, ChatChunk, ChatRequest, ChatResponse, ReasoningDetail, Result,
+    CacheCreation, ChatChunk, ChatRequest, ChatResponse, ReasoningDetail, Result, UsageDelta,
     is_responses_family, reasoning_envelope,
 };
 
@@ -41,6 +41,9 @@ use super::{
 /// behavior.
 #[cfg(test)]
 const ANTHROPIC_FORMAT: &str = "anthropic-claude-v1";
+
+/// The `stop_reason` of a reply the model refused.
+const REFUSAL_STOP_REASON: &str = "refusal";
 
 /// Anthropic Messages ingress adapter.
 #[derive(Debug, Default)]
@@ -60,7 +63,11 @@ pub struct AnthropicIngress;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OpenBlockKind {
     Text,
-    Thinking { detail_index: u32 },
+    /// A text block holding refusal text, apart from the answer's own text.
+    Refusal,
+    Thinking {
+        detail_index: u32,
+    },
     ToolUse,
 }
 
@@ -102,6 +109,15 @@ pub struct AnthropicStreamState {
     /// so the Anthropic wire `stop_sequence` field travels with the
     /// `stop_reason:"stop_sequence"` it correlates with.
     pending_matched_stop_sequence: Option<String>,
+    /// Usage the upstream has reported and the client has not been sent. It
+    /// waits for the `message_delta` that closes the message.
+    held_usage: Option<UsageDelta>,
+    /// True once refusal text was sent, which makes [`refused_stop_reason`]
+    /// decide how the message closes.
+    refused: bool,
+    /// True once a `tool_use` block was sent. A buffered call does not count
+    /// until it is flushed.
+    sent_call: bool,
     /// Opaque-block index mapping: upstream_index -> ingress_index.
     /// Anthropic egresses surface unknown `content_block` types
     /// via `chunk.opaque_events`; the ingress replays those events
@@ -189,8 +205,8 @@ use parse::translate_request;
 use render::render_messages_response;
 use stream::{
     anthropic_state_mut, close_lingering_opaque_blocks, close_open_block, declare_sent_start_edits,
-    emit_message_delta, emit_message_start, emit_message_stop, flush_tool_blocks, new_state,
-    render_chunk_declared, render_error_eos_internal,
+    emit_closing_delta, emit_held_usage, emit_message_start, emit_message_stop, flush_tool_blocks,
+    new_state, render_chunk_declared, render_error_eos_internal,
 };
 
 /// Reverse of `routectl_providers::anthropic_api::response::map_stop_reason`.
@@ -233,13 +249,26 @@ fn openai_finish_to_anthropic_stop(fr: &str) -> &str {
         // content_filter has no OpenAI->Anthropic vocabulary match;
         // "refusal" is the closest Anthropic stop_reason. Emitting the
         // raw "content_filter" would be rejected by strict clients.
-        "content_filter" => "refusal",
+        "content_filter" => REFUSAL_STOP_REASON,
         // Forward-compat: any value the egress passed through verbatim
         // (i.e. an Anthropic stop_reason that doesn't have an OpenAI
         // analogue) must survive the ingress reverse mapping or it
         // gets squashed to "end_turn" and the caller's error handling
         // breaks.
         other => other,
+    }
+}
+
+/// The `stop_reason` of a reply that showed refusal text; its
+/// `stop_sequence` is null. `has_call` is whether the client was sent a
+/// `tool_use` block: a client that runs calls only on `tool_use` would
+/// otherwise send that call back with no result. A length cut may have left
+/// the call incomplete, so beside a call it keeps its own reason.
+fn refused_stop_reason(finish_reason: Option<&str>, has_call: bool) -> &'static str {
+    match finish_reason {
+        _ if !has_call => REFUSAL_STOP_REASON,
+        Some("length") => "max_tokens",
+        _ => "tool_use",
     }
 }
 
@@ -267,6 +296,12 @@ pub(super) fn cache_fields_into(
     if let Some(cc) = cache_creation.and_then(|c| serde_json::to_value(c).ok()) {
         map.insert("cache_creation".into(), cc);
     }
+}
+
+/// The text of `d` a Messages client is shown in a thinking block.
+fn shown_text(d: &routectl_core::ReasoningDetail) -> Option<&str> {
+    let client = routectl_core::wire_check::IngressDialect::Anthropic;
+    routectl_core::shown_reasoning_text(client, &d.kind, d.format.as_deref(), &d.payload, false)
 }
 
 /// The `redacted_thinking.data` bytes to emit for an `Encrypted`
@@ -434,19 +469,18 @@ impl IngressAdapter for AnthropicIngress {
             close_open_block(s, &mut events);
             stream_carriage::flush_unbound(s, &mut events);
             close_lingering_opaque_blocks(s, &mut events);
-            // Flush a deferred finish_reason (no usage chunk arrived).
-            if let Some(fr) = s.pending_finish_reason.take() {
+            // Flush a deferred finish_reason (no usage followed it). A
+            // refusal closes as one without it, except beside a call: the
+            // call may be cut, so nothing tells the client to run it.
+            let finish_reason = s
+                .pending_finish_reason
+                .take()
+                .or_else(|| (s.refused && !s.sent_call).then(|| REFUSAL_STOP_REASON.to_string()));
+            if let Some(fr) = finish_reason {
                 let matched = s.pending_matched_stop_sequence.take();
-                let carried = s.carried.take_message_delta();
-                emit_message_delta(
-                    Some(&fr),
-                    matched.as_deref(),
-                    None,
-                    carried.as_ref(),
-                    &mut events,
-                    edits,
-                );
+                emit_closing_delta(s, &fr, matched.as_deref(), &mut events, edits);
             }
+            emit_held_usage(s, &mut events, edits);
             stream_carriage::withhold_start_members(&s.carried.take_late_start_members(), edits);
             emit_message_stop(s, &mut events);
         }

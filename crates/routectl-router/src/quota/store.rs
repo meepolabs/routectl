@@ -31,9 +31,9 @@
 //! store keeps a bounded RING per lane because its reduction takes a median
 //! over recent history; quota has no reduction -- the freshest reading is the
 //! answer and an older one is not evidence about the current window, so a ring
-//! would only cost memory. The K tracker keeps an LRU because its key is a
-//! client-supplied session; nothing here is client-supplied, so there is no
-//! eviction policy to get wrong.
+//! would only cost memory. [`crate::seat_pool::StickyPins`] keeps an LRU
+//! because its key holds a client-supplied session; nothing here is
+//! client-supplied, so there is no eviction policy to get wrong.
 //!
 //! # The merge rule
 //!
@@ -51,6 +51,13 @@
 //! [`QuotaStore::readings`] reads every configured account back through the
 //! placement-safe view, applying the stale rule.
 //!
+//! # Recording
+//!
+//! Every accepted reading, whichever source it came from, goes to the one
+//! installed [`ReadingRecorder`] through [`QuotaStore::record_accepted`],
+//! after the meter lock is released. The recorder belongs to the store, so a
+//! hot reload that shares the store keeps recording.
+//!
 //! # Log hygiene
 //!
 //! A rejected observation is counted by fixed reason and reported through one
@@ -64,6 +71,7 @@
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use parking_lot::Mutex;
@@ -73,10 +81,11 @@ use super::freshness::ObservationStamp;
 use super::key::SeatKey;
 #[cfg(test)]
 use super::meter::ReportState;
-use super::meter::{AccountMeter, Correction, Merged, Refusal};
+use super::meter::{AccountMeter, Correction, Merged, Refusal, header_observation};
 use super::reading::AccountObservation;
+use super::recorder::ReadingRecorder;
 use super::reduce::{QuotaSnapshot, RejectionReason};
-use super::view::{AccountReading, AccountReadings};
+use super::view::{AcceptedReading, AccountReading, AccountReadings};
 
 /// How long a stored reading stays authoritative on the MONOTONIC clock,
 /// independent of its own reset.
@@ -226,7 +235,7 @@ fn now_epoch_secs() -> u64 {
 
 /// Per-seat latest-quota readings. Interior-locked, so the post-response feed
 /// and the placement read both work through a shared reference.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct QuotaStore {
     seats: Mutex<HashMap<SeatKey, AccountMeter>>,
     /// The seat keys insertion admits. Empty until
@@ -243,9 +252,25 @@ pub struct QuotaStore {
     /// The skipped members already logged, at most
     /// [`MAX_LOGGED_SKIPPED_NAMES`].
     skipped_logged: Mutex<SkippedLog>,
+    /// Where accepted readings are reported; nothing is recorded without one.
+    recorder: OnceLock<Arc<dyn ReadingRecorder>>,
 }
 
 impl QuotaStore {
+    /// Report every reading accepted from now on to `recorder`. The first
+    /// installation stands for the life of the store.
+    pub fn install_recorder(&self, recorder: Arc<dyn ReadingRecorder>) {
+        let _ = self.recorder.set(recorder);
+    }
+
+    /// Report an accepted `observation` of `key` to the recorder, if one is
+    /// installed. Call it with no lock held that a request may wait on.
+    pub fn record_accepted(&self, key: &SeatKey, observation: &AccountObservation) {
+        if let Some(recorder) = self.recorder.get() {
+            recorder.record(key.as_str(), &AcceptedReading::of(observation));
+        }
+    }
+
     /// Declare the configured seat set this store will hold readings for,
     /// and prune any reading this store already holds for a seat outside
     /// it.
@@ -279,6 +304,9 @@ impl QuotaStore {
     /// reading starts it afresh.
     pub fn forget(&self, key: &SeatKey) {
         self.seats.lock().remove(key);
+        if let Some(recorder) = self.recorder.get() {
+            recorder.forget(key.as_str());
+        }
     }
 
     /// Whether `key` is in the configured seat set.
@@ -309,14 +337,21 @@ impl QuotaStore {
     /// Returns whether the snapshot was merged, which the feed's tests read;
     /// the production call site ignores it.
     pub fn observe(&self, key: &SeatKey, observed: QuotaSnapshot) -> bool {
-        self.merge(key, observed.observed, |meter| {
-            meter.merged_header(&observed)
-        })
-        .is_ok()
+        let observation = header_observation(&observed);
+        let accepted = self
+            .merge(key, observed.observed, |meter| {
+                let observation = observation.as_ref().map_err(|reason| *reason)?;
+                meter.merged_header(&observed, observation.as_ref())
+            })
+            .is_ok();
+        if accepted && let Ok(Some(observation)) = &observation {
+            self.record_accepted(key, observation);
+        }
+        accepted
     }
 
-    /// Merge one validated observation into `key`'s meter, counting a
-    /// rejection.
+    /// Merge one validated observation into `key`'s meter, recording it when
+    /// accepted and counting a rejection.
     ///
     /// Refused as [`ObserveRefusal::NotAdmitted`] (counted in
     /// [`QuotaStore::refused_by_admission_total`], no entry created) when
@@ -329,19 +364,23 @@ impl QuotaStore {
         observation: &AccountObservation,
     ) -> Result<(), ObserveRefusal> {
         let outcome = self.observe_account_uncounted(key, observation);
+        if outcome.is_ok() {
+            self.record_accepted(key, observation);
+        }
         self.count_refusal(key, outcome)
     }
 
-    /// Merge one validated observation into `key`'s meter, leaving a
-    /// rejection for the caller to count.
+    /// Merge one validated observation into `key`'s meter, leaving an accepted
+    /// one for the caller to record and a rejection for it to count.
     ///
     /// Refused as [`ObserveRefusal::NotAdmitted`] (counted here in
     /// [`QuotaStore::refused_by_admission_total`], no entry created) when
     /// `key` is outside the configured seat set, and as
     /// [`ObserveRefusal::Rejected`] (stored state unchanged, NOT counted) when
     /// the merge refuses it. The caller passes that reason to
-    /// [`QuotaStore::record_rejection`] exactly once, after releasing any lock
-    /// the rejection WARN must not be written under.
+    /// [`QuotaStore::record_rejection`], or the accepted observation to
+    /// [`QuotaStore::record_accepted`], exactly once, after releasing any lock
+    /// neither must run under.
     pub fn observe_account_uncounted(
         &self,
         key: &SeatKey,

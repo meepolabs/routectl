@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use routectl_auth::oauth::types::{seat_key, unix_now};
+use routectl_auth::oauth::types::{TokenRecord, seat_key, unix_now};
 use routectl_auth::{ForcedRefreshError, OAuthStore};
 use routectl_core::{Error, Result, render_operator_text};
 
@@ -38,15 +38,23 @@ pub async fn refresh_with(
         .force_refresh(provider, label)
         .await
         .map_err(|e| refresh_error(e, provider, label, config_path))?;
-    let now = unix_now();
-    let remaining = new_rec.expires_at_unix.saturating_sub(now);
-    let human = humanize_remaining(remaining);
-    let seat = seat_key(provider, label);
     println!(
-        "Refreshed {seat}. Access token expires in {human} (expires_at_unix={}).",
-        new_rec.expires_at_unix
+        "{}",
+        refreshed_text(&seat_key(provider, label), &new_rec, unix_now())
     );
     Ok(())
+}
+
+fn refreshed_text(seat: &str, rec: &TokenRecord, now: u64) -> String {
+    if !rec.has_known_life() {
+        return format!(
+            "Refreshed {seat}. Access token {}.",
+            TokenRecord::UNKNOWN_LIFE
+        );
+    }
+    let expiry = rec.expiry();
+    let human = humanize_remaining(expiry.saturating_sub(now));
+    format!("Refreshed {seat}. Access token expires in {human} (expires_at_unix={expiry}).")
 }
 
 /// The error a failed refresh surfaces. A failure only a fresh login of the
@@ -74,7 +82,7 @@ fn refresh_error(
             reason,
             parked_until_ms,
         },
-        Error::Auth(detail) => Error::Auth(format!("{detail}; {rerun}")),
+        Error::StoredLogin(detail) => Error::StoredLogin(format!("{detail}; {rerun}")),
         other => other,
     }
 }
@@ -134,7 +142,39 @@ mod tests {
     use routectl_auth::oauth::types::{seat_key, unix_now};
     use routectl_testkit::ScopedEnv;
 
-    use super::{humanize_remaining, refresh_with};
+    use super::{humanize_remaining, refresh_with, refreshed_text};
+
+    #[test]
+    fn a_refresh_says_when_the_token_expires_or_that_it_does_not_know() {
+        const NOW: u64 = 1_000_000;
+        for (name, expires_at, expected) in [
+            (
+                "a stated life",
+                NOW + 1800,
+                "Refreshed anthropic#work. Access token expires in ~30m \
+                 (expires_at_unix=1001800).",
+            ),
+            (
+                "no usable life",
+                NOW,
+                "Refreshed anthropic#work. Access token lifetime unknown; \
+                 assumed to expire in ~1h.",
+            ),
+        ] {
+            let record = serde_json::from_value(serde_json::json!({
+                "access_token": "tok",
+                "refresh_token": "rtok",
+                "expires_at_unix": expires_at,
+                "obtained_at_unix": NOW,
+            }))
+            .unwrap();
+            assert_eq!(
+                refreshed_text("anthropic#work", &record, NOW),
+                expected,
+                "{name}"
+            );
+        }
+    }
 
     /// A credentials file at `path` holding one expired seat.
     fn write_expired_seat(path: &Path, seat: &str) {

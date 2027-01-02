@@ -4,7 +4,8 @@
 //! Several surfaces have more than one layer competing for a value, so only
 //! those carry provenance: a model's facts (context window, output fill and
 //! per-field prices, each tagged with its source), a retry class's
-//! policy (the baked class default vs a `[retry.classes]` count), and
+//! policy (the baked class default vs a `[retry.classes]` count, which for
+//! `timeout` includes an inherited `network-error` count), and
 //! a capability cell (the config-derived override layer, tagged with the
 //! source that set it). Every other config field is trivially the value in
 //! `config.toml`; annotating it would be noise.
@@ -33,7 +34,7 @@ use crate::override_registry::{OverrideRegistry, OverrideRow};
 use crate::prices::{
     PriceSource, PriceSources, PriceSubject, PriceTable, TableDate, effective_pricing,
 };
-use crate::router::{AccountIdentities, LearnedFills};
+use crate::router::{AccountIdentities, AccountIdentity, LearnedFills};
 use crate::seat_pool::seat_state_key;
 
 /// The effective facts a single `[models.X]` entry resolves to, tagged with
@@ -237,9 +238,11 @@ pub struct ClassPolicyCell {
 /// Which layer supplied a [`ClassPolicyCell`]'s value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClassPolicySource {
-    /// A `[retry.classes]` count the operator set.
+    /// A `[retry.classes]` count the operator set: the class's own, or for
+    /// `timeout` without one, the `network-error` count it inherits.
     Config,
-    /// The compiled-in baked class default (no operator count for this class).
+    /// The compiled-in baked class default: no operator count for this class
+    /// (and, for `timeout`, none for `network-error` either).
     BakedDefault,
 }
 
@@ -567,6 +570,9 @@ pub struct PoolMemberCell {
     /// `None` for an unlabeled login, any other credential, and an account
     /// no model dispatches on.
     pub login_label: Option<String>,
+    /// The member as every surface draws it
+    /// ([`AccountIdentity::display_name`] of its own entry).
+    pub display_name: String,
 }
 
 /// Every `[pools]` block in key order, walked from config so a member whose
@@ -588,10 +594,15 @@ fn pool_cells(config: &Config) -> Vec<PoolCell> {
                         .as_deref()
                         .and_then(|account| identities.get(account))
                         .and_then(|identity| identity.login_label.clone());
-                    PoolMemberCell {
-                        entry: member.clone(),
-                        account,
+                    let identity = AccountIdentity {
+                        provider_entry: member.clone(),
                         login_label,
+                    };
+                    PoolMemberCell {
+                        display_name: identity.display_name(),
+                        entry: identity.provider_entry,
+                        account,
+                        login_label: identity.login_label,
                     }
                 })
                 .collect(),
@@ -685,7 +696,7 @@ pub fn derive_effective_view(
         .map(|&class| {
             let canonical: FailureClass = class.to_failure_class();
             let (retry_cap, fallback) = config.retry.resolved_class(&canonical);
-            let source = if config.retry.classes.contains_key(&class) {
+            let source = if config.retry.configured_cap(&canonical).is_some() {
                 ClassPolicySource::Config
             } else {
                 ClassPolicySource::BakedDefault

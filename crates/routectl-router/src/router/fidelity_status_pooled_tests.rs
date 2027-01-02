@@ -80,10 +80,10 @@ fn pooled_config() -> Config {
     let toml_text = format!(
         "\n[providers.{MEMBER}]\nformat = \"anthropic-messages\"\n\
          base_url = \"https://api.anthropic.com\"\n\
-         credential = \"oauth://pool-seat#{MEMBER}\"\nauth = \"x-api-key\"\n\
+         credential = \"oauth://test-loopback#{MEMBER}\"\nauth = \"x-api-key\"\n\
          \n[providers.{OTHER_MEMBER}]\nformat = \"anthropic-messages\"\n\
          base_url = \"https://api.anthropic.com\"\n\
-         credential = \"oauth://pool-seat#{OTHER_MEMBER}\"\nauth = \"x-api-key\"\n"
+         credential = \"oauth://test-loopback#{OTHER_MEMBER}\"\nauth = \"x-api-key\"\n"
     );
     let mut config: Config = toml::from_str(&toml_text).expect("valid test toml");
     config.pools.insert(

@@ -18,8 +18,9 @@
 /// `ChatRequest::routectl_internal` stays crate-neutral.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ReasoningDialect {
-    /// Vanilla OpenAI o-series: reasoning is hidden inside the completion
-    /// and not surfaced in the response body.
+    /// The default. OpenAI itself sends no reasoning text; a host that sends
+    /// some, under `reasoning_content` or `reasoning`, has it shown to
+    /// Messages and Responses clients.
     #[default]
     Openai,
     /// DeepSeek: `reasoning_content` field on the response message,

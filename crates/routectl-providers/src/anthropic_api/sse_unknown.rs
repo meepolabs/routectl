@@ -137,7 +137,7 @@ impl SseState {
             return;
         }
         let raw_value: Value = match delta {
-            SseDelta::Other(v) => v.clone(),
+            SseDelta::Other(raw) | SseDelta::Malformed { raw, .. } => raw.clone(),
             SseDelta::TextDelta { text } => json!({"type": "text_delta", "text": text}),
             SseDelta::InputJsonDelta { partial_json } => {
                 json!({"type": "input_json_delta", "partial_json": partial_json})

@@ -162,7 +162,6 @@ fn three_day_spec(group_by: GroupDim, bucket: Option<BucketSpec>) -> QuerySpec {
         provider_filter: None,
         model_filter: None,
         bucket,
-        entry_accounts: Default::default(),
     }
 }
 
@@ -239,12 +238,13 @@ fn the_pricing_grain_fixture_prices_its_unknown_lifetime_row_only_per_bucket() {
     )
     .expect("unbucketed query");
 
-    // Assert: over the window the unknown-lifetime group is unpriced, and its
-    // day-1 prompt (no cache read reported that day) is in the hit share.
+    // Assert: over the window the unknown-lifetime group is unpriced. Its hit
+    // share leaves out the day-1 prompt, which reported no cache read:
+    // 1_000 input + 400 read + 100 written is the whole base.
     let cache = &group(&plain, "m-cache").metrics;
     assert_eq!(cache.cost_status, CostStatus::Unpriced);
     assert_eq!(cache.cost_usd, None);
-    assert_close(cache.cache_hit_pct, 400.0 * 100.0 / 2_550.0);
+    assert_close(cache.cache_hit_pct, 400.0 * 100.0 / 1_500.0);
     assert_eq!(plain.totals.cost_status, CostStatus::Partial);
     assert_close(plain.totals.cost_usd, 4_000.0 / 1024.0);
 }
@@ -266,7 +266,7 @@ fn each_series_bucket_is_priced_over_its_own_rows() {
 
     // Assert: day 0 alone holds only known lifetimes, so it is fully priced;
     // day 1's hit share excludes the unknown-lifetime row's prompt, which
-    // reported no cache read that day.
+    // reported no cache read.
     let buckets = &result.series.as_ref().expect("series present").buckets;
     let day0 = &buckets[0].metrics;
     assert_eq!(day0.cost_status, CostStatus::Priced);

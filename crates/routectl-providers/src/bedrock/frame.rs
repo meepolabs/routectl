@@ -12,7 +12,8 @@
 //! This module owns the byte loop, the prelude/length/DoS invariants,
 //! the fail-closed handling of frame decode errors, the EOF truncation
 //! checks, and -- crucially -- the log-hygiene policy on the decode-error
-//! path (prelude-only at WARN, full payload hex only at TRACE). Centralizing the policy here
+//! path (prelude-only at WARN, payload hex only at TRACE and never with
+//! prompt redaction on). Centralizing the policy here
 //! keeps it from drifting between the two decoders. Per-provider code
 //! receives a decoded, validated `Message` and never touches raw frame
 //! bytes.
@@ -22,7 +23,7 @@ use aws_smithy_types::event_stream::Message;
 use bytes::{Bytes, BytesMut};
 use futures::stream::{BoxStream, Stream, StreamExt};
 
-use routectl_core::{ChatChunk, Error, Result, sanitize_for_log};
+use routectl_core::{ChatChunk, Error, ReplyDefect, Result, sanitize_for_log};
 
 /// Cap on a single eventstream frame's advertised total length. AWS
 /// eventstream's wire `total_length` is a raw `u32` (~4 GB cap by spec)
@@ -200,11 +201,11 @@ pub fn frame_type(message: &Message) -> FrameType<'_> {
 pub fn exception_error(provider_id: &str, exception_type: &str, payload: &[u8]) -> Error {
     let parsed: serde_json::Value =
         serde_json::from_slice(payload).unwrap_or(serde_json::Value::Null);
-    let raw = parsed
+    let said = parsed
         .pointer("/message")
         .or_else(|| parsed.pointer("/Message"))
-        .and_then(|v| v.as_str())
-        .unwrap_or(exception_type);
+        .and_then(|v| v.as_str());
+    let raw = said.unwrap_or(exception_type);
     // Bound the carried message at the shared error-body ceiling, matching
     // the non-stream lane (`bedrock::mod`). The only other bound here is the
     // 8 MiB frame cap -- 128x this ceiling -- so without the bound a
@@ -223,12 +224,15 @@ pub fn exception_error(provider_id: &str, exception_type: &str, payload: &[u8]) 
         tracing::warn!(
             provider = %provider_id,
             event_type = %sanitize_for_log(exception_type),
-            message = %routectl_core::upstream_text_for_log(raw),
+            message = %routectl_core::upstream_words_for_log(raw),
             "bedrock in-stream auth/permission exception",
         );
     }
     // No HTTP headers exist at the eventstream frame layer.
-    Error::upstream(provider_id, status, msg)
+    let names_itself =
+        said.is_none() && routectl_core::upstream_label_for_log(exception_type) == exception_type;
+    let own_bytes = if names_itself { msg.len() } else { 0 };
+    Error::upstream(provider_id, status, msg).with_own_words(own_bytes)
 }
 
 /// Outcome of one decode attempt over the buffered bytes.
@@ -294,15 +298,13 @@ impl FrameBuffer {
         if let Some(advertised) = self.advertised_len()
             && advertised > MAX_FRAME_BYTES
         {
-            return DecodeStep::Fatal(Error::Streaming(label.cap_exceeded(advertised)));
+            return DecodeStep::Fatal(Error::streaming(label.cap_exceeded(advertised)));
         }
         let mut cursor = std::io::Cursor::new(self.buffer.as_ref());
         match self.decoder.decode_frame(&mut cursor) {
             Ok(DecodedFrame::Complete(message)) => {
                 let Ok(consumed) = usize::try_from(cursor.position()) else {
-                    return DecodeStep::Fatal(Error::Streaming(
-                        label.consumed_overflow().to_string(),
-                    ));
+                    return DecodeStep::Fatal(Error::Streaming(label.consumed_overflow().into()));
                 };
                 let _ = self.buffer.split_to(consumed);
                 // smithy.decode_frame internally calls `self.reset()` on a
@@ -355,7 +357,10 @@ impl FrameBuffer {
                     self.smithy_has_prelude_buffered,
                     &e,
                 );
-                DecodeStep::Fatal(Error::Streaming(label.decode_failed(&e)))
+                DecodeStep::Fatal(Error::stream_rejected(
+                    label.decode_failed(&e),
+                    ReplyDefect::whole("undecodable frame"),
+                ))
             }
         }
     }
@@ -372,9 +377,9 @@ impl FrameBuffer {
     /// "successful" probe for an unhealthy upstream.
     fn eof_error(&self, label: FrameLabel) -> Option<Error> {
         if !self.buffer.is_empty() {
-            Some(Error::Streaming(label.eof_buffered(self.buffer.len())))
+            Some(Error::stream_cut(label.eof_buffered(self.buffer.len())))
         } else if self.smithy_has_prelude_buffered {
-            Some(Error::Streaming(label.eof_prelude().to_string()))
+            Some(Error::stream_cut(label.eof_prelude()))
         } else {
             None
         }
@@ -387,7 +392,8 @@ impl FrameBuffer {
 /// headers_length, prelude_crc) is safe to emit at WARN for
 /// diagnosability. The variable-length payload may carry model output and
 /// must NOT go to a third-party log SaaS at WARN; it is gated at TRACE
-/// instead.
+/// instead. An undecoded frame has no keys to redact by, so with prompt
+/// redaction on the TRACE line gives only the number of bytes.
 ///
 /// `buffer` opens with the prelude only when the decoder has not staged it.
 /// Once staged (a frame split after its prelude), the prelude bytes live
@@ -423,10 +429,15 @@ fn log_decode_error(
     }
     if tracing::enabled!(tracing::Level::TRACE) {
         let dump_len = advertised.min(256).min(buffer.len());
+        let dump = if routectl_core::redact_prompts_enabled() {
+            format!("({dump_len} bytes, not shown)")
+        } else {
+            hex_bytes(&buffer[..dump_len])
+        };
         tracing::trace!(
             provider = %provider_id,
             frame_len = advertised,
-            hex = %hex_bytes(&buffer[..dump_len]),
+            hex = %dump,
             "{}",
             label.trace_dump()
         );
@@ -454,7 +465,7 @@ fn end_of_input_items<H: FrameHandler>(
     label: FrameLabel,
 ) -> Vec<Result<ChatChunk>> {
     if let Some(e) = read_error {
-        return vec![Err(Error::Streaming(label.upstream_read(e)))];
+        return vec![Err(Error::stream_cut(label.upstream_read(e)))];
     }
     if let Some(truncated) = frames.eof_error(label) {
         return vec![Err(truncated)];
@@ -1069,6 +1080,56 @@ mod tests {
                 "{row}: {warn:?}"
             );
         }
+    }
+
+    /// The bytes of the undecodable frame as the TRACE line gives them, for
+    /// each lane.
+    fn traced_dumps() -> Vec<String> {
+        let whole = encode_with_bad_crc("messageStart", r#"{"role":"assistant"}"#);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        [FrameLabel::Invoke, FrameLabel::Converse]
+            .into_iter()
+            .map(|label| {
+                let run = run_driver(vec![whole.clone()], label);
+                let (_, events) = runtime.block_on(routectl_testkit::with_capture(run));
+                let traces: Vec<_> = events
+                    .iter()
+                    .filter(|e| e.level == tracing::Level::TRACE)
+                    .collect();
+                assert_eq!(traces.len(), 1, "{events:?}");
+                traces[0].field("hex").expect("hex field").to_owned()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn undecodable_frame_trace_gives_a_count_with_prompt_redaction_on() {
+        let env = [("ROUTECTL_LOG_REDACT_PROMPTS", "1".to_owned())];
+        routectl_testkit::child_process::in_child(
+            module_path!(),
+            "undecodable_frame_trace_gives_a_count_with_prompt_redaction_on",
+            &env,
+            |_| {
+                let len = encode("messageStart", r#"{"role":"assistant"}"#).len();
+                let expected = format!("({len} bytes, not shown)");
+                assert_eq!(traced_dumps(), [expected.clone(), expected]);
+            },
+        );
+    }
+
+    #[test]
+    fn undecodable_frame_trace_gives_the_bytes_with_prompt_redaction_off() {
+        routectl_testkit::child_process::in_child(
+            module_path!(),
+            "undecodable_frame_trace_gives_the_bytes_with_prompt_redaction_off",
+            &[],
+            |_| {
+                let whole = encode_with_bad_crc("messageStart", r#"{"role":"assistant"}"#);
+                assert_eq!(traced_dumps(), [hex_bytes(&whole), hex_bytes(&whole)]);
+            },
+        );
     }
 
     /// A bad-CRC frame followed by a valid frame split mid-body across two

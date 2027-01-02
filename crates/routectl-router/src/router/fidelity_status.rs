@@ -43,6 +43,7 @@ use crate::field_verdict::FieldVerdictKey;
 use crate::learned_capability::LearnedRegistryEntry;
 
 use super::Router;
+use super::field_answer::{FieldGates, blocked_reason, stored_class};
 use super::field_repair::TransformClass;
 use super::{ActingFieldVerdict, FieldRepairCounters, LaneBudgetExhaustions, LaneLossyRepairs};
 
@@ -60,7 +61,7 @@ use super::{ActingFieldVerdict, FieldRepairCounters, LaneBudgetExhaustions, Lane
 ///
 /// What keeps the two from MEANING different things is not a shared literal: it is
 /// that each variant is produced by consulting the planner's own predicate
-/// (`preflight_authorization`, `required_quorum`, `prefix_impact_admitted`), not
+/// (`attributable_field_lane`, `confirmations_backing`, `TransformClass::gate`), not
 /// by paraphrasing its conditions. A test additionally pins that every token this
 /// surface can emit is distinct and stable.
 ///
@@ -250,8 +251,7 @@ pub struct FieldVerdictStatus {
     /// than guessed: the class decides which gates apply, so inventing one would
     /// misreport what the verdict is waiting for.
     pub transform_class: Option<&'static str>,
-    /// Whether this class's transform rewrites content the upstream hashes into
-    /// its cache prefix.
+    /// Whether this class's transform costs a prefix the upstream has cached.
     ///
     /// `false` for an unknown class, which is the conservative reading for a
     /// display flag: it claims no prefix cost it cannot substantiate, and the
@@ -406,13 +406,15 @@ impl Router {
         // check that admitted it -- and would silently drop a row whose key a
         // stricter grammar no longer accepts, hiding exactly the verdict an
         // operator is looking for.
+        let class = stored_class(
+            &self.config,
+            self.field_repair_table(),
+            &lane,
+            &entry.feature_key,
+        );
         let key =
             FieldVerdictKey::from_capability_key(lane, entry.feature_key.clone(), provider_kind);
         let snapshot = self.field_verdicts().canaries().snapshot(&key);
-        let class = crate::router::field_repair::transform_class_of_capability_key(
-            self.field_repair_table(),
-            &entry.feature_key,
-        );
         let confirmations = snapshot.map_or(0, |s| s.confirmations);
         FieldVerdictStatus {
             state_key: sanitize_for_log(&entry.state_key),
@@ -423,7 +425,7 @@ impl Router {
             phase: entry.phase,
             confirmations,
             required_quorum: class.map(TransformClass::required_quorum),
-            blocked_reason: self.blocked_reason_for(&key, class, confirmations, snapshot, acting),
+            blocked_reason: self.blocked_reason_for(&key, snapshot, acting),
             canary: canary_posture(snapshot),
             // An identity with no resident canary state has consumed none of its
             // interval, so the WHOLE interval remains -- which is exactly what a
@@ -438,159 +440,38 @@ impl Router {
         }
     }
 
-    /// Why pre-flight is not acting for `key`, or `None` when nothing blocks it.
-    ///
-    /// Ordered to match the planner's gate order. A suspension is reported with
-    /// its own token after the config, lane, and override gates; the planner folds
-    /// that state into not-eligible because its dispatch decision is the same, but
-    /// the status surface separates it because the operator action differs.
+    /// Why pre-flight is not acting for `key`, or `None` when nothing blocks it:
+    /// the shared lane-level gates ([`blocked_reason`]) over this row's facts.
     ///
     /// Eligibility comes from the bulk acting-incarnation projection assembled for
-    /// this snapshot. It carries the same facts the planner reads without taking the
-    /// registry's exclusive per-key authorization lock for every status row.
+    /// this snapshot, not from the planner's `preflight_authorization`, which would
+    /// take the registry's exclusive dispatch lock for every status row. The facts
+    /// are the same: the entry is acting under this generation, and the canary
+    /// state carries an acknowledged confirmation for that same incarnation. A
+    /// confirmation left over from a since-relearned lifecycle never backs the
+    /// current one.
     fn blocked_reason_for(
         &self,
         key: &FieldVerdictKey,
-        class: Option<TransformClass>,
-        confirmations: u32,
         snapshot: Option<CanaryStateSnapshot>,
         acting: &std::collections::HashMap<(String, String), u64>,
     ) -> Option<PreflightBlockedReason> {
-        // CONFIG-LEVEL gates, in the planner's own order. These outrank every
-        // per-key check because they refuse the LANE, or the row on that lane,
-        // not the verdict's evidence. A verdict here is real but can never fire.
-        if !self.config.capability.enabled {
-            return Some(PreflightBlockedReason::CapabilityDisabled);
-        }
-        if !self.lane_supports_preflight(key, class) {
-            return Some(PreflightBlockedReason::UnsupportedLane);
-        }
-        // The operator MASK, after the lane gates: the mask is about a specific
-        // capability on a supported lane, not about a lane the stage would refuse
-        // regardless.
-        if self.override_masks_capability(key) {
-            return Some(PreflightBlockedReason::MaskedByOverride);
-        }
-        // PERSISTENCE, in the planner's own order: after the operator mask (which
-        // is the operative reason at any writer health -- a healthy writer would
-        // not change a masked row's fate) and ahead of every evidence gate (it is
-        // not a verdict gate, so reporting a confirmation shortfall here would send
-        // an operator looking for evidence that would never help).
-        if !self.capability_writes_durable() {
-            return Some(PreflightBlockedReason::CapabilityWriterUnhealthy);
-        }
-        if snapshot.is_some_and(|s| s.preflight_suspended) {
-            return Some(PreflightBlockedReason::CanarySuspended);
-        }
-        // The eligibility facts come from the BULK projection rather than from the
-        // planner's own `preflight_authorization`, which would take an exclusive
-        // dispatch lock per row. The FACTS are the same three the planner reads --
-        // the entry is acting under this generation (its presence here), the canary
-        // state carries an acknowledged confirmation for that same incarnation, and
-        // the count clears the class's quorum -- so this is the same decision from
-        // one shared read rather than a paraphrase of a different one.
-        //
-        // The incarnation match is the half that matters: a confirmation left over
-        // from a since-relearned lifecycle must never read as backing the current
-        // one, which is exactly what the planner's own check prevents.
-        let eligible = acting
-            .get(&(
-                key.lane().as_lane_key().to_string(),
-                key.capability_key().to_string(),
-            ))
-            .is_some_and(|incarnation| {
-                snapshot.is_some_and(|s| {
-                    s.incarnation == *incarnation
-                        && s.confirmations >= crate::field_verdict::MINIMUM_CONFIRMATIONS
-                })
-            });
-        if !eligible {
-            return Some(PreflightBlockedReason::NotEligible);
-        }
-        // A class this build does not carry is UNACTIONABLE, so it is blocked --
-        // not unblocked. Returning `None` here (the shape this replaces) reported a
-        // verdict nothing can act on as one that is actively rewriting traffic, which
-        // is the single most misleading value this field can carry: an operator would
-        // read a resident foreign-key row from a wider build's ledger as live.
-        //
-        // Reported as not-eligible rather than below-quorum because such a verdict is
-        // not short of confirmations -- there is no quorum to be short of -- and the
-        // absent class beside it is what says which case this is.
-        let Some(class) = class else {
-            return Some(PreflightBlockedReason::NotEligible);
-        };
-        if confirmations < class.required_quorum() {
-            return Some(PreflightBlockedReason::BelowQuorum);
-        }
-        if class.requires_target_opt_in() && !self.prefix_impact_admitted() {
-            return Some(PreflightBlockedReason::NoTargetOptIn);
-        }
-        None
-    }
-
-    /// Whether the lane this verdict's target sits on is one the pre-flight planner
-    /// acts on at all, for this verdict's row.
-    ///
-    /// Reads only the shared attributability decision
-    /// (`field_repair::attributable_field_lane`) that `plan_field_preflight`
-    /// reads once per target: the entry exists, is of a kind field repair
-    /// admits, and carries an attributable base URL (not a forwarded
-    /// credential, a local hop, or none). The capability kill switch is not
-    /// read here; the caller checks it first and reports its own reason. A
-    /// status read has no `DispatchTarget`, so the forwarded fact is read off
-    /// the operator's entry
-    /// through the same accessor the chain derives
-    /// `DispatchTarget::use_forwarded_credential` from, which keeps the two from
-    /// disagreeing about the same provider.
-    ///
-    /// An attributable lane then also has to carry the row in its view
-    /// ([`Self::lane_view_carries`]). A key this build's table has no row for
-    /// (`class` is `None`) skips that check: there is no row to place in or out
-    /// of a view, and the class gate reports it as not eligible.
-    fn lane_supports_preflight(
-        &self,
-        key: &FieldVerdictKey,
-        class: Option<TransformClass>,
-    ) -> bool {
-        let provider_name = key.lane().provider_entry();
-        let use_forwarded_credential = self
-            .config
-            .providers
-            .get(provider_name)
-            .is_some_and(|entry| entry.forwarded_base_url().is_some());
-        crate::router::field_repair::attributable_field_lane(
-            &self.config,
-            provider_name,
-            use_forwarded_credential,
-        )
-        .is_some_and(|lane| class.is_none() || self.lane_view_carries(key, &lane))
-    }
-
-    /// Whether the row view pre-flight reads for `lane` carries `key`'s row.
-    ///
-    /// The view comes from the same `for_lane` accessor, with the same entry
-    /// kind and egress, that the planner reads for an attributable target, so
-    /// a row the planner never considers on this lane is never reported as
-    /// waiting on evidence there. A carried-member key has no row and no view:
-    /// the planner considers it on the lane that learned it.
-    fn lane_view_carries(
-        &self,
-        key: &FieldVerdictKey,
-        lane: &crate::router::field_repair::AttributableLane<'_>,
-    ) -> bool {
-        let table = self.field_repair_table();
-        crate::router::field_repair::carried_member_path_of_capability_key(
-            table,
-            key.capability_key(),
-        )
-        .is_some()
-            || table
-                .for_lane(lane.provider_kind, Some(lane.egress))
-                .lane_rows()
-                .any(|row| {
-                    crate::field_capability::field_capability_key(row.path).as_deref()
-                        == Some(key.capability_key())
-                })
+        let incarnation = acting.get(&(
+            key.lane().as_lane_key().to_string(),
+            key.capability_key().to_string(),
+        ));
+        blocked_reason(&FieldGates {
+            config: &self.config,
+            table: self.field_repair_table(),
+            lane: key.lane(),
+            capability_key: key.capability_key(),
+            is_masked: self.override_masks_capability(key),
+            writes_durable: self.capability_writes_durable(),
+            is_suspended: snapshot.is_some_and(|s| s.preflight_suspended),
+            confirmations: incarnation
+                .and_then(|incarnation| snapshot?.confirmations_backing(*incarnation)),
+            admits_prefix_impact: self.prefix_impact_admitted(),
+        })
     }
 
     /// Whether an operator `[capability.overrides]` cell forces this capability

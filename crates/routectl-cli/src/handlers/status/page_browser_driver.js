@@ -211,6 +211,151 @@
     return name;
   }
 
+  // Texts of an earlier cost form, a star on a figure and the note that
+  // explained it, that `root` holds: in its text (hidden text included) and
+  // in every title and aria label or description under it.
+  var OLD_COST_MARK = /\$[\d.,]+[KMB]?\s*(?:\*|at API prices)|\*\s*at API prices/g;
+
+  function oldCostMarksIn(root) {
+    var texts = [root.textContent];
+    Array.prototype.forEach.call(root.querySelectorAll('*'), function (n) {
+      ['title', 'aria-label', 'aria-description'].forEach(function (name) {
+        if (n.hasAttribute(name)) { texts.push(n.getAttribute(name)); }
+      });
+    });
+    return texts.reduce(function (out, text) { return out.concat(text.match(OLD_COST_MARK) || []); }, []);
+  }
+
+  // The earlier marks found under `root`, and how many the same search finds
+  // in a copy of `root` for each form planted in it alone: a starred figure,
+  // a figure's hidden words, the note under the figures and a title.
+  function oldCostMarks(root) {
+    function planted(html, title) {
+      var copy = root.cloneNode(true);
+      var node = document.createElement('p');
+      html.forEach(function (text) {
+        var part = document.createElement('span');
+        part.textContent = text;
+        node.appendChild(part);
+      });
+      if (title) { node.title = title; }
+      copy.appendChild(node);
+      return oldCostMarksIn(copy).length;
+    }
+    return {
+      found: oldCostMarksIn(root),
+      planted: [
+        planted(['$', '40.25', '*'], null),
+        planted(['$', '40.25', ' at API prices'], null),
+        planted(['* at API prices'], null),
+        planted([], '* at API prices')
+      ]
+    };
+  }
+
+  function boxOf(node) {
+    var r = node.getBoundingClientRect();
+    return { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+  }
+
+  // What keyboard focus on `node` shows: the page's hint, its text and box,
+  // and whether `host` (the box that must hold still) or the page's size
+  // changed with it; then the hint after Escape, after focus comes back, and
+  // after focus leaves.
+  function hintOnFocus(node, host) {
+    function shown() {
+      var hint = document.getElementById('hint');
+      return !!hint && hint.matches(':popover-open') && getComputedStyle(hint).visibility === 'visible';
+    }
+    function sizes() {
+      var root = document.documentElement;
+      var b = boxOf(host);
+      return [b.right - b.left, b.bottom - b.top, root.scrollWidth, root.scrollHeight];
+    }
+    // A pane still sliding in measures its boxes a fraction off.
+    node.closest('.pane').getAnimations().forEach(function (a) { a.finish(); });
+    var before = sizes();
+    var out = { before_focus: shown() };
+    node.focus();
+    out.focused = document.activeElement === node;
+    out.focus_visible = node.matches(':focus-visible');
+    out.outline = getComputedStyle(node).outlineStyle;
+    out.shown = shown();
+    var hint = document.getElementById('hint');
+    out.text = hint ? hint.textContent : null;
+    out.box = hint ? boxOf(hint) : null;
+    out.lines_kept = hint ? /^(pre|pre-line|pre-wrap)$/.test(getComputedStyle(hint).whiteSpace) : null;
+    out.text_overflows = hint ? hint.scrollWidth > hint.clientWidth : null;
+    out.node_box = boxOf(node);
+    out.window = {
+      top: document.getElementById('topbar').getBoundingClientRect().bottom,
+      width: document.documentElement.clientWidth,
+      height: window.innerHeight
+    };
+    out.sizes = { before: before, focused: sizes() };
+    node.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    out.after_escape = shown();
+    node.blur();
+    node.focus();
+    out.shown_again = shown();
+    node.blur();
+    out.after_blur = shown();
+    return out;
+  }
+
+  // Whether `node` has focus, and the hint the page draws for it now.
+  function hintNow(node) {
+    var hint = document.getElementById('hint');
+    return {
+      focused: document.activeElement === node,
+      shown: hint.matches(':popover-open'),
+      text: hint.textContent,
+      box: boxOf(hint),
+      node_box: boxOf(node)
+    };
+  }
+
+  // The ids of the keyboard stops drawn under `root`, in Tab order (no node
+  // of the page has a positive tabindex); a stop without an id reads as its
+  // tag name.
+  function tabStops(root) {
+    return Array.prototype.filter.call(root.querySelectorAll('*'), function (n) {
+      return n.tabIndex >= 0 && !n.disabled && n.getClientRects().length > 0;
+    }).map(function (n) { return n.id || n.tagName.toLowerCase(); });
+  }
+
+  // The boxes of `nodes` as drawn, then with the content of `holder` replaced
+  // by its shown text alone. Leaves `holder` that way.
+  function boxesWithPlainText(holder, nodes) {
+    var drawn = nodes.map(boxOf);
+    holder.textContent = shownText(holder);
+    return { drawn: drawn, plain: nodes.map(boxOf) };
+  }
+
+  // The text of the nodes `aria-describedby` names on `node`, null for none.
+  function describedText(node) {
+    var ids = (node.getAttribute('aria-describedby') || '').split(' ').filter(Boolean);
+    return ids.length ? ids.map(function (id) {
+      return document.getElementById(id).textContent;
+    }).join(' ') : null;
+  }
+
+  // How the metric is named: `node`'s shown text, its accessible name, the
+  // title a pointer finds on it, and what focus on its trigger shows.
+  function metricLabel(node, host) {
+    var titled = node.closest('[title]') || node.querySelector('[title]');
+    var trigger = node.querySelector('button, [tabindex="0"]');
+    return {
+      shown: shownText(node),
+      name: accessibleName(node),
+      title: titled ? titled.title : null,
+      trigger_title: trigger ? trigger.title || null : null,
+      trigger_name: trigger ? trigger.computedName : null,
+      trigger_description: trigger ? describedText(trigger) : null,
+      hint: trigger ? hintOnFocus(trigger, host) : null
+    };
+  }
+
   // The type of a figure's leading `~` beside the type of its numeral (the
   // figure's own text). Null for no figure or no `~`.
   function approxType(fig) {
@@ -278,6 +423,52 @@
     return btn;
   }
 
+  // ---- what is drawn -------------------------------------------------------
+
+  function shownOpacity(node) {
+    var shown = 1;
+    for (var n = node; n; n = n.parentElement) { shown *= parseFloat(getComputedStyle(n).opacity); }
+    return shown;
+  }
+
+  var canvas = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+
+  function luminance() {
+    var px = canvas.getImageData(0, 0, 1, 1).data;
+    var part = [px[0], px[1], px[2]].map(function (n) {
+      var c = n / 255;
+      return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * part[0] + 0.7152 * part[1] + 0.0722 * part[2] + 0.05;
+  }
+
+  function paint(color, alpha) {
+    canvas.globalAlpha = alpha;
+    canvas.fillStyle = color;
+    canvas.fillRect(0, 0, 1, 1);
+  }
+
+  // Every background under `node`'s content, each with the opacity it is
+  // shown at.
+  function paintBehind(node) {
+    var chain = [];
+    for (var n = node; n; n = n.parentElement) { chain.unshift(n); }
+    paint('#fff', 1);
+    chain.forEach(function (n) { paint(getComputedStyle(n).backgroundColor, shownOpacity(n)); });
+  }
+
+  // The WCAG contrast of one color `node` draws over its own background (its
+  // text, or the computed color `prop`) against the background of `beside`:
+  // the node itself, or one it stands on.
+  function drawnContrast(node, prop, beside) {
+    paintBehind(beside || node);
+    var behind = luminance();
+    paintBehind(node);
+    paint(getComputedStyle(node)[prop || 'color'], shownOpacity(node));
+    var ink = luminance();
+    return Math.max(ink, behind) / Math.min(ink, behind);
+  }
+
   var api = {
     scenario: function (name, fn) { scenarios[name] = fn; },
     hold: function (rule) { holdRules.push(rule); },
@@ -292,10 +483,17 @@
     shownText: shownText,
     spokenMark: spokenMark,
     accessibleName: accessibleName,
+    oldCostMarks: oldCostMarks,
+    metricLabel: metricLabel,
+    hintNow: hintNow,
+    tabStops: tabStops,
+    boxesWithPlainText: boxesWithPlainText,
     barEdges: barEdges,
     approxType: approxType,
     rangeButton: rangeButton,
-    pickWindow: pickWindow
+    pickWindow: pickWindow,
+    shownOpacity: shownOpacity,
+    drawnContrast: drawnContrast
   };
   window.routectlDriver = api;
 })();
@@ -589,7 +787,7 @@
   var LABEL_SELECTORS = {
     traffic: ['thead th', '.gblabel'],
     config: ['thead th', '.cfgfact-label', '.footnote'],
-    doctor: ['.doccount-label', '.docfix-label', '.dockind-title', '.doccache-label', '.doccache-note']
+    doctor: ['.doccount-label', '.docfix-label', '.dockind-title']
   };
 
   function viewLabels(view) {
@@ -611,28 +809,14 @@
     });
   }
 
-  // A row a test supplies arrives as `window.routectlLabelsRow`: a Doctor
-  // finding and cache-marker panel added to the served report, so the
-  // cache-marker labels and note are drawn.
   d.scenario('labels-sentence-case', function () {
-    var row = window.routectlLabelsRow;
-    if (row) {
-      d.rewrite(function (url, text) {
-        if (url.pathname !== '/status') { return text; }
-        var agg = JSON.parse(text);
-        var report = agg.panels.doctor.data.report;
-        report.findings.push(row.finding);
-        report.panels.cache_markers = row.panel;
-        return JSON.stringify(agg);
-      });
-    }
     var labels = [];
     return openLabelView('traffic', '#traffic-groups thead th').then(function () {
       labels = labels.concat(viewLabels('traffic'));
       return openLabelView('config', '.cfgfact-label');
     }).then(function () {
       labels = labels.concat(viewLabels('config'));
-      return openLabelView('doctor', row ? '.doccache-note' : '.doccount-label');
+      return openLabelView('doctor', '.doccount-label');
     }).then(function () {
       Array.prototype.forEach.call(document.querySelectorAll('#body-doctor details'), function (det) {
         det.open = true;

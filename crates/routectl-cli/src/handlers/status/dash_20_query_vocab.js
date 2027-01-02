@@ -24,6 +24,8 @@
     'stream_count',
     'client_disconnect_total',
     'client_disconnect_pre_dispatch',
+    'cancelled_total',
+    'not_sent_total',
     'fallback_served',
     'cache_write_unknown_tokens',
     'ttft_avg_ms',
@@ -39,14 +41,11 @@
     'throughput_tok_s',
     'ctx_avg',
     'ctx_peak',
-    'cache_hit_pct',
-    'cost_usd',
-    'equivalent_cost_usd'
+    'cache_hit_pct'
   ];
 
   // The metrics the server sends as an explicit null when no row could
-  // contribute to them (an average with no samples, a cost with no priced
-  // row). Every other metric is a count that is always present; a payload
+  // contribute to them (an average with no samples). Every other metric is a count that is always present; a payload
   // missing one, or carrying it as anything but a finite number, is malformed.
   // A test derives both halves from a serialized default `QueryMetrics`.
   var QUERY_NULLABLE_METRICS = [
@@ -63,9 +62,7 @@
     'throughput_tok_s',
     'ctx_avg',
     'ctx_peak',
-    'cache_hit_pct',
-    'cost_usd',
-    'equivalent_cost_usd'
+    'cache_hit_pct'
   ];
 
   // Fields whose value is a TOKEN, not a figure: carried through verbatim,
@@ -98,8 +95,31 @@
     'errors_by_class'
   ];
 
+  // Fields whose value is a map of a credential source to its share of the
+  // set, always present (empty when no request has a source). Each share holds
+  // the amounts below, null when nothing was priced. The keys are open: a
+  // source with no name in CREDENTIAL_SOURCES is still read.
+  var QUERY_SOURCE_MAPS = [
+    'credential_sources'
+  ];
+
+  var SOURCE_AMOUNTS = [
+    'estimated_cost_usd'
+  ];
+
+  // The credential sources the page names, as [token, name], in the order an
+  // opened row lists them; a page.rs test pins the tokens to the server's.
+  var CREDENTIAL_SOURCES = [
+    ['managed_login', 'Managed login'],
+    ['configured_credential', 'Configured credential'],
+    ['client_provided', 'Client-provided'],
+    ['unknown', 'Unknown']
+  ];
+
+  var CONFIGURED_SOURCE = 'configured_credential';
+
   // What an alias group carries beside its label and metrics: its chain steps
-  // and the two remainders, which together count every request of the group.
+  // and the two remainders, which together count every sent request of the group.
   // A group of any other grouping carries none of them; a group carries all
   // or none. Each step is a name and a kind as text and a request count. A
   // step of kind ALIAS_STEP_KIND names another alias, not a model.
@@ -123,8 +143,15 @@
 
   var ALIAS_STEP_KIND = 'alias';
 
+  // What a seat group carries that the page reads: the account's name, null
+  // where the group reads as its label. A group of any other grouping carries
+  // none.
+  var SEAT_GROUP_NULLABLE_TEXT = [
+    'display_name'
+  ];
+
   // The label the server gives a group whose rows carry no value for the
-  // grouping (a request that never reached a provider). It names no
+  // grouping (a request with no provider recorded). It names no
   // provider, so it is never a scope; a page.rs test pins it to the server's.
   var UNATTRIBUTED_LABEL = '(unattributed)';
 
@@ -135,7 +162,8 @@
     ['model', 'Model'],
     ['alias', 'Alias'],
     ['provider', 'Provider'],
-    ['seat', 'Seat']
+    ['seat', 'Seat'],
+    ['client', 'Client']
   ];
 
   // The fields this page reads from each GET panel, at any depth, envelope
@@ -164,7 +192,7 @@
   var CONFIG_FIELDS = [
     'schema_version', 'unavailable', 'as_of', 'data',
     'source', 'aliases', 'models', 'providers', 'capabilities', 'activation', 'classes',
-    'pools', 'pool', 'seat_selection', 'members', 'entry', 'login_label',
+    'pools', 'pool', 'seat_selection', 'members', 'login_label', 'display_name',
     'config_path', 'loaded_age_ms', 'alias_count', 'provider_count', 'listen_addr', 'version',
     'alias', 'chain',
     'nickname', 'provider', 'upstream', 'provider_kind', 'context_window', 'fill', 'tokens',
@@ -179,9 +207,7 @@
     'schema_version', 'unavailable', 'as_of', 'data',
     'report', 'reachability', 'capability_writes',
     'findings', 'status', 'section', 'name', 'detail', 'remediation',
-    'capability_events_dropped_full', 'write_errors', 'capability_writer_unavailable',
-    'panels', 'cache_markers', 'state', 'window_hours', 'lanes_evaluated',
-    'ignoring', 'clear', 'insufficient', 'truncated'
+    'capability_events_dropped_full', 'write_errors', 'capability_writer_unavailable'
   ];
 
   var ATTENTION_FIELDS = [
@@ -196,8 +222,8 @@
 
   var ACCOUNTS_FIELDS = [
     'schema_version', 'unavailable', 'as_of', 'data',
-    'accounts', 'refresh_driver', 'poll_driver', 'running',
-    'account', 'provider_entry', 'login_label', 'report', 'windows', 'last_accepted', 'poll',
+    'accounts', 'refresh_driver', 'poll_driver', 'poll_switched_off', 'running',
+    'account', 'login_label', 'display_name', 'report', 'windows', 'last_accepted', 'poll',
     'pools', 'subscription', 'credential',
     'class', 'length_secs', 'scope', 'used', 'reset_at_ms', 'started', 'source',
     'observed_at_ms', 'age_ms', 'stale', 'kept',
@@ -208,11 +234,21 @@
 
   var MODELS_FIELDS = [
     'schema_version', 'unavailable', 'as_of', 'data',
-    'started_ms', 'rows',
+    'started_ms', 'learning_enabled', 'rows',
     'lane', 'provider', 'upstream', 'nicknames', 'account', 'login_label',
     'state', 'since_ms', 'cause_key', 'refusals', 'capabilities', 'transit',
-    'capability', 'verdict', 'action', 'value', 'supported', 'source', 'layer',
+    'capability', 'verdict', 'action', 'value', 'supported', 'source', 'layer', 'evidence',
+    'label', 'refusal_effect', 'restricted', 'ceiling', 'ceiling_usable',
     'checked', 'changed', 'top_paths', 'path', 'count'
+  ];
+
+  var PROBLEMS_FIELDS = [
+    'schema_version', 'unavailable', 'as_of', 'data',
+    'version', 'os', 'arch', 'started_ms',
+    'problems', 'known_limits', 'kinds_dropped', 'outline_failures',
+    'id', 'kind', 'provider_format', 'client_format', 'streamed',
+    'count', 'first_seen_ms', 'last_seen_ms', 'model', 'fell_back',
+    'harness', 'harness_version', 'paths', 'outline', 'text', 'seen_ms', 'no_outline'
   ];
 
   // The COMPLETE set of request bodies this page can issue: every selectable
@@ -255,7 +291,13 @@
     {"window":"month","group_by":"seat"},
     {"window":"all","group_by":"seat"},
     {"window":"last24h","group_by":"seat"},
-    {"window":"last7d","group_by":"seat"}
+    {"window":"last7d","group_by":"seat"},
+    {"window":"today","group_by":"client"},
+    {"window":"week","group_by":"client"},
+    {"window":"month","group_by":"client"},
+    {"window":"all","group_by":"client"},
+    {"window":"last24h","group_by":"client"},
+    {"window":"last7d","group_by":"client"}
   ];
 
   // Flatten ONE validated metrics object (see isMetricsShape): every field
@@ -268,13 +310,18 @@
     QUERY_TOKENS.forEach(function (key) { out[key] = raw[key]; });
     QUERY_MISSING_PRICE_LISTS.forEach(function (key) { out[key] = raw[key]; });
     QUERY_COUNT_MAPS.forEach(function (key) { out[key] = raw[key]; });
+    QUERY_SOURCE_MAPS.forEach(function (key) { out[key] = raw[key]; });
     return out;
   }
 
-  // One validated group: its label and metrics, and an alias group's steps
-  // and remainders carried through as they arrived; null steps elsewhere.
+  // One validated group: its label and metrics, a seat group's name, and an
+  // alias group's steps and remainders carried through as they arrived; a null
+  // name and null steps elsewhere.
   function adaptGroup(raw) {
-    var out = { label: raw.label, metrics: adaptMetrics(raw.metrics), steps: null };
+    var out = { label: raw.label, metrics: adaptMetrics(raw.metrics), display_name: null, steps: null };
+    SEAT_GROUP_NULLABLE_TEXT.forEach(function (key) {
+      if (Object.prototype.hasOwnProperty.call(raw, key)) { out[key] = raw[key]; }
+    });
     if (!isAliasGroup(raw)) { return out; }
     ALIAS_GROUP_LISTS.forEach(function (key) { out[key] = raw[key]; });
     ALIAS_GROUP_COUNTS.forEach(function (key) { out[key] = raw[key]; });
@@ -332,6 +379,10 @@
     if (!isPlainObject(g) || typeof g.label !== 'string' || !isMetricsShape(g.metrics)) {
       return false;
     }
+    var seatOk = SEAT_GROUP_NULLABLE_TEXT.every(function (key) {
+      return !Object.prototype.hasOwnProperty.call(g, key) || g[key] === null || typeof g[key] === 'string';
+    });
+    if (!seatOk) { return false; }
     var aliasKeys = ALIAS_GROUP_LISTS.concat(ALIAS_GROUP_COUNTS);
     var present = aliasKeys.filter(function (key) {
       return Object.prototype.hasOwnProperty.call(g, key);
@@ -376,13 +427,22 @@
     });
     var tokensOk = QUERY_TOKENS.every(function (key) { return typeof m[key] === 'string'; });
     var mapsOk = QUERY_COUNT_MAPS.every(function (key) { return isCountMap(m[key]); });
-    return metricsOk && tokensOk && mapsOk && QUERY_MISSING_PRICE_LISTS.every(function (key) {
+    var sourcesOk = QUERY_SOURCE_MAPS.every(function (key) { return isSourceMap(m[key]); });
+    return metricsOk && tokensOk && mapsOk && sourcesOk && QUERY_MISSING_PRICE_LISTS.every(function (key) {
       return Array.isArray(m[key]) && m[key].every(isMissingPriceShape);
     });
   }
 
   function isCountMap(v) {
     return isPlainObject(v) && Object.keys(v).every(function (k) { return isFiniteNumber(v[k]); });
+  }
+
+  function isSourceMap(v) {
+    return isPlainObject(v) && Object.keys(v).every(function (source) {
+      return isPlainObject(v[source]) && SOURCE_AMOUNTS.every(function (key) {
+        return isNullableNumberMember(v[source], key);
+      });
+    });
   }
 
   function isMissingPriceShape(p) {

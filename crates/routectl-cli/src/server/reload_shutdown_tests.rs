@@ -7,35 +7,19 @@
 //! finishes. The drain appears here only as a separate end-to-end bound.
 
 use super::*;
+use routectl_usage::test_support::start_writer;
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use routectl_usage::{CHANNEL_CAPACITY, UsageHandle, UsageWriter};
 
-use crate::server::test_support::begin_writer_drain;
-
-/// End-to-end ceiling for a drain with nothing left to wait for.
-///
-/// AT the writer's own documented abandon deadline, deliberately: this is not
-/// the ownership evidence (the drop acknowledgements above each use are), so it
-/// does not need to discriminate a held handle from a slow scheduler. It exists
-/// to catch a drain that never finishes at all, and a generous bound makes it
-/// immune to the load the 512-thread runs put on the blocking pool.
-const DRAIN_CEILING: Duration = Duration::from_secs(5);
+use crate::server::test_support::drain_usage_writer_strict;
 
 /// A live writer over an isolated ledger.
-///
-/// The file is brought to the current schema BEFORE the writer starts, matching
-/// the sibling adapter fixture: the writer runs its own migrating open on its
-/// thread, so anything that reads or opens the same path concurrently would
-/// otherwise race that migration and see an absent or older-schema file rather
-/// than an empty ledger.
 fn live_writer() -> (tempfile::TempDir, UsageHandle, UsageWriter) {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("usage.db");
-    drop(routectl_usage::open(&path).expect("migrating open"));
-    let (handle, writer) = UsageWriter::start(path, CHANNEL_CAPACITY, 0);
+    let (handle, writer) = start_writer(path, CHANNEL_CAPACITY, 0);
     (dir, handle, writer)
 }
 
@@ -167,11 +151,7 @@ async fn a_stalled_reload_task_is_cancelled_so_it_releases_the_accounting_handle
     );
 
     // And end to end, the drain then finishes rather than hanging.
-    let mut drain = begin_writer_drain(writer).await;
-    assert!(
-        drain.completes_within(DRAIN_CEILING).await,
-        "the writer must finish its drain once nothing holds its channel",
-    );
+    drain_usage_writer_strict(writer).await;
 }
 
 /// A reload-side task that DOES observe shutdown is awaited normally: no
@@ -212,11 +192,7 @@ async fn a_cooperative_reload_task_is_awaited_without_paying_the_deadline() {
          {barrier_wait:?}",
     );
 
-    let mut drain = begin_writer_drain(writer).await;
-    assert!(
-        drain.completes_within(DRAIN_CEILING).await,
-        "the writer must finish its drain once nothing holds its channel",
-    );
+    drain_usage_writer_strict(writer).await;
 }
 
 /// The barrier releases a stalled task's ROUTER reference too, so the published

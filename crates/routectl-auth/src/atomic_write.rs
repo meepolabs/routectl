@@ -26,7 +26,11 @@
 // build, lean or not; the OAuth credentials store is an additional caller
 // only when `oauth` is enabled.
 
+use std::ffi::OsStr;
 use std::path::Path;
+
+/// How many random ASCII letters and digits end the name of a temp file.
+pub(crate) const TEMP_RANDOM_LEN: usize = 6;
 
 /// How a parent-directory fsync failure is treated after the rename.
 ///
@@ -53,8 +57,9 @@ pub enum FsyncPolicy {
 /// [`write_0600_atomic_with_policy`] with [`FsyncPolicy::BestEffort`].
 ///
 /// Returns a human-readable error string on failure; callers map it to
-/// their own error type. On any error nothing is persisted at `path`
-/// (the temp file is cleaned up by its `Drop`).
+/// their own error type. After an error `path` holds the old content, or the
+/// new one when only the flush of the parent directory failed: the rename
+/// comes before it. The temp file is cleaned up by its `Drop`.
 pub fn write_0600_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     write_0600_atomic_with_policy(path, bytes, FsyncPolicy::Strict)
 }
@@ -74,12 +79,24 @@ pub fn write_0600_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 ///      [`FsyncPolicy::BestEffort`]. Elsewhere this step is skipped.
 ///
 /// Returns a human-readable error string on failure; callers map it to
-/// their own error type. On any error nothing is persisted at `path`
-/// (the temp file is cleaned up by its `Drop`).
+/// their own error type. After an error `path` holds the old content, or the
+/// new one when only the flush of the parent directory failed: the rename
+/// comes before it. The temp file is cleaned up by its `Drop`.
 pub fn write_0600_atomic_with_policy(
     path: &Path,
     bytes: &[u8],
     fsync_policy: FsyncPolicy,
+) -> Result<(), String> {
+    write_0600_atomic_via(path, bytes, fsync_policy, OsStr::new(".tmp."))
+}
+
+/// [`write_0600_atomic_with_policy`] whose temp file is named `temp_prefix`
+/// and [`TEMP_RANDOM_LEN`] random characters.
+pub(crate) fn write_0600_atomic_via(
+    path: &Path,
+    bytes: &[u8],
+    fsync_policy: FsyncPolicy,
+    temp_prefix: &OsStr,
 ) -> Result<(), String> {
     use std::io::Write as _;
 
@@ -90,7 +107,8 @@ pub fn write_0600_atomic_with_policy(
     ensure_dir_0700(parent)?;
 
     let mut tmp = tempfile::Builder::new()
-        .prefix(".tmp.")
+        .prefix(temp_prefix)
+        .rand_bytes(TEMP_RANDOM_LEN)
         .tempfile_in(parent)
         .map_err(|e| format!("tempfile in {}: {e}", parent.display()))?;
 
@@ -107,6 +125,11 @@ pub fn write_0600_atomic_with_policy(
     tmp.as_file()
         .sync_all()
         .map_err(|e| format!("fsync tempfile: {e}"))?;
+
+    #[cfg(test)]
+    if let Some(hook) = BEFORE_RENAME.get() {
+        hook();
+    }
 
     tmp.persist(path)
         .map_err(|e| format!("rename to {}: {e}", path.display()))?;
@@ -131,6 +154,11 @@ pub fn write_0600_atomic_with_policy(
 
     Ok(())
 }
+
+/// Test seam: runs in every write of this process between the flush of the
+/// temp file and the rename. Set it only in a process that runs one test.
+#[cfg(test)]
+pub(crate) static BEFORE_RENAME: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
 
 /// Run `sync` on `parent` when `is_unix`; otherwise succeed without calling
 /// it. Windows has no directory-entry flush through a read-only `File::open`

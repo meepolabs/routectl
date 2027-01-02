@@ -218,7 +218,7 @@ impl Router {
             // once and only for a chain that has a window to compare
             // against.
             let estimated_tokens =
-                *estimate.get_or_insert_with(|| crate::context_trim::estimate_total_tokens(req));
+                *estimate.get_or_insert_with(|| crate::token_estimate::estimate_total_tokens(req));
             // The corrected figure is a LOCAL, deliberately. Each target is
             // its own lane, so one raw serialization feeds a per-target
             // corrected value here -- and no other estimate consumer can

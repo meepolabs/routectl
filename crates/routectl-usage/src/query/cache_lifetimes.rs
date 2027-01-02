@@ -7,7 +7,7 @@
 //! [`aggregate_with_cache_lifetimes`]. The unpriced [`super::aggregate`] read
 //! never parses JSON.
 //!
-//! The statement reads only rows that carry a positive write total, one
+//! The statement returns only rows that carry a positive write total, one
 //! result row per ledger row, and each split is parsed and folded into its
 //! fine group here rather than grouped in SQL. Legacy rows
 //! (written before the total and split columns existed) carry their writes in
@@ -24,7 +24,9 @@ use serde::de::{Deserialize, Deserializer, IgnoredAny, MapAccess, SeqAccess, Vis
 use crate::cache_writes::{LEGACY_1H_SECONDS, LEGACY_5M_SECONDS};
 use crate::db::UsageDb;
 
-use super::aggregate::{GROUP_KEY_COLUMNS, ReadWindow, read_group_key};
+use super::aggregate::{
+    BucketedFineRow, GROUP_KEY_COLUMNS, Grain, ReadWindow, read_fine_rows, read_group_key,
+};
 use super::deadline::ReadLimit;
 use super::{AggRow, GroupKey, QueryError};
 
@@ -54,28 +56,34 @@ impl CacheWriteLifetimes {
     }
 }
 
-/// The rows the per-lifetime read visits: those carrying a positive write
+/// The rows the per-lifetime read returns: those carrying a positive write
 /// total. A zero total contributes no tokens to any lifetime, so skipping it
-/// changes no price. Word for word the WHERE of
-/// [`crate::schema::CREATE_CACHE_WRITE_TS_START_INDEX`]: SQLite uses a
-/// partial index only when the query's WHERE implies the index's.
+/// changes no price.
+///
+/// The unary `+` keeps the term from implying the predicate of the partial
+/// index over the same rows, which holds none of the columns the read needs:
+/// the planner would pick it over the covering index and visit every row.
 macro_rules! write_total_rows {
     () => {
-        "cache_write_tokens > 0"
+        "+cache_write_tokens > 0"
     };
 }
 
-/// The statement, with the bucket expression as its one parameter: one
-/// result row per ledger row carrying a positive write total, with its fine
-/// group key, bucket, total and raw split. No grouping in SQL: each split is
-/// parsed and folded per row in Rust (see [`fold_row`]).
+/// The statement, with the bucket expression and the trailing client column
+/// (empty at the base grain) as its parameters: one result row per ledger row
+/// carrying a positive write total, with its fine group key, bucket, total and
+/// raw split. No grouping in SQL: each split is parsed and folded per row in
+/// Rust (see [`fold_row`]).
 macro_rules! cache_lifetimes_sql {
-    ($bucket:literal) => {
+    ($bucket:literal, $client:expr) => {
         concat!(
-            "SELECT COALESCE(model, requested_model), provider, upstream, alias,
-        provider_kind, seat, ",
+            "SELECT ",
+            fine_key!(credential_source_expr!()),
+            ", ",
             $bucket,
-            ", cache_write_tokens, cache_write_lifetimes
+            ", cache_write_tokens, cache_write_lifetimes",
+            $client,
+            "
     FROM requests
     WHERE ",
             read_filters!(),
@@ -86,11 +94,22 @@ macro_rules! cache_lifetimes_sql {
     };
 }
 
-pub(super) const CACHE_LIFETIMES_SQL: &str = cache_lifetimes_sql!("0");
+pub const CACHE_LIFETIMES_SQL: &str = cache_lifetimes_sql!("0", "");
 
 /// [`CACHE_LIFETIMES_SQL`] split further by the same bucket index the series
 /// aggregate groups on (`?7` is the bucket width, `?8` its anchor).
-pub(super) const CACHE_LIFETIMES_BUCKETED_SQL: &str = cache_lifetimes_sql!("(ts_start - ?8) / ?7");
+pub const CACHE_LIFETIMES_BUCKETED_SQL: &str = cache_lifetimes_sql!("(ts_start - ?8) / ?7", "");
+
+/// The `(unbucketed, bucketed)` statements at `grain`.
+pub(super) const fn lifetimes_statements(grain: Grain) -> (&'static str, &'static str) {
+    match grain {
+        Grain::Base => (CACHE_LIFETIMES_SQL, CACHE_LIFETIMES_BUCKETED_SQL),
+        Grain::Client => (
+            cache_lifetimes_sql!("0", concat!(", ", client_expr!())),
+            cache_lifetimes_sql!("(ts_start - ?8) / ?7", concat!(", ", client_expr!())),
+        ),
+    }
+}
 
 /// Per-lifetime cache writes of the rows carrying a write total, keyed by fine
 /// group and bucket index. The unbucketed read puts every row in bucket 0.
@@ -106,30 +125,31 @@ pub(super) fn read_lifetimes(
     bucket_width_ms: Option<i64>,
     limit: &ReadLimit,
 ) -> Result<LifetimesByRow, QueryError> {
+    let (unbucketed, bucketed) = lifetimes_statements(window.grain);
     let mut out = LifetimesByRow::new();
     match bucket_width_ms {
         None => {
-            let mut stmt = tx.prepare(CACHE_LIFETIMES_SQL)?;
+            let mut stmt = tx.prepare(unbucketed)?;
             let mut rows = stmt.query(window.params())?;
             while let Some(row) = rows.next()? {
                 limit.check()?;
-                fold_row(row, &mut out)?;
+                fold_row(row, window.grain, &mut out)?;
             }
         }
         Some(width_ms) => {
-            let mut stmt = tx.prepare(CACHE_LIFETIMES_BUCKETED_SQL)?;
+            let mut stmt = tx.prepare(bucketed)?;
             let mut rows = stmt.query(window.bucketed_params(&width_ms))?;
             while let Some(row) = rows.next()? {
                 limit.check()?;
-                fold_row(row, &mut out)?;
+                fold_row(row, window.grain, &mut out)?;
             }
         }
     }
     Ok(out)
 }
 
-fn fold_row(row: &Row<'_>, out: &mut LifetimesByRow) -> rusqlite::Result<()> {
-    let key = read_group_key(row)?;
+fn fold_row(row: &Row<'_>, grain: Grain, out: &mut LifetimesByRow) -> rusqlite::Result<()> {
+    let key = read_group_key(row, grain)?;
     let bucket: i64 = row.get(GROUP_KEY_COLUMNS)?;
     let total: i64 = row.get(GROUP_KEY_COLUMNS + 1)?;
     let split = match row.get_ref(GROUP_KEY_COLUMNS + 2)? {
@@ -307,12 +327,32 @@ pub(super) fn merge_lifetimes(into: &mut CacheWriteLifetimes, from: CacheWriteLi
     into.invalid_split |= invalid_split;
 }
 
-/// Attach each row's per-lifetime writes, taking them out of `lifetimes` and
+/// Attach every row's per-lifetime writes (see [`attach`]).
+///
+/// Every lifetime entry was read under the same predicate and key as the rows,
+/// so one left over means the two statements disagree; it is an error because
+/// a row whose writes went missing is otherwise priced as if it had none.
+pub(super) fn attach_all(
+    rows: &mut [BucketedFineRow],
+    mut lifetimes: LifetimesByRow,
+    limit: &ReadLimit,
+) -> Result<(), QueryError> {
+    for (row, bucket) in rows {
+        limit.check()?;
+        attach(&mut row.agg, *bucket, &mut lifetimes);
+    }
+    if !lifetimes.is_empty() {
+        return Err(QueryError::UnmatchedLifetimes);
+    }
+    Ok(())
+}
+
+/// Attach one row's per-lifetime writes, taking them out of `lifetimes` and
 /// merging the row's own legacy column sums in as the 300 s and 3600 s
 /// lifetimes. A legacy column adds its lifetime only when some ledger row in
 /// the group reported it, a reported zero included. A row with no reported
 /// write gets an empty set.
-pub(super) fn attach(row: &mut AggRow, bucket: i64, lifetimes: &mut LifetimesByRow) {
+fn attach(row: &mut AggRow, bucket: i64, lifetimes: &mut LifetimesByRow) {
     let mut found = lifetimes
         .remove(&(row.key.clone(), bucket))
         .unwrap_or_default();
@@ -326,31 +366,32 @@ pub(super) fn attach(row: &mut AggRow, bucket: i64, lifetimes: &mut LifetimesByR
 }
 
 /// [`super::aggregate`] with each row's per-lifetime cache writes attached, for
-/// a caller that prices the rows. Both statements read one snapshot.
+/// a caller that prices the rows, so its rows are also split by credential
+/// source. Both statements read one snapshot.
 pub fn aggregate_with_cache_lifetimes(
     db: &UsageDb,
     from_ms: i64,
     to_ms: i64,
 ) -> Result<Vec<AggRow>, QueryError> {
     let tx = db.conn().unchecked_transaction()?;
-    let mut rows = super::aggregate::aggregate_in(&tx, from_ms, to_ms)?;
     let window = ReadWindow {
         from_ms,
         to_ms,
         alias_filter: None,
         provider_filter: None,
         model_filter: None,
+        grain: Grain::Base,
         watermark: i64::MAX,
         anchor_ms: from_ms,
     };
-    let mut lifetimes = read_lifetimes(&tx, &window, None, &ReadLimit::unbounded())?;
+    let limit = ReadLimit::unbounded();
+    let mut rows = read_fine_rows(&tx, &window, None, &limit)?;
+    let lifetimes = read_lifetimes(&tx, &window, None, &limit)?;
     // A read-only transaction has nothing to commit; finishing releases the
     // snapshot.
     tx.finish()?;
-    for row in &mut rows {
-        attach(row, 0, &mut lifetimes);
-    }
-    Ok(rows)
+    attach_all(&mut rows, lifetimes, &limit)?;
+    Ok(rows.into_iter().map(|(row, _)| row.agg).collect())
 }
 
 #[cfg(test)]

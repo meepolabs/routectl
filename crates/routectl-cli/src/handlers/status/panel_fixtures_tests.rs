@@ -268,6 +268,10 @@ fn each_fixture_shows_its_conditional_fields_in_both_states() {
                 "data.rows[].capabilities[].supported",
                 "data.rows[].capabilities[].source",
                 "data.rows[].capabilities[].layer",
+                "data.rows[].capabilities[].evidence",
+                "data.rows[].capabilities[].refusal_effect",
+                "data.rows[].capabilities[].ceiling",
+                "data.rows[].capabilities[].ceiling_usable",
             ],
         ),
         (
@@ -298,6 +302,8 @@ fn each_fixture_shows_its_conditional_fields_in_both_states() {
                 "data.targets[].parked_until_ms",
                 "data.learned_negatives[].expires_at_ms",
                 "data.learned_negatives[].value",
+                "data.learned_negatives[].ceiling",
+                "data.learned_negatives[].ceiling_usable",
             ],
         ),
         (
@@ -322,7 +328,11 @@ fn each_fixture_shows_its_conditional_fields_in_both_states() {
                 "data.report.findings[].remediation",
                 "data.report.panels.capability_matrix.lanes[].cells[].supported",
                 "data.report.panels.capability_matrix.lanes[].cells[].value",
+                "data.report.panels.capability_matrix.lanes[].cells[].evidence",
+                "data.report.panels.capability_matrix.lanes[].cells[].ceiling",
+                "data.report.panels.capability_matrix.lanes[].cells[].ceiling_usable",
                 "data.report.panels.capability_matrix.lanes[].cells[].nickname_actions[].layer",
+                "data.report.panels.capability_matrix.lanes[].cells[].nickname_actions[].evidence",
             ],
         ),
         (

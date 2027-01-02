@@ -16,6 +16,8 @@ use crate::commands::opening_accuracy::{
 use crate::commands::usage::WindowBounds;
 use crate::ingress::openai::OpenAiIngress;
 use crate::server::AppState;
+use crate::server::test_support::drain_usage_writer_strict;
+use routectl_usage::test_support::start_writer;
 
 const ACTUAL: u64 = 12_345;
 const EVERYTHING: WindowBounds = WindowBounds {
@@ -32,11 +34,7 @@ struct Process {
 
 impl Process {
     async fn start(path: &std::path::Path, upstream: &Upstream) -> Self {
-        let (usage, writer) = routectl_usage::UsageWriter::start(
-            path.to_path_buf(),
-            routectl_usage::CHANNEL_CAPACITY,
-            0,
-        );
+        let (usage, writer) = start_writer(path.to_path_buf(), routectl_usage::CHANNEL_CAPACITY, 0);
         let router = build(translated_config(upstream.base(), "glm-4.6")).await;
         router.publish_probe_incarnation();
         let state =
@@ -51,7 +49,7 @@ impl Process {
     /// Wait for `n` rows from this process, then stop it the way the daemon
     /// does: drain the writer and drop everything in memory.
     async fn stop_after(self, n: u64) {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + routectl_usage::test_support::WRITER_HANG_LIMIT;
         while self.usage.counters().persisted() < n {
             assert!(Instant::now() < deadline, "{n} rows never landed");
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -59,9 +57,7 @@ impl Process {
         drop(self.state);
         drop(self.usage);
         let writer = self.writer;
-        tokio::task::spawn_blocking(move || writer.shutdown())
-            .await
-            .expect("writer shutdown");
+        drain_usage_writer_strict(writer).await;
     }
 }
 

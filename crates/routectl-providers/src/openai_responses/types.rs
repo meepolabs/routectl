@@ -45,14 +45,14 @@ pub struct ResponsesRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) tool_choice: Option<Value>,
 
-    pub(crate) parallel_tool_calls: bool,
+    /// A boolean, unless the operator's `payload_extras` hold another value.
+    pub(crate) parallel_tool_calls: Value,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) reasoning: Option<ResponsesReasoning>,
 
-    /// Whether the server should persist the response. Hardcoded to
-    /// `false` for the ChatGPT-OAuth surface (codex parity); other
-    /// auth_kinds may surface this as an operator-visible knob later.
+    /// Whether the server should persist the response. Always `false`, on
+    /// every auth surface.
     pub(crate) store: bool,
 
     pub(crate) stream: bool,
@@ -266,25 +266,45 @@ pub const INPUT_TEXT_KEYS: &[&str] = &["type", "text", "prompt_cache_breakpoint"
 pub const OUTPUT_TEXT_KEYS: &[&str] = &["type", "text"];
 /// Member names an `input_text` item of a tool output writes.
 pub const TOOL_OUTPUT_TEXT_KEYS: &[&str] = &["type", "text"];
-/// Member names an `input_image` block writes.
+/// Member names an `input_image` block that names its image by url writes.
 pub const INPUT_IMAGE_KEYS: &[&str] = &["type", "image_url", "detail"];
+/// Member names an `input_image` block that names its image by file id writes.
+pub const INPUT_IMAGE_FILE_KEYS: &[&str] = &["type", "file_id", "detail"];
 /// Member names a function tool declaration writes: exactly the members
 /// the Responses ingress reads into a canonical function tool.
 pub const FUNCTION_TOOL_KEYS: &[&str] = &routectl_core::tool_def::RESPONSES_FUNCTION_MEMBERS;
 
-/// The `output` field of a `function_call_output` item. When all tool
-/// result parts are plain text the body collapses to a flat string
-/// (codex parity). When any part is non-text (e.g. an image returned by
-/// a visual tool, or a file) the body becomes an array of typed content
-/// items.
+/// How an `input_image` names its image, as the one member it writes.
+#[derive(Debug, Serialize)]
+pub enum ImageRef {
+    #[serde(rename = "image_url")]
+    Url(String),
+    #[serde(rename = "file_id")]
+    FileId(String),
+}
+
+impl ImageRef {
+    /// Member names the `input_image` holding this reference writes.
+    pub const fn block_keys(&self) -> &'static [&'static str] {
+        match self {
+            Self::Url(_) => INPUT_IMAGE_KEYS,
+            Self::FileId(_) => INPUT_IMAGE_FILE_KEYS,
+        }
+    }
+}
+
+/// The `output` field of a `function_call_output` item. A Responses client's
+/// output keeps the shape it was sent in, unless its list loses every item,
+/// which leaves an empty string. Any other is a flat string when all
+/// its parts are plain text, and an array of typed content items when one is
+/// not (e.g. an image returned by a visual tool, or a file).
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub enum FunctionCallOutputBody {
-    /// All parts were plain text; concatenated with newlines (most
-    /// common case; avoids wrapping overhead for simple tool results).
+    /// A string, or plain text parts of another dialect joined with
+    /// newlines.
     Text(String),
-    /// At least one part is non-text; every representable part is a
-    /// typed item so the server can handle the mixed payload.
+    /// A list; every representable part is a typed item.
     Items(Vec<FunctionCallOutputContentItem>),
 }
 
@@ -301,7 +321,8 @@ pub enum FunctionCallOutputContentItem {
         carried: CarriedMembers,
     },
     InputImage {
-        image_url: String,
+        #[serde(flatten)]
+        image: ImageRef,
         #[serde(skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
     },
@@ -322,7 +343,8 @@ pub enum FunctionCallOutputContentItem {
 /// One block inside `Message.content`. Discriminated by `type`:
 /// `input_text` for user / system content, `output_text` for assistant
 /// content, `input_image` for user image parts (base64 data URL or
-/// external URL, forwarded verbatim in the `image_url` field).
+/// external URL in the `image_url` field, or an uploaded file's id in the
+/// `file_id` field, each forwarded verbatim).
 #[derive(Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ResponsesContentItem {
@@ -340,13 +362,14 @@ pub enum ResponsesContentItem {
         #[serde(flatten)]
         carried: CarriedMembers,
     },
-    /// Image block on a user message. `image_url` is either a
+    /// Image block on a user message. `image` writes `image_url`, either a
     /// `data:<media_type>;base64,<data>` URI (for base64 sources) or an
-    /// https URL (for url sources). `detail` is forwarded verbatim when
-    /// present; "auto" is the Responses API default and is omitted rather
-    /// than serialized to keep the wire shape minimal.
+    /// https URL (for url sources), or `file_id`. `detail` is forwarded
+    /// verbatim when present; "auto" is the Responses API default and is
+    /// omitted rather than serialized to keep the wire shape minimal.
     InputImage {
-        image_url: String,
+        #[serde(flatten)]
+        image: ImageRef,
         #[serde(skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
         #[serde(flatten)]
@@ -630,7 +653,7 @@ mod tests {
                     carried: CarriedMembers::default(),
                 },
                 FunctionCallOutputContentItem::InputImage {
-                    image_url: "data:image/png;base64,AAAA".into(),
+                    image: ImageRef::Url("data:image/png;base64,AAAA".into()),
                     detail: None,
                 },
             ]),
@@ -741,7 +764,7 @@ mod tests {
             input: Vec::new(),
             tools: vec![ResponsesTool::Other(json!({}))],
             tool_choice: Some(json!("auto")),
-            parallel_tool_calls: true,
+            parallel_tool_calls: Value::Bool(true),
             reasoning: Some(ResponsesReasoning {
                 effort: None,
                 summary: None,
@@ -779,7 +802,7 @@ mod tests {
     /// Each wire node's reserved list names exactly the members it writes.
     #[test]
     fn reserved_node_members_match_what_each_node_writes() {
-        let rows: [(&str, Value, &[&str]); 9] = [
+        let rows: [(&str, Value, &[&str]); 10] = [
             (
                 "function tool",
                 serde_json::to_value(ResponsesTool::Function {
@@ -870,12 +893,22 @@ mod tests {
             (
                 "input_image",
                 serde_json::to_value(ResponsesContentItem::InputImage {
-                    image_url: String::new(),
+                    image: ImageRef::Url(String::new()),
                     detail: Some("low".into()),
                     carried: CarriedMembers::default(),
                 })
                 .unwrap(),
                 INPUT_IMAGE_KEYS,
+            ),
+            (
+                "input_image by file id",
+                serde_json::to_value(ResponsesContentItem::InputImage {
+                    image: ImageRef::FileId(String::new()),
+                    detail: Some("low".into()),
+                    carried: CarriedMembers::default(),
+                })
+                .unwrap(),
+                INPUT_IMAGE_FILE_KEYS,
             ),
         ];
         for (row, value, reserved) in rows {

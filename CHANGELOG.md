@@ -10,6 +10,102 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ## [Unreleased]
 
+## [0.10.1] - 2027-01-02
+
+routectl is a local LLM gateway. It runs on your machine and translates, routes, retries and falls back across the
+providers and accounts you set up, and it shows you what is working.
+
+0.10.1 makes what 0.10.0 introduced faster and steadier: long sessions, stored logins, tools and web search across
+formats, and a dashboard that says what is wrong and lets you report it. Four kinds of config that used to load are now
+refused, and the usage database is upgraded at the first start, so read [Upgrading from 0.10.0](#upgrading-from-0100)
+first. Every change, entry by entry, is in [CHANGELOG-0.10.1.md](CHANGELOG-0.10.1.md).
+
+### Install
+
+- The install script, on Linux (x86_64 or aarch64, glibc 2.35 or later) and macOS on Apple silicon. It checks the
+  download against the release checksums, checks the signature when cosign is installed, and prints which checks ran:
+  `curl -q --proto '=https' --tlsv1.2 -fsSL https://github.com/meepolabs/routectl/releases/latest/download/install.sh | sh`
+- Homebrew: `brew install meepolabs/tap/routectl`, or `brew upgrade routectl`.
+- `cargo binstall --git https://github.com/meepolabs/routectl routectl-cli`, which checks neither a checksum nor a
+  signature.
+- Windows x86_64: download the `.exe` from this page. There is no installer.
+
+The [README](README.md#install) has the details. An upgrade never restarts a running routectl.
+
+### What is new since 0.10.0
+
+- **About half the delay on large requests.** A Claude request of 200,000 tokens now reaches the provider 6.7 ms after
+  the client sends it, down from 13.9 ms, measured with a stand-in provider on the same machine. The program is larger:
+  34.1 MB instead of 24.7 MB on Linux x86_64.
+- **Web search works across formats.** Codex's web search works on Claude models, and Claude Code's on OpenAI models,
+  with the sources in the client's own format. A search that Codex limits to cached pages becomes a live one on Claude.
+- **Stored logins hold up.** A login keeps working until its token expires when an early renewal fails. A renewal that
+  has begun is finished and saved when the client leaves, and a stop waits for it. A rejected login costs one renewal,
+  then the next login of the pool answers.
+- **Codex sessions on OpenAI models.** A long freeform tool call, such as a script or a patch, no longer ends the
+  request with an error. The result of an MCP tool keeps its form, and the history keeps its order.
+- **Fewer failed turns.** When a provider's reply cannot be read, the next model of the chain answers. Refused fields,
+  output limits, temperatures and effort levels are adjusted in more cases, also for a model server on your machine.
+- **Turning thinking off reaches OpenAI-format providers.** Until now the setting was left out, and a reasoning model
+  thought at its default level.
+- **Reasoning from Chat providers is shown** to Messages and Responses clients without setting a dialect.
+- **Search results you supply can be cited on Bedrock Converse,** and models there that do not sign their thinking
+  answer past the first turn.
+- **"Needs attention" names more causes:** a model that could not load, a login that cannot be renewed, and a request
+  limit that keeps holding requests back, each with what to do.
+- **routectl lists its own mistakes, and you can report one.** The dashboard's Doctor tab shows replies routectl could
+  not read or write and changes it cannot explain. Report opens the GitHub bug form filled in; nothing is sent until you
+  submit it.
+- **Clearer usage figures.** Requests routectl held back or refused are counted as "not sent", not as errors. Usage can
+  be grouped by client, and cost is split by the credential that served it. Busy accounts have a usage history.
+- **Prompt redaction covers more.** With `ROUTECTL_LOG_REDACT_PROMPTS=1`, traces also hide documents, media given as data
+  URIs, web pages, cited text, file names and error texts.
+- **Current prices.** The shipped price table is from 2027-01-01 and includes `claude-opus-5-6` and `gpt-6.2-sol`.
+
+### Upgrading from 0.10.0
+
+1. **Check your config with the new version before you restart:** run `routectl config check`. routectl does not start
+   with any of these, which 0.10.0 accepted:
+   - a key in `[retry]` that does not exist;
+   - `[cache] k_gated_emission`, set to `true` or `false`: delete the line;
+   - aliases that lead to each other more than 8 deep;
+   - an `oauth://` reference to a login provider other than `anthropic`, `codex`, `xai` or `antigravity`.
+2. **The first start upgrades the usage database** (schema 24) and answers no request until that has ended. We saw up to
+   about 80 seconds with 3 million requests on a fast computer. Stop every other routectl that uses the database first,
+   and have free disk space of 1.5 times its size, plus 17 MB. routectl copies the database before it changes anything.
+   **0.10.0 cannot open the upgraded database:** to go back, restore that copy. See
+   [Restoring the usage database](docs/CONFIGURATION.md#restoring-the-usage-database).
+3. **If routectl runs under systemd,** set `TimeoutStopSec=60` in its unit, so that a slow stop is not cut off before
+   the usage records are written. See [Running in the background](docs/RUN-IN-BACKGROUND.md).
+4. **Requests that behave differently:**
+   - An image a Responses client names by `file_id` reaches `openai-responses` providers only. Any other provider kind
+     now refuses the request; the image used to be left out without a word.
+   - A freeform tool is left out for a provider whose format has none, and a history that holds a Chat client's freeform
+     call is refused there. Keep such a conversation on an `openai-chat` provider.
+   - `store` in `payload_extras` no longer has an effect on an `openai-responses` provider with an API key. Every request
+     there is sent with `store: false`, so fetching a response by id stops working.
+5. **Figures of past days can change.** Error rates can drop, because requests that were not sent no longer count, and
+   latency can rise for the same reason.
+6. **Flags that are gone:** `routectl usage --k-calibration`, and `--hypothetical-d`, `--steady-state`,
+   `--hypothetical-k` and `--c-after` of `routectl prompt-size`.
+7. **Scripts that read `/status` must accept new `schema_version` numbers:** accounts 2, config 7, doctor 35, health 10,
+   models 3, query 10 and usage 9. `/status/problems` is new. None of this is promised to stay put before 1.0.
+8. **If you use the Rust crates,** several public types changed. The entries marked "Breaking for Rust users" in
+   [CHANGELOG-0.10.1.md](CHANGELOG-0.10.1.md) name each one.
+
+### Under development, not ready to use
+
+- Gemini subscription login (`routectl login antigravity`) and the `gemini-cloud-code` format.
+- xAI (Grok) subscription login. An xAI API key on an `openai-chat` entry is not affected.
+- Remote Control for Claude Code.
+
+Their settings exist in the config and the commands. Do not depend on them.
+
+### Tested with
+
+Claude Code 2.1.358, Codex 0.180.0, Hermes Agent v1.1.3 and pi 1.12.0, against real providers. [Tested
+models](docs/TESTED_MODELS.md) lists the providers and models.
+
 ## [0.10.0] - 2026-12-17
 
 **Any AI tool. Any model you pay for. One local gateway that keeps them working.**

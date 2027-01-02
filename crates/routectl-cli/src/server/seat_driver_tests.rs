@@ -16,10 +16,12 @@ use routectl_testkit::{ScopedEnv, with_capture};
 use tokio::sync::oneshot;
 
 use super::*;
-use crate::server::reload::{handle_credentials_reload, spawn_reload_pipeline};
+use crate::server::reload::{ReadCause, handle_credentials_reload, spawn_reload_pipeline};
 use crate::server::reload_shutdown::{RELOAD_TASK_SHUTDOWN_DEADLINE, await_reload_tasks};
 use crate::server::router_build::build_router_from_config;
+use crate::server::test_support::drain_usage_writer_strict;
 use crate::server::test_support::isolate_usage_db;
+use routectl_usage::test_support::start_writer;
 
 fn unix_now() -> u64 {
     SystemTime::now()
@@ -28,12 +30,12 @@ fn unix_now() -> u64 {
         .as_secs()
 }
 
-/// Inside the refresh lead window, still valid.
+/// Due for renewal, still valid.
 fn due_soon() -> u64 {
     unix_now() + 60
 }
 
-/// Outside the refresh lead window.
+/// Not due for renewal.
 fn far_off() -> u64 {
     unix_now() + 3600
 }
@@ -105,7 +107,6 @@ struct Rig {
     config: Arc<Config>,
     swap: Arc<ArcSwap<Router>>,
     health: SeatDriverHealth,
-    failures: Arc<RefreshFailures>,
     _usage_dir: tempfile::TempDir,
     _xdg: ScopedEnv,
     _dir: tempfile::TempDir,
@@ -123,6 +124,7 @@ impl Rig {
                 .await
                 .expect("open the scripted store"),
         );
+        store.keep_running();
         let mut config = routectl_router::parse_config(&rig_config_text()).expect("fixture parses");
         let usage_dir = isolate_usage_db(&mut config);
         let config = Arc::new(config);
@@ -137,7 +139,6 @@ impl Rig {
             config,
             swap: Arc::new(ArcSwap::from_pointee(router)),
             health: SeatDriverHealth::default(),
-            failures: Arc::default(),
             _usage_dir: usage_dir,
             _xdg: xdg,
             _dir: dir,
@@ -145,7 +146,7 @@ impl Rig {
     }
 
     fn job(&self) -> RefreshJob {
-        RefreshJob::new(self.store.clone(), self.failures.clone())
+        RefreshJob::new(self.store.clone())
     }
 
     async fn sweep_with(&self, job: &impl SeatJob) {
@@ -165,6 +166,7 @@ impl Rig {
             secrets,
             &self.swap,
             &Arc::new(ArcSwap::from_pointee(ActivationState::default())),
+            ReadCause::FileEvent,
         )
         .await;
     }
@@ -507,7 +509,7 @@ async fn a_seat_with_no_stored_login_is_marked_not_logged_in() {
     // Arrange
     let rig = Rig::new(&[], ScriptedRefresh::Mint("unused".into())).await;
 
-    // Act: two sweeps; the second finds the seat still awaiting a login.
+    // Act
     rig.sweep().await;
     rig.sweep().await;
 
@@ -516,10 +518,10 @@ async fn a_seat_with_no_stored_login_is_marked_not_logged_in() {
     assert_eq!(rig.seat_a_marks(), [missing, missing]);
     assert_eq!(rig.flow.post_count(), 0);
     let health = rig.health.snapshot();
-    assert_eq!((health.sweeps, health.definitive), (2, 1));
+    assert_eq!((health.sweeps, health.definitive), (2, 0));
     assert!(
         health.last_good_sweep_ms.is_some(),
-        "a seat awaiting login is not re-counted"
+        "the build marked the seat, so no sweep counts it"
     );
 }
 
@@ -565,6 +567,89 @@ async fn a_failing_token_endpoint_keeps_a_valid_seat_and_marks_an_expired_one_un
     // Assert
     assert_eq!(rig.seat_a_marks(), [None, None]);
     assert_eq!(rig.seat_a_admits(), [true, true]);
+}
+
+/// The token has expired and the endpoint would fail, so a check that is not
+/// held back shows everything a held-back one must leave out.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_check_held_back_by_a_stop_counts_as_a_good_sweep_and_marks_nothing() {
+    for (stops, posts, transient, is_good, mark) in [
+        (false, 1, 1, false, Some(UnusableCause::Expired)),
+        (true, 0, 0, true, None),
+    ] {
+        // Arrange
+        let rig = Rig::new(
+            &[(SEAT_A, "tok-old", expired())],
+            ScriptedRefresh::Transient,
+        )
+        .await;
+        if stops {
+            rig.store.begin_stop();
+        }
+
+        // Act
+        rig.sweep().await;
+
+        // Assert
+        let health = rig.health.snapshot();
+        assert_eq!(rig.flow.post_count(), posts, "stops: {stops}");
+        assert_eq!(health.sweeps, 1, "stops: {stops}");
+        assert_eq!(health.transient, transient, "stops: {stops}");
+        assert_eq!(health.definitive, 0, "stops: {stops}");
+        assert_eq!(
+            health.last_good_sweep_ms.is_some(),
+            is_good,
+            "stops: {stops}"
+        );
+        assert_eq!(rig.seat_a_marks(), [mark, mark], "stops: {stops}");
+    }
+}
+
+/// Two requests that are still open during a stop, one after the other, on a
+/// login whose token has expired. A check that is held back in between the
+/// signal and them changes nothing about the calls they make.
+#[tokio::test]
+#[serial_test::serial]
+async fn open_requests_make_the_same_token_calls_beside_a_check_that_is_held_back() {
+    const REFUSES: ScriptedRefresh = ScriptedRefresh::RefreshExpired;
+    const FAILS: ScriptedRefresh = ScriptedRefresh::Transient;
+    // A failed call starts a pause of 5 s; a request for one token is an
+    // availability probe, which sets no login aside.
+    for (name, script, max_tokens, apart, calls) in [
+        ("fails, past the pause", FAILS, 64, 6, 2),
+        ("fails, inside the pause", FAILS, 64, 2, 1),
+        ("refused, availability probes", REFUSES, 1, 6, 2),
+        ("refused, plain requests", REFUSES, 64, 6, 1),
+    ] {
+        for has_check in [false, true] {
+            // Arrange
+            let case = format!("{name}, check: {has_check}");
+            let rig = Rig::new(&[(SEAT_A, "tok-old", expired())], script.clone()).await;
+            let now = unix_now();
+            rig.store.set_cooldown_clock_for_tests(now);
+            rig.store.begin_stop();
+            if has_check {
+                rig.sweep().await;
+            }
+            assert_eq!(rig.flow.post_count(), 0, "{case}: the check");
+
+            // Act
+            for at in [0, apart] {
+                rig.store.set_cooldown_clock_for_tests(now + at);
+                let body = serde_json::json!({
+                    "model": "claude-a", "max_tokens": max_tokens,
+                    "messages": [{"role": "user", "content": "hi"}]
+                });
+                let request = serde_json::from_value(body).unwrap();
+                let answer = rig.swap.load_full().complete(request).await;
+                assert!(answer.is_err(), "{case}: premise");
+            }
+
+            // Assert
+            assert_eq!(rig.flow.post_count(), calls, "{case}");
+        }
+    }
 }
 
 /// Resets the seat's account and re-marks it expired while the wrapped
@@ -640,20 +725,130 @@ async fn a_refresh_clears_an_expired_mark_only_under_the_generation_it_started_i
     }
 }
 
+fn seat_a_ref() -> SecretRef {
+    SecretRef::OAuth {
+        provider: "anthropic".into(),
+        label: Some("a".into()),
+    }
+}
+
+fn seat_recoveries(events: &[routectl_testkit::CapturedEvent]) -> usize {
+    events
+        .iter()
+        .filter(|event| event.field("event") == Some("seat_recovered"))
+        .count()
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_check_readmits_an_expired_seat_whose_token_a_request_renewed() {
+    for (name, expires_in) in [
+        ("no stated life", None),
+        ("200 s", Some(200)),
+        ("an hour", Some(3600)),
+    ] {
+        // Arrange: a failed refresh marks the seat, then a request renews it.
+        let rig = Rig::new(
+            &[(SEAT_A, "tok-a", expired())],
+            ScriptedRefresh::TokenEndpoint(503),
+        )
+        .await;
+        rig.sweep().await;
+        assert_eq!(rig.seat_a_admits(), [false, false], "{name}: premise");
+        rig.flow.set_script(ScriptedRefresh::MintPair {
+            access: "tok-a2".into(),
+            refresh: "refresh-a2".into(),
+            expires_in,
+        });
+        rig.store.set_cooldown_clock_for_tests(far_off());
+        rig.store.get(&seat_a_ref()).await.expect("renewed");
+        let posts = rig.flow.post_count();
+        let generation = rig.swap.load().acquire_credential_generation(SEAT_A);
+
+        // Act
+        let ((), events) = with_capture(async {
+            rig.sweep().await;
+            rig.sweep().await;
+        })
+        .await;
+
+        // Assert
+        assert_eq!(rig.seat_a_marks(), [None, None], "{name}");
+        assert_eq!(rig.seat_a_admits(), [true, true], "{name}");
+        assert_eq!(seat_recoveries(&events), 1, "{name}");
+        assert_eq!(rig.flow.post_count(), posts, "{name}: token calls");
+        assert_eq!(
+            rig.swap.load().acquire_credential_generation(SEAT_A),
+            generation,
+            "{name}: requests in flight stay current"
+        );
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_check_of_a_token_that_is_not_due_changes_nothing_but_an_expired_mark() {
+    for (name, mark) in [
+        ("healthy", None),
+        ("unreadable", Some(UnusableCause::Unreadable)),
+    ] {
+        // Arrange
+        let rig = Rig::new(
+            &[(SEAT_A, "tok-a", far_off())],
+            ScriptedRefresh::RefreshExpired,
+        )
+        .await;
+        let router = rig.swap.load_full();
+        if let Some(cause) = mark {
+            router.mark_credential_unusable(SEAT_A, cause, None);
+        }
+        let generation = router.acquire_credential_generation(SEAT_A);
+
+        // Act
+        rig.sweep().await;
+
+        // Assert
+        assert_eq!(rig.flow.post_count(), 0, "{name}: premise, not due");
+        assert_eq!(rig.seat_a_marks(), [mark, mark], "{name}");
+        assert_eq!(
+            router.acquire_credential_generation(SEAT_A),
+            generation,
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_check_of_a_token_that_is_not_due_leaves_a_mark_set_after_it_began() {
+    // Arrange
+    let rig = Rig::new(
+        &[(SEAT_A, "tok-a", far_off())],
+        ScriptedRefresh::RefreshExpired,
+    )
+    .await;
+    let job = ResetDuringRun {
+        inner: rig.job(),
+        router: rig.swap.load_full(),
+    };
+
+    // Act
+    rig.sweep_with(&job).await;
+
+    // Assert
+    let expired = Some(UnusableCause::Expired);
+    assert_eq!(rig.flow.post_count(), 0, "premise: not due");
+    assert_eq!(rig.seat_a_marks(), [expired, expired]);
+}
+
 impl Rig {
-    fn failures(&self) -> BTreeMap<String, RefreshFailure> {
-        self.failures.snapshot()
-    }
-
-    fn seat_a_failure(&self) -> Option<RefreshFailure> {
-        self.failures().get(SEAT_A).copied()
-    }
-
-    fn plant_seat_a_failure(&self) {
-        let generation = self.swap.load().acquire_credential_generation(SEAT_A);
-        self.failures
-            .record_failure_for_tests(SEAT_A, generation, "transient");
-        assert!(self.seat_a_failure().is_some(), "premise: planted");
+    /// Why each login fails to renew now, by account.
+    fn failures(&self) -> Vec<(String, &'static str)> {
+        self.store
+            .renewal_failures()
+            .into_iter()
+            .map(|(account, failure)| (account, failure.reason.as_str()))
+            .collect()
     }
 
     async fn swap_config(&self, text: &str) {
@@ -668,253 +863,60 @@ impl Rig {
     }
 }
 
-/// [`rig_config_text`] without seat a: only the xAI login is left.
-fn config_without_seat_a() -> String {
-    format!(
-        "version = {CURRENT_CONFIG_VERSION}\n\
-         [server]\nhost = \"127.0.0.1\"\nport = 0\n\n\
-         [providers.grok]\n\
-         format = \"openai-chat\"\n\
-         base_url = \"https://api.x.ai/v1\"\n\
-         credential = \"oauth://xai\"\n\
-         auth = \"bearer\"\n\n\
-         [models.grok]\nprovider = \"grok\"\nupstream = \"grok-4\"\n"
-    )
-}
-
 /// One stored credential: `(seat key, access token, expires_at_unix)`.
 type StoredSeat<'a> = (&'a str, &'a str, u64);
 
+/// The check says nothing of its own about a failure: the store it asks knows
+/// each one, and a login that is not stored has none.
 #[tokio::test]
 #[serial_test::serial]
-async fn each_failing_refresh_result_records_its_token_for_the_account() {
-    let rows: [(&str, &[StoredSeat], ScriptedRefresh, &str); 4] = [
+async fn each_failing_check_is_known_to_the_store_with_its_reason() {
+    let rows: [(&str, &[StoredSeat], ScriptedRefresh, Option<&str>); 5] = [
         (
             "endpoint down, token still valid",
             &[(SEAT_A, "tok-a", due_soon())],
             ScriptedRefresh::TokenEndpoint(503),
-            "transient",
+            Some("token_endpoint"),
         ),
         (
-            "endpoint down, token expired",
+            "no answer, token expired",
             &[(SEAT_A, "tok-a", expired())],
             ScriptedRefresh::Transient,
-            "transient_access_expired",
+            Some("network"),
         ),
         (
             "refresh token refused",
             &[(SEAT_A, "tok-a", due_soon())],
             ScriptedRefresh::RefreshExpired,
-            "revoked",
+            Some("refresh_expired"),
+        ),
+        (
+            "not due",
+            &[(SEAT_A, "tok-a", far_off())],
+            ScriptedRefresh::TokenEndpoint(503),
+            None,
         ),
         (
             "no stored login",
             &[],
             ScriptedRefresh::Mint("unused".into()),
-            "not_logged_in",
+            None,
         ),
     ];
-    for (name, seats, script, token) in rows {
+    for (name, seats, script, reason) in rows {
         // Arrange
         let rig = Rig::new(seats, script).await;
-        let before = crate::local_time::unix_ms(time::OffsetDateTime::now_utc());
 
         // Act
         rig.sweep().await;
 
         // Assert
-        let after = crate::local_time::unix_ms(time::OffsetDateTime::now_utc());
-        let failure = rig
-            .seat_a_failure()
-            .unwrap_or_else(|| panic!("{name}: recorded"));
-        assert_eq!(failure.token, token, "{name}");
-        assert!(
-            (before..=after).contains(&failure.first_failure_ms),
-            "{name}: first failure stamped during the sweep"
-        );
-        assert_eq!(rig.failures().len(), 1, "{name}: only the managed seat");
+        let expected: Vec<_> = reason
+            .map(|r| (SEAT_A.to_string(), r))
+            .into_iter()
+            .collect();
+        assert_eq!(rig.failures(), expected, "{name}");
     }
-}
-
-#[tokio::test]
-#[serial_test::serial]
-async fn a_failure_that_persists_across_sweeps_keeps_its_first_failure_time() {
-    // Arrange: one failing sweep, then the clock moves on.
-    let rig = Rig::new(
-        &[(SEAT_A, "tok-a", due_soon())],
-        ScriptedRefresh::TokenEndpoint(503),
-    )
-    .await;
-    rig.sweep().await;
-    let first = rig.seat_a_failure().expect("the first failure is recorded");
-    std::thread::sleep(Duration::from_millis(5));
-
-    // Act: a second failing sweep, inside the cooldown the first armed.
-    rig.sweep().await;
-
-    // Assert
-    assert_eq!(rig.health.snapshot().transient, 2, "premise: failed again");
-    let second = rig.seat_a_failure().expect("still failing");
-    assert_eq!(second.first_failure_ms, first.first_failure_ms);
-    assert_eq!(second.token, "transient");
-}
-
-#[tokio::test]
-#[serial_test::serial]
-async fn a_quiet_refresh_result_clears_the_accounts_failure() {
-    let rows: [(&str, u64, ScriptedRefresh, bool); 3] = [
-        (
-            "refreshed",
-            due_soon(),
-            ScriptedRefresh::Mint("tok-a2".into()),
-            false,
-        ),
-        (
-            "not due",
-            far_off(),
-            ScriptedRefresh::TokenEndpoint(503),
-            false,
-        ),
-        (
-            "failing again",
-            due_soon(),
-            ScriptedRefresh::TokenEndpoint(503),
-            true,
-        ),
-    ];
-    for (name, expires_at, script, still_failing) in rows {
-        // Arrange: seat a carries a failure under its current credential.
-        let rig = Rig::new(&[(SEAT_A, "tok-a", expires_at)], script).await;
-        rig.plant_seat_a_failure();
-
-        // Act
-        rig.sweep().await;
-
-        // Assert
-        assert_eq!(rig.seat_a_failure().is_some(), still_failing, "{name}");
-    }
-}
-
-#[tokio::test]
-#[serial_test::serial]
-async fn a_relogin_between_sweeps_clears_the_accounts_failure() {
-    let rows: [(&str, bool, bool); 2] = [
-        ("credential replaced", true, false),
-        ("credential kept", false, true),
-    ];
-    for (name, relogin, still_failing) in rows {
-        // Arrange: seat a failing to refresh.
-        let rig = Rig::new(
-            &[(SEAT_A, "tok-a", due_soon())],
-            ScriptedRefresh::TokenEndpoint(503),
-        )
-        .await;
-        rig.sweep().await;
-        assert!(rig.seat_a_failure().is_some(), "{name}: premise, failing");
-        if relogin {
-            write_credentials(&rig.creds, &[(SEAT_A, "tok-relogin", due_soon())]);
-            rig.reload_credentials().await;
-        }
-
-        // Act: the next sweep starts by listing its due seats.
-        let _ = rig.job().due(&rig.swap.load());
-
-        // Assert
-        assert_eq!(rig.seat_a_failure().is_some(), still_failing, "{name}");
-    }
-}
-
-/// Resets the seat's account while the wrapped job's refresh is in flight.
-struct ReloginDuringRefresh {
-    inner: RefreshJob,
-    router: Arc<Router>,
-}
-
-impl SeatJob for ReloginDuringRefresh {
-    const KIND: &'static str = RefreshJob::KIND;
-
-    type Outcome = RefreshOutcome;
-
-    fn due(&self, router: &Router) -> Vec<ManagedSeat> {
-        self.inner.due(router)
-    }
-
-    fn run(&self, seat: &ManagedSeat) -> impl Future<Output = RefreshOutcome> + Send {
-        self.router
-            .lift_oauth_credential_parks([seat.account.as_str()]);
-        self.inner.run(seat)
-    }
-
-    fn apply(
-        &self,
-        router: &Router,
-        seat: &ManagedSeat,
-        generation: u64,
-        outcome: RefreshOutcome,
-    ) -> SeatVerdict {
-        self.inner.apply(router, seat, generation, outcome)
-    }
-}
-
-#[tokio::test]
-#[serial_test::serial]
-async fn a_failure_observed_under_a_replaced_credential_is_not_recorded() {
-    // Arrange: seat a already failing, its refresh about to fail again.
-    let rig = Rig::new(
-        &[(SEAT_A, "tok-a", due_soon())],
-        ScriptedRefresh::TokenEndpoint(503),
-    )
-    .await;
-    rig.plant_seat_a_failure();
-    let job = ReloginDuringRefresh {
-        inner: rig.job(),
-        router: rig.swap.load_full(),
-    };
-
-    // Act
-    rig.sweep_with(&job).await;
-
-    // Assert
-    assert_eq!(rig.health.snapshot().transient, 1, "premise: it failed");
-    assert_eq!(rig.seat_a_failure(), None);
-}
-
-#[tokio::test]
-#[serial_test::serial]
-async fn each_sweep_prunes_failures_to_the_configured_managed_seats() {
-    // Arrange: seat a failing, plus failures for accounts no entry names.
-    let rig = Rig::new(
-        &[(SEAT_A, "tok-a", due_soon())],
-        ScriptedRefresh::TokenEndpoint(503),
-    )
-    .await;
-    rig.sweep().await;
-    rig.failures
-        .record_failure_for_tests("anthropic#gone", 0, "transient");
-    rig.failures
-        .record_failure_for_tests("codex#old", 0, "revoked");
-    assert_eq!(rig.failures().len(), 3, "premise: planted");
-
-    // Act
-    rig.sweep().await;
-
-    // Assert: only the configured seat is left.
-    assert_eq!(
-        rig.failures()
-            .keys()
-            .map(String::as_str)
-            .collect::<Vec<_>>(),
-        [SEAT_A]
-    );
-    assert!(rig.failures().len() <= managed_seats(&rig.swap.load().config).len());
-
-    // Act: a config reload drops seat a.
-    rig.swap_config(&config_without_seat_a()).await;
-    rig.sweep().await;
-
-    // Assert
-    assert!(managed_seats(&rig.swap.load().config).is_empty(), "premise");
-    assert_eq!(rig.failures(), BTreeMap::new());
 }
 
 /// A job that counts its sweeps and has nothing due.
@@ -1145,7 +1147,6 @@ struct PipelineRun {
     poll_state_published: bool,
     second_spawn_started: bool,
     poll_errors: usize,
-    drained: routectl_usage::ShutdownOutcome,
 }
 
 /// Run the reload pipeline as `wiring` says over a real usage writer, read
@@ -1158,7 +1159,7 @@ async fn run_pipeline(wiring: PollWiring, baseline_handles: usize) -> PipelineRu
     ));
     let secrets: Arc<dyn SecretStore> = rig.store.clone();
     let (shutdown_tx, shutdown_rx) = watch::channel(());
-    let (usage, writer) = routectl_usage::UsageWriter::start(
+    let (usage, writer) = start_writer(
         rig.config.usage.db_path.clone(),
         routectl_usage::CHANNEL_CAPACITY,
         0,
@@ -1185,7 +1186,6 @@ async fn run_pipeline(wiring: PollWiring, baseline_handles: usize) -> PipelineRu
             .then(|| {
                 crate::server::usage_poll::spawn_usage_poll_driver(
                     &rig.store,
-                    &usage,
                     &rig.swap,
                     &shutdown_rx,
                     &meta,
@@ -1215,9 +1215,7 @@ async fn run_pipeline(wiring: PollWiring, baseline_handles: usize) -> PipelineRu
         )
     })
     .await;
-    let drained = tokio::task::spawn_blocking(move || writer.shutdown())
-        .await
-        .expect("the writer shutdown does not panic");
+    drain_usage_writer_strict(writer).await;
     let (extra_handles, refresh_running, poll_running, poll_state_published, second_spawn_started) =
         run;
     assert!(
@@ -1237,7 +1235,6 @@ async fn run_pipeline(wiring: PollWiring, baseline_handles: usize) -> PipelineRu
                 event.level == tracing::Level::ERROR && event.target.ends_with("usage_poll")
             })
             .count(),
-        drained,
     }
 }
 
@@ -1297,11 +1294,6 @@ async fn the_reload_pipeline_runs_both_drivers_only_with_a_credential_store_and_
         );
         assert!(!run.second_spawn_started, "{wiring:?}: a second poll task");
         assert_eq!(run.poll_errors, poll_errors, "{wiring:?}: poll ERRORs");
-        assert_eq!(
-            run.drained,
-            routectl_usage::ShutdownOutcome::Drained,
-            "{wiring:?}: the writer drains once the pipeline is joined"
-        );
     }
 }
 
@@ -1323,3 +1315,109 @@ fn each_driver_health_is_its_own() {
     assert_eq!(meta.usage_poll_driver_health().snapshot().transient, 3);
     assert_eq!(meta.seat_driver_health().snapshot().transient, 1);
 }
+
+#[tokio::test]
+#[serial_test::serial]
+async fn the_driver_renews_a_pool_login_whose_router_was_built_during_an_outage() {
+    // Arrange: building a pool reads each member's credential.
+    let failing = ScriptedRefresh::TokenEndpoint(503);
+    let rig = Rig::new(&[(SEAT_A, "tok-a", due_soon())], failing).await;
+    rig.store.set_cooldown_clock_for_tests(1_000);
+    let pooled = rig_config_text().replace("provider = \"seat_a\"", "provider = \"the-pool\"")
+        + "\n[pools.the-pool]\nmembers = [\"seat_a\"]\n";
+    rig.swap_config(&pooled).await;
+    let login = SecretRef::parse("oauth://anthropic#a").expect("ref");
+    let is_placeholder = rig.swap.load().is_placeholder_account(SEAT_A);
+    let during = rig.store.get(&login).await.ok();
+    rig.sweep().await;
+    let failure = rig.failures();
+
+    // Act
+    rig.flow
+        .set_script(ScriptedRefresh::Mint("tok-a-new".into()));
+    rig.store.set_cooldown_clock_for_tests(1_005);
+    rig.sweep().await;
+
+    // Assert
+    assert!(!is_placeholder);
+    assert_eq!(during.as_deref(), Some("tok-a"));
+    assert_eq!(failure, [(SEAT_A.to_string(), "token_endpoint")]);
+    assert_eq!(rig.failures(), []);
+    assert_eq!(rig.flow.post_count(), 2);
+    let renewed = rig.store.get(&login).await.ok();
+    assert_eq!(renewed.as_deref(), Some("tok-a-new"));
+}
+
+/// Longer than two attempts to save, and an attempt.
+const HELD_FOR: Duration = Duration::from_millis(900);
+const ATTEMPT: Duration = Duration::from_millis(300);
+const SEAT_B: &str = "anthropic#b";
+
+/// Another process keeps the credentials file locked. No login can be saved
+/// meanwhile, so the check of each ends with its token call made and the new
+/// token waiting, in one attempt or at once, and none is marked: the renewed
+/// tokens exist and are used once the file is free.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_login_that_waits_to_be_saved_does_not_stop_the_check_of_the_next() {
+    for (case, expires_at, attempts) in [("due", due_soon(), 0), ("expired", expired(), 1)] {
+        // Arrange
+        let mints = ScriptedRefresh::Mint("tok-new".into());
+        let seats = [(SEAT_A, "tok-a", expires_at), (SEAT_B, "tok-b", due_soon())];
+        let rig = Rig::new(&seats, mints).await;
+        let text = rig_config_text()
+            + "\n[providers.seat_b]\nformat = \"anthropic-messages\"\n\
+               base_url = \"https://api.anthropic.com\"\n\
+               credential = \"oauth://anthropic#b\"\nauth = \"bearer\"\n\n\
+               [models.claude-b]\nprovider = \"seat_b\"\nupstream = \"claude-sonnet-4-6\"\n";
+        rig.swap_config(&text).await;
+        rig.store.set_lock_wait_for_tests(ATTEMPT);
+        let lock = std::fs::File::create(rig.creds.with_file_name("credentials.json.lock"))
+            .expect("the lock file");
+        lock.lock().expect("lock");
+        let started = Instant::now();
+
+        // Act
+        let mut sweeps = Vec::new();
+        for _ in 0..2 {
+            let at = Instant::now();
+            let sweep = tokio::time::timeout(HELD_FOR * 3, rig.sweep()).await;
+            assert!(sweep.is_ok(), "{case}: the check waits for the holder");
+            sweeps.push(at.elapsed());
+        }
+        let marks = [rig.unusable("claude-a"), rig.unusable("claude-b")];
+        let calls = rig.flow.post_count();
+        tokio::time::sleep(HELD_FOR.saturating_sub(started.elapsed())).await;
+        let failures: Vec<_> = rig.failures().into_iter().map(|f| f.1).collect();
+        drop(lock);
+        let is_saved = || async {
+            let stored = rig.store.list().await;
+            stored
+                .iter()
+                .all(|(_, login)| login.access_token.expose() == "tok-new")
+        };
+        tokio::time::timeout(HELD_FOR * 5, async {
+            while !is_saved().await {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("both are saved");
+        rig.sweep().await;
+
+        // Assert
+        assert!(
+            sweeps[0] < ATTEMPT * attempts + ATTEMPT / 2,
+            "{case}: {sweeps:?}"
+        );
+        assert!(sweeps[1] < ATTEMPT / 2, "{case}: {sweeps:?}");
+        assert_eq!(calls, 2, "{case}: one for each login");
+        assert_eq!(marks, [None, None], "{case}");
+        assert_eq!(failures, ["credentials_locked"; 2], "{case}");
+        assert!(rig.failures().is_empty(), "{case}: nothing is left behind");
+        assert_eq!(rig.flow.post_count(), 2, "{case}");
+    }
+}
+
+#[path = "seat_driver_late_outcome_tests.rs"]
+mod late_outcomes;

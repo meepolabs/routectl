@@ -33,6 +33,7 @@ if [ "$ROUTECTL_FIXTURE_CONNECTION_MODE" = base-url ]; then
   pi_use_run_home
   pi_write_models "$CASE_FILE" anthropic "$ROUTECTL_BASE_URL"
   pi_write_settings "$CASE_FILE"
+  pi_write_mcp "$CASE_FILE"
 fi
 
 export ROUTECTL_DRIVER_AGENT_NAME="pi-anthropic"
@@ -47,4 +48,6 @@ export ROUTECTL_DRIVER_AGENT_EXTRA_ARGS="--provider anthropic"
 # pi does not read it, the export closes the class for every driver.
 export DISABLE_AUTOUPDATER=1
 
-exec "$HERE/external-agent-cli.sh"
+# A child, not an exec: the MCP session is checked once the client has ended.
+"$HERE/external-agent-cli.sh"
+driver_check_mcp_session "$CASE_FILE"

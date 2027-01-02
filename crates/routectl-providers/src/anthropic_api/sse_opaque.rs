@@ -18,7 +18,7 @@
 //!
 //! Fidelity note: `record_start` and `record_delta` re-serialize the
 //! held `serde_json::Value` to bytes rather than preserving the exact
-//! upstream byte slice. The eventsource decoder hands us the parsed
+//! upstream byte slice. The event stream reader hands us the parsed
 //! Value, not the original byte range, so a perfect byte-for-byte
 //! capture is not achievable here. serde_json round-trips valid JSON
 //! cleanly, so this is a small, lossless-for-valid-input fidelity
@@ -38,7 +38,7 @@ pub(super) const MAX_OPAQUE_DELTAS_PER_BLOCK: usize = 10_000;
 /// canonical stream keeps flowing). 256 KB is generous for any
 /// reasonable opaque content block while keeping per-stream memory
 /// bounded against an adversarial upstream.
-pub(super) const MAX_OPAQUE_BYTES_PER_BLOCK: usize = 256 * 1024;
+pub(crate) const MAX_OPAQUE_BYTES_PER_BLOCK: usize = 256 * 1024;
 
 /// Per-stream byte cap on total opaque-capture across ALL unknown
 /// blocks in one streaming response. `SseState::pending_opaque` only
@@ -50,7 +50,7 @@ pub(super) const MAX_OPAQUE_BYTES_PER_BLOCK: usize = 256 * 1024;
 /// heap held by buffered `raw_data` / `raw_delta` against an
 /// adversarial upstream. Once crossed the whole stream degrades to
 /// sink-drain (see `SseState::open_unknown_block`).
-pub(super) const MAX_TOTAL_OPAQUE_BYTES_PER_STREAM: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_TOTAL_OPAQUE_BYTES_PER_STREAM: usize = 4 * 1024 * 1024;
 
 /// Per-stream cap on the NUMBER of captured opaque events (start +
 /// delta sentinels) across all unknown blocks in one response. The

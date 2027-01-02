@@ -149,7 +149,7 @@ fn page_browser_the_host_draws_every_state_of_an_unguarded_section() {
     assert!(
         card.starts_with("Not answering; retrying - last good read ")
             && card.ends_with("probe_down"),
-        "the plain lead, then the faint code line: {unavailable:#}"
+        "the plain lead, then the code line: {unavailable:#}"
     );
     assert_eq!(
         calls(unavailable).len(),

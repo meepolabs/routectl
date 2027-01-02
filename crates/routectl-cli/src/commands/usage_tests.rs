@@ -6,7 +6,9 @@
 use super::*;
 use routectl_router::prices::PriceTable;
 use routectl_router::{Config, ModelEntry, PricingConfig, ProviderEntry};
-use routectl_usage::{CostStatus, EquivalentStatus, UsageDb, open};
+use routectl_usage::{
+    CostStatus, CredentialSource, EquivalentStatus, MissingPrice, SourceUsage, UsageDb, open,
+};
 use tempfile::TempDir;
 
 /// No refreshed and no shipped price table, so a figure a test asserts can
@@ -20,6 +22,24 @@ const FIXTURE_MODELS: &[&str] = &[
     "m", "claude", "claude-x", "a", "b", "ga", "gb", "hp", "nocache", "norep", "nulls", "pk",
     "rep", "zero", "m1", "mix-paid",
 ];
+
+/// The credential a fixture row was served with. The usage writer stamps an
+/// operation on every row and a seat only on one a managed login served.
+#[derive(Clone, Copy)]
+enum ServedBy {
+    Key,
+    Login,
+}
+
+impl ServedBy {
+    /// The seat recorded for the `oauth://anthropic` login, `None` for a key.
+    const fn seat(self) -> Option<&'static str> {
+        match self {
+            Self::Key => None,
+            Self::Login => Some("anthropic"),
+        }
+    }
+}
 
 /// Price `upstream` served by `provider` at `pricing` under each nickname
 /// in `nicknames`: a `[models.X.pricing]` block applies only to rows whose
@@ -60,6 +80,15 @@ fn civil(y: i32, m: u8, d: u8, hour: u8, minute: u8) -> PrimitiveDateTime {
 fn fixed_now() -> OffsetDateTime {
     // 2026-06-11 (Thursday) 14:30 local.
     zone().resolve(civil(2026, 6, 11, 14, 30)).latest().unwrap()
+}
+
+/// `bounds` titled `title`, reported at [`fixed_now`].
+fn report_window(title: &str, bounds: WindowBounds) -> ReportWindow {
+    ReportWindow {
+        title: title.to_string(),
+        bounds,
+        now_ms: unix_ms(fixed_now()),
+    }
 }
 
 fn day_start_ms(y: i32, m: u8, d: u8) -> i64 {
@@ -822,6 +851,8 @@ fn since_date_spellings_are_pinned() {
 
 // --- DB-backed rollup + cost tests ---
 
+/// Insert one served row. `sub` is the login entry of [`cost_config`]; every
+/// other provider is served with a key.
 #[allow(clippy::too_many_arguments)]
 fn insert_row(
     db: &UsageDb,
@@ -836,17 +867,31 @@ fn insert_row(
     output: Option<i64>,
     latency_ms: i64,
 ) {
+    let served_by = if provider == "sub" {
+        ServedBy::Login
+    } else {
+        ServedBy::Key
+    };
     db.conn()
         .execute(
             "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
              requested_model, alias, model, provider, upstream, stream, outcome, \
              latency_ms, tool_count, msg_count, attempt_count, fallback_count, \
-             input_tokens, output_tokens) \
+             input_tokens, output_tokens, operation, seat) \
              VALUES (?1, ?1, ?2, 'openai', 'req-model', ?3, ?4, ?5, ?6, 0, ?7, \
-             ?8, 0, 0, 1, 0, ?9, ?10)",
+             ?8, 0, 0, 1, 0, ?9, ?10, 'inference', ?11)",
             rusqlite::params![
-                ts_start, request_id, alias, model, provider, upstream, outcome, latency_ms, input,
+                ts_start,
+                request_id,
+                alias,
+                model,
+                provider,
+                upstream,
+                outcome,
+                latency_ms,
+                input,
                 output,
+                served_by.seat(),
             ],
         )
         .expect("insert row");
@@ -873,9 +918,10 @@ fn insert_stream_row(
             "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
              requested_model, alias, model, provider, upstream, stream, outcome, \
              latency_ms, ttfb_ms, tool_count, msg_count, attempt_count, \
-             fallback_count, output_tokens, reasoning_tokens, cache_read) \
+             fallback_count, output_tokens, reasoning_tokens, cache_read, \
+             operation) \
              VALUES (?1, ?1, ?2, 'openai', 'req-model', 'al', ?3, 'paid', 'up-paid', \
-             1, 'ok', ?4, ?5, 0, 0, 1, 0, ?6, ?7, ?8)",
+             1, 'ok', ?4, ?5, 0, 0, 1, 0, ?6, ?7, ?8, 'inference')",
             rusqlite::params![
                 ts_start, request_id, model, latency_ms, ttfb_ms, output, reasoning, cache_read,
             ],
@@ -916,6 +962,14 @@ fn cost_config() -> Config {
     config
 }
 
+/// The estimate for a metric set's configured-credential requests.
+fn configured_usd(metrics: &QueryMetrics) -> Option<f64> {
+    metrics
+        .credential_sources
+        .get(&CredentialSource::ConfiguredCredential)?
+        .estimated_cost_usd
+}
+
 fn find<'a>(report: &'a WindowReport, label: &str) -> &'a DisplayRow {
     report
         .rows()
@@ -945,14 +999,12 @@ fn subscription_group_renders_na_subscription() {
         &mut db,
         &config,
         &no_prices(),
-        "t".into(),
-        bounds,
+        report_window("t", bounds),
         Some(GroupDim::Provider),
         false,
     )
     .unwrap();
     let row = find(&report, "sub");
-    assert!(row.any_subscription);
     assert_eq!(row.metrics.cost_usd, None);
     assert_eq!(cost_cell(row), "n/a (subscription)");
 }
@@ -980,24 +1032,21 @@ fn api_key_priced_group_shows_dollars() {
         &mut db,
         &config,
         &no_prices(),
-        "t".into(),
-        bounds,
+        report_window("t", bounds),
         Some(GroupDim::Provider),
         false,
     )
     .unwrap();
     let row = find(&report, "paid");
     assert_eq!(row.metrics.cost_usd, Some(18.0));
-    assert!(!row.any_subscription);
     assert_eq!(cost_cell(row), "$18.00");
 }
 
 #[test]
 fn mixed_priced_and_subscription_group_shows_dollars_plus_sub() {
     // One display group (--by alias) spans BOTH a priced API-key provider and
-    // a subscription (oauth://) provider. The cost cell must surface both: the
-    // priced dollar total AND a `+sub` marker so the subscription portion is
-    // not silently hidden behind the dollar figure.
+    // a login whose usage has no price. The cell must name both, so the login's
+    // usage is not hidden behind the dollar figure.
     let (_dir, _path, mut db) = temp_db();
     // Priced fine-row: 1_000_000 in @ $3 + 1_000_000 out @ $15 = $18.00.
     insert_row(
@@ -1033,17 +1082,14 @@ fn mixed_priced_and_subscription_group_shows_dollars_plus_sub() {
         &mut db,
         &config,
         &no_prices(),
-        "t".into(),
-        bounds,
+        report_window("t", bounds),
         Some(GroupDim::Alias),
         false,
     )
     .unwrap();
     let row = find(&report, "shared");
     assert_eq!(row.metrics.cost_usd, Some(18.0));
-    assert!(row.any_subscription);
-    assert_eq!(row.metrics.cost_status, CostStatus::Partial);
-    assert_eq!(cost_cell(row), "$18.00 partial (+sub)");
+    assert_eq!(cost_cell(row), "$18.00 (+sub) partial");
 }
 
 #[test]
@@ -1069,15 +1115,13 @@ fn api_key_without_pricing_shows_na() {
         &mut db,
         &config,
         &no_prices(),
-        "t".into(),
-        bounds,
+        report_window("t", bounds),
         Some(GroupDim::Provider),
         false,
     )
     .unwrap();
     let row = find(&report, "paid");
     assert_eq!(row.metrics.cost_usd, None);
-    assert!(!row.any_subscription);
     assert_eq!(cost_cell(row), "n/a");
 }
 
@@ -1131,8 +1175,7 @@ fn by_provider_rolls_up_and_totals_match() {
         &mut db,
         &config,
         &no_prices(),
-        "t".into(),
-        bounds,
+        report_window("t", bounds),
         Some(GroupDim::Provider),
         false,
     )
@@ -1148,8 +1191,7 @@ fn by_provider_rolls_up_and_totals_match() {
         &mut db,
         &config,
         &no_prices(),
-        "t".into(),
-        bounds,
+        report_window("t", bounds),
         None,
         false,
     )
@@ -1200,8 +1242,7 @@ fn footer_cache_hit_rate_and_errors() {
         &mut db,
         &config,
         &no_prices(),
-        "t".into(),
-        bounds,
+        report_window("t", bounds),
         None,
         false,
     )
@@ -1223,8 +1264,7 @@ fn footer_cache_hit_rate_none_when_no_tokens() {
         &mut db,
         &config,
         &no_prices(),
-        "t".into(),
-        bounds,
+        report_window("t", bounds),
         None,
         false,
     )
@@ -1268,7 +1308,6 @@ fn multi_window_summary_emits_four_blocks() {
         by: None,
         detail: false,
         db: None,
-        k_calibration: false,
     };
     let blocks = build_blocks(&mut db, &config, &no_prices(), &args, &zone(), fixed_now()).unwrap();
     assert_eq!(blocks.len(), 4);
@@ -1302,8 +1341,7 @@ fn detail_rows_carry_the_query_ttft_and_latency_percentiles() {
         &mut db,
         &config,
         &no_prices(),
-        "t".into(),
-        bounds,
+        report_window("t", bounds),
         None,
         true,
     )
@@ -1370,52 +1408,8 @@ fn ms_cell_renders_dash_for_empty_group() {
 }
 
 #[test]
-fn build_output_k_calibration_returns_calibration_report_not_window_blocks() {
-    // Arrange: a plain usage row; no calibrated rows, so the no-data message
-    // is the calibration path output. This is distinct from any window-block title.
-    let (_dir, _path, mut db) = temp_db();
-    // A plain usage row to ensure window blocks would be non-empty if produced.
-    insert_row(
-        &db,
-        "r1",
-        1000,
-        "m",
-        "paid",
-        "up-paid",
-        "al",
-        "ok",
-        Some(10),
-        Some(10),
-        5,
-    );
-    let config = cost_config();
-    let args = UsageArgs {
-        window: WindowFlag::None,
-        since: None,
-        until: None,
-        by: None,
-        detail: false,
-        db: None,
-        k_calibration: true,
-    };
-
-    // Act
-    let output = build_output(&mut db, &config, &no_prices(), &args, &zone(), fixed_now()).unwrap();
-
-    // Assert: calibration-path output present (no-data message), not window blocks.
-    assert!(
-        output.contains("no calibrated predictions"),
-        "k_calibration=true must return the calibration path output: {output}"
-    );
-    assert!(
-        !output.contains("== today =="),
-        "k_calibration=true must not contain a window-block title: {output}"
-    );
-}
-
-#[test]
-fn build_output_normal_returns_window_blocks_not_calibration_report() {
-    // Arrange: empty DB, no calibrated rows, k_calibration=false.
+fn build_output_returns_the_window_blocks() {
+    // Arrange
     let (_dir, _path, mut db) = temp_db();
     insert_row(
         &db,
@@ -1438,21 +1432,13 @@ fn build_output_normal_returns_window_blocks_not_calibration_report() {
         by: None,
         detail: false,
         db: None,
-        k_calibration: false,
     };
 
     // Act
     let output = build_output(&mut db, &config, &no_prices(), &args, &zone(), fixed_now()).unwrap();
 
-    // Assert: multi-window output present, no calibration header.
-    assert!(
-        output.contains("== today =="),
-        "k_calibration=false must return window blocks: {output}"
-    );
-    assert!(
-        !output.contains("k-calibration"),
-        "k_calibration=false must not contain the calibration report: {output}"
-    );
+    // Assert
+    assert!(output.contains("== today =="), "{output}");
 }
 
 // The render-layer, quota-line, --since-title, and --by-model tests live in
@@ -1508,8 +1494,9 @@ fn cache_hit_text_renders_every_row_of_the_shared_table() {
 }
 
 include!("usage_render_tests.rs");
+include!("usage_quota_line_tests.rs");
 include!("usage_reduction_render_tests.rs");
-include!("usage_suppressed_render_tests.rs");
+include!("usage_detail_blocks_render_tests.rs");
 include!("usage_era_pricing_tests.rs");
 include!("usage_price_table_tests.rs");
 include!("usage_equivalent_cost_tests.rs");

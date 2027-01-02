@@ -6,7 +6,7 @@
 // binary FAILS it rather than skipping. `run_scenario` serves the assembled
 // `PAGE` from a loopback test server, with the test-only driver
 // (page_browser_driver.js) and any scenario snippets injected before
-// `</body>`, answers /status and QUERY /status/query (every
+// `</body>`, answers /status, /status/problems and QUERY /status/query (every
 // grouping the page asks for, seat included) from the populated panel
 // fixtures with figures that change every round, or from one review case
 // (`run_case_scenario`) as its builders make it, loads the page in Chrome
@@ -95,6 +95,7 @@ struct Populated {
     query_alias: Value,
     query_provider: Value,
     query_seat: Value,
+    query_client: Value,
     query_series: Value,
 }
 
@@ -113,6 +114,7 @@ impl Populated {
             query_alias: query(GroupDim::Alias, None),
             query_provider: query(GroupDim::Provider, None),
             query_seat: query(GroupDim::Seat, None),
+            query_client: query(GroupDim::Client, None),
             query_series: query(GroupDim::Provider, Some(BucketUnit::Hour)),
         }
     }
@@ -126,6 +128,7 @@ impl Populated {
             (Some("alias"), false) => Some(&self.query_alias),
             (Some("provider"), false) => Some(&self.query_provider),
             (Some("seat"), false) => Some(&self.query_seat),
+            (Some("client"), false) => Some(&self.query_client),
             (Some("provider"), true) => Some(&self.query_series),
             _ => None,
         }
@@ -198,6 +201,10 @@ async fn serve_aggregate(State(h): State<Arc<Harness>>) -> axum::response::Respo
     }
 }
 
+async fn serve_problems() -> axum::response::Response {
+    json_response(crate::handlers::status::problems::fixture::populated_panel())
+}
+
 async fn serve_query(
     State(h): State<Arc<Harness>>,
     method: Method,
@@ -244,6 +251,7 @@ fn harness_router(harness: Arc<Harness>) -> axum::Router {
     axum::Router::new()
         .route("/", axum::routing::get(serve_test_page))
         .route("/status", axum::routing::get(serve_aggregate))
+        .route("/status/problems", axum::routing::get(serve_problems))
         .route("/status/query", axum::routing::any(serve_query))
         .with_state(harness)
 }
@@ -553,8 +561,13 @@ fn run_page_in_zone(
         scratch.path(),
     );
     runtime.shutdown_background();
+    finish_report(scenario, &dom, &origin)
+}
 
-    let report = driver_report_json(&dom);
+/// The driver's report out of `dom`, failing when the scenario threw, never
+/// finished, or the page asked anything but `origin`'s status routes.
+fn finish_report(scenario: &Scenario, dom: &str, origin: &str) -> DriverReport {
+    let report = driver_report_json(dom);
     assert_eq!(report["scenario"], scenario.name);
     assert_eq!(
         report["error"],
@@ -567,11 +580,69 @@ fn run_page_in_zone(
         .as_array()
         .expect("the request log")
         .clone();
-    assert_harness_requests_only(&requests, &origin);
+    assert_harness_requests_only(&requests, origin);
     DriverReport {
         result: report["result"].clone(),
         requests,
     }
+}
+
+/// How long the server side of a live run may take once Chrome has exited.
+const LIVE_SERVER_SIDE_LIMIT: Duration = Duration::from_secs(30);
+
+/// [`run_scenario`] against the real status routes over `state`, not the
+/// fixtures: the page and every `/status` read go through `status_router`,
+/// while `server_side` runs beside the browser on the server's runtime (to
+/// hold, change and release the daemon between the page's own polls).
+/// Returns the driver's report and what `server_side` returned.
+pub(super) fn run_live_scenario<T, F>(
+    scenario: &Scenario,
+    state: Arc<crate::handlers::status::StatusState>,
+    server_side: F,
+) -> (DriverReport, T)
+where
+    T: Send + 'static,
+    F: std::future::Future<Output = T> + Send + 'static,
+{
+    let page = page_with_driver(scenario);
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    let listener = runtime
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .expect("bind a loopback port");
+    let origin = format!("http://{}", listener.local_addr().expect("a local address"));
+    let app = axum::Router::new()
+        .route(
+            "/",
+            axum::routing::get(move || async move { axum::response::Html(page) }),
+        )
+        .merge(crate::handlers::status::status_router().with_state(state));
+    let server = runtime.spawn(async move { axum::serve(listener, app).await });
+    let server_side = runtime.spawn(server_side);
+
+    let scratch = tempfile::tempdir().expect("a scratch dir");
+    let dom = dump_dom(
+        &format!("{origin}/#{}", scenario.hash),
+        scenario.budget_ms,
+        &[],
+        BROWSER_TIME_ZONE,
+        scratch.path(),
+    );
+    let served = runtime
+        .block_on(async { tokio::time::timeout(LIVE_SERVER_SIDE_LIMIT, server_side).await })
+        .unwrap_or_else(|_| panic!("the server side ran past {LIVE_SERVER_SIDE_LIMIT:?}"))
+        .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()));
+    server.abort();
+    match runtime.block_on(server) {
+        Err(e) if e.is_cancelled() => {}
+        Err(e) => std::panic::resume_unwind(e.into_panic()),
+        Ok(served) => panic!("the status server stopped on its own: {served:?}"),
+    }
+    runtime.shutdown_background();
+    (finish_report(scenario, &dom, &origin), served)
 }
 
 const FOCUS_BUDGET_MS: u64 = 30_000;
@@ -674,13 +745,13 @@ fn page_browser_doctor_fix_command_selection_survives_rounds() {
 }
 
 /// The populated config fixture's pool, read off the Pools card: each
-/// member is named "entry (label)" as every other view names a seat, in
+/// member is named as the daemon names it on every other view, in
 /// configured order, beside the strategy token as the config spells it, and
 /// a copy of a labeled member is that name alone. Positive control for the
 /// faint state: the unlabeled member reads its entry alone and says it has
 /// no login label rather than leaving a gap.
 ///
-/// Mutation check: draw the entry alone in poolMembers (no seatName) -> red
+/// Mutation check: draw the entry alone in poolMembers (no display_name) -> red
 /// (`claude-seat` where `claude-seat (a)` is wanted).
 #[test]
 #[ignore = "drives a system headless Chrome"]
@@ -961,28 +1032,17 @@ fn the_sentence_case_reader_tells_the_forms_apart() {
 /// Traffic, Config and Doctor heads and labels are written in sentence case
 /// and drawn as written: read from the screen (innerText), each starts with
 /// a capital letter and holds no word in capitals. The run reads at least
-/// 20 labels, some from each view, and the Doctor cache-marker labels and
-/// note, served from the doctor section's own cache-marker output with more
-/// lanes than were evaluated. Config's footnotes are read too, the routing
+/// 20 labels, some from each view. Config's footnotes are read too, the routing
 /// providers note among them.
 ///
 /// Mutation checks: author the Config pools head `members` again -> red;
 /// write the routing providers note's `configured` in capitals again ->
 /// red;
-/// put `text-transform: uppercase` back on `.doccount-label` -> red; author
-/// the cache-marker note in lowercase again -> red.
+/// put `text-transform: uppercase` back on `.doccount-label` -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_labels_read_in_sentence_case() {
-    let cache = crate::commands::doctor::sample_report(3, 2, 1, true);
-    let (finding, panel) = crate::commands::doctor::markers_finding_and_panel(&cache);
-    let row = serde_json::json!({ "finding": finding, "panel": panel });
-    let set: &'static str =
-        Box::leak(format!("window.routectlLabelsRow = {row};").into_boxed_str());
-    let report = run_scenario(&Scenario {
-        snippets: Box::leak(vec![set].into_boxed_slice()),
-        ..scenario("labels-sentence-case", "traffic")
-    });
+    let report = run_scenario(&scenario("labels-sentence-case", "traffic"));
 
     let labels = report.result["labels"].as_array().expect("labels");
     assert!(labels.len() >= 20, "{labels:#?}");
@@ -990,12 +1050,6 @@ fn page_browser_labels_read_in_sentence_case() {
         assert!(
             labels.iter().any(|l| l["view"] == view),
             "positive control: {view} draws labels: {labels:#?}"
-        );
-    }
-    for selector in [".doccache-label", ".doccache-note"] {
-        assert!(
-            labels.iter().any(|l| l["selector"] == selector),
-            "positive control: Doctor draws {selector}: {labels:#?}"
         );
     }
     assert!(
@@ -1113,4 +1167,9 @@ fn the_driver_report_is_read_from_the_dumped_dom() {
         format!("<html><body>{RESULT_OPEN}{{\"a\":\"x &amp;&lt;b&gt;\"}}</pre></body></html>");
 
     assert_eq!(driver_report_json(&dom)["a"], "x &<b>");
+}
+
+mod order {
+    use super::*;
+    include!("page_browser_order_tests.rs");
 }

@@ -257,15 +257,18 @@ async fn a_raised_bad_request_retry_cap_cannot_reach_the_refusal() {
     let router = router_with_policy(Arc::clone(&fallback), retry);
     let caller = request(vec![message(Role::System, "turn rules")]);
 
-    let Dispatched { meta, result } = router
-        .complete_with_options(caller.clone(), RouterOptions::new())
-        .await;
+    let (Dispatched { meta, result }, events) = Box::pin(routectl_testkit::with_capture(
+        router.complete_with_options(caller.clone(), RouterOptions::new()),
+    ))
+    .await;
 
     result.expect("the fallback hop serves the request");
     assert_eq!(
-        meta.attempt_count, 2,
-        "one refused attempt on the seat, one fallback attempt"
+        meta.attempt_count, 1,
+        "the refused seat was sent nothing, the fallback one call"
     );
+    let decisions = events.iter().filter(|e| e.message == "retry decision");
+    assert_eq!(decisions.count(), 1, "the refused seat is tried once");
     assert_eq!(meta.fallback_count, 1, "exactly one fallback hop");
     assert_eq!(
         oauth_circuit(&router),
@@ -302,7 +305,10 @@ async fn a_refused_relocation_on_the_stream_path_falls_back_with_the_pristine_re
         dispatched.result.is_ok(),
         "the fallback hop serves the stream"
     );
-    assert_eq!(dispatched.meta.attempt_count, 2, "no same-seat retry");
+    assert_eq!(
+        dispatched.meta.attempt_count, 1,
+        "only the fallback was sent to"
+    );
     assert_eq!(
         dispatched.meta.fallback_count, 1,
         "exactly one fallback hop"

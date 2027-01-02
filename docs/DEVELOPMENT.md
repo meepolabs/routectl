@@ -9,12 +9,18 @@ for TOML configuration see [CONFIGURATION.md](CONFIGURATION.md).
 
 Test commands build with the `test-release` profile (workspace
 `Cargo.toml`). It inherits the shipped release profile's correctness
-semantics unchanged -- opt-level, debug assertions off, overflow checks
-off -- and differs only in build cost and diagnostics: no LTO, 8 codegen
-units, std debuginfo stripped to save disk (symbols and the panic's
-file:line location still print), and `panic = "unwind"` (the
-test harness unwinds, so an inherited abort would build the dependency
-graph twice). Plain `cargo test` is still the fast debug build for local
+semantics unchanged -- debug assertions off, overflow checks off -- and
+differs only in build cost and diagnostics: `opt-level = "z"` where the
+program ships at 3, no LTO, 8 codegen units, std debuginfo stripped to
+save disk (symbols and the panic's file:line location still print), and
+`panic = "unwind"` (the test harness unwinds, so an inherited abort would
+build the dependency graph twice). So the tests do not run at the shipped
+optimization level. What still runs the shipped code generation is
+smaller: CI's `release-build` job builds the release binary, checks that
+it starts, answers `/health` and stops cleanly, and sends requests through
+it to a mock upstream; the release workflow starts each platform's binary
+once with `--version`. The tests below that are run by hand with `--release`
+use it too. Plain `cargo test` is still the fast debug build for local
 iteration. Because the profile compiles out `debug_assert!` and overflow
 checks, CI's `debug lanes` job runs clippy and `cargo test` per crate on
 the plain debug profile -- every workspace crate has at least one leg, and
@@ -22,8 +28,9 @@ crates with feature gates also get reduced-feature legs. The exact gate
 commands live in [`scripts/test-gate.sh`](../scripts/test-gate.sh); run it
 with no
 arguments to list them (`bash scripts/test-gate.sh pre-push` reproduces
-the pre-push test leg: the wire-watch self-test, clippy on the
-reduced-feature lanes CI lints, then the workspace `cargo test`;
+the pre-push test leg: the wire-watch self-test, clippy and then
+`cargo test` on the reduced-feature lanes CI's `debug lanes` job covers,
+then the workspace `cargo test`;
 `bash scripts/test-gate.sh public-api` runs the informational public-API
 baseline check on demand, which needs the tooling described under
 "Commit gate").
@@ -68,7 +75,8 @@ cargo test -p routectl-cli --features live-integration --profile test-release \
 # and Cargo feature unification then re-enables bedrock (and the AWS
 # SDK) for the whole graph. The routectl CLI itself declares no
 # provider-gating features -- it ships every provider by design.
-# This providers-scoped check is what the commit gate runs.
+# This providers-scoped check is what the commit gate runs, when it
+# compiles at all (see "When the compiling checks run").
 cargo check -p routectl-providers --no-default-features \
   --features openai-compat,anthropic-api
 
@@ -112,15 +120,17 @@ to a command with `live-integration` enabled makes it a live command.
 
 Every live test sits in a `test = false` target, so `--ignored` /
 `--include-ignored` on a safe row select no live test; they do add the
-multi-minute measurement rows under "Explicit runs" below. The isolation
+multi-minute measurement rows and the private-corpus diagnostics under
+"Explicit runs" below. The isolation
 check does not pass those flags, so that half rests on where the live
 tests live, not on a network observation.
 
-The workspace has seven crates: `routectl-core`, `routectl-auth`,
+The workspace has eight crates: `routectl-core`, `routectl-auth`,
 `routectl-providers`, `routectl-router`, `routectl-usage` (SQLite
 per-request usage accounting + the `routectl usage` CLI subcommand),
-`routectl-cli`, and `routectl-testkit` (dev-only shared test
-doubles). All seven are covered by the `--workspace` test
+`routectl-cli`, `routectl-testkit` (dev-only shared test
+doubles), and `routectl-wiremock` (dev-only; the `wiremock` the
+suites import). All eight are covered by the `--workspace` test
 commands above.
 
 The live matrix is slow (~30s) and costs cents per run. Use it as a
@@ -150,15 +160,19 @@ binary directly, or `cargo --manifest-path` from outside the repo,
 skips the config file and therefore the sandbox. Against a live config,
 run the installed binary, not `cargo run`.
 
+`crates/routectl-cli/tests/deadline_retry_class.rs` (attempt deadlines are the `timeout` class, transport failures `network-error`) needs only loopback: it dials ports it owns.
+
 ## Explicit runs (never in the default gate)
 
 Every `#[ignore]`d test in the workspace is listed here, plus the
 router live smoke (a `test = false` target rather than an ignored test),
-with the one command that runs it by exact name. None is wired into CI:
-the live rows spend money and the measurement rows need a quiet, stable
-machine.
+with the one command that runs it by exact name. None is wired into CI
+or the pre-push gate: the live rows spend money, the measurement rows need
+a quiet, stable machine, and the private-corpus rows read captures that
+exist only on your machine.
 Never run a broad `--ignored` / `--include-ignored` sweep -- it would
-mix live calls and multi-minute benchmarks into one run.
+mix live calls, multi-minute benchmarks and private-corpus reads into one
+run.
 
 | Test | What it costs | Command | When to run it |
 |---|---|---|---|
@@ -169,7 +183,47 @@ mix live calls and multi-minute benchmarks into one run.
 | `a_real_ledger_copy_answers_every_window_inside_two_seconds` | File-copies the ledger named by `ROUTECTL_BENCH_LEDGER_SNAPSHOT` into `TMPDIR` (the source is never opened by SQLite), migrates the copy to the current schema (the index build is timed and printed), then runs the same matrix against a 2 s ceiling. About 1 min plus the copy for a 1.4 GB ledger; the copy is removed on exit. Prints a skip line and passes when the variable is unset. Point it at a COPY you made of a ledger, never the live `usage.db` | `(ulimit -v 16000000; TMPDIR=/var/tmp ROUTECTL_BENCH_LEDGER_SNAPSHOT=/path/to/ledger-copy.db cargo test -p routectl-cli --release --lib -- --ignored --exact handlers::status::usage::read_budget_bench_tests::a_real_ledger_copy_answers_every_window_inside_two_seconds --nocapture)` | With the 5M run, and before a release that adds a ledger migration |
 | `exact_timing_percentiles_on_five_million_rows` | Seeds the same 5M-row live-mix ledger (8.5 GB under `TMPDIR`, removed on exit), then times every `/status/query` cell cold and warm with the six `ttft_*` / `latency_*` percentile fields checked on every group, total and bucket (present, ordered, at or under the max), prints the peak resident memory of an all-time read and a last-7-days provider table beside the `routectl usage` TTFT p50. Fails when a cell reaches the query budget. About 15 min; Linux only, same `TMPDIR` and `ulimit -v` rules as above | `(ulimit -v 16000000; TMPDIR=/var/tmp cargo test -p routectl-cli --release --lib -- --ignored --exact handlers::status::usage::read_budget_bench_tests::exact_timing_percentiles_on_five_million_rows --nocapture)` | After changing the timing read, its slice merge or the `requests` indexes |
 | `exact_timing_percentiles_on_a_real_ledger_copy` | The percentile matrix, peak memory and provider table above, on a file copy of the ledger named by `ROUTECTL_BENCH_LEDGER_SNAPSHOT` (the copy is made writable and migrated; the source is never opened by SQLite), against the 2 s ceiling. Prints a skip line and passes when the variable is unset. Point it at a COPY you made of a ledger, never the live `usage.db` | `(ulimit -v 16000000; TMPDIR=/var/tmp ROUTECTL_BENCH_LEDGER_SNAPSHOT=/path/to/ledger-copy.db cargo test -p routectl-cli --release --lib -- --ignored --exact handlers::status::usage::read_budget_bench_tests::exact_timing_percentiles_on_a_real_ledger_copy --nocapture)` | With the 5M percentile run |
-| `a_million_row_ledger_answers_inside_the_served_budget` | Seeds a 1M-row usage ledger (60k rows in the last 6 h) in 10k-row transactions: about 10 s of disk I/O in release. Times the query alone on a fresh read-only connection (OS cache warm from the seeding): 134-140 ms over three runs (release, `CARGO_BUILD_JOBS=4`) against the 250 ms served budget. That deadline bounds the served doctor's cache-ignore open and query alone (its own share of the `/status` reserve); the doctor's other ledger panels carry no deadline. This number is the query on a warm cache, not the open | `cargo test -p routectl-usage --release --lib -- --ignored --exact query::cache_ignore::tests::a_million_row_ledger_answers_inside_the_served_budget --nocapture` | After changing the cache-ignore query, its row filter, or the `requests` indexes |
+| `a_history_message_on_ninety_days_of_readings` | Seeds 414,720 `account_readings` rows (8 accounts, 2 windows, 90 days) under `TMPDIR`, removed on exit, then prints how long the usage writer takes for a reading that starts a 5-minute slot, one that raises it and one that changes nothing. Under a minute in release. Set `TMPDIR` to real storage | `TMPDIR=/var/tmp cargo test -p routectl-usage --release --lib -- --ignored --exact account_reading::bench_tests::a_history_message_on_ninety_days_of_readings --nocapture` | After changing the reading history's stored-row rule or its lookup |
+| `the_request_paths_share_of_the_history` | A few seconds, no disk or network. Prints the time one accepted reading adds to a request, skipped and sent | `cargo test -p routectl-cli --release --lib -- --ignored --exact server::reading_history::tests::the_request_paths_share_of_the_history --nocapture` | After changing the reading history recorder |
+| `every_row_stays_within_its_token_calls_in_real_time` | About 3 min, loopback only. The token-call table of `reload_login_token_calls_tests.rs` in real time with the real file watcher. Its limits are the counts on the held clock, or a little above. A count varies in real time and now and then doubles, so each row runs five times and fails when at least three runs are over, with all five counts printed. That shows a shift of the usual count, not a rare high one. The limits that hold are those of the same rows on a held clock, in the default run | `cargo test -p routectl-cli --lib -- --ignored --exact server::reload::reload_tests::login_token_calls::every_row_stays_within_its_token_calls_in_real_time` | After changing when a stored login is renewed, paused or marked unusable |
+| `every_case_stays_within_its_token_calls_in_real_time` | About 1 min, loopback only. As the row above, for the rows of `reload_login_token_calls_events_tests.rs`: a login that comes due, is renewed by another client or gets a heavy overlap. | `cargo test -p routectl-cli --lib -- --ignored --exact server::reload::reload_tests::login_token_calls::events::every_case_stays_within_its_token_calls_in_real_time` | As the row above |
+| `short_tokens_under_the_background_check_stay_within_their_token_calls` | A few seconds, loopback only. Five simulated minutes of 70 s tokens, a request every 10 s and the background check every minute | `cargo test -p routectl-cli --lib -- --ignored --exact server::reload::reload_tests::login_token_calls::events::short_tokens_under_the_background_check_stay_within_their_token_calls` | After changing when a token counts as due, or the background check |
+| `egress_replay_all` | Private corpus: replays each fixture under your own `captured/` through the matching egress provider's request normalization and compares the body with the captured outgoing request; scope and skips are in REPLAY-FIXTURES.md "Corpus scope". Offline, no provider calls. Ends in one of the outcomes below | `cargo test -p routectl-cli --profile test-release --test replay_egress -- --ignored --exact egress_replay_all --nocapture` | After changing an ingress parser or an egress request build, against captures you hold |
+| `ingress_replay_all` | Private corpus: serves each fixture's captured upstream response from a local mock, renders the result through the Anthropic ingress and compares it with the captured `egress_response`; scope and skips are in REPLAY-FIXTURES.md "Corpus scope". Offline, no provider calls. Ends in one of the outcomes below | `cargo test -p routectl-cli --profile test-release --test replay_ingress -- --ignored --exact ingress_replay_all --nocapture` | After changing an egress response parse or the ingress response render, against captures you hold |
+| `conservation_over_the_private_corpus` | Private corpus: adjudicates each fixture's captured ingress body against its captured outgoing body through the lane class and the exception table, printing one bounded line per lane first (and no PASS / FAIL verdict line of its own: the outcome is the verdict). Re-runs no routectl code; never gateable. Ends in one of the outcomes below | `cargo test -p routectl-cli --profile test-release --test conservation -- --ignored --exact conservation_over_the_private_corpus --nocapture` | After changing the exception table or the lane classes, or to check a fresh capture for unexplained wire loss |
+| `every_private_fixture_transcript_passes_pairing_validation` | Private corpus: runs tool call / tool result pairing validation over each fixture's parsed ingress transcript. Offline. Ends in one of the outcomes below | `cargo test -p routectl-cli --profile test-release --test tool_pairing_ingress -- --ignored --exact every_private_fixture_transcript_passes_pairing_validation --nocapture` | After changing tool-pairing validation or an ingress parser, against captures you hold |
+
+The four private-corpus rows read
+`crates/routectl-cli/tests/fixtures/captured/`, the gitignored live-box
+corpus you capture yourself (see "Adding a replay fixture from a real
+session" below). No normal test, no pre-push leg and no CI job reads it.
+Each of these rows ends in exactly one outcome, so a run that compared
+nothing never reads as a pass:
+
+- `UNAVAILABLE: <test>: ...` (the test fails): the root is absent (the
+  state of every fresh checkout), is not a directory, or cannot be read.
+  The line names the root as `tests/fixtures/captured`, never an
+  absolute path, and the failure class.
+- `UNUSABLE: <test>: <counts>; a run that compares nothing is not a pass`
+  (the test fails): the root opened, but no fixture loaded or none was
+  asserted.
+- `DIFFERENCE: <test>: <counts>` followed by one `  - ` line per failure
+  (the test fails): at least one fixture failed, or for conservation a lane
+  or exception-table rule failed.
+- Pass (the test reads `ok`): at least one fixture was asserted and
+  nothing failed. It prints one line,
+  `PASS: <test>: loaded=N unloadable=N asserted=N skipped=N failed=0`,
+  which only `--nocapture` shows.
+
+`<counts>` is `loaded=N unloadable=N asserted=N skipped=N failed=N`:
+fixtures loaded, entries that would not load, fixtures compared, fixtures
+skipped with a logged reason, and failure lines. Every line stays bounded
+to fixture labels, divergence paths and kinds, error classes, closed
+protocol tokens and counts, because the corpus is real prompt traffic: a
+captured key, value, model name, header name or kind that no closed list
+covers prints as a placeholder with its length, and a private fixture
+directory prints only as its walk position and length.
+See REPLAY-FIXTURES.md "Failure reporting is value-bounded".
 
 ## Commit gate (one-time setup)
 
@@ -218,9 +272,11 @@ subscriber), a navigation-doc check that fails on a new source file with
 no row in `docs/CODEMAP.md` or this file (pre-existing gaps are listed in
 `scripts/check-nav-index.allowlist`, which only shrinks) and its self-test,
 `cargo fmt --check`, a separate leg that runs rustfmt on `include!`d
-fragments `cargo fmt` never opens, `cargo clippy`, a lean
-providers-only `cargo check`, `cargo doc` with rustdoc
-lints denied, and the gate-registry self-test. The `commit-msg` stage
+fragments `cargo fmt` never opens, the self-test of the script that
+decides whether the compiling checks run, those checks (`cargo clippy`,
+`cargo clippy` on the live test targets, a lean providers-only
+`cargo check`, and `cargo doc` with rustdoc lints denied; see "When the
+compiling checks run" below), and the gate-registry self-test. The `commit-msg` stage
 applies the same identifier scan to the commit message, plus a
 subject-line length check.
 
@@ -231,9 +287,42 @@ the fast legs with it. It runs at the `pre-push` stage instead, once
 per push rather than once per commit -- the same protection against
 pushing a broken branch, at a fraction of the cost.
 That leg runs the wire-watch self-test
-(`scripts/wire_watch/wire_watch.test.sh`, stdlib python, under a minute)
+(`scripts/wire_watch/wire_watch.test.sh`, stdlib python, two to four minutes)
 first, so a daemon wire-schema bump whose wire-watch weld was not updated
 fails before the workspace build starts rather than in CI after the push.
+Then it lints and tests each reduced-feature lane of CI's `debug lanes` job,
+on the plain debug profile as CI does, and last runs the workspace suite.
+
+### When the compiling checks run
+
+The four checks that compile go through `scripts/commit-compile-checks.sh`,
+which runs them or prints one `not run:` line with the reason. pre-commit
+still shows such a hook as `Passed`, so read the line under it.
+
+| Commit | Compiling checks | Every other commit check |
+|---|---|---|
+| on a branch named `wt-*` (a task branch) | not run | run |
+| only adds or edits `*.md` in the repo root or under `docs/`, on any branch | not run | run |
+| anything else: other branches, code, any other `*.md`, a removed or renamed page | run | run |
+| git gives no clear answer: a detached HEAD, a rebase, an error, or nothing staged on a branch not named `wt-*` | run | run |
+
+The script has no flag or variable of its own. pre-commit's own
+`SKIP=<hook-id>` still skips a hook it names, and pre-commit then shows that
+hook as `Skipped`. `scripts/commit-compile-checks.test.sh` is the script's
+self-test and runs in the commit stage.
+
+What a skipped commit still needs before it lands:
+
+- **Work on a `wt-*` branch** has to be committed to its target branch, for
+  example with `git merge --squash wt-x` and then `git commit`: that commit
+  runs the checks. A fast-forward, a `git merge` without conflicts, a plain
+  `git cherry-pick` and a branch rename do not run the commit-stage checks, so
+  the work would arrive unchecked. The pre-push leg does not make up for it:
+  it runs neither the all-features clippy nor `cargo doc`. If you land work
+  one of those ways, run the four commands from `.pre-commit-config.yaml` by
+  hand first.
+- **A documentation commit** needs the test suite, since tests read these
+  pages. The pre-push leg runs it.
 
 The public-API baseline check is not a hook at any stage. It is
 informational (see [`public-api/POLICY.md`](../public-api/POLICY.md)):
@@ -580,12 +669,18 @@ firing on the stream path too.
 
 ## Adding a replay fixture from a real session
 
-The replay harness (`crates/routectl-cli/tests/replay_egress.rs` +
-`replay_ingress.rs`) drives wire-shape regression tests off captures
-under `crates/routectl-cli/tests/fixtures/captured/`. That directory
-is gitignored: each contributor maintains their own corpus locally,
-relevant to their own development and regression-testing needs. The
-repo ships the harness and the capture script; the corpus is yours.
+The normal test suite reads only the committed driver corpus under
+`crates/routectl-cli/tests/fixtures/driver/` (see "Driver-mode capture"
+below), so it proves the same thing on every checkout. The recipe below
+builds a second, private corpus under
+`crates/routectl-cli/tests/fixtures/captured/`. That directory is
+gitignored: each contributor maintains their own corpus locally, relevant
+to their own development and regression-testing needs. Only the four
+private-corpus diagnostics under "Explicit runs" read it (the replay
+drivers in `crates/routectl-cli/tests/replay_egress.rs` and
+`replay_ingress.rs`, plus the private conservation and tool-pairing
+checks), each run by hand; no normal test, pre-push leg or CI job does.
+The repo ships the harness and the capture script; the corpus is yours.
 
 For the per-fixture directory layout and the `meta.json` schema, see
 [REPLAY-FIXTURES.md](REPLAY-FIXTURES.md). The recipe below walks the
@@ -689,36 +784,30 @@ day-to-day capture flow.
    cannot read prints a warning naming the dropped class rather than
    silently narrowing.
 
-5. **Run the replay tests against the local corpus:**
+5. **Run the private-corpus diagnostics against your corpus.** Each is
+   an ignored test, run one at a time by exact name with the command in
+   its row under "Explicit runs" above:
 
    ```
-   cargo test -p routectl-cli --profile test-release --test replay_egress -- --nocapture
-   cargo test -p routectl-cli --profile test-release --test replay_ingress -- --nocapture
+   cargo test -p routectl-cli --profile test-release --test replay_egress -- --ignored --exact egress_replay_all --nocapture
+   cargo test -p routectl-cli --profile test-release --test replay_ingress -- --ignored --exact ingress_replay_all --nocapture
+   cargo test -p routectl-cli --profile test-release --test conservation -- --ignored --exact conservation_over_the_private_corpus --nocapture
+   cargo test -p routectl-cli --profile test-release --test tool_pairing_ingress -- --ignored --exact every_private_fixture_transcript_passes_pairing_validation --nocapture
    ```
 
-   `--nocapture` surfaces the `[replay_*]` summary plus per-fixture
-   skip reasons on stderr; without it cargo swallows them and you
-   only see the asserted/skipped/failed counts when something blows
-   up.
+   Each run ends in one of the outcomes described under "Explicit
+   runs": `UNAVAILABLE:`, `UNUSABLE:`, `DIFFERENCE:`, or a pass with one
+   `PASS:` count line. `--nocapture` also surfaces the per-fixture skip
+   reasons and, for conservation, the bounded per-lane lines; without it
+   cargo shows only the panic message of a run that did not pass.
 
-   Both of these legs are known-red against a fixture corpus the
-   replay path cannot yet fully reproduce -- see
-   [REPLAY-FIXTURES.md](REPLAY-FIXTURES.md) for the per-class
-   breakdown. They drive real routectl code, so a
-   fixture the replay path cannot yet reproduce (an unresolved model
-   alias, a stale capture predating an invariant) fails rather than
-   skips. The leg that adjudicates the whole corpus today is
-   conservation, which re-runs no routectl code at all:
-
-   ```
-   cargo test -p routectl-cli --profile test-release --test conservation -- --nocapture
-   ```
-
-   It compares each fixture's captured ingress body against its captured
-   outgoing body through the lane class and the exception table, and
-   prints one bounded line per lane plus a `PASS|FAIL|DEGRADED` verdict.
-   Run it with `--nocapture` always: over an empty corpus it passes while
-   proving nothing, and the verdict line is what tells the two apart.
+   The two replay diagnostics drive real routectl code, so a fixture the
+   replay path cannot reproduce (an unresolved model alias, a capture
+   predating an invariant) is a `DIFFERENCE:`, not a skip; see
+   [REPLAY-FIXTURES.md](REPLAY-FIXTURES.md) "Corpus scope" for what each
+   replays and skips. Conservation re-runs no routectl code: it compares
+   each fixture's captured ingress body against its captured outgoing body
+   through the lane class and the exception table.
 
 The replay corpus is per-contributor and ephemeral. Recapture freely
 when routectl's wire output changes. The harness and the capture
@@ -881,7 +970,9 @@ What each run then does, in order:
    a warning, when no committed script has that name).
 
 A cleanup trap runs on every exit path, so an interrupted or failed run
-never leaves a daemon holding its port. Exit codes: 2 usage, 3 unhealthy
+never leaves a daemon holding its port. Exit codes: 1 a file that holds a
+credential could not be removed after a run that would have exited 0, or a step
+without a code of its own failed (stderr says which), 2 usage, 3 unhealthy
 daemon, 4 driver failure, 5 rig refusal, 6 no free port, 7 the rig ran
 clean but landed no fixture, 8 (front-proxy only) the daemon is healthy
 but its MITM listener never became ready, 9 the daemon was still alive
@@ -929,8 +1020,25 @@ runner itself).
 | `usage.json` | same, once settled (below) | `GET /status/usage?window=all` body, byte for byte |
 | `fidelity.log` | after the daemon stops, before workspace removal | every `envelope field verdict snapshot` INFO line in the trace, ANSI-stripped, one per line (the `rc_parser_unlocalized_total`, `rc_field_named_no_row_total`, and `rc_field_verdict_rows` fields live only here, not in the health JSON) |
 | `ingress_kinds.txt` | same | the distinct traced ingress dialect tokens (`anthropic`, `openai`, `openai-responses`), sorted, one per line |
-| `upstream_errors.jsonl` | same | one JSON object per `upstream error body` line: `{"excerpt": str, "provider_kind": str, "status": int}`, excerpt capped at 512 bytes and cut after every vendor request id (`req_` plus 16 or more letters and digits, as a whole token) in the body is rewritten to `req_REDACTED`, so an Anthropic-format rejection keeps its reason text; the credential checks are made on the body as traced, never only on its rewrite: when the ORIGINAL body contains the value (16+ chars, matched in its raw form only: an echo the upstream percent- or JSON-escaped is not matched) of any `ROUTECTL_DRIVER_*_API_KEY`, `*_TOKEN` or `*_ACCOUNT_ID` the run holds, `scripts/scrub-fixture.sh --check` flags the original body for any class but `upstream-request-id` or flags the rewritten body at all (a key or token echoed into its text), or the check cannot give a verdict, the excerpt is the fixed `[omitted: credential-shaped content]` instead |
-| `client_result.json` | last, from the cleanup trap | see below |
+| `upstream_errors.jsonl` | same | one JSON object per `upstream error body` line: `{"excerpt": str, "provider_kind": str, "status": int}`, excerpt capped at 512 bytes and cut after every vendor request id (`req_` plus 16 or more letters and digits, as a whole token) in the body is rewritten to `req_REDACTED`, so an Anthropic-format rejection keeps its reason text; the credential checks are made on the body as traced, never only on its rewrite: when the ORIGINAL body contains the value (16+ chars, looked for as is and with the percent and JSON escapes of the body undone, all or part of them; another encoding, such as base64, is not matched) of any `ROUTECTL_DRIVER_*_API_KEY`, `*_TOKEN` or `*_ACCOUNT_ID` the run holds, `scripts/scrub-fixture.sh --check` flags the original body for any class but `upstream-request-id` or flags the rewritten body at all (a key or token echoed into its text), or the check cannot give a verdict, the excerpt is the fixed `[omitted: credential-shaped content]` instead |
+| `client_result.json` | from the cleanup trap, after the files above | see below |
+| `stopped_trace.log` | last, and only when a signal stopped the run | the end of the daemon's trace, at most 16 MiB from a line start, mode 0600 (below) |
+
+A signal (a caller's time limit, `--max-seconds`, Ctrl-C) ends the driven client
+first, with every process group still descended from it: SIGTERM, 2 s, SIGKILL. A
+process that detached itself is not found; in a cell the container's end ends it.
+The runner waits for the client in the background, because bash holds a trap back
+until a foreground command ends. The snapshots are then taken as on any run, with
+shorter caps, so a stopped run leaves the same files, and its `usage.json` counts
+when the daemon settles in time. `stopped_trace.log` holds the request and reply
+bodies of the run's prompts. The daemon redacts credentials in its trace, and the
+writer (`scripts/drivers/lib/kept_trace.py`) checks it: when the text holds a key
+or token the run holds, the file is one line that says the trace was dropped.
+Five spellings are searched for: the value as is, JSON-escaped with `/` plain or
+as `\/`, and percent-escaped (`/` included) with upper or lower case hex digits.
+Any other form is not, such as base64, another choice of escaped characters, or a
+value a log line cut short. An account id is masked instead. A run that ends by
+itself keeps no trace.
 
 Each snapshot fetch is bounded (10 s, 8 MiB) and lands through a temp file,
 so a snapshot is either the whole 200 body or absent. Serving
@@ -978,6 +1086,9 @@ lower one.
   "expected_ingress": "anthropic",
   "lane": "anthropic-api",
   "missing": {},
+  "refused_replies": [
+    {"count": 2, "reason": "choices[0].index: expected u32, found string"}
+  ],
   "rig_rc": 0,
   "rig_skipped": "",
   "schema": "routectl-cell-evidence/1",
@@ -990,7 +1101,9 @@ lower one.
   any other value as an unknown layout (cell incomplete), never as empty.
 - `driver_rc` / `rig_rc` -- the driver command's and the capture rig's own
   exit codes; `null` when that step never ran (a driver failure has
-  `rig_rc: null`). `exit` is this runner's exit code.
+  `rig_rc: null`). `exit` is this runner's exit code as it stood before the
+  credential files were removed: when that fails on a run with `exit` 0, the
+  runner itself exits 1.
 - `rig_skipped` -- empty, or why the capture rig did not run on a run whose
   trace shows only the expected dialect:
   `pattern-not-applicable:<pattern>/<dialect>/<driver>`, for a case whose
@@ -1009,6 +1122,15 @@ lower one.
   a trace file's is `trace unreadable: <error class>`, or
   `daemon still running` on an exit 9 run, whose trace is never read. `{}` means every file
   is present.
+- `refused_replies` -- why routectl refused a provider's reply, each reason with
+  how many replies, most frequent first: the daemon's own words (the path of the
+  member at fault and what is wrong with it), never a value of the reply. Read
+  by `scripts/drivers/lib/refused_replies.py` from the router's `fallback to next`
+  and `chain exhausted` lines and from the handler's lines for a failure the
+  router did not log, so a refusal logged twice counts once. At most 16 rows of
+  256 bytes; a last row with a `null` reason counts the rest. A reason takes the
+  same credential checks as an error excerpt. `null` when the trace was not
+  read; a reader treats an absent key the same way, as not known.
 - `truncated` -- names of trace files that hit their cap (1 MiB of
   fidelity lines, 1000 error rows, 16 ingress tokens) and so are not the
   whole trace's record.
@@ -1043,7 +1165,7 @@ checked):
 
 | Cell | Lane | Plant | Expected finding |
 |---|---|---|---|
-| `request-leg-plant` | `responses->openai-responses` | the Responses request sends `input` as a bare string | `request` leg, `/input` (`changed`) |
+| `request-leg-plant` | `responses->openai-responses` | the Responses request sends `input` as an empty string, which goes out as an empty list | `request` leg, `/input` (`changed`) |
 | `clean-control` | `chat->openai-compat` | none (plain completion) | `loss_findings: []`, nonzero `checks` |
 
 The plant is a known undeclared loss (`KNOWN_UNDECLARED` in
@@ -1377,9 +1499,16 @@ client sends, not the provider dialect the request is translated into.
 `baseline`, `thinking`, and `cache-breakpoints` read the ingress structural
 summary line from `structural.txt`; `tool-use-multiturn`, `large-context`,
 `mcp-tools`, `effort` and `model-switch` read `ingress_request.json` (a
-resent tool-call / result pair, a body floor, an offered tool name in the
-server-namespaced `mcp__<server>__<tool>` shape, an effort level, and a
+resent tool-call / result pair, a body floor, a finished call to the
+drivers' own MCP server, an effort level, and a
 `switch-target` model request that carries an earlier assistant turn).
+`mcp-tools` needs one of the server's tools offered, a call to one, and that
+call's result, matched by the call's id; being offered is not enough, and a
+tool search or another tool's call does not count. It accepts the tools as
+`mcp__fixture__add` / `mcp__fixture__echo` in any dialect's tool list, or as
+`add` / `echo` inside an `mcp__fixture` namespace, which codex puts in the
+top-level list or in an `additional_tools` input item; codex's call names
+`add` and carries the namespace beside it.
 `effort` also reads `meta.json`: the level the body must carry is the
 `knobs.effort` of the case its `case_id` names, and a fixture with no
 `case_id`, or a case whose `effort` is null, is refused. The body's level
@@ -1452,7 +1581,10 @@ a harness this box cannot drive has NO file, because a dead branch still
 reads as coverage and a harness whose name cannot be committed could not be
 driven at all if the enumeration lived in tracked content. Shared behavior
 (reading the case, seeding the throwaway cwd, the daemon precondition, the
-client-version read) lives in `scripts/drivers/lib/common.sh`.
+client-version read) lives in `scripts/drivers/lib/common.sh`, and the MCP
+server of an `mcp-tools` case, with the checks that it was used and is
+gone, in `scripts/drivers/lib/mcp.sh` (see
+[scripts/drivers/README.md](../scripts/drivers/README.md) "The MCP server").
 
 | Driver | Client | Selected by |
 |---|---|---|
@@ -1677,8 +1809,9 @@ Two flags bound a cell:
 
 - `--max-seconds <n>` -- wall-clock bound on the whole cell, a positive
   integer, default 3600. The container's PID 1 is
-  `timeout --kill-after=120s <n>` around the runner: SIGTERM at `<n>`
-  seconds, SIGKILL 120 seconds later. The wrapper exits 124 when the bound
+  `timeout --foreground --kill-after=120s <n>` around the runner: SIGTERM at
+  `<n>` seconds, to the runner alone so that its daemon stays up for the
+  snapshots, SIGKILL 120 seconds later. The wrapper exits 124 when the bound
   fired and the runner stopped within the grace, 137 when the kill-after
   fired. Being PID 1, the bound holds even if whatever launched the wrapper
   has died; a caller with its own timeout sets this above it.
@@ -1757,27 +1890,29 @@ that expiry and an EMPTY refresh token. The driven client runs on a separate,
 empty config root, so the file is not in its own config tree. It is never
 logged or put on an argument vector, and it is removed with the run workspace
 when the run exits (even under `--keep`). That removal is an exit trap, which
-SIGKILL skips: in the capture cell the file still dies with the container
-(its /tmp is a tmpfs and the container runs with `--rm`), but a
-`capture_driver.sh` run directly on a host that is SIGKILLed leaves it in the
-0700 mktemp workspace. The refresh token never enters the container, so
+SIGKILL skips: in the capture cell's default workspace the file still dies
+with the container (its /tmp is a tmpfs and the container runs with `--rm`),
+but a SIGKILLed run whose `--work` is under `/scratch`, or one of
+`capture_driver.sh` directly on a host, leaves it in the 0700 run workspace
+until someone deletes it. The refresh token never enters the container, so
 nothing a cell runs can rotate the seat's grant or sign it out. The token and
 its expiry are taken from one read of the seat record.
 
 The wrapper refuses the cell (exit 20, by name) when the expiry is missing or
 not a unix time. It refuses it with exit 21 when the token expires before the
 cell's whole possible life is over: a 60 s start margin, the wall-clock bound
-(`--max-seconds`), the 120 s kill-after grace, and the 300 seconds before
-expiry in which routectl refreshes a managed login. No refresh can fall due
+(`--max-seconds`), the 120 s kill-after grace, and the last 300 seconds
+before expiry, the earliest routectl refreshes a managed login. No refresh can fall due
 inside a cell. Renew the seat on the host and rerun. The wire-watch rig reads
 the same expiry before its first cell: it shortens its deadline so every seat
 cell it admits can finish inside the token's life, refuses the whole run
 (exit 6) when the token cannot cover one cell, and records a cell that still
 hits exit 21 as `CAP_REACHED(seat-expiry)`, which leaves the run INCOMPLETE.
-The runner itself refuses (exit 2) a seat lane started without either value. An upstream 401 inside a cell still makes
-routectl attempt one refresh; with an empty refresh token the token endpoint
-refuses it, it cannot touch the seat, and the request fails as an auth
-failure.
+The runner itself refuses (exit 2) a seat lane started without either value. An upstream 401
+inside a cell that names the credential invalid sets the seat aside with no
+refresh attempt, because the refresh token is empty. Any other 401 still makes
+routectl attempt one refresh; the token endpoint refuses it, it cannot touch
+the seat, and the request fails as an auth failure.
 
 **Residual credential exposure in a cell.** The runner strips every
 upstream credential from the driven client's own environment, so no
@@ -1874,7 +2009,7 @@ provider:
 - `--user` carries the host uid/gid, so the fixture lands owned by you. A
   root-owned fixture could not be promoted or scrubbed without sudo.
 
-**The wrapper's exit code is the runner's, verbatim.** 0 and 2 through 9
+**The wrapper's exit code is the runner's, verbatim.** 0 through 9
 mean exactly what they mean on the host path, so a caller reads one contract
 either way. The wrapper's own refusals occupy a disjoint range, one code
 each, and every one of them fires before docker is consulted at all -- so a
@@ -1952,6 +2087,9 @@ handles a raw upstream body.
    line, the only per-attempt record of the lifted error type; without it
    the fixture carries no `lifted_type`.
 
+   Leave `ROUTECTL_LOG_REDACT_PROMPTS` unset: with it on, the line holds
+   the length of the provider's message in place of the text.
+
    Use a scratch `XDG_CONFIG_HOME` for a one-off capture daemon.
 
 2. Send the request that draws the rejection and note its request id
@@ -1975,9 +2113,10 @@ write: what was captured, on what, when, and its evidence tier; no
 request ids, hostnames or account identifiers.
 
 The script refuses, writing nothing, on an unknown dialect, no matching
-line, two differing lines for the id, a body carrying a cap or elision
-marker (`[truncated at`, `(json body, N bytes, not excerpted)`, an HTML
-page marker), a `scrub-fixture.sh --check` finding on the staged file, or
+line, two differing lines for the id, a body carrying a cap, elision or
+redaction marker (`[truncated at`, `(json body, N bytes, not excerpted)`, an
+HTML page marker, a value that is `<redacted len=N>` or
+`{"redacted": true}`), a `scrub-fixture.sh --check` finding on the staged file, or
 an existing fixture without `--force`. Exit codes: 0 written, 1 refused,
 2 usage or a missing prerequisite. `scripts/capture-rejection.test.sh`
 is its self-test (CI runs it).

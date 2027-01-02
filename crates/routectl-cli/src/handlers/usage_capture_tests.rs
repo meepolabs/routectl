@@ -21,6 +21,7 @@ use routectl_core::{
     ChatChunk, ChatResponse, Choice, ChunkChoice, ChunkDelta, EvidenceSource, FailurePhase,
     Message, MessageContent, Role, Usage, UsageDelta,
 };
+use routectl_usage::test_support::start_writer;
 use routectl_usage::{CHANNEL_CAPACITY, UsageHandle, UsageWriter};
 
 use crate::server::test_support::drain_usage_writer_strict;
@@ -34,7 +35,7 @@ use crate::server::test_support::drain_usage_writer_strict;
 fn dummy_handle() -> (UsageHandle, UsageWriter, std::path::PathBuf) {
     let dir = crate::test_usage_dir::usage_dir();
     let db_path = dir.join("usage.db");
-    let (handle, writer) = UsageWriter::start(db_path, CHANNEL_CAPACITY, 0);
+    let (handle, writer) = start_writer(db_path, CHANNEL_CAPACITY, 0);
     (handle, writer, dir)
 }
 
@@ -291,7 +292,7 @@ fn capture_over_a_readable_db() -> (
 ) {
     let dir = tempfile::tempdir().expect("usage tempdir");
     let db_path = dir.path().join("usage.db");
-    let (handle, writer) = UsageWriter::start(db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (handle, writer) = start_writer(db_path.clone(), CHANNEL_CAPACITY, 0);
     let req = routectl_core::ChatRequest {
         model: "m".to_string(),
         messages: vec![Message {
@@ -337,7 +338,7 @@ fn persisted_evidence_pair(path: &std::path::Path) -> (Option<i64>, Option<i64>)
 
 /// Spin until the writer has persisted `want` rows or a deadline passes.
 fn wait_persisted(handle: &UsageHandle, want: u64) -> bool {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + routectl_usage::test_support::WRITER_HANG_LIMIT;
     while handle.counters().persisted() < want {
         if std::time::Instant::now() > deadline {
             return false;
@@ -574,29 +575,26 @@ async fn finalize_then_drop_still_one_row() {
 }
 
 #[test]
-fn thrash_fires_only_for_auto_emitted_create_without_read() {
-    // Thrash: routectl auto-emitted, a cache entry was created, no read.
-    assert!(is_cache_thrash(Some("auto_emitted"), 300, 0));
+fn thrash_fires_only_for_an_auto_emitted_write_with_a_stated_zero_read() {
+    // Arrange: (case, strategy, cache write, reported cache read, thrash).
+    let auto = Some("auto_emitted");
+    let rows = [
+        ("written, stated zero read", auto, 300, Some(0), true),
+        ("written, no read reported", auto, 300, None, false),
+        ("written and read", auto, 300, Some(600), false),
+        ("nothing written, zero read", auto, 0, Some(0), false),
+        ("nothing written, no read reported", auto, 0, None, false),
+        ("read of an earlier entry", auto, 0, Some(600), false),
+        ("never dispatched", None, 300, Some(0), false),
+    ];
 
-    // Healthy: created AND read -> the cache is working, not thrash.
-    assert!(!is_cache_thrash(Some("auto_emitted"), 300, 600));
+    for (name, strategy, cache_creation, cache_read, want) in rows {
+        // Act
+        let thrash = is_cache_thrash(strategy, cache_creation, cache_read);
 
-    // Auto-emitted but nothing created -> not thrash.
-    assert!(!is_cache_thrash(Some("auto_emitted"), 0, 0));
-
-    // Read-only hit on a pre-existing entry (no new creation this request)
-    // -> not thrash; the cache is being used.
-    assert!(!is_cache_thrash(Some("auto_emitted"), 0, 600));
-
-    // Caller-supplied breakpoint -> routectl did not decide; never thrash.
-    assert!(!is_cache_thrash(Some("caller_supplied"), 300, 0));
-
-    // Skipped strategies -> never thrash.
-    assert!(!is_cache_thrash(Some("auto_skipped:no_capability"), 300, 0));
-    assert!(!is_cache_thrash(Some("volatile_vetoed"), 300, 0));
-
-    // No strategy recorded (request never dispatched) -> never thrash.
-    assert!(!is_cache_thrash(None, 300, 0));
+        // Assert
+        assert_eq!(thrash, want, "{name}");
+    }
 }
 
 #[test]
@@ -613,7 +611,7 @@ fn thrash_never_fires_for_any_decision_but_auto_emitted() {
     let flagged: Vec<&str> = others
         .iter()
         .copied()
-        .filter(|token| is_cache_thrash(Some(token), 300, 0))
+        .filter(|token| is_cache_thrash(Some(token), 300, Some(0)))
         .collect();
 
     // Assert
@@ -652,7 +650,7 @@ fn cache_hit_pct_zero_prompt_guards_divide() {
 //
 // `DispatchMeta` is `#[non_exhaustive]`, so it cannot be struct-literal
 // constructed from outside `routectl-router` -- only the router builds one
-// (see `ingress_handle_tests.rs`'s `k_recording_router_and_meta`, the same
+// (see `ingress_handle_tests.rs`'s `recording_router_and_meta`, the same
 // pattern reused here). `any_dispatch_meta` gets a REAL router-built meta
 // from a one-entry chain over an unreachable upstream: `mark_target` runs
 // BEFORE the upstream is ever touched, so the dispatch fails but the meta
@@ -810,7 +808,7 @@ async fn observe_meta_leaves_seat_null_when_no_seat_was_served() {
 // closes).
 
 fn wait_capability_persisted(handle: &UsageHandle, want: u64) -> bool {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + routectl_usage::test_support::WRITER_HANG_LIMIT;
     while handle.counters().capability_events_persisted() < want {
         if std::time::Instant::now() > deadline {
             return false;
@@ -838,6 +836,8 @@ fn learn_event(
         phase: FailurePhase::F1,
         source: EvidenceSource::Live,
         value: None,
+        evidence_class: None,
+        settled_at: None,
     }
 }
 
@@ -883,8 +883,7 @@ async fn drain_and_open(
 ) -> (rusqlite::Connection, tempfile::TempDir) {
     let dir = tempfile::tempdir().expect("usage tempdir");
     let db_path = dir.path().join("usage.db");
-    let (handle, writer) =
-        routectl_usage::UsageWriter::start(db_path.clone(), routectl_usage::CHANNEL_CAPACITY, 0);
+    let (handle, writer) = start_writer(db_path.clone(), routectl_usage::CHANNEL_CAPACITY, 0);
     let draft = build_usage_draft(
         "anthropic",
         &minimal_request(),
@@ -976,6 +975,8 @@ fn replay_learn_event() -> routectl_router::router::CapabilityLearnEvent {
         phase: FailurePhase::F1,
         source: EvidenceSource::Live,
         value: None,
+        evidence_class: None,
+        settled_at: None,
     }
 }
 
@@ -1195,8 +1196,7 @@ async fn the_free_drain_persists_rows_for_a_surface_that_records_no_usage_row() 
     // Act -- the free function, with NO capture and no draft in sight.
     let dir = tempfile::tempdir().expect("usage tempdir");
     let db_path = dir.path().join("usage.db");
-    let (handle, writer) =
-        routectl_usage::UsageWriter::start(db_path.clone(), routectl_usage::CHANNEL_CAPACITY, 0);
+    let (handle, writer) = start_writer(db_path.clone(), routectl_usage::CHANNEL_CAPACITY, 0);
     drain_capability_events(&handle, &meta, 3, 7);
     assert!(
         wait_capability_persisted(&handle, 1),
@@ -1264,7 +1264,7 @@ fn minimal_request() -> routectl_core::ChatRequest {
 // `build_usage_draft` no longer takes a separately-derived `session_id`
 // parameter; it reads `req.routectl_internal.inbound_session_key` --
 // the SAME canonical value the Anthropic ingress resolves (header THEN
-// `metadata.session_id` fallback) and the K-estimator keys on. These
+// `metadata.session_id` fallback) and live calibration groups by. These
 // tests drive the real ingress parse so the request carries a genuine
 // `inbound_session_key`, then assert the draft's `session_id` column
 // matches it exactly.
@@ -2479,7 +2479,7 @@ async fn a_real_dispatch_persists_the_strategy_tokens_and_epoch_code_it_produced
     // Arrange
     let dir = tempfile::tempdir().expect("usage tempdir");
     let db_path = dir.path().join("usage.db");
-    let (handle, writer) = UsageWriter::start(db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (handle, writer) = start_writer(db_path.clone(), CHANNEL_CAPACITY, 0);
 
     let router = capable_anthropic_router();
     let first = session_req(&["a", "b", "c"]);
@@ -2577,8 +2577,7 @@ fn observe_quota_maps_non_empty_extras_into_json_object() {
 async fn drain_and_count(meta: &routectl_router::DispatchMeta) -> i64 {
     let dir = tempfile::tempdir().expect("usage tempdir");
     let db_path = dir.path().join("usage.db");
-    let (handle, writer) =
-        routectl_usage::UsageWriter::start(db_path.clone(), routectl_usage::CHANNEL_CAPACITY, 0);
+    let (handle, writer) = start_writer(db_path.clone(), routectl_usage::CHANNEL_CAPACITY, 0);
     let draft = build_usage_draft(
         "anthropic",
         &minimal_request(),

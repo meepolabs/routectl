@@ -4,7 +4,8 @@
 
 use routectl_core::wire_check::{DeclaredEdit, EditKind, EditSite, Leg, WireTap};
 use routectl_core::{
-    ChatReasoningKey, ChatRequest, Message, MessageContent, RequestObservation, Role,
+    ChatReasoningKey, ChatRequest, Message, MessageContent, RequestObservation, RequestProvenance,
+    Role,
 };
 use serde_json::{Value, json};
 
@@ -487,4 +488,321 @@ fn reasoning_edits_name_the_client_index_behind_a_lowered_system() {
             rename("/messages/3/reasoning_details", EditKind::Add),
         ]
     );
+}
+
+const STRIPPED_KEYS: [&str; 3] = ["reasoning_content", "reasoning_details", "reasoning"];
+
+/// A conversation of a client of `provenance` whose assistant turn holds
+/// `details` beside its text.
+fn detailed(provenance: RequestProvenance, details: &Value) -> ChatRequest {
+    let mut req = ChatRequest {
+        model: "m".into(),
+        messages: vec![
+            turn(Role::User, "a"),
+            Message {
+                reasoning_details: serde_json::from_value(details.clone()).expect("details"),
+                ..turn(Role::Assistant, "b")
+            },
+            turn(Role::User, "c"),
+        ]
+        .into(),
+        ..Default::default()
+    };
+    req.routectl_internal.provenance = provenance;
+    req
+}
+
+/// On the default dialect a typed client's turn loses reasoning only when all
+/// of it is plain unsigned text; one entry of another kind keeps the turn as
+/// it was. The loss is counted once and declared.
+#[test]
+fn the_default_dialect_keeps_back_only_plain_unsigned_reasoning() {
+    let plain =
+        json!({"type": "reasoning.text", "id": "r", "format": "f", "index": 0, "text": "T"});
+    let with = |key: &str, value: Value| {
+        let mut entry = plain.clone();
+        entry[key] = value;
+        entry
+    };
+    let signed = with("signature", json!("sig"));
+    let rows = [
+        ("plain", json!([plain]), true),
+        ("two plain", json!([plain, plain]), true),
+        (
+            "null signature",
+            json!([with("signature", Value::Null)]),
+            true,
+        ),
+        (
+            "empty signature",
+            json!([with("signature", json!(""))]),
+            true,
+        ),
+        ("signed", json!([signed]), false),
+        ("signed beside plain", json!([plain, signed]), false),
+        (
+            "encrypted",
+            json!([{"type": "reasoning.encrypted", "data": "x"}]),
+            false,
+        ),
+        (
+            "summary",
+            json!([{"type": "reasoning.summary", "text": "T"}]),
+            false,
+        ),
+        (
+            "unknown kind",
+            json!([{"type": "reasoning.new", "text": "T"}]),
+            false,
+        ),
+        ("unknown member", json!([with("proof", json!("p"))]), false),
+    ];
+    for provenance in [
+        RequestProvenance::AnthropicIngress,
+        RequestProvenance::ResponsesIngress,
+    ] {
+        for (row, details, kept_back) in &rows {
+            // Arrange
+            let req = detailed(provenance, details);
+            let before = strip_count();
+
+            // Act
+            let (body, edits) = run(&req, ReasoningDialect::OpenAi, HistoryReasoning::Auto);
+            let counted = strip_count() - before;
+            let (preserved, _) = run(&req, ReasoningDialect::OpenAi, HistoryReasoning::Preserve);
+
+            // Assert
+            let name = format!("{provenance:?} {row}");
+            let sent = json!({"reasoning_details": preserved["messages"][1]["reasoning_details"]});
+            assert_eq!(
+                sent["reasoning_details"].as_array().map(Vec::len),
+                details.as_array().map(Vec::len),
+                "{name}"
+            );
+            let members = reasoning_members(&body, 1);
+            assert_eq!(body["messages"][1]["content"], "b", "{name}");
+            if *kept_back {
+                assert!(members.is_empty(), "{name}: {members:?}");
+                assert_eq!(counted, 1, "{name}");
+                let declared = STRIPPED_KEYS.map(|key| {
+                    let path = format!("/messages/1/{key}");
+                    (EditSite::HistoryReasoningStrip, path, EditKind::Remove)
+                });
+                assert_eq!(reasoning_edits(&edits), declared, "{name}");
+            } else {
+                assert_eq!(body, preserved, "{name}");
+                assert_eq!(counted, 0, "{name}");
+                assert!(reasoning_edits(&edits).is_empty(), "{name}: {edits:?}");
+            }
+        }
+    }
+}
+
+/// No other caller and no other dialect loses that reasoning under `auto`:
+/// each sends what it sends under `preserve`, or strips it all as before.
+#[test]
+fn plain_reasoning_is_kept_back_on_the_default_dialect_for_typed_clients_alone() {
+    use RequestProvenance::{AnthropicIngress, Library, OpenaiIngress, ResponsesIngress};
+    let details = json!([{"type": "reasoning.text", "index": 0, "text": "T"}]);
+    let rows = [
+        (ReasoningDialect::OpenAi, Library),
+        (ReasoningDialect::OpenAi, OpenaiIngress),
+        (ReasoningDialect::Passthrough, AnthropicIngress),
+        (ReasoningDialect::RawThinkTag, AnthropicIngress),
+        (ReasoningDialect::OpenRouter, ResponsesIngress),
+    ];
+    for (dialect, provenance) in rows {
+        // Act
+        let req = detailed(provenance, &details);
+        let (body, _) = run(&req, dialect, HistoryReasoning::Auto);
+
+        // Assert
+        let sent = reasoning_members(&body, 1);
+        assert_eq!(
+            sent,
+            [("reasoning_details".to_owned(), details.clone())],
+            "{dialect:?} {provenance:?}"
+        );
+    }
+}
+
+/// A plain reasoning entry as a Responses client's history holds it.
+fn entry(text: &str) -> routectl_core::ReasoningDetail {
+    routectl_core::ReasoningDetail {
+        kind: routectl_core::ReasoningDetailKind::Text,
+        id: None,
+        format: Some("openai-responses-v1".into()),
+        index: None,
+        payload: json!({"text": text}),
+    }
+}
+
+/// An assistant turn that holds nothing but `texts` as reasoning.
+fn reasoned(texts: &[&str]) -> Message {
+    Message {
+        content: MessageContent::Null,
+        reasoning_details: texts.iter().map(|text| entry(text)).collect(),
+        ..turn(Role::Assistant, "")
+    }
+}
+
+/// Each message sent, as its role, its content and its reasoning.
+fn outline(body: &Value) -> Vec<Value> {
+    let messages = body["messages"].as_array().expect("messages");
+    messages
+        .iter()
+        .map(|m| json!([m["role"], m["content"], m["reasoning_content"]]))
+        .collect()
+}
+
+/// Reasoning a Responses client sends back as a turn of its own joins the
+/// assistant turn right after it, when that one has none; any other turn goes
+/// out as it stands, and so does the history of every other client.
+#[test]
+fn preserve_joins_a_reasoning_turn_onto_the_answer_after_it() {
+    let user = || turn(Role::User, "q");
+    let answer = || turn(Role::Assistant, "a");
+    let own = |text: &str| Message {
+        reasoning_details: vec![entry(text)],
+        ..answer()
+    };
+    let refused = Message {
+        refusal: Some("no".into()),
+        ..reasoned(&["r"])
+    };
+    let blank = Message {
+        content: MessageContent::Text(String::new()),
+        ..reasoned(&["r"])
+    };
+    let (q, a) = (json!(["user", "q", null]), json!(["assistant", "a", null]));
+    let alone = |text: &str| json!(["assistant", null, text]);
+    let rows = [
+        (
+            "an answer follows",
+            vec![reasoned(&["r1", " r2"]), answer(), user()],
+            vec![json!(["assistant", "a", "r1 r2"]), q.clone()],
+        ),
+        (
+            "several reasoning turns",
+            vec![reasoned(&["one "]), reasoned(&["two"]), answer(), answer()],
+            vec![json!(["assistant", "a", "one two"]), a.clone()],
+        ),
+        (
+            "a user turn follows",
+            vec![reasoned(&["r"]), user(), answer()],
+            vec![alone("r"), q, a.clone()],
+        ),
+        ("the end follows", vec![reasoned(&["r"])], vec![alone("r")]),
+        (
+            "the answer has its own",
+            vec![reasoned(&["r"]), own("mine")],
+            vec![alone("r"), json!(["assistant", "a", "mine"])],
+        ),
+        (
+            "the turn holds a refusal",
+            vec![refused, answer()],
+            vec![alone("r"), a.clone()],
+        ),
+        (
+            "the turn holds blank text",
+            vec![blank, answer()],
+            vec![json!(["assistant", "", "r"]), a.clone()],
+        ),
+    ];
+    for dialect in [ReasoningDialect::DeepSeek, ReasoningDialect::Vllm] {
+        for (name, messages, want) in &rows {
+            for provenance in [
+                RequestProvenance::ResponsesIngress,
+                RequestProvenance::AnthropicIngress,
+            ] {
+                // Arrange
+                let mut req = tool_conversation(None);
+                req.messages = messages.clone().into();
+                req.routectl_internal.provenance = provenance;
+
+                // Act
+                let (body, _) = run(&req, dialect, HistoryReasoning::Preserve);
+
+                // Assert
+                let name = format!("{dialect:?} {provenance:?} {name}");
+                if provenance == RequestProvenance::ResponsesIngress {
+                    assert_eq!(&outline(&body), want, "{name}");
+                } else {
+                    assert_eq!(outline(&body).len(), messages.len(), "{name}");
+                }
+            }
+        }
+    }
+}
+
+/// The joined turn is declared removed at its own index, and the reasoning
+/// added where it went, so neither reads as a change in transit.
+#[test]
+fn a_joined_reasoning_turn_is_declared() {
+    // Arrange
+    let mut req = tool_conversation(None);
+    req.messages = vec![
+        turn(Role::User, "q"),
+        reasoned(&["r"]),
+        turn(Role::Assistant, "a"),
+    ]
+    .into();
+    req.routectl_internal.provenance = RequestProvenance::ResponsesIngress;
+
+    // Act
+    let (_, edits) = run(&req, ReasoningDialect::DeepSeek, HistoryReasoning::Preserve);
+
+    // Assert
+    for want in [
+        (
+            EditSite::DialectFieldStrip,
+            "/messages/1".to_owned(),
+            EditKind::Remove,
+        ),
+        rename("/messages/2/reasoning_content", EditKind::Add),
+    ] {
+        assert!(edits.contains(&want), "{want:?} in {edits:?}");
+    }
+}
+
+/// Stripped of its reasoning, a turn that held nothing else is left out; one
+/// that holds anything else stays.
+#[test]
+fn a_strip_leaves_out_a_turn_that_held_only_reasoning() {
+    let refused = Message {
+        refusal: Some("no".into()),
+        ..reasoned(&["r"])
+    };
+    let called = Message {
+        tool_calls: Some(vec![tool_call()]),
+        ..reasoned(&["r"])
+    };
+    let spoken = Message {
+        content: MessageContent::Text("said".into()),
+        ..reasoned(&["r"])
+    };
+    let rows = [
+        ("reasoning alone", reasoned(&["r"]), 0),
+        ("a refusal too", refused, 1),
+        ("a call too", called, 1),
+        ("text too", spoken, 1),
+    ];
+    for dialect in [ReasoningDialect::DeepSeek, ReasoningDialect::Vllm] {
+        for (name, message, kept) in &rows {
+            // Arrange
+            let mut req = tool_conversation(None);
+            req.messages = vec![message.clone(), turn(Role::User, "q")].into();
+            req.routectl_internal.provenance = RequestProvenance::ResponsesIngress;
+
+            // Act
+            let (body, _) = run(&req, dialect, HistoryReasoning::Auto);
+
+            // Assert
+            assert_eq!(outline(&body).len(), kept + 1, "{dialect:?} {name}: {body}");
+            assert!(
+                !body.to_string().contains("reasoning"),
+                "{dialect:?} {name}"
+            );
+        }
+    }
 }

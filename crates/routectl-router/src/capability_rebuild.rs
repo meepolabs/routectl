@@ -9,34 +9,36 @@
 //!
 //! The ledger lives in a leaf crate this crate does not depend on, so the
 //! read is expressed through the [`CapabilityLedgerReader`] dependency-
-//! inversion seam (mirroring the K estimator's `LedgerReader`): a concrete
-//! reader bridging the usage crate to the router-side row type is injected
-//! from the binary that owns both clocks and both crates. That bridge owns
-//! the wall-clock-to-`Instant` map, the row cap, and writing the boot
-//! tombstone; this module owns replay only.
+//! inversion seam: a concrete reader bridging the usage crate to the
+//! router-side row type is injected from the binary that owns both clocks and
+//! both crates. That bridge owns the wall-clock-to-`Instant` map, the row
+//! cap, and writing the boot tombstone; this module owns replay only.
 //!
 //! # Replay boundary
 //!
 //! A tombstone row marks the correctness boundary: only events after it are
 //! replayed. Which events survive is owned by the pure [`should_replay`]
-//! seam so the replay loop stays oblivious. Survivors are replayed
-//! oldest-first; two events sharing an instant tie-break by `rowid`
-//! (insertion order), so the negative-then-cleared ordering is
-//! deterministic.
+//! seam so the replay loop stays oblivious. Survivors are replayed in append
+//! order (ascending `rowid`), so the negative-then-cleared ordering is
+//! deterministic. A row's time sets the deadline it gives, and decides one
+//! transition: a refused re-probe backs a restriction off only when it is later
+//! than the last refusal replayed for it, because its row is appended when its
+//! request ends and a refusal that followed it can be appended first.
 
 use std::collections::{BTreeMap, HashMap};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use routectl_core::capability::{
-    BETA_ACCEPTED, EvidenceSource, FailurePhase, SignalTier, Verdict, is_known_evidence_class,
-    normalize_capability_key,
+    BETA_ACCEPTED, EvidenceSource, FailurePhase, MODEL_ACCESS, RECHECK_REFUSED, SignalTier,
+    Verdict, is_known_evidence_class, normalize_capability_key,
 };
 
 use crate::capability_owner::owner_decision;
 use crate::config::ProviderEntry;
 use crate::field_verdict_value::{ValueSlot, VerdictValue};
 use crate::learned_capability::{
-    LearnedCapabilityRegistry, LearnedRegistryEntry, PositiveOutcome, RecordedLearnedEntry,
+    LearnKey, LearnedCapabilityRegistry, LearnedRegistryEntry, PositiveOutcome,
+    RecordedLearnedEntry,
 };
 
 /// The catalog version every capability event and tombstone is stamped with.
@@ -92,10 +94,11 @@ impl ReplayTombstone {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CapabilityEventRow {
     /// Implicit ledger rowid -- the insertion-order identity used for the
-    /// replay boundary and same-instant tie-break.
+    /// replay boundary and the replay order.
     pub rowid: i64,
     /// Monotonic instant the event maps to, produced by the bridge's
-    /// wall-clock-to-`Instant` clock map. Replay feeds it as `now`.
+    /// wall-clock-to-`Instant` clock map. Replay feeds it as `now`. On a clock
+    /// that runs [`CapabilityLedgerReader::clock_lead`] ahead of this process's.
     pub observed_at: Instant,
     /// Raw persisted verdict token (`verified`/`broken`/`suspect`/
     /// `cleared`/...).
@@ -106,8 +109,9 @@ pub struct CapabilityEventRow {
     pub source: String,
     /// Raw persisted signal-tier token, absent for events that carry none.
     pub tier: Option<String>,
-    /// Raw persisted evidence-class token; forensic/display fidelity only,
-    /// not consulted by replay.
+    /// Raw persisted evidence-class token. Replay requires a recognized one on
+    /// a `verified` or `suspect` row, and on a `broken` row acts on
+    /// [`RECHECK_REFUSED`] alone.
     pub evidence_class: Option<String>,
     /// Normalized capability key.
     pub capability: String,
@@ -201,14 +205,18 @@ pub trait CapabilityLedgerReader: Send + Sync {
     fn tombstone(&self) -> Option<ReplayTombstone>;
 
     /// Every candidate event row in any order; the rebuild filters through
-    /// `should_replay` and sorts oldest-first itself.
+    /// `should_replay` and sorts by `rowid` itself.
     fn read_events(&self) -> Vec<CapabilityEventRow>;
+
+    /// How far the clock the rows are mapped onto runs ahead of
+    /// `Instant::now`. Not zero when `Instant` cannot reach back to the rows.
+    fn clock_lead(&self) -> Duration {
+        Duration::ZERO
+    }
 }
 
 /// Whether one event survives the replay boundary. The single pure owner of
-/// "which events survive": the rebuild loop is oblivious. `SkipRevision` is
-/// kept for a catalog-scoped straggler carrying a revision other than the
-/// boundary's, but no key is catalog-scoped, so it is never returned and every
+/// "which events survive": the rebuild loop is oblivious. Every
 /// post-tombstone event replays whatever revision it carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReplayDecision {
@@ -216,26 +224,16 @@ pub enum ReplayDecision {
     /// At or before the tombstone rowid: this boot has already accounted for
     /// the event. Unconditional -- it applies to every key class.
     SkipBoundary,
-    /// Post-boundary, but the row's stamped revision is not this boundary's
-    /// and the row's fact is scoped to a catalog revision.
-    SkipRevision,
 }
 
-/// Pure replay-boundary rule. Skips rows at or before the tombstone rowid.
-///
-/// The rowid boundary is unconditional; the revision comparison applies only
-/// to catalog-scoped keys, and no key is catalog-scoped, so no row is skipped
-/// for the revision it carries.
-pub fn should_replay(event: &CapabilityEventRow, tombstone: &ReplayTombstone) -> ReplayDecision {
+/// Pure replay-boundary rule. Skips rows at or before the tombstone rowid;
+/// the stamped catalog and overlay revisions never decide.
+pub const fn should_replay(
+    event: &CapabilityEventRow,
+    tombstone: &ReplayTombstone,
+) -> ReplayDecision {
     if event.rowid <= tombstone.rowid {
         return ReplayDecision::SkipBoundary;
-    }
-    let revision_differs = event.catalog_version != tombstone.catalog_version
-        || event.overlay_revision != tombstone.overlay_revision;
-    if revision_differs
-        && crate::field_capability::capability_key_is_catalog_scoped(&event.capability)
-    {
-        return ReplayDecision::SkipRevision;
     }
     ReplayDecision::Replay
 }
@@ -261,9 +259,8 @@ pub struct CapabilityRebuildSummary {
     /// Events skipped because a token (source/verdict/tier/phase) was not
     /// recognized.
     pub skipped_unknown: usize,
-    /// Catalog-scoped events skipped because their stamped catalog / overlay
-    /// revision is not the replay boundary's. Always 0: no key is
-    /// catalog-scoped. Kept so the tally's field set is unchanged.
+    /// Always 0: no event is skipped for its stamped catalog / overlay
+    /// revision. Kept so the tally's field set is unchanged.
     pub skipped_revision: usize,
     /// Events skipped whole before decoding because their vocabulary version
     /// is unknown to this build or a vocabulary step retires one of their
@@ -286,7 +283,8 @@ pub struct CapabilityRebuildSummary {
     /// reaches the namespace only once the lane's key normalization runs, or
     /// the row's source is not live (a probe-sourced `cleared` row excepted).
     /// Replaying one would make a resident field verdict out of evidence the
-    /// field-repair guard never produced.
+    /// field-repair guard never produced. Also counts an event under
+    /// [`MODEL_ACCESS`], a key that is never persisted.
     pub skipped_namespace: usize,
     /// Field rows whose persisted value token was refused by the strict
     /// decode: each still replayed, as a plain negative carrying no value, so
@@ -363,8 +361,14 @@ impl ReplayedFieldValues {
 /// derived from a persisted wall-clock stamp, so a clock rollback between two
 /// appends can map a later-appended row to an earlier instant; ordering by it
 /// would replay a settled negative-then-cleared pair backwards and resurrect
-/// the cleared negative. `observed_at` stays what it is for -- decay age fed
-/// into the admission calls -- and decides no state transition.
+/// the cleared negative. `observed_at` is the decay age fed into the admission
+/// calls, and decides one state transition: whether a refused re-probe backs a
+/// resident restriction off or, no later than its last refusal, only counts.
+///
+/// The entries are left on the reader's clock, which runs
+/// [`CapabilityLedgerReader::clock_lead`] ahead of `Instant::now`: read them
+/// against the reader's own present. A registry that goes on to serve is moved
+/// onto the process's clock by `Router::rebuild_learned_from_ledger`.
 pub fn rebuild_capabilities_into(
     reader: &dyn CapabilityLedgerReader,
     registry: &LearnedCapabilityRegistry,
@@ -388,9 +392,8 @@ pub fn rebuild_capabilities_with_values(
 
     let mut rows: Vec<CapabilityEventRow> = Vec::new();
     for row in reader.read_events() {
-        // The rowid boundary is checked on the raw row so a pre-boundary row in
-        // an unknown vocabulary stays uncounted bookkeeping; the revision check
-        // runs on the MAPPED row because it classifies the capability key.
+        // The boundary is checked on the raw row so a pre-boundary row in an
+        // unknown vocabulary stays uncounted bookkeeping.
         if should_replay(&row, &tombstone) == ReplayDecision::SkipBoundary {
             continue;
         }
@@ -424,15 +427,23 @@ pub fn rebuild_capabilities_with_values(
             summary.skipped_owner += 1;
             continue;
         }
-        match should_replay(&row, &tombstone) {
-            ReplayDecision::Replay => rows.push(row),
-            ReplayDecision::SkipRevision => summary.skipped_revision += 1,
-            ReplayDecision::SkipBoundary => {}
-        }
+        rows.push(row);
     }
     rows.sort_by_key(|row| row.rowid);
 
     for row in &rows {
+        if normalize_capability_key(&row.capability, &row.provider_kind) == MODEL_ACCESS {
+            // The key is kept in memory only. A row under it can still be on
+            // disk: earlier builds learned under any tool type a client sent,
+            // this name included, and such a row is about that tool.
+            tracing::debug!(
+                event = "rebuild_skip",
+                reason = "memory_only_key",
+                "capability rebuild skipped a row under a key that is never persisted",
+            );
+            summary.skipped_namespace += 1;
+            continue;
+        }
         if let Some(reason) = field_namespace_skip(row) {
             tracing::warn!(
                 event = "rebuild_skip",
@@ -539,7 +550,14 @@ fn replay_row(
         "broken" => {
             if let Some((tier, phase)) = parse_tier_phase(row, summary) {
                 reconcile_field_value(row, registry, values, summary);
-                mint_negative(row, registry, tier, phase, source, summary);
+                if is_refused_recheck(row)
+                    && registry.replay_refused_recheck(learn_key(row), row.observed_at)
+                {
+                    summary.replayed_negative += 1;
+                    bump_probe(source, summary);
+                } else {
+                    mint_negative(row, registry, tier, phase, source, summary);
+                }
             }
         }
         "suspect" => {
@@ -692,6 +710,28 @@ fn parse_tier_phase(
     Some((tier, phase))
 }
 
+/// Whether the row records a refused re-probe of a resident negative.
+fn is_refused_recheck(row: &CapabilityEventRow) -> bool {
+    row.evidence_class.as_deref() == Some(RECHECK_REFUSED)
+}
+
+/// The class a negative minted from `row` keeps. A refused re-probe replayed
+/// with nothing to back off is an ordinary refusal: kept, its class would be
+/// restated at the next boundary and read as another refused re-probe.
+fn negative_class(row: &CapabilityEventRow) -> Option<&str> {
+    row.evidence_class
+        .as_deref()
+        .filter(|_| !is_refused_recheck(row))
+}
+
+fn learn_key(row: &CapabilityEventRow) -> LearnKey<'_> {
+    LearnKey {
+        state_key: &row.state_key,
+        feature_key_raw: &row.capability,
+        provider_kind: &row.provider_kind,
+    }
+}
+
 /// Replay a parsed negative through the shared admission call, attributing
 /// the evidence source the row carried.
 fn mint_negative(
@@ -707,16 +747,12 @@ fn mint_negative(
     } else {
         registry
             .observe(
-                crate::learned_capability::LearnKey {
-                    state_key: &row.state_key,
-                    feature_key_raw: &row.capability,
-                    provider_kind: &row.provider_kind,
-                },
+                learn_key(row),
                 crate::learned_capability::NegativeEvidence {
                     tier,
                     phase,
                     source,
-                    evidence_class: row.evidence_class.as_deref(),
+                    evidence_class: negative_class(row),
                 },
                 row.observed_at,
             )
@@ -764,7 +800,7 @@ fn mint_field_negative(
             tier,
             phase,
             source,
-            evidence_class: row.evidence_class.as_deref(),
+            evidence_class: negative_class(row),
         },
         row.observed_at,
     );

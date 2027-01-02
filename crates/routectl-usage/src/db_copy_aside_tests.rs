@@ -20,6 +20,24 @@ const fn no_prepare(_dst: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Runs on the copy's connection before the backup starts.
+type PrepareCopy = fn(&Connection) -> rusqlite::Result<()>;
+
+/// `open` with the copy's clock pinned and a hook on the copy.
+fn open_at(path: &Path, now: SystemTime, prepare: PrepareCopy) -> Result<UsageDb, OpenError> {
+    open_with(
+        path,
+        &Attempt {
+            now,
+            reached: &|stage, conn| match stage {
+                Stage::CopyOpened => prepare(conn),
+                _ => Ok(()),
+            },
+            ..Attempt::default()
+        },
+    )
+}
+
 /// A per-row step that prepares a ledger path or its directory.
 type Seed = dyn Fn(&Path);
 
@@ -35,13 +53,13 @@ fn user_version_of(path: &Path) -> i64 {
         .expect("user_version")
 }
 
-fn table_exists(conn: &Connection, name: &str) -> bool {
+fn covering_index_sql(conn: &Connection) -> String {
     conn.query_row(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
-        [name],
-        |_| Ok(()),
+        "SELECT sql FROM sqlite_master WHERE name = 'idx_requests_agg'",
+        [],
+        |r| r.get(0),
     )
-    .is_ok()
+    .expect("covering index")
 }
 
 /// Every `requests` row, rowid first, in rowid order.
@@ -57,12 +75,12 @@ fn requests_contents(conn: &Connection) -> Vec<Vec<Value>> {
 }
 
 /// Lower a current-schema file to the previous version, exactly as the
-/// previous binary left it: no `account_readings`, both stamps at `PREVIOUS`.
+/// previous binary left it: its covering index, both stamps at `PREVIOUS`.
 fn stamp_previous(path: &Path) {
     let conn = Connection::open(path).expect("raw open");
+    crate::migrate::v24_tests::restore_v23_index(&conn);
     conn.execute_batch(&format!(
-        "DROP TABLE IF EXISTS account_readings;
-         UPDATE meta SET value = '{PREVIOUS}' WHERE key = 'schema_version';
+        "UPDATE meta SET value = '{PREVIOUS}' WHERE key = 'schema_version';
          PRAGMA user_version = {PREVIOUS};"
     ))
     .expect("stamp previous");
@@ -147,6 +165,7 @@ fn v20_ledger(path: &Path) {
          DROP INDEX idx_requests_errors;
          DROP INDEX idx_requests_quota_seat;
          DROP INDEX idx_requests_cache_write_ts_start;
+         DROP TABLE account_readings;
          ALTER TABLE requests DROP COLUMN cache_write_tokens;
          ALTER TABLE requests DROP COLUMN cache_write_lifetimes;
          UPDATE meta SET value = '20' WHERE key = 'schema_version';
@@ -338,13 +357,16 @@ fn copy_failure_refuses_and_changes_nothing() {
             "no room",
             &no_room,
             fill_destination,
-            ["no room", "free disk space and restart"],
+            ["no room", "is free, then restart"],
         ),
         (
             "partial path is a directory",
             &partial_is_a_directory,
             no_prepare,
-            ["Is a directory", "fix the cause and restart"],
+            [
+                "could not create usage.db.pre-v",
+                "fix the cause and restart",
+            ],
         ),
     ];
 
@@ -371,15 +393,20 @@ fn copy_failure_refuses_and_changes_nothing() {
         let err = result
             .err()
             .unwrap_or_else(|| panic!("{name}: open must fail"));
-        assert!(
-            matches!(err, OpenError::CopyAside { .. }),
+        assert_eq!(
+            matches!(err, OpenError::NoRoomForCopy { .. }),
+            name == "no room",
             "{name}: {err:?}"
         );
         let message = err.to_string();
         let dir_text = dir.path().display().to_string();
-        for phrase in [dir_text.as_str(), "not upgraded"]
-            .into_iter()
-            .chain(phrases)
+        for phrase in [
+            dir_text.as_str(),
+            "not upgraded",
+            "usage is not being recorded",
+        ]
+        .into_iter()
+        .chain(phrases)
         {
             assert!(message.contains(phrase), "{name}: {phrase:?} in {message}");
         }
@@ -455,8 +482,12 @@ fn restore_spans_restart() {
     // Arrange: upgrade a previous ledger, then write a current-only row.
     let (dir, path) = temp_db_path();
     previous_ledger(&path);
-    let rows_before = requests_contents(&Connection::open(&path).expect("raw"));
+    let raw = Connection::open(&path).expect("raw");
+    let rows_before = requests_contents(&raw);
+    let index_before = covering_index_sql(&raw);
+    drop(raw);
     let db = open(&path).expect("upgrade");
+    assert_ne!(covering_index_sql(db.conn()), index_before, "premise");
     db.conn()
         .execute(
             "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
@@ -486,7 +517,7 @@ fn restore_spans_restart() {
         .expect("user_version");
     assert_eq!(version, PREVIOUS);
     assert_eq!(requests_contents(&plain), rows_before);
-    assert!(!table_exists(&plain, "account_readings"));
+    assert_eq!(covering_index_sql(&plain), index_before);
     drop(plain);
 
     // Assert: the current binary upgrades it again and copies it again.
@@ -502,14 +533,20 @@ fn restore_spans_restart() {
 
 #[test]
 fn restoring_beside_the_newer_wal_reads_the_newer_schema() {
-    // Arrange: keep the upgraded connection open so its WAL holds the
-    // schema step, and save that WAL before the close checkpoints it.
+    // Arrange: grow the upgraded file, which rewrites the page that holds the
+    // version, and save the WAL before the close checkpoints it.
     let (dir, path) = temp_db_path();
     previous_ledger(&path);
     let db = open(&path).expect("upgrade");
+    db.conn()
+        .execute(
+            "INSERT INTO meta (key, value) VALUES ('bulk', hex(zeroblob(20000)))",
+            [],
+        )
+        .expect("grow");
     let wal = sidecar_path(&path, "-wal");
     let saved_wal = std::fs::read(&wal).expect("read wal");
-    assert!(!saved_wal.is_empty(), "premise: the WAL holds the step");
+    assert!(!saved_wal.is_empty(), "premise: the WAL holds the version");
     drop(db);
     let copies = bak_names(dir.path());
 
@@ -883,3 +920,9 @@ fn restore_text_names_an_absolute_directory_for_a_relative_ledger_path() {
 
 #[path = "db_restore_text_tests.rs"]
 mod restore_text;
+
+#[path = "db_upgrade_tests.rs"]
+mod upgrade;
+
+#[path = "db_upgrade_process_tests.rs"]
+mod process;

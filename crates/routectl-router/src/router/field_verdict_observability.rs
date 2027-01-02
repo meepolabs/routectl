@@ -32,15 +32,15 @@ pub struct FieldRepairCounters {
     pub repair_attempted: u64,
     /// The subset of `repair_attempted` that served the request carrying
     /// something other than what the client sent: a drop of a field whose
-    /// VALUE was refused, a rewrite of the field to the accepted value the
-    /// rejection named, or a client token limit lowered to the named ceiling.
-    /// A drop of a field the lane does not take, and a lowered limit routectl
-    /// filled in itself, are not lossy.
+    /// VALUE was refused or that held a choice of the client's, a rewrite of
+    /// the field to the accepted value the rejection named, or a client token
+    /// limit lowered to the named ceiling. A drop of a field the lane does not
+    /// take, and a lowered limit routectl filled in itself, are not lossy.
     ///
-    /// Read beside `verdicts_learned`: only the value-refused drop learns
-    /// nothing, so a lossy count rising with the attempted count while nothing
-    /// is learned is the steady state of a lane refusing a value, not a
-    /// fault, and without this count it reads as one.
+    /// Read beside `verdicts_learned`: a value-refused drop learns nothing, and
+    /// neither does any repair on a local target, so a lossy count rising with
+    /// the attempted count while nothing is learned is the steady state of such
+    /// a lane, not a fault, and without this count it reads as one.
     pub repair_lossy: u64,
     /// Cumulative fired repairs whose re-dispatch succeeded.
     pub repair_succeeded: u64,
@@ -69,6 +69,10 @@ pub struct FieldRepairCounters {
     /// REACTIVE arm, so a rising pre-flight count against a flat reactive one
     /// means the upstream is no longer seeing the field -- the feature working.
     pub preflight_actions: u64,
+    /// The subset of `preflight_actions` that dropped a choice of the client's
+    /// the body states nowhere else. Pre-flight rewrites and lowered limits are
+    /// not in it, though they too change what the client asked for.
+    pub preflight_lossy_drops: u64,
     /// Cumulative field-eligible upstream rejections the parser located no
     /// field path in -- the am-I-flying-blind metric. A located path with no
     /// repair row counts in `field_named_no_row` instead; a rejection laid to a
@@ -98,8 +102,9 @@ pub struct FieldRepairCounters {
     /// write counters, never here.
     pub chain_steps_committed: u64,
     /// Chained repair steps still pending when their plan ended unproven: the
-    /// same field refused again, an unrelated error, a fallback to another
-    /// target, or a request that ended there. Each learned nothing. Settling
+    /// same field refused again with no new value to send, an unrelated error, a
+    /// fallback to another target, or a request that ended there. Each learned
+    /// nothing. Settling
     /// walks only, like `chain_steps_committed`; the two sum to the steps
     /// applied on settling walks.
     pub chain_steps_dropped: u64,
@@ -297,6 +302,7 @@ impl Router {
             outstanding_unconfirmed: canaries.outstanding_unconfirmed_total(),
             disproved_requests: canaries.disproved_requests_total(),
             preflight_actions: self.metrics.field_preflight_actions_total(),
+            preflight_lossy_drops: self.metrics.field_preflight_lossy_drops_total(),
             parser_unlocalized: self.metrics.parser_unlocalized_total(),
             field_named_no_row: self.metrics.field_named_no_row_total(),
             chain_steps_committed: self.metrics.field_chain_steps.committed(),
@@ -315,7 +321,8 @@ impl Router {
 }
 
 /// One acting envelope-field verdict: the provenance status/doctor need to
-/// explain why a field is currently being soft-tailed for a target.
+/// explain why a target is sent a request without this field, or with another
+/// value in it, or is tried after the others for it.
 ///
 /// Both string fields are `sanitize_for_log`-SANITIZED at construction, and that
 /// is a property of this type rather than of its consumers: the value goes
@@ -343,12 +350,13 @@ pub struct ActingFieldVerdict {
     pub source: EvidenceSource,
 }
 
-/// Every ACTING (currently soft-tailing) field verdict among `entries`.
+/// Every ACTING field verdict among `entries`, whether pre-flight repairs the
+/// request before sending or the target is moved behind the others.
 ///
 /// Filters on three conditions: the entry sits in the field namespace --
 /// tested through the namespace owner's own predicate rather than a second
 /// spelling of the prefix; its verdict is `LearnedBroken`, the only
-/// discriminator chain preference and repair actually act on; and its
+/// discriminator chain order and repair actually act on; and its
 /// (phase, source) is not the one combination the learned-capability
 /// registry's own routing decision treats as advisory-only -- an F3
 /// negative sourced from live traffic, which awaits a probe rather than

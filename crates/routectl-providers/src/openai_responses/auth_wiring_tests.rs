@@ -1,6 +1,7 @@
 //! Auth-wiring tests (TokenSource delegation + Debug redaction).
 
 use super::*;
+use crate::openai_responses::scratch_jar_test_support::provider_with_scratch_jar;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// A `TokenSource` that counts `on_auth_failure` invocations so we
@@ -23,9 +24,13 @@ impl TokenSource for CountingTokenSource {
         Ok("counting-jwt".into())
     }
 
-    async fn on_auth_failure(&self) -> Result<()> {
+    async fn on_auth_failure(&self) -> Result<routectl_core::AuthRecovery> {
         self.on_auth_failure_calls.fetch_add(1, Ordering::SeqCst);
-        Ok(())
+        Ok(routectl_core::AuthRecovery::Renewed)
+    }
+
+    async fn on_credential_rejected(&self) -> Result<AuthRecovery> {
+        Ok(AuthRecovery::NotRenewable)
     }
 }
 
@@ -38,7 +43,7 @@ async fn on_auth_failure_delegates_to_token_source() {
     let source = Arc::new(CountingTokenSource::default());
     let mut cfg = OpenAiResponsesConfig::new("openai-responses:test", "unused");
     cfg.auth = source.clone();
-    let provider = OpenAiResponsesProvider::new(cfg);
+    let provider = provider_with_scratch_jar(cfg);
 
     // Act
     provider
@@ -52,6 +57,11 @@ async fn on_auth_failure_delegates_to_token_source() {
 
     // Assert: each Provider-level call reached the token source.
     assert_eq!(source.on_auth_failure_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        provider.on_credential_rejected().await.expect("answered"),
+        AuthRecovery::NotRenewable,
+        "the source's own answer about a rejected login comes back",
+    );
 }
 
 /// Debug for `OpenAiResponsesConfig` must redact the auth source:
@@ -73,5 +83,28 @@ fn config_debug_redacts_auth_token() {
     assert!(
         dbg.contains("[REDACTED]"),
         "Debug must mark the auth field redacted; got: {dbg}"
+    );
+}
+
+/// Debug for `OpenAiResponsesConfig` shows whether an account id is set,
+/// never its value.
+#[test]
+fn config_debug_shows_account_id_presence_only() {
+    // Arrange
+    let canary = "acct-canary-synthetic-debug";
+    let mut cfg = OpenAiResponsesConfig::new("openai-responses:test", "tok-canary-synthetic");
+    cfg.account_id = Some(canary.into());
+
+    // Act
+    let dbg = format!("{cfg:?}");
+
+    // Assert
+    assert!(
+        dbg.contains("account_id: true"),
+        "Debug must mark the account id as present"
+    );
+    assert!(
+        !dbg.contains(canary),
+        "Debug must not render the account id value"
     );
 }

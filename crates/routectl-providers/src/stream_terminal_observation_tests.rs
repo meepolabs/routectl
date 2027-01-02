@@ -2,12 +2,14 @@
 //! a stream that ends without it exactly once, on the request's observation
 //! slot and on the process total, through the real `stream()` against a mock
 //! upstream. A terminated stream, a stream its consumer drops before the end,
-//! and an openai-compat stream cut mid tool-call count nothing.
+//! and an openai-compat stream cut mid tool-call, with or without `[DONE]`,
+//! count nothing.
 //!
 //! The unit-test total is per thread and these `current_thread` tests poll
 //! every stream on the test's own thread, so each delta is exactly what the
 //! test caused.
 
+use crate::openai_responses::scratch_jar_test_support::provider_with_scratch_jar;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -32,7 +34,7 @@ use crate::openai_compat::{OpenAiCompatConfig, OpenAiCompatProvider};
 use crate::openai_responses::{OpenAiResponsesConfig, OpenAiResponsesProvider};
 use crate::stream_terminal_metrics::missing_terminal_total;
 
-const PROVIDER_ID: &str = "terminal-count-test";
+pub const PROVIDER_ID: &str = "terminal-count-test";
 
 type Opened = Pin<Box<dyn Future<Output = BoxStream<'static, Result<ChatChunk>>> + Send>>;
 
@@ -71,7 +73,7 @@ const LANES: &[Lane] = &[
     },
 ];
 
-fn request(slot: &RequestObservation) -> ChatRequest {
+pub fn request(slot: &RequestObservation) -> ChatRequest {
     let mut req = ChatRequest {
         model: "us.anthropic.claude-opus-5-5".into(),
         messages: vec![routectl_core::test_utils::user_msg("hi")].into(),
@@ -107,7 +109,7 @@ async fn serve(route: &str, body: Vec<u8>, content_type: &str) -> MockServer {
     server
 }
 
-fn sse(events: &[Value]) -> Vec<u8> {
+pub fn sse(events: &[Value]) -> Vec<u8> {
     events
         .iter()
         .map(|e| format!("data: {e}\n\n"))
@@ -115,7 +117,7 @@ fn sse(events: &[Value]) -> Vec<u8> {
         .into_bytes()
 }
 
-fn anthropic_events(terminated: bool) -> Vec<Value> {
+pub fn anthropic_events(terminated: bool) -> Vec<Value> {
     let mut events = vec![
         json!({"type": "message_start", "message": {"id": "m", "type": "message", "role": "assistant", "content": [], "model": "m", "stop_reason": null, "stop_sequence": null, "usage": {"input_tokens": 3, "output_tokens": 1}}}),
         json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
@@ -135,16 +137,14 @@ async fn open_anthropic(
     req: ChatRequest,
     terminated: bool,
 ) -> BoxStream<'static, Result<ChatChunk>> {
-    let server = serve(
-        "/v1/messages",
-        sse(&anthropic_events(terminated)),
-        "text/event-stream",
-    )
-    .await;
-    let provider = AnthropicApiProvider::new(AnthropicApiConfig {
+    open_anthropic_body(req, sse(&anthropic_events(terminated))).await
+}
+
+pub fn anthropic_provider(base: &str) -> AnthropicApiProvider {
+    AnthropicApiProvider::new(AnthropicApiConfig {
         id: PROVIDER_ID.into(),
         auth: Arc::new(StaticToken::new("test-key")),
-        base_url: server.uri(),
+        base_url: base.into(),
         anthropic_version: "2023-06-01".into(),
         auth_kind: crate::anthropic_api::AuthKind::ApiKey,
         header_extras: Vec::new(),
@@ -156,12 +156,20 @@ async fn open_anthropic(
         use_forwarded_bearer: false,
         client_identity: false,
         mantle: None,
-    });
+    })
+}
+
+pub async fn open_anthropic_body(
+    req: ChatRequest,
+    body: Vec<u8>,
+) -> BoxStream<'static, Result<ChatChunk>> {
+    let server = serve("/v1/messages", body, "text/event-stream").await;
+    let provider = anthropic_provider(&server.uri());
     let stream = provider.stream(req).await.expect("stream opens");
     holding(server, stream)
 }
 
-fn responses_events(terminated: bool) -> Vec<Value> {
+pub fn responses_events(terminated: bool) -> Vec<Value> {
     let mut events = vec![
         json!({"type": "response.created", "response": {"id": "r", "model": "m"}}),
         json!({"type": "response.output_item.added", "output_index": 0, "item": {"type": "message", "id": "m1", "role": "assistant", "content": []}}),
@@ -181,18 +189,18 @@ fn responses_events(terminated: bool) -> Vec<Value> {
     events
 }
 
-async fn responses_provider(terminated: bool) -> (MockServer, OpenAiResponsesProvider) {
-    let server = serve(
-        "/responses",
-        sse(&responses_events(terminated)),
-        "text/event-stream",
-    )
-    .await;
-    let provider = OpenAiResponsesProvider::new(OpenAiResponsesConfig {
+pub async fn responses_provider(body: Vec<u8>) -> (MockServer, OpenAiResponsesProvider) {
+    let server = serve("/responses", body, "text/event-stream").await;
+    let provider = responses_provider_at(&server.uri());
+    (server, provider)
+}
+
+pub fn responses_provider_at(base: &str) -> OpenAiResponsesProvider {
+    provider_with_scratch_jar(OpenAiResponsesConfig {
         id: PROVIDER_ID.into(),
         auth: Arc::new(StaticToken::new("test-jwt")) as Arc<dyn TokenSource>,
         account_id: Some("acct-uuid".into()),
-        base_url: server.uri(),
+        base_url: base.into(),
         auth_kind: crate::openai_responses::AuthKind::ChatgptOauth,
         header_extras: Vec::new(),
         user_agent: None,
@@ -201,20 +209,26 @@ async fn responses_provider(terminated: bool) -> (MockServer, OpenAiResponsesPro
         client_identity: false,
         persist_cookie_jar: true,
         mantle: None,
-    });
-    (server, provider)
+    })
 }
 
 async fn open_responses(
     req: ChatRequest,
     terminated: bool,
 ) -> BoxStream<'static, Result<ChatChunk>> {
-    let (server, provider) = responses_provider(terminated).await;
+    open_responses_body(req, sse(&responses_events(terminated))).await
+}
+
+pub async fn open_responses_body(
+    req: ChatRequest,
+    body: Vec<u8>,
+) -> BoxStream<'static, Result<ChatChunk>> {
+    let (server, provider) = responses_provider(body).await;
     let stream = provider.stream(req).await.expect("stream opens");
     holding(server, stream)
 }
 
-fn frame(event_type: &str, payload: &str) -> Vec<u8> {
+pub fn frame(event_type: &str, payload: &str) -> Vec<u8> {
     let message = FrameMessage::new(Bytes::from(payload.to_string().into_bytes()))
         .add_header(Header::new(
             ":message-type",
@@ -263,14 +277,11 @@ async fn open_bedrock(
     req: ChatRequest,
     terminated: bool,
 ) -> BoxStream<'static, Result<ChatChunk>> {
-    let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .respond_with(ResponseTemplate::new(200).set_body_raw(
-            bedrock_body(shape, terminated),
-            "application/vnd.amazon.eventstream",
-        ))
-        .mount(&server)
-        .await;
+    let body = bedrock_body(shape, terminated);
+    open_bedrock_body(shape, req, body).await
+}
+
+pub async fn bedrock_provider(shape: BedrockApiShape, base: &str) -> BedrockProvider {
     let creds = BedrockCreds::BearerKey {
         key: "terminal-count-key".into(),
     };
@@ -284,19 +295,34 @@ async fn open_bedrock(
         header_extras: Vec::new(),
     };
     let resolved = auth::resolve(&creds, "us-east-1").await.expect("resolve");
-    let provider = BedrockProvider::new(cfg, resolved)
+    BedrockProvider::new(cfg, resolved)
         .expect("canonical region")
-        .with_runtime_origin_for_tests(&server.uri());
+        .with_runtime_origin_for_tests(base)
+}
+
+pub async fn open_bedrock_body(
+    shape: BedrockApiShape,
+    req: ChatRequest,
+    body: Vec<u8>,
+) -> BoxStream<'static, Result<ChatChunk>> {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(body, "application/vnd.amazon.eventstream"),
+        )
+        .mount(&server)
+        .await;
+    let provider = bedrock_provider(shape, &server.uri()).await;
     let stream = provider.stream(req).await.expect("stream opens");
     holding(server, stream)
 }
 
-fn compat_chunk(delta: &Value, finish_reason: Option<&str>) -> Value {
+pub fn compat_chunk(delta: &Value, finish_reason: Option<&str>) -> Value {
     json!({"id": "c1", "model": "m", "created": 1,
            "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}]})
 }
 
-async fn open_compat_body(
+pub async fn open_compat_body(
     req: ChatRequest,
     body: Vec<u8>,
 ) -> BoxStream<'static, Result<ChatChunk>> {
@@ -330,8 +356,15 @@ async fn open_gemini(req: ChatRequest, terminated: bool) -> BoxStream<'static, R
             "content": {"parts": [], "role": "model"}, "finishReason": "STOP", "index": 0
         }]}));
     }
+    open_gemini_body(req, sse(&events)).await
+}
+
+pub async fn open_gemini_body(
+    req: ChatRequest,
+    body: Vec<u8>,
+) -> BoxStream<'static, Result<ChatChunk>> {
     let route = format!("/models/{}:streamGenerateContent", req.model);
-    let server = serve(&route, sse(&events), "text/event-stream").await;
+    let server = serve(&route, body, "text/event-stream").await;
     let mut cfg = GeminiConfig::new(PROVIDER_ID, "test-key");
     cfg.base_url = server.uri();
     let stream = GeminiProvider::new(cfg)
@@ -341,7 +374,7 @@ async fn open_gemini(req: ChatRequest, terminated: bool) -> BoxStream<'static, R
     holding(server, stream)
 }
 
-async fn drain(stream: BoxStream<'static, Result<ChatChunk>>) -> Vec<Result<ChatChunk>> {
+pub async fn drain(stream: BoxStream<'static, Result<ChatChunk>>) -> Vec<Result<ChatChunk>> {
     stream.collect().await
 }
 
@@ -430,7 +463,7 @@ async fn a_responses_complete_on_a_cut_stream_counts_once() {
     for (terminated, expected) in [(false, 1), (true, 0)] {
         let slot = RequestObservation::new();
         let before = missing_terminal_total();
-        let (_server, provider) = responses_provider(terminated).await;
+        let (_server, provider) = responses_provider(sse(&responses_events(terminated))).await;
 
         let result = provider.complete(request(&slot)).await;
 
@@ -454,20 +487,22 @@ async fn an_openai_compat_stream_cut_mid_tool_call_is_not_a_counted_missing_term
         "index": 0, "id": "call_1", "type": "function",
         "function": {"name": "get_weather", "arguments": "{\"city\":"}
     }]});
-    let slot = RequestObservation::new();
-    let before = missing_terminal_total();
+    for ending in ["", "data: [DONE]\n\n"] {
+        let slot = RequestObservation::new();
+        let before = missing_terminal_total();
+        let mut body = sse(&[compat_chunk(&tool_delta, None)]);
+        body.extend_from_slice(ending.as_bytes());
 
-    let items =
-        drain(open_compat_body(request(&slot), sse(&[compat_chunk(&tool_delta, None)])).await)
-            .await;
+        let items = drain(open_compat_body(request(&slot), body).await).await;
 
-    match items.last() {
-        Some(Err(Error::Streaming(message))) => assert!(
-            message.contains("tool call is likely truncated"),
-            "unexpected message: {message}"
-        ),
-        other => panic!("expected the truncated tool-call error, got {other:?}"),
+        match items.last() {
+            Some(Err(Error::Streaming(message))) => assert!(
+                message.contains("tool call is likely truncated"),
+                "{ending:?}: unexpected message: {message}"
+            ),
+            other => panic!("{ending:?}: expected the truncated tool-call error, got {other:?}"),
+        }
+        assert_eq!(slot.snapshot().missing_terminals, 0, "{ending:?} slot");
+        assert_eq!(missing_terminal_total() - before, 0, "{ending:?} total");
     }
-    assert_eq!(slot.snapshot().missing_terminals, 0, "slot");
-    assert_eq!(missing_terminal_total() - before, 0, "total");
 }

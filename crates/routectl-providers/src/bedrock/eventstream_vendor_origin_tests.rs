@@ -53,6 +53,7 @@ async fn decode(shape: BedrockApiShape, region: &str, endpoint: &str) -> Vec<Cha
         &endpoint,
         futures::stream::iter(vec![Ok(Bytes::from(wire))]),
         false,
+        false,
         None,
         None,
     )

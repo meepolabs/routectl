@@ -22,12 +22,13 @@
 //!
 //! Reference: <https://ai.google.dev/api/generate-content>
 
+use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use routectl_core::{
-    ChatChunk, Error, ReasoningDetail, ReasoningDetailKind, Result, Role, UpstreamMeta,
-    UsageInputSource,
+    ChatChunk, Error, ReasoningDetail, ReasoningDetailKind, ReplyDefect, Result, Role,
+    UpstreamMeta, UsageInputSource,
     schema::{ChunkChoice, ChunkDelta, UsageDelta},
 };
 
@@ -377,8 +378,7 @@ fn usage_delta(meta: &UsageMetadata) -> UsageDelta {
         completion_tokens: Some(meta.candidates_token_count),
         total_tokens: Some(meta.total_token_count),
         reasoning_tokens: (meta.thoughts_token_count > 0).then_some(meta.thoughts_token_count),
-        cache_read_input_tokens: (meta.cached_content_token_count > 0)
-            .then_some(meta.cached_content_token_count),
+        cache_read_input_tokens: meta.cached_content_token_count,
         ..Default::default()
     }
 }
@@ -390,16 +390,21 @@ fn usage_delta(meta: &UsageMetadata) -> UsageDelta {
 /// instead: every `GenerateContentResponse` field is serde-default, so such an
 /// event would otherwise decode as an empty success.
 pub fn parse_data_line(provider_id: &str, data: &str) -> Result<GenerateContentResponse> {
-    let bad_json = |e: serde_json::Error| {
-        Error::Streaming(format!(
-            "gemini provider `{provider_id}`: bad SSE json: {e}"
-        ))
+    let bad_json = |e: serde_json::Error, defect| {
+        Error::stream_rejected(
+            format!("gemini provider `{provider_id}`: bad SSE json: {e}"),
+            defect,
+        )
     };
-    let val: Value = serde_json::from_str(data).map_err(bad_json)?;
+    let val: Value = serde_json::from_str(data).map_err(|e| {
+        let defect = ReplyDefect::in_json::<Value>(data.as_bytes(), &e);
+        bad_json(e, defect)
+    })?;
     if let Some(err) = detect_in_band_error(provider_id, &val) {
         return Err(err);
     }
-    serde_json::from_value(val).map_err(bad_json)
+    GenerateContentResponse::deserialize(&val)
+        .map_err(|e| bad_json(e, ReplyDefect::in_value::<GenerateContentResponse>(&val)))
 }
 
 /// Map a Gemini error object (`{"error":{"code":..,"message":..,"status":..}}`)
@@ -413,20 +418,21 @@ fn detect_in_band_error(provider_id: &str, val: &Value) -> Option<Error> {
         return None;
     }
     let status = crate::http_client::in_band_error_status(err.get("code"));
-    let message = err
-        .get("message")
-        .and_then(Value::as_str)
-        .unwrap_or("upstream error in stream")
-        .to_string();
+    let said = err.get("message").and_then(Value::as_str);
+    let message = said.unwrap_or("upstream error in stream").to_string();
+    let own_bytes = if said.is_none() { message.len() } else { 0 };
     let (upstream_type, upstream_code) = crate::upstream_error::lift_nested_status_tokens(val);
-    Some(Error::upstream_full(
-        provider_id,
-        status,
-        message,
-        None,
-        upstream_type,
-        upstream_code,
-    ))
+    Some(
+        Error::upstream_full(
+            provider_id,
+            status,
+            message,
+            None,
+            upstream_type,
+            upstream_code,
+        )
+        .with_own_words(own_bytes),
+    )
 }
 
 #[cfg(test)]

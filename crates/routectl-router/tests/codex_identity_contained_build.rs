@@ -24,6 +24,8 @@ use routectl_router::{BuildOptions, Config, build_provider_with_options};
 use routectl_testkit::ScopedEnv;
 use serde_json::Value;
 
+mod common;
+
 const INSTALLATION_ID_KEY: &str = "x-codex-installation-id";
 
 /// Answers every read with a fixed value and counts session id reads.
@@ -97,9 +99,11 @@ async fn build(provider_toml: &str) -> Built {
     let entry = config.providers.get("p").expect("provider p");
     let store = Arc::new(SeatStore::default());
     let dyn_store: Arc<dyn SecretStore> = store.clone();
-    let provider = build_provider_with_options("p", entry, dyn_store, BuildOptions::default())
-        .await
-        .expect("provider builds");
+    let jar = common::ScratchJar::new();
+    let provider =
+        build_provider_with_options("p", entry, dyn_store, jar.options(BuildOptions::default()))
+            .await
+            .expect("provider builds");
     Built {
         body: provider.normalize_request(&request()).expect("body"),
         session_reads: store.session_reads.load(Ordering::SeqCst),

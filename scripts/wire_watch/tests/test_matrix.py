@@ -18,7 +18,7 @@ import sys
 import tempfile
 import unittest
 from collections import Counter
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from typing import Dict, Optional, Set, Tuple
 from unittest import mock
 
@@ -405,7 +405,7 @@ class ModelsTierTests(MatrixTestCase):
         used = {(s.lane, s.model) for s in matrix.expand(self.paths, matrix.load_rows(self.paths))}
 
         self.assertNotIn(("bedrock-invoke", "invoke-claude-haiku-5-5"), used)
-        self.assertIn(("bedrock-invoke", "invoke-claude-opus-5-5"), used)
+        self.assertIn(("bedrock-invoke", "invoke-claude-opus-5-6"), used)
 
     def test_each_committed_bedrock_lane_runs_one_primary_and_at_most_six_extras(self) -> None:
         models = data_rows(self.paths.models_tsv)
@@ -417,7 +417,7 @@ class ModelsTierTests(MatrixTestCase):
                 self.assertLessEqual(tiers.count("extra"), 6)
         counts = [sum(1 for m in models if m["lane"] == lane) for lane in
                   ("bedrock-invoke", "bedrock-converse", "bedrock-mantle")]
-        self.assertEqual(counts, [26, 106, 63])
+        self.assertEqual(counts, [30, 93, 64])
 
 
 PLANTED_OPENROUTER_LANE = "openai-compat.openrouter-planted"
@@ -486,7 +486,7 @@ class LaneConfigWeldRuleTests(MatrixTestCase):
         matrix.load_rows(self.paths)
 
     def test_switch_aliases_sharing_a_format_are_refused(self) -> None:
-        self.add_switch_aliases("mantle-gpt-6-sol", "mantle-gpt-6-2-astra")
+        self.add_switch_aliases("mantle-gpt-6-sol", "mantle-gpt-6-3-astra")
 
         self.assertTrue(
             any("lane bedrock-mantle: aliases 'switch-from' and 'switch-target' share format" in f
@@ -723,12 +723,13 @@ class ExpansionTests(MatrixTestCase):
         self.assertEqual(outs[0], outs[1])
         self.assertTrue(outs[0])
 
-    def test_the_cli_prints_a_schema_2_ledger_with_no_identity(self) -> None:
+    def test_the_cli_prints_a_schema_3_ledger_with_no_identity(self) -> None:
         argv = [sys.executable, "-I", MATRIX, "expand", "--root", self.root, "--key-dir", self.key_dir]
         out = subprocess.run(argv, capture_output=True, check=True, text=True).stdout
 
         loaded = ledger.RunLedger.from_json(out)
-        self.assertEqual(loaded.schema_version, 2)
+        self.assertEqual(loaded.schema_version, 3)
+        self.assertEqual(loaded.inputs.only, ())
         self.assertIsNone(loaded.identity)
         self.assertEqual(dict(loaded.token_budgets), {})
         self.assertIn('"image": null', out)
@@ -997,6 +998,39 @@ class RunInputsTests(MatrixTestCase):
         recorded = [s.lane for s in matrix.run_inputs(self.paths).model_sources]
 
         self.assertEqual(recorded, lanes)
+
+    def test_the_digests_cover_the_files_the_planned_cells_name(self) -> None:
+        specs = matrix.expand(self.paths, matrix.load_rows(self.paths))
+        picked = [s for s in specs if s.lane == "anthropic-api.front-proxy" and s.case == "plain-turn-01-fp"]
+        self.assertTrue(picked, "the committed matrix must plan the variant lane")
+
+        some, full = matrix.run_inputs(self.paths, picked), matrix.run_inputs(self.paths)
+
+        self.assertEqual(dict(some.case_files), {
+            "plain-turn-01-fp.json": matrix.file_sha256(os.path.join(self.paths.cases_dir, "plain-turn-01-fp.json"))})
+        self.assertEqual(dict(some.lane_configs), {
+            "anthropic-api.front-proxy.toml":
+                matrix.file_sha256(os.path.join(self.paths.config_dir, "anthropic-api.front-proxy.toml"))})
+        self.assertEqual(set(full.case_files), {s.case + ".json" for s in specs})
+        self.assertEqual(set(full.lane_configs), {s.lane + ".toml" for s in specs})
+
+    def test_an_edited_file_changes_its_own_digest_and_nothing_else(self) -> None:
+        rows = [
+            ("case file", "case_files", self.paths.cases_dir, "plain-turn-01.json"),
+            ("lane config", "lane_configs", self.paths.config_dir, "anthropic-api.toml"),
+            ("variant lane config", "lane_configs", self.paths.config_dir, "anthropic-api.front-proxy.toml"),
+        ]
+        for name, field, directory, file_name in rows:
+            with self.subTest(name):
+                before = matrix.build_ledger(self.paths, self.key_dir)
+                with open(os.path.join(directory, file_name), "a", encoding="utf-8") as handle:
+                    handle.write("\n")
+
+                after = matrix.build_ledger(self.paths, self.key_dir)
+
+                old, new = getattr(before.inputs, field), getattr(after.inputs, field)
+                self.assertEqual([n for n in old if old[n] != new[n]], [file_name])
+                self.assertEqual(replace(after, inputs=replace(after.inputs, **{field: old})), before)
 
     def test_an_unreadable_recorded_input_refuses_the_expansion(self) -> None:
         rows = [

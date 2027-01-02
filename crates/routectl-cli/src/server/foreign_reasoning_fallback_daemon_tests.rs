@@ -173,9 +173,15 @@ fn chain_config(responses: &MockServer) -> Config {
 /// The real providers behind `config`: the Anthropic one dials the exact
 /// Anthropic host on the mock's port, resolved to the mock, so every
 /// host-keyed decision reads the genuine host.
-fn chain_router(config: &Config, responses: &MockServer, anthropic: &MockServer) -> Router {
+fn chain_router(
+    config: &Config,
+    responses: &MockServer,
+    anthropic: &MockServer,
+    cookie_jar: &std::path::Path,
+) -> Router {
     let mut responses_cfg = OpenAiResponsesConfig::new(RESPONSES, "test-key");
     responses_cfg.auth_kind = AuthKind::ApiKey;
+    responses_cfg.persist_cookie_jar = false;
     responses_cfg.base_url = responses.uri();
     let addr = *anthropic.address();
     let mut anthropic_cfg = AnthropicApiConfig::new(ANTHROPIC, "test-key");
@@ -192,7 +198,10 @@ fn chain_router(config: &Config, responses: &MockServer, anthropic: &MockServer)
     router.install_resolved_models(BTreeMap::from([
         resolved(
             RESPONSES,
-            Arc::new(OpenAiResponsesProvider::new(responses_cfg)),
+            Arc::new(OpenAiResponsesProvider::new_with_cookie_path_for_tests(
+                responses_cfg,
+                cookie_jar.to_path_buf(),
+            )),
         ),
         resolved(ANTHROPIC, Arc::new(anthropic_provider)),
     ]));
@@ -249,14 +258,15 @@ fn blocks_of<'a>(content: &'a Value, kind: &str) -> Vec<&'a Value> {
 async fn an_echoed_responses_artifact_never_reaches_the_anthropic_host_after_a_fallback() {
     // Arrange
     let jar_dir = tempfile::tempdir().expect("cookie jar dir");
-    let _jar = routectl_testkit::ScopedEnv::set(
-        "ROUTECTL_COOKIE_FILE",
-        jar_dir.path().join("cookies.json"),
-    );
     let responses = responses_origin().await;
     let anthropic = anthropic_origin().await;
     let config = chain_config(&responses);
-    let router = chain_router(&config, &responses, &anthropic);
+    let router = chain_router(
+        &config,
+        &responses,
+        &anthropic,
+        &jar_dir.path().join("cookies.json"),
+    );
     let daemon = Daemon::spawn(config, router).await;
 
     // Act -- request 1, served by the Responses target.

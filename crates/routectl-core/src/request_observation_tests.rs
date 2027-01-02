@@ -1,5 +1,10 @@
-use super::{ObservationSnapshot, RequestObservation, ServedIdentity, SkipCounts, WalkCounts};
+use std::collections::BTreeSet;
+
+use super::{
+    ObservationSnapshot, RequestObservation, ServedIdentity, SkipCounts, TriedModel, WalkCounts,
+};
 use crate::EligibilityReason;
+use crate::wire_check::{EgressKind, Finding, IngressDialect, Lane, Leg, PathClass, WirePath};
 
 fn identity(model: &str) -> ServedIdentity {
     ServedIdentity {
@@ -33,8 +38,11 @@ fn clones_share_one_state() {
     riding.set_probe(true);
     riding.set_last_target(identity("m1"));
     riding.add_skip(EligibilityReason::BreakerOpen);
+    riding.begin_attempt(Some(EgressKind::Gemini), "m1-upstream");
 
     let snap = kept.snapshot();
+    assert_eq!(snap.last_egress, Some(EgressKind::Gemini));
+    assert_eq!(snap.tried_model, TriedModel::One("m1-upstream".into()));
     assert_eq!(snap.wire_losses, 2);
     assert_eq!(snap.local_refusals, 1);
     assert_eq!(snap.missing_terminals, 1);
@@ -154,7 +162,37 @@ fn note_translation_drop_is_true_once_per_distinct_pair() {
         );
     }
 
-    assert_eq!(slot.snapshot().translation_drops, 3);
+    let snap = slot.snapshot();
+    assert_eq!(snap.translation_drops, 3);
+    assert_eq!(
+        snap.translation_drop_kinds,
+        BTreeSet::from([
+            ("lane-a", "class-a"),
+            ("lane-a", "class-b"),
+            ("lane-b", "class-a"),
+        ])
+    );
+}
+
+#[test]
+fn an_odd_event_is_kept_once_per_pair_and_is_no_translation_drop() {
+    let slot = RequestObservation::new();
+
+    for (lane, kind) in [
+        ("lane-a", "kind-b"),
+        ("lane-a", "kind-a"),
+        ("lane-a", "kind-b"),
+    ] {
+        slot.note_odd_event(lane, kind);
+    }
+
+    let snap = slot.snapshot();
+    assert_eq!(
+        snap.odd_event_kinds,
+        BTreeSet::from([("lane-a", "kind-a"), ("lane-a", "kind-b")])
+    );
+    assert_eq!(snap.translation_drops, 0);
+    assert_eq!(snap.translation_drop_kinds, BTreeSet::new());
 }
 
 #[test]
@@ -187,6 +225,161 @@ fn add_wire_losses_accumulates() {
 }
 
 #[test]
+fn the_next_attempt_keeps_what_the_one_before_lost() {
+    let slot = RequestObservation::new();
+    slot.begin_attempt(None, "m1");
+    slot.add_wire_losses(1);
+    slot.note_translation_drop("lane-a", "class-a");
+    slot.note_wire_changes(
+        Lane::of(IngressDialect::Chat, EgressKind::OpenaiCompat),
+        Leg::Request,
+        &[finding(&["top_p"], PathClass::Missing)],
+    );
+
+    let before = slot.snapshot();
+    slot.begin_attempt(None, "m1");
+    let after = slot.snapshot();
+
+    assert_eq!(after, before);
+    assert_eq!(after.wire_changes.len(), 1);
+}
+
+#[test]
+fn an_unreadable_reply_counts_for_the_surface_of_its_attempt_and_stays() {
+    let slot = RequestObservation::new();
+    let surfaces = [
+        Some(EgressKind::Gemini),
+        Some(EgressKind::OpenaiCompat),
+        Some(EgressKind::Gemini),
+        None,
+    ];
+    assert!(!slot.has_findings());
+
+    for egress in surfaces {
+        slot.begin_attempt(egress, "m1");
+        slot.note_unreadable_reply();
+    }
+    slot.begin_attempt(Some(EgressKind::AnthropicApi), "m1");
+
+    assert!(slot.has_findings());
+    assert_eq!(
+        slot.snapshot().unreadable_replies,
+        [
+            (Some(EgressKind::Gemini), 2),
+            (Some(EgressKind::OpenaiCompat), 1),
+            (None, 1),
+        ]
+    );
+}
+
+fn finding(keys: &[&str], class: PathClass) -> Finding {
+    Finding {
+        path: WirePath::from_segments(keys.iter().copied()),
+        class,
+    }
+}
+
+#[test]
+fn wire_changes_group_by_lane_leg_and_class_and_name_masked_patterns_once() {
+    let chat = Lane::of(IngressDialect::Chat, EgressKind::OpenaiCompat);
+    let mantle = Lane::of(IngressDialect::Chat, EgressKind::OpenaiCompatMantle);
+    let slot = RequestObservation::new();
+    let message = |index| Finding {
+        path: WirePath::root()
+            .child("messages")
+            .index(index)
+            .child("name"),
+        class: PathClass::Missing,
+    };
+
+    slot.note_wire_changes(
+        chat,
+        Leg::Request,
+        &[
+            message(0),
+            message(7),
+            finding(&["metadata", "account_id"], PathClass::Missing),
+            finding(&["top_p"], PathClass::Changed),
+        ],
+    );
+    slot.note_wire_changes(
+        chat,
+        Leg::Request,
+        &[finding(&["seed"], PathClass::Missing)],
+    );
+    slot.note_wire_changes(chat, Leg::Response, &[finding(&["id"], PathClass::Missing)]);
+    slot.note_wire_changes(
+        mantle,
+        Leg::Request,
+        &[finding(&["seed"], PathClass::Missing)],
+    );
+
+    let read: Vec<_> = slot
+        .snapshot()
+        .wire_changes
+        .iter()
+        .map(|change| {
+            let patterns: Vec<String> = change
+                .patterns()
+                .iter()
+                .map(|pattern| pattern.as_str().to_owned())
+                .collect();
+            (change.lane(), change.leg(), change.class(), patterns)
+        })
+        .collect();
+    let row = |lane, leg, class, patterns: &[&str]| {
+        let patterns: Vec<String> = patterns.iter().map(ToString::to_string).collect();
+        (lane, leg, class, patterns)
+    };
+    assert_eq!(
+        read,
+        [
+            row(
+                chat,
+                Leg::Request,
+                PathClass::Missing,
+                &["/messages/*/name", "/metadata/*", "/seed"]
+            ),
+            row(chat, Leg::Request, PathClass::Changed, &["/top_p"]),
+            row(chat, Leg::Response, PathClass::Missing, &["/id"]),
+            row(mantle, Leg::Request, PathClass::Missing, &["/seed"]),
+        ]
+    );
+}
+
+#[test]
+fn a_wire_change_names_at_most_eight_patterns() {
+    let lane = Lane::of(IngressDialect::Chat, EgressKind::OpenaiCompat);
+    for (found, named) in [(8, 8), (9, 8)] {
+        let slot = RequestObservation::new();
+        let findings: Vec<Finding> = (0..found)
+            .map(|n| finding(&[format!("key_{n}").as_str()], PathClass::Missing))
+            .collect();
+
+        slot.note_wire_changes(lane, Leg::Request, &findings);
+
+        let changes = slot.snapshot().wire_changes;
+        assert_eq!(changes.len(), 1, "{found}");
+        assert_eq!(changes[0].patterns().len(), named, "{found}");
+        assert_eq!(changes[0].patterns()[7].as_str(), "/key_7", "{found}");
+    }
+}
+
+#[test]
+fn findings_past_the_first_4096_of_a_comparison_are_not_read() {
+    let lane = Lane::of(IngressDialect::Chat, EgressKind::OpenaiCompat);
+    for (before, classes) in [(4095, 2), (4096, 1)] {
+        let slot = RequestObservation::new();
+        let mut findings = vec![finding(&["same"], PathClass::Missing); before];
+        findings.push(finding(&["other"], PathClass::Changed));
+
+        slot.note_wire_changes(lane, Leg::Request, &findings);
+
+        assert_eq!(slot.snapshot().wire_changes.len(), classes, "{before}");
+    }
+}
+
+#[test]
 fn set_field_repairs_replaces_the_earlier_value() {
     let slot = RequestObservation::new();
 
@@ -204,6 +397,32 @@ fn set_last_target_keeps_the_last_identity() {
     slot.set_last_target(identity("m2"));
 
     assert_eq!(slot.snapshot().last_target, Some(identity("m2")));
+}
+
+#[test]
+fn the_tried_model_is_named_while_every_attempt_is_for_the_same_one() {
+    let one = |id: &str| TriedModel::One(id.into());
+    let rows: [(&str, &[&str], TriedModel); 5] = [
+        ("no attempt", &[], TriedModel::None),
+        ("one attempt", &["m1"], one("m1")),
+        ("the same model again", &["m1", "m1"], one("m1")),
+        ("another model", &["m1", "m2"], TriedModel::Several),
+        (
+            "back to the first",
+            &["m1", "m2", "m1"],
+            TriedModel::Several,
+        ),
+    ];
+    for (name, attempts, expected) in rows {
+        let slot = RequestObservation::new();
+        for upstream in attempts {
+            slot.set_last_target(identity(upstream));
+            slot.begin_attempt(None, upstream);
+        }
+        slot.set_last_target(identity("skipped"));
+
+        assert_eq!(slot.snapshot().tried_model, expected, "{name}");
+    }
 }
 
 #[test]

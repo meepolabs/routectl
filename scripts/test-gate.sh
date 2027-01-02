@@ -9,27 +9,30 @@
 # the dedicated scripts.
 #
 # Test subcommands use the `test-release` profile (workspace Cargo.toml):
-# release correctness semantics with a cheaper build. The release-build
-# subcommand uses the shipped release profile unchanged.
+# release correctness semantics with a cheaper build. The exception is
+# pre-push's reduced-feature lanes, which use the plain debug profile as CI
+# does. The release-build subcommand uses the shipped release profile
+# unchanged.
 #
 # Usage:
 #   test-gate.sh [--print] <subcommand> [ARGS...]
 #   test-gate.sh pre-push [HARNESS_ARGS...]
 #       bash scripts/wire_watch/wire_watch.test.sh
 #       cargo clippy <LANE> --all-targets -- -D warnings   (each REDUCED_LANES)
+#       cargo test <LANE>                                  (each REDUCED_LANES)
 #       cargo test --workspace --profile test-release --no-fail-fast
-#         -- --skip egress_replay_all --skip ingress_replay_all
 #       The wire-watch self-test runs first: it is stdlib python with no
-#       build (well under a minute), and it holds the welds to the daemon's
+#       build (two to four minutes), and it holds the welds to the daemon's
 #       wire schema versions, so a schema bump without its weld update
-#       fails here before the workspace build starts. The clippy lanes are
-#       the reduced-feature lanes CI's debug-lanes job lints (CI also tests
-#       them; here they are linted only), run before the long workspace test
-#       because they fail sooner. --no-fail-fast runs every test binary and
-#       still exits non-zero if any failed. HARNESS_ARGS reach
-#       only the cargo test. The two skipped names are kept verbatim: those
-#       tests are report-only drivers over the local captured corpus and
-#       never gate.
+#       fails here before the workspace build starts. The lanes are the
+#       reduced-feature lanes CI's debug-lanes job lints and tests, by the
+#       same commands and so on the plain debug profile, where debug_assert!
+#       and overflow checks are live. All are linted before any is tested,
+#       and both come before the long workspace test, because they fail
+#       sooner. --no-fail-fast runs every workspace test binary and still
+#       exits non-zero if any failed. HARNESS_ARGS reach only the workspace
+#       cargo test. Diagnostics over the local captured corpus are
+#       #[ignore] tests, so this selection leaves them out with no filter.
 #   test-gate.sh workspace-all-features [HARNESS_ARGS...]
 #       cargo test --workspace --all-features --profile test-release
 #         --offline --no-fail-fast
@@ -132,8 +135,11 @@ case "$subcommand" in
             read -ra lane_args <<<"$lane"
             step cargo clippy "${lane_args[@]}" --all-targets -- -D warnings
         done
-        run cargo test --workspace --profile test-release --no-fail-fast \
-            -- --skip egress_replay_all --skip ingress_replay_all "$@"
+        for lane in "${REDUCED_LANES[@]}"; do
+            read -ra lane_args <<<"$lane"
+            step cargo test "${lane_args[@]}"
+        done
+        run cargo test --workspace --profile test-release --no-fail-fast -- "$@"
         ;;
     workspace-all-features)
         run "${WORKSPACE_ALL_FEATURES[@]}" -- "$@"

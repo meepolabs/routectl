@@ -14,7 +14,7 @@ The pages about harnesses use two labels.
 
 - **TESTED** means the harness ran in routectl's release run at a named version. The release run is a set
   of real sessions, driven through routectl against real providers (the services routectl sends requests
-  to), on the exact commit that is released.
+  to), before the release. Parts of it are run again when routectl changes after it.
   [Tested models](TESTED_MODELS.md) names the harness versions and the models of each run.
 - **SHOULD WORK** means the client speaks one of the three API formats routectl accepts (Anthropic
   Messages, OpenAI Chat Completions, OpenAI Responses) but is not part of the release run. It is expected to

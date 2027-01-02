@@ -20,9 +20,7 @@ use routectl_core::{
 };
 use routectl_providers::gemini::{GeminiConfig, GeminiProvider};
 use routectl_providers::openai_compat::{OpenAiCompatConfig, OpenAiCompatProvider};
-use routectl_providers::openai_responses::{
-    AuthKind, OpenAiResponsesConfig, OpenAiResponsesProvider,
-};
+use routectl_providers::openai_responses::{AuthKind, OpenAiResponsesConfig};
 use routectl_router::{
     AliasValue, Config, Dispatched, ProviderEntry, ResolvedModel, RetryPolicy, Router,
     RouterOptions,
@@ -166,15 +164,8 @@ async fn only_body(server: &MockServer) -> String {
 }
 
 #[tokio::test]
-#[serial_test::serial]
 async fn each_fallback_hop_withholds_the_fingerprint_and_keeps_both_system_sources() {
-    // Arrange -- the Responses provider's cookie jar would otherwise persist
-    // under the real home directory on drop.
-    let jar_dir = tempfile::tempdir().expect("temp dir");
-    let _jar = routectl_testkit::ScopedEnv::set(
-        "ROUTECTL_COOKIE_FILE",
-        jar_dir.path().join("cookies.json"),
-    );
+    // Arrange
     let gemini_upstream = MockServer::start().await;
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(503).set_body_string("unavailable"))
@@ -197,7 +188,7 @@ async fn each_fallback_hop_withholds_the_fingerprint_and_keeps_both_system_sourc
     responses_cfg.base_url = responses_upstream.uri();
     let router = fallback_router(
         Arc::new(GeminiProvider::new(gemini_cfg)),
-        Arc::new(OpenAiResponsesProvider::new(responses_cfg)),
+        Arc::new(common::ScratchJar::new().provider(responses_cfg)),
     );
     let caller_req = caller_request();
 
@@ -243,14 +234,8 @@ async fn each_fallback_hop_withholds_the_fingerprint_and_keeps_both_system_sourc
 }
 
 #[tokio::test]
-#[serial_test::serial]
 async fn an_openai_compat_first_hop_withholds_the_fingerprint_and_keeps_every_system_turn() {
     // Arrange
-    let jar_dir = tempfile::tempdir().expect("temp dir");
-    let _jar = routectl_testkit::ScopedEnv::set(
-        "ROUTECTL_COOKIE_FILE",
-        jar_dir.path().join("cookies.json"),
-    );
     let compat_upstream = MockServer::start().await;
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(503).set_body_string("unavailable"))
@@ -279,7 +264,7 @@ async fn an_openai_compat_first_hop_withholds_the_fingerprint_and_keeps_every_sy
         ProviderEntry::openai_compat(compat_upstream.uri(), common::file_ref("k")),
         Arc::new(compat),
         "gpt-4o",
-        Arc::new(OpenAiResponsesProvider::new(responses_cfg)),
+        Arc::new(common::ScratchJar::new().provider(responses_cfg)),
     );
     let caller_req = caller_request();
 

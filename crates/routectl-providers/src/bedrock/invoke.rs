@@ -19,11 +19,12 @@
 
 use serde_json::Value;
 
-use routectl_core::wire_check::{EditKind, EditSite};
+use routectl_core::wire_check::{EditKind, EditSite, EgressKind};
 use routectl_core::{
     ChatRequest, ChatResponse, Error, MessageContent, Result, Role, sanitize_for_log,
 };
 
+use crate::allowed_tools::{ListConversion, convert_list};
 use crate::anthropic_api::wire_edits;
 
 use super::BedrockConfig;
@@ -63,11 +64,18 @@ pub fn normalize_request(cfg: &BedrockConfig, req: &ChatRequest) -> Result<Value
     // and the Err arm, ahead of the first fallible step: this lane's
     // request-volume DENOMINATOR. Exactly one call site per lane.
     crate::translation_drop_metrics::record_translation_lane_seen(LANE);
+    crate::tool_calls::refuse_past_freeform_calls(&cfg.id, &req.messages)?;
     count_plaintext_reasoning(&cfg.id, req);
+    count_own_search_blocks(&cfg.id, req);
+    let listed = convert_list(EgressKind::BedrockInvoke, &cfg.model_id, req);
+    if let Some(listed) = &listed {
+        count_allowed_list(&cfg.id, listed);
+    }
+    let req = listed.as_ref().map_or(req, |listed| &listed.request);
     let mut response_format = crate::anthropic_api::request::ResponseFormatTally::default();
     let mut foreign = crate::anthropic_api::request::ForeignDialectExtraTally::default();
     let mut system_parts = crate::anthropic_api::request::SystemPartDropTally::default();
-    let mut hosted = crate::anthropic_api::request::HostedToolWithholdTally::default();
+    let mut hosted = crate::anthropic_api::request::ToolWithholdTally::default();
     let mut marker_members = crate::anthropic_api::request::CacheMarkerMemberTally::default();
     let mut tool_media = crate::anthropic_api::request::ToolResultMediaTally::default();
     // The same withheld set and operator floor the body beta withhold below
@@ -126,6 +134,8 @@ pub fn normalize_request(cfg: &BedrockConfig, req: &ChatRequest) -> Result<Value
     flush_foreign_dialect_tally(&cfg.id, &foreign);
     flush_system_part_tally(&cfg.id, &system_parts);
     flush_hosted_web_search_tally(&hosted, req);
+    flush_freeform_tally(&hosted);
+    flush_builtin_tally(&hosted, req);
     flush_marker_member_tally(&cfg.id, &marker_members);
     flush_tool_result_media_tally(&cfg.id, &tool_media);
     let (mut body, deferred, origins) = assembled?;
@@ -232,20 +242,25 @@ pub fn normalize_request(cfg: &BedrockConfig, req: &ChatRequest) -> Result<Value
             super::body_fields::FilterContext::InvokeBody,
         );
     }
+    crate::withheld_capability::report_withheld(
+        req,
+        crate::withheld_capability::ShippedControls::anthropic_shape(&body),
+    );
 
     Ok(body)
 }
 
-/// Structured WARN on a 4xx whose Invoke body carried mid-conversation
+/// Structured WARN on a 4xx other than 429 whose Invoke body carried mid-conversation
 /// `role: "system"` turns, the Invoke twin of the anthropic-api line: the
 /// shape is position-gated and model-gated upstream, so it is a candidate
-/// cause no other log field names. Carries the provider id, the status, a
+/// cause no other log field names. A 429 says nothing about the body.
+/// Carries the provider id, the status, a
 /// bounded count and whether the body's `anthropic_beta` held the
 /// mid-conversation-system flag; no message content.
 pub(crate) fn log_system_role_turns_on_4xx(provider_id: &str, status: u16, body: &Value) {
     let system_role_turn_count =
         crate::anthropic_api::AnthropicApiProvider::count_system_role_turns(body);
-    if !(400..500).contains(&status) || system_role_turn_count == 0 {
+    if !(400..500).contains(&status) || status == 429 || system_role_turn_count == 0 {
         return;
     }
     let has_mid_conversation_system_beta = body
@@ -266,6 +281,23 @@ pub(crate) fn log_system_role_turns_on_4xx(provider_id: &str, status: u16, body:
          the wire role is position-gated (a system turn must precede an \
          assistant turn or end the array) and model-gated upstream",
     );
+}
+
+/// Declare the client's list of allowed tools rewritten or removed, and count
+/// it once when the choice sent in its place says less.
+/// TRANSLATION-DROP: lane=bedrock-invoke class=tool_choice_shape_unrepresentable test=a_list_that_demands_nothing_or_allows_nothing_that_is_sent_is_counted_once
+fn count_allowed_list(provider_id: &str, listed: &ListConversion) {
+    let is_lossy = listed.account(EditSite::DialectFieldStrip);
+    if is_lossy && !listed.request.routectl_internal.background_probe {
+        crate::translation_drop_metrics::record_translation_drop(
+            LANE,
+            "tool_choice_shape_unrepresentable",
+        );
+        tracing::debug!(
+            provider = %provider_id,
+            "bedrock-invoke egress: dropping a list of allowed tools; this format has none",
+        );
+    }
 }
 
 /// Declare the body `anthropic_version` this seam writes: an Add when the
@@ -329,7 +361,7 @@ fn flush_foreign_dialect_tally(
 /// tool type. A background probe records nothing.
 /// TRANSLATION-DROP: lane=bedrock-invoke class=hosted_web_search_unrepresentable test=a_bedrock_invoke_withhold_counts_once_on_its_own_lane
 fn flush_hosted_web_search_tally(
-    tally: &crate::anthropic_api::request::HostedToolWithholdTally,
+    tally: &crate::anthropic_api::request::ToolWithholdTally,
     req: &ChatRequest,
 ) {
     if tally.web_search_withheld() && !req.routectl_internal.background_probe {
@@ -337,7 +369,45 @@ fn flush_hosted_web_search_tally(
             LANE,
             "hosted_web_search_unrepresentable",
         );
-        crate::anthropic_api::request::report_hosted_web_search_withheld(tally, req);
+        crate::anthropic_api::request::report_tools_withheld(tally.web_search_keys(), req);
+    }
+}
+
+/// Whether the Invoke body leaves out `req.tool_choice`: by the rule of the
+/// Anthropic-shaped body it is built from, or as a demand for a call with no
+/// tool at all, which this lane removes even when the client declared none.
+pub fn withholds_choice(req: &ChatRequest) -> bool {
+    crate::anthropic_api::request::withholds_choice(req)
+        || routectl_core::tool_def::demands_a_call_without_tools(req, |td| {
+            crate::anthropic_api::request::carries_tool(req, td)
+        })
+}
+
+/// Count this request's withheld freeform tool on the Invoke lane.
+/// TRANSLATION-DROP: lane=bedrock-invoke class=freeform_tool_unrepresentable test=an_anthropic_shaped_freeform_withhold_counts_once_on_its_own_lane
+fn flush_freeform_tally(tally: &crate::anthropic_api::request::ToolWithholdTally) {
+    if tally.freeform_withheld() {
+        crate::translation_drop_metrics::record_translation_drop(
+            LANE,
+            "freeform_tool_unrepresentable",
+        );
+    }
+}
+
+/// Count this request's withheld tools that are no functions on the Invoke
+/// lane, and report them: its client's format is not Anthropic's. The tally
+/// holds none for a background probe.
+/// TRANSLATION-DROP: lane=bedrock-invoke class=builtin_tool_unrepresentable test=the_loss_is_counted_reported_and_logged_once_and_each_tool_is_declared
+fn flush_builtin_tally(
+    tally: &crate::anthropic_api::request::ToolWithholdTally,
+    req: &ChatRequest,
+) {
+    if tally.builtin_withheld() {
+        crate::translation_drop_metrics::record_translation_drop(
+            LANE,
+            "builtin_tool_unrepresentable",
+        );
+        crate::anthropic_api::request::report_tools_withheld(tally.builtin_keys(), req);
     }
 }
 
@@ -396,6 +466,21 @@ fn count_plaintext_reasoning(provider_id: &str, req: &ChatRequest) {
             provider = %provider_id,
             "bedrock-invoke egress: plain-text history reasoning dropped; the body replays \
              only signed thinking blocks",
+        );
+    }
+}
+
+/// Declare the search blocks an earlier OpenAI reply was converted to left out
+/// of the body and count the request once on the Invoke lane when it holds
+/// one: Claude refuses a search result without its own encrypted copy. The
+/// shared Anthropic assembly leaves them out.
+/// TRANSLATION-DROP: lane=bedrock-invoke class=foreign_search_result test=converted_search_blocks_are_declared_and_counted_once_on_every_claude_lane
+fn count_own_search_blocks(provider_id: &str, req: &ChatRequest) {
+    if crate::hosted_search::declare_own_blocks_left_out(req) {
+        crate::translation_drop_metrics::record_translation_drop(LANE, "foreign_search_result");
+        tracing::debug!(
+            provider = %provider_id,
+            "bedrock-invoke egress: dropping search blocks converted from another provider's reply",
         );
     }
 }

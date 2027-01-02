@@ -7,6 +7,7 @@
 //! stay error-free.
 
 use super::*;
+use crate::openai_responses::scratch_jar_test_support::provider_with_scratch_jar;
 use futures::StreamExt;
 use serde_json::{Value, json};
 use wiremock::matchers::{method, path};
@@ -15,7 +16,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 const PROVIDER_ID: &str = "openai-responses:terminal-test";
 
 fn provider_for(base_url: &str) -> OpenAiResponsesProvider {
-    OpenAiResponsesProvider::new(OpenAiResponsesConfig {
+    provider_with_scratch_jar(OpenAiResponsesConfig {
         id: PROVIDER_ID.into(),
         auth: Arc::new(StaticToken::new("test-jwt")) as Arc<dyn TokenSource>,
         account_id: Some("acct-uuid".into()),
@@ -169,20 +170,31 @@ async fn completed_stream_ends_without_error() {
 }
 
 #[tokio::test]
-async fn incomplete_stream_ends_without_error_as_length() {
-    let items = drain(sse(&[
-        created(),
-        item_added(),
-        text_delta(),
-        terminal("response.incomplete", "incomplete"),
-    ]))
-    .await;
+async fn incomplete_stream_ends_without_error_and_reports_why_it_stopped() {
+    // (upstream reason, finish reason the client gets)
+    let rows = [
+        ("max_output_tokens", "length"),
+        ("content_filter", "content_filter"),
+    ];
+    for (reason, finish) in rows {
+        // Arrange
+        let mut incomplete = terminal("response.incomplete", "incomplete");
+        incomplete["response"]["incomplete_details"]["reason"] = json!(reason);
 
-    assert!(
-        errors(&items).is_empty(),
-        "incomplete is success-with-cutoff: {items:?}"
-    );
-    assert_eq!(final_finish_reason(&items).as_deref(), Some("length"));
+        // Act
+        let items = drain(sse(&[created(), item_added(), text_delta(), incomplete])).await;
+
+        // Assert
+        assert!(
+            errors(&items).is_empty(),
+            "{reason}: incomplete is success-with-cutoff: {items:?}"
+        );
+        assert_eq!(
+            final_finish_reason(&items).as_deref(),
+            Some(finish),
+            "{reason}"
+        );
+    }
 }
 
 #[tokio::test]

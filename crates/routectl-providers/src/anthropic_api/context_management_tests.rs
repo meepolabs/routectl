@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 fn thinking_block(thinking: &str, signature: &str) -> ContentBlock {
     ContentBlock::Thinking {
         thinking: thinking.to_string(),
-        signature: signature.to_string(),
+        signature: Some(signature.to_string()),
         cache_control: None,
         extras: serde_json::Map::new(),
     }
@@ -49,6 +49,25 @@ fn text_block(text: &str) -> ContentBlock {
 // ------------------------------------------------------------------
 // extract_tool_thinking tests (RED -- function absent until below)
 // ------------------------------------------------------------------
+
+/// A block with neither text nor signature is no thinking to keep; one with
+/// text alone is kept as the stream path keeps it, with an empty signature.
+#[test]
+fn extract_leaves_out_a_block_without_text_or_signature() {
+    let unsigned = |text: &str| {
+        let block = serde_json::json!({"type": "thinking", "thinking": text});
+        serde_json::from_value::<ContentBlock>(block).expect("unsigned block parses")
+    };
+    let blocks = vec![unsigned(""), unsigned("hello"), tool_use_block("id1")];
+
+    let result = extract_tool_thinking(&blocks);
+
+    let payloads: Vec<_> = result[0].1.iter().map(|d| d.payload.clone()).collect();
+    assert_eq!(
+        payloads,
+        [serde_json::json!({"text": "hello", "signature": ""})]
+    );
+}
 
 /// [Thinking, ToolUse] -> 1 entry carrying the preceding thinking.
 #[test]
@@ -1230,4 +1249,71 @@ fn only_a_context_management_of_clear_thinking_edits_is_fully_emulated() {
     for (name, value, expected) in rows {
         assert_eq!(is_fully_emulated(&value), expected, "{name}");
     }
+}
+
+/// The value each malformed `keep` shows in its log line.
+fn logged_keep_values(keeps: &[serde_json::Value]) -> Vec<String> {
+    keeps
+        .iter()
+        .map(|keep| {
+            let edit = serde_json::json!({"type": CLEAR_THINKING_EDIT_TYPE, "keep": keep});
+            let events = routectl_testkit::capture_events(|| {
+                assert!(matches!(parse_keep_policy(&edit, "p"), KeepPolicy::All));
+            });
+            let lines: Vec<_> = events
+                .iter()
+                .filter(|e| {
+                    e.message == "unknown keep policy in clear_thinking edit; defaulting to all"
+                })
+                .collect();
+            assert_eq!(lines.len(), 1, "{keep}: {events:?}");
+            assert_eq!(lines[0].field("provider"), Some("p"));
+            lines[0].field("v").expect("v field").to_owned()
+        })
+        .collect()
+}
+
+fn malformed_keeps() -> [serde_json::Value; 4] {
+    [
+        serde_json::json!("some text"),
+        serde_json::json!({"type": "some text", "value": 99}),
+        serde_json::json!(["some text"]),
+        serde_json::json!(true),
+    ]
+}
+
+#[test]
+fn malformed_keep_value_is_hidden_with_prompt_redaction_on() {
+    routectl_testkit::child_process::in_child(
+        module_path!(),
+        "malformed_keep_value_is_hidden_with_prompt_redaction_on",
+        &[("ROUTECTL_LOG_REDACT_PROMPTS", "1".to_owned())],
+        |_| {
+            let keeps = malformed_keeps();
+            let lengths = keeps
+                .each_ref()
+                .map(|keep| format!("<redacted len={}>", keep.to_string().len()));
+            assert_eq!(logged_keep_values(&keeps), lengths);
+        },
+    );
+}
+
+#[test]
+fn malformed_keep_value_is_shown_with_prompt_redaction_off() {
+    routectl_testkit::child_process::in_child(
+        module_path!(),
+        "malformed_keep_value_is_shown_with_prompt_redaction_off",
+        &[],
+        |_| {
+            assert_eq!(
+                logged_keep_values(&malformed_keeps()),
+                [
+                    r#"String("some text")"#,
+                    r#"Object {"type": String("some text"), "value": Number(99)}"#,
+                    r#"Array [String("some text")]"#,
+                    "Bool(true)",
+                ]
+            );
+        },
+    );
 }

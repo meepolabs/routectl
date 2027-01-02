@@ -96,13 +96,18 @@ Restart it the way you started it:
 | As a systemd user unit | `systemctl --user restart routectl` |
 | With `brew services` | `brew services restart routectl` |
 
-When it is told to stop, routectl lets the requests in progress finish, for at most 20 seconds (a limit
-built into routectl), then writes the last usage records and exits. The two service recipes are in
+When it is told to stop, also by Ctrl+C, routectl lets the requests in progress and the renewal of a stored
+login finish, for at most 20 seconds together (a limit built into routectl). It waits for a
+renewal also when nobody uses routectl. It then finishes its own open work, writes the last usage records, and waits up to
+5 seconds more if another routectl process keeps the credentials file locked, and up to 1 second for a last
+try to save a renewed login. A normal stop takes a moment;
+the `TimeoutStopSec` of the systemd recipe covers these limits. The two service recipes are in
 [Run routectl in the background](RUN-IN-BACKGROUND.md).
 
 ## 3. What the first start after an update does
 
-**It may upgrade the usage database.** A new version can change the format of the usage database. Before
+**It may upgrade the usage database.** Stop every other routectl that uses the same database before you
+start the new version. A new version can change the format of the usage database. Before
 routectl changes the file, it copies the database to a file beside it, named
 `usage.db.pre-v<N>-<UTC time>.bak`, where `<N>` is the format number the database had. Then it upgrades the
 file and keeps your history. The log has these two lines, the second one after the last format step,
@@ -118,10 +123,17 @@ If a format step fails after earlier steps of the same upgrade finished, the log
 `reached_version`. The next start continues from that format.
 
 - The copy holds the usage database only, not your config, logins or keys. It is as large as the database.
-- routectl keeps the two newest copies and removes older ones.
+- After an upgrade has finished, routectl keeps the copy it just made and the newest one before it, and
+  removes older ones. A failed attempt removes no copy.
+- routectl answers no request until the upgrade has ended. On a large database that can take more than a
+  minute.
+- Stopping routectl during the upgrade is safe: that ends the upgrade at once, loses no history and no
+  finished copy, and the next start tries again.
+- The upgrade needs free space of 1.5 times the size of the database, plus 17 MB, beside it.
 - A new database, and one that is already in the current format, gets no copy.
-- When routectl cannot make the copy, for example because the disk is full, it does not upgrade the
-  database. It keeps answering requests and records no usage until you free the space and restart it.
+- When another process still has the database open after 60 seconds, or there is no room, routectl does not
+  upgrade the database. It keeps answering requests and records no usage. The log has one ERROR line that
+  names the cause: stop the other routectl, or free the space, then restart.
 
 A version from before the update cannot read the upgraded file. To go back to it, put the copy in the
 place of the database; see the last entry under [What commonly goes wrong](#what-commonly-goes-wrong).
@@ -210,7 +222,7 @@ the key; see [What commonly goes wrong](#what-commonly-goes-wrong).
 | `credentials.json` | The stored logins of your subscription accounts. |
 | `secrets/` | API keys that `routectl provider add` or `routectl init` stored for you, one file for each key. |
 | `usage.db`, `usage.db-wal`, `usage.db-shm` | The usage history, what routectl learned about each model from live traffic, and earlier readings of the usage limits of subscription accounts. |
-| `usage.db.pre-v<N>-<UTC time>.bak` | Copies of the usage database that routectl made before it upgraded the format. At most two. |
+| `usage.db.pre-v<N>-<UTC time>.bak` | Copies of the usage database that routectl made before it upgraded the format. Two after an upgrade; failed attempts can leave more. |
 | `prices.json` | The price table that `routectl prices refresh` downloaded. |
 | `conversation_key_salt` | A random secret, made once for each install. routectl uses it to give a conversation a key when the harness sends no conversation id. It holds no login. Deleting it starts new keys from the next start. |
 | `installation_id` | A random id that routectl sends with the requests of a ChatGPT subscription account. Present only with such an account. |
@@ -298,8 +310,8 @@ that routectl made before the upgrade:
 3. Replace `usage.db` with that copy, and delete `usage.db-wal` and `usage.db-shm` if they exist.
 4. Start the older version again.
 
-Usage recorded since the upgrade is not in the copy. A version that makes these copies prints the same
-steps in the error itself. "Restoring the usage database" in the
+Usage recorded since the upgrade, and what routectl learned about each model since then, are not in the
+copy, so going back loses them. A version that makes these copies prints the same steps in the error itself. "Restoring the usage database" in the
 [configuration reference](CONFIGURATION.md#restoring-the-usage-database) has the details, among them what
 to do when no copy fits: leave the three files as they are and run a version that can read them.
 

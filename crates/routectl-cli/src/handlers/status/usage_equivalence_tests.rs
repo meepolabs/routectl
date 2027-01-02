@@ -36,7 +36,7 @@ const TO_MS: i64 = FROM_MS + 86_400_000;
 //
 // Derived BY HAND from `seed` below, not from a program run. `-` is a NULL
 // column. Rows A and D sit at `from_ms - 1` and `to_ms`, outside the half-open
-// interval, and contribute to nothing; the eight rows below are in-window:
+// interval, and contribute to nothing; the nine rows below are in-window:
 //
 //   row  outcome           stream ttfb  in   out  reas cread cw5m cw1h   stu   fb
 //   B    ok                  1    100   10    20    5     7    3    2   {2}     0
@@ -47,14 +47,16 @@ const TO_MS: i64 = FROM_MS + 86_400_000;
 //   H    client_disconnect   1     -     -     -    -     9    -    -   {1,4}   0
 //   I    ok                  1     -   100   200    -    50   10   20    -      0
 //   J    cancelled           0     -     -     -    -     -    -    -    -      0
+//   K    gate_blocked        0     -     -     -    -     -    -    -    -      0
 //
-// requests                = COUNT(*)                                      = 8
+// requests                = COUNT(*)                                      = 9
 // ok                      = B + C + E + G + I                             = 5
 // errors                  = outcome NOT IN (ok, client_disconnect,
-//                           cancelled) = F                                = 1
+//                           cancelled, gate_blocked) = F                  = 1
 // client_disconnect_total = H                                             = 1
 // cancelled_total         = J                                             = 1
-//   (and 8 == 5 + 1 + 1 + 1, the panel's own reconciliation identity)
+// not_sent_total          = K                                             = 1
+//   (and 9 == 5 + 1 + 1 + 1 + 1, the panel's own reconciliation identity)
 // input_tokens            = 10 + 4 + 0 + 2 + 1 + 0 + 100                  = 117
 // output_tokens           = 20 + 6 + 11 + 3 + 1 + 0 + 200                 = 241
 // reasoning_tokens        = 5 (only B reports one)                        = 5
@@ -67,13 +69,14 @@ const TO_MS: i64 = FROM_MS + 86_400_000;
 // cache_write_present     = rows reporting a write: B + I                 = 2
 // cache_read_present      = rows reporting a cache read: B + H + I        = 3
 // stream_count            = SUM(stream) = B + E + F + H + I               = 5
-// errors_by_class         = F records no class                            = {unclassified: 1}
+// errors_by_class         = F records no class; K has one that must not show = {unclassified: 1}
 
-const EXPECTED_REQUESTS: i64 = 8;
+const EXPECTED_REQUESTS: i64 = 9;
 const EXPECTED_OK: i64 = 5;
 const EXPECTED_ERRORS: i64 = 1;
 const EXPECTED_CLIENT_DISCONNECT_TOTAL: i64 = 1;
 const EXPECTED_CANCELLED_TOTAL: i64 = 1;
+const EXPECTED_NOT_SENT_TOTAL: i64 = 1;
 const EXPECTED_INPUT_TOKENS: i64 = 117;
 const EXPECTED_OUTPUT_TOKENS: i64 = 241;
 const EXPECTED_REASONING_TOKENS: i64 = 5;
@@ -89,7 +92,7 @@ const EXPECTED_STREAM_COUNT: i64 = 5;
 /// The metric vocabulary BOTH surfaces carry -- the projection this guard
 /// asserts equal. Every token is a contracts sec-15 wire name with the same
 /// type on both sides.
-const SHARED: [&str; 17] = [
+const SHARED: [&str; 18] = [
     "requests",
     "ok",
     "errors",
@@ -100,6 +103,7 @@ const SHARED: [&str; 17] = [
     "server_tool_calls",
     "client_disconnect_total",
     "cancelled_total",
+    "not_sent_total",
     "cache_write_5m",
     "cache_write_1h",
     "cache_write_tokens",
@@ -112,7 +116,7 @@ const SHARED: [&str; 17] = [
 /// `QueryMetrics` tokens with NO panel counterpart. They cannot diverge
 /// BETWEEN the paths because only one path computes them; their correctness
 /// rests on the query path's own tests.
-const QUERY_ONLY: [&str; 24] = [
+const QUERY_ONLY: [&str; 25] = [
     "fallback_served",
     "server_tool_present",
     "client_disconnect_pre_dispatch",
@@ -137,6 +141,7 @@ const QUERY_ONLY: [&str; 24] = [
     "missing_price_dimensions",
     "missing_prices",
     "cache_write_unknown_tokens",
+    "credential_sources",
 ];
 
 /// Panel metric-surface fields with NO `/status/query` counterpart: the group
@@ -230,12 +235,12 @@ fn insert(db: &UsageDb, f: &Fixture) {
         .expect("insert fixture row");
 }
 
-/// Seed the eight divergence-prone shapes the oracle above is computed from.
+/// Seed the divergence-prone shapes the oracle above is computed from.
 ///
 /// Every row sets `outcome` EXPLICITLY. `Outcome`'s Rust `#[default]` is
 /// `ClientDisconnect` (it is the abnormal-exit sentinel), which lands OUTSIDE
 /// the `errors` predicate and INSIDE `client_disconnect_total` -- a defaulted
-/// outcome would silently move two of the twelve expectations.
+/// outcome would silently move two of the expectations.
 fn seed(db: &UsageDb) {
     // A/D: the half-open interval's two exclusions. Both carry large counters,
     // so leaking either one would move every token in the oracle.
@@ -393,7 +398,7 @@ fn seed(db: &UsageDb) {
     );
 
     // J: a cancelled request. Outside `errors` and `client_disconnect_total`,
-    // inside `cancelled_total`, so the four outcome buckets still sum to
+    // inside `cancelled_total`, so the outcome buckets still sum to
     // `requests`.
     insert(
         db,
@@ -404,6 +409,24 @@ fn seed(db: &UsageDb) {
             ..Fixture::default()
         },
     );
+
+    // K: a request never sent. Outside `errors`, inside `not_sent_total`, and
+    // its failure class in no breakdown.
+    insert(
+        db,
+        &Fixture {
+            request_id: "k-not-sent",
+            ts_start: FROM_MS + 7_000,
+            outcome: "gate_blocked",
+            ..Fixture::default()
+        },
+    );
+    db.conn()
+        .execute(
+            "UPDATE requests SET resolved_class = 'rate-limited' WHERE request_id = 'k-not-sent'",
+            [],
+        )
+        .expect("class the row never sent");
 }
 
 /// Seed one ledger and run BOTH folds against it: the panel's `collect` and
@@ -437,7 +460,6 @@ fn both_folds() -> (TempDir, UsagePanel, QueryResult) {
         provider_filter: None,
         model_filter: None,
         bucket: None,
-        entry_accounts: Default::default(),
     };
     let result = query(
         &mut db,
@@ -496,6 +518,7 @@ fn shared_projection_agrees_between_query_and_usage_panel() {
         "client_disconnect_total"
     );
     assert_eq!(p.cancelled_total, q.cancelled_total, "cancelled_total");
+    assert_eq!(p.not_sent_total, q.not_sent_total, "not_sent_total");
     assert_eq!(
         p.cache_write_tokens, q.cache_write_tokens,
         "cache_write_tokens"
@@ -541,6 +564,7 @@ fn both_paths_match_the_hand_computed_window_oracle() {
         errors,
         disconnects,
         cancelled,
+        not_sent,
         input,
         output,
         reasoning,
@@ -554,6 +578,7 @@ fn both_paths_match_the_hand_computed_window_oracle() {
             panel.totals.errors,
             panel.totals.client_disconnect_total,
             panel.totals.cancelled_total,
+            panel.totals.not_sent_total,
             panel.totals.input_tokens,
             panel.totals.output_tokens,
             panel.totals.reasoning_tokens,
@@ -567,6 +592,7 @@ fn both_paths_match_the_hand_computed_window_oracle() {
             result.totals.errors,
             result.totals.client_disconnect_total,
             result.totals.cancelled_total,
+            result.totals.not_sent_total,
             result.totals.input_tokens,
             result.totals.output_tokens,
             result.totals.reasoning_tokens,
@@ -585,10 +611,11 @@ fn both_paths_match_the_hand_computed_window_oracle() {
             cancelled, EXPECTED_CANCELLED_TOTAL,
             "{label}: cancelled_total"
         );
+        assert_eq!(not_sent, EXPECTED_NOT_SENT_TOTAL, "{label}: not_sent_total");
         assert_eq!(
             requests,
-            ok + errors + disconnects + cancelled,
-            "{label}: requests == ok + errors + client_disconnect_total + cancelled_total"
+            ok + errors + disconnects + cancelled + not_sent,
+            "{label}: every request ended in exactly one count"
         );
         assert_eq!(input, EXPECTED_INPUT_TOKENS, "{label}: input_tokens");
         assert_eq!(output, EXPECTED_OUTPUT_TOKENS, "{label}: output_tokens");

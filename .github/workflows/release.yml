@@ -145,8 +145,9 @@ jobs:
     # test job and scripts/test-gate.sh already use.
     #
     # What this gate no longer proves: that the test binaries pass when
-    # built with thin LTO and codegen-units=1. What it keeps: test-release
-    # inherits the release opt-level, debug-assertions off and
+    # built at the shipped optimization level (the tests run at "z", the
+    # program ships at 3) or with thin LTO and codegen-units=1. What it
+    # keeps: test-release inherits debug-assertions off and
     # overflow-checks off (Cargo.toml [profile.test-release]), so tests
     # still exercise the arithmetic and assertion behavior that ships.
     # The shipped binary is still built with `--release` by each build
@@ -288,9 +289,9 @@ jobs:
             cross: false
     runs-on: ${{ matrix.os }}
     # A build that hangs fails in minutes instead of holding the release
-    # for hours. On current code the Linux legs took 3m48s and 3m54s and
-    # the Windows leg 5m27s. The macOS leg is unmeasured until the next
-    # dry run.
+    # for hours. At the earlier opt-level "z" the Linux legs took 3m48s and
+    # 3m54s and the Windows leg 5m27s. At opt-level 3 no leg is measured
+    # until the next dry run.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -322,7 +323,7 @@ jobs:
 
       # apt-get has hung in this step for six hours before. 10 fails a
       # hang early; the whole linux-aarch64 leg, this step included, took
-      # 3m54s on current code.
+      # 3m54s at the earlier opt-level "z".
       - name: install aarch64 cross toolchain
         if: ${{ matrix.cross }}
         timeout-minutes: 10
@@ -340,7 +341,7 @@ jobs:
       # newer than the 11.0 floor rustc links the binary for. Only Apple
       # targets read it, so the other legs are unaffected.
       - name: cargo build --release
-        run: cargo build --release --target ${{ matrix.target }} -p routectl-cli
+        run: cargo build --locked --release --target ${{ matrix.target }} -p routectl-cli
         env:
           CARGO_PROFILE_RELEASE_DEBUG: "0"
           MACOSX_DEPLOYMENT_TARGET: "11.0"

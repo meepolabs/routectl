@@ -12,9 +12,12 @@
 //! a `<system-reminder>` block (a synthetic leading user message when the
 //! history holds none) (so client behavior is preserved without the
 //! client fingerprint reaching the subscription classifier), and a
-//! corpus-shaped metadata `user_id` is minted. The billing/attribution
-//! block is always stripped (CC or not) so the client fingerprint never
-//! reaches the upstream.
+//! corpus-shaped metadata `user_id` is minted. A Claude Code request whose
+//! first `system` block is not exactly an identity line gets the interactive
+//! one ahead of it; its own system content follows as sent, and its tool
+//! names are normalized as for any client. The billing/attribution block is
+//! always stripped (CC or not) so the client fingerprint never reaches the
+//! upstream.
 //!
 //! Shapes here are fixed from empirical capture against the live endpoint;
 //! do not redesign them.
@@ -36,15 +39,15 @@ mod tool_sort;
 use billing::strip_billing_block;
 pub use identity::RelocationRefusal;
 pub(super) use identity::{Landed, LandedChange};
-use identity::{mint_metadata_user_id, relocate_client_system};
+use identity::{add_missing_identity_line, mint_metadata_user_id, relocate_client_system};
 use tool_rename::normalize_tool_names_to_mcp;
 use tool_sort::sort_custom_tools_by_name;
 
 #[cfg(test)]
 use billing::BILLING_PREFIX;
 #[cfg(test)]
-use identity::INTERACTIVE_IDENTITY_LINE;
-pub(super) use identity::{SYSTEM_REMINDER_CLOSE, SYSTEM_REMINDER_OPEN};
+use identity::RECOGNIZED_IDENTITY_LINES;
+pub(super) use identity::{INTERACTIVE_IDENTITY_LINE, SYSTEM_REMINDER_CLOSE, SYSTEM_REMINDER_OPEN};
 
 /// Operator-facing cloak mode. Selects how aggressively the OAuth-egress
 /// cloak rewrites the outgoing body. `Auto` (default) preserves the
@@ -63,9 +66,9 @@ pub enum CloakMode {
     /// Always cloak as a non-CC client: stamp the identity block and a
     /// minted metadata `user_id` regardless of the session-id header.
     Always,
-    /// Skip the cloak entirely: no billing strip, no identity, no
-    /// metadata, no tool-name normalization. The body goes upstream
-    /// untouched.
+    /// Skip the cloak: no identity, no metadata, no tool-name
+    /// normalization. Claude Code's billing block is still removed, as in
+    /// every mode.
     Never,
 }
 
@@ -273,7 +276,9 @@ impl CloakPolicyTally {
 /// is removed from the array -- is relocated as a `<system-reminder>` block
 /// followed by any carried image/document blocks (unless `strict_mode` drops
 /// it): the system prompt into the first user message, and each later turn
-/// into the user message beside it. A metadata `user_id` is minted.
+/// into the user message beside it. A metadata `user_id` is minted. A genuine
+/// CC client's `system` gets the interactive identity line as its first block
+/// unless its own first block is exactly a recognized line.
 ///
 /// Errors with [`CloakRefusal::Relocation`] when the relocation has nowhere
 /// legal to land (see `relocate_client_system`). The refusal is returned
@@ -282,12 +287,13 @@ impl CloakPolicyTally {
 /// original.
 ///
 /// Order is load-bearing and cache-safe: identity/billing transforms
-/// first, then the always-on tool-name normalization (every non-`mcp__`
-/// name to `mcp__`, recording the reverse map), then the tool sort.
+/// first, then the always-on tool-name normalization (client tool names to
+/// `mcp__`, recording the reverse map), then the tool sort.
 ///
 /// `origins` names the client message each message of `body` started from
 /// when `body` was assembled from `req`, so a move is declared at the
-/// client's index; `None` when `body` is the client's own message array.
+/// client's index, and a tool's likewise; `None` when `body` is the client's
+/// own.
 pub fn cloak_oauth_egress(
     body: &mut Value,
     req: &ChatRequest,
@@ -322,13 +328,19 @@ pub fn cloak_oauth_egress(
         wire_edits::declare_cloak_relocation(
             tap,
             before.as_ref(),
+            req,
             body,
             &relocated.landed,
             origins,
         );
         mint_metadata_user_id(body, identity);
         wire_edits::declare_cloak_user_id(tap, before.as_ref(), body);
+    } else if add_missing_identity_line(body) {
+        wire_edits::declare_cloak_identity_line(tap, req, body);
     }
+    let tool_places = tap
+        .and(origins)
+        .map(|_| super::tools::client_places_of_sent(req));
     let names_before = wire_edits::ToolNames::capture(tap, body);
     let tool_reverse = normalize_tool_names_to_mcp(body);
     let names_after = wire_edits::ToolNames::capture(tap, body);
@@ -337,6 +349,7 @@ pub fn cloak_oauth_egress(
         names_before.as_ref(),
         names_after.as_ref(),
         !tool_reverse.is_empty(),
+        tool_places.as_deref(),
     );
     // Tool-array canonicalization: stable-sort `tools[]` by name so a non-CC
     // client that shuffles tool order request-to-request presents a stable
@@ -353,7 +366,12 @@ pub fn cloak_oauth_egress(
     if is_non_cc && config.normalize_tools {
         tally.absorb_tool_sort(sort_custom_tools_by_name(body));
         let sorted = wire_edits::ToolNames::capture(tap, body);
-        wire_edits::declare_cloak_tool_sort(tap, names_after.as_ref(), sorted.as_ref());
+        wire_edits::declare_cloak_tool_sort(
+            tap,
+            names_after.as_ref(),
+            sorted.as_ref(),
+            tool_places.as_deref(),
+        );
     }
     tally.flush(req);
     Ok(CloakResult { tool_reverse })
@@ -372,3 +390,8 @@ mod policy_counter_tests;
 #[cfg(test)]
 #[path = "cloak_relocation_wire_tests.rs"]
 mod relocation_wire_tests;
+
+// The upstream name each tool gets, and its use on every surface.
+#[cfg(test)]
+#[path = "cloak_tool_name_plan_tests.rs"]
+mod tool_name_plan_tests;

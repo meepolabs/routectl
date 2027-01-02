@@ -20,6 +20,8 @@ use routectl_router::{
 };
 use routectl_testkit::ScopedEnv;
 
+mod common;
+
 const AWS_PROFILE: &str = "routectl-round-trip";
 
 /// One role: its name, the provider (and pool) tables, and the model that
@@ -276,7 +278,8 @@ fn assert_validates(role: &Role, config: &Config) {
 
 async fn assert_builds(role: &Role, config: &Config) {
     let store: Arc<dyn SecretStore> = Arc::new(ScriptedStore);
-    let opts = BuildOptions::new().with_mint_installation_id(false);
+    let jar = common::ScratchJar::new();
+    let opts = jar.options(BuildOptions::new().with_mint_installation_id(false));
     let built = build_resolved_models_reported(config, store, opts)
         .await
         .unwrap_or_else(|e| panic!("`{}` must build: {e}", role.name));

@@ -125,6 +125,10 @@ pub(super) fn apply_layered_overlays(
     // without the members the client wrote.
     let captured_responses_item_members =
         std::mem::take(&mut req.routectl_internal.responses_item_members);
+    // So is the client's order of input items: without it a Responses egress
+    // on any chain attempt sends each turn's items grouped by kind.
+    let captured_responses_item_order =
+        std::mem::take(&mut req.routectl_internal.responses_item_order);
     // Preserve the ingress-captured verbatim `thinking.display` string:
     // like `responses_input_passthrough`, it is inbound-request data (the
     // client's literal display vocabulary the Anthropic-API egress
@@ -149,6 +153,7 @@ pub(super) fn apply_layered_overlays(
         req.routectl_internal.chat_reasoning_value_conflict;
     let captured_chat_message_indices =
         std::mem::take(&mut req.routectl_internal.chat_message_indices);
+    let captured_chat_search_offered = req.routectl_internal.chat_search_offered;
     // Preserve the ORIGIN facts, for the same reason as the captures above: both
     // are properties of where the request came from, not per-model knobs, so the
     // per-attempt rebuild from `Default::default()` must carry them or they
@@ -194,11 +199,13 @@ pub(super) fn apply_layered_overlays(
     internal.responses_namespaces = captured_responses_namespaces;
     internal.responses_developer_turns = captured_responses_developer_turns;
     internal.responses_item_members = captured_responses_item_members;
+    internal.responses_item_order = captured_responses_item_order;
     internal.anthropic_thinking_display = captured_anthropic_thinking_display;
     internal.anthropic_thinking = captured_anthropic_thinking;
     internal.chat_reasoning_keys = captured_chat_reasoning_keys;
     internal.chat_reasoning_value_conflict = captured_chat_reasoning_value_conflict;
     internal.chat_message_indices = captured_chat_message_indices;
+    internal.chat_search_offered = captured_chat_search_offered;
     internal.withheld_betas = std::sync::Arc::clone(&target.withheld_betas);
     // Per-model `max_tokens` ceiling, on every egress: zero means none is
     // known. Anthropic-shape egresses fill the wire field from it (else
@@ -207,9 +214,7 @@ pub(super) fn apply_layered_overlays(
     internal.fills_max_tokens = target
         .egress_kind
         .is_some_and(routectl_providers::anthropic_api::egress_fills_max_tokens);
-    internal.composes_anthropic_effort = target
-        .egress_kind
-        .is_some_and(routectl_providers::anthropic_api::egress_composes_anthropic_effort);
+    internal.egress = target.egress_kind;
     // Operator-configured beta floor: the provider + model
     // `header_extras["anthropic-beta"]` betas, EXCLUDING the
     // client/ingress betas already on `req.anthropic_beta`. The
@@ -229,7 +234,7 @@ pub(super) fn apply_layered_overlays(
 /// The operator's own payload extras: provider then model `payload_extras`,
 /// deep-merged with the same precedence `merge_payload_extras` applies, but
 /// without the ingress sweep underneath.
-fn operator_payload_extras(
+pub(super) fn operator_payload_extras(
     provider_name: &str,
     provider_extras: Option<&Value>,
     model_extras: Option<&Value>,

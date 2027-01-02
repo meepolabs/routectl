@@ -83,13 +83,13 @@ fn anthropic_forced_tool_choice_rejection() -> Arc<Rejecting> {
 }
 
 /// Target B's answer: a self-identifying openai-compat 400 naming the
-/// request's `web_search` tool. Its `unsupported_parameter` code can carry a
-/// field rejection, and `web_search` is no closed-table row, so it also counts
+/// request's `computer_use` tool. Its `unsupported_parameter` code can carry a
+/// field rejection, and `computer_use` is no closed-table row, so it also counts
 /// once as a located path with no repair row on every chain below.
-fn openai_web_search_rejection() -> Arc<Rejecting> {
+fn openai_computer_use_rejection() -> Arc<Rejecting> {
     Arc::new(Rejecting {
         id: "pb",
-        body: r#"{"error":{"type":"invalid_request_error","code":"unsupported_parameter","param":"web_search","message":"Unsupported parameter."}}"#.into(),
+        body: r#"{"error":{"type":"invalid_request_error","code":"unsupported_parameter","param":"computer_use","message":"Unsupported parameter."}}"#.into(),
         upstream_code: Some("unsupported_parameter".into()),
     })
 }
@@ -132,7 +132,7 @@ fn mixed_chain_router(a_forwarded: bool) -> Router {
         Arc::new(ResolvedModel::new(
             "b",
             "pb",
-            openai_web_search_rejection(),
+            openai_computer_use_rejection(),
             "wire-b",
         )),
     );
@@ -140,14 +140,14 @@ fn mixed_chain_router(a_forwarded: bool) -> Router {
     router
 }
 
-/// A request carrying a captured client bearer, the `web_search` tool B
+/// A request carrying a captured client bearer, the `computer_use` tool B
 /// names, and the forced `tool_choice` A's rejection names.
 fn forwarded_req() -> ChatRequest {
     let mut req = ChatRequest {
         model: ALIAS.into(),
         messages: vec![].into(),
         tools: Some(vec![
-            ToolDef::Other(json!({ "type": "web_search" })),
+            ToolDef::Other(json!({ "type": "computer_use" })),
             serde_json::from_value::<ToolDef>(json!({
                 "type": "function",
                 "function": {"name": "lookup", "parameters": {"type": "object"}}
@@ -208,7 +208,7 @@ async fn own_credential_target_learns_after_a_forwarded_sibling_on_a_forwarded_r
 
         assert_eq!(learned.len(), 1, "{surface:?}: B's negative rides out");
         assert_eq!(learned[0].state_key, LANE_B, "{surface:?}");
-        assert_eq!(learned[0].capability_key, "web_search", "{surface:?}");
+        assert_eq!(learned[0].capability_key, "computer_use", "{surface:?}");
         assert_eq!(
             learned[0].signal_tier,
             SignalTier::SelfIdentifying,
@@ -217,7 +217,7 @@ async fn own_credential_target_learns_after_a_forwarded_sibling_on_a_forwarded_r
         assert_eq!(
             router.learned_capabilities.acting_negative_for(
                 LANE_B,
-                "web_search",
+                "computer_use",
                 "openai-compat",
                 Instant::now(),
             ),

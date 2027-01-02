@@ -542,27 +542,6 @@ fn the_field_verdict_predicate_holds_exactly_inside_the_namespace() {
     }
 }
 
-/// No key is catalog-scoped: the revision stamps are frozen, so the boundary
-/// paths carry every class. One row per class, so the field namespace, a
-/// catalog capability and an unrecognized namespace each pin the answer.
-#[test]
-fn no_key_is_catalog_scoped() {
-    let field = field_capability_key(GROUNDED_PATH).expect("accepted");
-    let cases = [
-        ("field key", field.as_str()),
-        ("known catalog capability", "web_search"),
-        ("composite replay key", "reasoning_replay:codex"),
-        (
-            "unrecognized namespace",
-            "some_future_namespace:thinking.display",
-        ),
-        ("empty key", ""),
-    ];
-    for (name, key) in cases {
-        assert!(!capability_key_is_catalog_scoped(key), "{name}: {key:?}");
-    }
-}
-
 /// The namespace predicate answers a namespace question, never a validity
 /// one: a key persisted by an earlier build stays a field verdict regardless
 /// of whether today's grammar would still mint its path.

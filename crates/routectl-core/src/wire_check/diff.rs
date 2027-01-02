@@ -14,7 +14,9 @@ use std::ops::Range;
 
 use serde_json::{Map, Number, Value};
 
-use super::edits::{DeclaredEdit, EditKind, PathClass, is_concrete_pattern, pattern_matches};
+use super::edits::{
+    DeclaredEdit, EditKind, PathClass, element_of, is_concrete_pattern, pattern_matches,
+};
 use super::lane::LaneClass;
 use super::path::{MAX_WIRE_PATH_DEPTH, WirePath};
 
@@ -30,13 +32,15 @@ const CONVERSE_FIELD_BAG: &str = "additionalModelRequestFields";
 /// charged before the pair is aligned, every declared edit is charged once
 /// when the register is indexed, every wildcard pattern tried against a
 /// path counts once per try, and a changed scalar counts once more when
-/// scalar-only rewrites are declared.
+/// scalar-only rewrites are declared. Putting an array in its declared order
+/// is one pass over elements already charged and counts nothing.
 pub const MAX_DIFF_NODES: usize = 200_000;
 
 /// One difference between the two bodies.
 ///
-/// The path names the input location, except for an `added` value, which
-/// has no input location and is named where it sits in the output.
+/// The path names the input location. An `added` value has none: a member is
+/// named under its object's input location, and an array element at its index
+/// in the output array.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Finding {
     /// Sanitized pointer to the difference.
@@ -66,7 +70,13 @@ pub struct DiffOutcome {
 /// shift without findings. A Remove explains `missing`, an Add `added`, a
 /// Rewrite `changed`; a Relocate explains `moved`, and the `missing` or
 /// `added` at its path together with the equal value at the other end of a
-/// move across parents.
+/// move across parents. Relocates that name destinations and together reorder
+/// a whole array put its input in that order before the alignment, and then
+/// explain nothing else: any other difference in a moved element, its order
+/// included, is a finding. An array sent where the input holds nothing (no
+/// value, null or a blank string) is one difference at its own path, unless
+/// an Add names one of its elements by index: then it is walked as an array
+/// that started empty, and each element no edit names is reported.
 ///
 /// TRANSLATION: `input` is the canonical top-level `provider_extras`
 /// object; each of its keys present neither at the top level of `output`
@@ -98,6 +108,8 @@ struct Sides<'p, 'v> {
     output: Vec<Element<'v>>,
     path: &'p WirePath,
     depth: usize,
+    /// True when `input` was put in the order its declared moves name.
+    is_reordered: bool,
 }
 
 struct Recorded<'v> {
@@ -105,6 +117,13 @@ struct Recorded<'v> {
     class: PathClass,
     value: Option<&'v Value>,
     relocation_end: bool,
+}
+
+/// Two elements compared to see whether they are one, by their original
+/// indices, and the undeclared differences that say they are not.
+struct Trial<'v> {
+    pair: (usize, usize),
+    differences: Vec<Recorded<'v>>,
 }
 
 enum Explanation {
@@ -189,7 +208,12 @@ impl Kinds {
 struct Register<'e> {
     concrete: HashMap<&'e str, Kinds>,
     wildcards: [Vec<&'e DeclaredEdit>; MAX_WIRE_PATH_DEPTH + 1],
-    scalar_concrete: HashSet<&'e str>,
+    scalar_concrete: HashMap<&'e str, Vec<&'e DeclaredEdit>>,
+    /// The arrays an Add names an element of by index, wildcards excluded.
+    extended_arrays: HashSet<&'e str>,
+    /// Per array, where the Relocates that name one of its elements by index
+    /// send it; `None` where one names no destination, or two disagree.
+    moves: HashMap<&'e str, HashMap<usize, Option<usize>>>,
     scalar_wildcards: [Vec<&'e DeclaredEdit>; MAX_WIRE_PATH_DEPTH + 1],
 }
 
@@ -203,6 +227,9 @@ impl<'e> Register<'e> {
             } else if is_concrete_pattern(pattern) {
                 let kinds = register.concrete.entry(pattern).or_default();
                 *kinds = kinds.with(edit.kind());
+                if let Some((array, index)) = element_of(pattern) {
+                    register.index_element(edit, array, index);
+                }
             } else if let Some(bucket) = register.wildcards.get_mut(pattern_depth(pattern)) {
                 bucket.push(edit);
             }
@@ -210,10 +237,28 @@ impl<'e> Register<'e> {
         register
     }
 
+    fn index_element(&mut self, edit: &'e DeclaredEdit, array: &'e str, index: usize) {
+        match edit.kind() {
+            EditKind::Add => {
+                self.extended_arrays.insert(array);
+            }
+            EditKind::Relocate => {
+                let to = edit.destination();
+                self.moves
+                    .entry(array)
+                    .or_default()
+                    .entry(index)
+                    .and_modify(|known| *known = known.filter(|_| *known == to))
+                    .or_insert(to);
+            }
+            EditKind::Remove | EditKind::Rewrite => {}
+        }
+    }
+
     fn index_scalar_rewrite(&mut self, edit: &'e DeclaredEdit) {
         let pattern = edit.path();
         if is_concrete_pattern(pattern) {
-            self.scalar_concrete.insert(pattern);
+            self.scalar_concrete.entry(pattern).or_default().push(edit);
         } else if let Some(bucket) = self.scalar_wildcards.get_mut(pattern_depth(pattern)) {
             bucket.push(edit);
         }
@@ -225,6 +270,42 @@ impl<'e> Register<'e> {
 
     fn is_empty(&self) -> bool {
         self.concrete.is_empty() && self.wildcards.iter().all(Vec::is_empty)
+    }
+}
+
+/// `input` in the order `moves` put it, or `None` when they are not one
+/// reordering of it: a move without a destination, from no element of `input`
+/// or past its end, two to one place, or one to the place of an element that
+/// stays. Places are counted among the elements of `input`.
+fn reordered<'v>(
+    input: &[Element<'v>],
+    moves: &HashMap<usize, Option<usize>>,
+) -> Option<Vec<Element<'v>>> {
+    let mut places: Vec<Option<Element<'v>>> = vec![None; input.len()];
+    let mut placed = 0;
+    for (place, &element) in input.iter().enumerate() {
+        let to = match moves.get(&element.0) {
+            Some(destination) => {
+                placed += 1;
+                (*destination)?
+            }
+            None => place,
+        };
+        *places.get_mut(to)? = Some(element);
+    }
+    if placed != moves.len() {
+        return None;
+    }
+    // Two elements at one place leave another place empty.
+    places.into_iter().collect()
+}
+
+/// True for an input value that holds nothing: null or a blank string.
+fn holds_nothing(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::String(text) => text.trim().is_empty(),
+        _ => false,
     }
 }
 
@@ -350,10 +431,15 @@ impl<'v, 'e> Walker<'v, 'e> {
         Some(kinds)
     }
 
-    /// True when a scalar-only rewrite names `path`. The lookup and each
-    /// wildcard pattern tried are charged; `None` once the budget is
-    /// exhausted.
-    fn scalar_rewrite_declared(&mut self, path: &WirePath) -> Option<bool> {
+    /// True when a scalar-only rewrite names `path` and allows the scalar
+    /// `input` there to be sent as `output`. The lookup and each wildcard
+    /// pattern tried are charged; `None` once the budget is exhausted.
+    fn scalar_rewrite_declared(
+        &mut self,
+        input: &Value,
+        output: &Value,
+        path: &WirePath,
+    ) -> Option<bool> {
         if !self.register.has_scalar_rewrites() {
             return Some(false);
         }
@@ -367,7 +453,8 @@ impl<'v, 'e> Walker<'v, 'e> {
         {
             self.probes += 1;
         }
-        if self.register.scalar_concrete.contains(path.as_str()) {
+        let concrete = self.register.scalar_concrete.get(path.as_str());
+        if concrete.is_some_and(|edits| edits.iter().any(|edit| edit.allows(input, output))) {
             return Some(true);
         }
         let Some(bucket) = self.register.scalar_wildcards.get(path.depth()) else {
@@ -383,7 +470,7 @@ impl<'v, 'e> Walker<'v, 'e> {
             {
                 self.probes += 1;
             }
-            if pattern_matches(edit.path(), path) {
+            if pattern_matches(edit.path(), path) && edit.allows(input, output) {
                 return Some(true);
             }
         }
@@ -391,10 +478,16 @@ impl<'v, 'e> Walker<'v, 'e> {
     }
 
     /// How the edits declared at `path` account for a `class` difference
-    /// there; `None` once the budget is exhausted.
-    fn explanation(&mut self, path: &WirePath, class: PathClass) -> Option<Explanation> {
+    /// there, a Relocate only when `may_relocate`; `None` once the budget is
+    /// exhausted.
+    fn explanation(
+        &mut self,
+        path: &WirePath,
+        class: PathClass,
+        may_relocate: bool,
+    ) -> Option<Explanation> {
         let kinds = self.declared_kinds(path)?;
-        let relocated = kinds.contains(EditKind::Relocate);
+        let relocated = may_relocate && kinds.contains(EditKind::Relocate);
         Some(match class {
             _ if kinds.shifts(class) => Explanation::Declared,
             PathClass::Moved if relocated => Explanation::Declared,
@@ -403,11 +496,50 @@ impl<'v, 'e> Walker<'v, 'e> {
         })
     }
 
+    /// True when `output`, found at `path` where the input holds nothing, is
+    /// to be walked element by element: an Add names one of its elements and
+    /// no edit accounts for the array itself.
+    fn is_extended(&mut self, output: &[Value], path: &WirePath, class: PathClass) -> bool {
+        if self.register.extended_arrays.is_empty()
+            || output.is_empty()
+            || path.is_coarsened()
+            || !self.register.extended_arrays.contains(path.as_str())
+        {
+            return false;
+        }
+        matches!(
+            self.explanation(path, class, true),
+            Some(Explanation::Undeclared)
+        )
+    }
+
     fn record(&mut self, path: WirePath, class: PathClass, value: Option<&'v Value>) {
+        self.record_explained(path, class, value, true);
+    }
+
+    /// Records a difference of the element at `index` of one of the `sides`.
+    /// The moves that put the input in order explain nothing more about it.
+    fn record_element(
+        &mut self,
+        sides: &Sides<'_, 'v>,
+        index: usize,
+        class: PathClass,
+        value: Option<&'v Value>,
+    ) {
+        self.record_explained(sides.path.index(index), class, value, !sides.is_reordered);
+    }
+
+    fn record_explained(
+        &mut self,
+        path: WirePath,
+        class: PathClass,
+        value: Option<&'v Value>,
+        may_relocate: bool,
+    ) {
         if !self.charge() {
             return;
         }
-        let relocation_end = match self.explanation(&path, class) {
+        let relocation_end = match self.explanation(&path, class, may_relocate) {
             None | Some(Explanation::Declared) => return,
             Some(Explanation::Undeclared) => false,
             Some(Explanation::RelocationEnd) => true,
@@ -432,7 +564,15 @@ impl<'v, 'e> Walker<'v, 'e> {
                     return;
                 }
                 let scalar_input = !matches!(input, Value::Array(_) | Value::Object(_));
-                if scalar_input && self.scalar_rewrite_declared(path) != Some(false) {
+                if scalar_input && self.scalar_rewrite_declared(input, output, path) != Some(false)
+                {
+                    return;
+                }
+                if let Value::Array(added) = output
+                    && holds_nothing(input)
+                    && self.is_extended(added, path, PathClass::Changed)
+                {
+                    self.compare_arrays(&[], added, path, depth);
                     return;
                 }
                 self.record(path.clone(), PathClass::Changed, None);
@@ -461,9 +601,19 @@ impl<'v, 'e> Walker<'v, 'e> {
             if self.truncated {
                 return;
             }
-            if !input.contains_key(key) {
-                self.record(path.child(key), PathClass::Added, Some(value));
+            if input.contains_key(key) {
+                continue;
             }
+            let child = path.child(key);
+            if let Value::Array(added) = value
+                && self.is_extended(added, &child, PathClass::Added)
+            {
+                if self.enter(depth + 1) {
+                    self.compare_arrays(&[], added, &child, depth + 1);
+                }
+                continue;
+            }
+            self.record(child, PathClass::Added, Some(value));
         }
     }
 
@@ -477,12 +627,18 @@ impl<'v, 'e> Walker<'v, 'e> {
         if !self.charge_elements(input.len().saturating_add(output.len())) {
             return;
         }
-        let sides = Sides {
+        let mut sides = Sides {
             input: self.undeclared_elements(input, path, PathClass::Missing),
             output: self.undeclared_elements(output, path, PathClass::Added),
             path,
             depth,
+            is_reordered: false,
         };
+        // A declared Add takes a place of its own in the output, so the
+        // destinations no longer count the input's elements.
+        if sides.output.len() == output.len() {
+            self.apply_moves(&mut sides);
+        }
         #[cfg(test)]
         {
             self.collected += sides.input.len() + sides.output.len();
@@ -490,15 +646,43 @@ impl<'v, 'e> Walker<'v, 'e> {
         if self.truncated {
             return;
         }
-        let alignment = self.align(&sides);
-        if self.truncated {
-            return;
-        }
+        let mut trials = Vec::new();
+        let alignment = self.align(&sides, &mut trials);
         let end = (sides.input.len(), sides.output.len());
         let mut start = (0, 0);
         for &(i, j) in alignment.anchors.iter().chain(once(&end)) {
-            self.walk_gap(&sides, &alignment, start.0..i, start.1..j);
+            if self.truncated {
+                break;
+            }
+            self.walk_gap(&sides, &alignment, &mut trials, start.0..i, start.1..j);
             start = (i + 1, j + 1);
+        }
+        if self.truncated {
+            self.keep_differences(trials);
+        }
+    }
+
+    /// Records what the `trials` a cut walk did not settle had found, once per
+    /// input element.
+    fn keep_differences(&mut self, trials: Vec<Trial<'v>>) {
+        let mut named = HashSet::new();
+        for trial in trials {
+            if !trial.differences.is_empty() && named.insert(trial.pair.0) {
+                self.findings.extend(trial.differences);
+            }
+        }
+    }
+
+    /// Puts the input side in the order its declared moves name, when they are
+    /// one reordering of it; see [`reordered`].
+    fn apply_moves(&self, sides: &mut Sides<'_, 'v>) {
+        if sides.path.is_coarsened() {
+            return;
+        }
+        let moves = self.register.moves.get(sides.path.as_str());
+        if let Some(input) = moves.and_then(|moves| reordered(&sides.input, moves)) {
+            sides.input = input;
+            sides.is_reordered = true;
         }
     }
 
@@ -531,14 +715,13 @@ impl<'v, 'e> Walker<'v, 'e> {
         kept
     }
 
-    fn align(&mut self, sides: &Sides<'_, 'v>) -> Alignment {
+    fn align(&mut self, sides: &Sides<'_, 'v>, trials: &mut Vec<Trial<'v>>) -> Alignment {
         let (input, output) = (&sides.input, &sides.output);
-        let depth = sides.depth + 1;
         let mut alignment = Alignment::new(input.len(), output.len());
         let prefix = input
             .iter()
             .zip(output)
-            .take_while(|(a, b)| self.same(a.1, b.1, depth))
+            .take_while(|(a, b)| self.belong_together(sides, trials, **a, **b))
             .count();
         let room = input.len().min(output.len()) - prefix;
         let suffix = input
@@ -546,7 +729,7 @@ impl<'v, 'e> Walker<'v, 'e> {
             .rev()
             .zip(output.iter().rev())
             .take(room)
-            .take_while(|(a, b)| self.same(a.1, b.1, depth))
+            .take_while(|(a, b)| self.belong_together(sides, trials, **a, **b))
             .count();
         for k in 0..prefix {
             alignment.pair(k, k, true);
@@ -558,6 +741,35 @@ impl<'v, 'e> Walker<'v, 'e> {
             alignment.pair(input.len() - suffix + k, output.len() - suffix + k, true);
         }
         alignment
+    }
+
+    /// Whether `input` and `output` are one element. In a reordered array the
+    /// order is declared, so they are when every difference between them is:
+    /// an edit such as a rename leaves no two of them equal. A pair that is not
+    /// one element is kept in `trials` with its differences.
+    fn belong_together(
+        &mut self,
+        sides: &Sides<'_, 'v>,
+        trials: &mut Vec<Trial<'v>>,
+        input: Element<'v>,
+        output: Element<'v>,
+    ) -> bool {
+        let depth = sides.depth + 1;
+        if !sides.is_reordered {
+            return self.same(input.1, output.1, depth);
+        }
+        let pair = (input.0, output.0);
+        if trials.iter().any(|t| t.pair == pair) {
+            return false;
+        }
+        let known = self.findings.len();
+        self.compare(input.1, output.1, &sides.path.index(input.0), depth);
+        let differences = self.findings.split_off(known);
+        let is_explained = !self.truncated && differences.is_empty();
+        if !is_explained {
+            trials.push(Trial { pair, differences });
+        }
+        is_explained
     }
 
     /// Pairs each middle input element with the first unused equal output
@@ -610,11 +822,13 @@ impl<'v, 'e> Walker<'v, 'e> {
 
     /// Between two anchors: a matched input element moved; an unmatched one
     /// is compared with the next unused output element, or is missing when
-    /// none is left; unused output elements left over are added.
+    /// none is left; unused output elements left over are added. A pair among
+    /// the `trials` was compared already.
     fn walk_gap(
         &mut self,
         sides: &Sides<'_, 'v>,
         alignment: &Alignment,
+        trials: &mut Vec<Trial<'v>>,
         gap_in: Range<usize>,
         gap_out: Range<usize>,
     ) {
@@ -628,21 +842,26 @@ impl<'v, 'e> Walker<'v, 'e> {
             let Some(&(index, value)) = sides.input.get(i) else {
                 continue;
             };
-            let child = sides.path.index(index);
+            let known = self.findings.len();
             if alignment.is_matched(i) {
-                self.record(child, PathClass::Moved, None);
-                continue;
+                self.record_element(sides, index, PathClass::Moved, None);
+            } else if let Some((at, other)) = unmatched_out.next() {
+                match trials.iter_mut().find(|t| t.pair == (index, at)) {
+                    Some(trial) => self.findings.append(&mut trial.differences),
+                    None => self.compare(value, other, &sides.path.index(index), sides.depth + 1),
+                }
+            } else {
+                self.record_element(sides, index, PathClass::Missing, Some(value));
             }
-            match unmatched_out.next() {
-                Some((_, other)) => self.compare(value, other, &child, sides.depth + 1),
-                None => self.record(child, PathClass::Missing, Some(value)),
+            if !self.truncated || self.findings.len() > known {
+                trials.retain(|t| t.pair.0 != index);
             }
         }
         for (index, value) in unmatched_out {
             if self.truncated {
                 return;
             }
-            self.record(sides.path.index(index), PathClass::Added, Some(value));
+            self.record_element(sides, index, PathClass::Added, Some(value));
         }
     }
 
@@ -876,3 +1095,8 @@ fn longest_increasing(seq: &[usize]) -> Vec<bool> {
 #[allow(clippy::panic)]
 #[path = "diff_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[allow(clippy::panic, clippy::indexing_slicing)]
+#[path = "diff_moves_tests.rs"]
+mod moves_tests;

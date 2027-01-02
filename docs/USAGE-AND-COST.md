@@ -29,9 +29,9 @@ there.
 
 | View | What it shows |
 |---|---|
-| Now | What needs attention. One card for each provider with its cost, its requests and its share of all requests; click a card to limit the figures under it to that provider. Then the figures for the range: Requests, Time to first token, Served by fallback, Busiest hour or day, Tokens, Cache traffic, Cache hit and Est. cost. |
+| Now | What needs attention. One card for each provider with its cost, its requests and its share of all requests; click a card to limit the figures under it to that provider. Then the figures for the range: Requests, Time to first token, Served by fallback, Busiest hour or day, Tokens, Cache traffic, Cache hit and Estimated cost. |
 | Accounts | Every account, by pool: whether its login or key can be used, how much of each usage limit a subscription account has used and when the limit resets, and the requests and cost in the range. |
-| Traffic | One table for the range, grouped by Model, Alias, Provider or Seat. A seat is an account; the config and the commands call it that. The columns are Requests, Error rate, Input, Output, Cache read, Cache write, Cost and Cache hit. Click a row to see more, such as which model an alias sent its requests to and which prices are missing. |
+| Traffic | One table for the range, grouped by Model, Alias, Provider, Seat or Client. A seat is an account; the config and the commands call it that. A client is the program that sent the request; one routectl does not recognize counts as Other. The columns are Requests, Error rate, Input, Output, Cache read, Cache write, Estimated cost and Cache hit. Error rate is errors divided by successes plus errors; it reads `-` when there were neither. Three kinds of request count in Requests but not in Error rate, and a line under the Requests figure counts each: requests that were not sent, requests whose client disconnected, and cancelled requests. A request was not sent to a provider when routectl held it back (a rate limit, a paused provider or an unusable login), refused it (no format could carry it, for instance) or could not prepare it. Its line is red, because it may be the only sign that a limit holds requests back. The usage database records it as `gate_blocked`. A request that was sent and then failed is an error, also when a later model was not tried. Versions up to 0.10.0 counted requests that were not sent as errors; the rates are worked out from the recorded requests each time you look, so the rates of past days can be lower now. Some requests that an older version refused itself are recorded as failed, and those stay errors. Click a row to see more, such as which model an alias sent its requests to, how the cost divides by the credential the requests were served with, and which prices are missing. |
 | Models | Each provider model in your config, with its state and what routectl has learned that it accepts or refuses. |
 | Config | The config in effect: the file it was loaded from, the routectl version that is running, the aliases, the models with their prices, the providers and the retry rules. |
 | Doctor | The findings of the doctor report: what needs fixing first, then the checks that passed, by kind. |
@@ -56,8 +56,11 @@ total     37    0  89.9K   12.6K      265.7K   81%
 cache hit 81%
 ```
 
-A few more lines and a legend for the columns follow. `reqs` counts requests and `err` the ones that failed.
-`input` counts the prompt tokens that were not read from the cache, including the ones written to it, and
+A few more lines and a legend for the columns follow. `reqs` counts requests and `err` the ones that failed
+after routectl sent them to a provider or tried to. Requests that were cancelled, whose client disconnected or
+that were not sent are in `reqs` only, and are counted under the table: `not sent` counts the ones routectl held
+back, refused or could not prepare. The figures of past days follow the same rule; see the note on the Traffic view
+above. `input` counts the prompt tokens that were not read from the cache, including the ones written to it, and
 `cache_read` counts the ones read from it. The dashboard's Input column leaves the written tokens out and
 shows them under Cache write, so it is smaller for the same range.
 
@@ -78,7 +81,7 @@ today, this week, this month and all time. Each time `routectl serve` starts, it
 days. `retention_days` changes that; see "Usage accounting" in the
 [configuration reference](CONFIGURATION.md#usage-accounting-usage).
 
-**Choose what a row is.** `--by` takes one of four values:
+**Choose what a row is.** `--by` takes one of five values:
 
 | Flag | One row for each |
 |---|---|
@@ -86,6 +89,15 @@ days. `retention_days` changes that; see "Usage accounting" in the
 | `--by alias` | Model name the harness asked for. |
 | `--by provider` | Provider entry. |
 | `--by seat` | Account. |
+| `--by client` | Program that sent the request: `claude_code`, `codex_cli`, or `other` for one routectl does not recognize. |
+
+Grouping by client reads more of the ledger than the other groupings do. Over a very large history the
+dashboard can run out of time for it; pick a shorter range.
+
+A client's row can show a cost that the total leaves out. Requests that share a model, alias, provider and
+account are priced together, and when some of them used something that has no price, such as cache reads with no
+rate, the total counts no cost for any of them. By client they are priced apart, so a client that did not use it
+keeps its cost. The total is the same in every grouping.
 
 ```bash
 routectl usage --today --by alias
@@ -119,7 +131,9 @@ total             37    0  89.9K   12.6K      265.7K   81%
 
 An account that is an API key appears as `#` and the name of its provider entry. A subscription account
 appears under the name of its login: `anthropic`, or `anthropic#work` for a login made with `--label work`.
-Requests with no account recorded are grouped as `(unattributed)`.
+Requests that used the client's own credential are grouped as `(client-provided)`, and requests that do not
+record which credential served them as `(unattributed)`. These names come from what was recorded with each
+request, so changing a provider later does not move its past requests.
 
 ## 3. Read the cost
 
@@ -145,8 +159,11 @@ total     37    0  89.9K   12.6K      265.7K   81%  $0.387 partial
   that has a figure: a `pricing` table on the model in your config, then the table that
   `routectl prices refresh` downloaded, then the table shipped with the release.
 - **An unknown price is shown as unknown, never as zero.** The command prints `n/a`. The dashboard prints
-  `-` and names what it left out when you point at the figure. `partial` on a total means that it leaves the
-  unpriced requests out.
+  `-` and names what it left out when you point at the figure. `partial` means that the row holds usage
+  with no price, and that its amounts leave that usage out.
+- **A refused reply is not counted when another model answered.** When routectl cannot accept a provider's
+  reply and the next model answers, the request's tokens and cost are those of the model that answered. The
+  provider may still bill you for the refused reply, so its bill can be higher than the figure here.
 
 `routectl doctor` lists the prices in effect, in USD for each million tokens, and which ones are missing:
 
@@ -161,33 +178,57 @@ total     37    0  89.9K   12.6K      265.7K   81%  $0.387 partial
 `local` has no price: for an OpenAI-compatible provider the price tables are matched by the provider's
 address, and an address on your own machine matches none of them.
 
-**A subscription account** is billed by its plan, not by the token. For its requests the cost column shows
-what the same tokens would cost at API prices, marked `~$`. With the two Claude models on a subscription
-account, the same usage reads:
+**The credential source** is recorded with each request, and the cost column keeps an estimate for each one.
+A plain `$` is the estimate at API prices for requests sent with a configured credential, such as an API
+key; charges are not recorded. A subscription token pasted into the config counts as a configured credential
+too, so a plain `$` does not mean that you were charged. The other sources are named and marked `~$`: `sub`
+is a login that routectl manages, `client` is the client's own credential, forwarded, and `unknown` is a
+request that does not record which one was used, as in older versions. With the two Claude models on a
+managed login, the same usage reads:
 
 ```
-model   reqs  err  input  output  cache_read  hit%               cost
-haiku     11    0  10.5K    3905       34.6K   77%  n/a (sub ~$0.036)
-local      8    0  29.6K    2240           -     -                n/a
-sonnet    18    0  49.8K    6405      231.1K   82%  n/a (sub ~$0.351)
-total     37    0  89.9K   12.6K      265.7K   81%  n/a (sub ~$0.387)
+model   reqs  err  input  output  cache_read  hit%                       cost
+haiku     11    0  10.5K    3905       34.6K   77%          n/a (sub ~$0.036)
+local      8    0  29.6K    2240           -     -                        n/a
+sonnet    18    0  49.8K    6405      231.1K   82%          n/a (sub ~$0.351)
+total     37    0  89.9K   12.6K      265.7K   81%  n/a (sub ~$0.387) partial
 ```
 
-`n/a` says that there is no charge for each token. The `~$` figure is a comparison, not a bill, and the
-command never adds it to a real cost. The dashboard shows one estimated figure and puts a `*` after it when
-part of it is at API prices; a line reading `* at API prices` under the figures says so.
+Here `n/a` says that there is no estimate for a configured credential. The total is `partial` because `local`
+has no price. A row that mixes sources lists each one, as in `$5.00 (+sub ~$12.34, +client ~$4.00)`; the
+command never adds the amounts together, and none of them says who paid.
+
+**On the dashboard** the cost is one figure for all the usage that has a price, whichever credential served it.
+It is always an estimate at API prices, so it is labeled `Estimated cost`; what you were charged may differ. Hover
+the label, or move to it with the Tab key, to read this on the page. Hover a figure to see what it leaves out for
+want of a price; on Now, the label's text names it too. A dollar figure that leaves something out reads `some
+prices missing` on Now and Accounts, and a cost with no price at all reads `no price`.
+Open a Traffic row to see its figure by credential source, under these names:
+
+| Dashboard | `routectl usage` |
+|---|---|
+| Managed login | `sub` |
+| Configured credential | the plain `$` amount |
+| Client-provided | `client` |
+| Unknown | `unknown` |
+
+A row whose requests all used a configured credential has no such list. Group by Provider to see which provider
+served client-provided requests.
 
 ## 4. See whether the cache is working
 
 `hit%`, and the `cache hit` line under the table, is the share of prompt tokens that the provider reported as
-read from its cache: `cache_read` divided by `cache_read` plus `input`.
+read from its cache: `cache_read` divided by `cache_read` plus `input`, over the requests that reported a cache
+read.
 
 - A `-` means that the provider reported no cache figures for those requests. That is not the same as `0%`.
   Such requests are left out of the rate, so the `total` row above reads 81%, the rate of the two models
-  that report cache figures.
+  that report cache figures. The same holds inside one row: a request with no cache figure does not lower the
+  rate, and a request that reported zero does.
 - To find where the rate is low, group by alias or by account.
 - On the dashboard, Now shows Cache hit and Cache traffic for the range, and Traffic has the Cache read,
-  Cache write and Cache hit columns for each row.
+  Cache write and Cache hit columns for each row. There too, `-` means not reported and `0` means a reported
+  zero. When no request in the range reported a cache read, Now says "no cache read reported".
 
 ## 5. Set a missing price, or refresh the prices
 

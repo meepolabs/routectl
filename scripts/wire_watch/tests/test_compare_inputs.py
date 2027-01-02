@@ -124,7 +124,36 @@ class IdenticalInputsTest(unittest.TestCase):
 
         same = compare.diff_inputs(baseline, baseline)
 
-        self.assertEqual(same, compare.InputsDiff((), (), (), (), (), (), frozenset()))
+        self.assertEqual(same, compare.InputsDiff((), (), (), (), (), (), frozenset(), (), ()))
+
+
+class EditedFilesTest(unittest.TestCase):
+    FIELDS = ("case_files", "lane_configs")
+
+    def test_a_file_both_runs_used_with_another_digest_is_edited(self) -> None:
+        then = {"a": "1" * 64, "b": "2" * 64, "c": "3" * 64}
+        rows = (
+            ("same", then, ()),
+            ("two edited", {**then, "c": "4" * 64, "a": "5" * 64}, ("a", "c")),
+            ("one no longer used, one first used", {"a": "1" * 64, "b": "2" * 64, "d": "4" * 64}, ()),
+        )
+        base = inputs_fixture.run_inputs()
+        for field in self.FIELDS:
+            for name, now, edited in rows:
+                with self.subTest(field, row=name):
+                    diff = compare.diff_inputs(replace(base, **{field: then}), replace(base, **{field: now}))
+
+                    got = {f: getattr(diff, f) for f in self.FIELDS}
+                    self.assertEqual(got, {**dict.fromkeys(self.FIELDS, ()), field: edited})
+
+    def test_a_side_without_digests_leaves_the_edits_not_known(self) -> None:
+        good = inputs_fixture.run_inputs()
+        older = replace(good, only=None, case_files=None, lane_configs=None)
+        for name, then, now in (("baseline", older, good), ("run", good, older), ("both", older, older)):
+            with self.subTest(name):
+                diff = compare.diff_inputs(then, now)
+
+                self.assertEqual((diff.case_files, diff.lane_configs), (None, None))
 
 
 class RefusalTest(unittest.TestCase):

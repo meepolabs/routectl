@@ -24,8 +24,8 @@ use super::super::super::field_repair::TEST_UNSUPPORTED_PATH;
 use super::{
     ALIAS, ANTHROPIC, CONVERSE, INVOKE, NEVER_SAMPLED, OPENAI_COMPAT, OPENAI_RESPONSES,
     REFUSED_FIELD, ScriptedProvider, anthropic_message, anthropic_rejection,
-    anthropic_status_message, bedrock_rejection, carries_test_row, carry_test_row,
-    carry_web_search, openai_rejection, request,
+    anthropic_status_message, bedrock_rejection, carries_test_row, carry_computer_use,
+    carry_test_row, openai_rejection, request,
 };
 #[cfg(feature = "gemini")]
 use super::{GEMINI, router};
@@ -531,10 +531,10 @@ fn refuse_test_row_unprocessable(req: &ChatRequest) -> Result<()> {
     Ok(())
 }
 
-/// An openai-compat 400 refusing `web_search` as an unsupported parameter,
+/// An openai-compat 400 refusing `computer_use` as an unsupported parameter,
 /// which the classifier lifts out of `BadRequest`.
-fn refuse_web_search(_: &ChatRequest) -> Result<()> {
-    Err(openai_rejection("web_search"))
+fn refuse_computer_use(_: &ChatRequest) -> Result<()> {
+    Err(openai_rejection("computer_use"))
 }
 
 /// A 400 naming no field, which no learner can attribute.
@@ -623,8 +623,8 @@ fn rejection_rows() -> Vec<RejectionRow> {
     rows.push(RejectionRow {
         name: "a 400 the classifier lifts to an unsupported feature",
         first_block: OPENAI_COMPAT,
-        answer: refuse_web_search,
-        carry: carry_web_search,
+        answer: refuse_computer_use,
+        carry: carry_computer_use,
         defective: Observed {
             served: true,
             first_calls: 1,
@@ -639,7 +639,7 @@ fn rejection_rows() -> Vec<RejectionRow> {
             first_calls: 1,
             second_calls: 1,
             field_repairs: 0,
-            learned: vec!["web_search".into()],
+            learned: vec!["computer_use".into()],
             unlocalized: None,
             drift_signals: 0,
         },

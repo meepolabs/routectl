@@ -12,6 +12,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import signal
 import stat
@@ -20,12 +21,17 @@ import sys
 import tempfile
 import time
 import unittest
-from typing import Dict, List, Optional
+from contextlib import contextmanager
+from dataclasses import replace
+from typing import Dict, Iterator, List, Optional
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WIRE_WATCH = os.path.dirname(HERE)
 REPO = os.path.abspath(os.path.join(WIRE_WATCH, "..", ".."))
 RUN_PY = os.path.join(WIRE_WATCH, "run.py")
+HELD_CLOCK_RUN = os.path.join(HERE, "held_clock_run.py")
+LEDGER_WRITE_RUN = os.path.join(HERE, "ledger_write_run.py")
+RECORDED_START_RUN = os.path.join(HERE, "recorded_start_run.py")
 RUN_CAPTURE = os.path.join(REPO, "scripts", "container", "run_capture.sh")
 sys.path.insert(0, WIRE_WATCH)
 
@@ -33,6 +39,7 @@ import inputs_fixture  # noqa: E402
 import lane_verdict  # noqa: E402
 import ledger  # noqa: E402
 import matrix  # noqa: E402
+import recorded_start_run  # noqa: E402
 import report  # noqa: E402
 import run  # noqa: E402
 import seat_horizon  # noqa: E402
@@ -132,6 +139,12 @@ for needle in cfg.get("needles", []):
     record.setdefault("env_holds", {})[needle] = needle in os.environ.values()
     record.setdefault("cmdline_hits", {})[needle] = cmdline_hits(needle)
 record["name_cmdline_hits"] = cmdline_hits(opts["--name"])
+if "term_exit_after" in b:
+    def end_on_term(signum, frame):
+        time.sleep(b["term_exit_after"])
+        write_json(os.path.join(HERE, "log", cell + ".end.json"), {"end": time.time()})
+        os._exit(143)
+    signal.signal(signal.SIGTERM, end_on_term)
 if b.get("ignore_term"):
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
 if b.get("orphan"):
@@ -151,6 +164,7 @@ if b.get("full_evidence"):
     usage = test_evidence.usage_body()
     usage["data"]["totals"].update(b["full_evidence"])
     test_evidence.make_cell(scratch, usage=usage)
+time.sleep(b.get("record_delay", 0))
 write_json(os.path.join(HERE, "log", cell + ".start.json"), record)
 if b.get("overwrite"):
     with open(b["overwrite"], "wb") as handle:
@@ -308,10 +322,11 @@ class Rig:
         return ["--commit", RIG_COMMIT, "--binary-sha256", self.binary_sha256]
 
     def argv(
-        self, only: List[str], *flags: str, report: Optional[str] = None, identity: bool = True
+        self, only: List[str], *flags: str, report: Optional[str] = None, identity: bool = True,
+        program: str = RUN_PY,
     ) -> List[str]:
         argv = [
-            sys.executable, RUN_PY,
+            sys.executable, program,
             "--report-dir", report or self.report,
             *(self.identity_args() if identity else []),
             "--key-dir", self.keys,
@@ -326,22 +341,24 @@ class Rig:
 
     def run(
         self, only: List[str], *flags: str, extra_env: Optional[Dict[str, str]] = None, timeout: float = 120,
-        identity: bool = True,
+        identity: bool = True, program: str = RUN_PY,
     ):
         return subprocess.run(
-            self.argv(only, *flags, identity=identity), env=self.env(extra_env), capture_output=True, text=True,
+            self.argv(only, *flags, identity=identity, program=program), env=self.env(extra_env), capture_output=True,
+            text=True,
             timeout=timeout,
         )
 
     def start(
-        self, only: List[str], *flags: str, report: Optional[str] = None, own_group: bool = False
+        self, only: List[str], *flags: str, report: Optional[str] = None, own_group: bool = False,
+        extra_env: Optional[Dict[str, str]] = None, program: str = RUN_PY,
     ) -> "subprocess.Popen[bytes]":
         # Output to a file, not a pipe: a cell left running by a failed
         # assertion would hold a pipe open and hang the test.
         with open(os.path.join(self.root, "started.log"), "a", encoding="utf-8") as out:
             return subprocess.Popen(
-                self.argv(only, *flags, report=report), env=self.env(), stdout=out, stderr=out,
-                start_new_session=own_group,
+                self.argv(only, *flags, report=report, program=program), env=self.env(extra_env), stdout=out,
+                stderr=out, start_new_session=own_group,
             )
 
     def docker_file(self, name: str) -> List[str]:
@@ -372,6 +389,9 @@ class Rig:
                 with open(os.path.join(log, name), encoding="utf-8") as handle:
                     out[name[: -len(f".{kind}.json")]] = json.load(handle)
         return out
+
+    def start_recorded_time(self, cell: str) -> float:
+        return os.stat(os.path.join(self.stub_dir, "log", cell + ".start.json")).st_mtime
 
     def docker_log(self) -> List[str]:
         path = os.path.join(self.root, "docker.log")
@@ -478,12 +498,18 @@ class LaunchOrderTests(RunTestCase):
         self.assertTrue(all(order.index(c) > last_free for c in nim), order)
 
 
+# The delay is longer than the timeout and the rig's 0.3 s kill grace together,
+# so a cell timed from its bare spawn is always gone before it records.
+SHORT_CELL_TIMEOUT = "0.3"
+LATE_RECORD = {"record_delay": 0.9}
+
+
 class TimeoutTests(RunTestCase):
     def test_a_sleeping_cell_times_out_has_its_container_removed_and_leaves_nothing_running(self) -> None:
         cell = ids_matching(SEAT_PAIRING)[0]
-        self.rig.behave({}, default={"sleep": 300, "ignore_term": True, "orphan": True})
+        self.rig.behave({}, default={"sleep": 300, "ignore_term": True, "orphan": True, **LATE_RECORD})
 
-        done = self.rig.run([cell], "--cell-timeout", "1")
+        done = self.rig.run([cell], "--cell-timeout", SHORT_CELL_TIMEOUT, program=RECORDED_START_RUN)
 
         self.assertNotEqual(done.returncode, 0)
         entry = self.states()[cell]
@@ -503,19 +529,19 @@ class TimeoutTests(RunTestCase):
             default={"full_evidence": {"reasoning_tokens": 0}},
         )
 
-        began = time.monotonic()
         try:
             done = self.rig.run(
                 [stalled, sibling], "--cell-timeout", str(cell_timeout), "--kill-grace", str(kill_grace),
-                timeout=outer_bound,
+                timeout=outer_bound, program=RECORDED_START_RUN,
             )
         except subprocess.TimeoutExpired:
             self.fail(f"run.py was still running after the {outer_bound} s outer bound")
-        elapsed = time.monotonic() - began
+        ended = time.time()
 
         self.assertEqual(done.returncode, run.EXIT_INCOMPLETE, done.stderr)
-        self.assertGreaterEqual(elapsed, cell_timeout)
-        self.assertLess(elapsed, cell_timeout + kill_grace + margin, "the run did not end near the cell limit")
+        recorded = {cell: self.rig.start_recorded_time(cell) for cell in (stalled, sibling)}
+        self.assertGreaterEqual(ended - recorded[stalled], cell_timeout)
+        self.assertLess(ended - max(recorded.values()), cell_timeout + kill_grace + margin, "the run did not end near the cell limit")
         states = self.states()
         self.assertIs(states[stalled].state, CellState.TIMEOUT)
         self.assertEqual((states[sibling].state, states[sibling].rc), (CellState.EXITED, 0))
@@ -536,11 +562,48 @@ class TimeoutTests(RunTestCase):
         self.assertEqual([(v.lane, v.state, v.covered, v.planned) for v in ran.lanes],
                          [("anthropic-api", lane_verdict.LaneState.PARTIAL, 1, 2)])
 
+    def test_a_cell_being_stopped_holds_back_no_other_cell(self) -> None:
+        slow, *others = ids_matching(SEAT_PAIRING)[:4]
+        # One after another beside the slow cell, so the last of them starts
+        # after its stop was asked for and before its runner has ended.
+        self.rig.behave({slow: {"sleep": 300, "term_exit_after": 6.0}}, default={"sleep": 2.0})
+
+        self.rig.run([slow, *others], "--concurrency", "2", "--cell-timeout", "3", "--kill-grace", "30",
+                     program=RECORDED_START_RUN)
+
+        self.assertIs(self.states()[slow].state, CellState.TIMEOUT)
+        ends = self.rig.records("end")
+        self.assertEqual(set(ends), {slow, *others})
+        self.assertLess(max(ends[c]["end"] for c in others), ends[slow]["end"])
+
+    def test_the_default_grace_covers_the_runners_bounded_stop(self) -> None:
+        with open(os.path.join(REPO, "scripts", "capture_driver.sh"), encoding="utf-8") as handle:
+            text = handle.read()
+        n = {k: int(v) for k, v in re.findall(r"^([A-Z_]+(?:SECONDS|POLLS))=(\d+)$", text, re.MULTILINE)}
+        # Literals of the same script: settle's outer bound is its cap + 5 s,
+        # and each bounded python3 gets 5 s from SIGTERM to SIGKILL.
+        slack = 5
+        self.assertIn('timeout --kill-after=5s "$((USAGE_SETTLE_CAP_SECONDS + 5))s"', text)
+        self.assertIn('traced_dialects="$(timeout --kill-after=5s "${TRACED_DIALECTS_SECONDS}s"', text)
+        daemon_stop = (n["DAEMON_STOP_GRACE_POLLS"] + n["DAEMON_KILL_GRACE_POLLS"]) // 10
+        snapshots = 2 * n["STOP_SNAPSHOT_FETCH_SECONDS"] + n["STOP_USAGE_SETTLE_CAP_SECONDS"] + 2 * slack
+        write = n["STOP_EVIDENCE_WRITE_SECONDS"] + n["EVIDENCE_KILL_AFTER_SECONDS"]
+        keep = n["TRACE_KEEP_SECONDS"] + n["TRACE_KEEP_KILL_AFTER_SECONDS"]
+        client = n["CLIENT_STOP_GRACE_POLLS"] // 10
+        # Bash runs the trap only once its foreground command has ended.
+        in_settle = n["USAGE_SETTLE_CAP_SECONDS"] + 2 * slack + client + snapshots + daemon_stop + write + keep
+        in_dialects = n["TRACED_DIALECTS_SECONDS"] + slack + client + write + keep
+
+        self.assertEqual(max(in_settle, in_dialects), 117)
+        self.assertLess(117, run.DEFAULT_KILL_GRACE_S)
+        self.assertLess(117, seat_horizon.KILL_AFTER_S)
+        self.assertGreater(run.CELL_BOUND_MARGIN_S, 2 * run.cell_process.DOCKER_TIMEOUT_S)
+
     def test_container_removal_comes_before_the_leader_is_reaped(self) -> None:
         cell = ids_matching(SEAT_PAIRING)[0]
-        self.rig.behave({}, default={"sleep": 300, "watch_reap": True})
+        self.rig.behave({}, default={"sleep": 300, "watch_reap": True, **LATE_RECORD})
 
-        self.rig.run([cell], "--cell-timeout", "1")
+        self.rig.run([cell], "--cell-timeout", SHORT_CELL_TIMEOUT, program=RECORDED_START_RUN)
 
         name = self.rig.records("start")[cell]["name"]
         killed = self.rig.container_removed_time(name)
@@ -591,10 +654,10 @@ class TimeoutTests(RunTestCase):
 
     def test_a_failed_container_removal_is_logged_as_an_error(self) -> None:
         cell = ids_matching(SEAT_PAIRING)[0]
-        self.rig.behave({}, default={"sleep": 300})
+        self.rig.behave({}, default={"sleep": 300, **LATE_RECORD})
         self.rig.docker_set("docker.rc", "1")
 
-        done = self.rig.run([cell], "--cell-timeout", "1")
+        done = self.rig.run([cell], "--cell-timeout", SHORT_CELL_TIMEOUT, program=RECORDED_START_RUN)
 
         name = self.rig.records("start")[cell]["name"]
         lines = [l for l in done.stderr.splitlines() if name in l and "event=container-remove" in l]
@@ -896,6 +959,29 @@ class BoundTests(RunTestCase):
         self.assertFalse(alive(self.rig.records("start")[cell]["pid"]))
 
 
+    def test_a_kept_trace_does_not_count_against_the_cell_cap(self) -> None:
+        from unittest import mock
+
+        cell = ids_matching(SEAT_PAIRING)[0]
+        for name, kept, over in (("a kept trace", 500_000, False), ("more than a kept trace can be", 18 << 20, True)):
+            with self.subTest(name):
+                scratch = os.path.join(self._tmp.name, name.replace(" ", "-"))
+                os.makedirs(os.path.join(scratch, ".cell-evidence"))
+                with open(os.path.join(scratch, ".cell-evidence", "stopped_trace.log"), "wb") as handle:
+                    handle.truncate(kept)
+                opts = run.parse_args(
+                    ["--report-dir", self.rig.report, *IDENTITY_ARGS, "--cell-cap-bytes", "100000"], {})
+                spec = next(s for s in all_specs() if s.id == cell)
+                led = ledger.RunLedger.new(inputs_fixture.run_inputs(cases=()), [spec])
+                loop = run.Run(opts, led, "20261012t000000-abcdef", {}, run.Signals(), "/nonexistent/routectl.bin")
+                cell_run = run.Running(spec=spec, name="routectl-cell-x", scratch=scratch, proc=mock.Mock(), started=0.0)
+
+                loop.measure(cell_run)
+
+                self.assertGreaterEqual(cell_run.size, kept, "the run total leaves the kept trace out")
+                self.assertIs(loop.over_cell_cap(cell_run), over)
+
+
 class IngressTests(RunTestCase):
     def test_a_mismatched_exit_5_stops_only_its_pairing(self) -> None:
         mismatched = ids_matching(SEAT_PAIRING)
@@ -927,31 +1013,70 @@ class IngressTests(RunTestCase):
         self.assertEqual([states[c].state for c in cells], [CellState.EXITED] * 3)
 
 
+# Four cells at concurrency 2, once the owner has recorded both launches.
+OWNER_SETTLED = [CellState.RUNNING] * 2 + [CellState.PENDING] * 2
+
+
 class LockAndSignalTests(RunTestCase):
+    @contextmanager
+    def owner(
+        self, cells: List[str], extra_env: Optional[Dict[str, str]] = None, program: str = RUN_PY
+    ) -> "Iterator[subprocess.Popen[bytes]]":
+        """A run holding the report dir with two cells that do not end by themselves."""
+        self.rig.behave({}, default={"sleep": 300, "orphan": True})
+        proc = self.rig.start(cells, "--concurrency", "2", extra_env=extra_env, program=program)
+        try:
+            yield proc
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+    def cell_states(self, cells: List[str]) -> List[CellState]:
+        states = self.states()
+        return [states[c].state for c in cells]
+
+    def settled(self, cells: List[str]) -> bool:
+        """Whether the owner has nothing left to write until a cell ends. A
+        cell's start record can come before or after its RUNNING write, so
+        neither stands for the other."""
+        return len(self.rig.records("start")) == 2 and self.cell_states(cells) == OWNER_SETTLED
+
+    def report_files(self) -> Dict[str, bytes]:
+        found = {}
+        for directory, _, names in os.walk(self.rig.report):
+            for name in names:
+                path = os.path.join(directory, name)
+                with open(path, "rb") as handle:
+                    found[os.path.relpath(path, self.rig.report)] = handle.read()
+        return found
+
+    def assert_second_run_changes_nothing(
+        self, cells: List[str], extra_env: Optional[Dict[str, str]] = None, program: str = RUN_PY
+    ) -> None:
+        """Only for an owner that is settled or held: any change is then the second run's."""
+        before = self.report_files()
+
+        second = self.rig.run(cells, extra_env=extra_env, program=program)
+
+        self.assertEqual(second.returncode, run.EXIT_LOCKED, second.stderr)
+        after = self.report_files()
+        changed = sorted(n for n in before.keys() | after.keys() if before.get(n) != after.get(n))
+        self.assertEqual(changed, [], "the refused run changed the report dir")
+
     def test_second_run_is_refused_and_sigint_interrupts_cleanly(self) -> None:
         cells = ids_matching(SEAT_PAIRING)[:4]
-        self.rig.behave({}, default={"sleep": 300, "orphan": True})
-        first = self.rig.start(cells, "--concurrency", "2")
-        try:
-            self.rig.wait_for(lambda: len(self.rig.records("start")) == 2)
-            run_json = os.path.join(self.rig.report, "run.json")
-            with open(run_json, "rb") as handle:
-                before = handle.read()
+        with self.owner(cells) as first:
+            self.rig.wait_for(lambda: self.settled(cells))
+            self.assertEqual(self.cell_states(cells), OWNER_SETTLED)
 
-            second = self.rig.run(cells)
+            self.assert_second_run_changes_nothing(cells)
 
-            self.assertEqual(second.returncode, run.EXIT_LOCKED, second.stderr)
-            with open(run_json, "rb") as handle:
-                self.assertEqual(handle.read(), before)
             orphans = [r["orphan"] for r in self.rig.records("start").values()]
             self.assertTrue(all(alive(p) for p in orphans), "the cells were not running before the signal")
 
             first.send_signal(signal.SIGINT)
             first.wait(timeout=60)
-        finally:
-            if first.poll() is None:
-                first.kill()
-                first.wait()
 
         self.assertEqual(first.returncode, 130)
         states = self.states()
@@ -967,6 +1092,53 @@ class LockAndSignalTests(RunTestCase):
         for pid in orphans + [r["pid"] for r in self.rig.records("start").values()]:
             with self.subTest(pid=pid):
                 self.assertFalse(alive(pid))
+
+    def test_interrupted_cells_write_their_evidence_at_the_same_time(self) -> None:
+        cells = ids_matching(SEAT_PAIRING)[:2]
+        self.rig.behave({}, default={"sleep": 300, "term_exit_after": 2.0})
+        proc = self.rig.start(cells, "--concurrency", "2", "--kill-grace", "30")
+        try:
+            self.rig.wait_for(lambda: len(self.rig.records("start")) == 2)
+            proc.send_signal(signal.SIGTERM)
+            proc.wait(timeout=60)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+        self.assertEqual(self.cell_states(cells), [CellState.INTERRUPTED] * 2)
+        ends = [r["end"] for r in self.rig.records("end").values()]
+        self.assertEqual(len(ends), 2, "a runner was cut off")
+        self.assertLess(max(ends) - min(ends), 1.5, "one grace waited for the other")
+
+    def test_two_started_cells_are_not_settled_until_the_owner_records_both(self) -> None:
+        cells = ids_matching(SEAT_PAIRING)[:4]
+        hold = os.path.join(self.rig.root, "hold")
+        os.mkdir(hold)
+        with self.owner(cells, extra_env={"WIRE_WATCH_TEST_HOLD_DIR": hold}, program=LEDGER_WRITE_RUN):
+            self.rig.wait_for(
+                lambda: os.path.exists(os.path.join(hold, "held")) and len(self.rig.records("start")) == 2
+            )
+            self.assertEqual(self.cell_states(cells), [CellState.RUNNING] + [CellState.PENDING] * 3)
+            self.assertFalse(self.settled(cells))
+            self.assert_second_run_changes_nothing(cells)
+
+            with open(os.path.join(hold, "release"), "x", encoding="utf-8"):
+                pass
+            self.rig.wait_for(lambda: self.settled(cells))
+            self.assert_second_run_changes_nothing(cells)
+
+    def test_the_no_change_check_catches_a_refused_run_that_writes(self) -> None:
+        cells = ids_matching(SEAT_PAIRING)[:4]
+        with self.owner(cells):
+            self.rig.wait_for(lambda: self.settled(cells))
+
+            with self.assertRaisesRegex(AssertionError, r"'run\.json'[\s\S]*the refused run changed the report dir"):
+                self.assert_second_run_changes_nothing(
+                    cells, extra_env={"WIRE_WATCH_TEST_WRITE_WHEN_LOCKED": "1"}, program=LEDGER_WRITE_RUN
+                )
+
+            self.assertEqual(self.cell_states(cells), [CellState.RUNNING] * 3 + [CellState.PENDING])
 
     def test_each_terminating_signal_interrupts_and_removes_every_running_container(self) -> None:
         rows = [
@@ -1145,15 +1317,20 @@ class CredentialTests(RunTestCase):
 
 
 PLANTED_SEAT_TOKEN = "PLANTEDSEATTOKEN-7d2e91c4a0b35f68-do-not-echo"
+# The wall clock held_clock_run.py gives run.py, in unix seconds.
+HELD_WALL_CLOCK = 1_800_000_000
 
 
 class SeatExpiryTests(RunTestCase):
     """The seat token's expiry, read once on the host before any cell."""
 
     def seat(self, expires_in: Optional[float], key: str = "anthropic") -> str:
+        return self.seat_expiring_at(None if expires_in is None else int(time.time() + expires_in), key)
+
+    def seat_expiring_at(self, expiry: Optional[int], key: str = "anthropic") -> str:
         record = {"access_token": PLANTED_SEAT_TOKEN, "refresh_token": "PLANTEDREFRESH-do-not-echo"}
-        if expires_in is not None:
-            record["expires_at_unix"] = int(time.time() + expires_in)
+        if expiry is not None:
+            record["expires_at_unix"] = expiry
         path = os.path.join(self.rig.root, "seat.json")
         write_json_file(path, {"schema_version": 1, "providers": {key: record}})
         return path
@@ -1195,24 +1372,29 @@ class SeatExpiryTests(RunTestCase):
         self.assertEqual(self.rig.records("start"), {})
         self.assert_token_unprinted(done)
 
-    def test_a_near_seat_shortens_the_deadline_and_the_cut_run_is_not_complete(self) -> None:
+    def test_a_near_seat_admits_one_cell_then_caps_the_rest_by_deadline(self) -> None:
         cells = ids_matching(SEAT_PAIRING)[:4]
-        self.rig.behave({}, default={"sleep": 0.8, "full_evidence": {"reasoning_tokens": 0}})
-        seat = self.seat(self.life() + 2)
+        self.rig.behave({}, default={"full_evidence": {"reasoning_tokens": 0}})
+        seat = self.seat_expiring_at(HELD_WALL_CLOCK + self.life() + 2)
+        held = {"WIRE_WATCH_TEST_WALL_CLOCK": str(HELD_WALL_CLOCK), "WIRE_WATCH_TEST_CELL_SECONDS": "2"}
 
-        done = self.rig.run(cells, "--concurrency", "1", "--seat", seat)
+        done = self.rig.run(cells, "--concurrency", "1", "--seat", seat, extra_env=held, program=HELD_CLOCK_RUN)
 
         self.assertEqual(done.returncode, run.EXIT_INCOMPLETE, done.stderr)
-        self.assertRegex(done.stderr, r"event=deadline-shortened deadline_s=[12] requested_s=43200 ")
+        self.assertRegex(done.stderr, r"event=deadline-shortened deadline_s=2 requested_s=43200 ")
+        self.assertEqual(sorted(self.rig.records("start")), cells[:1])
         states = self.states()
-        capped = [c for c in cells if states[c].state is CellState.CAP_REACHED]
-        self.assertTrue(capped, "the shortened deadline capped nothing")
-        self.assertTrue(all(states[c].reason == "deadline" for c in capped))
-        self.assertIs(states[cells[0]].state, CellState.EXITED)
+        admitted = states[cells[0]]
+        self.assertEqual((admitted.state, admitted.rc, admitted.detail), (CellState.EXITED, 0, None))
+        for cell in cells[1:]:
+            with self.subTest(cell=cell):
+                self.assertEqual((states[cell].state, states[cell].reason), (CellState.CAP_REACHED, "deadline"))
+        self.assertEqual([c for c in cells if ledger.bound_stopped(states[c])], cells[1:])
         paths = matrix.Paths.from_root(REPO)
         built = report.build(self.rig.report, paths, report.context(paths, None), "2026-01-01T00:00:00Z")
         self.assertFalse(built.complete)
-        self.assertNotIn("Status: COMPLETE", built.files[report.REPORT_MD])
+        self.assertIn("Status: INCOMPLETE", built.files[report.REPORT_MD])
+        self.assertIn("- 3 cell(s) CAP_REACHED", built.files[report.REPORT_MD])
         self.assert_token_unprinted(done)
 
     def test_a_far_seat_leaves_the_deadline_alone(self) -> None:
@@ -1257,6 +1439,64 @@ class SeatExpiryTests(RunTestCase):
         log = os.path.join(self.rig.stub_dir, "log")
         for name in os.listdir(log):
             os.unlink(os.path.join(log, name))
+
+
+class SeatClampTests(unittest.TestCase):
+    """clamp_to_seat against an explicit wall clock: the horizon is what
+    remains of the seat after one cell's life, floored to whole seconds."""
+
+    NOW = float(HELD_WALL_CLOCK)
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.seat = os.path.join(self._tmp.name, "seat.json")
+        self.opts = run.parse_args(["--report-dir", self._tmp.name, *IDENTITY_ARGS, "--seat", self.seat], {})
+        specs = [s for s in all_specs() if fnmatch.fnmatchcase(s.id, SEAT_PAIRING)][:1]
+        self.led = ledger.RunLedger.new(inputs_fixture.run_inputs(cases=()), specs)
+        self.life = seat_horizon.cell_life(run.cell_bound_seconds(self.opts))
+
+    def clamp(self, past_life: int, now: float) -> run.Options:
+        """Clamp at `now` a seat that expires `past_life` seconds after one
+        cell's life, counted from NOW."""
+        expiry = HELD_WALL_CLOCK + self.life + past_life
+        write_json_file(self.seat, {"schema_version": 1, "providers": {"anthropic": {"expires_at_unix": expiry}}})
+        return run.clamp_to_seat(self.opts, self.led, {}, now)
+
+    def test_a_near_seat_sets_the_deadline_to_the_whole_seconds_left_after_one_cell(self) -> None:
+        for name, past_life, now, deadline in (
+            ("100 s", 100, self.NOW, 100),
+            ("1 s", 1, self.NOW, 1),
+            ("1.75 s is floored", 2, self.NOW + 0.25, 1),
+        ):
+            with self.subTest(name):
+                with self.assertLogs("wire_watch.run", "WARNING") as logs:
+                    clamped = self.clamp(past_life, now)
+
+                self.assertEqual(clamped, replace(self.opts, deadline=float(deadline)))
+                self.assertIn(f"event=deadline-shortened deadline_s={deadline} requested_s=43200 ", logs.output[0])
+
+    def test_a_seat_that_cannot_outlast_one_cell_is_refused(self) -> None:
+        for name, past_life, now in (
+            ("0.5 s is floored to zero", 1, self.NOW + 0.5),
+            ("zero", 0, self.NOW),
+            ("negative", -60, self.NOW),
+        ):
+            with self.subTest(name):
+                with self.assertRaises(run.Refused) as refused:
+                    self.clamp(past_life, now)
+
+                self.assertEqual(refused.exception.code, run.EXIT_SEAT_HORIZON)
+                self.assertIn(f"one seat cell needs more than {self.life} s", str(refused.exception))
+                self.assertIn("renew the seat or shorten the run", str(refused.exception))
+
+    def test_a_seat_that_outlasts_the_requested_deadline_leaves_the_options_alone(self) -> None:
+        for name, past_life in (("equal", run.DEFAULT_DEADLINE_S), ("far", 2 * run.DEFAULT_DEADLINE_S)):
+            with self.subTest(name):
+                with self.assertNoLogs("wire_watch.run", "WARNING"):
+                    clamped = self.clamp(past_life, self.NOW)
+
+                self.assertIs(clamped, self.opts)
 
 
 class SeatHorizonWeldTests(unittest.TestCase):
@@ -1420,7 +1660,7 @@ class CellProcessTests(unittest.TestCase):
         try:
             with mock.patch.object(proc, "wait", stuck_wait), \
                     mock.patch.object(cell_process, "remove_container", lambda name, env: kills.append(name)):
-                rc = cell_process.stop(proc, 0.1, 0.02, "routectl-cell-x", {})
+                rc = cell_process.stop(proc, 0.1, 0.02, "routectl-cell-x", {}, time.monotonic())
         finally:
             proc.kill()
             proc.wait()
@@ -1454,7 +1694,7 @@ class PollTests(unittest.TestCase):
         patches = [
             mock.patch.object(run.time, "monotonic", lambda: self.clock[0]),
             mock.patch.object(run.cell_process, "leader_exited", lambda proc: False),
-            mock.patch.object(self.run_, "finish", lambda r, stopped: self.finished.append((r.spec.id, stopped))),
+            mock.patch.object(self.run_, "begin_stop", lambda r, why: self.finished.append((r.spec.id, why))),
             mock.patch.object(self.run_, "note_run_size", lambda: False),
         ]
         for p in patches:
@@ -1638,27 +1878,27 @@ class SpawnWindowTests(RunTestCase):
     """A real signal delivered between the final admission check and the
     cell being tracked is held until the cell is tracked, then stops it."""
 
-    def test_a_sigterm_inside_the_spawn_window_still_interrupts_and_removes_the_cell(self) -> None:
-        cell = ids_matching(SEAT_PAIRING)[0]
-        self.rig.behave({}, default={"sleep": 300, "orphan": True})
-        os.mkdir(self.rig.report, 0o700)
-        opts = run.parse_args(self.rig.argv([cell])[2:], {})
+    def run_with_a_sigterm_in_the_window(self, rig: Rig, cell: str) -> tuple:
+        """The finished run, its exit code, and what was seen inside the
+        window. The signal is sent once the stub has recorded its start,
+        which is still before spawn_runner returns and the cell is tracked."""
+        os.mkdir(rig.report, 0o700)
+        opts = run.parse_args(rig.argv([cell])[2:], {})
         specs = [s for s in all_specs() if s.id == cell]
         led = ledger.RunLedger.new(inputs_fixture.run_inputs(cases=()), specs)
         signals = run.Signals()
-        saved = {sig: signal.getsignal(sig) for sig in run.EXIT_FOR_SIGNAL}
-        for sig, handler in saved.items():
-            self.addCleanup(signal.signal, sig, handler)
         signals.install()
-        run_ = run.Run(opts, led, run.new_run_id(), self.rig.env(), signals, self.rig.binary)
+        run_ = run.Run(opts, led, run.new_run_id(), rig.env(), signals, rig.binary)
         ledger.write_atomic(run_.path, led)
         os.mkdir(run_.cells_dir, 0o700)
         seen: List[tuple] = []
-        real_spawn = run.cell_process.spawn_runner
+        spawn_recorded = recorded_start_run.hold_until_recorded(
+            run.cell_process.spawn_runner, lambda _: rig.wait_for(lambda: cell in rig.records("start"))
+        )
 
         def spawn_then_sigterm(*args, **kwargs):
             seen.append(("state at spawn", run_.led.entry(cell).state))
-            proc = real_spawn(*args, **kwargs)
+            proc = spawn_recorded(*args, **kwargs)
             os.kill(os.getpid(), signal.SIGTERM)
             seen.append(("flag right after the kill", signals.received))
             return proc
@@ -1667,14 +1907,51 @@ class SpawnWindowTests(RunTestCase):
 
         with mock.patch.object(run.cell_process, "spawn_runner", spawn_then_sigterm):
             code = run_.execute()
+        return run_, code, seen
 
-        self.assertEqual(seen, [("state at spawn", CellState.PENDING), ("flag right after the kill", None)])
-        self.assertEqual(code, 143)
-        self.assertIs(run_.led.entry(cell).state, CellState.INTERRUPTED)
-        record = self.rig.records("start")[cell]
-        self.assertIn(f"rm -f {record['name']}", self.rig.docker_log())
+    def test_a_sigterm_inside_the_spawn_window_still_interrupts_and_removes_the_cell(self) -> None:
+        cell = ids_matching(SEAT_PAIRING)[0]
+        for sig in run.EXIT_FOR_SIGNAL:
+            self.addCleanup(signal.signal, sig, signal.getsignal(sig))
+        for name, record_delay in (("prompt start record", 0), ("late start record", 0.5)):
+            with self.subTest(name):
+                rig = Rig(tempfile.mkdtemp(dir=self._tmp.name))
+                rig.behave({}, default={"sleep": 300, "orphan": True, "record_delay": record_delay})
+
+                try:
+                    run_, code, seen = self.run_with_a_sigterm_in_the_window(rig, cell)
+
+                    self.assertEqual(seen, [("state at spawn", CellState.PENDING), ("flag right after the kill", None)])
+                    self.assertEqual(code, 143)
+                    self.assertIs(run_.led.entry(cell).state, CellState.INTERRUPTED)
+                    record = rig.records("start")[cell]
+                    self.assertIn(f"rm -f {record['name']}", rig.docker_log())
+                    self.assertFalse(alive(record["pid"]))
+                    self.assertFalse(alive(record["orphan"]))
+                finally:
+                    rig.kill_leftovers()
+
+    def test_a_failed_wait_for_the_start_record_leaves_no_runner_or_orphan(self) -> None:
+        self.rig.behave({}, default={"sleep": 300, "orphan": True})
+        scratch = os.path.join(self.rig.root, "cell")
+        os.mkdir(scratch)
+        argv = [self.rig.stub, "--scratch", scratch, "--name", "n", "--"]
+        were_alive: List[bool] = []
+
+        def fail_once_started(_: List[str]) -> None:
+            self.rig.wait_for(lambda: "cell" in self.rig.records("start"))
+            record = self.rig.records("start")["cell"]
+            were_alive.extend([alive(record["pid"]), alive(record["orphan"])])
+            raise AssertionError("condition not reached in time")
+
+        spawn = recorded_start_run.hold_until_recorded(run.cell_process.spawn_runner, fail_once_started)
+        with self.assertRaisesRegex(AssertionError, "condition not reached in time"):
+            spawn(argv, self.rig.env(), subprocess.DEVNULL, ())
+
+        self.assertEqual(were_alive, [True, True])
+        record = self.rig.records("start")["cell"]
         self.assertFalse(alive(record["pid"]))
-        self.assertFalse(alive(record["orphan"]))
+        self.rig.wait_for(lambda: not alive(record["orphan"]))
 
     def test_the_runner_starts_with_no_signal_blocked(self) -> None:
         cell = ids_matching(SEAT_PAIRING)[0]
@@ -1785,6 +2062,28 @@ class RecordedInputsTests(RunTestCase):
         self.assertEqual(inputs["models"], [row for _, row in model_rows])
         self.assertEqual(inputs["model_sources"], [s._asdict() for s in sources.values()])
         self.assertEqual(inputs["image"], "routectl-capture:claude1.0_codex2.0")
+
+    def test_a_run_records_its_only_globs_and_the_digests_of_the_files_its_cells_get(self) -> None:
+        cell = "claude-code-print.anthropic-api.front-proxy.*.plain-turn-01-fp"
+        self.assertEqual(len(ids_matching(cell)), 1)
+        paths = matrix.Paths.from_root(REPO)
+
+        done = self.rig.run([cell, "no-such-cell.*"])
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        inputs = self.rig.ledger().inputs
+        self.assertEqual(inputs.only, (cell, "no-such-cell.*"))
+        self.assertEqual(dict(inputs.case_files), {
+            "plain-turn-01-fp.json": sha256_of(os.path.join(paths.cases_dir, "plain-turn-01-fp.json"))})
+        self.assertEqual(dict(inputs.lane_configs), {
+            "anthropic-api.front-proxy.toml": sha256_of(os.path.join(paths.config_dir, "anthropic-api.front-proxy.toml"))})
+
+    def test_an_only_glob_the_ledger_would_refuse_exits_before_run_json(self) -> None:
+        done = self.rig.run([ids_matching(SEAT_PAIRING)[0], ""])
+
+        self.assertEqual(done.returncode, run.EXIT_USAGE)
+        self.assertIn("only", done.stderr)
+        self.assertFalse(os.path.lexists(os.path.join(self.rig.report, "run.json")))
 
     def test_a_run_without_image_records_the_default_tag_never_null(self) -> None:
         done = self.rig.run([ids_matching(SEAT_PAIRING)[0]])

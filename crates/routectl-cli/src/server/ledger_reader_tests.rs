@@ -219,7 +219,11 @@ fn classify_boundary_replays_and_reader_maps_a_matching_slice() {
     // The reader hands the post-boundary row to the replayer, mapped onto the
     // pinned clock. read_events opens read-only and never mutates the ledger.
     let before = std::fs::read(&ledger).expect("read ledger bytes");
-    let reader = LedgerCapabilityReader::new(ledger.clone(), tombstone);
+    let reader = LedgerCapabilityReader::new(
+        ledger.clone(),
+        tombstone,
+        &std::collections::BTreeMap::new(),
+    );
     let rows = reader.read_events();
     let after = std::fs::read(&ledger).expect("read ledger bytes");
 
@@ -241,6 +245,7 @@ fn try_read_events_reports_an_unopenable_ledger_as_open_failed() {
     let reader = LedgerCapabilityReader::new(
         tmp.path().join("missing.db"),
         ReplayTombstone::new(1, CAT, OV),
+        &std::collections::BTreeMap::new(),
     );
 
     // Act + Assert
@@ -272,7 +277,7 @@ fn try_read_events_reports_an_undecodable_row_as_query_failed() {
     let BoundaryOutcome::Replay(tombstone) = classify_boundary(&ledger, CAT, OV) else {
         panic!("positive control: the boundary still classifies");
     };
-    let reader = LedgerCapabilityReader::new(ledger, tombstone);
+    let reader = LedgerCapabilityReader::new(ledger, tombstone, &std::collections::BTreeMap::new());
 
     // Act + Assert
     assert!(matches!(
@@ -304,6 +309,20 @@ fn open_error_class_is_path_free_for_every_variant() {
         open_error_class(&OpenError::CopyAside {
             dir: "/secret/dir".into(),
             source: std::io::Error::other("x"),
+        }),
+        open_error_class(&OpenError::InUse {
+            path: "/secret/usage.db".into(),
+            waited: std::time::Duration::ZERO,
+        }),
+        open_error_class(&OpenError::NoRoomForCopy {
+            dir: "/secret/dir".into(),
+            needed: 1,
+            available: None,
+        }),
+        open_error_class(&OpenError::NoRoomForBuild {
+            dir: "/secret/dir".into(),
+            needed: 1,
+            available: None,
         }),
     ];
     for token in cases {
@@ -357,7 +376,8 @@ fn reader_carries_the_persisted_provider_kind_and_maps_null_to_empty() {
         panic!("a matching tombstone must classify as Replay");
     };
 
-    let rows = LedgerCapabilityReader::new(ledger, tombstone).read_events();
+    let rows = LedgerCapabilityReader::new(ledger, tombstone, &std::collections::BTreeMap::new())
+        .read_events();
 
     let kinds: Vec<&str> = rows.iter().map(|r| r.provider_kind.as_str()).collect();
     assert_eq!(kinds, vec!["anthropic-api", ""]);
@@ -394,7 +414,8 @@ fn reader_carries_the_persisted_value_token_and_maps_null_to_none() {
         panic!("a matching tombstone must classify as Replay");
     };
 
-    let rows = LedgerCapabilityReader::new(ledger, tombstone).read_events();
+    let rows = LedgerCapabilityReader::new(ledger, tombstone, &std::collections::BTreeMap::new())
+        .read_events();
 
     let tokens: Vec<Option<&str>> = rows.iter().map(|r| r.upstream_token.as_deref()).collect();
     assert_eq!(tokens, vec![Some("shape:summarized"), None]);

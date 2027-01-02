@@ -11,6 +11,7 @@ const FEATURE: CellContext = CellContext {
     beta_flag: false,
     droppable: false,
     representable: true,
+    dispensable: false,
 };
 const DROPPABLE: CellContext = CellContext {
     droppable: true,
@@ -21,6 +22,7 @@ const BETA: CellContext = CellContext {
     beta_flag: true,
     droppable: true,
     representable: true,
+    dispensable: false,
 };
 const BETA_UNREPRESENTABLE: CellContext = CellContext {
     representable: false,
@@ -265,6 +267,7 @@ fn display_mode_picks_the_same_winner_as_the_staged_resolution() {
             pinned: row.pinned,
             override_verdict: row.override_verdict,
             learned: row.learned,
+            refusal_answer: None,
             seed: row.seed,
             ctx: row.ctx,
         });
@@ -340,6 +343,7 @@ const fn inputs(ctx: CellContext) -> DisplayInputs {
         pinned: false,
         override_verdict: None,
         learned: None,
+        refusal_answer: None,
         seed: None,
         ctx,
     }
@@ -401,7 +405,10 @@ fn learned_input_from_a_dispatch_reading_maps_a_claimed_probe_to_lapsed() {
             }),
         ),
         (
-            BetaLaneReading::ProbeAdmitted { source: probe },
+            BetaLaneReading::ProbeAdmitted {
+                source: probe,
+                claim: crate::learned_capability::ProbeClaimId::unheld_for_tests(),
+            },
             Some(LearnedInput::Lapsed { source: probe }),
         ),
         (
@@ -554,6 +561,51 @@ fn capability_config(essential: &[&str]) -> crate::config::CapabilityConfig {
     }
 }
 
+/// A request that runs without the capability has it stripped by whichever
+/// tier refuses it, unless the operator pins it to the wire.
+#[test]
+fn a_dispensable_capability_is_stripped_by_a_refusal_of_any_tier() {
+    let refused = Some(OverrideVerdict::RouteAway);
+    let strip = (Wire::Strip, Routing::Keep, false);
+    let rows = [
+        ("learned F1", false, None, self_id(FailurePhase::F1), strip),
+        ("learned F2", false, None, self_id(FailurePhase::F2), strip),
+        ("override", false, refused, None, strip),
+        (
+            "override, pinned",
+            true,
+            refused,
+            None,
+            (Wire::Send, Routing::Drop, false),
+        ),
+        (
+            "learned, pinned",
+            true,
+            None,
+            self_id(FailurePhase::F2),
+            (Wire::Send, Routing::Tail, false),
+        ),
+    ];
+    for (name, pinned, override_verdict, learned, want) in rows {
+        let resolution = resolve_display(DisplayInputs {
+            pinned,
+            override_verdict,
+            learned,
+            ..inputs(FEATURE.dispensable())
+        });
+
+        assert_eq!(
+            (
+                resolution.wire(),
+                resolution.routing(),
+                resolution.hard_exclusion_eligible()
+            ),
+            want,
+            "{name}"
+        );
+    }
+}
+
 #[test]
 fn cell_context_applies_the_essential_list_to_a_droppable_key() {
     use crate::capability_strip::CONTEXT_MANAGEMENT;
@@ -669,5 +721,41 @@ fn cell_context_marks_only_a_beta_key_on_a_refusing_lane_unrepresentable() {
         let ctx = CellContext::new(key, &capability_config(&[]), egress, upstream);
 
         assert_eq!(ctx.representable, representable, "{name}");
+    }
+}
+
+/// A due refusal is named only where the learned tier decides the cell: a
+/// stronger tier shows its own answer, and a refusal another one outranks or
+/// that learning does not read is never called due. The seed is weaker, so a
+/// flag it withholds is still named due.
+///
+/// Mutation checks: name `Due` whatever the answer says in
+/// `RefusalEffect::confirmed` -> red on the held row; answer the learned tier
+/// with learning off -> red on its row.
+#[test]
+#[rustfmt::skip]
+fn a_due_refusal_is_named_only_where_the_learned_tier_decides() {
+    let due = |ctx| DisplayInputs {
+        learned: LAPSED, refusal_answer: Some(RefusalAnswer::Due), ..inputs(ctx)
+    };
+    let rows = [
+        ("a feature", due(FEATURE), Some("due")),
+        ("a droppable feature", due(DROPPABLE), Some("due")),
+        ("a beta flag", due(BETA), Some("due")),
+        ("a pinned feature", DisplayInputs { pinned: true, ..due(FEATURE) }, Some("due")),
+        ("a flag the seed withholds",
+         DisplayInputs { seed: Some(SeedCell::Withhold), ..due(BETA) }, Some("due")),
+        ("held by a request", DisplayInputs { refusal_answer: None, ..due(FEATURE) }, None),
+        ("a pinned flag", DisplayInputs { pinned: true, ..due(BETA) }, None),
+        ("a flag the lane cannot carry", due(BETA_UNREPRESENTABLE), None),
+        ("forced by the operator", DisplayInputs { override_verdict: FORCE, ..due(FEATURE) }, None),
+        ("refused by the operator",
+         DisplayInputs { override_verdict: ROUTE_AWAY, ..due(FEATURE) }, None),
+        ("learning off", due(FEATURE_OFF), None),
+    ];
+    for (name, display_inputs, want) in rows {
+        let effect = resolve_display(display_inputs).refusal_effect();
+
+        assert_eq!(effect.map(RefusalEffect::as_str), want, "{name}");
     }
 }

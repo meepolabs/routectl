@@ -197,15 +197,11 @@ fn hermetic_home(port: u16) -> (tempfile::TempDir, std::path::PathBuf) {
     (dir, config_path)
 }
 
-/// A loopback port that was free a moment ago.
-///
-/// Bound and released to learn the number: the child binds it itself, so this
-/// is inherently a window rather than a reservation -- which is why a failure
-/// to serve is reported as such rather than silently retried.
+/// A loopback port for the child to bind; see
+/// [`routectl_testkit::reserve_port`].
 #[cfg(unix)]
 fn free_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
-    listener.local_addr().expect("bound address").port()
+    routectl_testkit::reserve_port()
 }
 
 /// Whether `/health` answers with a success status.
@@ -627,5 +623,52 @@ fn the_example_config_boots_and_shuts_down_cleanly_in_a_cleared_environment() {
     assert!(
         !stderr.contains("panicked"),
         "the daemon must not panic; stderr:\n{stderr}"
+    );
+}
+
+/// Append `d0 -> d1 -> ... -> d{edges} -> model` to the config at `path`,
+/// with the provider and model it ends at.
+#[cfg(unix)]
+fn append_nested_aliases(path: &Path, edges: usize) {
+    let key_ref = routectl_testkit::secret_file_ref("test-key");
+    let mut text = std::fs::read_to_string(path).expect("read config");
+    text.push_str(&format!(
+        "[providers.p]\nformat = \"openai-chat\"\nbase_url = \"http://127.0.0.1:1\"\n\
+         credential = \"{key_ref}\"\nauth = \"bearer\"\n\
+         [models.m]\nprovider = \"p\"\nupstream = \"u\"\n[aliases]\n"
+    ));
+    for i in 0..edges {
+        text.push_str(&format!("d{i} = \"d{}\"\n", i + 1));
+    }
+    text.push_str(&format!("d{edges} = \"m\"\n"));
+    std::fs::write(path, text).expect("write config");
+}
+
+/// The daemon starts on eight nested alias edges and refuses to start on
+/// nine, naming the alias and the limit.
+#[cfg(unix)]
+#[test]
+fn startup_refuses_nine_nested_alias_edges_and_serves_eight() {
+    // Arrange
+    let accepted_port = free_port();
+    let (accepted_home, accepted_config) = hermetic_home(accepted_port);
+    append_nested_aliases(&accepted_config, 8);
+    let refused_port = free_port();
+    let (refused_home, refused_config) = hermetic_home(refused_port);
+    append_nested_aliases(&refused_config, 9);
+
+    // Act
+    let mut accepted = ServeChild::spawn(accepted_home.path(), &accepted_config, accepted_port);
+    await_serving(&mut accepted, accepted_port);
+    let mut refused = ServeChild::spawn(refused_home.path(), &refused_config, refused_port);
+    let status = refused.wait_until(EXIT_DEADLINE);
+
+    // Assert
+    let status = status.expect("a refused config must end the process");
+    let stderr = refused.stderr();
+    assert!(!status.success(), "{status}; stderr:\n{stderr}");
+    assert!(
+        stderr.contains("alias `d0`: nested 9 aliases deep, over the limit of 8: d0 -> d1"),
+        "stderr:\n{stderr}"
     );
 }

@@ -6,19 +6,16 @@
    prices are blocks of its detail panel, one thing per row, so a chain
    reads top to bottom in step order. A glob step's faint
    hint says what its trailing "*" matches. */
-/* A failed read's technical code, a faint line under its plain sentence. */
+/* A failed read's technical code, a small line under its plain sentence. */
 .unavailable-code {
   display: block;
   margin-top: var(--sp-1);
   font-family: var(--font-mono);
   font-size: var(--fs-small);
-  opacity: 0.85;
 }
-.traffic-note {
-  margin: var(--sp-3) 0 0;
-  font-size: var(--fs-small);
-  color: var(--faint);
-}
+/* A head of two words takes a second line where the table is short of room,
+   before the table scrolls inside its card. */
+#traffic-groups thead th { vertical-align: bottom; white-space: normal; }
 .traffic-lines {
   display: flex;
   flex-direction: column;
@@ -192,6 +189,18 @@
 .models-state-lane { padding-left: var(--sp-3); }
 .models-lane-name { color: var(--muted); font-size: var(--fs-small); overflow-wrap: anywhere; }
 .models-upstream { font-family: var(--font-mono); }
+/* A list item's second line: the lane count, and under the state the word
+   that a learned or user-set rule restricts some capability, in the text
+   colors alone. */
+.models-sub {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 var(--sp-3);
+}
+.models-sub-lanes,
+.models-restrictions { white-space: nowrap; }
+.models-restrictions { color: var(--muted); }
 /* A piece of an id or a field path, cut by the page after a dot, colon,
    slash or underscore: it moves to a new line whole, never split at a
    hyphen inside it. */
@@ -282,6 +291,19 @@
 .models-cap-verdict { color: var(--muted); }
 .models-unseen-text { color: var(--faint); }
 .models-cap--unsupported .models-cap-verdict { color: var(--fg); }
+/* A qualifier under the value it qualifies: one step smaller and muted, so it
+   reads as part of that fact and not as a fact of its own. The name spans both
+   lines and the second takes all the height a wrapped name adds, so the note
+   stays directly under its value; the room below sets it apart from the next
+   row. */
+.models-row--noted { grid-template-rows: auto 1fr; padding-bottom: var(--sp-2); }
+.models-row--noted .models-row-name { grid-row: 1 / span 2; }
+.models-note {
+  grid-column: 2;
+  font-size: var(--fs-small);
+  color: var(--muted);
+  min-width: 0;
+}
 .models-unused-label {
   font-size: var(--fs-small);
   font-weight: 400;
@@ -386,35 +408,51 @@
   color: var(--faint);
 }
 
-/* ---- doctor: headline card, findings, collapsed passes ----
+/* ---- doctor: findings, the report card, collapsed passes ----
 
-   The headline is ONE reading, so it is one card with no internal hairline;
-   each finding is a separate object an operator acts on, so each gets its
-   own card. State color rides the severity pill and (for a failure only)
-   the card border -- a card never floods with it. */
-.docverdict-sub {
-  font-family: var(--font-ui);
-  font-size: var(--fs-small);
-  color: var(--faint);
-  overflow-wrap: anywhere;
-}
-.docreach, .docchecks, .doccapwrites {
-  margin: 0;
-  font-family: var(--font-ui);
-}
-/* Lanes since start: a muted lead over one verdict per row, each count in a
-   right-aligned figure column. */
-.docreach {
+   The report is ONE reading, so it is one card with one fact per row and no
+   internal hairline; each finding is a separate object an operator acts on,
+   so each gets its own card. State color rides the severity pill and (for a
+   failure only) the card border -- a card never floods with it. */
+.docrows, .docrows .deflist {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-1);
+  gap: var(--sp-3);
   min-width: 0;
 }
-.docreach-lead, .docreach-none {
-  font-size: var(--fs-small);
-  color: var(--muted);
+.docrows > .view-section:empty { display: none; }
+/* A card never nests a second card border: the loading form stands bare. */
+.docrows .card {
+  padding: 0;
+  border: 0;
 }
-.docreach-list {
+/* A row whose source failed: its name stays in the name column and the
+   host's card takes the value's place. */
+.docrows > .view-section:has(> .card-head) {
+  display: grid;
+  grid-template-columns: min(var(--col-detail-key), 35%) minmax(0, 1fr);
+  column-gap: var(--sp-3);
+  align-items: baseline;
+}
+.docrows .card-head { margin: 0; }
+.docrows .card-title {
+  font-size: var(--fs-small);
+  font-weight: 400;
+  color: var(--faint);
+}
+.docrows #doctor-passes > summary { padding: 0; font-size: var(--fs-base); }
+.docrows #doctor-passes > .docpass-kinds { margin-top: var(--sp-3); }
+.docvalue {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1) var(--sp-3);
+  min-width: 0;
+}
+.docnone { margin: 0; }
+.docnone-why { font-size: var(--fs-small); color: var(--muted); }
+/* Lanes since start: one verdict per row, each count in a right-aligned
+   figure column. */
+.docreach {
   display: grid;
   grid-template-columns: minmax(0, max-content) max-content;
   gap: var(--sp-1) var(--sp-5);
@@ -453,7 +491,6 @@
   letter-spacing: -0.02em;
   color: var(--fg);
 }
-.doccount-value--warn { color: var(--warn); }
 .doccount-value--bad { color: var(--neg); }
 
 /* Findings by kind: each kind's name heads its own list of cards, set as
@@ -612,39 +649,6 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
-/* The cache-marker counts: a label beside each number, figures right-aligned
-   on one edge, the truncation note under them. */
-.doccache {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-1);
-  min-width: 0;
-}
-.doccache-list {
-  display: grid;
-  grid-template-columns: minmax(0, max-content) max-content;
-  gap: var(--sp-half) var(--sp-3);
-  width: fit-content;
-  max-width: 100%;
-}
-.doccache-label {
-  font-size: var(--fs-small);
-  color: var(--muted);
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.doccache-value {
-  font-family: var(--font-ui);
-  font-size: var(--fs-small);
-  font-variant-numeric: tabular-nums;
-  color: var(--fg);
-  text-align: right;
-}
-.doccache-note {
-  font-size: var(--fs-small);
-  color: var(--faint);
-}
-
 /* ---- narrow viewport (down to 380px) ---- */
 @media (max-width: 640px) {
   .verdict { padding: var(--sp-3) var(--sp-4); gap: var(--sp-3); }
@@ -783,6 +787,8 @@
 }
 .acct-table td.acct-traffic,
 .acct-table td.acct-cost { white-space: nowrap; }
+/* Holds the cell's hidden text, which would else widen a scrolling table. */
+.acct-table td.acct-traffic { position: relative; }
 .acct-traffic-note {
   display: inline-block;
   white-space: normal;
@@ -849,6 +855,7 @@
   color: var(--fg);
   white-space: nowrap;
 }
+.acct-traffic-cost > .cost-missing { display: block; }
 /* The two jobs are two parts of one card, side by side where they fit. */
 .acct-drivers {
   display: grid;

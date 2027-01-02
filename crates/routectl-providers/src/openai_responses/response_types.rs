@@ -27,6 +27,8 @@
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
+use super::ANNOTATIONS;
+
 // ---------------------------------------------------------------------------
 // Non-streaming response body (POST /responses with stream:false)
 // ---------------------------------------------------------------------------
@@ -36,7 +38,7 @@ use serde_json::{Map, Value};
 /// "I see a complete response" wire object across two structs; we keep
 /// the one-shot path on a single struct to match Anthropic/Bedrock
 /// patterns).
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct ResponsesResponse {
     #[serde(default)]
     pub(crate) id: String,
@@ -179,7 +181,7 @@ impl<'de> Deserialize<'de> for ResponseOutputItem {
                 // preserve their JSON.
                 let members = item_members(&value, OUTPUT_MESSAGE_ITEM_KEYS);
                 let m: MessageItemPayload =
-                    serde_json::from_value(value).map_err(serde::de::Error::custom)?;
+                    routectl_core::read_reply(&value).map_err(serde::de::Error::custom)?;
                 Ok(Self::Message {
                     id: m.id,
                     role: m.role,
@@ -191,7 +193,7 @@ impl<'de> Deserialize<'de> for ResponseOutputItem {
             "reasoning" => {
                 let members = reasoning_item_members(&value);
                 let r: ReasoningItemPayload =
-                    serde_json::from_value(value).map_err(serde::de::Error::custom)?;
+                    routectl_core::read_reply(&value).map_err(serde::de::Error::custom)?;
                 Ok(Self::Reasoning {
                     id: r.id,
                     summary: r.summary,
@@ -204,7 +206,7 @@ impl<'de> Deserialize<'de> for ResponseOutputItem {
             "function_call" => {
                 let members = item_members(&value, OUTPUT_FUNCTION_CALL_ITEM_KEYS);
                 let f: FunctionCallItemPayload =
-                    serde_json::from_value(value).map_err(serde::de::Error::custom)?;
+                    routectl_core::read_reply(&value).map_err(serde::de::Error::custom)?;
                 Ok(Self::FunctionCall {
                     id: f.id,
                     call_id: f.call_id,
@@ -225,7 +227,9 @@ impl<'de> Deserialize<'de> for ResponseOutputItem {
 pub const OUTPUT_MESSAGE_ITEM_KEYS: &[&str] = &["type", "id", "role", "status", "content"];
 
 /// The `output_text` part members the Responses render writes itself.
-/// Every other member of the part is carried back to a Responses client.
+/// Every other member of the part is carried back to a Responses client, and
+/// so are non-empty `annotations`: the render writes an empty list unless it
+/// converted citations of its own.
 pub const OUTPUT_TEXT_PART_KEYS: &[&str] = &["type", "text", "annotations"];
 
 /// The carried members of each `output_text` part of the `message` item
@@ -236,13 +240,32 @@ pub(super) fn output_text_part_members(content: &Value) -> Vec<(u32, Map<String,
         .into_iter()
         .flatten()
         .enumerate()
-        .filter(|(_, part)| part.get("type").and_then(Value::as_str) == Some("output_text"))
         .filter_map(|(index, part)| {
-            let members = item_members(part, OUTPUT_TEXT_PART_KEYS);
+            let members = output_text_members(part);
             let index = u32::try_from(index).ok()?;
             (!members.is_empty()).then_some((index, members))
         })
         .collect()
+}
+
+/// The carried members of the content part `part`; none unless it is an
+/// `output_text` part.
+pub(super) fn output_text_members(part: &Value) -> Map<String, Value> {
+    if part.get("type").and_then(Value::as_str) != Some("output_text") {
+        return Map::new();
+    }
+    let mut members = item_members(part, OUTPUT_TEXT_PART_KEYS);
+    if let Some(annotations) = part.get(ANNOTATIONS).and_then(Value::as_array) {
+        carry_annotations(&mut members, annotations);
+    }
+    members
+}
+
+/// Add a part's `annotations` to its carried `members`, unless it has none.
+pub(super) fn carry_annotations(members: &mut Map<String, Value>, annotations: &[Value]) {
+    if !annotations.is_empty() {
+        members.insert(ANNOTATIONS.to_owned(), Value::Array(annotations.to_vec()));
+    }
 }
 
 /// The `reasoning` output item members the Responses render writes itself,
@@ -342,12 +365,9 @@ pub enum ResponsesOutputContent {
     OutputText {
         #[serde(default)]
         text: String,
-        /// Annotations array (citations etc.) -- not consumed by the
-        /// translator, but `Vec<Value>` still type-checks "is an
-        /// array", so dropping the field would let
-        /// `"annotations": 3` start parsing.
+        /// Annotations array (citations etc.), carried with the part's
+        /// members.
         #[serde(default)]
-        #[allow(dead_code)]
         annotations: Vec<Value>,
         /// The part's members beyond [`OUTPUT_TEXT_PART_KEYS`].
         #[serde(flatten)]
@@ -513,6 +533,13 @@ pub struct ResponsesStreamEvent {
     /// by the state machine only when no argument delta preceded it.
     #[serde(default)]
     pub(crate) arguments: Option<String>,
+    /// The whole refusal on `refusal.done`. Untyped, so a non-string member
+    /// of this name on another event does not fail the stream.
+    #[serde(default)]
+    pub(crate) refusal: Option<Value>,
+    /// The finished part on `content_part.done`. Untyped, like `refusal`.
+    #[serde(default)]
+    pub(crate) part: Option<Value>,
     #[serde(default)]
     pub(crate) response: Option<Value>,
     /// The event's JSON text as the upstream sent it, kept by

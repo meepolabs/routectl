@@ -23,7 +23,7 @@ mod secret_capture;
 mod secret_ref;
 mod store;
 
-pub use memory_store::MemoryStore;
+pub use memory_store::{MemoryStore, SecretRefProblem};
 pub use secret_capture::{
     ManagedSecretStore, SecretCaptureError, SecretCaptureResult, default_secret_dir, env_ref,
 };
@@ -31,10 +31,11 @@ pub use secret_ref::{
     CredentialRef, NOT_AN_ENV_NAME, NOT_AN_ENV_NAME_SHOWN, SecretRef, SecretScheme,
     env_name_for_display, secret_uri_for_display,
 };
-pub use store::{CredentialProbeFailure, SecretStore};
+pub use store::{CredentialProbeFailure, SecretStore, StoredLogin, UnreadableLogins};
 
 #[cfg(feature = "oauth")]
 pub use oauth::{
-    DefinitiveCause, ForcedRefreshError, LocalProbe, LoginOptions, OAuthError, OAuthStore,
-    OAuthStoreProjectCache, OpenOutcome, PeekedAccessToken, PeekedCredential, RefreshOutcome,
+    ChangedLogins, DefinitiveCause, ForcedRefreshError, LocalProbe, LoginOptions, OAuthError,
+    OAuthStore, OAuthStoreProjectCache, OpenOutcome, PeekedAccessToken, PeekedCredential,
+    RefreshOutcome, RenewalFailure, RenewalFailureReason,
 };

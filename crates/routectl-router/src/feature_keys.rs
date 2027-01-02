@@ -15,7 +15,8 @@
 //! (e.g. `web_search`, `computer_use`); `Other` holds only tool kinds
 //! routectl does not model, so a caller-executed function in any wire form
 //! (an OpenAI Chat function included) is a `ToolDef::Custom` and mints no
-//! tool-type key. The `structured_output` key is
+//! tool-type key. A Chat freeform tool rides `Other` but is caller-executed
+//! too, so it mints none either. The `structured_output` key is
 //! NOT tool-type-derived -- it is request-derived from three sources:
 //!
 //! - `provider_extras["output_config"]["format"]` set to a non-null
@@ -35,11 +36,22 @@
 //! `[capability.overrides]` entry steers these requests to a leg that DOES
 //! enforce it.
 
-use routectl_core::capability::COMPUTER_USE;
 pub use routectl_core::capability::FORCED_TOOL_CHOICE;
 use routectl_core::capability::STRUCTURED_OUTPUT as STRUCTURED_OUTPUT_KEY;
-use routectl_core::{ContentPart, Message, MessageContent, Role, ToolDef};
+use routectl_core::capability::{
+    COMPUTER_USE, MODEL_ACCESS, PROMPT_CACHING, REASONING_REPLAY, THINKING,
+};
+use routectl_core::tool_def::{
+    AllowedTools, choice_forbids_calls, choice_leaves_only_search, choice_names_search,
+    declared_outside_tools, demands_some_call, is_chat_freeform_tool, is_hosted_search_tool,
+    offered_chat_search, responses_namespace_members,
+};
+use routectl_core::{ChatRequest, ContentPart, Message, MessageContent, Role, ToolDef};
+use routectl_providers::anthropic_api::is_hosted_search_type;
 use serde_json::Value;
+
+use crate::capability_matcher::PREFILL;
+use crate::capability_strip::CONTEXT_MANAGEMENT;
 
 /// Derive feature keys from the request's `tools` array and
 /// `provider_extras`. Tool-type keys come from `ToolDef::Other(v)
@@ -48,9 +60,11 @@ use serde_json::Value;
 /// `web_search` and `computer_20250124` keys as `computer_use`. Returns a
 /// deduped list in first-seen order.
 ///
-/// Skips `ToolDef::Custom`, `Other` entries without a string `type`, and
-/// a `type` with any `.`-separated segment in the envelope-field or the
-/// beta-flag namespace for tool-type derivation. Additionally appends the request-derived
+/// Skips `ToolDef::Custom`, a Chat freeform tool, `Other` entries without a
+/// string `type`, and a `type` with any `.`-separated segment in the
+/// envelope-field or the beta-flag namespace, or one that names
+/// [`MODEL_ACCESS`], for tool-type derivation. Additionally appends the
+/// request-derived
 /// `structured_output` key (after any tool-type keys) when the request
 /// needs constrained decoding -- see the module docs for the three
 /// trigger sources (`output_config.format`, a strict tool, or the
@@ -66,6 +80,7 @@ pub fn derive_feature_keys(
     for tool in tools {
         match tool {
             ToolDef::Custom(_) => continue,
+            ToolDef::Other(v) if is_chat_freeform_tool(v) => continue,
             ToolDef::Other(v) => {
                 let Some(type_str) = v.get("type").and_then(|t| t.as_str()) else {
                     continue;
@@ -80,6 +95,9 @@ pub fn derive_feature_keys(
                     continue;
                 }
                 let key = canonical_tool_key(type_str);
+                if key_reaches_model_access(key) {
+                    continue;
+                }
                 if seen.insert(key.to_string()) {
                     keys.push(key.to_string());
                 }
@@ -96,6 +114,34 @@ pub fn derive_feature_keys(
         keys.push(STRUCTURED_OUTPUT_KEY.to_string());
     }
     keys
+}
+
+/// Capabilities no request yields as a feature key by using them: each is read
+/// off a response or a rejection, or handled outside the chain filter. A client
+/// tool type of the same name says nothing about them.
+const NOT_REQUEST_KEYS: [&str; 5] = [
+    THINKING,
+    PROMPT_CACHING,
+    REASONING_REPLAY,
+    PREFILL,
+    CONTEXT_MANAGEMENT,
+];
+
+/// Whether a request that uses the capability `key` names can yield `key` as a
+/// feature key, so the chain filter reads a learned refusal of it. `key` is a
+/// catalog, tool or history key; the field and beta namespaces and
+/// [`MODEL_ACCESS`] have their own readers and answer `false`.
+///
+/// The namespace of a qualified key (`reasoning_replay:<scheme>`) decides for
+/// it. A key in a form [`derive_feature_keys`] never stores (a dated tool type)
+/// is one no request looks up.
+pub fn request_can_yield(key: &str) -> bool {
+    let namespace = key.split_once(':').map_or(key, |(namespace, _)| namespace);
+    if NOT_REQUEST_KEYS.contains(&namespace) {
+        return false;
+    }
+    let tool = ToolDef::Other(serde_json::json!({ "type": key }));
+    derive_feature_keys(&[tool], None, None) == [key]
 }
 
 /// Capability key for `tool_addition` / `tool_removal` blocks carried in a
@@ -143,42 +189,22 @@ fn token_reaches_beta_namespace(token: &str) -> bool {
         .any(crate::beta_capability::capability_key_is_beta)
 }
 
-/// True when the request needs constrained decoding: a canonical
-/// `response_format` requesting json (`json_schema` / `json_object`), an
-/// `output_config.format` set to a non-null value, or any strict tool
-/// (`ToolDef::Custom` with `strict == Some(true)`, or `ToolDef::Other`
-/// carrying `"strict": true`).
+/// Whether a canonical tool key is, or can be reduced by Bedrock key
+/// normalization to, [`MODEL_ACCESS`], which only the router itself adds.
+fn key_reaches_model_access(key: &str) -> bool {
+    key.split('.').any(|segment| segment == MODEL_ACCESS)
+}
+
+/// True when the request needs constrained decoding; see
+/// [`routectl_core::capability::requests_structured_output`], which the
+/// egresses read too, so a request this keys as structured output is the one
+/// an egress reports withheld when its body carries no such control.
 fn needs_structured_output(
     tools: &[ToolDef],
     provider_extras: Option<&Value>,
     response_format: Option<&Value>,
 ) -> bool {
-    if response_format_requests_json(response_format) {
-        return true;
-    }
-    let has_format = provider_extras
-        .and_then(|v| v.get("output_config"))
-        .and_then(|oc| oc.get("format"))
-        .is_some_and(|fmt| !fmt.is_null());
-    if has_format {
-        return true;
-    }
-    tools.iter().any(|tool| match tool {
-        ToolDef::Custom(c) => c.strict == Some(true),
-        ToolDef::Other(v) => v.get("strict").and_then(serde_json::Value::as_bool) == Some(true),
-    })
-}
-
-/// True when a canonical `response_format` directive requests constrained
-/// JSON output (`{"type":"json_schema"}` or `{"type":"json_object"}`). A
-/// `{"type":"text"}` directive, a non-object, or an absent value is not a
-/// structured-output request.
-fn response_format_requests_json(response_format: Option<&Value>) -> bool {
-    response_format
-        .and_then(Value::as_object)
-        .and_then(|o| o.get("type"))
-        .and_then(Value::as_str)
-        .is_some_and(|t| matches!(t, "json_schema" | "json_object"))
+    routectl_core::capability::requests_structured_output(tools, provider_extras, response_format)
 }
 
 /// How a `tool_choice` directive forces tool use.
@@ -188,28 +214,189 @@ pub enum ToolChoiceForce<'a> {
     AnyTool,
     /// The named tool must be called.
     Named(&'a str),
+    /// One of the tools an allowed-tools list names must be called. Not
+    /// [`Self::AnyTool`]: the list can exclude a tool the body offers.
+    Listed,
 }
 
 /// Classify `tool_choice` by the force it applies, or `None` when it
 /// forces nothing. A bounded, syntactic read across the three dialects the
 /// canonical slot carries verbatim: Anthropic (`{type:any}`,
 /// `{type:tool,name}`), OpenAI (`"required"`, `{type:function,function:{name}}`)
-/// and Converse (`{any:{}}`, `{tool:{name}}`). `auto`, `none`, a named force
+/// and Converse (`{any:{}}`, `{tool:{name}}`), and OpenAI's list of allowed
+/// tools that demands a call. `auto`, `none`, a named force
 /// with no usable name, and any unrecognized shape force nothing.
 pub fn tool_choice_force(tool_choice: Option<&Value>) -> Option<ToolChoiceForce<'_>> {
-    match tool_choice? {
-        Value::String(s) => {
-            matches!(s.as_str(), "required" | "any").then_some(ToolChoiceForce::AnyTool)
-        }
+    let choice = tool_choice?;
+    if demands_some_call(choice) {
+        return Some(ToolChoiceForce::AnyTool);
+    }
+    if AllowedTools::of(choice).is_some_and(|list| list.is_required()) {
+        return Some(ToolChoiceForce::Listed);
+    }
+    match choice {
+        Value::String(s) => (s == "any").then_some(ToolChoiceForce::AnyTool),
         Value::Object(map) => match map.get("type").and_then(Value::as_str) {
-            Some("any" | "required") => Some(ToolChoiceForce::AnyTool),
             Some("tool") => named_force(map.get("name")),
             Some("function") => named_force(map.get("function").and_then(|f| f.get("name"))),
             Some(_) => None,
-            None if map.contains_key("any") => Some(ToolChoiceForce::AnyTool),
             None => named_force(map.get("tool").and_then(|t| t.get("name"))),
         },
         _ => None,
+    }
+}
+
+/// Whether `tool_choice`, or one entry of its allowed-tools list, names a
+/// hosted web search tool; see [`choice_names_search`].
+pub fn names_search(choice: &Value, tools: &[ToolDef]) -> bool {
+    choice_names_search(choice, tools, is_hosted_search)
+}
+
+/// The feature key of a hosted web search tool, or `None` for any other tool.
+fn hosted_search_key(td: &ToolDef) -> Option<&str> {
+    let ToolDef::Other(v) = td else {
+        return None;
+    };
+    v.get("type")
+        .and_then(Value::as_str)
+        .filter(|tool_type| is_hosted_search_type(tool_type))
+        .map(canonical_tool_key)
+}
+
+/// What a request that carries a hosted web search needs of it on one target.
+/// The chain filter and the repair of a refused search both read this, so a
+/// search one of them leaves out is never one the other insists on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchNeed {
+    /// `tool_choice` forces search itself, or demands some tool call and no
+    /// other tool it allows reaches the target.
+    Required,
+    /// Every tool the client declared is a hosted web search and calls are
+    /// allowed: the request exists to search, though nothing demands it.
+    Only,
+    /// The client offers search beside other tools, or forbids calls, or asks
+    /// for it by a Chat request's option: the turn runs without it.
+    Optional,
+}
+
+/// The [`SearchNeed`] of `req`, or `None` when it carries no hosted web search
+/// tool. `carries` answers whether the target's body would carry a given tool.
+pub fn search_need(req: &ChatRequest, carries: impl Fn(&ToolDef) -> bool) -> Option<SearchNeed> {
+    let tools = req.tools.as_deref().unwrap_or(&[]);
+    if !tools.iter().any(is_hosted_search) {
+        return None;
+    }
+    if offered_chat_search(req).is_some() {
+        return Some(SearchNeed::Optional);
+    }
+    let is_required = req.tool_choice.as_ref().is_some_and(|choice| {
+        choice_leaves_only_search(choice, tools, is_hosted_search, &carries)
+            || (tool_choice_force(Some(choice)) == Some(ToolChoiceForce::AnyTool)
+                && !tools.iter().any(|td| !is_hosted_search(td) && carries(td)))
+    });
+    Some(if is_required {
+        SearchNeed::Required
+    } else if tools.iter().all(is_hosted_search)
+        && declared_outside_tools(req).all(declares_only_search)
+        && !choice_forbids_calls(req.tool_choice.as_ref())
+    {
+        SearchNeed::Only
+    } else {
+        SearchNeed::Optional
+    })
+}
+
+/// Whether `declared`, a tool a Responses client declared outside `req.tools`,
+/// is a hosted web search or a namespace container of nothing else.
+fn declares_only_search(declared: &Value) -> bool {
+    is_hosted_search_tool(declared)
+        || responses_namespace_members(declared)
+            .is_some_and(|(_, mut members)| members.all(is_hosted_search_tool))
+}
+
+/// Whether the target's body carries a hosted web search tool of `req`.
+pub fn sends_search(req: &ChatRequest, carries: impl Fn(&ToolDef) -> bool) -> bool {
+    req.tools
+        .iter()
+        .flatten()
+        .any(|td| is_hosted_search(td) && carries(td))
+}
+
+/// The feature key of each hosted web search tool of `req`, each once.
+pub fn hosted_search_keys(req: &ChatRequest) -> Vec<&str> {
+    let mut keys: Vec<&str> = Vec::new();
+    for key in req.tools.iter().flatten().filter_map(hosted_search_key) {
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    keys
+}
+
+/// Whether `td` is a hosted web search tool.
+pub fn is_hosted_search(td: &ToolDef) -> bool {
+    hosted_search_key(td).is_some()
+}
+
+/// What one target's body does with the tools behind a hosted web search key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchDelivery {
+    /// The body carries at least one of them.
+    Sent,
+    /// The body carries none of them.
+    Withheld,
+}
+
+/// How a target delivers the hosted web search tools behind `feature`, or
+/// `None` when `feature` is not the key of one `req` carries. `carries` is as
+/// in [`search_need`].
+pub fn search_delivery(
+    req: &ChatRequest,
+    feature: &str,
+    carries: impl Fn(&ToolDef) -> bool,
+) -> Option<SearchDelivery> {
+    let tools = req.tools.as_deref().unwrap_or(&[]);
+    let mut behind_key = tools
+        .iter()
+        .filter(|td| hosted_search_key(td) == Some(feature))
+        .peekable();
+    behind_key.peek()?;
+    Some(if behind_key.any(carries) {
+        SearchDelivery::Sent
+    } else {
+        SearchDelivery::Withheld
+    })
+}
+
+/// The key [`derive_feature_keys`] gives a flat Responses freeform tool.
+pub const FREEFORM_TOOL: &str = "custom";
+
+/// The features [`freeform_withheld`] judges.
+pub const FREEFORM_KEYS: [&str; 2] = [FREEFORM_TOOL, FORCED_TOOL_CHOICE];
+
+/// Whether a target's body leaves out what `feature` stands for because it is
+/// a freeform tool, or a `tool_choice` that names one or has no tool left to
+/// call, that the target is not sent. The turn runs without it, so the
+/// target's answer says nothing about the feature. `carries` is as in
+/// [`search_delivery`].
+pub fn freeform_withheld(
+    req: &ChatRequest,
+    feature: &str,
+    carries: impl Fn(&ToolDef) -> bool,
+    withholds_choice: impl FnOnce() -> bool,
+) -> bool {
+    let tools = req.tools.as_deref().unwrap_or(&[]);
+    let mints_key = |td: &&ToolDef| {
+        matches!(td, ToolDef::Other(v) if !is_chat_freeform_tool(v)
+            && v.get("type").and_then(Value::as_str) == Some(FREEFORM_TOOL))
+    };
+    match feature {
+        FREEFORM_TOOL => {
+            let mut freeform = tools.iter().filter(mints_key).peekable();
+            freeform.peek().is_some() && !freeform.any(carries)
+        }
+        FORCED_TOOL_CHOICE => withholds_choice(),
+        _ => false,
     }
 }
 
@@ -674,6 +861,25 @@ mod tests {
     }
 
     #[test]
+    fn a_chat_freeform_tool_mints_no_key_and_a_flat_custom_kind_still_does() {
+        let nested = ToolDef::Other(json!({"type": "custom", "custom": {"name": "free"}}));
+        let flat = ToolDef::Other(json!({"type": "custom", "name": "free"}));
+
+        assert!(derive_feature_keys(&[nested], None, None).is_empty());
+        assert_eq!(derive_feature_keys(&[flat], None, None), vec!["custom"]);
+
+        let strict = |mut tool: Value| {
+            tool["strict"] = json!(true);
+            derive_feature_keys(&[ToolDef::Other(tool)], None, None)
+        };
+        assert!(strict(json!({"type": "custom", "custom": {"name": "free"}})).is_empty());
+        assert_eq!(
+            strict(json!({"type": "custom", "name": "free"})),
+            vec!["custom", "structured_output"]
+        );
+    }
+
+    #[test]
     fn derive_handles_unversioned_other_type() {
         // Some upstreams ship unversioned built-in tool types; those
         // pass through verbatim as the feature key.
@@ -760,6 +966,25 @@ mod tests {
                 Some(ToolChoiceForce::Named("lookup")),
                 "tool_choice {tc}"
             );
+        }
+    }
+
+    #[test]
+    fn a_list_of_allowed_tools_forces_a_call_only_when_it_is_required() {
+        let entries = || json!([{"type": "function", "name": "lookup"}]);
+        for (mode, tools, force) in [
+            ("required", entries(), Some(ToolChoiceForce::Listed)),
+            ("auto", entries(), None),
+            ("some", entries(), None),
+            ("required", json!([]), None),
+        ] {
+            let list = json!({"mode": mode, "tools": tools});
+            let mut flat = list.clone();
+            flat["type"] = json!("allowed_tools");
+            let nested = json!({"type": "allowed_tools", "allowed_tools": list});
+            for choice in [flat, nested] {
+                assert_eq!(tool_choice_force(Some(&choice)), force, "{choice}");
+            }
         }
     }
 

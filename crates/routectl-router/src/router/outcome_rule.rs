@@ -146,6 +146,14 @@ pub const fn class_debits(class: &FailureClass) -> bool {
     )
 }
 
+/// Whether `err` is a stored login that could not be used for a reason that may
+/// pass: its renewal failed or was not waited for, or the login could not be
+/// read. It judges nothing about the login, and another target may serve. A
+/// finally refused renewal is an [`Error::Credential`] instead.
+pub(super) const fn is_passing_login_failure(err: &Error) -> bool {
+    matches!(err, Error::StoredLogin(_))
+}
+
 /// One failed upstream attempt, as the decision reads it. Built after auth
 /// recovery and learner repair have declined the failure.
 #[derive(Debug, Clone, Copy)]
@@ -159,6 +167,9 @@ pub(super) struct Failure<'a> {
     /// read with the target's provider kind against the native class. A
     /// native 400 or 422 it names is scoped to the model.
     pub(super) native_capability_typed: bool,
+    /// The upstream refused the target's model for the account that asked,
+    /// so another account on the endpoint may still serve it.
+    pub(super) account_refused_model: bool,
     /// The request is an availability probe (`max_tokens` at or under
     /// `probe_max_tokens`).
     pub(super) is_probe: bool,
@@ -213,12 +224,19 @@ impl Disposition {
     #[must_use]
     pub(super) fn after_breaker(self, breaker_open: bool) -> Self {
         if breaker_open {
-            Self {
-                same_target: SameProvider::No,
-                ..self
-            }
+            self.without_retry()
         } else {
             self
+        }
+    }
+
+    /// This disposition with no same-target retry; the walk moves on per
+    /// `next`.
+    #[must_use]
+    pub(super) fn without_retry(self) -> Self {
+        Self {
+            same_target: SameProvider::No,
+            ..self
         }
     }
 
@@ -249,7 +267,8 @@ impl Disposition {
 ///
 /// The scope comes from, in order: a recognized pattern; a typed credential
 /// reason (account scope, which the credential park already enforces); a
-/// native 400/422 (model scope when it names a limit of the model, see
+/// native 400/422 (the target alone when it refuses the model for one account,
+/// model scope when it names a limit of the model, see
 /// [`names_a_model_limit`], endpoint scope for any other);
 /// otherwise the failed target alone, retryable per its class. Only a
 /// retryable target-scoped failure may retry the same target, and only on a
@@ -259,7 +278,9 @@ impl Disposition {
 /// later chain entry, whatever the failure; it takes the shared debit rule
 /// ([`breaker_outcome`]), which spares only its native 429 or 529.
 /// `disable_fallbacks` ends the request at the first failure. Outside a
-/// completion or stream, only an attempt whose deadline fired walks on.
+/// completion or stream, only an attempt whose deadline fired, whose reply was
+/// refused or whose stored login failed for now
+/// ([`is_passing_login_failure`]) walks on.
 pub(super) fn decide(
     failure: &Failure<'_>,
     policy: &RetryPolicy,
@@ -307,7 +328,9 @@ fn scope_of(failure: &Failure<'_>) -> (FailureScope, bool) {
         return (FailureScope::Account, false);
     }
     if is_request_rejection(native_status(failure.err)) {
-        let scope = if names_a_model_limit(failure) {
+        let scope = if failure.account_refused_model {
+            FailureScope::Target
+        } else if names_a_model_limit(failure) {
             FailureScope::Model
         } else {
             FailureScope::Endpoint
@@ -393,7 +416,10 @@ fn exclusions_for(failure: &Failure<'_>, scope: FailureScope) -> Vec<Exclusion> 
 /// past by the dispatch walk before it dials, not decided here.
 fn next_step(failure: &Failure<'_>, policy: &RetryPolicy) -> Next {
     let fallback = policy.resolved_class(failure.class).1;
-    let surface_walks = failure.deadline_fired || failure.surface.health_error_walks();
+    let surface_walks = failure.deadline_fired
+        || matches!(failure.class, FailureClass::RefusedReply)
+        || is_passing_login_failure(failure.err)
+        || failure.surface.health_error_walks();
     if fallback && surface_walks && !failure.disable_fallbacks {
         Next::Walk
     } else {

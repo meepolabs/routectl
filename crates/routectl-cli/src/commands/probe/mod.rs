@@ -1,8 +1,8 @@
 //! `routectl provider probe [<name>]` -- a read-only reachability report.
 //!
-//! A probe run mutates NOTHING: config, credentials, price table, and
-//! usage DB are all byte-identical afterward. The shared orchestration
-//! (`probe_all`) is the one place the per-credential branch logic lives,
+//! Config, credentials, price table, and usage DB are all byte-identical
+//! after a probe run. The shared orchestration (`probe_all`) is the one
+//! place the per-credential branch logic lives,
 //! reused by the doctor aggregator so both surfaces classify a provider the
 //! same way.
 //!
@@ -26,6 +26,7 @@
 //! overruns it collapses to [`ProbeOutcome::Unreachable`] rather than
 //! hanging the command.
 
+use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -37,7 +38,8 @@ use routectl_auth::{LocalProbe, OAuthStore, SecretRef, SecretStore};
 use routectl_core::ProbeOutcome;
 use routectl_router::{Config, Finding, ProviderEntry, Status, build_provider, overall_exit};
 
-use crate::commands::doctor::unknown_provider_sentence;
+use crate::commands::doctor::{CREDENTIAL, unknown_provider_sentence};
+use crate::commands::parse_error_redaction::redact_config_load_error;
 use crate::commands::rerun::{
     SeatSurface, chosen_config_path, no_exact_login_sentence, seat_login_command, seat_login_hint,
 };
@@ -247,13 +249,21 @@ fn map_local_probe(probe: LocalProbe) -> ProbeOutcome {
 }
 
 /// Run `provider probe` against `config_path` and render the report.
-/// Read-only and infallible in posture: a load failure degrades to
-/// defaults. Returns the process exit code (nonzero iff any provider probe
-/// failed). A `<name>` that is not configured is an actionable error.
+/// Read-only. Returns the process exit code: nonzero when any provider probe
+/// failed, when the config file is there but does not load, or when `<name>`
+/// is not configured. No config file at all reads as no providers.
 pub async fn run(config_path: &Path, name: Option<String>, json: bool) -> i32 {
-    let config = crate::server::load_effective_config_unvalidated(config_path)
-        .map(|loaded| loaded.config)
-        .unwrap_or_default();
+    let config = match load_config_or_default(config_path) {
+        Ok(config) => config,
+        Err(load_error) => {
+            if json {
+                println!("{:#}", load_failure_json(&load_error));
+            } else {
+                eprintln!("error: {load_error}");
+            }
+            return 1;
+        }
+    };
 
     let target = match select_target(config, name.as_deref()) {
         Ok(target) => target,
@@ -286,6 +296,23 @@ pub async fn run(config_path: &Path, name: Option<String>, json: bool) -> i32 {
     }
 
     overall_exit(&to_findings(&results))
+}
+
+/// The config at `config_path`, not validated, or the defaults when nothing is
+/// at that path. The error is redacted and safe to print.
+fn load_config_or_default(config_path: &Path) -> Result<Config, String> {
+    match crate::server::load_effective_config_unvalidated(config_path) {
+        Ok(loaded) => Ok(loaded.config),
+        Err(_) if is_absent(config_path) => Ok(Config::default()),
+        Err(e) => Err(redact_config_load_error(&e)),
+    }
+}
+
+/// Whether nothing is at `path` itself. A link whose target is missing, or a
+/// path that cannot be inspected, is not absent.
+fn is_absent(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .is_err_and(|e| matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory))
 }
 
 /// Narrow `config` to the requested provider, or keep it whole when no
@@ -341,7 +368,7 @@ pub(crate) fn login_hint_for(
         .copied()
         .find(|id| *id == provider)
     else {
-        return Some(unknown_provider_sentence(name, &provider));
+        return Some(unknown_provider_sentence(name, CREDENTIAL));
     };
     Some(seat_login_hint(
         seat_login_command(id, label.as_deref(), login_config),
@@ -505,6 +532,23 @@ fn report_json(results: &[(String, ProbeOutcome)]) -> serde_json::Value {
             .map(|(name, outcome)| serde_json::json!({ "name": name, "outcome": outcome }))
             .collect::<Vec<_>>(),
     })
+}
+
+/// The `--json` report for a config that does not load: no providers, and the
+/// failure as the finding doctor's version section reports it as.
+fn load_failure_json(load_error: &str) -> serde_json::Value {
+    let finding = Finding {
+        section: "version",
+        name: "config schema".to_string(),
+        status: Status::Fail,
+        detail: format!("config could not be loaded: {load_error}"),
+        remediation: Some(
+            "resolve the config error above, then re-run `routectl provider probe`".to_string(),
+        ),
+    };
+    let mut report = report_json(&[]);
+    report["findings"] = serde_json::json!([finding]);
+    report
 }
 
 #[cfg(test)]
@@ -712,8 +756,8 @@ mod tests {
         assert_eq!(
             finding.remediation.as_deref(),
             Some(
-                "correct the unknown oauth provider `made-up` of provider entry `weird`, then \
-                 reload the config"
+                "correct the unknown login provider in `credential` of provider entry `weird` in \
+                 the config file"
             )
         );
     }
@@ -1042,8 +1086,8 @@ mod tests {
     }
 
     // -----------------------------------------------------------------
-    // Full command run: unknown name exits nonzero; a real run mutates
-    // nothing on disk.
+    // Full command run: unknown name exits nonzero; a real run leaves every
+    // file of its folder as it was.
     // -----------------------------------------------------------------
 
     fn snapshot_dir(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
@@ -1065,8 +1109,6 @@ mod tests {
         out
     }
 
-    use routectl_testkit::ScopedEnv;
-
     fn one_provider_config() -> String {
         format!("version = {CURRENT_CONFIG_VERSION}\n") + ONE_PROVIDER_BODY
     }
@@ -1079,44 +1121,56 @@ credential = \"literal:k\"
 auth = \"bearer\"
 ";
 
-    #[tokio::test]
-    #[serial_test::serial]
-    async fn run_unknown_name_exits_nonzero_without_probing() {
-        let tmp = tempfile::tempdir().unwrap();
-        let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", tmp.path());
-        let cfg_dir = tmp.path().join("routectl");
-        std::fs::create_dir_all(&cfg_dir).unwrap();
-        let config_path = cfg_dir.join("config.toml");
-        std::fs::write(&config_path, one_provider_config()).unwrap();
+    #[test]
+    fn run_unknown_name_exits_nonzero_without_probing() {
+        crate::test_child::in_child(
+            module_path!(),
+            "run_unknown_name_exits_nonzero_without_probing",
+            &[],
+            |home| {
+                crate::test_child::current_thread(async {
+                    let cfg_dir = home.join("routectl");
+                    std::fs::create_dir_all(&cfg_dir).unwrap();
+                    let config_path = cfg_dir.join("config.toml");
+                    std::fs::write(&config_path, one_provider_config()).unwrap();
 
-        let before = snapshot_dir(tmp.path());
-        let code = run(&config_path, Some("missing".to_string()), false).await;
-        let after = snapshot_dir(tmp.path());
+                    let before = snapshot_dir(home);
+                    let code = run(&config_path, Some("missing".to_string()), false).await;
+                    let after = snapshot_dir(home);
 
-        assert_eq!(code, 1, "an unknown provider name must exit nonzero");
-        assert_eq!(
-            before, after,
-            "the unknown-name error path must write nothing"
+                    assert_eq!(code, 1, "an unknown provider name must exit nonzero");
+                    assert_eq!(
+                        before, after,
+                        "the unknown-name error path must write nothing"
+                    );
+                });
+            },
         );
     }
 
-    #[tokio::test]
-    #[serial_test::serial]
-    async fn full_run_leaves_config_dir_byte_identical() {
-        let tmp = tempfile::tempdir().unwrap();
-        let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", tmp.path());
-        let cfg_dir = tmp.path().join("routectl");
-        std::fs::create_dir_all(&cfg_dir).unwrap();
-        let config_path = cfg_dir.join("config.toml");
-        std::fs::write(&config_path, one_provider_config()).unwrap();
+    #[test]
+    fn full_run_leaves_config_dir_byte_identical() {
+        crate::test_child::in_child(
+            module_path!(),
+            "full_run_leaves_config_dir_byte_identical",
+            &[],
+            |home| {
+                crate::test_child::current_thread(async {
+                    let cfg_dir = home.join("routectl");
+                    std::fs::create_dir_all(&cfg_dir).unwrap();
+                    let config_path = cfg_dir.join("config.toml");
+                    std::fs::write(&config_path, one_provider_config()).unwrap();
 
-        let before = snapshot_dir(tmp.path());
-        // alpha points at a closed loopback port -> Unreachable -> nonzero,
-        // but the run itself mutates nothing.
-        let code = run(&config_path, None, false).await;
-        let after = snapshot_dir(tmp.path());
+                    let before = snapshot_dir(home);
+                    // alpha points at a closed loopback port -> Unreachable -> nonzero,
+                    // but the run itself mutates nothing.
+                    let code = run(&config_path, None, false).await;
+                    let after = snapshot_dir(home);
 
-        assert_ne!(code, 0, "an unreachable provider must exit nonzero");
-        assert_eq!(before, after, "a probe run must not mutate any file");
+                    assert_ne!(code, 0, "an unreachable provider must exit nonzero");
+                    assert_eq!(before, after, "a probe run must not mutate any file");
+                });
+            },
+        );
     }
 }

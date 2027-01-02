@@ -165,13 +165,7 @@ async fn build_panel_data_emits_the_field_verdict_snapshot_log() {
     .unwrap();
     let state = state_with_config(Some(config_path.clone()));
     let view = state.router.view();
-    let ctx = gather_context_no_network(
-        &config_path,
-        GatherSources::Disk,
-        &[],
-        &crate::local_time::LocalZone::utc(),
-    )
-    .await;
+    let ctx = gather_context_no_network(&config_path, GatherSources::Disk, &[]).await;
     let report = build_report_no_network(&ctx);
 
     let events = routectl_testkit::capture_events(|| {
@@ -200,7 +194,7 @@ async fn build_panel_data_emits_the_field_verdict_snapshot_log() {
 #[test]
 fn no_config_path_yields_unavailable_panel() {
     let panel = Panel::<DoctorPanel>::unavailable(DOCTOR_SCHEMA_VERSION, codes::NO_CONFIG_PATH);
-    assert_eq!(panel.schema_version, 32);
+    assert_eq!(panel.schema_version, 35);
     assert_eq!(panel.unavailable.as_deref(), Some("no_config_path"));
     assert!(panel.data.is_none());
 }
@@ -270,14 +264,14 @@ async fn handler_returns_report_with_no_probe_section() {
     let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
     let json: Value = serde_json::from_slice(&bytes).unwrap();
 
-    assert_eq!(json["schema_version"], 32);
+    assert_eq!(json["schema_version"], 35);
     assert!(json["unavailable"].is_null());
     let as_of = json["as_of"].as_str().expect("as_of present");
     assert!(
         time::OffsetDateTime::parse(as_of, &time::format_description::well_known::Rfc3339).is_ok()
     );
 
-    assert_eq!(json["data"]["report"]["schema_version"], 32);
+    assert_eq!(json["data"]["report"]["schema_version"], 35);
     let findings = json["data"]["report"]["findings"].as_array().unwrap();
     assert!(
         !findings.is_empty(),
@@ -544,6 +538,97 @@ async fn doctor_panel_carries_todays_observation_and_marks_a_gap_incomplete() {
     assert!(json["data"]["observation"].is_null());
 }
 
+/// A usage handle nothing reads from.
+fn idle_usage() -> routectl_usage::UsageHandle {
+    routectl_usage::handle_over_channel_with(
+        tokio::sync::mpsc::channel::<routectl_usage::WriterMessage>(1).0,
+        Arc::new(routectl_usage::UsageCounters::default()),
+    )
+}
+
+/// The served report's one panel is the capability matrix, over a ledger that still holds advisory trim
+/// values as over an empty, absent or unopenable one.
+///
+/// Mutation check: put a `would_trim` key back on `DoctorPanels` -> red.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_served_panels_hold_only_the_matrix_whatever_the_ledger_holds() {
+    for ledger in ["old trim values", "empty", "absent", "unopenable"] {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("usage.db");
+        match ledger {
+            "old trim values" => {
+                let db = routectl_usage::open(&db_path).expect("open ledger");
+                let rows = db
+                    .conn()
+                    .execute(
+                        "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
+                         requested_model, alias, stream, outcome, latency_ms, tool_count, \
+                         msg_count, attempt_count, fallback_count, would_trim_tokens, \
+                         would_trim_break_even_k, would_trim_k_floor) \
+                         VALUES (1, 1, 'r', 'openai', 'm', 'a', 0, 'ok', 0, 0, 0, 1, 0, \
+                         40000, 2.0, 3.0)",
+                        [],
+                    )
+                    .expect("seed trim row");
+                assert_eq!(rows, 1);
+            }
+            "empty" => drop(routectl_usage::open(&db_path).expect("open ledger")),
+            "unopenable" => std::fs::create_dir(&db_path).unwrap(),
+            _ => assert!(!db_path.exists()),
+        }
+
+        // Act
+        let json = doctor_json(&doctor_state_over(idle_usage(), dir.path(), db_path)).await;
+
+        // Assert
+        let panels = json["data"]["report"]["panels"]
+            .as_object()
+            .unwrap_or_else(|| panic!("{ledger}: no panels: {json}"));
+        assert_eq!(
+            panels.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["capability_matrix"],
+            "{ledger}"
+        );
+        assert!(!json.to_string().contains("trim"), "{ledger}: {json}");
+    }
+}
+
+/// A `/status/doctor` request over a ledger that cannot be opened logs the
+/// omission by its code, and no log line or payload names the ledger's path.
+///
+/// Mutation check: log the open error's Display in `read_observation` -> red.
+#[test]
+fn an_unopenable_ledger_is_logged_by_code_and_never_by_path() {
+    // Arrange: a directory at the path fails with the variant whose Display
+    // embeds the path.
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("usage-as-a-dir");
+    std::fs::create_dir(&db_path).unwrap();
+    let path = db_path.to_string_lossy().into_owned();
+    let state = doctor_state_over(idle_usage(), dir.path(), db_path);
+
+    // Act
+    let (json, events) = routectl_testkit::block_on_with_capture(doctor_json(&state));
+
+    // Assert
+    let omission = events
+        .iter()
+        .find(|e| e.message.contains("usage db unavailable"))
+        .expect("the omission is logged");
+    assert_eq!(omission.field("reason"), Some(codes::DB_UNAVAILABLE));
+    for event in &events {
+        assert!(
+            !event.message.contains(&path)
+                && event.fields.iter().all(|(_, value)| !value.contains(&path)),
+            "a log line names the ledger: {} {:?}",
+            event.message,
+            event.fields
+        );
+    }
+    assert!(!json.to_string().contains(&path), "{json}");
+}
+
 /// The `/status/doctor` payload carries the lossy field-repair count per
 /// learned lane, read from the live router on every build.
 ///
@@ -693,19 +778,11 @@ async fn a_served_gather_reads_the_resident_registry_not_the_ledger() {
             std::sync::Arc::new(routectl_router::prices::PriceBook::new(
                 std::path::PathBuf::from("absent-prices.json"),
             )),
-            absent_ledger.clone(),
         ))),
         &[],
-        &crate::local_time::LocalZone::utc(),
     )
     .await;
-    let disk = gather_context_no_network(
-        &config_path,
-        GatherSources::Disk,
-        &[],
-        &crate::local_time::LocalZone::utc(),
-    )
-    .await;
+    let disk = gather_context_no_network(&config_path, GatherSources::Disk, &[]).await;
 
     assert!(
         !absent_ledger.exists(),
@@ -899,48 +976,83 @@ fn capability_learning_findings(findings: &[Value]) -> Vec<&Value> {
         .collect()
 }
 
-/// The served `/status/doctor` panel, which the dashboard doctor tab renders,
-/// carries the capability-off Warn when the daemon's accepted config switches
-/// learning off, and none when it leaves the default on.
-///
-/// Mutation check: drop the disabled arm of `section_capability` -> red here.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[serial_test::serial]
-async fn served_doctor_panel_carries_the_capability_disabled_warn() {
+const LEARNING_OFF_DETAIL: &str = "Learning is off. Stored entries are not used or updated. \
+     Eligible requests can still be repaired after rejection, within the per-request limit.";
+
+/// The served `/status/doctor` learning findings for a daemon whose accepted
+/// config sets `[capability] enabled = {enabled}`, with one learned ceiling
+/// resident (warmed from the ledger as serve bootstrap warms it) when
+/// `seeded`, and an empty registry otherwise.
+async fn served_learning_findings(enabled: bool, seeded: bool) -> Vec<Value> {
     let dir = tempfile::tempdir().unwrap();
     let _xdg = routectl_testkit::ScopedEnv::set("XDG_CONFIG_HOME", dir.path());
     let config_path = dir.path().join("config.toml");
+    let db_path = dir.path().join("usage.db");
     std::fs::write(
         &config_path,
-        format!("version = {}\n", routectl_router::CURRENT_CONFIG_VERSION),
+        format!(
+            "{}[capability]\nenabled = {enabled}\n",
+            served_fixture_config(&db_path)
+        ),
     )
     .unwrap();
-    let rows: [(&str, bool, usize); 2] = [("disabled", false, 1), ("default", true, 0)];
-    for (name, enabled, expected) in rows {
-        let mut config = Config::default();
-        config.capability.enabled = enabled;
-        let router = Router::new(Arc::new(config));
-        let app_state = AppState::for_test(Arc::new(ArcSwap::from_pointee(router)));
-        let state = Arc::new(StatusState::from_app(
-            &app_state,
-            Some(config_path.clone()),
-            DaemonMeta::for_test(),
-        ));
+    let (router, warm) = if seeded {
+        learned_seed::seed_learned_ceiling(&db_path);
+        let (router, warm) = learned_seed::warmed_router(&config_path, &db_path);
+        (router, Some(warm))
+    } else {
+        let config = crate::server::parse_config_only(&config_path).expect("fixture parses");
+        (Router::new(Arc::new(config)), None)
+    };
+    assert_eq!(router.config.capability.enabled, enabled, "premise: switch");
+    assert_eq!(
+        !router.learned_capability_snapshot().is_empty(),
+        seeded,
+        "premise: resident learned entries iff seeded"
+    );
+    let app = AppState::for_test(Arc::new(ArcSwap::from_pointee(router)));
+    let mut state = StatusState::from_app(&app, Some(config_path), DaemonMeta::for_test());
+    if let Some(warm) = warm {
+        state = state.with_warm_report(warm);
+    }
 
-        let json = doctor_json(&state).await;
+    let json = doctor_json(&Arc::new(state)).await;
 
-        let findings = json["data"]["report"]["findings"]
-            .as_array()
-            .unwrap_or_else(|| panic!("{name}: findings array: {json}"));
-        let learning = capability_learning_findings(findings);
-        assert_eq!(learning.len(), expected, "{name}: {findings:?}");
-        for finding in learning {
+    let findings = json["data"]["report"]["findings"]
+        .as_array()
+        .unwrap_or_else(|| panic!("findings array: {json}"));
+    capability_learning_findings(findings)
+        .into_iter()
+        .cloned()
+        .collect()
+}
+
+/// The served `/status/doctor` panel, which the dashboard doctor tab renders,
+/// carries the exact learning-off Warn when the daemon's accepted config
+/// switches learning off, whether or not learned entries are resident, and
+/// none when learning is on.
+///
+/// Mutation checks: drop the disabled arm of `section_capability` -> red
+/// here; restore any other detail text in `capability_learning_off` -> red.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn served_doctor_panel_carries_the_capability_disabled_warn() {
+    let rows: [(&str, bool, bool, usize); 4] = [
+        ("disabled, no entries", false, false, 1),
+        ("disabled, resident entries", false, true, 1),
+        ("enabled, no entries", true, false, 0),
+        ("enabled, resident entries", true, true, 0),
+    ];
+    for (name, enabled, seeded, expected) in rows {
+        let learning = served_learning_findings(enabled, seeded).await;
+
+        assert_eq!(learning.len(), expected, "{name}: {learning:?}");
+        for finding in &learning {
             assert_eq!(finding["status"], "Warn", "{name}");
-            assert!(
-                finding["detail"]
-                    .as_str()
-                    .is_some_and(|d| d.contains("nothing is learned")),
-                "{name}: {finding}"
+            assert_eq!(
+                finding["detail"],
+                Value::from(LEARNING_OFF_DETAIL),
+                "{name}"
             );
         }
     }
@@ -953,8 +1065,8 @@ fn reload_findings(findings: &[Value]) -> Vec<&Value> {
         .collect()
 }
 
-/// A rejected reload the daemon recorded renders as exactly one Warn finding
-/// naming its class, and the finding carries no path or loader text. The
+/// Each class of rejected reload the daemon recorded renders as exactly one Warn
+/// finding naming that class, and the finding carries no path or loader text. The
 /// positive control -- the same daemon with no recorded failure -- renders
 /// none.
 ///
@@ -963,23 +1075,30 @@ fn reload_findings(findings: &[Value]) -> Vec<&Value> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
 async fn a_recorded_reload_failure_renders_one_warn_finding_on_the_served_report() {
-    let failed = DaemonMeta::for_test();
-    failed.record_reload_failure(ReloadFailure::ConfigLoadFailed);
+    for (class, token) in [
+        (ReloadFailure::ConfigLoadFailed, "config_load_failed"),
+        (ReloadFailure::LoaderPanicked, "loader_panicked"),
+        (ReloadFailure::RouterBuildFailed, "router_build_failed"),
+    ] {
+        let failed = DaemonMeta::for_test();
+        failed.record_reload_failure(class);
 
-    let with_failure = served_findings(failed).await;
-    let without_failure = served_findings(DaemonMeta::for_test()).await;
+        let with_failure = served_findings(failed).await;
 
-    let reload = reload_findings(&with_failure);
-    assert_eq!(reload.len(), 1, "{with_failure:?}");
-    assert_eq!(reload[0]["status"], "Warn");
-    let rendered = reload[0].to_string();
-    assert!(rendered.contains("config_load_failed"), "{rendered}");
-    for leak in ["/", "catalog_overlay.json", "config.toml", "error:"] {
-        assert!(
-            !rendered.contains(leak),
-            "the reload finding must carry no path or loader text ({leak}): {rendered}"
-        );
+        let reload = reload_findings(&with_failure);
+        assert_eq!(reload.len(), 1, "{token}: {with_failure:?}");
+        assert_eq!(reload[0]["status"], "Warn", "{token}");
+        let rendered = reload[0].to_string();
+        assert!(rendered.contains(token), "{token}: {rendered}");
+        for leak in ["/", "catalog_overlay.json", "config.toml", "error:"] {
+            assert!(
+                !rendered.contains(leak),
+                "{token}: the reload finding must carry no path or loader text ({leak}): {rendered}"
+            );
+        }
     }
+
+    let without_failure = served_findings(DaemonMeta::for_test()).await;
     assert!(
         reload_findings(&without_failure).is_empty(),
         "{without_failure:?}"
@@ -1037,82 +1156,6 @@ async fn handler_lists_the_old_folders_the_state_carries() {
     assert!(
         !detail.contains(&*dir.path().to_string_lossy()),
         "no absolute path in the served finding: {detail}"
-    );
-}
-
-/// The served `/status/doctor` report carries the `cache` section read from
-/// the ledger the daemon's accepted config names, at schema 32: one Warn for
-/// a lane whose caller markers drew no cache activity.
-///
-/// Mutation check: drop the `cache` row from `NO_NETWORK_SECTIONS` -> red here.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[serial_test::serial]
-async fn the_served_doctor_json_carries_the_cache_section() {
-    // Arrange
-    let dir = tempfile::tempdir().unwrap();
-    let _xdg = routectl_testkit::ScopedEnv::set("XDG_CONFIG_HOME", dir.path());
-    let config_path = dir.path().join("config.toml");
-    let db_path = dir.path().join("usage.db");
-    std::fs::write(&config_path, served_fixture_config(&db_path)).unwrap();
-    {
-        let db = routectl_usage::open(&db_path).expect("open ledger");
-        let base = crate::local_time::unix_ms(time::OffsetDateTime::now_utc()) - 3_600_000;
-        for i in 0..4_i64 {
-            db.conn()
-                .execute(
-                    "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
-                     requested_model, alias, model, provider, provider_kind, session_id, \
-                     stream, outcome, latency_ms, tool_count, msg_count, attempt_count, \
-                     fallback_count, input_tokens, cache_read, cache_write_tokens, \
-                     cache_front_decision, prefix_epoch_event, operation, probe) \
-                     VALUES (?1, ?1, ?2, 'anthropic', 'sonnet', 'a', 'claude-sonnet-4-5', \
-                     'anthropic', 'anthropic-api', 'sess-1', 0, 'ok', 0, 0, 0, 1, 0, 5000, \
-                     0, 0, ?3, 0, 'inference', 0)",
-                    rusqlite::params![
-                        base + i * 1_000,
-                        format!("turn-{i}"),
-                        routectl_core::cache_decision::CALLER_SUPPLIED,
-                    ],
-                )
-                .expect("insert turn");
-        }
-    }
-    let config = crate::server::parse_config_only(&config_path).expect("fixture config parses");
-    let router = Router::new(Arc::new(config));
-    let app = AppState::for_test(Arc::new(ArcSwap::from_pointee(router)));
-    let state = Arc::new(StatusState::from_app(
-        &app,
-        Some(config_path),
-        DaemonMeta::for_test(),
-    ));
-
-    // Act
-    let json = doctor_json(&state).await;
-
-    // Assert
-    assert_eq!(json["schema_version"], 32);
-    assert_eq!(json["data"]["report"]["schema_version"], 32);
-    let findings = json["data"]["report"]["findings"].as_array().unwrap();
-    let cache: Vec<&Value> = findings
-        .iter()
-        .filter(|f| f["section"] == "cache")
-        .collect();
-    let warns: Vec<&&Value> = cache.iter().filter(|f| f["status"] == "Warn").collect();
-    assert_eq!(warns.len(), 1, "{cache:#?}");
-    assert_eq!(warns[0]["name"], "lane anthropic claude-sonnet-4-5");
-    assert!(
-        warns[0]["detail"]
-            .as_str()
-            .unwrap()
-            .starts_with("markers sent, no cache activity: 3 turns"),
-        "{}",
-        warns[0]["detail"]
-    );
-    assert!(
-        cache
-            .iter()
-            .any(|f| f["name"] == "cache markers" && f["status"] == "Pass"),
-        "{cache:#?}"
     );
 }
 

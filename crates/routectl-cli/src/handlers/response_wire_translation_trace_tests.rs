@@ -4,7 +4,8 @@
 //! dialect, under the provider's own `provider_kind`, and one `egress
 //! response body` in the client's, inside the request span. Neither line is
 //! written for a stream either side of which never finished, and nothing is
-//! folded while the body trace is off.
+//! folded while the body trace is off. The request's own two lines show a
+//! document's title as the prompt-redaction setting says.
 
 use std::sync::Arc;
 
@@ -15,9 +16,10 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::tests::{CHECK_EVERY, Dialect, HangingUpstream, outcomes, router, upstream};
 use super::trace_tests::{
-    EGRESS_MSG, OUTGOING_MSG, RouterSwap, UPSTREAM_MSG, app, body_lines, count, ingress_id,
-    post_request, send, stream_trace, traced,
+    EGRESS_MSG, INGRESS_MSG, OUTGOING_MSG, RouterSwap, UPSTREAM_MSG, app, body_lines, count,
+    ingress_id, post_request, send, stream_trace, traced,
 };
+use crate::test_child::in_child;
 
 /// Never admitted: the first-N window is closed and one in 1000 is sampled.
 const CHECK_NONE: (u32, u32) = (0, 1000);
@@ -233,4 +235,84 @@ fn an_unfinished_translation_stream_traces_neither_document() {
         assert_eq!(count(&lines, UPSTREAM_MSG), 0, "{name}: {log}");
         assert_eq!(count(&lines, EGRESS_MSG), 0, "{name}: {log}");
     }
+}
+
+const TITLE: &str = "PLANTED-TITLE.pdf";
+
+/// The log of one Messages request with a titled document on a Responses
+/// upstream, and its ingress and outgoing bodies as the two lines show them.
+fn traced_titled_document() -> (String, serde_json::Value, serde_json::Value) {
+    let body = json!({"model": "a", "max_tokens": 16, "messages": [{"role": "user", "content": [
+        {"type": "document", "title": TITLE, "source": {
+            "type": "base64", "media_type": "application/pdf", "data": "JVBERi0xLjQ="}}]}]});
+    let (status, log) = traced(|| async move {
+        let server = upstream(Dialect::Responses, false, None).await;
+        let swap: RouterSwap = Arc::new(arc_swap::ArcSwap::from_pointee(
+            router(Dialect::Responses, &server.uri(), CHECK_NONE).await,
+        ));
+        let request = axum::http::Request::post("/v1/messages")
+            .header("content-type", "application/json")
+            .header("anthropic-version", "2023-06-01")
+            .body(axum::body::Body::from(body.to_string()))
+            .expect("request builds");
+        tower::ServiceExt::oneshot(app(&swap), request)
+            .await
+            .expect("infallible router")
+            .status()
+    });
+    assert!(status.is_success(), "{status}: {log}");
+    let shown = |message: &str| {
+        let bodies: Vec<_> = log
+            .lines()
+            .filter(|line| line.contains(&format!("routectl_core::log_safe: {message}")))
+            .filter_map(|line| line.split_once(" body="))
+            .map(|(_, body)| serde_json::from_str(body).expect("body is json"))
+            .collect();
+        let [body]: [serde_json::Value; 1] = bodies.try_into().expect("one line");
+        body
+    };
+    let (ingress, outgoing) = (shown(INGRESS_MSG), shown(OUTGOING_MSG));
+    (log, ingress, outgoing)
+}
+
+/// The document's title on the ingress line and on the outgoing one, where it
+/// is the name of a file.
+fn assert_titles_shown_as(ingress: &serde_json::Value, outgoing: &serde_json::Value, shown: &str) {
+    assert_eq!(
+        ingress.pointer("/messages/0/content/0/title"),
+        Some(&json!(shown)),
+        "{ingress}"
+    );
+    let file = &outgoing["input"][0]["content"][0];
+    assert_eq!(file["type"], "input_file", "{outgoing}");
+    assert_eq!(file["filename"], shown, "{outgoing}");
+}
+
+#[test]
+fn a_document_title_is_a_length_on_both_request_lines_with_prompt_redaction_on() {
+    in_child(
+        module_path!(),
+        "a_document_title_is_a_length_on_both_request_lines_with_prompt_redaction_on",
+        &[("ROUTECTL_LOG_REDACT_PROMPTS", "1".to_owned())],
+        |_| {
+            let (log, ingress, outgoing) = traced_titled_document();
+
+            assert_titles_shown_as(&ingress, &outgoing, "<redacted len=17>");
+            assert!(!log.contains(TITLE), "{log}");
+        },
+    );
+}
+
+#[test]
+fn a_document_title_is_shown_on_both_request_lines_with_prompt_redaction_off() {
+    in_child(
+        module_path!(),
+        "a_document_title_is_shown_on_both_request_lines_with_prompt_redaction_off",
+        &[],
+        |_| {
+            let (_, ingress, outgoing) = traced_titled_document();
+
+            assert_titles_shown_as(&ingress, &outgoing, TITLE);
+        },
+    );
 }

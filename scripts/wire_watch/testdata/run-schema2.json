@@ -1,0 +1,127 @@
+{
+  "cell_timeout_s": 600,
+  "cells": [
+    {
+      "case": "plain-turn-01",
+      "connection_mode": "base-url",
+      "detail": null,
+      "driver": "codex.sh",
+      "expected_ingress": "openai-responses",
+      "id": "codex.openai-responses.base-url.fixture-codex.plain-turn-01",
+      "key_file": null,
+      "lane": "openai-responses",
+      "model": "fixture-codex",
+      "providers": [
+        "openai"
+      ],
+      "rc": 0,
+      "reason": null,
+      "state": "EXITED",
+      "tier": "primary",
+      "tokens": {
+        "cache_read_billed": 3,
+        "input_tokens": 17,
+        "output_tokens": 5,
+        "reasoning_tokens": 2,
+        "requests": 2
+      }
+    },
+    {
+      "case": "tools-multiturn-01",
+      "connection_mode": "base-url",
+      "detail": "budget-reached",
+      "driver": "codex.sh",
+      "expected_ingress": "openai-responses",
+      "id": "codex.openai-responses.base-url.fixture-listed.tools-multiturn-01",
+      "key_file": null,
+      "lane": "openai-responses",
+      "model": "fixture-listed",
+      "providers": [
+        "openai"
+      ],
+      "rc": null,
+      "reason": "token-budget",
+      "state": "NOT_RUN",
+      "tier": "extra",
+      "tokens": null
+    },
+    {
+      "case": "plain-turn-01-fp",
+      "connection_mode": "front-proxy",
+      "detail": "account-on-hold",
+      "driver": "claude-code-print.sh",
+      "expected_ingress": "anthropic",
+      "id": "claude-code-print.anthropic-api.front-proxy.front-proxy.fixture-sonnet.plain-turn-01-fp",
+      "key_file": null,
+      "lane": "anthropic-api.front-proxy",
+      "model": "fixture-sonnet",
+      "providers": [
+        "anthropic"
+      ],
+      "rc": null,
+      "reason": "held",
+      "state": "NOT_RUN",
+      "tier": "primary",
+      "tokens": null
+    }
+  ],
+  "identity": {
+    "binary_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "commit": "0123456789abcdef0123456789abcdef01234567",
+    "seat_label": null
+  },
+  "inputs": {
+    "cases": [
+      "plain-turn-01",
+      "plain-turn-01-fp",
+      "tools-multiturn-01"
+    ],
+    "cells_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "compiled_clients": {
+      "claude": "2.0.0",
+      "codex": "0.100.0"
+    },
+    "harness": {
+      "as_of": "2026-11-30",
+      "claude": "2.0.0",
+      "codex": "0.100.0",
+      "hermes": "v2026.1.1",
+      "hermes_commit": "0123456789abcdef0123456789abcdef01234567",
+      "pi": "0.50.0"
+    },
+    "image": "routectl-capture:default",
+    "model_sources": [
+      {
+        "as_of": "2026-10-15",
+        "lane": "openai-responses",
+        "source": "hand-picked in lane config",
+        "state": "hand",
+        "window": "hand-unverified"
+      }
+    ],
+    "models": [
+      {
+        "family": "gpt",
+        "lane": "openai-responses",
+        "nickname": "fixture-codex",
+        "thinking": "yes",
+        "tier": "primary",
+        "upstream": "gpt-fixture"
+      },
+      {
+        "family": "gpt",
+        "lane": "openai-responses",
+        "nickname": "fixture-listed",
+        "thinking": "no",
+        "tier": "listed",
+        "upstream": "gpt-listed"
+      }
+    ],
+    "models_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  "run_stop": null,
+  "schema": "routectl-wire-watch-run/2",
+  "token_budgets": {
+    "openai-responses": 40
+  }
+}

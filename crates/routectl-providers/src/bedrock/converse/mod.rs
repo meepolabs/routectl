@@ -38,14 +38,15 @@
 //! same warn-or-error policy as the openai-compat egress; a `ToolDef::Other`
 //! rides `additionalModelRequestFields.tools` or drops (see `tools`).
 
+mod citations;
 pub(crate) mod eventstream;
-mod extras;
+pub(crate) mod extras;
 mod messages;
 mod request;
 mod response;
 mod response_types;
 mod system;
-mod tools;
+pub(crate) mod tools;
 mod types;
 
 pub(super) use eventstream::stream as eventstream_stream;
@@ -82,4 +83,22 @@ pub fn normalize_request(cfg: &BedrockConfig, req: &ChatRequest) -> Result<Value
 /// Parse the Bedrock Converse response body into a `ChatResponse`.
 pub fn normalize_response(provider_id: &str, raw: Value) -> Result<ChatResponse> {
     response::translate(provider_id, &raw)
+}
+
+/// [`normalize_response`] for the client that sent `req`, counting on its
+/// request the citations it is not sent.
+pub(super) fn normalize_reply(
+    provider_id: &str,
+    raw: &Value,
+    req: &ChatRequest,
+) -> Result<ChatResponse> {
+    let internal = &req.routectl_internal;
+    let (reply, lost) = response::translate_for(provider_id, raw, internal.provenance)?;
+    citations::count_lost(
+        provider_id,
+        lost,
+        internal.background_probe,
+        internal.observation.as_ref(),
+    );
+    Ok(reply)
 }

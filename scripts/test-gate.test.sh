@@ -5,12 +5,13 @@
 #
 # Pins:
 #   - `test-gate.sh pre-push` runs the wire-watch self-test, then clippy on
-#     each reduced-feature lane, then the workspace cargo test with
-#     --no-fail-fast and HARNESS_ARGS; a failing step ends the gate with its
-#     exit code before the next starts, and a failing cargo test is the
-#     gate's exit code (checked on a scratch copy of the registry beside stub
-#     commands); its clippy lanes are exactly the reduced-feature `args:`
-#     rows of CI's debug-lanes matrix, in order;
+#     each reduced-feature lane, then cargo test on each, then the workspace
+#     cargo test with --no-fail-fast and HARNESS_ARGS; a failing step ends
+#     the gate with its exit code before the next starts, and a failing
+#     workspace test is the gate's exit code (checked on a scratch copy of
+#     the registry beside stub commands); its lane commands are exactly the
+#     cargo steps of CI's debug-lanes job over the reduced-feature `args:`
+#     rows of its matrix, in order;
 #   - `test-gate.sh --print public-api` is exactly the public-api.sh
 #     --check over every crate, and the subcommand refuses extra arguments;
 #   - public-api-report.sh always exits 0 and classifies a stub check's
@@ -64,14 +65,14 @@ else
 fi
 
 WIRE_WATCH_STEP="bash scripts/wire_watch/wire_watch.test.sh"
-PRE_PUSH_CARGO="cargo test --workspace --profile test-release --no-fail-fast -- --skip egress_replay_all --skip ingress_replay_all"
+PRE_PUSH_CARGO="cargo test --workspace --profile test-release --no-fail-fast --"
 # Welded to CI's matrix under "wiring" below.
-PRE_PUSH_CLIPPY="$(bash "$REGISTRY" --print pre-push | grep '^cargo clippy ')"
-PRE_PUSH_ALL="$(printf '%s\n' "$WIRE_WATCH_STEP" "$PRE_PUSH_CLIPPY" "$PRE_PUSH_CARGO --exact x")"
+PRE_PUSH_LANES="$(bash "$REGISTRY" --print pre-push | grep -e ' --no-default-features')"
+PRE_PUSH_ALL="$(printf '%s\n' "$WIRE_WATCH_STEP" "$PRE_PUSH_LANES" "$PRE_PUSH_CARGO --exact x")"
 
 got="$(bash "$REGISTRY" --print pre-push --exact x 2>&1)"
-if [[ -n "$PRE_PUSH_CLIPPY" && "$got" == "$PRE_PUSH_ALL" ]]; then
-    pass "--print pre-push is the wire-watch self-test, the clippy lanes, then cargo test with the harness args"
+if [[ -n "$PRE_PUSH_LANES" && "$got" == "$PRE_PUSH_ALL" ]]; then
+    pass "--print pre-push is the wire-watch self-test, the reduced lanes, then cargo test with the harness args"
 else
     fail "--print pre-push printed '$got'"
 fi
@@ -87,16 +88,16 @@ cp "$REGISTRY" "$PRE_PUSH_ROOT/scripts/test-gate.sh"
 printf '#!/bin/sh\necho "wire-watch $*" >>"%s"\nexit "${WIRE_WATCH_RC:-0}"\n' "$PRE_PUSH_LOG" \
     >"$PRE_PUSH_ROOT/scripts/wire_watch/wire_watch.test.sh"
 # shellcheck disable=SC2016 # the stub expands these when it runs
-printf '#!/bin/sh\necho "cargo $*" >>"%s"\n[ "$1" = clippy ] && exit "${CLIPPY_RC:-0}"\nexit "${TEST_RC:-0}"\n' \
+printf '#!/bin/sh\necho "cargo $*" >>"%s"\n[ "$1" = clippy ] && exit "${CLIPPY_RC:-0}"\ncase "$*" in *--no-default-features*) exit "${LANE_TEST_RC:-0}" ;; esac\nexit "${TEST_RC:-0}"\n' \
     "$PRE_PUSH_LOG" >"$PRE_PUSH_ROOT/bin/cargo"
 chmod +x "$PRE_PUSH_ROOT/bin/cargo"
 
 # Runs the scratch pre-push gate with the wire-watch stub exiting $1, cargo
-# clippy exiting ${2:-0}, cargo test exiting ${3:-0}, and harness args
-# "--exact x". Sets RC and RAN (the invocation log).
+# clippy exiting ${2:-0}, the workspace cargo test exiting ${3:-0}, a lane's
+# cargo test exiting ${4:-0}, and harness args "--exact x". Sets RC and RAN (the invocation log).
 run_pre_push() {
     rm -f "$PRE_PUSH_LOG"
-    WIRE_WATCH_RC="$1" CLIPPY_RC="${2:-0}" TEST_RC="${3:-0}" PATH="$PRE_PUSH_ROOT/bin:$PATH" \
+    WIRE_WATCH_RC="$1" CLIPPY_RC="${2:-0}" TEST_RC="${3:-0}" LANE_TEST_RC="${4:-0}" PATH="$PRE_PUSH_ROOT/bin:$PATH" \
         bash "$PRE_PUSH_ROOT/scripts/test-gate.sh" pre-push --exact x >/dev/null 2>&1
     RC=$?
     RAN="$(cat "$PRE_PUSH_LOG" 2>/dev/null)"
@@ -104,7 +105,7 @@ run_pre_push() {
 
 run_pre_push 0
 if [[ "$RC" -eq 0 && "$RAN" == "$(sed '1s/.*/wire-watch /' <<<"$PRE_PUSH_ALL")" ]]; then
-    pass "pre-push runs the wire-watch self-test, the clippy lanes, then cargo test with the harness args"
+    pass "pre-push runs the wire-watch self-test, the reduced lanes, then cargo test with the harness args"
 else
     fail "pre-push with a passing self-test exited $RC and ran '$RAN'"
 fi
@@ -117,10 +118,18 @@ else
 fi
 
 run_pre_push 0 4
-if [[ "$RC" -eq 4 && "$RAN" == "$(printf '%s\n' "wire-watch " "$(head -n 1 <<<"$PRE_PUSH_CLIPPY")")" ]]; then
+if [[ "$RC" -eq 4 && "$RAN" == "$(printf '%s\n' "wire-watch " "$(head -n 1 <<<"$PRE_PUSH_LANES")")" ]]; then
     pass "a failing clippy lane ends pre-push with its exit code before the next step"
 else
     fail "pre-push with clippy exiting 4 exited $RC and ran '$RAN'"
+fi
+
+run_pre_push 0 0 0 5
+want="$(sed -n '1s/.*/wire-watch /p; 2,/^cargo test /p' <<<"$PRE_PUSH_ALL")"
+if [[ "$RC" -eq 5 && "$RAN" == "$want" && "$RAN" == *--no-default-features ]]; then
+    pass "a failing lane test ends pre-push with its exit code before the next step"
+else
+    fail "pre-push with a lane test exiting 5 exited $RC and ran '$RAN'"
 fi
 
 run_pre_push 0 0 101
@@ -184,7 +193,7 @@ report_ok() {
     local annotation="$1" summary="$2" ran="${3:-ran}"
     [[ "$RC" -eq 0 && "$LAST" == "$annotation" && "$APPENDED" == "$summary" ]] || return 1
     if [[ "$ran" == ran ]]; then
-        check_ran && printf '%s\n' "$OUT" | grep -qx 'stub-check-stdout'
+        check_ran && grep -qx 'stub-check-stdout' <<<"$OUT"
     else
         ! check_ran
     fi
@@ -422,14 +431,23 @@ precommit_has_no_public_api_hook() {
     ! grep -qE "^[[:space:]]*entry:.*($PUBLIC_API_RUN_RE)" "$1"
 }
 
-# Holds when the pre-push clippy lanes are exactly the `args:` rows of the
-# debug-lanes matrix in workflow $1 carrying --no-default-features, in
-# order; no such row fails closed.
-gate_lints_ci_reduced_lanes() {
-    local lanes
-    lanes="$(ci_job_block "$1" debug-lanes | sed -nE \
-        's/^            args: (.*--no-default-features.*)$/cargo clippy \1 --all-targets -- -D warnings/p')"
-    [[ -n "$lanes" && "$lanes" == "$PRE_PUSH_CLIPPY" ]]
+# Holds when the pre-push lane commands are exactly the cargo steps of the
+# debug-lanes job in workflow $1, each over every `args:` row of its matrix
+# that carries --no-default-features, in order; no such row or step fails
+# closed.
+gate_runs_ci_reduced_lanes() {
+    local job lanes steps step lane want=""
+    job="$(ci_job_block "$1" debug-lanes)"
+    lanes="$(sed -nE 's/^            args: (.*--no-default-features.*)$/\1/p' <<<"$job")"
+    steps="$(sed -nE 's/^        run: (cargo .*)$/\1/p' <<<"$job")"
+    [[ -n "$lanes" && -n "$steps" ]] || return 1
+    while IFS= read -r step; do
+        while IFS= read -r lane; do
+            # shellcheck disable=SC2016 # the workflow's own expression syntax, literally
+            want+="${step/'${{ matrix.args }}'/$lane}"$'\n'
+        done <<<"$lanes"
+    done <<<"$steps"
+    [[ "$want" == "$PRE_PUSH_LANES"$'\n' ]]
 }
 
 # Holds when the scripts/ dir under root $1 exists and lacks the retired leg.
@@ -507,10 +525,12 @@ assert_wiring "no pre-commit hook runs the public-API check" \
     's#^        entry: bash scripts/test-gate\.sh pre-push$#        entry: bash scripts/test-gate.sh public-api#' \
     's#^        entry: bash scripts/test-gate\.sh pre-push$#        entry: bash scripts/public-api.sh --check all#'
 
-assert_wiring "pre-push lints exactly the reduced-feature lanes CI's debug-lanes job lints" \
-    gate_lints_ci_reduced_lanes "$CI_WORKFLOW" \
+assert_wiring "pre-push lints and tests exactly the reduced-feature lanes CI's debug-lanes job does" \
+    gate_runs_ci_reduced_lanes "$CI_WORKFLOW" \
     's/^            args: -p routectl-auth --no-default-features$/&\n          - name: x\n            args: -p routectl-auth --no-default-features --features x/' \
     '/^            args: -p routectl-providers --no-default-features --features gemini$/d' \
+    's/^        run: cargo test \$\{\{ matrix\.args \}\}$/& --release/' \
+    '/^        run: cargo test \$\{\{ matrix\.args \}\}$/d' \
     's/^  debug-lanes:$/  debug-lane:/'
 
 if retired_leg_absent "$REPO_ROOT"; then

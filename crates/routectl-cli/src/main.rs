@@ -59,6 +59,10 @@ struct Cli {
 }
 
 #[derive(Debug, Subcommand)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "parsed once per process from argv; boxing the flag set saves nothing"
+)]
 enum Cmd {
     /// Start the local HTTP server.
     Serve {
@@ -222,27 +226,6 @@ enum Cmd {
         /// ChatRequest (OpenAI Chat Completions or Anthropic Messages shape).
         #[arg(long)]
         request: PathBuf,
-        /// OPTIONAL cache-break economics projection: the size (in tokens)
-        /// of a proposed cache-prefix cut. Supplying this flag turns ON the
-        /// projection section; omitting it leaves the report unchanged.
-        /// Mutually exclusive with `--steady-state`.
-        #[arg(long = "hypothetical-d", conflicts_with = "steady_state")]
-        hypothetical_d: Option<u64>,
-        /// OPTIONAL: compute and price the REAL deterministic steady-state
-        /// trim candidate for the request (front-anchored old-tool-content
-        /// elision) instead of a hypothetical cut. Turns ON the projection
-        /// section. Mutually exclusive with `--hypothetical-d`.
-        #[arg(long = "steady-state")]
-        steady_state: bool,
-        /// OPTIONAL assumed future-reuse count. When given, also print a
-        /// keep/break VERDICT for the cut. When omitted, only the break-even
-        /// K* threshold is printed.
-        #[arg(long = "hypothetical-k")]
-        hypothetical_k: Option<f64>,
-        /// OPTIONAL tokens at/after the edit point that must re-write.
-        /// Defaults to C (the oldest-first conservative case).
-        #[arg(long = "c-after")]
-        c_after: Option<u64>,
     },
     /// Summarize recorded usage from the local usage DB (read-only).
     ///
@@ -274,18 +257,11 @@ enum Cmd {
         /// Override the usage DB path. Defaults to `[usage] db_path`.
         #[arg(long)]
         db: Option<PathBuf>,
-        /// Print the K-estimator calibration diagnostic over all history
-        /// and exit. Window, --by, and --detail flags are ignored.
-        #[arg(long = "k-calibration")]
-        k_calibration: bool,
         /// Print the context meter's anchored opening-accuracy gate over an
         /// explicit window (a window flag or `--since`) and exit. A
         /// numerical result only: it never establishes the backend
         /// provenance of a relayed terminal count.
-        #[arg(
-            long = "opening-accuracy",
-            conflicts_with_all = ["by", "detail", "k_calibration"]
-        )]
+        #[arg(long = "opening-accuracy", conflicts_with_all = ["by", "detail"])]
         opening_accuracy: bool,
     },
     // Takes any arguments so every old spelling, `--help` included, gets
@@ -782,22 +758,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 std::process::exit(commands::probe::run(&config_path, name, json).await);
             }
         },
-        Cmd::PromptSize {
-            alias,
-            request,
-            hypothetical_d,
-            steady_state,
-            hypothetical_k,
-            c_after,
-        } => {
+        Cmd::PromptSize { alias, request } => {
             let config = load_config(cli.config.as_deref())?;
-            let projection = commands::prompt_size::ProjectionArgs {
-                hypothetical_d,
-                hypothetical_k,
-                c_after,
-                steady_state,
-            };
-            if let Err(e) = commands::prompt_size::run(config, &alias, &request, projection) {
+            if let Err(e) = commands::prompt_size::run(config, &alias, &request) {
                 eprintln!("error: {e}");
                 std::process::exit(1);
             }
@@ -808,7 +771,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             by,
             detail,
             db,
-            k_calibration,
             opening_accuracy,
             ..
         } => {
@@ -847,7 +809,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     by,
                     detail,
                     db,
-                    k_calibration,
                 };
                 if let Err(e) = commands::usage::run(&config, &args) {
                     eprintln!("error: {e}");
@@ -930,7 +891,7 @@ fn exit_catalog_removed() -> ! {
 /// `usage` uses it too: it reads history and must render it even when the
 /// config carries a semantic error the validators would reject -- a report
 /// that refuses to run because some unrelated provider block is invalid
-/// tells the operator nothing about their spend.
+/// tells the operator nothing about their usage.
 fn load_config_unvalidated(
     explicit: Option<&std::path::Path>,
 ) -> Result<routectl_router::Config, Box<dyn std::error::Error>> {
@@ -1332,32 +1293,42 @@ mod tests {
         ));
     }
 
-    /// `prompt-size` prices from per-provider-kind cache rules, which have a
-    /// single TTL, so the TTL-tier flag is gone: clap rejects it as an
+    /// `prompt-size` reports only the request's footprint, marker projection
+    /// and minification, so it takes no pricing flags: clap rejects each as an
     /// unknown argument while the same command line without it parses.
     #[test]
-    fn prompt_size_rejects_the_removed_ttl_tier_flag() {
-        let base: &[&str] = &[
+    fn prompt_size_rejects_the_removed_pricing_flags() {
+        let base = [
             "routectl",
             "prompt-size",
             "--alias",
             "heavy",
             "--request",
             "fixture.json",
-            "--hypothetical-d",
-            "50000",
         ];
         assert!(
             Cli::try_parse_from(base).is_ok(),
             "the base command line must parse without the flag"
         );
+        let rows: &[&[&str]] = &[
+            &["--ttl-tier", "1h"],
+            &["--hypothetical-d", "50000"],
+            &["--steady-state"],
+            &["--hypothetical-k", "60"],
+            &["--c-after", "1000"],
+        ];
 
-        let argv: Vec<&str> = base.iter().copied().chain(["--ttl-tier", "1h"]).collect();
-        let err = Cli::try_parse_from(&argv)
-            .err()
-            .unwrap_or_else(|| panic!("{argv:?} parsed but must be rejected"));
-
-        assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
+        for flag in rows {
+            let argv: Vec<&str> = base.iter().chain(*flag).copied().collect();
+            let err = Cli::try_parse_from(&argv)
+                .err()
+                .unwrap_or_else(|| panic!("{argv:?} parsed but must be rejected"));
+            assert_eq!(
+                err.kind(),
+                clap::error::ErrorKind::UnknownArgument,
+                "{argv:?} rejected with the wrong error kind"
+            );
+        }
     }
 
     /// The post-add / post-init capability-probe flags were removed outright,
@@ -1906,15 +1877,36 @@ mod tests {
                 ..
             }
         ));
-        for other in [
-            ["--by", "model"].as_slice(),
-            ["--detail"].as_slice(),
-            ["--k-calibration"].as_slice(),
-        ] {
+        for other in [["--by", "model"].as_slice(), ["--detail"].as_slice()] {
             let mut argv = vec!["routectl", "usage", "--opening-accuracy", "--all"];
             argv.extend_from_slice(other);
-            assert!(Cli::try_parse_from(argv).is_err(), "{other:?}");
+            let err = Cli::try_parse_from(argv)
+                .err()
+                .unwrap_or_else(|| panic!("{other:?} parsed but must conflict"));
+            assert_eq!(
+                err.kind(),
+                clap::error::ErrorKind::ArgumentConflict,
+                "{other:?}"
+            );
         }
+    }
+
+    /// The K prediction report was removed outright: its flag is an unknown
+    /// argument, while the same command line without it parses.
+    #[test]
+    fn usage_rejects_the_removed_k_calibration_flag() {
+        let base = ["routectl", "usage", "--today", "--detail"];
+        assert!(
+            Cli::try_parse_from(base).is_ok(),
+            "the base command line must parse without the flag"
+        );
+
+        let argv: Vec<&str> = base.into_iter().chain(["--k-calibration"]).collect();
+        let err = Cli::try_parse_from(&argv)
+            .err()
+            .unwrap_or_else(|| panic!("{argv:?} parsed but must be rejected"));
+
+        assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
     }
 
     /// One row: the subcommand path, the rest of a parseable command line,

@@ -5,11 +5,10 @@
 //! Each detector reads STRUCTURAL evidence from the canonical response --
 //! never "no error occurred" -- and emits a [`CapabilityObservation`]. A
 //! shared clean-stop gate runs FIRST and fails closed: unless the response
-//! is an unambiguous clean success (exactly one choice, no refusal field or
-//! refusal content block, a finish_reason in the explicit allow set), every
-//! detector is skipped and
-//! `detect` returns an empty vector. New or degraded stop vocabulary can
-//! never misclassify.
+//! is an unambiguous clean success (exactly one choice, no refusal mark,
+//! refusal field or refusal content block, a finish_reason in the explicit
+//! allow set), every detector is skipped and `detect` returns an empty
+//! vector. New or degraded stop vocabulary can never misclassify.
 //!
 //! The module carries no clock, no I/O, and no config or registry access:
 //! `now` and admission belong to stage two (the caller), so this stage is
@@ -28,7 +27,8 @@ use routectl_core::capability::{
     STRUCTURED_OUTPUT, SignalTier, THINKING, THINKING_BLOCKS, WEB_SEARCH,
 };
 use routectl_core::{
-    ChatResponse, Choice, ContentPart, KnownContentPart, Message, MessageContent, Usage,
+    ChatResponse, Choice, ContentPart, KnownContentPart, Message, MessageContent, UpstreamMeta,
+    Usage,
 };
 use serde_json::Value;
 
@@ -45,16 +45,47 @@ const CLEAN_STOP_ALLOW: &[&str] = &["stop", "tool_calls", "pause_turn"];
 /// its refusal output content this way).
 const REFUSAL_TYPE_TAG: &str = "refusal";
 
-/// Content-block `type` discriminants that constitute web-search evidence
-/// when they appear as a forward-compat [`ContentPart::Other`] block (no
-/// typed search block exists in the canonical schema).
+/// Content-block `type` discriminant of a web search's result, carried as a
+/// forward-compat [`ContentPart::Other`] block (no typed search block exists
+/// in the canonical schema).
 ///
-/// Deliberately narrow: `web_search_tool_result` is the block that carries
-/// actual search results, so its presence is unambiguous proof a search
-/// ran. The generic `server_tool_use` block is NOT in this set -- it is
-/// shared with code execution and other server tools, so keying on its
-/// bare `type` would over-attribute.
-pub const SEARCH_EVIDENCE_TYPE_TAGS: &[&str] = &["web_search_tool_result"];
+/// The generic `server_tool_use` block is deliberately not read: it is shared
+/// with code execution and other server tools, so keying on its bare `type`
+/// would over-attribute.
+pub const SEARCH_RESULT_TYPE_TAG: &str = "web_search_tool_result";
+
+/// What the search result blocks of one reply show. The later variant wins
+/// when blocks differ.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SearchOutcome {
+    /// The reply holds none.
+    #[default]
+    NoBlock,
+    /// Every search failed. The upstream did try, so this shows neither that
+    /// it can search nor that it ignored a forced search.
+    Failed,
+    /// A search returned a list of results, an empty one included.
+    Ran,
+}
+
+impl SearchOutcome {
+    /// What one search result block shows by its `content`: a list when the
+    /// search ran, an object holding an `error_code` when it failed.
+    pub fn of_block(content: Option<&Value>) -> Self {
+        if content.is_some_and(Value::is_array) {
+            Self::Ran
+        } else {
+            Self::Failed
+        }
+    }
+
+    /// What an output item of type `kind` shows when it is a Claude search
+    /// converted for a Responses client; `None` for any other item.
+    pub fn of_converted_item(kind: &str, item: &serde_json::Map<String, Value>) -> Option<Self> {
+        routectl_providers::converted_search_ran(kind, item)
+            .map(|ran| if ran { Self::Ran } else { Self::Failed })
+    }
+}
 
 /// Usage `server_tool_use` sub-keys whose positive integer count proves a
 /// web search ran. The `server_tool_use` object is a per-server-tool
@@ -90,8 +121,9 @@ pub struct DetectorContext {
     /// A structured-output format (or strict tool) was requested.
     pub strict_output_requested: bool,
     /// Top-level required property names of the requested output schema.
-    /// Empty when no schema keys were declared (the shape check then
-    /// passes on any parseable body).
+    /// Empty when no schema keys were declared: a parseable body then
+    /// yields no observation, since parsing alone does not show the
+    /// upstream enforced the schema.
     pub requested_schema_required_keys: Vec<String>,
     /// A web-search tool was forced via `tool_choice` (not merely offered
     /// as `auto`). Only a forced request produces a suspected-absence
@@ -146,8 +178,8 @@ pub fn detect(ctx: &DetectorContext, resp: &ChatResponse) -> Vec<CapabilityObser
 
 /// The single clean-stop choice, or `None` when the gate rejects. Requires
 /// exactly one choice, a finish_reason in the allow set, and no refusal,
-/// whether carried as the message's refusal field or as a refusal content
-/// block.
+/// whether carried as the provider's refusal mark, as the message's refusal
+/// field or as a refusal content block.
 fn clean_stop_choice(resp: &ChatResponse) -> Option<&Choice> {
     let [choice] = resp.choices.as_slice() else {
         return None;
@@ -156,7 +188,11 @@ fn clean_stop_choice(resp: &ChatResponse) -> Option<&Choice> {
     if !CLEAN_STOP_ALLOW.contains(&reason) {
         return None;
     }
-    if choice.message.refusal.is_some() || has_refusal_block(&choice.message) {
+    let is_marked = resp
+        .upstream_meta
+        .as_ref()
+        .is_some_and(UpstreamMeta::refused);
+    if is_marked || choice.message.refusal.is_some() || has_refusal_block(&choice.message) {
         return None;
     }
     Some(choice)
@@ -186,6 +222,7 @@ fn detect_structured_output(
     }
 
     match message_text(&choice.message).and_then(|text| parse_json(&text)) {
+        Some(_) if ctx.requested_schema_required_keys.is_empty() => None,
         Some(value) => {
             if required_keys_present(&value, &ctx.requested_schema_required_keys) {
                 return Some(verified(STRUCTURED_OUTPUT, SCHEMA_PARSE));
@@ -212,12 +249,13 @@ fn detect_web_search(
     choice: &Choice,
     usage: Option<&Usage>,
 ) -> Option<CapabilityObservation> {
-    if web_search_requests_positive(usage) || has_search_evidence_block(&choice.message) {
+    let outcome = search_outcome(&choice.message);
+    if web_search_requests_positive(usage) || outcome == SearchOutcome::Ran {
         return Some(verified(WEB_SEARCH, SEARCH_BLOCKS));
     }
     // tool_choice=auto with no evidence never produces an observation;
     // only a forced request does.
-    if ctx.forced_web_search {
+    if ctx.forced_web_search && outcome == SearchOutcome::NoBlock {
         return Some(suspect(WEB_SEARCH, SEARCH_ABSENT_FORCED));
     }
     None
@@ -320,18 +358,26 @@ fn web_search_requests_positive(usage: Option<&Usage>) -> bool {
         })
 }
 
-/// Whether the message carries a recognized web-search evidence block.
-fn has_search_evidence_block(message: &Message) -> bool {
+/// What the message's search result blocks show together.
+fn search_outcome(message: &Message) -> SearchOutcome {
     let MessageContent::Parts(parts) = &message.content else {
-        return false;
+        return SearchOutcome::NoBlock;
     };
-    parts.iter().any(|part| {
-        matches!(
-            part,
-            ContentPart::Other { type_tag, .. }
-                if SEARCH_EVIDENCE_TYPE_TAGS.contains(&type_tag.as_str())
-        )
-    })
+    parts
+        .iter()
+        .filter_map(|part| match part {
+            ContentPart::Other {
+                type_tag, extras, ..
+            } if type_tag == SEARCH_RESULT_TYPE_TAG => {
+                Some(SearchOutcome::of_block(extras.get("content")))
+            }
+            ContentPart::Other {
+                type_tag, extras, ..
+            } => SearchOutcome::of_converted_item(type_tag, extras),
+            ContentPart::Known(_) => None,
+        })
+        .max()
+        .unwrap_or_default()
 }
 
 /// Whether a per-lifetime cache-creation breakdown reports any tokens

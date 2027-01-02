@@ -290,7 +290,7 @@ fn an_unacknowledged_verdict_reports_not_eligible() {
 /// planner folds the two together because its decision is the same either way;
 /// the operator action is not.
 ///
-/// Mutation check: drop the suspension arm from `blocked_reason_for` and this
+/// Mutation check: drop the suspension arm from `field_answer::blocked_reason` and this
 /// goes red reporting `not_eligible`, which is exactly the report that would
 /// hide a failing clear.
 #[test]

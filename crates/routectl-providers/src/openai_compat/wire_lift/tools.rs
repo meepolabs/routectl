@@ -5,17 +5,75 @@
 //! Same-dialect replay: a tool a Chat client declared is sent back as the
 //! JSON value the client wrote (unmodeled members at both levels, an
 //! omitted `parameters`, null members) when the request's carried members
-//! may reach this wire. A `ToolDef::Other` is a tool kind routectl does not
-//! model and has no Chat wire shape, so it is dropped and counted.
+//! may reach this wire, and so is a Chat freeform tool. Every other
+//! `ToolDef::Other` is a tool kind with no Chat wire shape, so it is dropped
+//! and counted, a freeform one as `freeform_tool_unrepresentable`.
 
 use serde_json::Value;
 
+use routectl_core::tool_def::{
+    FreeformLoss, chat_search_option, choice_forbids_calls, choice_names_left_out_freeform,
+    demands_a_call_without_tools, holds_freeform_tool, is_chat_freeform_tool,
+};
 use routectl_core::wire_check::{EditKind, EditSite};
 use routectl_core::{ChatRequest, CustomTool, Result, ToolDef};
 
 use super::drop_unrepresentable;
 
+/// Whether the Chat Completions body for `req` carries `td`: every function
+/// tool, and a Chat freeform tool when `req` speaks this wire's dialect. No
+/// other tool kind has a Chat wire shape.
+pub fn carries_tool(req: &ChatRequest, td: &ToolDef) -> bool {
+    match td {
+        ToolDef::Custom(_) => true,
+        ToolDef::Other(v) => {
+            super::super::carriers::emits_carriers(req) && is_chat_freeform_tool(v)
+        }
+    }
+}
+
+/// Whether the body leaves out `req.tool_choice` because it names a freeform
+/// tool: one the body does not carry, or, in the `custom` form this egress
+/// never sends, any.
+pub(super) fn withholds_freeform_choice(req: &ChatRequest) -> bool {
+    let kind = req.tool_choice.as_ref().and_then(|c| c.get("type"));
+    let is_custom_form = kind.is_some_and(|kind| kind == "custom");
+    choice_names_left_out_freeform(req, |td| !is_custom_form && carries_tool(req, td))
+}
+
+/// Whether the body leaves out `req.tool_choice` because it names a freeform
+/// tool, or demands a call and the body carries no tool.
+pub fn withholds_choice(req: &ChatRequest) -> bool {
+    withholds_freeform_choice(req) || demands_a_call_without_tools(req, |td| carries_tool(req, td))
+}
+
+/// Whether the client declared a freeform tool the body does not carry.
+pub(super) fn leaves_out_freeform_tool(req: &ChatRequest) -> bool {
+    FreeformLoss::of(req, true, |td| carries_tool(req, td)).tools
+}
+
+/// Count and log what this wire leaves out of the request's freeform tools,
+/// once per request.
+/// TRANSLATION-DROP: lane=openai-compat class=freeform_tool_unrepresentable test=a_chat_freeform_tool_is_sent_only_for_a_request_in_this_dialect
+fn count_freeform_loss(id: &str, req: &ChatRequest) {
+    let loss = FreeformLoss {
+        tool_choice: withholds_freeform_choice(req),
+        ..FreeformLoss::of(req, !choice_forbids_calls(req.tool_choice.as_ref()), |td| {
+            carries_tool(req, td)
+        })
+    }
+    .reported(req);
+    crate::withheld_capability::warn_freeform_loss(id, loss);
+    if loss.any() {
+        crate::translation_drop_metrics::record_translation_drop(
+            super::super::LANE,
+            "freeform_tool_unrepresentable",
+        );
+    }
+}
+
 pub fn lift(id: &str, obj: &mut serde_json::Map<String, Value>, req: &ChatRequest) -> Result<()> {
+    count_freeform_loss(id, req);
     let tools = match req.tools.as_ref() {
         Some(t) if !t.is_empty() => t,
         _ => {
@@ -36,13 +94,22 @@ pub fn lift(id: &str, obj: &mut serde_json::Map<String, Value>, req: &ChatReques
                 let replayed = emit_carriers.then(|| c.chat_function_value()).flatten();
                 lifted.push(replayed.unwrap_or_else(|| custom_to_openai(c)));
             }
+            ToolDef::Other(v) if carries_tool(req, tool) => {
+                if has_cache_marker(v) {
+                    declare_tool_cache_marker_removed(req, index);
+                }
+                lifted.push(without_cache_marker(v));
+            }
+            // This wire has the option itself, sent as the client wrote it.
+            ToolDef::Other(_) if chat_search_option(req, tool).is_some() => {}
+            ToolDef::Other(v) if holds_freeform_tool(v) => declare_tool_removed(req, index),
             ToolDef::Other(v) => {
                 // Cross-dialect translation lane: an Anthropic builtin
                 // (`web_search_*`, `bash_*`, `code_execution_*`) or an
                 // otherwise-unmodeled tool shape reaching the
                 // OpenAI-compat egress. Drop rather than forward -- the
-                // OpenAI `tools` array admits only
-                // `{type:"function", function:{...}}`, and a builtin is
+                // OpenAI `tools` array admits only its own function and
+                // freeform shapes, and a builtin is
                 // a SERVER-SIDE capability of the Anthropic API rather
                 // than a schema an OpenAI-compat host could execute, so
                 // no translation exists. Forwarding it verbatim 400s a
@@ -90,6 +157,29 @@ pub fn lift(id: &str, obj: &mut serde_json::Map<String, Value>, req: &ChatReques
     }
 
     Ok(())
+}
+
+/// Whether this egress removes a cache marker from `tool`: a typed marker on
+/// a function, or a non-null one on a freeform tool it sends.
+pub fn removes_cache_marker(req: &ChatRequest, tool: &ToolDef) -> bool {
+    match tool {
+        ToolDef::Custom(c) => c.cache_control.is_some(),
+        ToolDef::Other(v) => carries_tool(req, tool) && has_cache_marker(v),
+    }
+}
+
+fn has_cache_marker(tool: &Value) -> bool {
+    tool.get("cache_control").is_some_and(|m| !m.is_null())
+}
+
+fn without_cache_marker(tool: &Value) -> Value {
+    let mut sent = tool.clone();
+    if has_cache_marker(tool)
+        && let Some(members) = sent.as_object_mut()
+    {
+        members.remove("cache_control");
+    }
+    sent
 }
 
 /// Declare the client's tool at `index` removed from `tools`.
@@ -534,6 +624,94 @@ mod tests {
                 EditSite::CacheMarkerStrip,
                 "/tools/1/cache_control".to_string(),
                 EditKind::Remove
+            )]
+        );
+    }
+
+    fn freeform(name: &str) -> Value {
+        json!({"type": "custom", "custom": {"name": name, "format": {"type": "text"}}})
+    }
+
+    #[test]
+    fn a_chat_freeform_tool_is_sent_only_for_a_request_in_this_dialect() {
+        for (provenance, is_sent) in [
+            (RequestProvenance::OpenaiIngress, true),
+            (RequestProvenance::Library, true),
+            (RequestProvenance::AnthropicIngress, false),
+            (RequestProvenance::ResponsesIngress, false),
+        ] {
+            // Arrange
+            let req = with_provenance(vec![ToolDef::Other(freeform("free"))], provenance);
+
+            // Act
+            let before = drop_count("freeform_tool_unrepresentable");
+            let obj = lift_with(&req);
+            let dropped = drop_count("freeform_tool_unrepresentable") - before;
+
+            // Assert
+            let expected = is_sent.then(|| json!([freeform("free")]));
+            assert_eq!(obj.get("tools"), expected.as_ref(), "{provenance:?}");
+            assert_eq!(dropped, u64::from(!is_sent), "{provenance:?}");
+        }
+    }
+
+    #[test]
+    fn a_flat_freeform_tool_is_dropped_for_every_dialect() {
+        for provenance in [
+            RequestProvenance::OpenaiIngress,
+            RequestProvenance::Library,
+            RequestProvenance::AnthropicIngress,
+            RequestProvenance::ResponsesIngress,
+        ] {
+            for flat in [
+                json!({"type": "custom", "name": "flat", "format": {"type": "text"}}),
+                json!({"type": "custom", "name": "flat", "custom": {"name": "inner"}}),
+            ] {
+                // Arrange
+                let req = with_provenance(
+                    vec![ToolDef::Other(flat), ToolDef::Other(freeform("free"))],
+                    provenance,
+                );
+
+                // Act
+                let wire = Value::Object(lift_with(&req)).to_string();
+
+                // Assert
+                assert!(!wire.contains("flat"), "{provenance:?}: {wire}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_freeform_tool_cache_marker_is_removed_and_declared_and_a_null_one_is_kept() {
+        // Arrange
+        let mut marked = freeform("marked");
+        marked["cache_control"] = json!({"type": "ephemeral"});
+        let mut null_marker = freeform("null");
+        null_marker["cache_control"] = Value::Null;
+        let tap = routectl_core::wire_check::WireTap::admitted();
+        let mut req = with_provenance(
+            vec![chat_tool(null_marker.clone()), chat_tool(marked)],
+            RequestProvenance::OpenaiIngress,
+        );
+        req.routectl_internal.wire_tap = Some(tap.clone());
+
+        // Act
+        let obj = lift_with(&req);
+
+        // Assert
+        assert_eq!(obj["tools"], json!([null_marker, freeform("marked")]));
+        let edits: Vec<(EditSite, String)> = tap
+            .take_request()
+            .edits(routectl_core::wire_check::Leg::Request)
+            .iter()
+            .map(|e| (e.site(), e.path().to_string()))
+            .collect();
+        assert_eq!(
+            edits,
+            [(
+                EditSite::CacheMarkerStrip,
+                "/tools/1/cache_control".to_string()
             )]
         );
     }

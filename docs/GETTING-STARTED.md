@@ -41,7 +41,7 @@ Run every command in steps 2 to 4 from this same terminal.
 ## 2. Write the config
 
 ```bash
-routectl init --yes --default-model claude-sonnet-4-6
+routectl init --yes --default-model claude-sonnet-5-6
 ```
 
 routectl prints a log line with a timestamp, and then:
@@ -137,14 +137,15 @@ answer selected at first is `No`. Then send a message. Claude Code answers, and 
 `routectl serve` prints a line like this for each request:
 
 ```
-request finished ... outcome=ok http_status=200 harness=claude_code ... alias="<the model name Claude Code asked for>" model="anthropic-api" upstream="claude-sonnet-4-6" provider="anthropic-api" ...
+request finished ... outcome=ok http_status=200 harness=claude_code ... alias="<the model name Claude Code asked for>" model="anthropic-api" upstream="<the model id from step 2>" provider="anthropic-api" ...
 ```
 
 Claude Code asked for a model name of its own, and routectl sent the request to your model through the
 `default` alias: the config line, written by `routectl init`, that sends every model name routectl does not
 know to your model.
 
-If no `request finished` line appears, Claude Code is still talking to Anthropic directly. See
+A `request refused` line means that the request reached routectl, which refused it. If neither line appears,
+Claude Code is still talking to Anthropic directly. See
 [What commonly goes wrong](CONNECT-A-HARNESS.md#what-commonly-goes-wrong).
 
 Lines marked `WARN` can appear next to it. One of them contains

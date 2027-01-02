@@ -1,6 +1,7 @@
 //! Header-merge tests (header_extras passthrough + generated identity headers).
 
 use super::*;
+use crate::openai_responses::scratch_jar_test_support::provider_with_scratch_jar;
 use routectl_core::{ChatRequest, MessageContent, StaticToken, TokenSource};
 use std::sync::Arc;
 
@@ -20,7 +21,7 @@ fn oauth_provider_with_extras(extras: Vec<(String, String)>) -> OpenAiResponsesP
         #[cfg(feature = "bedrock")]
         mantle: None,
     };
-    OpenAiResponsesProvider::new(cfg)
+    provider_with_scratch_jar(cfg)
 }
 
 /// Build a ChatgptOauth provider carrying an optional `session_id`,
@@ -41,7 +42,7 @@ fn oauth_provider_with_session(session_id: Option<String>) -> OpenAiResponsesPro
         #[cfg(feature = "bedrock")]
         mantle: None,
     };
-    OpenAiResponsesProvider::new(cfg)
+    provider_with_scratch_jar(cfg)
 }
 
 fn base_req() -> ChatRequest {
@@ -89,7 +90,7 @@ fn chatgpt_oauth_header_extras_originator_reaches_wire() {
 
     // Act
     let rb = provider
-        .build_headers(rb, &base_req(), "test-jwt")
+        .build_headers(rb, &base_req(), &bearer_only("test-jwt"))
         .expect("build_headers ok");
     let request = rb.build().expect("build");
 
@@ -122,11 +123,11 @@ fn api_key_header_extras_not_blocked_by_fingerprint_filter() {
         #[cfg(feature = "bedrock")]
         mantle: None,
     };
-    let provider = OpenAiResponsesProvider::new(cfg);
+    let provider = provider_with_scratch_jar(cfg);
     let rb = provider.client.post("https://api.openai.com/v1/responses");
 
     let rb = provider
-        .build_headers(rb, &base_req(), "sk-test")
+        .build_headers(rb, &base_req(), &bearer_only("sk-test"))
         .expect("build_headers ok");
     let request = rb.build().expect("build");
 
@@ -152,7 +153,7 @@ fn thread_id_rotates_per_request_and_matches_x_client_request_id() {
         .build_headers(
             provider.client.post("https://chatgpt.test/responses"),
             &base_req(),
-            "test-jwt",
+            &bearer_only("test-jwt"),
         )
         .expect("build_headers ok")
         .build()
@@ -161,7 +162,7 @@ fn thread_id_rotates_per_request_and_matches_x_client_request_id() {
         .build_headers(
             provider.client.post("https://chatgpt.test/responses"),
             &base_req(),
-            "test-jwt",
+            &bearer_only("test-jwt"),
         )
         .expect("build_headers ok")
         .build()
@@ -199,7 +200,7 @@ fn window_id_stable_across_requests_on_same_provider() {
         .build_headers(
             provider.client.post("https://chatgpt.test/responses"),
             &base_req(),
-            "test-jwt",
+            &bearer_only("test-jwt"),
         )
         .expect("build_headers ok")
         .build()
@@ -208,7 +209,7 @@ fn window_id_stable_across_requests_on_same_provider() {
         .build_headers(
             provider.client.post("https://chatgpt.test/responses"),
             &base_req(),
-            "test-jwt",
+            &bearer_only("test-jwt"),
         )
         .expect("build_headers ok")
         .build()
@@ -237,7 +238,7 @@ fn session_id_stable_across_requests_while_thread_id_rotates() {
         .build_headers(
             provider.client.post("https://chatgpt.test/responses"),
             &base_req(),
-            "test-jwt",
+            &bearer_only("test-jwt"),
         )
         .expect("build_headers ok")
         .build()
@@ -246,7 +247,7 @@ fn session_id_stable_across_requests_while_thread_id_rotates() {
         .build_headers(
             provider.client.post("https://chatgpt.test/responses"),
             &base_req(),
-            "test-jwt",
+            &bearer_only("test-jwt"),
         )
         .expect("build_headers ok")
         .build()
@@ -281,7 +282,7 @@ fn no_session_id_stamps_no_session_header() {
 
     // Act
     let request = provider
-        .build_headers(rb, &base_req(), "test-jwt")
+        .build_headers(rb, &base_req(), &bearer_only("test-jwt"))
         .expect("build_headers ok")
         .build()
         .expect("build");
@@ -315,12 +316,12 @@ fn api_key_path_stamps_no_session_header() {
         #[cfg(feature = "bedrock")]
         mantle: None,
     };
-    let provider = OpenAiResponsesProvider::new(cfg);
+    let provider = provider_with_scratch_jar(cfg);
     let rb = provider.client.post("https://api.openai.com/v1/responses");
 
     // Act
     let request = provider
-        .build_headers(rb, &base_req(), "sk-test")
+        .build_headers(rb, &base_req(), &bearer_only("sk-test"))
         .expect("build_headers ok")
         .build()
         .expect("build");
@@ -352,11 +353,11 @@ fn api_key_path_omits_generated_identity_headers() {
         #[cfg(feature = "bedrock")]
         mantle: None,
     };
-    let provider = OpenAiResponsesProvider::new(cfg);
+    let provider = provider_with_scratch_jar(cfg);
     let rb = provider.client.post("https://api.openai.com/v1/responses");
 
     let rb = provider
-        .build_headers(rb, &base_req(), "sk-test")
+        .build_headers(rb, &base_req(), &bearer_only("sk-test"))
         .expect("build_headers ok");
     let request = rb.build().expect("build");
 
@@ -395,7 +396,7 @@ fn oauth_provider_with_installation(installation_id: Option<String>) -> OpenAiRe
         #[cfg(feature = "bedrock")]
         mantle: None,
     };
-    OpenAiResponsesProvider::new(cfg)
+    provider_with_scratch_jar(cfg)
 }
 
 /// A ChatgptOauth provider carrying an installation_id stamps it as the
@@ -410,7 +411,7 @@ fn installation_id_stamped_on_chatgpt_oauth_path() {
         .build_headers(
             provider.client.post("https://chatgpt.test/responses"),
             &base_req(),
-            "test-jwt",
+            &bearer_only("test-jwt"),
         )
         .expect("build_headers ok")
         .build()
@@ -419,7 +420,7 @@ fn installation_id_stamped_on_chatgpt_oauth_path() {
         .build_headers(
             provider.client.post("https://chatgpt.test/responses"),
             &base_req(),
-            "test-jwt",
+            &bearer_only("test-jwt"),
         )
         .expect("build_headers ok")
         .build()
@@ -445,7 +446,7 @@ fn no_installation_id_stamps_no_header() {
 
     // Act
     let request = provider
-        .build_headers(rb, &base_req(), "test-jwt")
+        .build_headers(rb, &base_req(), &bearer_only("test-jwt"))
         .expect("build_headers ok")
         .build()
         .expect("build");
@@ -480,12 +481,12 @@ fn api_key_path_stamps_no_installation_header() {
         #[cfg(feature = "bedrock")]
         mantle: None,
     };
-    let provider = OpenAiResponsesProvider::new(cfg);
+    let provider = provider_with_scratch_jar(cfg);
     let rb = provider.client.post("https://api.openai.com/v1/responses");
 
     // Act
     let request = provider
-        .build_headers(rb, &base_req(), "sk-test")
+        .build_headers(rb, &base_req(), &bearer_only("sk-test"))
         .expect("build_headers ok")
         .build()
         .expect("build");
@@ -522,12 +523,12 @@ fn header_extras_overrides_installation_id() {
         #[cfg(feature = "bedrock")]
         mantle: None,
     };
-    let provider = OpenAiResponsesProvider::new(cfg);
+    let provider = provider_with_scratch_jar(cfg);
     let rb = provider.client.post("https://chatgpt.test/responses");
 
     // Act
     let request = provider
-        .build_headers(rb, &base_req(), "test-jwt")
+        .build_headers(rb, &base_req(), &bearer_only("test-jwt"))
         .expect("build_headers ok")
         .build()
         .expect("build");
@@ -541,14 +542,12 @@ fn header_extras_overrides_installation_id() {
 }
 
 /// With empty `header_extras`, the compiled codex identity defaults
-/// (originator, residency, version) appear on the outgoing request.
+/// (originator, version) appear on the outgoing request.
 /// This is the zero-config posture: an operator who sets only
 /// auth_kind + api_key_ref still emits a full codex fingerprint.
 #[test]
 fn defaults_appear_on_wire_with_empty_header_extras() {
-    use routectl_core::identity::codex::{
-        CODEX_ORIGINATOR, PINNED_CODEX_VERSION, RESIDENCY_HEADER_VALUE,
-    };
+    use routectl_core::identity::codex::{CODEX_ORIGINATOR, PINNED_CODEX_VERSION};
 
     // Arrange
     let provider = oauth_provider_with_extras(Vec::new());
@@ -556,7 +555,7 @@ fn defaults_appear_on_wire_with_empty_header_extras() {
 
     // Act
     let rb = provider
-        .build_headers(rb, &base_req(), "test-jwt")
+        .build_headers(rb, &base_req(), &bearer_only("test-jwt"))
         .expect("build_headers ok");
     let request = rb.build().expect("build");
 
@@ -565,11 +564,6 @@ fn defaults_appear_on_wire_with_empty_header_extras() {
         header_vals(&request, "originator"),
         vec![CODEX_ORIGINATOR.to_string()],
         "originator default must appear with empty header_extras",
-    );
-    assert_eq!(
-        header_vals(&request, "x-openai-internal-codex-residency"),
-        vec![RESIDENCY_HEADER_VALUE.to_string()],
-        "residency default must appear with empty header_extras",
     );
     assert_eq!(
         header_vals(&request, "version"),
@@ -590,7 +584,7 @@ fn header_extras_overrides_default_originator() {
 
     // Act
     let rb = provider
-        .build_headers(rb, &base_req(), "test-jwt")
+        .build_headers(rb, &base_req(), &bearer_only("test-jwt"))
         .expect("build_headers ok");
     let request = rb.build().expect("build");
 
@@ -617,7 +611,7 @@ fn per_request_uuid_overrides_header_extras_thread_id() {
 
     // Act
     let rb = provider
-        .build_headers(rb, &base_req(), "test-jwt")
+        .build_headers(rb, &base_req(), &bearer_only("test-jwt"))
         .expect("build_headers ok");
     let request = rb.build().expect("build");
 
@@ -628,4 +622,12 @@ fn per_request_uuid_overrides_header_extras_thread_id() {
         tids[0], "operator-thread",
         "generated thread-id must override the header_extras value",
     );
+}
+
+/// A credential with no stored login behind it, as a static key resolves.
+fn bearer_only(token: &str) -> routectl_core::Credential {
+    routectl_core::Credential {
+        token: token.to_string(),
+        identity: None,
+    }
 }

@@ -68,26 +68,22 @@ fn proxy_env_only(key: &str, proxy_url: &str) -> Vec<ScopedEnv> {
     guards
 }
 
-/// A per-case scratch directory under Cargo's integration-test tmpdir,
-/// removed on drop. Holds the cookie jar the cookie-backed client persists.
-struct Scratch(std::path::PathBuf);
+/// A private per-case scratch directory, removed on drop. Holds the cookie
+/// jar path the cookie-backed client loads from.
+struct Scratch(tempfile::TempDir);
 
 impl Scratch {
     fn new(case: &str) -> Self {
-        let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
-            .join(format!("egress-proxy-policy-{case}-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("create scratch dir");
-        Self(dir)
+        Self(
+            tempfile::Builder::new()
+                .prefix(&format!("egress-proxy-policy-{case}-"))
+                .tempdir()
+                .expect("create scratch dir"),
+        )
     }
 
     fn path(&self) -> &std::path::Path {
-        &self.0
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        self.0.path()
     }
 }
 
@@ -368,6 +364,9 @@ async fn responses(
     );
     cfg.base_url = base_url.into();
     cfg.auth_kind = AuthKind::ApiKey;
+    // The lane is chosen by whether a jar path resolves; a save on drop
+    // would land after the case's scratch folder is gone.
+    cfg.persist_cookie_jar = false;
     if mantle {
         cfg.auth_kind = AuthKind::BedrockMantle;
         cfg.mantle = Some(mantle_auth().await);

@@ -29,14 +29,14 @@ use routectl_core::capability::{
     EvidenceSource, FailurePhase, STRUCTURED_OUTPUT, SignalTier, WEB_SEARCH,
 };
 use routectl_core::{ChatRequest, ChatResponse, ReasoningConfig};
-use routectl_core::{TranslationReason, TranslationReport};
+use routectl_core::{TranslationKey, TranslationReason, TranslationReport};
 use serde_json::Value;
 
 use super::{DispatchTarget, Router};
 use crate::capability_detect::{
     self, CapabilityObservation, DetectorContext, ObservationDirection,
 };
-use crate::feature_keys::ToolChoiceForce;
+use crate::feature_keys::{FREEFORM_TOOL, SearchDelivery, ToolChoiceForce};
 use crate::learned_capability::{
     GenerationOutcome, LearnKey, NegativeEvidence, ObserveOutcome, PositiveOutcome,
 };
@@ -54,24 +54,78 @@ pub(super) fn install_translation_report(attempt_req: &mut ChatRequest) -> Trans
 }
 
 /// The capabilities one attempt's egress did not carry onto the wire, read
-/// once after the call returns. The upstream answered a request without
-/// them, so that attempt's success or rejection is no evidence about them,
-/// and neither learner takes any.
+/// once after the call returns: the tools it withheld or refused, and the
+/// request controls (thinking, structured output, a forced tool choice) its
+/// body went out without.
+/// The upstream answered a request without them, so that attempt's success or
+/// rejection is no evidence about them, and neither learner takes any.
 #[derive(Debug, Clone, Default)]
-pub(super) struct UntranslatedCapabilities(Vec<TranslationReason>);
+pub(super) struct UntranslatedCapabilities {
+    reasons: Vec<TranslationReason>,
+    withheld: Vec<TranslationKey>,
+    /// Whether the body carried a tool behind each hosted web search key of
+    /// the attempt's request. Two tools can share one key, so this decides
+    /// the key over a reason naming one of them, and it speaks for an egress
+    /// that drops a tool without reporting it.
+    search: Vec<(String, bool)>,
+    /// Whether the body went out without the freeform tools of the request.
+    freeform: bool,
+}
 
 impl UntranslatedCapabilities {
     /// Drain `report` into the attempt's untranslated set.
     pub(super) fn take_from(report: &TranslationReport) -> Self {
-        Self(report.take())
+        Self {
+            reasons: report.take(),
+            withheld: report.take_withheld_capabilities(),
+            search: Vec::new(),
+            freeform: false,
+        }
+    }
+
+    /// [`Self::take_from`] for the attempt that sent `sent` to `target` for
+    /// the client's request `client`. A search tool a strip or a repair took
+    /// off `sent` was not carried either.
+    pub(super) fn of_attempt(
+        report: &TranslationReport,
+        target: &DispatchTarget,
+        client: &ChatRequest,
+        sent: &ChatRequest,
+    ) -> Self {
+        let search = crate::feature_keys::derive_feature_keys(
+            client.tools.as_deref().unwrap_or(&[]),
+            None,
+            None,
+        )
+        .into_iter()
+        .filter_map(|key| {
+            target.search_delivery(client, &key)?;
+            let is_sent = target.search_delivery(sent, &key) == Some(SearchDelivery::Sent);
+            Some((key, is_sent))
+        })
+        .collect();
+        Self {
+            search,
+            freeform: target.withholds_freeform(sent, FREEFORM_TOOL),
+            ..Self::take_from(report)
+        }
     }
 
     /// Whether the attempt's egress withheld or refused `capability_key`.
     pub(super) fn names(&self, capability_key: &str) -> bool {
-        self.0.iter().any(|reason| match reason {
+        if let Some((_, sent)) = self.search.iter().find(|(key, _)| key == capability_key) {
+            return !sent;
+        }
+        let reason_names = self.reasons.iter().any(|reason| match reason {
             TranslationReason::HostedToolWithheld(key)
             | TranslationReason::TranslationRejected(key) => key.as_str() == capability_key,
-        })
+        });
+        reason_names
+            || (self.freeform && capability_key == FREEFORM_TOOL)
+            || self
+                .withheld
+                .iter()
+                .any(|key| key.as_str() == capability_key)
     }
 }
 
@@ -165,7 +219,12 @@ pub struct EvidenceScope {
     request_features: Vec<String>,
     detector_context: DetectorContext,
     untranslated: UntranslatedCapabilities,
-    generation: u64,
+    /// The learning permission minted by the Router that ran the attempt, when
+    /// the scope was taken. A scope settled through a different Router (the
+    /// stream path reads the one published at the stream's end) still teaches
+    /// only under this stamp, so it is refused once learning was closed in
+    /// between, even if learning is on again by then.
+    admission: crate::learned_capability::LearningAdmission,
 }
 
 /// How much response evidence a reader may admit.
@@ -179,25 +238,52 @@ pub struct EvidencePolicy {
 
 impl Router {
     /// The evidence scope of a successful attempt on `target`, or `None` when
-    /// no response evidence may be read for it: the kill switch is off
+    /// no response evidence may be read for it.
+    ///
+    /// `req` is the client's request: the observation's feature keys stay its
+    /// own. `sent` is the canonical request the attempt succeeded with, after
+    /// every repair: the detectors read what it asks for, and `untranslated`
+    /// names what its egress then left off the wire.
+    ///
+    /// `None` when the kill switch is off
     /// (`!config.capability.enabled`), the target dispatches on a forwarded
     /// credential (the wire model is the client's, so the target's lane does
     /// not describe what served; the learn path gates its negatives the same
     /// way), or the target carries no provider kind (a legacy or
     /// direct-construction target, fail closed as the learn path does).
+    #[cfg(test)]
     pub(super) fn evidence_scope(
         &self,
         req: &ChatRequest,
+        sent: &ChatRequest,
         target: &DispatchTarget,
         untranslated: &UntranslatedCapabilities,
     ) -> Option<EvidenceScope> {
-        if !self.config.capability.enabled || target.use_forwarded_credential {
+        self.evidence_scope_under(self.learning_admission()?, req, sent, target, untranslated)
+    }
+
+    /// [`Self::evidence_scope`] under the `admission` the attempt took when it
+    /// began, so its response evidence is ordered from the attempt's start
+    /// rather than from its completion.
+    pub(super) fn evidence_scope_under(
+        &self,
+        admission: crate::learned_capability::LearningAdmission,
+        req: &ChatRequest,
+        sent: &ChatRequest,
+        target: &DispatchTarget,
+        untranslated: &UntranslatedCapabilities,
+    ) -> Option<EvidenceScope> {
+        if target.use_forwarded_credential {
             return None;
         }
         let provider_kind = target.provider_kind?;
-        let request_features =
-            super::field_repair::request_feature_keys(self.field_repair_table(), req);
-        let detector_context = detector_context(req, &request_features);
+        let table = self.field_repair_table();
+        let request_features = super::field_repair::request_feature_keys(table, req);
+        let sent_features = super::field_repair::request_feature_keys(table, sent);
+        let mut detector_context = detector_context(sent, &sent_features);
+        // A choice the egress left out forced no search.
+        detector_context.forced_web_search &=
+            !untranslated.names(crate::feature_keys::FORCED_TOOL_CHOICE);
         let learned_keys = capability_detect::DETECTABLE_CAPABILITIES
             .iter()
             .filter_map(|&key| target.learned_key(key).map(|lane| (key, lane.to_string())))
@@ -210,7 +296,7 @@ impl Router {
             request_features,
             detector_context,
             untranslated: untranslated.clone(),
-            generation: self.registry_generation(),
+            admission,
         })
     }
 
@@ -299,7 +385,7 @@ impl Router {
         meta: &mut super::DispatchMeta,
         now: Instant,
     ) {
-        let Some(scope) = self.evidence_scope(req, target, untranslated) else {
+        let Some(scope) = self.evidence_scope(req, req, target, untranslated) else {
             return;
         };
         self.observe_response_evidence_at(
@@ -318,9 +404,11 @@ impl Router {
     /// observation out on `events`. A VerifiedWorking positive acts on its first
     /// observation; a suspected-absence F3 negative acts only once corroborated
     /// within the inferred window (a passive positive suppressed by a resident
-    /// negative, or a still-pending single inferred observation, does neither).
-    /// A same-verdict refresh of a resident positive bumps the counter only:
-    /// no WARN and no ride-along, so it never reaches the ledger.
+    /// negative does neither). A still-pending inferred observation emits no
+    /// WARN and bumps no counter, but rides out so the ledger can restate it
+    /// as the first half of a corroboration. A same-verdict refresh of a
+    /// resident positive bumps the counter only: no WARN and no ride-along,
+    /// so it never reaches the ledger.
     fn admit_observation(
         &self,
         obs: &CapabilityObservation,
@@ -330,17 +418,14 @@ impl Router {
         now: Instant,
     ) {
         let provider_kind = scope.provider_kind;
-        // Both arms submit the scope's generation through the barrier. A
-        // `Stale` outcome means the scope was taken under a superseded
-        // generation and the key is catalog-scoped: the observation is neither
-        // recorded nor counted, and nothing rides out on `events`, so no ledger
-        // event is produced either. That is what stops a request that began on
-        // the pre-swap Router from repopulating the catalog-scoped state the
-        // boundary just evicted.
+        // Both arms submit the scope's admission through the barrier. A
+        // closed learning lifetime comes back as `Err(LearningClosed)`; it and
+        // every refused outcome record and count nothing, and nothing rides
+        // out on `events`, so no ledger event is produced either.
         let acting = match obs.direction {
             ObservationDirection::Verified => {
                 let outcome = self.observe_verified_capability_in(
-                    scope.generation,
+                    scope.admission,
                     LearnKey {
                         state_key: learned_key,
                         feature_key_raw: obs.capability_key,
@@ -355,11 +440,11 @@ impl Router {
                     now,
                 );
                 match outcome {
-                    GenerationOutcome::Applied {
+                    Ok(GenerationOutcome::Applied {
                         value: value @ (PositiveOutcome::Recorded | PositiveOutcome::Refreshed),
                         generation,
                         incarnation,
-                    } => {
+                    }) => {
                         self.metrics.incr_verified_working();
                         // Only a verdict transition produces an event. A
                         // same-verdict refresh restates nothing a warm rebuild
@@ -369,14 +454,15 @@ impl Router {
                         (value == PositiveOutcome::Recorded).then_some((generation, incarnation))
                     }
                     // Suppressed by a negative, refused as stale, refused by
-                    // a purge lease, or refused for the field namespace: no
-                    // metric, no event.
+                    // a purge lease, refused for the field namespace, or
+                    // refused because learning was closed after the scope
+                    // was taken: no metric, no event.
                     _ => None,
                 }
             }
             ObservationDirection::SuspectAbsence => {
-                let outcome = self.observe_learned_capability_in(
-                    scope.generation,
+                let outcome = self.learned_capabilities.observe_reporting_admitted(
+                    scope.admission,
                     LearnKey {
                         state_key: learned_key,
                         feature_key_raw: obs.capability_key,
@@ -393,13 +479,32 @@ impl Router {
                     now,
                 );
                 match outcome {
-                    GenerationOutcome::Applied {
-                        value: ObserveOutcome::Acting,
+                    Ok(GenerationOutcome::Applied {
+                        value: (ObserveOutcome::Acting, _),
                         generation,
                         incarnation,
-                    } => {
+                    }) => {
                         self.metrics.incr_f3_suspect();
                         Some((generation, incarnation))
+                    }
+                    // A stored first suspicion acts on nothing, but its row is
+                    // what lets a direct restart count it toward
+                    // corroboration, so it is persisted without the WARN or
+                    // the metric. One a verified entry dropped is not, nor is
+                    // one a negative with routing authority suppressed.
+                    Ok(GenerationOutcome::Applied {
+                        value: (ObserveOutcome::Pending, true),
+                        generation,
+                        incarnation,
+                    }) => {
+                        events.push(observe_event(
+                            obs,
+                            learned_key,
+                            scope,
+                            generation,
+                            incarnation,
+                        ));
+                        None
                     }
                     _ => None,
                 }
@@ -422,18 +527,36 @@ impl Router {
             source = EvidenceSource::Live.as_str(),
             "response-evidence capability observation acted",
         );
-        events.push(CapabilityObserveEvent {
+        events.push(observe_event(
+            obs,
+            learned_key,
+            scope,
             persistence_generation,
             incarnation,
-            state_key: learned_key.to_string(),
-            capability_key: obs.capability_key.to_string(),
-            provider_kind: provider_kind.to_string(),
-            evidence_class: obs.evidence_class.to_string(),
-            direction: obs.direction,
-            signal_tier: obs.tier,
-            source: EvidenceSource::Live,
-            request_features: scope.request_features.clone(),
-        });
+        ));
+    }
+}
+
+/// The ledger ride-along for one admitted observation, stamped with the
+/// generation and incarnation its own registry mutation ran under.
+fn observe_event(
+    obs: &CapabilityObservation,
+    learned_key: &str,
+    scope: &EvidenceScope,
+    persistence_generation: u64,
+    incarnation: u64,
+) -> CapabilityObserveEvent {
+    CapabilityObserveEvent {
+        persistence_generation,
+        incarnation,
+        state_key: learned_key.to_string(),
+        capability_key: obs.capability_key.to_string(),
+        provider_kind: scope.provider_kind.to_string(),
+        evidence_class: obs.evidence_class.to_string(),
+        direction: obs.direction,
+        signal_tier: obs.tier,
+        source: EvidenceSource::Live,
+        request_features: scope.request_features.clone(),
     }
 }
 
@@ -473,7 +596,11 @@ fn detector_context(req: &ChatRequest, request_features: &[String]) -> DetectorC
     DetectorContext {
         strict_output_requested: request_features.iter().any(|k| k == STRUCTURED_OUTPUT),
         requested_schema_required_keys: schema_required_keys(req),
-        forced_web_search: has_web_search && forces_web_search(req.tool_choice.as_ref()),
+        forced_web_search: has_web_search
+            && forces_web_search(
+                req.tool_choice.as_ref(),
+                req.tools.as_deref().unwrap_or(&[]),
+            ),
         reasoning_requested: reasoning_requested(req.reasoning.as_ref()),
         cache_requested: cache_requested(req),
     }
@@ -483,8 +610,8 @@ fn detector_context(req: &ChatRequest, request_features: &[String]) -> DetectorC
 /// source is the Anthropic structured-outputs schema at
 /// `provider_extras.output_config.format.schema` (the shape the detector
 /// verifies against message-text JSON); the fallback is the first strict
-/// tool's `input_schema`. Empty when no `required` array is declared -- the
-/// detector's shape check then passes on any parseable body.
+/// tool's `input_schema`. Empty when no `required` array is declared -- a
+/// parseable body is then no evidence either way.
 fn schema_required_keys(req: &ChatRequest) -> Vec<String> {
     if let Some(keys) = req
         .provider_extras
@@ -523,35 +650,37 @@ fn top_level_required(schema: &Value) -> Option<Vec<String>> {
     )
 }
 
-/// Whether `tool_choice` forces a web-search call. A general force
-/// (Anthropic `any`, OpenAI `required`) counts because web search is among the
-/// offered tools; a specific-tool force counts only when it names web search.
-/// `auto`, `none`, and unknown directives never force. The caller has already
-/// confirmed web search is a requested feature.
-fn forces_web_search(tool_choice: Option<&Value>) -> bool {
+/// Whether `tool_choice` forces a web-search call over `tools`. A general
+/// force (Anthropic `any`, OpenAI `required`) counts only when every offered
+/// tool is web search: with any other tool on offer, calling that tool
+/// satisfies the force, so a reply without search is not evidence against
+/// it. A specific-tool force counts only when it names web search. A list of
+/// allowed tools, `auto`, `none`, and unknown directives never force.
+fn forces_web_search(tool_choice: Option<&Value>, tools: &[ToolDef]) -> bool {
     match crate::feature_keys::tool_choice_force(tool_choice) {
-        Some(ToolChoiceForce::AnyTool) => true,
+        Some(ToolChoiceForce::AnyTool) => !tools.is_empty() && tools.iter().all(is_web_search_tool),
         // A dated builtin id (`web_search_20250305`) names web search too.
         Some(ToolChoiceForce::Named(name)) => {
             crate::feature_keys::strip_date_suffix(name) == WEB_SEARCH
         }
-        None => false,
+        Some(ToolChoiceForce::Listed) | None => false,
     }
+}
+
+/// Whether `tool` is a web-search builtin, keyed the way the feature-key
+/// derivation keys it (`web_search_20250305` included).
+fn is_web_search_tool(tool: &ToolDef) -> bool {
+    matches!(tool, ToolDef::Other(v)
+        if v.get("type")
+            .and_then(Value::as_str)
+            .is_some_and(|t| crate::feature_keys::canonical_tool_key(t) == WEB_SEARCH))
 }
 
 /// Whether extended thinking / reasoning was requested. An explicit
 /// `enabled: false` disables regardless of the other fields; otherwise a
 /// budget, a non-`none` effort, or `enabled: true` requests it.
 pub(super) fn reasoning_requested(reasoning: Option<&ReasoningConfig>) -> bool {
-    let Some(reasoning) = reasoning else {
-        return false;
-    };
-    if reasoning.enabled == Some(false) {
-        return false;
-    }
-    reasoning.enabled == Some(true)
-        || reasoning.max_tokens.is_some()
-        || reasoning.effort.as_deref().is_some_and(|e| e != "none")
+    reasoning.is_some_and(ReasoningConfig::requests_reasoning)
 }
 
 /// Whether the request carries any prompt-cache breakpoint: the top-level

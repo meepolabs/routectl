@@ -113,11 +113,6 @@ Public API
                                  lane keeps its committed detail
   bedrock_lanes(paths)           the lanes whose cells.tsv rows name the
                                  `bedrock` provider
-  sorts_tools(config_path)       whether a lane config's egress renames and
-                                 sorts a non-Claude-Code client's tools
-                                 (the Anthropic login cloak); False for a
-                                 config it cannot read
-  tool_sort_lanes(paths)         the cells.tsv lanes sorts_tools holds for
   expand(paths, rows)            ordered ledger.CellSpec tuple
   SWITCH_EXCLUDED_DRIVERS        drivers never planned a switch_model case
   switch_lanes(paths, lanes)     the lanes among `lanes` whose [aliases]
@@ -137,13 +132,16 @@ Public API
                                  committed holds) + preflight
   file_sha256(path)              hex sha256 of a file's bytes, the digest
                                  run_inputs records
-  run_inputs(paths)              ledger.RunInputs: the cells.tsv and
+  run_inputs(paths, specs)       ledger.RunInputs: the cells.tsv and
                                  models.tsv digests, the case ids, the
                                  harness pins (harness_pins.read), the
                                  compiled client versions
                                  (compiled_clients.read), every models.tsv
-                                 row and every model_sources.tsv row, and
-                                 image None; raises one of INPUT_ERRORS
+                                 row and every model_sources.tsv row, the
+                                 digest of each case file and lane config
+                                 the cells `specs` name (every cell expand
+                                 plans when not given), image None and no
+                                 --only glob; raises one of INPUT_ERRORS
                                  when one of them cannot be read
 
 CLI
@@ -173,11 +171,13 @@ import lane_configs  # noqa: E402
 import nofollow  # noqa: E402
 import validate_case  # noqa: E402
 from ledger import (  # noqa: E402
+    CASE_SUFFIX,
     CONNECTION_MODES,
     DETAIL_MAX,
     DETAIL_RE,
     DRIVER_RE,
     KEY_FILE_RE,
+    LANE_CONFIG_SUFFIX,
     LANE_RE,
     TOKEN_RE,
     CellSpec,
@@ -433,41 +433,6 @@ def bedrock_lanes(paths: Paths) -> Set[str]:
         for _, raw in read_tsv(paths.cells_tsv, CELLS_COLUMNS)
         if AWS_PROFILE_PROVIDER in _split_list(raw["providers"])
     }
-
-
-ANTHROPIC_LOGIN_RE = re.compile(r"^oauth://anthropic(?:#.*)?$")
-ANTHROPIC_API_HOST = "api.anthropic.com"
-ANTHROPIC_FORMAT = "anthropic-messages"
-
-
-def _raw_flag(raw: str) -> str:
-    return raw.split("#", 1)[0].strip()
-
-
-def _cloaked_provider(table: Mapping[str, str]) -> bool:
-    """A provider presenting the Claude Code identity: routectl's own
-    Anthropic login on the first-party host, cloak not switched off."""
-    value = lambda key: lane_configs.string_value(table.get(key, "")) or ""  # noqa: E731
-    host = lane_configs.URL_HOST_RE.match(value("base_url"))
-    return (ANTHROPIC_LOGIN_RE.fullmatch(value("credential")) is not None
-            and value("format") == ANTHROPIC_FORMAT
-            and host is not None and host.group(1) == ANTHROPIC_API_HOST
-            and value("cloak_mode") != "never")
-
-
-def sorts_tools(config_path: str) -> bool:
-    try:
-        tables = lane_configs.read_config(config_path)
-    except (OSError, UnicodeDecodeError, lane_configs.ParseError):
-        return False
-    if _raw_flag(tables.get("cache", {}).get("normalize_tools", "true")) == "false":
-        return False
-    return any(_cloaked_provider(tables["providers." + name]) for name in _provider_tables(tables))
-
-
-def tool_sort_lanes(paths: Paths) -> FrozenSet[str]:
-    return frozenset(lane for lane in cell_lanes(paths.cells_tsv)
-                     if sorts_tools(os.path.join(paths.config_dir, lane + ".toml")))
 
 
 def _row_failures(paths: Paths, raw: Dict[str, str], kinds: Tuple[str, ...]) -> List[str]:
@@ -888,18 +853,28 @@ def file_sha256(path: str) -> str:
         return hashlib.sha256(handle.read()).hexdigest()
 
 
-def run_inputs(paths: Paths) -> RunInputs:
+def _file_digests(directory: str, stems: Iterable[str], suffix: str) -> Dict[str, str]:
+    return {stem + suffix: file_sha256(os.path.join(directory, stem + suffix)) for stem in sorted(set(stems))}
+
+
+def run_inputs(paths: Paths, specs: Optional[Sequence[CellSpec]] = None) -> RunInputs:
     models = tuple(ModelRow(**row) for _, row in lane_configs.read_models_tsv(paths.models_tsv))
     sources = lane_configs.read_model_sources(paths.model_sources_tsv, (m.lane for m in models))
+    harness = HarnessPins(**harness_pins.read(paths.root))
+    compiled = CompiledClients(**compiled_clients.read(paths.root))
+    used = expand(paths, load_rows(paths)) if specs is None else specs
     return RunInputs(
         cells_sha256=file_sha256(paths.cells_tsv),
         models_sha256=file_sha256(paths.models_tsv),
         cases=tuple(c.case_id for c in load_cases(paths.cases_dir)),
-        harness=HarnessPins(**harness_pins.read(paths.root)),
-        compiled_clients=CompiledClients(**compiled_clients.read(paths.root)),
+        harness=harness,
+        compiled_clients=compiled,
         models=models,
         model_sources=tuple(ModelSourceRow(*source) for source in sources.values()),
         image=None,
+        only=(),
+        case_files=_file_digests(paths.cases_dir, (s.case for s in used), CASE_SUFFIX),
+        lane_configs=_file_digests(paths.config_dir, (s.lane for s in used), LANE_CONFIG_SUFFIX),
     )
 
 
@@ -913,8 +888,8 @@ INPUT_ERRORS = (
 
 
 def build_ledger(paths: Paths, key_dir: str) -> RunLedger:
-    rows = load_rows(paths)
-    ledger = RunLedger.new(run_inputs(paths), expand(paths, rows))
+    specs = expand(paths, load_rows(paths))
+    ledger = RunLedger.new(run_inputs(paths, specs), specs)
     return preflight(apply_holds(ledger, read_holds(paths)), paths, key_dir)
 
 

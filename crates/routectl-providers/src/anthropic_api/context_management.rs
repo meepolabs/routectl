@@ -232,12 +232,14 @@ pub fn extract_tool_thinking(
                 signature,
                 ..
             } => {
-                running.push(make_thinking_detail(
-                    Uuid::new_v4().to_string(),
-                    detail_index,
-                    thinking.clone(),
-                    signature.clone(),
-                ));
+                if !thinking.is_empty() || signature.is_some() {
+                    running.push(make_thinking_detail(
+                        Uuid::new_v4().to_string(),
+                        detail_index,
+                        thinking.clone(),
+                        signature.clone().unwrap_or_default(),
+                    ));
+                }
                 detail_index += 1;
             }
             ContentBlock::RedactedThinking { data, .. } => {
@@ -318,7 +320,7 @@ fn reasoning_detail_to_thinking_block(
             }
             Some(ContentBlock::Thinking {
                 thinking: rd.payload["text"].as_str().unwrap_or("").to_string(),
-                signature: signature.to_string(),
+                signature: Some(signature.to_string()),
                 cache_control: std::option::Option::None,
                 extras: serde_json::Map::new(),
             })
@@ -467,7 +469,7 @@ fn parse_keep_policy(edit: &serde_json::Value, provider_id: &str) -> KeepPolicy 
                 _ => {
                     tracing::debug!(
                         provider = %provider_id,
-                        ?v,
+                        v = %malformed_keep_for_log(v),
                         "unknown keep policy in clear_thinking edit; defaulting to all"
                     );
                     KeepPolicy::All
@@ -481,6 +483,15 @@ fn parse_keep_policy(edit: &serde_json::Value, provider_id: &str) -> KeepPolicy 
             );
             KeepPolicy::All
         }
+    }
+}
+
+/// The client's `keep` value as its log line shows it.
+fn malformed_keep_for_log(keep: &serde_json::Value) -> String {
+    if routectl_core::redact_prompts_enabled() {
+        routectl_core::sanitize_detail_for_log(&keep.to_string())
+    } else {
+        format!("{keep:?}")
     }
 }
 

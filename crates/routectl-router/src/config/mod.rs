@@ -17,9 +17,10 @@ pub mod tuning;
 mod validate;
 
 pub use pool::PoolEntry;
-pub(crate) use pool_key::{PoolKey, PoolKeyField};
+pub(crate) use pool_key::{PoolKey, PoolKeyField, normalized_base_url};
 pub use provider_descriptor::{Auth, Format};
-pub use retired_keys::{RetiredKeysError, retired_key_message};
+pub(crate) use retired_keys::shown_key_path;
+pub use retired_keys::{QUOTED_NAME_PLACEHOLDER, RetiredKeysError, retired_key_message};
 pub(crate) use schema::DEFAULT_ANTHROPIC_VERSION;
 pub use schema::{
     AliasValue, CANARY_INTERVAL, CONFIG_PROVIDER_KINDS, CacheCapability, CacheConfig,

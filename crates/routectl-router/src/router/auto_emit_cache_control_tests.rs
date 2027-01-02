@@ -17,11 +17,22 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Captures every dispatched request; can fail the first `fail_first`
 /// attempts with a retryable 503 to drive multi-attempt idempotence.
-struct CapturingProvider {
-    id: String,
-    captured: Arc<ParkingMutex<Vec<ChatRequest>>>,
-    fail_first: usize,
-    seen: AtomicUsize,
+pub(super) struct CapturingProvider {
+    pub(super) id: String,
+    pub(super) captured: Arc<ParkingMutex<Vec<ChatRequest>>>,
+    pub(super) fail_first: usize,
+    pub(super) seen: AtomicUsize,
+}
+
+impl CapturingProvider {
+    fn admit(&self, req: ChatRequest) -> Result<()> {
+        self.captured.lock().push(req);
+        let n = self.seen.fetch_add(1, Ordering::SeqCst);
+        if n < self.fail_first {
+            return Err(Error::upstream(&self.id, 503, "transient"));
+        }
+        Ok(())
+    }
 }
 
 fn ok_response(model: String) -> ChatResponse {
@@ -66,15 +77,11 @@ impl Provider for CapturingProvider {
     }
     async fn complete(&self, req: ChatRequest) -> Result<ChatResponse> {
         let model = req.model.clone();
-        self.captured.lock().push(req);
-        let n = self.seen.fetch_add(1, Ordering::SeqCst);
-        if n < self.fail_first {
-            return Err(Error::upstream(&self.id, 503, "transient"));
-        }
+        self.admit(req)?;
         Ok(ok_response(model))
     }
     async fn stream(&self, req: ChatRequest) -> Result<BoxStream<'static, Result<ChatChunk>>> {
-        self.captured.lock().push(req);
+        self.admit(req)?;
         let s = futures::stream::once(async move {
             Ok(ChatChunk {
                 id: "c0".into(),
@@ -101,7 +108,7 @@ impl Provider for CapturingProvider {
 /// and one resolved model that dispatches to a CapturingProvider.
 /// `global_enabled` / `provider_override` exercise the kill-switches;
 /// `fail_first` drives multi-attempt idempotence.
-fn rig(
+pub(super) fn rig(
     entry: ProviderEntry,
     global_enabled: bool,
     fail_first: usize,
@@ -110,7 +117,6 @@ fn rig(
         cache: CacheConfig {
             auto_emit_top_level_breakpoint: global_enabled,
             normalize_tools: true,
-            k_gated_emission: false,
         },
         // Zero backoff keeps the multi-attempt test fast.
         retry: RetryPolicy {
@@ -136,7 +142,7 @@ fn rig(
     (router, captured)
 }
 
-fn anthropic_entry() -> ProviderEntry {
+pub(super) fn anthropic_entry() -> ProviderEntry {
     ProviderEntry::anthropic_api("literal:k")
 }
 
@@ -320,10 +326,9 @@ async fn stream_path_also_injects() {
     assert_eq!(up.cache_control, Some(CacheControl::ephemeral_5m()));
 }
 
-// -- steady-state would-trim advisory (NON-MUTATING recording) ---------
-
 /// A bulky tool_result message (`tokens` tokens at ~4 bytes/token)
 /// answering the call `tool_use_id`.
+#[cfg(feature = "bedrock")]
 fn tool_result_msg(tool_use_id: &str, tokens: usize) -> Message {
     let payload = "x".repeat(tokens * 4);
     Message {
@@ -359,9 +364,9 @@ fn text_msg(role: Role, text: &str) -> Message {
     }
 }
 
-/// A long tool-heavy request well above the steady-state trigger, with a
-/// head, several bulky old tool turns, and a small recent tail -- so the
-/// trimmer proposes a would-cut candidate.
+/// A long tool-heavy request: a head, several bulky old tool turns, and a
+/// small recent tail.
+#[cfg(feature = "bedrock")]
 fn long_tool_request() -> ChatRequest {
     let mut messages = vec![
         text_msg(Role::User, "system framing turn one"),
@@ -382,120 +387,9 @@ fn long_tool_request() -> ChatRequest {
     }
 }
 
-#[tokio::test]
-async fn would_trim_recorded_for_long_request() {
-    // A long request with a would-cut candidate records the freed-token
-    // count `d` and a finite break-even K* (anthropic-api has
-    // write-premium cache rules).
-    let (router, _captured) = rig(anthropic_entry(), true, 0);
-    let dispatched = router
-        .complete_with_options(long_tool_request(), RouterOptions::new())
-        .await;
-    dispatched.result.expect("ok");
-
-    let plan = propose_steady_state_trim(&long_tool_request(), &SteadyStateTrimParams::default())
-        .expect("trimmer proposes a cut for this request");
-    assert_eq!(
-        dispatched.meta.would_trim_tokens,
-        Some(plan.candidate.d),
-        "would_trim_tokens must equal the candidate's freed-token count",
-    );
-    assert!(
-        dispatched.meta.would_trim_break_even_k.is_some(),
-        "write-premium cache rules must yield a finite break-even K*",
-    );
-}
-
-#[tokio::test]
-async fn would_trim_records_nothing_for_short_request() {
-    // A short request has no would-cut candidate, so both advisory columns
-    // stay None (recorded as NULL).
-    let (router, _captured) = rig(anthropic_entry(), true, 0);
-    let dispatched = router
-        .complete_with_options(base_req(), RouterOptions::new())
-        .await;
-    dispatched.result.expect("ok");
-    assert_eq!(dispatched.meta.would_trim_tokens, None);
-    assert_eq!(dispatched.meta.would_trim_break_even_k, None);
-}
-
-#[tokio::test]
-async fn would_trim_auto_cacher_kind_prices_from_its_cache_rules() {
-    // An openai-compat target prices from its kind's cache rules like any
-    // other kind that has them. A kind with none records no K* (see
-    // `record_would_trim_records_no_break_even_for_a_kind_without_cache_rules`).
-    let (router, _captured) = rig(openai_entry(), true, 0);
-    let dispatched = router
-        .complete_with_options(long_tool_request(), RouterOptions::new())
-        .await;
-    dispatched.result.expect("ok");
-
-    let plan = propose_steady_state_trim(&long_tool_request(), &SteadyStateTrimParams::default())
-        .expect("trimmer proposes a cut for this request");
-    assert_eq!(
-        dispatched.meta.would_trim_tokens,
-        Some(plan.candidate.d),
-        "the openai-compat target must record the freed-token count",
-    );
-    assert!(
-        dispatched.meta.would_trim_break_even_k.is_some(),
-        "an openai-compat target prices",
-    );
-}
-
-#[tokio::test]
-async fn would_trim_recording_does_not_mutate_outbound_request() {
-    // CRITICAL non-mutation invariant: the outbound bytes are identical
-    // whether or not the recording helper fired. A long request (helper
-    // DOES fire) must dispatch byte-identical to the same request built
-    // without the recording path -- the helper never calls
-    // apply_trim_plan. Compare the captured outbound clone against a fresh
-    // copy with only the dispatch-time field changes the helper does NOT
-    // own (model id rewrite + the auto-cache marker), proving the message
-    // payloads were untouched.
-    let (router, captured) = rig(anthropic_entry(), true, 0);
-    let dispatched = router
-        .complete_with_options(long_tool_request(), RouterOptions::new())
-        .await;
-    dispatched.result.expect("ok");
-    // The helper recorded a candidate (so it definitely ran).
-    assert!(
-        dispatched.meta.would_trim_tokens.is_some(),
-        "the recording helper must have run for this long request",
-    );
-
-    let captured = captured.lock();
-    let up = captured.first().expect("one dispatch");
-    // The outbound messages are byte-identical to the un-trimmed input:
-    // the recording NEVER substituted a placeholder (no apply_trim_plan).
-    let sent_messages = serde_json::to_value(&up.messages).expect("serialize sent");
-    let original_messages =
-        serde_json::to_value(&long_tool_request().messages).expect("serialize original");
-    assert_eq!(
-        sent_messages, original_messages,
-        "would-trim recording must not change the outbound message payloads",
-    );
-}
-
-#[tokio::test]
-async fn would_trim_recorded_on_stream_path_too() {
-    // The shared helper is exercised from the streaming path as well as
-    // the non-streaming path (mirrors `stream_path_also_injects`).
-    let (router, _captured) = rig(anthropic_entry(), true, 0);
-    let dispatched = router
-        .stream_with_options(long_tool_request(), RouterOptions::new())
-        .await;
-    let _ = dispatched.result.expect("ok").collect::<Vec<_>>().await;
-    assert!(
-        dispatched.meta.would_trim_tokens.is_some(),
-        "the streaming dispatch path must also record the would-trim advisory",
-    );
-}
-
-// -- near-lossless would-trim advisory (dedup / supersession / path) ---
-
-/// An assistant `tool_use` turn with the given id and JSON input, for
-/// pairing with [`tool_result_of`] (Anthropic-shape tool linkage).
+/// An assistant `tool_use` turn with the given id and JSON input,
+/// answered by a [`tool_result_msg`] carrying the same id.
+#[cfg(feature = "bedrock")]
 fn tool_use_of(id: &str, input: serde_json::Value) -> Message {
     Message {
         refusal: None,
@@ -514,229 +408,6 @@ fn tool_use_of(id: &str, input: serde_json::Value) -> Message {
         tool_calls: None,
         extras: serde_json::Map::new(),
     }
-}
-
-/// A user `tool_result` turn linked to `tool_use_id`, carrying JSON
-/// `content`. Pairs with [`tool_use_of`] via the shared id.
-fn tool_result_of(tool_use_id: &str, content: serde_json::Value) -> Message {
-    Message {
-        refusal: None,
-        role: Role::User,
-        content: MessageContent::Parts(vec![ContentPart::Known(KnownContentPart::ToolResult {
-            tool_use_id: tool_use_id.into(),
-            content,
-            is_error: None,
-            cache_control: None,
-            extras: serde_json::Map::new(),
-        })]),
-        reasoning: None,
-        reasoning_details: vec![],
-        name: None,
-        tool_call_id: None,
-        tool_calls: None,
-        extras: serde_json::Map::new(),
-    }
-}
-
-/// A request built to exercise the near-lossless dedup + supersession
-/// heuristics together: a protected head, an oversized filler TEXT turn
-/// (clears the estimated-token trigger alone; plain text is never a
-/// near-lossless scan unit -- only `ToolResult.content` / `ToolUse.input`
-/// are -- so it cannot pollute the attribution counts), three tool
-/// call/result pairs sharing path "/a" (t1/v1, t2/v2, t3/v1), and a
-/// protected recent tail. Over path "/a" the LATEST result (t3, v1) is
-/// the supersession survivor: t2 (v2) differs from it and is elided as
-/// stale; t1 (v1) equals it and survives supersession, but is then the
-/// FIRST of an exact-duplicate pair, so dedup elides the later copy (t3)
-/// instead. Mirrors context_trim.rs's own
-/// `supersession_takes_precedence_over_dedup_and_each_unit_marked_once`.
-fn near_lossless_attribution_request() -> ChatRequest {
-    let v1 = serde_json::json!("V1".repeat(2_000));
-    let v2 = serde_json::json!("V2".repeat(2_000));
-    let mut messages = vec![
-        text_msg(Role::User, "system framing turn one"),
-        text_msg(Role::Assistant, "acknowledged"),
-        text_msg(Role::User, &"x".repeat(500_000)),
-        tool_use_of("t1", serde_json::json!({"file_path": "/a", "call": 1})),
-        tool_result_of("t1", v1.clone()),
-        tool_use_of("t2", serde_json::json!({"file_path": "/a", "call": 2})),
-        tool_result_of("t2", v2),
-        tool_use_of("t3", serde_json::json!({"file_path": "/a", "call": 3})),
-        tool_result_of("t3", v1),
-    ];
-    for i in 0..6 {
-        messages.push(text_msg(Role::User, &format!("recent turn {i}")));
-    }
-    ChatRequest {
-        model: "m".into(),
-        messages: messages.into(),
-        ..Default::default()
-    }
-}
-
-/// Variant of [`rig`] whose resolved model carries a configured
-/// `[models.X] context_window`, for exercising `would_trim_context_fraction`.
-fn rig_with_context_window(
-    entry: ProviderEntry,
-    context_window: u32,
-) -> (Router, Arc<ParkingMutex<Vec<ChatRequest>>>) {
-    let mut config = Config {
-        cache: CacheConfig {
-            auto_emit_top_level_breakpoint: true,
-            normalize_tools: true,
-            k_gated_emission: false,
-        },
-        ..Config::default()
-    };
-    config.providers.insert("p".into(), entry);
-
-    let mut router = Router::new(Arc::new(config));
-    let captured: Arc<ParkingMutex<Vec<ChatRequest>>> = Arc::new(ParkingMutex::new(Vec::new()));
-    let provider: Arc<dyn Provider> = Arc::new(CapturingProvider {
-        id: "cap".into(),
-        captured: captured.clone(),
-        fail_first: 0,
-        seen: AtomicUsize::new(0),
-    });
-    let mut models: BTreeMap<String, Arc<ResolvedModel>> = BTreeMap::new();
-    let resolved = ResolvedModel::new("m", "p", provider, "upstream-model")
-        .with_context_window(context_window);
-    models.insert("m".into(), Arc::new(resolved));
-    router.install_resolved_models(models);
-    (router, captured)
-}
-
-#[tokio::test]
-async fn would_trim_near_lossless_attribution_records_dedup_and_supersession() {
-    // A known duplicate result (t3 is a later exact copy of t1) and a
-    // known supersession (t2 differs from the survivor t3) over path
-    // "/a" must be attributed to the correct heuristic, with the path
-    // count-pair reflecting all three results resolving to a path.
-    let (router, _captured) = rig(anthropic_entry(), true, 0);
-    let dispatched = router
-        .complete_with_options(near_lossless_attribution_request(), RouterOptions::new())
-        .await;
-    dispatched.result.expect("ok");
-
-    assert!(
-        dispatched
-            .meta
-            .would_trim_dedup_tokens
-            .is_some_and(|t| t > 0),
-        "the exact-duplicate result must be attributed to dedup",
-    );
-    assert!(
-        dispatched
-            .meta
-            .would_trim_supersession_tokens
-            .is_some_and(|t| t > 0),
-        "the stale differing result must be attributed to supersession",
-    );
-    assert_eq!(
-        dispatched.meta.would_trim_path_units,
-        Some(3),
-        "all three tool_result units are path-attribution candidates",
-    );
-    assert_eq!(
-        dispatched.meta.would_trim_path_extractable,
-        Some(3),
-        "all three results resolve to path \"/a\" via their paired tool_use",
-    );
-}
-
-#[tokio::test]
-async fn near_lossless_pass_does_not_mutate_outbound_request() {
-    // CRITICAL non-mutation invariant, exercised against a request whose
-    // near-lossless pass definitely finds marks (unlike
-    // `would_trim_recording_does_not_mutate_outbound_request`, which only
-    // pins the size-baseline plan): outbound bytes must stay
-    // byte-identical to the un-elided input. The near-lossless pass is a
-    // pure read -- it never calls `apply_trim_plan`.
-    let (router, captured) = rig(anthropic_entry(), true, 0);
-    let dispatched = router
-        .complete_with_options(near_lossless_attribution_request(), RouterOptions::new())
-        .await;
-    dispatched.result.expect("ok");
-    assert!(
-        dispatched
-            .meta
-            .would_trim_dedup_tokens
-            .is_some_and(|t| t > 0)
-            || dispatched
-                .meta
-                .would_trim_supersession_tokens
-                .is_some_and(|t| t > 0),
-        "the near-lossless pass must have found marks for this request",
-    );
-
-    let captured = captured.lock();
-    let up = captured.first().expect("one dispatch");
-    let sent_messages = serde_json::to_value(&up.messages).expect("serialize sent");
-    let original_messages = serde_json::to_value(&near_lossless_attribution_request().messages)
-        .expect("serialize original");
-    assert_eq!(
-        sent_messages, original_messages,
-        "the near-lossless pass must not change the outbound message payloads",
-    );
-}
-
-#[tokio::test]
-async fn would_trim_context_fraction_is_none_without_a_configured_window() {
-    // No `[models.X] context_window`, so `context_fraction` must fail
-    // closed to `None` rather than guess.
-    let (router, _captured) = rig(anthropic_entry(), true, 0);
-    let dispatched = router
-        .complete_with_options(long_tool_request(), RouterOptions::new())
-        .await;
-    dispatched.result.expect("ok");
-    assert_eq!(dispatched.meta.would_trim_context_fraction, None);
-}
-
-#[tokio::test]
-async fn would_trim_context_fraction_uses_the_configured_window() {
-    // A configured `[models.X] context_window` turns `context_fraction`
-    // into a computed `Some(fraction)` over that window.
-    let (router, captured) = rig_with_context_window(anthropic_entry(), 1_000_000);
-    let dispatched = router
-        .complete_with_options(long_tool_request(), RouterOptions::new())
-        .await;
-    dispatched.result.expect("ok");
-    // Compute the expected fraction against the ACTUAL dispatched clone
-    // (post overlay/reduction/auto-cache mutation), since those run
-    // before the advisory records and change the serialized byte count.
-    let up = captured.lock().first().cloned().expect("one dispatch");
-    let expected_fraction = estimate_total_tokens(&up) as f64 / 1_000_000.0;
-    assert_eq!(
-        dispatched.meta.would_trim_context_fraction,
-        Some(expected_fraction),
-    );
-}
-
-#[tokio::test]
-async fn would_trim_recorder_version_stamped_when_trigger_clears() {
-    let (router, _captured) = rig(anthropic_entry(), true, 0);
-    let dispatched = router
-        .complete_with_options(long_tool_request(), RouterOptions::new())
-        .await;
-    dispatched.result.expect("ok");
-    assert_eq!(
-        dispatched.meta.would_trim_recorder_version,
-        Some(NEAR_LOSSLESS_RECORDER_VERSION),
-        "a trigger-clearing row must be stamped with the recorder version",
-    );
-}
-
-#[tokio::test]
-async fn would_trim_recorder_version_is_none_below_trigger() {
-    let (router, _captured) = rig(anthropic_entry(), true, 0);
-    let dispatched = router
-        .complete_with_options(base_req(), RouterOptions::new())
-        .await;
-    dispatched.result.expect("ok");
-    assert_eq!(
-        dispatched.meta.would_trim_recorder_version, None,
-        "a below-trigger row must not be stamped (the pass never ran)",
-    );
 }
 
 /// Two-entry fallback chain where the two targets make OPPOSITE
@@ -920,7 +591,7 @@ fn helper_emits_on_clean_capable_request() {
     let mut req = base_req();
     let p = plan(0, false, true, &req);
     let cap = Some(CacheCapability::new(true, true));
-    let out = apply_auto_cache_placement(&mut req, &p, gates(cap, false), false);
+    let out = apply_auto_cache_placement(&mut req, &p, gates(cap, false));
     assert_eq!(out.terminal, CacheInjection::Emitted);
     assert_eq!(req.cache_control, Some(CacheControl::ephemeral_5m()));
 }
@@ -929,7 +600,7 @@ fn helper_emits_on_clean_capable_request() {
 fn helper_fails_closed_on_unknown_capability() {
     let mut req = base_req();
     let p = plan(0, false, true, &req);
-    let out = apply_auto_cache_placement(&mut req, &p, gates(None, false), false);
+    let out = apply_auto_cache_placement(&mut req, &p, gates(None, false));
     assert_eq!(out.terminal, CacheInjection::SkippedNoCapability);
     assert_eq!(req.cache_control, None);
 }
@@ -993,7 +664,7 @@ fn helper_rolls_back_when_validation_fails() {
     // branch given the production no-caller gate.
     let p = plan(0, false, true, &req);
     let cap = Some(CacheCapability::new(true, true));
-    let out = apply_auto_cache_placement(&mut req, &p, gates(cap, false), false);
+    let out = apply_auto_cache_placement(&mut req, &p, gates(cap, false));
     assert_eq!(out.terminal, CacheInjection::ValidationRolledBack);
     assert_eq!(
         req.cache_control, None,
@@ -1011,7 +682,7 @@ fn helper_caller_supplied_dominates_all_per_target_skip_reasons() {
 
     // Act + Assert: capability unknown (None) -> caller_supplied, NOT
     // no_capability (the key precedence change).
-    let out = apply_auto_cache_placement(&mut req, &p, gates(None, true), false);
+    let out = apply_auto_cache_placement(&mut req, &p, gates(None, true));
     assert_eq!(out.front, CacheInjection::SkippedCallerSupplied);
     assert_eq!(out.terminal, CacheInjection::SkippedCallerSupplied);
     assert_eq!(
@@ -1022,19 +693,19 @@ fn helper_caller_supplied_dominates_all_per_target_skip_reasons() {
     // Global kill-switch off -> caller still dominates.
     let p_global_off = plan(1, false, false, &req);
     let cap = Some(CacheCapability::new(true, true));
-    let out = apply_auto_cache_placement(&mut req, &p_global_off, gates(cap, true), false);
+    let out = apply_auto_cache_placement(&mut req, &p_global_off, gates(cap, true));
     assert_eq!(out.terminal, CacheInjection::SkippedCallerSupplied);
     assert_eq!(req.cache_control, None);
 
     // Front marker off for the kind -> caller still dominates.
-    let out = apply_auto_cache_placement(&mut req, &p, gates(cap, false), false);
+    let out = apply_auto_cache_placement(&mut req, &p, gates(cap, false));
     assert_eq!(out.front, CacheInjection::SkippedCallerSupplied);
     assert_eq!(out.terminal, CacheInjection::SkippedCallerSupplied);
     assert_eq!(req.cache_control, None);
 
     // Volatile-high veto must not override caller_supplied either.
     let p_volatile = plan(1, true, true, &req);
-    let out = apply_auto_cache_placement(&mut req, &p_volatile, gates(cap, true), false);
+    let out = apply_auto_cache_placement(&mut req, &p_volatile, gates(cap, true));
     assert_eq!(out.terminal, CacheInjection::SkippedCallerSupplied);
     assert_eq!(req.cache_control, None);
 }
@@ -1082,7 +753,7 @@ fn strategy_str_maps_every_variant_to_stable_token() {
 
 /// A request whose system is a two-block `Blocks` array, so the front
 /// anchor resolves to `LastSystemBlock { block_index: 1 }`.
-fn blocks_system_req() -> ChatRequest {
+pub(super) fn blocks_system_req() -> ChatRequest {
     let mut req = base_req();
     req.system = Some(SystemContent::Blocks(vec![
         SystemBlock {
@@ -1124,7 +795,7 @@ fn tools_only_req() -> ChatRequest {
 
 /// The front marker on `req`, if any: the resolved system block's or the
 /// custom tool's `cache_control`.
-fn front_marker(req: &ChatRequest) -> Option<CacheControl> {
+pub(super) fn front_marker(req: &ChatRequest) -> Option<CacheControl> {
     if let Some(SystemContent::Blocks(blocks)) = req.system.as_ref()
         && let Some(cc) = blocks.iter().rev().find_map(|b| b.cache_control.clone())
     {
@@ -1252,7 +923,7 @@ fn front_and_terminal_roll_back_together_on_validation_failure() {
 
     let p = plan(0, false, true, &req);
     let cap = Some(CacheCapability::new(true, true));
-    let out = apply_auto_cache_placement(&mut req, &p, gates(cap, true), false);
+    let out = apply_auto_cache_placement(&mut req, &p, gates(cap, true));
 
     assert_eq!(out.front, CacheInjection::ValidationRolledBack);
     assert_eq!(out.terminal, CacheInjection::ValidationRolledBack);
@@ -1324,7 +995,7 @@ fn rollback_preserves_overlay_mutations_and_every_cache_slot() {
 
     let p = plan(0, false, true, &req);
     let cap = Some(CacheCapability::new(true, true));
-    let out = apply_auto_cache_placement(&mut req, &p, gates(cap, true), false);
+    let out = apply_auto_cache_placement(&mut req, &p, gates(cap, true));
     assert_eq!(out.front, CacheInjection::ValidationRolledBack);
     assert_eq!(out.terminal, CacheInjection::ValidationRolledBack);
 
@@ -1349,7 +1020,7 @@ fn front_missing_skips_only_the_front_marker() {
     req.system = Some(SystemContent::Text("flat system".into()));
     let p = plan(0, false, true, &req);
     let cap = Some(CacheCapability::new(true, true));
-    let out = apply_auto_cache_placement(&mut req, &p, gates(cap, true), false);
+    let out = apply_auto_cache_placement(&mut req, &p, gates(cap, true));
 
     assert_eq!(out.front, CacheInjection::SkippedNoPlacementRegion);
     assert_eq!(out.terminal, CacheInjection::Emitted);
@@ -1365,7 +1036,7 @@ fn terminal_missing_skips_only_the_terminal_marker() {
     let mut req = blocks_system_req();
     let p = plan(0, false, true, &req);
     let cap = Some(CacheCapability::new(false, true));
-    let out = apply_auto_cache_placement(&mut req, &p, gates(cap, true), false);
+    let out = apply_auto_cache_placement(&mut req, &p, gates(cap, true));
 
     assert_eq!(out.front, CacheInjection::Emitted);
     assert_eq!(out.terminal, CacheInjection::SkippedNoCapability);
@@ -1384,7 +1055,7 @@ fn both_missing_skips_both_with_their_own_reasons() {
     req.system = Some(SystemContent::Text("flat system".into()));
     let p = plan(0, false, true, &req);
     let cap = Some(CacheCapability::new(false, true));
-    let out = apply_auto_cache_placement(&mut req, &p, gates(cap, true), false);
+    let out = apply_auto_cache_placement(&mut req, &p, gates(cap, true));
 
     assert_eq!(out.front, CacheInjection::SkippedNoPlacementRegion);
     assert_eq!(out.terminal, CacheInjection::SkippedNoCapability);
@@ -1426,7 +1097,7 @@ fn no_placement_region_survives_a_validation_rollback() {
     .into();
     let p = plan(0, false, true, &req);
     let cap = Some(CacheCapability::new(true, true));
-    let out = apply_auto_cache_placement(&mut req, &p, gates(cap, true), false);
+    let out = apply_auto_cache_placement(&mut req, &p, gates(cap, true));
 
     assert_eq!(
         out.front,
@@ -1443,7 +1114,7 @@ fn front_marker_lands_on_the_last_custom_tool_when_system_is_flat() {
     let mut req = tools_only_req();
     let p = plan(0, false, true, &req);
     let cap = Some(CacheCapability::new(true, true));
-    let out = apply_auto_cache_placement(&mut req, &p, gates(cap, true), false);
+    let out = apply_auto_cache_placement(&mut req, &p, gates(cap, true));
 
     assert_eq!(out.front, CacheInjection::Emitted);
     let tools = req.tools.as_ref().expect("tools present");
@@ -1479,7 +1150,6 @@ fn placement_fails_closed_when_the_resolved_slot_no_longer_matches() {
         &mut req,
         &p,
         gates(Some(CacheCapability::new(false, true)), true),
-        false,
     );
     assert_eq!(
         out.front,
@@ -1511,7 +1181,6 @@ fn placement_skips_a_slot_that_became_wire_ineligible() {
         &mut req,
         &p,
         gates(Some(CacheCapability::new(false, true)), true),
-        false,
     );
     assert_eq!(out.front, CacheInjection::SkippedNoPlacementRegion);
     assert_eq!(front_marker(&req), None);
@@ -1581,7 +1250,7 @@ fn front_gate_off_withholds_only_the_front_marker() {
     let mut req = blocks_system_req();
     let p = plan(0, false, true, &req);
     let cap = Some(CacheCapability::new(true, true));
-    let out = apply_auto_cache_placement(&mut req, &p, gates(cap, false), false);
+    let out = apply_auto_cache_placement(&mut req, &p, gates(cap, false));
 
     assert_eq!(out.front, CacheInjection::SkippedProviderDisabled);
     assert_eq!(out.terminal, CacheInjection::Emitted);
@@ -1603,7 +1272,6 @@ fn front_marker_is_withheld_where_the_wire_cannot_carry_it() {
         &mut req,
         &p,
         gates_front_unsupported(Some(CacheCapability::new(true, true))),
-        false,
     );
 
     assert_eq!(
@@ -1632,7 +1300,7 @@ fn global_kill_switch_withholds_both_markers() {
     let mut req = blocks_system_req();
     let p = plan(0, false, false, &req);
     let cap = Some(CacheCapability::new(true, true));
-    let out = apply_auto_cache_placement(&mut req, &p, gates(cap, true), false);
+    let out = apply_auto_cache_placement(&mut req, &p, gates(cap, true));
 
     assert_eq!(out.front, CacheInjection::SkippedGlobalDisabled);
     assert_eq!(out.terminal, CacheInjection::SkippedGlobalDisabled);
@@ -1648,7 +1316,7 @@ fn injected_front_marker_is_never_at_the_messages_position() {
     for mut req in [blocks_system_req(), tools_only_req()] {
         let p = plan(0, false, true, &req);
         let cap = Some(CacheCapability::new(false, true));
-        let out = apply_auto_cache_placement(&mut req, &p, gates(cap, true), false);
+        let out = apply_auto_cache_placement(&mut req, &p, gates(cap, true));
         assert_eq!(out.front, CacheInjection::Emitted);
 
         let positions: Vec<_> = compute_frozen_floor(&req).positions().to_vec();
@@ -1713,6 +1381,51 @@ async fn front_and_terminal_retries_are_byte_identical() {
         front_marker(&captured[0]),
         Some(CacheControl::ephemeral_5m())
     );
+}
+
+/// A lane with a learned token-estimate correction is dispatched the same
+/// bytes, markers included, as one without, on complete, retry and stream.
+#[tokio::test]
+async fn a_calibrated_lane_is_dispatched_the_same_bytes() {
+    // Arrange: the first dial fails, so the completion is sent twice.
+    let session = "sess-calibrated";
+    let (fresh, fresh_sent) = rig(anthropic_entry(), true, 1);
+    let (seasoned, seasoned_sent) = rig(anthropic_entry(), true, 1);
+    let now = std::time::SystemTime::now();
+    for i in 0..9 {
+        seasoned.record_calibration_sample(
+            Some("anthropic-api"),
+            Some("upstream-model"),
+            Some(&format!("caller-{}", i % 3)),
+            10_000,
+            13_000,
+            now,
+        );
+    }
+    assert_eq!(seasoned.calibration_store.calibrated_lane_count(now), 1);
+    let mut req = blocks_system_req();
+    req.routectl_internal.inbound_session_key = Some(session.to_string());
+
+    // Act
+    for router in [&fresh, &seasoned] {
+        router.complete(req.clone()).await.expect("ok after retry");
+        let _ = router.stream(req.clone()).await.expect("stream opens");
+    }
+
+    // Assert
+    let bytes = |sent: &ParkingMutex<Vec<ChatRequest>>| -> Vec<Vec<u8>> {
+        sent.lock()
+            .iter()
+            .map(|r| serde_json::to_vec(r).expect("serialize"))
+            .collect()
+    };
+    let seasoned_bytes = bytes(&seasoned_sent);
+    assert_eq!(seasoned_bytes.len(), 3, "two completion dials, one stream");
+    assert_eq!(seasoned_bytes, bytes(&fresh_sent));
+    for up in seasoned_sent.lock().iter() {
+        assert_eq!(front_marker(up), Some(CacheControl::ephemeral_5m()));
+        assert_eq!(up.cache_control, Some(CacheControl::ephemeral_5m()));
+    }
 }
 
 #[tokio::test]
@@ -1974,7 +1687,7 @@ fn a_rolled_back_target_leaves_the_next_target_a_pristine_canonical_request() {
     // Target 1: both regions enabled -> two injections -> over the cap ->
     // the whole candidate is discarded.
     let mut attempt_one = canonical.clone();
-    let first = apply_auto_cache_placement(&mut attempt_one, &shared_plan, gates(cap, true), false);
+    let first = apply_auto_cache_placement(&mut attempt_one, &shared_plan, gates(cap, true));
 
     assert_eq!(first.front, CacheInjection::ValidationRolledBack);
     assert_eq!(first.terminal, CacheInjection::ValidationRolledBack);
@@ -1989,8 +1702,7 @@ fn a_rolled_back_target_leaves_the_next_target_a_pristine_canonical_request() {
     // attempt started from the canonical request rather than from target 1's
     // discarded candidate.
     let mut attempt_two = canonical.clone();
-    let second =
-        apply_auto_cache_placement(&mut attempt_two, &shared_plan, gates(cap, false), false);
+    let second = apply_auto_cache_placement(&mut attempt_two, &shared_plan, gates(cap, false));
 
     assert_eq!(second.front, CacheInjection::SkippedProviderDisabled);
     assert_eq!(
@@ -2025,7 +1737,7 @@ fn a_rolled_back_target_leaves_the_next_target_a_pristine_canonical_request() {
         "the fixture must offer a front slot for the control to be meaningful",
     );
     let contaminated_out =
-        apply_auto_cache_placement(&mut contaminated, &shared_plan, gates(cap, false), false);
+        apply_auto_cache_placement(&mut contaminated, &shared_plan, gates(cap, false));
     assert_eq!(
         contaminated_out.terminal,
         CacheInjection::ValidationRolledBack,

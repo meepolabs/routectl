@@ -526,3 +526,72 @@ fn default_directive_drops_aws_config_info_but_keeps_its_warn_and_routectl_info(
         "routectl INFO must pass:\n{out}"
     );
 }
+
+const INSIDE: &str = "ERROR req{peer=p}: log_sink: inside\n";
+const INSIDE_THEN_CLOSE: &str =
+    "ERROR req{peer=p}: log_sink: inside\nERROR req{peer=p}: log_sink: close\n";
+
+/// The span and its event are ERROR, so every directive but `off` enables
+/// both and a missing close line is the sink's choice, not a disabled span.
+#[test]
+fn span_close_lines_are_written_only_when_some_target_may_log_at_debug() {
+    let rows = [
+        (log_sink::DEFAULT_DIRECTIVE, INSIDE),
+        ("info", INSIDE),
+        ("warn", INSIDE),
+        ("error", INSIDE),
+        ("off", ""),
+        // An empty value enables nothing, like `off`.
+        ("", ""),
+        ("debug", INSIDE_THEN_CLOSE),
+        ("trace", INSIDE_THEN_CLOSE),
+        ("info,other_crate=warn", INSIDE),
+        ("info,other_crate=debug", INSIDE_THEN_CLOSE),
+        ("info,other_crate=trace", INSIDE_THEN_CLOSE),
+        // A target with no level means TRACE for that target.
+        ("info,other_crate", INSIDE_THEN_CLOSE),
+        ("info,[req]=info", INSIDE),
+        ("info,[req]=debug", INSIDE_THEN_CLOSE),
+        ("info,[{peer}]=info", INSIDE),
+        ("info,[{peer}]=debug", INSIDE_THEN_CLOSE),
+        // A field VALUE filter reports TRACE whatever level it names.
+        ("info,[{peer=p}]=info", INSIDE_THEN_CLOSE),
+    ];
+    for (directive, expected) in rows {
+        // Arrange
+        let filter = EnvFilter::try_new(directive).expect("directive must parse");
+
+        // Act
+        let out = filtered(filter, || {
+            let span = tracing::error_span!("req", peer = %"p");
+            let _entered = span.enter();
+            tracing::error!("inside");
+        });
+
+        // Assert
+        assert_eq!(out, expected, "directive {directive:?}");
+    }
+}
+
+#[test]
+fn a_hostile_span_path_is_escaped_with_and_without_close_lines() {
+    for (directive, expected_lines) in [("info", 1), ("debug", 2)] {
+        // Arrange
+        let value = HOSTILE;
+
+        // Act
+        let out = filtered(EnvFilter::new(directive), || {
+            let span = tracing::info_span!("request", path = %value);
+            let _entered = span.enter();
+            warn!("inside");
+        });
+
+        // Assert
+        for line in records(&out, expected_lines) {
+            assert!(
+                line.contains(&format!("request{{path={HOSTILE_ESCAPED}}}: ")),
+                "directive {directive:?}: {line:?}"
+            );
+        }
+    }
+}

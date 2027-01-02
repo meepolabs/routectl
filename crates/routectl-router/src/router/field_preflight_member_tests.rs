@@ -36,7 +36,12 @@ async fn learn_and_acknowledge(router: &Router) {
     let first = Box::pin(router.complete_with_options(caller_req(), RouterOptions::new())).await;
     assert!(first.result.is_ok(), "premise: {:?}", first.result.err());
     assert_eq!(learned_keys(&first.meta), vec![caller_key()], "premise");
-    let event = &first.meta.learned_capabilities[0];
+    acknowledge(router, &first.meta);
+}
+
+/// Acknowledge the one verdict `meta` learned as durably written.
+pub(super) fn acknowledge(router: &Router, meta: &crate::router::DispatchMeta) {
+    let event = &meta.learned_capabilities[0];
     assert!(
         router.acknowledge_durable_field_confirmation(
             &event.state_key,
@@ -246,7 +251,7 @@ fn a_persisted_field_key_resolves_to_a_closed_row_first_then_to_a_member_drop() 
     let table = FieldRepairTable::default();
     let key = |path: &str| crate::field_capability::field_capability_key(path).expect(path);
     let rewrite = super::super::TEST_REWRITE_PATH;
-    let rows: [(&str, String, Option<&str>, Option<TransformClass>); 9] = [
+    let rows: [(&str, String, Option<&str>, Option<TransformClass>); 12] = [
         (
             "part member",
             key(CALLER_PATH),
@@ -276,6 +281,24 @@ fn a_persisted_field_key_resolves_to_a_closed_row_first_then_to_a_member_drop() 
             key("zz_knob"),
             Some("zz_knob"),
             Some(TransformClass::Envelope),
+        ),
+        (
+            "Responses item member",
+            key("input.zz_note"),
+            Some("input.zz_note"),
+            Some(TransformClass::Envelope),
+        ),
+        (
+            "Responses part member",
+            key("input.content.annotations"),
+            Some("input.content.annotations"),
+            Some(TransformClass::Envelope),
+        ),
+        (
+            "below a Responses part member",
+            key("input.content.annotations.type"),
+            None,
+            None,
         ),
         (
             "closed row at a carrier position",

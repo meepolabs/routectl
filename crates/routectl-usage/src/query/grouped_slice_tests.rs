@@ -144,7 +144,8 @@ fn insert_dense(conn: &rusqlite::Connection, row: &DenseRow<'_>) {
 
 /// The rows of one lane inside slice `slice` of `[0, SLICED_TO_MS)`: a legacy-era
 /// streaming success on the slice's lower edge, a new-era success with a
-/// lifetime split, an error, a pre-dispatch hangup, a cancellation, and a last
+/// lifetime split, an error, a pre-dispatch hangup, a cancellation, a request
+/// never sent, and a last
 /// success just under the next edge. `tag` keeps request ids unique across
 /// calls.
 fn lane_rows<'a>(tag: &str, slice: i64, lane_ix: usize, lane: &'a Lane) -> Vec<DenseRow<'a>> {
@@ -197,6 +198,12 @@ fn lane_rows<'a>(tag: &str, slice: i64, lane_ix: usize, lane: &'a Lane) -> Vec<D
             latency_ms: 4,
             input_tokens: Some(9),
             ..DenseRow::new(id("cancel"), base + 7_000 + n, lane)
+        },
+        DenseRow {
+            outcome: "gate_blocked",
+            resolved_class: Some("rate-limited"),
+            latency_ms: 1,
+            ..DenseRow::new(id("held"), base + 8_000 + n, lane)
         },
         DenseRow {
             stream: 1,
@@ -267,6 +274,7 @@ fn fingerprint(row: &AggRow) -> f64 {
         client_disconnect_total,
         client_disconnect_pre_dispatch,
         cancelled_total,
+        not_sent_total,
         cache_write_tokens,
         cache_write_present,
         cache_write_lifetimes,
@@ -297,6 +305,7 @@ fn fingerprint(row: &AggRow) -> f64 {
         *client_disconnect_total,
         *client_disconnect_pre_dispatch,
         *cancelled_total,
+        *not_sent_total,
         *cache_write_tokens,
         *cache_write_present,
     ];
@@ -336,7 +345,6 @@ fn sliced_spec(group_by: GroupDim) -> QuerySpec {
         provider_filter: None,
         model_filter: None,
         bucket: None,
-        entry_accounts: Default::default(),
     }
 }
 
@@ -376,6 +384,7 @@ fn assert_every_metric_present(at: &str, m: &QueryMetrics) {
             m.client_disconnect_pre_dispatch,
         ),
         ("cancelled_total", m.cancelled_total),
+        ("not_sent_total", m.not_sent_total),
         ("fallback_served", m.fallback_served),
     ];
     for (field, value) in counts {
@@ -460,6 +469,11 @@ fn four_slices_answer_exactly_as_one_for_every_grouping_filter_and_grid() {
                 // Assert
                 assert!(one.totals.requests > 0, "{case}: the filter matched rows");
                 assert_eq!(four, one, "{case}");
+                let buckets = one.series.iter().flat_map(|s| &s.buckets);
+                let sets = one.groups.iter().map(|g| &g.metrics);
+                for m in sets.chain([&one.totals]).chain(buckets.map(|b| &b.metrics)) {
+                    assert_outcomes_add_up(&case, m);
+                }
             }
         }
     }
@@ -1040,7 +1054,7 @@ fn a_real_slice_error_wins_over_its_siblings_interrupts() {
         );
         assert_eq!(
             again.expect("a read after the failed one").totals.requests,
-            96
+            112
         );
     }
 }
@@ -1118,6 +1132,6 @@ fn a_panicking_slice_stops_an_earlier_blocked_slice_at_once() {
             "slice {panicking}: the read took {elapsed:?} to end"
         );
         assert!(!caller.is_cancelled(), "slice {panicking}");
-        assert_eq!(after.totals.requests, 96, "slice {panicking}");
+        assert_eq!(after.totals.requests, 112, "slice {panicking}");
     }
 }

@@ -6,7 +6,9 @@
 //! purge` and `provider probe`. This module builds the lane rows from the
 //! config and resolves a cell through the router's precedence seam in display
 //! mode, so every such surface reads the same tiers dispatch applies: the operator wire pin, the lane's representability,
-//! overrides, the learned registry, and the shipped beta seed.
+//! overrides, the learned registry, and the shipped beta seed. What a learned
+//! refusal of a request field does is the router's own answer, read from its
+//! routing gates ([`LearnedRefusalAnswers`]).
 //!
 //! A cell resolves once per nickname on the lane, because an override or a
 //! model `header_extras` pin can be nickname-scoped. The cell's lane-wide view
@@ -19,9 +21,10 @@ use std::time::Instant;
 use routectl_core::capability::Verdict;
 use routectl_router::{
     ACTION_MIXED, BetaSeedScope, CellContext, Config, DisplayInputs, Layer, LearnedInput,
-    LearnedLaneProjection, LearnedRegistryEntry, ModelEntry, OverrideRegistry, ProviderEntry,
-    RECHECK_BACKSTOP, Resolution, SeedCell, SeedClearMarker, StateKey, VerdictValue,
-    beta_seed_state_for_key, operator_pins_capability, resolve_display,
+    LearnedLaneProjection, LearnedRefusalAnswers, LearnedRegistryEntry, ModelEntry,
+    OverrideRegistry, ProviderEntry, RECHECK_BACKSTOP, RefusalAnswer, RefusalEffect, Resolution,
+    Routing, SeedCell, SeedClearMarker, StateKey, VerdictValue, Wire, beta_seed_state_for_key,
+    dispatch_carries_out, learned_ceiling_is_usable, operator_pins_capability, resolve_display,
 };
 
 /// One configured model that dispatches to a lane.
@@ -115,11 +118,13 @@ fn provider_kind_for(config: &Config, provider: &str) -> &'static str {
 
 /// The learned registry snapshot a cell reads: the entries, the pinned
 /// monotonic and epoch-ms clock anchors they were read against (`None` when
-/// nothing is resident), and the seed-clear markers the registry holds.
+/// nothing is resident), what the resident refusals do to later requests,
+/// and the seed-clear markers the registry holds.
 #[derive(Clone, Copy)]
 pub struct LearnedSnapshot<'a> {
     pub entries: &'a [LearnedRegistryEntry],
     pub now: Option<(Instant, i64)>,
+    pub refusal_answers: &'a LearnedRefusalAnswers,
     pub seed_clears: &'a [SeedClearMarker],
 }
 
@@ -136,6 +141,10 @@ pub struct CellSources<'a> {
 pub struct NicknameCell {
     pub nickname: Option<String>,
     pub resolution: Resolution,
+    /// Whether a learned refusal or an operator override restricts the
+    /// capability for this nickname: dispatch drops the target or tries it later,
+    /// or leaves the capability out or changes it before sending.
+    pub is_restricted: bool,
 }
 
 /// A resolved `(lane, capability)` cell: the resident learned entry, when
@@ -152,6 +161,9 @@ pub struct Shown {
     pub verdict: &'static str,
     pub supported: Option<bool>,
     pub source: Option<&'static str>,
+    /// The learned signal's evidence strength; `None` unless the learned
+    /// layer is shown.
+    pub evidence: Option<&'static str>,
 }
 
 impl Shown {
@@ -160,6 +172,7 @@ impl Shown {
             verdict: resolution.display_verdict(),
             supported: resolution.display_supported(),
             source: resolution.display_source(),
+            evidence: resolution.display_evidence(),
         }
     }
 }
@@ -191,6 +204,20 @@ impl LaneCell<'_> {
         self.agreed(Resolution::overridden)
             .flatten()
             .map(Layer::as_str)
+    }
+
+    /// What the learned refusal behind the cell does to a request, or that it
+    /// is due for a re-test; `None` when none acts or is due, when the router
+    /// confirms no effect, while a request holds the re-test, or when the
+    /// nicknames disagree.
+    pub fn refusal_effect(&self) -> Option<RefusalEffect> {
+        self.agreed(Resolution::refusal_effect).flatten()
+    }
+
+    /// Whether a learned refusal or an operator override restricts the
+    /// capability for at least one nickname, the others' agreement aside.
+    pub fn is_restricted(&self) -> bool {
+        self.resolved.iter().any(|r| r.is_restricted)
     }
 
     /// Whether every nickname agrees on the shown signal and the action. The
@@ -227,24 +254,62 @@ pub fn resolve_cell<'a>(
         learned: entry
             .zip(sources.learned.now)
             .and_then(|(entry, (now, _))| LearnedInput::from_entry(entry, now)),
+        refusal_answer: sources.learned.refusal_answers.get(&meta.lane, capability),
         seed: seed_cell(meta, capability, sources),
         ctx: cell_context(meta, capability, sources.config),
     };
+    let cell = |nickname, resolution: Resolution| NicknameCell {
+        nickname,
+        is_restricted: restricts(sources.config, &meta.lane, capability, &resolution),
+        resolution,
+    };
     let resolved = if meta.models.is_empty() {
-        vec![NicknameCell {
-            nickname: None,
-            resolution: resolve_unmapped(meta, capability, sources, lane),
-        }]
+        vec![cell(
+            None,
+            resolve_unmapped(meta, capability, sources, lane),
+        )]
     } else {
         meta.models
             .iter()
-            .map(|model| NicknameCell {
-                nickname: Some(model.nickname.to_string()),
-                resolution: resolve_nickname(meta, model, capability, sources, lane),
+            .map(|model| {
+                cell(
+                    Some(model.nickname.to_string()),
+                    resolve_nickname(meta, model, capability, sources, lane),
+                )
             })
             .collect()
     };
     LaneCell { entry, resolved }
+}
+
+/// Whether a learned refusal or an operator override keeps a request from
+/// getting `capability` on `lane` as asked, before anything is sent: the target
+/// is dropped or moved back, or the capability is left out or changed, and
+/// dispatch does so on this lane. A repair that waits for a rejection restricts
+/// nothing, and neither does a capability the lane is never sent or a legacy key
+/// that names no lane. What the shipped seed withholds, or the lane's format
+/// cannot carry, is no restriction.
+///
+/// The tier that acts decides, not the one shown: the seed can act under a
+/// learned signal that has no force.
+fn restricts(config: &Config, lane: &str, capability: &str, resolution: &Resolution) -> bool {
+    let acts = match (resolution.routing(), resolution.wire()) {
+        (
+            Routing::Drop | Routing::Tail,
+            Wire::Send | Wire::Withhold | Wire::Strip | Wire::Adjust,
+        )
+        | (Routing::Keep, Wire::Withhold | Wire::Strip | Wire::Adjust) => true,
+        (Routing::Keep, Wire::Send) => false,
+    };
+    acts && match resolution.layer() {
+        Some(Layer::Learned) => match resolution.refusal_effect() {
+            Some(RefusalEffect::Edited(_) | RefusalEffect::MayMove) => true,
+            Some(RefusalEffect::Due) | None => false,
+        },
+        Some(Layer::Override) => StateKey::parse(lane)
+            .is_some_and(|lane| dispatch_carries_out(config, &lane, capability, resolution)),
+        Some(Layer::Pin | Layer::Representability | Layer::Seed) | None => false,
+    }
 }
 
 /// One `(lane, capability)` cell's lane-wide view, owned, with the resident
@@ -255,6 +320,11 @@ pub struct ResolvedCell {
     pub shown: Option<Shown>,
     /// The action every nickname resolves, or `mixed` when any two differ.
     pub action: &'static str,
+    /// What the learned refusal behind the cell does to a request; see
+    /// [`LaneCell::refusal_effect`].
+    pub refusal_effect: Option<RefusalEffect>,
+    /// See [`LaneCell::is_restricted`].
+    pub is_restricted: bool,
     pub layer: Option<&'static str>,
     pub entry: Option<LearnedRegistryEntry>,
 }
@@ -285,6 +355,8 @@ pub fn resolve_lanes(
                         capability: capability.clone(),
                         shown: cell.shown(),
                         action: cell.action().unwrap_or(ACTION_MIXED),
+                        refusal_effect: cell.refusal_effect(),
+                        is_restricted: cell.is_restricted(),
                         layer: cell.layer(),
                         entry: cell.entry.cloned(),
                     }
@@ -338,10 +410,34 @@ pub fn encoded_value(entry: &LearnedRegistryEntry) -> Option<String> {
     entry.value.as_ref().map(VerdictValue::encode)
 }
 
+/// A learned output ceiling, decoded from the entry's value, with whether it
+/// passes the router's own usable floor, independent of the cell's action: a
+/// value below the floor never reads as a working limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LearnedCeiling {
+    pub tokens: u32,
+    pub usable: bool,
+}
+
+impl LearnedCeiling {
+    /// The ceiling `entry`'s verdict applies; `None` with no entry or for a
+    /// verdict that writes no ceiling (a drop, a shape, a catalog key).
+    pub fn of(entry: Option<&LearnedRegistryEntry>) -> Option<Self> {
+        match entry?.value {
+            Some(VerdictValue::Ceiling(tokens)) => Some(Self {
+                tokens,
+                usable: learned_ceiling_is_usable(tokens),
+            }),
+            _ => None,
+        }
+    }
+}
+
 /// The lane-wide tier inputs every nickname on the lane shares.
 #[derive(Clone, Copy)]
 struct LaneInputs {
     learned: Option<LearnedInput>,
+    refusal_answer: Option<RefusalAnswer>,
     seed: Option<SeedCell>,
     ctx: CellContext,
 }
@@ -368,6 +464,7 @@ fn resolve_nickname(
             meta.provider_kind,
         ),
         learned: lane.learned,
+        refusal_answer: lane.refusal_answer,
         seed: lane.seed,
         ctx: lane.ctx,
     })
@@ -390,6 +487,7 @@ fn resolve_unmapped(
                 .resolve(provider, "", capability, meta.provider_kind)
         }),
         learned: lane.learned,
+        refusal_answer: lane.refusal_answer,
         seed: lane.seed,
         ctx: lane.ctx,
     })

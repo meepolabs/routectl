@@ -21,20 +21,22 @@ pub(super) type Answer = fn(&ChatRequest) -> Result<()>;
 
 /// A provider that, like a real egress, deposits the body it sent into the
 /// attempt's tap (unless it has no `shape`), then answers as told. Counts the
-/// upstream calls it took and keeps the messages each one carried.
+/// upstream calls it took and keeps the messages each one carried and every
+/// body it deposited.
 pub(super) struct ScriptedProvider {
     shape: Option<Shape>,
     answer: Answer,
-    /// An edit the provider declares on every deposit, as an egress
-    /// declaring its own body change would.
-    declares: Option<DeclaredEdit>,
+    /// The edits the provider declares on every deposit, as an egress
+    /// declaring its own body changes would.
+    declares: Vec<DeclaredEdit>,
     pub(super) calls: AtomicUsize,
     pub(super) messages: Mutex<Vec<Value>>,
+    pub(super) sent: Mutex<Vec<Value>>,
 }
 
 impl ScriptedProvider {
     pub(super) fn new(shape: Option<Shape>, answer: Answer) -> Arc<Self> {
-        Arc::new(Self::build(shape, answer, None))
+        Arc::new(Self::build(shape, answer, Vec::new()))
     }
 
     pub(super) fn boxed(shape: Shape, answer: Answer) -> Arc<dyn Provider> {
@@ -42,16 +44,25 @@ impl ScriptedProvider {
     }
 
     pub(super) fn declaring(shape: Shape, answer: Answer, edit: DeclaredEdit) -> Arc<Self> {
-        Arc::new(Self::build(Some(shape), answer, Some(edit)))
+        Self::declaring_all(shape, answer, vec![edit])
     }
 
-    fn build(shape: Option<Shape>, answer: Answer, declares: Option<DeclaredEdit>) -> Self {
+    pub(super) fn declaring_all(
+        shape: Shape,
+        answer: Answer,
+        edits: Vec<DeclaredEdit>,
+    ) -> Arc<Self> {
+        Arc::new(Self::build(Some(shape), answer, edits))
+    }
+
+    fn build(shape: Option<Shape>, answer: Answer, declares: Vec<DeclaredEdit>) -> Self {
         Self {
             shape,
             answer,
             declares,
             calls: AtomicUsize::new(0),
             messages: Mutex::new(Vec::new()),
+            sent: Mutex::new(Vec::new()),
         }
     }
 
@@ -72,7 +83,8 @@ impl ScriptedProvider {
             let client: Value = serde_json::from_slice(&ingress.bytes).expect("ingress json");
             let sent = shape(req, client);
             tap.deposit(serde_json::to_vec(&sent).expect("serialize").into());
-            if let Some(edit) = self.declares.as_ref() {
+            self.sent.lock().push(sent);
+            for edit in &self.declares {
                 tap.declare(edit.clone());
             }
         }

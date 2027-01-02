@@ -139,10 +139,10 @@ fn assert_percentiles_fit(body: &str, data: &QueryResult) {
         );
     };
     check("totals", &data.totals);
-    if data.totals.requests > 0 {
+    if data.totals.requests > data.totals.not_sent_total {
         assert!(
             data.totals.latency_p50_ms.is_some(),
-            "{body}: a read with requests carries a latency p50"
+            "{body}: a read with sent requests carries a latency p50"
         );
     }
     for group in &data.groups {

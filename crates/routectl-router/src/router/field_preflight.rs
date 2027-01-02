@@ -31,10 +31,11 @@
 //! the same budget or the same guard: pre-flight spends no repair-budget
 //! draw and claims no single-flight slot, because it acts on a verdict that
 //! is already resident and settled, not one this attempt is establishing.
-//! A row this plan rewrote or restored as its canary is withheld from the
-//! reactive arm ([`FieldPreflightPlan::handled_keys`]); when pre-flight stands
-//! down for an acting verdict, the reactive arm repairs the rejected attempt
-//! guardless and settles nothing.
+//! The row this plan restored as its canary is withheld from the reactive arm
+//! ([`FieldPreflightPlan::handled_rows`]). A row it rewrote, or stood down for
+//! while the verdict acts, the reactive arm admits without a guard: a success
+//! of the request clears nothing, and a refusal naming another value than the
+//! verdict's repairs the attempt and replaces that value.
 //!
 //! Every refusal the reactive admission applies for ATTRIBUTION reasons is
 //! mirrored here, and for the same reason rather than by analogy: a target
@@ -42,11 +43,22 @@
 //! resident verdict this stage must not act on either. That covers the
 //! operator `force_supported` mask, the local-hop suppression, a provider kind
 //! outside the admitted set (`anthropic-api`, `bedrock`, `openai-compat`,
-//! `openai-responses`; an `openai-compat` lane carries every row but the
-//! ranked effort rows, an `openai-responses` lane the ranked effort rows
-//! alone), and any lane with no classifiable egress base URL. A Bedrock Mantle
-//! sub-lane classifies through its region-derived endpoint and reads its own
-//! lane view, which carries only rows grounded on that sub-lane.
+//! `openai-responses`; an `openai-compat` lane carries every row but those of
+//! the effort levels, an `openai-responses` lane the effort rows and the output
+//! limit; an effort of "none" has a row on both), and any lane with no
+//! classifiable egress base URL. A Bedrock Mantle sub-lane classifies through
+//! its region-derived endpoint and reads its own lane view, which carries only
+//! rows grounded on that sub-lane and, on the OpenAI formats, the row of "none".
+//!
+//! # What the chain order takes from this module
+//!
+//! A target whose field refusals this planner will all repair keeps its place
+//! in the chain ([`super::feature_filter`]). That question is asked through
+//! [`Router::preview_field_preflight`], which shares the lane read, the row walk
+//! and every gate with the planner and has none of its side effects, so the
+//! order and the request sent rest on one rule. A surface with no request in
+//! hand asks [`super::field_answer`], which shares the parts of those gates that
+//! need none.
 //!
 //! # Fail-open discipline
 //!
@@ -99,12 +111,15 @@ use crate::field_verdict::{FieldVerdictKey, PreflightAuthorization};
 use crate::field_verdict_value::VerdictValue;
 
 use super::class_observe::DispatchSurface;
+use super::config_value::{self, ConfigSetting};
 use super::edit_declare::{declare_field_edit, fidelity_dialect};
 use super::field_repair::{
-    AttributableLane, FieldRepairRow, FieldRepairTable, FieldSurface, FieldTransform,
-    TransformClass, field_repair_admits_kind, is_ranked, present_rows, ranked_pick,
+    AttributableLane, ClassRefusal, FIELD_ACTION_DROP_REPAIR, FIELD_ACTION_LOSSY_DROP_REPAIR,
+    FieldRepairRow, FieldRepairTable, FieldSurface, FieldTransform, LEFT_OUT, TransformClass,
+    field_repair_admits_kind, is_config_alone, is_ranked, learned_ceiling_is_usable, present_rows,
+    ranked_pick,
 };
-use super::rejection_parser::{NamedRejection, RejectionKind};
+use super::rejection_parser::{NamedRejection, RejectionKind, RejectionValue};
 use super::repair_budget::RepairBudget;
 use super::{
     CapabilityClearedEvent, CapabilityLearnEvent, DispatchTarget, FieldPreflight,
@@ -216,7 +231,7 @@ pub(super) const FIELD_PREFLIGHT_VALUE_ALREADY_SENT: &str = "value_already_sent"
 
 /// Reason token: the verdict is authorized and stores a token ceiling, but the
 /// request's limit is already at or below it, or the stored ceiling is below
-/// the lowest one a clamp writes. A stored ceiling only ever lowers a limit, so
+/// the lowest one pre-flight applies. A stored ceiling only ever lowers a limit, so
 /// there is nothing to clamp.
 pub(super) const FIELD_PREFLIGHT_WITHIN_CEILING: &str = "within_ceiling";
 
@@ -230,6 +245,10 @@ pub(super) const FIELD_PREFLIGHT_CANARY_RESTORED: &str = "canary_restored";
 /// from the per-target request before first dispatch.
 pub(super) const FIELD_PREFLIGHT_ACTION_DROP: &str = "field_preflight_drop";
 
+/// Action token: the pre-flight planner dropped the mapped envelope field, and
+/// with it a choice of the client's the body states nowhere else.
+pub(super) const FIELD_PREFLIGHT_ACTION_LOSSY_DROP: &str = "field_preflight_lossy_drop";
+
 /// Action token: the pre-flight planner rewrote the mapped envelope field to
 /// the verdict's stored value before first dispatch.
 pub(super) const FIELD_PREFLIGHT_ACTION_REWRITE: &str = "field_preflight_rewrite";
@@ -240,7 +259,7 @@ pub(super) const FIELD_PREFLIGHT_ACTION_CEILING: &str = "field_preflight_ceiling
 
 /// The edit an authorized verdict makes to its row's surface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PreflightEdit {
+pub(super) enum PreflightEdit {
     Drop,
     /// Rewrite to this member of the row's closed accepted set.
     Rewrite(&'static str),
@@ -300,6 +319,18 @@ pub(super) struct FieldPreflightPlan<'a> {
     /// The wire dialect the attempt shares with its client, for declaring a
     /// canary's repaired retry; `None` on a translation lane.
     wire: Option<IngressDialect>,
+    /// Whether the client's own top-level field asks for one tool call.
+    pub(super) asked_one_call: bool,
+}
+
+/// A row pre-flight handled before dispatch, by its verdict's identity.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum PreflightedRow {
+    /// Dropped or rewritten from its acting verdict. A refusal of what went
+    /// out may still repair it.
+    Changed(FieldVerdictKey),
+    /// Restored as this request's canary, which alone repairs and settles it.
+    Retested(FieldVerdictKey),
 }
 
 /// The canary claim plus the identity and generation its settlement must carry.
@@ -320,8 +351,9 @@ pub(super) struct CanaryPlan<'a> {
     surface: FieldSurface,
     /// The generation the ELIGIBILITY decision was validated under, carried so
     /// a settlement presents the same token rather than re-reading one a
-    /// boundary may have moved in the meantime.
-    generation: u64,
+    /// boundary may have moved in the meantime, with the learning lifetime the
+    /// canary was claimed in.
+    admission: crate::learned_capability::LearningAdmission,
     /// The tier of the verdict under test, from the same authorization read. A
     /// confirmation re-observes at this tier: the canary's own rejection says
     /// nothing about how the verdict was first attributed, so it must neither
@@ -345,7 +377,7 @@ impl std::fmt::Debug for CanaryPlan<'_> {
         // upstream text.
         f.debug_struct("CanaryPlan")
             .field("capability_key", &self.key.capability_key())
-            .field("generation", &self.generation)
+            .field("generation", &self.admission.generation())
             .finish_non_exhaustive()
     }
 }
@@ -372,15 +404,17 @@ impl<'a> FieldPreflightPlan<'a> {
         self.canary
     }
 
-    /// Every identity this plan handled before dispatch: each row it rewrote
-    /// and the row it restored as its canary. The reactive arm leaves these
-    /// alone, so a verdict pre-flight already acted on is never also repaired
-    /// after a rejection, and a canary's rejection reaches its own retry.
-    pub(super) fn handled_keys(&self) -> impl Iterator<Item = &FieldVerdictKey> {
+    /// Every row this plan handled before dispatch, for the reactive arm's
+    /// admission.
+    pub(super) fn handled_rows(&self) -> impl Iterator<Item = PreflightedRow> {
         self.accounting
             .iter()
-            .map(ModifiedRequestGuard::key)
-            .chain(self.canary.as_ref().map(|canary| &canary.key))
+            .map(|guard| PreflightedRow::Changed(guard.key().clone()))
+            .chain(
+                self.canary
+                    .as_ref()
+                    .map(|canary| PreflightedRow::Retested(canary.key.clone())),
+            )
     }
 
     /// The closed-table surface a canary restored, so the arm's repaired retry
@@ -423,12 +457,17 @@ impl CanaryPlan<'_> {
         registry.record_canary_confirmation(
             &self.key,
             claim,
-            self.generation,
+            self.admission,
             self.tier,
             upstream_status,
             request_features,
             now,
         )
+    }
+
+    /// Whether `sent` still carries the field this canary restored.
+    pub(super) fn is_carried_by(&self, sent: &ChatRequest) -> bool {
+        self.surface.present_in(sent)
     }
 
     /// Settle as INCONCLUSIVE: the answer proves nothing about the verdict, so
@@ -453,7 +492,7 @@ impl CanaryPlan<'_> {
         registry: &crate::field_verdict::FieldVerdictRegistry,
     ) -> Option<CapabilityClearedEvent> {
         let claim = self.claim.take()?;
-        registry.record_canary_disproof(&self.key, claim, self.generation)
+        registry.record_canary_disproof(&self.key, claim, self.admission)
     }
 }
 
@@ -461,7 +500,8 @@ impl Router {
     /// Plan the per-target request for `target`, starting from
     /// `original_req` -- the canonical request as the client sent it,
     /// upstream of any per-attempt overlay or strip this walk has already
-    /// applied for a PRIOR target in the same chain.
+    /// applied for a PRIOR target in the same chain. `client` is the request with
+    /// no overlay at all, for telling the client's settings from the config's.
     ///
     /// Returns a fresh clone, one immutable decision record PER CONSIDERED
     /// closed-table row, and the plan whose settlement the caller owes (see
@@ -499,28 +539,27 @@ impl Router {
     pub(super) fn plan_field_preflight<'a>(
         &'a self,
         original_req: &ChatRequest,
+        client: &ChatRequest,
         target: &DispatchTarget,
         surface: DispatchSurface,
     ) -> (ChatRequest, Vec<FieldPreflight>, FieldPreflightPlan<'a>) {
-        // THE shared attributability read, once per target, so no stage of
-        // this walk can refuse a target the reactive arm would act on, or act
-        // on one it would refuse.
-        let lane = crate::router::field_repair::attributable_field_lane(
-            &self.config,
-            &target.provider_name,
-            target.use_forwarded_credential,
-        );
-        if let Some(reason) = self.preflight_lane_disagreement(target, lane.as_ref()) {
-            return (
-                original_req.clone(),
-                vec![unchanged_record(target, None, None, reason)],
-                FieldPreflightPlan::default(),
-            );
-        }
-        let table = self.preflight_view(target, lane.as_ref());
-        let mut rows = present_rows(table, original_req).peekable();
+        let mut plan = FieldPreflightPlan {
+            wire: fidelity_dialect(target, original_req),
+            asked_one_call: config_value::asks_one_call(client),
+            ..FieldPreflightPlan::default()
+        };
+        let PreflightLane { lane, table } = match self.preflight_lane(target) {
+            Ok(view) => view,
+            Err(reason) => {
+                return (
+                    original_req.clone(),
+                    vec![unchanged_record(target, None, None, reason)],
+                    plan,
+                );
+            }
+        };
         let members = self.acting_member_verdicts(original_req, target, lane.as_ref());
-        if rows.peek().is_none() && members.is_empty() {
+        if present_rows(table, original_req).next().is_none() && members.is_empty() {
             return (
                 original_req.clone(),
                 vec![unchanged_record(
@@ -529,7 +568,7 @@ impl Router {
                     None,
                     FIELD_PREFLIGHT_NO_GROUNDED_FIELD,
                 )],
-                FieldPreflightPlan::default(),
+                plan,
             );
         }
         // Accumulates the adopted rewrites. Starts as a clone of the ORIGINAL,
@@ -538,46 +577,82 @@ impl Router {
         // adopted rather than reverting it.
         let mut planned = original_req.clone();
         let mut records = Vec::new();
-        let mut plan = FieldPreflightPlan {
-            wire: fidelity_dialect(target, original_req),
-            ..FieldPreflightPlan::default()
-        };
-        for row in rows {
+        walk_rows(original_req, &mut planned, table, |planned, row, sent| {
             // The canary slot is offered to a row only while it is still free:
             // the arm settles one plan, so a second claim could never be
             // reported. A row denied the slot still ticks its own cadence and
             // stays due, which is what stops a consistently-later row from
             // being starved of re-verification.
             let can_claim_canary = plan.canary.is_none();
-            let sent = ranked_level_bit(&row);
             let decided = self.plan_one_row(
-                &mut planned,
-                (target, lane.as_ref()),
+                planned,
+                (target, lane.as_ref(), client),
                 row,
                 surface,
                 can_claim_canary,
                 sent,
             );
-            let chains = decided.record.acted && is_ranked(&row);
+            let acted = decided.record.acted;
             plan.absorb(&mut records, decided);
-            if chains {
-                let hops = self.follow_effort_chain(
-                    &mut planned,
-                    (target, lane.as_ref()),
-                    table,
-                    surface,
-                    sent,
-                );
-                for hop in hops {
-                    plan.absorb(&mut records, hop);
-                }
-            }
-        }
+            acted
+        });
         for member in members {
-            let decided = self.plan_one_member(&mut planned, target, member);
+            let decided = self.plan_one_member(&mut planned, client, target, member);
             plan.absorb(&mut records, decided);
         }
         (planned, records, plan)
+    }
+
+    /// `attempt_req` as [`Self::plan_field_preflight`] would send it to
+    /// `target`, for a caller that only asks: no cadence advances, no canary
+    /// or re-probe is claimed, no exposure opens and nothing is counted.
+    ///
+    /// Same lane read, same walk and same gates as the planner. A row whose
+    /// canary is due is repaired here, though the planner restores it on the
+    /// request that claims the canary.
+    pub(super) fn preview_field_preflight(
+        &self,
+        attempt_req: &ChatRequest,
+        target: &DispatchTarget,
+    ) -> ChatRequest {
+        let mut planned = attempt_req.clone();
+        let Ok(PreflightLane { lane, table }) = self.preflight_lane(target) else {
+            return planned;
+        };
+        walk_rows(attempt_req, &mut planned, table, |planned, row, sent| {
+            let adopted = self
+                .decide_row(planned, (target, lane.as_ref()), row, sent)
+                .ok()
+                .and_then(|decision| apply_transform(planned, row.surface, decision.edit));
+            let acted = adopted.is_some();
+            if let Some(adopted) = adopted {
+                *planned = adopted;
+            }
+            acted
+        });
+        for member in self.acting_member_verdicts(attempt_req, target, lane.as_ref()) {
+            if let Ok(decision) = self.decide_member(&planned, target, &member) {
+                planned = decision.adopted;
+            }
+        }
+        planned
+    }
+
+    /// THE shared attributability read of `target`, once per walk, so no stage
+    /// can refuse a target the reactive arm would act on, or act on one it
+    /// would refuse, with the rows considered there. `Err` is the refusal the
+    /// target reports whole.
+    fn preflight_lane(&self, target: &DispatchTarget) -> Result<PreflightLane<'_>, &'static str> {
+        let lane = crate::router::field_repair::attributable_field_lane(
+            &self.config,
+            &target.provider_name,
+            target.use_forwarded_credential,
+        );
+        if let Some(reason) = self.preflight_lane_disagreement(target, lane.as_ref()) {
+            return Err(reason);
+        }
+        let table = self.preflight_view(target, lane.as_ref());
+        Ok(PreflightLane { lane, table })
     }
 
     /// Decide `row` for `target` and, when every gate clears, adopt its
@@ -591,14 +666,16 @@ impl Router {
     /// `can_claim_canary` is whether the request's sole settlement slot is still
     /// free. A row denied it still ticks its own cadence and stays DUE, so being
     /// second in the closed table delays a re-verification by one request rather
-    /// than starving it.
+    /// than starving it. So does a row whose value tests no refusal
+    /// ([`FieldSurface::retests_refusal`]): it is repaired and the trip waits for
+    /// a request that does.
     ///
     /// The target's lane is the one [`Self::plan_field_preflight`] read for
     /// the whole walk, already checked to agree with the target.
     fn plan_one_row<'a>(
         &'a self,
         planned: &mut ChatRequest,
-        (target, lane): PreflightTarget<'_>,
+        (target, lane, client): (&DispatchTarget, Option<&AttributableLane<'_>>, &ChatRequest),
         row: FieldRepairRow,
         surface: DispatchSurface,
         can_claim_canary: bool,
@@ -609,42 +686,25 @@ impl Router {
             canary: None,
             accounting: None,
         };
-        let Some(provider_kind) = self.preflight_lane_admits(target) else {
-            return refuse(FIELD_PREFLIGHT_UNSUPPORTED_LANE);
-        };
-        let key = match preflight_identity(target, lane, row.path, provider_kind) {
-            Ok(key) => key,
+        let RowEdit {
+            key,
+            edit,
+            authorization,
+            generation,
+        } = match self.decide_row(planned, (target, lane), row, sent) {
+            Ok(decision) => decision,
             Err(reason) => return refuse(reason),
         };
-        let gates = GateInputs {
-            target,
-            key: &key,
-            provider_kind,
-            class: row.class,
-            generation: self.registry_generation(),
-            now: Instant::now(),
-        };
-        let generation = gates.generation;
-        let authorization = match self.preflight_authorization_for(gates) {
-            Ok(authorization) => authorization,
-            Err(reason) => return refuse(reason),
-        };
-        // Before the canary claim: a row this planner cannot apply has no
-        // pre-flight action for a canary to withhold, so restoring it would
-        // re-verify nothing.
-        let edit = match self.preflight_edit(planned, row, &key, authorization, sent) {
-            Ok(edit) => edit,
-            Err(reason) => return refuse(reason),
-        };
-        // Only a DROP is canaried. The canary's repaired retry can only drop
+        // Only a DROP row is canaried. The canary's repaired retry can only drop
         // the restored field, and a rewrite or ceiling verdict's canary is
         // always answered with a refused value, so it could never confirm and
         // would drop a field the client set; those verdicts re-verify through
-        // decay.
+        // decay. So does an effort of "none" left out, whose row stores a value:
+        // a confirmation records none.
         // A verdict the free count re-check owns is never canaried either: an
         // unrepaired success would clear it, and its only recovery is that
         // re-check, so the repair simply keeps applying.
-        let key = if edit == PreflightEdit::Drop
+        let key = if row.transform == FieldTransform::Drop
             && !super::field_repair::negative_recovers_only_by_recheck(
                 self.field_repair_table(),
                 key.registry_key(),
@@ -655,7 +715,7 @@ impl Router {
                 key,
                 row,
                 surface,
-                can_claim_canary,
+                can_claim_canary && row.surface.retests_refusal(planned),
                 authorization,
                 generation,
             );
@@ -672,10 +732,45 @@ impl Router {
         } else {
             key
         };
-        match self.adopt_row(planned, target, row, edit, &key, authorization) {
+        match self.adopt_row(planned, (target, client), row, edit, &key, authorization) {
             Ok(decision) => decision,
             Err(reason) => refuse(reason),
         }
+    }
+
+    /// Every gate one row must clear, and the edit it then makes to `planned`.
+    /// Reads only. `Err(reason)` is the refusal the row reports.
+    ///
+    /// The edit is decided here, ahead of any canary claim: a row this planner
+    /// cannot apply has no pre-flight action for a canary to withhold, so
+    /// restoring it would re-verify nothing.
+    fn decide_row(
+        &self,
+        planned: &ChatRequest,
+        (target, lane): PreflightTarget<'_>,
+        row: FieldRepairRow,
+        sent: u8,
+    ) -> Result<RowEdit, &'static str> {
+        let provider_kind = self
+            .preflight_lane_admits(target)
+            .ok_or(FIELD_PREFLIGHT_UNSUPPORTED_LANE)?;
+        let key = preflight_identity(target, lane, row.path, provider_kind)?;
+        let generation = self.registry_generation();
+        let authorization = self.preflight_authorization_for(GateInputs {
+            target,
+            key: &key,
+            provider_kind,
+            class: row.class,
+            generation,
+            now: Instant::now(),
+        })?;
+        let edit = self.preflight_edit(planned, row, &key, authorization, sent)?;
+        Ok(RowEdit {
+            key,
+            edit,
+            authorization,
+            generation,
+        })
     }
 
     /// The edit `row`'s authorized verdict makes, or the refusal reason when it
@@ -693,32 +788,22 @@ impl Router {
         authorization: PreflightAuthorization,
         sent: u8,
     ) -> Result<PreflightEdit, &'static str> {
-        match row.transform {
-            FieldTransform::Drop => Ok(PreflightEdit::Drop),
-            FieldTransform::Ceiling => {
-                let Some(VerdictValue::Ceiling(ceiling)) = self
-                    .field_verdicts()
-                    .verdict_value(key, authorization.incarnation)
-                else {
-                    return Err(FIELD_PREFLIGHT_NO_STORED_VALUE);
-                };
-                if !row.surface.clamp_lowers(planned, ceiling) {
-                    return Err(FIELD_PREFLIGHT_WITHIN_CEILING);
-                }
-                Ok(PreflightEdit::Ceiling(ceiling))
+        let value = match row.transform {
+            FieldTransform::Drop => None,
+            _ => self
+                .field_verdicts()
+                .verdict_value(key, authorization.incarnation),
+        };
+        match stored_edit(&row, value)? {
+            PreflightEdit::Ceiling(ceiling) if !row.surface.clamp_lowers(planned, ceiling) => {
+                Err(FIELD_PREFLIGHT_WITHIN_CEILING)
             }
-            FieldTransform::Rewrite { .. } | FieldTransform::RankedRewrite { .. } => {
-                let Some(VerdictValue::Shape(value)) = self
-                    .field_verdicts()
-                    .verdict_value(key, authorization.incarnation)
-                else {
-                    return Err(FIELD_PREFLIGHT_NO_STORED_VALUE);
-                };
-                if row.surface.carries(planned, value) || emitted_before(&row, value, sent) {
-                    return Err(FIELD_PREFLIGHT_VALUE_ALREADY_SENT);
-                }
-                Ok(PreflightEdit::Rewrite(value))
+            PreflightEdit::Rewrite(value)
+                if row.surface.carries(planned, value) || emitted_before(&row, value, sent) =>
+            {
+                Err(FIELD_PREFLIGHT_VALUE_ALREADY_SENT)
             }
+            edit => Ok(edit),
         }
     }
 
@@ -735,7 +820,7 @@ impl Router {
     fn adopt_row<'a>(
         &'a self,
         planned: &mut ChatRequest,
-        target: &DispatchTarget,
+        (target, client): (&DispatchTarget, &ChatRequest),
         row: FieldRepairRow,
         edit: PreflightEdit,
         key: &FieldVerdictKey,
@@ -746,6 +831,14 @@ impl Router {
         // implementation rather than a copy per caller.
         let fill_clamped =
             matches!(edit, PreflightEdit::Ceiling(_)) && row.surface.clamp_writes_fill(planned);
+        let loses_choice = edit == PreflightEdit::Drop
+            && row
+                .surface
+                .drop_loses_choice(planned, config_value::asks_one_call(client));
+        let config = row
+            .surface
+            .config_path(planned)
+            .map(|path| ConfigSetting::at(target, client, path));
         let adopted = apply_transform(planned, row.surface, edit)
             .ok_or(FIELD_PREFLIGHT_AMBIGUOUS_MUTATION)?;
         // The request is now counted against this identity's wrong-repair
@@ -780,6 +873,9 @@ impl Router {
         // request, because a request carrying two classes rewrites two surfaces
         // and exposes two identities.
         self.metrics.incr_field_preflight_action();
+        if loses_choice {
+            self.metrics.incr_field_preflight_lossy_drop();
+        }
         let pick = match edit {
             PreflightEdit::Rewrite(value) => ranked_pick(&row, value),
             PreflightEdit::Drop | PreflightEdit::Ceiling(_) => None,
@@ -790,7 +886,11 @@ impl Router {
                 state_key: sanitize_for_log(&target.state_key),
                 field_path: Some(row.path),
                 transform_class: Some(row.class.as_str()),
-                reason: edit.action_token(),
+                reason: if loses_choice {
+                    FIELD_PREFLIGHT_ACTION_LOSSY_DROP
+                } else {
+                    edit.action_token()
+                },
                 chosen_level: pick.map(|pick| pick.chosen),
                 direction: pick.map(|pick| pick.direction.token()),
                 // The EXACT authorization this rewrite rested on, carried rather
@@ -800,6 +900,7 @@ impl Router {
                 // authorized under.
                 authorization: Some(authorization_record(authorization)),
                 member_path: None,
+                config,
             },
             canary: None,
             accounting: Some(accounting),
@@ -837,6 +938,9 @@ impl Router {
         authorization: PreflightAuthorization,
         generation: u64,
     ) -> Result<FieldVerdictKey, Box<CanaryPlan<'_>>> {
+        let Some(admission) = self.learning_admission_at(generation) else {
+            return Ok(key);
+        };
         let canaries = self.field_verdicts().canaries();
         // The incarnation comes from the caller's ONE authorization read, never
         // from a fresh snapshot: a claim and its later settlement must carry the
@@ -851,7 +955,7 @@ impl Router {
                 claim: Some(claim),
                 key,
                 surface: row.surface,
-                generation,
+                admission,
                 tier: authorization.tier,
             }));
         }
@@ -987,20 +1091,15 @@ impl Router {
             .field_verdicts()
             .preflight_authorization(key, generation, now)
             .ok_or(FIELD_PREFLIGHT_NOT_ELIGIBLE)?;
-        // This class's own quorum, against the SAME acknowledged count. A
-        // verdict that is not eligible at all reports `not_eligible`; one that
-        // is eligible but short of a higher quorum reports `below_quorum`.
-        if authorization.confirmations < class.required_quorum() {
-            return Err(FIELD_PREFLIGHT_BELOW_QUORUM);
+        // This class's own quorum, against the SAME acknowledged count, then
+        // the CONTENT gate: a prefix-impacting rewrite is never admitted. Last
+        // of the gates deliberately, so a verdict short of eligibility still
+        // reports that gate first, exactly as the status surface orders them.
+        match class.gate(authorization.confirmations, self.prefix_impact_admitted()) {
+            Ok(()) => Ok(authorization),
+            Err(ClassRefusal::BelowQuorum) => Err(FIELD_PREFLIGHT_BELOW_QUORUM),
+            Err(ClassRefusal::NoTargetOptIn) => Err(FIELD_PREFLIGHT_NO_TARGET_OPT_IN),
         }
-        // The CONTENT gate: a prefix-impacting rewrite is never admitted. Last
-        // of the gates deliberately, so a verdict short of eligibility or
-        // quorum still reports that gate first, exactly as the status surface
-        // orders them.
-        if class.requires_target_opt_in() && !self.prefix_impact_admitted() {
-            return Err(FIELD_PREFLIGHT_NO_TARGET_OPT_IN);
-        }
-        Ok(authorization)
     }
 
     /// Whether this Router admits prefix-impacting pre-flight. Reads
@@ -1030,7 +1129,8 @@ impl Router {
     /// what the drop acts on. What it proves depends on what was refused:
     ///
     /// - a refused FIELD is the rejection the verdict predicts, so the repaired
-    ///   retry's later success re-confirms it (the caller settles that);
+    ///   retry's later success re-confirms it (the caller settles that), and
+    ///   the repair is lossy only when the drop loses a client's choice;
     /// - a refused VALUE settles the canary INCONCLUSIVE here, before any
     ///   repair: the verdict stays resident, nothing is confirmed, and the
     ///   canary slot is free for a later request. Recognizing the field's
@@ -1039,7 +1139,8 @@ impl Router {
     ///   verdict every request on this identity shares. The repaired retry
     ///   then only serves the request -- recorded as a lossy repair, never
     ///   learned -- and the canary is gone from `plan`, so no success can
-    ///   confirm.
+    ///   confirm. A temperature refused by a range that does not exclude the
+    ///   value sent is not repaired and settles nothing here.
     ///
     /// The repair draws the request's shared allowance like every other repair:
     /// availability is checked before the drop and the charge follows it, so an
@@ -1066,10 +1167,19 @@ impl Router {
         if named.row.surface != surface {
             return None;
         }
-        let lossy_path = (named.kind == RejectionKind::InvalidValue).then_some(named.row.path);
-        if lossy_path.is_some()
-            && let Some(canary) = plan.canary.take()
+        if let Some(RejectionValue::Temperature(refusal)) = named.value
+            && refusal.nearest(attempt_req.temperature).is_none()
         {
+            return None;
+        }
+        let is_value_refused = named.kind == RejectionKind::InvalidValue;
+        let action =
+            if is_value_refused || surface.drop_loses_choice(attempt_req, plan.asked_one_call) {
+                FIELD_ACTION_LOSSY_DROP_REPAIR
+            } else {
+                FIELD_ACTION_DROP_REPAIR
+            };
+        if is_value_refused && let Some(canary) = plan.canary.take() {
             canary.settle_inconclusive();
         }
         // Presence is re-read here rather than assumed from the restoration:
@@ -1098,7 +1208,8 @@ impl Router {
             status: super::class_observe::upstream_facts(err)
                 .status
                 .unwrap_or(0),
-            lossy_path,
+            field_path: named.row.path,
+            action,
         })
     }
 }
@@ -1108,10 +1219,11 @@ impl Router {
 pub(super) struct CanaryRepair {
     /// The upstream status of the rejection the repair answered.
     pub(super) status: u16,
-    /// The dropped row's path when the rejection refused a VALUE: the repair
-    /// is lossy and must be recorded as such. `None` for a refused field,
-    /// whose repair the canary's own settlement accounts for.
-    pub(super) lossy_path: Option<&'static str>,
+    /// The dropped row's path, for the repair's record.
+    pub(super) field_path: &'static str,
+    /// The record's action token: lossy when the rejection refused a VALUE, or
+    /// the drop took a choice of the client's off the wire.
+    pub(super) action: &'static str,
 }
 
 /// The inputs the VERDICT gates read, grouped so the call site is one argument
@@ -1128,6 +1240,52 @@ struct GateInputs<'g> {
     class: TransformClass,
     generation: u64,
     now: Instant,
+}
+
+/// The edit `row` makes with the `value` stored for its verdict, before any
+/// request is read, or the reason no request can get one.
+pub(super) fn stored_edit(
+    row: &FieldRepairRow,
+    value: Option<VerdictValue>,
+) -> Result<PreflightEdit, &'static str> {
+    match (row.transform, value) {
+        (FieldTransform::Drop, _) => Ok(PreflightEdit::Drop),
+        (FieldTransform::Ceiling, Some(VerdictValue::Ceiling(ceiling))) => {
+            if learned_ceiling_is_usable(ceiling) {
+                Ok(PreflightEdit::Ceiling(ceiling))
+            } else {
+                Err(FIELD_PREFLIGHT_WITHIN_CEILING)
+            }
+        }
+        (
+            FieldTransform::Rewrite { .. } | FieldTransform::RankedRewrite { .. },
+            Some(VerdictValue::Shape(value)),
+        ) => {
+            if value == LEFT_OUT {
+                return Ok(PreflightEdit::Drop);
+            }
+            if emitted_before(row, value, ranked_level_bit(row)) {
+                Err(FIELD_PREFLIGHT_VALUE_ALREADY_SENT)
+            } else {
+                Ok(PreflightEdit::Rewrite(value))
+            }
+        }
+        _ => Err(FIELD_PREFLIGHT_NO_STORED_VALUE),
+    }
+}
+
+/// The edit one row's gates authorized, with what the authorization rests on.
+struct RowEdit {
+    key: FieldVerdictKey,
+    edit: PreflightEdit,
+    authorization: PreflightAuthorization,
+    generation: u64,
+}
+
+/// A target's attributable lane, if it has one, and the rows considered there.
+struct PreflightLane<'c> {
+    lane: Option<AttributableLane<'c>>,
+    table: FieldRepairTable,
 }
 
 /// A target and its entry's attributable lane, as [`Router::plan_field_preflight`]
@@ -1210,6 +1368,7 @@ fn unchanged_record(
         direction: None,
         authorization: None,
         member_path: None,
+        config: None,
     }
 }
 
@@ -1299,6 +1458,7 @@ pub(super) fn plan_transform_for_tests(
                 // gates that authorize one.
                 authorization: None,
                 member_path: None,
+                config: None,
             },
         ),
         None => (
@@ -1313,6 +1473,7 @@ pub(super) fn plan_transform_for_tests(
                 direction: None,
                 authorization: None,
                 member_path: None,
+                config: None,
             },
         ),
     }
@@ -1422,11 +1583,13 @@ pub(super) fn emit_field_preflight(meta: &super::DispatchMeta) {
     }
     let acted: Vec<&super::FieldPreflight> =
         meta.field_preflight.iter().filter(|r| r.acted).collect();
-    if acted.is_empty() {
-        // Nothing acted: this request rewrote nothing, so it earns no
-        // request-level WARN at all.
-        return;
-    }
+    // A value the config alone set is left out of every request, so it earns no
+    // line per request: `Router::warn_config_settings` names it once.
+    let reported: Vec<&super::FieldPreflight> = acted
+        .iter()
+        .copied()
+        .filter(|record| !is_config_alone(record.config.as_ref()))
+        .collect();
     // The line names the HIGHEST-IMPACT acting decision, not the first one
     // planned. One WARN has to stand for the whole request, and what an operator
     // needs from it is the worst thing that happened: a request that rewrote a
@@ -1436,7 +1599,9 @@ pub(super) fn emit_field_preflight(meta: &super::DispatchMeta) {
     // lane, while a wrong envelope verdict costs one field. The AGGREGATE counts
     // below still describe every decision, so nothing is hidden by the choice of
     // which one to name.
-    let headline = warn_headline(&acted).expect("the non-empty check above guarantees one");
+    let Some(headline) = warn_headline(&reported) else {
+        return;
+    };
     // The HEADLINE's own provenance, carried through from the authorization that
     // permitted the rewrite this line names. Read off the selected headline
     // rather than aggregated across the acting set: the four values describe ONE
@@ -1472,6 +1637,9 @@ pub(super) fn emit_field_preflight(meta: &super::DispatchMeta) {
 /// are ORDINARY here: a two-seat chain whose targets both act on the same class
 /// produces one on every such request.
 ///
+/// At equal impact a decision that lost a choice of the client's outranks one
+/// that lost nothing, so the line never hides the loss behind another drop.
+///
 /// `Iterator::max_by_key` is documented to return the LAST maximum, so the
 /// previous call site was deterministic -- but it named the last acting decision
 /// of the winning class, which is the wrong end. The DEBUG tier emits in planning
@@ -1489,14 +1657,21 @@ fn warn_headline<'r>(acted: &[&'r super::FieldPreflight]) -> Option<&'r super::F
         // `>` rather than `>=`: a later decision of EQUAL rank does not displace
         // the one already chosen, which is what makes first-acted-wins hold.
         .reduce(|chosen, candidate| {
-            if warn_impact_rank(candidate.transform_class)
-                > warn_impact_rank(chosen.transform_class)
-            {
+            if warn_rank(candidate) > warn_rank(chosen) {
                 candidate
             } else {
                 chosen
             }
         })
+}
+
+/// What [`warn_headline`] orders by: the class impact, then whether the
+/// decision lost a choice of the client's.
+fn warn_rank(record: &super::FieldPreflight) -> (u8, bool) {
+    (
+        warn_impact_rank(record.transform_class),
+        record.reason == FIELD_PREFLIGHT_ACTION_LOSSY_DROP,
+    )
 }
 
 /// Operator IMPACT rank of an acting decision's transform class: higher is

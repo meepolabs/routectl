@@ -221,6 +221,8 @@ pub struct AccountReadings {
 pub struct AcceptedReading {
     /// When the observation was read, on the wall clock.
     pub observed_at: SystemTime,
+    /// Where it came from.
+    pub source: ReadingSource,
     /// Every window it reported. Empty only for a complete report that the
     /// account has no windows.
     pub windows: Vec<ReadingWindow>,
@@ -236,6 +238,7 @@ impl AcceptedReading {
         };
         Self {
             observed_at: observation.observed().wall(),
+            source: observation.source(),
             windows,
         }
     }

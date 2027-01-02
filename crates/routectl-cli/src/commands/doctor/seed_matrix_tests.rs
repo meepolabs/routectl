@@ -6,9 +6,10 @@
 
 use std::time::{Duration, Instant};
 
-use routectl_core::capability::FailurePhase;
+use routectl_core::capability::{FailurePhase, SignalTier};
 use routectl_router::{
-    BetaSeedScope, CapabilityMatrixPanel, FROZEN_CATALOG_VERSION, beta_capability_key,
+    BetaSeedScope, CapabilityMatrixPanel, FROZEN_CATALOG_VERSION, LearnedRegistryEntry,
+    beta_capability_key,
 };
 use routectl_usage::CapabilityEvent;
 
@@ -16,6 +17,7 @@ use super::gather::gather_capability_matrix;
 use super::lane_matrix_tests::{available, cell, context, negative, now_ms, seeded_ledger};
 use super::matrix::build_capability_matrix_panel;
 use super::*;
+use crate::commands::doctor_panels::cell_token;
 
 const SEED_KIND: &str = "bedrock";
 const SEEDED: &str = "fx-seeded";
@@ -96,6 +98,181 @@ fn a_seeded_flag_is_a_seed_cell_on_a_bedrock_lane_with_no_ledger_row() {
     assert_eq!(other.action, "none");
 }
 
+/// The shipped seed's withhold is a default, not a provider's refusal, so
+/// its grid cell says so; an actual learned refusal of the same flag on the
+/// same lane still reads `refused`. Neither changes a wire token: the seed
+/// cell keeps verdict `broken` and carries no evidence.
+///
+/// Mutation check: drop the seed arm from `signal_word` -> red at the seed row.
+#[test]
+fn a_seed_withhold_reads_withheld_by_default_and_a_learned_refusal_reads_refused() {
+    // Arrange
+    let now = Instant::now();
+    let refusal = negative(
+        BEDROCK_LANE,
+        &beta(SEEDED),
+        FailurePhase::F1,
+        now,
+        now + Duration::from_mins(1),
+    );
+
+    // Act
+    let seeded = panel_with(seed_config(), empty_source(), seed_scope(SEED));
+    let learned = panel_with(
+        seed_config(),
+        available(vec![refusal], now, 0),
+        seed_scope(SEED),
+    );
+
+    // Assert
+    let seed_cell = cell(&seeded, BEDROCK_LANE, &beta(SEEDED));
+    let learned_cell = cell(&learned, BEDROCK_LANE, &beta(SEEDED));
+    assert_eq!(
+        (seed_cell.verdict, seed_cell.layer, seed_cell.evidence),
+        ("broken", Some("seed"), None)
+    );
+    assert_eq!(
+        [cell_token(seed_cell), cell_token(learned_cell)],
+        [
+            "withheld by default[seed]->withhold",
+            "refused[live]->withhold value=-",
+        ]
+    );
+}
+
+/// A learned F3 suspicion of `flag` on the Bedrock lane, from
+/// `observations` inferred live sightings: one is pending, two advisory.
+fn suspicion(flag: &str, observations: u32, now: Instant) -> LearnedRegistryEntry {
+    LearnedRegistryEntry {
+        signal_tier: SignalTier::Inferred,
+        observations,
+        ..negative(
+            BEDROCK_LANE,
+            &beta(flag),
+            FailurePhase::F3,
+            now,
+            now + Duration::from_hours(1),
+        )
+    }
+}
+
+/// A learned suspicion holds no routing opinion, so on a flag the shipped
+/// seed covers the seed still decides the cell. The grid says the suspicion
+/// leaves routing unaffected and names the seed's withhold (or its clear) as
+/// a separate fact; the wire tokens keep the learned layer, its evidence and
+/// the seed's action. Controls: the seed alone and the suspicion alone.
+///
+/// Mutation check: drop the `seed_word` branch from `word_token` -> red at
+/// both suspicion-plus-seed rows and the cleared row.
+#[test]
+fn a_suspicion_over_the_seed_leaves_routing_to_the_seed_and_says_so() {
+    // Arrange
+    let now = Instant::now();
+    let with_seed = |entry: LearnedRegistryEntry| {
+        panel_with(
+            seed_config(),
+            available(vec![entry], now, 0),
+            seed_scope(SEED),
+        )
+    };
+    let cleared_marker = SeedClearMarker {
+        state_key: BEDROCK_LANE.to_string(),
+        provider_kind: SEED_KIND.to_string(),
+        feature_key: beta(SEEDED),
+    };
+    let cleared = CapabilityMatrixSource::Available {
+        refusal_answers: LearnedRefusalAnswers::default(),
+        entries: vec![suspicion(SEEDED, 1, now)],
+        now,
+        now_ms: 0,
+        replay: Some(MatrixReplaySummary::default()),
+        seed_clears: vec![cleared_marker],
+    };
+
+    // Act
+    let panels = [
+        ("pending + seed", with_seed(suspicion(SEEDED, 1, now))),
+        ("advisory + seed", with_seed(suspicion(SEEDED, 2, now))),
+        (
+            "pending + cleared seed",
+            panel_with(seed_config(), cleared, seed_scope(SEED)),
+        ),
+        (
+            "seed alone",
+            panel_with(seed_config(), empty_source(), seed_scope(SEED)),
+        ),
+        (
+            "pending alone",
+            panel_with(
+                seed_config(),
+                available(vec![suspicion(SEEDED, 1, now)], now, 0),
+                BetaSeedScope::EMPTY,
+            ),
+        ),
+        (
+            "advisory alone",
+            panel_with(
+                seed_config(),
+                available(vec![suspicion(SEEDED, 2, now)], now, 0),
+                BetaSeedScope::EMPTY,
+            ),
+        ),
+    ];
+
+    // Assert
+    let got: Vec<_> = panels
+        .iter()
+        .map(|(name, panel)| {
+            let c = cell(panel, BEDROCK_LANE, &beta(SEEDED));
+            (
+                *name,
+                (c.verdict, c.layer, c.evidence, c.action),
+                cell_token(c),
+            )
+        })
+        .collect();
+    let learned = |evidence, action| ("broken", Some("learned"), Some(evidence), action);
+    let want = [
+        (
+            "pending + seed",
+            learned("pending", "withhold"),
+            "suspected (1 observation)[live] routing unaffected; \
+             withheld by default[seed]->withhold value=-",
+        ),
+        (
+            "advisory + seed",
+            learned("advisory", "withhold"),
+            "possibly ignored[live] routing unaffected; \
+             withheld by default[seed]->withhold value=-",
+        ),
+        (
+            "pending + cleared seed",
+            learned("pending", "allow"),
+            "suspected (1 observation)[live] routing unaffected; cleared[seed]->allow value=-",
+        ),
+        (
+            "seed alone",
+            ("broken", Some("seed"), None, "withhold"),
+            "withheld by default[seed]->withhold",
+        ),
+        (
+            "pending alone",
+            learned("pending", "none"),
+            "suspected (1 observation)[live] routing unaffected value=-",
+        ),
+        (
+            "advisory alone",
+            learned("advisory", "none"),
+            "possibly ignored[live] routing unaffected value=-",
+        ),
+    ];
+    let want: Vec<_> = want
+        .iter()
+        .map(|(name, wire, token)| (*name, *wire, (*token).to_string()))
+        .collect();
+    assert_eq!(got, want);
+}
+
 #[test]
 fn the_seed_withholds_with_the_capability_switch_off() {
     let mut config = seed_config();
@@ -104,6 +281,110 @@ fn the_seed_withholds_with_the_capability_switch_off() {
     let panel = panel_with(config, empty_source(), seed_scope(SEED));
 
     assert_eq!(cell(&panel, BEDROCK_LANE, &beta(SEEDED)).action, "withhold");
+}
+
+/// With learning off, the learned tier holds no routing opinion, so a
+/// learned refusal or suspicion on a flag the shipped seed covers leaves the
+/// seed's withhold in charge. The rendered report's grid says the learned
+/// signal is not in use and names the seed's withhold as its own fact; the
+/// wire tokens keep the learned layer, its evidence and the action.
+/// Controls: the same refusal with learning on still reads `refused`, the
+/// seed alone reads `withheld by default`, and a learned refusal the seed
+/// does not cover (action `none`) keeps its plain token.
+///
+/// Mutation check: drop the learning-off arm of `cell_token_for` -> red at
+/// both learning-off rows over the seed.
+#[test]
+fn learning_off_names_the_seed_withhold_under_a_learned_cell() {
+    // Arrange
+    let now = Instant::now();
+    let refusal = || {
+        negative(
+            BEDROCK_LANE,
+            &beta(SEEDED),
+            FailurePhase::F1,
+            now,
+            now + Duration::from_mins(1),
+        )
+    };
+    let report_of = |enabled: bool, entries: Vec<LearnedRegistryEntry>, seed| {
+        let mut config = seed_config();
+        config.capability.enabled = enabled;
+        let source = if entries.is_empty() {
+            empty_source()
+        } else {
+            available(entries, now, 0)
+        };
+        build_report(&DoctorContext {
+            beta_seed: seed,
+            ..context(config, source)
+        })
+    };
+
+    // Act
+    let reports = [
+        (
+            "refusal, off",
+            report_of(false, vec![refusal()], seed_scope(SEED)),
+        ),
+        (
+            "pending, off",
+            report_of(false, vec![suspicion(SEEDED, 1, now)], seed_scope(SEED)),
+        ),
+        (
+            "refusal, on",
+            report_of(true, vec![refusal()], seed_scope(SEED)),
+        ),
+        (
+            "seed alone, off",
+            report_of(false, Vec::new(), seed_scope(SEED)),
+        ),
+        (
+            "refusal without seed, off",
+            report_of(false, vec![refusal()], BetaSeedScope::EMPTY),
+        ),
+    ];
+
+    // Assert
+    let learned = |evidence, action| ("broken", Some("learned"), Some(evidence), action);
+    let want = [
+        (
+            learned("authoritative", "withhold"),
+            "refused[live] not in use; withheld by default[seed]->withhold value=-",
+        ),
+        (
+            learned("pending", "withhold"),
+            "suspected (1 observation)[live] not in use; \
+             withheld by default[seed]->withhold value=-",
+        ),
+        (
+            learned("authoritative", "withhold"),
+            "refused[live]->withhold value=-",
+        ),
+        (
+            ("broken", Some("seed"), None, "withhold"),
+            "withheld by default[seed]->withhold",
+        ),
+        (learned("authoritative", "none"), "refused[live] value=-"),
+    ];
+    for ((name, report), (wire, token)) in reports.iter().zip(want) {
+        let panel = report
+            .panels
+            .capability_matrix
+            .as_ref()
+            .expect("a matrix panel");
+        let c = cell(panel, BEDROCK_LANE, &beta(SEEDED));
+        assert_eq!((c.verdict, c.layer, c.evidence, c.action), wire, "{name}");
+        let human = render::render_human(report).join("\n");
+        let row = human
+            .lines()
+            .find(|line| line.trim_start().starts_with(BEDROCK_LANE))
+            .unwrap_or_else(|| panic!("{name}: no {BEDROCK_LANE} row: {human}"));
+        assert!(row.contains(token), "{name}: want `{token}` in `{row}`");
+        if !token.contains("not in use") {
+            assert!(!row.contains("not in use"), "{name}: `{row}`");
+        }
+    }
 }
 
 #[test]
@@ -204,6 +485,8 @@ fn a_replayed_seed_clear_renders_a_cleared_seed_cell() {
     assert_eq!(cleared.source, Some("seed"));
     assert_eq!(cleared.layer, Some("seed"));
     assert_eq!(cleared.action, "allow");
+    assert_eq!(cleared.evidence, None);
+    assert_eq!(cell_token(cleared), "cleared[seed]->allow");
 }
 
 #[test]

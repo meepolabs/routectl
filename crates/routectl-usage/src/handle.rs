@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tokio::sync::mpsc::Sender;
 
 use crate::account_reading::AccountReadingRow;
+use crate::capability_address::AddressBook;
 use crate::capability_event::CapabilityEvent;
 use crate::record::UsageRecord;
 use crate::writer::WriterMessage;
@@ -21,7 +22,8 @@ use crate::writer::WriterMessage;
 /// `enqueued` / `dropped_full` / `dropped_closed`; the consumer thread bumps the persist /
 /// error / prune counters. The counters are relaxed snapshots for
 /// observability. `handling_message` is the exception: the shutdown drain
-/// reads it to count the message the consumer has in hand.
+/// reads it to count the message the consumer has in hand. The address book
+/// rides along because it is shared by the same two sides.
 #[doc(hidden)]
 #[derive(Debug, Default)]
 pub struct UsageCounters {
@@ -29,9 +31,9 @@ pub struct UsageCounters {
     dropped_full: AtomicU64,
     /// Records the channel refused because it was CLOSED: the writer is gone
     /// (shutting down, or never started). Kept apart from `dropped_full`
-    /// because full is load and closed is teardown, and only full drops are
-    /// later persisted as gap rows: a closed channel has no writer left to
-    /// persist anything.
+    /// because full is load and closed is teardown, and a closed drop is never
+    /// persisted as a gap row: a closed channel has no writer left to persist
+    /// anything.
     dropped_closed: AtomicU64,
     persisted: AtomicU64,
     write_errors: AtomicU64,
@@ -39,7 +41,8 @@ pub struct UsageCounters {
     capability_events_enqueued: AtomicU64,
     /// Capability events the writer dropped because a committed clear of the same
     /// key had already superseded them: an operator purge, or any other durable
-    /// `cleared` row, including a live-traffic or probe clear.
+    /// `cleared` row, including a live-traffic or probe clear. Also those learned
+    /// before their provider entry got another address.
     ///
     /// Expected to be zero on a daemon that never clears a key, and small on one
     /// that does: it counts genuinely delayed metadata from before the clear, not
@@ -68,8 +71,9 @@ pub struct UsageCounters {
     /// to it.
     capability_writer_unavailable: AtomicU64,
     capability_events_persisted: AtomicU64,
-    /// Account-reading history counters, one unit per observation (one
-    /// message, however many rows it carries). Kept apart from the request
+    /// Account-reading history counters, one unit per observation sent (one
+    /// message, however many rows it carries). A reading the sender holds back
+    /// because it could change nothing is not counted. Kept apart from the request
     /// and capability counters: history is best effort, and its loss must
     /// neither read as ledger loss nor suspend capability pre-flight.
     account_readings_enqueued: AtomicU64,
@@ -81,9 +85,15 @@ pub struct UsageCounters {
     /// not finished handling. The channel frees a message's slot when the
     /// consumer receives it, so the queue depth alone cannot see that message.
     handling_message: AtomicBool,
+    addresses: AddressBook,
 }
 
 impl UsageCounters {
+    /// The provider addresses handed to the writer.
+    pub(crate) const fn addresses(&self) -> &AddressBook {
+        &self.addresses
+    }
+
     /// Records accepted into the channel by `try_send`.
     pub fn enqueued(&self) -> u64 {
         self.enqueued.load(Ordering::Relaxed)
@@ -159,13 +169,14 @@ impl UsageCounters {
         self.account_readings_dropped_closed.load(Ordering::Relaxed)
     }
 
-    /// Account-reading observations whose rows all committed.
+    /// Account-reading observations the writer handled: stored, or found
+    /// already covered by their slot's rows.
     pub fn account_readings_persisted(&self) -> u64 {
         self.account_readings_persisted.load(Ordering::Relaxed)
     }
 
     /// Account-reading observations the writer dropped: no connection, or a
-    /// failed insert that rolled back every row of the observation.
+    /// failed write that rolled back every row of the observation.
     pub fn account_readings_write_errors(&self) -> u64 {
         self.account_readings_write_errors.load(Ordering::Relaxed)
     }
@@ -366,22 +377,35 @@ impl UsageHandle {
     /// Hand one account-meter observation's history rows to the writer
     /// without ever blocking, awaiting, or panicking.
     ///
-    /// Best effort: a full or closed channel drops the observation with its
-    /// own counter and rate-limited WARN, and the caller's in-memory reading
-    /// stands either way. The writer commits the rows in one transaction, so
-    /// history never holds part of an observation.
-    pub fn try_send_account_readings(&self, rows: Vec<AccountReadingRow>) {
-        match self.sender.try_send(WriterMessage::account_readings(rows)) {
-            Ok(()) => self.counters.incr_account_readings_enqueued(),
-            Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
-                let prior = self.counters.incr_account_readings_dropped_full();
-                warn_account_readings_drop(prior, "full");
-            }
-            Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
-                let prior = self.counters.incr_account_readings_dropped_closed();
-                warn_account_readings_drop(prior, "closed");
-            }
-        }
+    /// Best effort: a full or closed channel drops the observation and counts
+    /// it on its own counter, and the caller's in-memory reading stands either
+    /// way. The writer handles the rows in one transaction, so history never
+    /// holds part of an observation.
+    ///
+    /// Nothing is logged here, because the log sink can wait: the caller calls
+    /// [`RefusedAccountReadings::warn`] once it holds no lock.
+    pub fn try_send_account_readings(
+        &self,
+        rows: Vec<AccountReadingRow>,
+    ) -> Result<(), RefusedAccountReadings> {
+        let (prior, channel_state) =
+            match self.sender.try_send(WriterMessage::account_readings(rows)) {
+                Ok(()) => {
+                    self.counters.incr_account_readings_enqueued();
+                    return Ok(());
+                }
+                Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+                    (self.counters.incr_account_readings_dropped_full(), "full")
+                }
+                Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => (
+                    self.counters.incr_account_readings_dropped_closed(),
+                    "closed",
+                ),
+            };
+        Err(RefusedAccountReadings {
+            prior,
+            channel_state,
+        })
     }
 
     /// The producer end of the writer channel. Crate-internal so the
@@ -477,15 +501,27 @@ impl UsageHandle {
     }
 }
 
-/// Rate-limited WARN for a dropped account-reading observation; `prior` is the
-/// cause's counter before this drop.
-fn warn_account_readings_drop(prior: u64, channel_state: &'static str) {
-    if prior == 0 || (prior + 1).is_multiple_of(DROP_WARN_INTERVAL) {
-        tracing::warn!(
-            target: "routectl_usage::handle",
-            channel_state,
-            dropped_total = prior + 1,
-            "usage channel refused account reading history -- dropping observation"
-        );
+/// An account-reading observation the writer's channel refused: dropped and
+/// counted, not yet logged.
+#[derive(Debug)]
+#[must_use = "a refused observation is logged only by calling `warn`"]
+pub struct RefusedAccountReadings {
+    /// The cause's counter before this drop.
+    prior: u64,
+    channel_state: &'static str,
+}
+
+impl RefusedAccountReadings {
+    /// Log the drop: the first of its cause, then every
+    /// `DROP_WARN_INTERVAL`-th.
+    pub fn warn(&self) {
+        if self.prior == 0 || (self.prior + 1).is_multiple_of(DROP_WARN_INTERVAL) {
+            tracing::warn!(
+                target: "routectl_usage::handle",
+                channel_state = self.channel_state,
+                dropped_total = self.prior + 1,
+                "usage channel refused account reading history -- dropping observation"
+            );
+        }
     }
 }

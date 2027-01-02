@@ -16,10 +16,14 @@ use arc_swap::ArcSwap;
 use clap::Parser;
 use routectl_router::prices::PriceBook;
 use routectl_router::{Auth, Config, ModelEntry, PricingConfig, ProviderEntry, Router};
-use routectl_usage::{GroupDim, QueryMetrics, QueryResult, UsageDb, open};
+use routectl_usage::{
+    CostStatus, CredentialSource, EquivalentStatus, GroupDim, QueryMetrics, QueryResult, UsageDb,
+    open,
+};
 use tempfile::TempDir;
 use time::{Date, Month, PrimitiveDateTime, Time};
 
+use super::fixture::RowCredential;
 use super::*;
 use crate::commands::pricing::PriceSnapshot;
 use crate::commands::usage::{
@@ -102,7 +106,7 @@ struct Shape {
     alias: &'static str,
     provider: &'static str,
     upstream: &'static str,
-    seat: Option<&'static str>,
+    credential: RowCredential<'static>,
     stream: bool,
     outcome: &'static str,
     error_class: Option<&'static str>,
@@ -119,16 +123,19 @@ struct Shape {
 /// API-key provider, one on a subscription seat pool, one on a provider no
 /// source prices; two named seats and a NULL seat; a NULL-seat row on the
 /// priced API-key entry (its own account) and one on a forwarded entry (no
-/// account); a classified and an unclassified error; a 30-minute cache
-/// write the priced model has no rate for; and a write total only part of
-/// which reports a lifetime, on a model that prices that lifetime.
-const SHAPES: [Shape; 9] = [
+/// account). Two of the subscription rows are from before the ledger recorded a
+/// seat or an operation, and one names its seat; the seated rows on the API-key
+/// entries are from when each entry named a login. Also a classified and an unclassified error; a
+/// 30-minute cache write the priced model has no rate for; and a write total
+/// only part of which reports a lifetime, on a model that prices that
+/// lifetime.
+const SHAPES: [Shape; 10] = [
     Shape {
         model: "opus",
         alias: "fast",
         provider: "paid",
         upstream: "up-opus",
-        seat: Some("work"),
+        credential: RowCredential::Login("work"),
         stream: true,
         outcome: "ok",
         error_class: None,
@@ -145,7 +152,7 @@ const SHAPES: [Shape; 9] = [
         alias: "fast",
         provider: "paid",
         upstream: "up-opus",
-        seat: Some("home"),
+        credential: RowCredential::Login("home"),
         stream: false,
         outcome: "upstream_error",
         error_class: Some("http-5xx"),
@@ -162,7 +169,7 @@ const SHAPES: [Shape; 9] = [
         alias: "slow",
         provider: "paid",
         upstream: "up-opus",
-        seat: Some("work"),
+        credential: RowCredential::Login("work"),
         stream: true,
         outcome: "ok",
         error_class: None,
@@ -179,7 +186,7 @@ const SHAPES: [Shape; 9] = [
         alias: "slow",
         provider: "sub",
         upstream: "up-sonnet",
-        seat: None,
+        credential: RowCredential::Unrecorded,
         stream: true,
         outcome: "ok",
         error_class: None,
@@ -196,7 +203,7 @@ const SHAPES: [Shape; 9] = [
         alias: "fast",
         provider: "sub",
         upstream: "up-sonnet",
-        seat: None,
+        credential: RowCredential::Unrecorded,
         stream: false,
         outcome: "timeout",
         error_class: None,
@@ -209,11 +216,28 @@ const SHAPES: [Shape; 9] = [
         lifetimes: None,
     },
     Shape {
+        model: "sonnet",
+        alias: "slow",
+        provider: "sub",
+        upstream: "up-sonnet",
+        credential: RowCredential::Login("work"),
+        stream: false,
+        outcome: "ok",
+        error_class: None,
+        latency_ms: 1_500,
+        ttfb_ms: None,
+        input: Some(2_100),
+        output: Some(500),
+        cache_read: Some(40_000),
+        cache_write: None,
+        lifetimes: None,
+    },
+    Shape {
         model: "opus",
         alias: "fast",
         provider: "paid",
         upstream: "up-opus",
-        seat: None,
+        credential: RowCredential::Key,
         stream: true,
         outcome: "ok",
         error_class: None,
@@ -230,7 +254,7 @@ const SHAPES: [Shape; 9] = [
         alias: "cheap",
         provider: "relay",
         upstream: "up-relayed",
-        seat: None,
+        credential: RowCredential::Client,
         stream: true,
         outcome: "ok",
         error_class: None,
@@ -247,7 +271,7 @@ const SHAPES: [Shape; 9] = [
         alias: "cheap",
         provider: "other",
         upstream: "up-haiku",
-        seat: Some("home"),
+        credential: RowCredential::Login("home"),
         stream: false,
         outcome: "ok",
         error_class: None,
@@ -264,7 +288,7 @@ const SHAPES: [Shape; 9] = [
         alias: "fast",
         provider: "paid",
         upstream: "up-split",
-        seat: Some("work"),
+        credential: RowCredential::Login("work"),
         stream: false,
         outcome: "ok",
         error_class: None,
@@ -285,9 +309,10 @@ fn insert(db: &UsageDb, request_id: &str, ts: i64, shape: &Shape) {
              requested_model, alias, model, provider, upstream, provider_kind, seat, \
              stream, outcome, resolved_class, latency_ms, ttfb_ms, tool_count, msg_count, \
              attempt_count, fallback_count, input_tokens, output_tokens, cache_read, \
-             cache_write_tokens, cache_write_lifetimes) \
+             cache_write_tokens, cache_write_lifetimes, operation, extra) \
              VALUES (?1, ?1, ?2, 'anthropic', ?3, ?4, ?3, ?5, ?6, 'anthropic-api', ?7, \
-             ?8, ?9, ?10, ?11, ?12, 0, 0, 1, 0, ?13, ?14, ?15, ?16, ?17)",
+             ?8, ?9, ?10, ?11, ?12, 0, 0, 1, 0, ?13, ?14, ?15, ?16, ?17, \
+             ?18, ?19)",
             rusqlite::params![
                 ts,
                 request_id,
@@ -295,7 +320,7 @@ fn insert(db: &UsageDb, request_id: &str, ts: i64, shape: &Shape) {
                 shape.alias,
                 shape.provider,
                 shape.upstream,
-                shape.seat,
+                shape.credential.seat(),
                 shape.stream,
                 shape.outcome,
                 shape.error_class,
@@ -306,6 +331,8 @@ fn insert(db: &UsageDb, request_id: &str, ts: i64, shape: &Shape) {
                 shape.cache_read,
                 shape.cache_write,
                 shape.lifetimes,
+                shape.credential.operation(),
+                shape.credential.extra(),
             ],
         )
         .expect("insert parity row");
@@ -444,7 +471,6 @@ fn cli_report_with(fx: &Fixture, flag: &str, by: Option<GroupDim>, detail: bool)
         by,
         detail,
         db: None,
-        k_calibration: false,
     };
     let mut db = open(&fx.ledger).expect("open ledger");
     let mut reports = build_window_reports(
@@ -555,7 +581,16 @@ fn the_parity_fixture_gives_every_window_its_own_figures() {
 
     let all = endpoint_result(&fx, "all", "seat");
     let seats: Vec<&str> = all.groups.iter().map(|g| g.label.as_str()).collect();
-    assert_eq!(seats, ["#paid", "(unattributed)", "home", "work"]);
+    assert_eq!(
+        seats,
+        [
+            "#paid",
+            "(client-provided)",
+            "(unattributed)",
+            "home",
+            "work"
+        ]
+    );
     let seat = |label: &str| {
         all.groups
             .iter()
@@ -566,32 +601,40 @@ fn the_parity_fixture_gives_every_window_its_own_figures() {
     };
     assert_eq!(seat("#paid"), 6, "one unseated API-key row per instant");
     assert_eq!(
+        seat("(client-provided)"),
+        6,
+        "one forwarded row per instant"
+    );
+    assert_eq!(
         seat("(unattributed)"),
-        18,
-        "the OAuth entry's two unseated rows and the forwarded row, per instant"
+        12,
+        "the OAuth entry's two unseated rows, per instant"
     );
     let by_model = endpoint_result(&fx, "all", "model");
-    let status = |label: &str| {
-        by_model
+    let status = |result: &QueryResult, label: &str| {
+        result
             .groups
             .iter()
             .find(|g| g.label == label)
-            .unwrap_or_else(|| panic!("model {label}"))
+            .unwrap_or_else(|| panic!("group {label}"))
             .metrics
             .cost_status
     };
-    assert_eq!(status("opus"), routectl_usage::CostStatus::Partial);
-    assert_eq!(status("sonnet"), routectl_usage::CostStatus::Subscription);
-    assert_eq!(status("haiku"), routectl_usage::CostStatus::Unpriced);
-    assert_eq!(
-        status("split"),
-        routectl_usage::CostStatus::Partial,
-        "the remainder of a part-split write total is never priced"
-    );
+    for (result, label, expected) in [
+        (&by_model, "opus", CostStatus::Partial),
+        (&by_model, "sonnet", CostStatus::Partial),
+        (&by_model, "haiku", CostStatus::Subscription),
+        (&by_model, "split", CostStatus::Subscription),
+        (&by_model, "relayed", CostStatus::Unpriced),
+        (&all, "#paid", CostStatus::Priced),
+        (&all, "(unattributed)", CostStatus::Unpriced),
+    ] {
+        assert_eq!(status(result, label), expected, "{label}");
+    }
     assert!(by_model.totals.cost_usd.is_some(), "a priced subtotal");
     assert!(
         by_model.totals.equivalent_cost_usd.is_some(),
-        "a subscription equivalent"
+        "a managed login's estimate"
     );
     assert_eq!(
         by_model.totals.errors_by_class,
@@ -611,8 +654,10 @@ fn a_part_split_write_group_reads_partial_on_both_sides() {
     let endpoint = endpoint_result(&fx, "all", "model");
     let cli = cli_report_with(&fx, "--all", Some(GroupDim::Model), true);
 
-    // Assert: the endpoint and the CLI fold the group the same, as a priced
-    // subtotal with the remainder counted, and the CLI cell says so.
+    // Assert: the endpoint and the CLI fold the group the same, as a login's
+    // priced subtotal with the remainder counted, and the CLI cell says so. Per
+    // row: 600 x 3 + 60 x 15 + 5000 x 0.30 + 7445 x 6 = 48870 / 1M dollars.
+    let six_rows_usd = 0.293_22;
     let endpoint_split = &endpoint
         .groups
         .iter()
@@ -626,8 +671,11 @@ fn a_part_split_write_group_reads_partial_on_both_sides() {
         .expect("cli split row");
     assert_eq!(&cli_split.metrics, endpoint_split);
     for (side, m) in [("endpoint", endpoint_split), ("cli", &cli_split.metrics)] {
-        assert_eq!(m.cost_status, routectl_usage::CostStatus::Partial, "{side}");
-        assert!(m.cost_usd.is_some(), "{side}: a priced subtotal");
+        assert_eq!(m.equivalent_status, EquivalentStatus::Partial, "{side}");
+        let usd = m.equivalent_cost_usd.expect("a priced subtotal");
+        assert!((usd - six_rows_usd).abs() < 1e-9, "{side}: {usd}");
+        assert_eq!(m.cost_status, CostStatus::Subscription, "{side}");
+        assert_eq!(m.cost_usd, None, "{side}");
         assert_eq!(m.cache_write_unknown_tokens, 6 * (16_017 - 7_445), "{side}");
     }
     let out = render_report(&cli, &zone());
@@ -639,39 +687,33 @@ fn a_part_split_write_group_reads_partial_on_both_sides() {
 }
 
 #[test]
-fn an_unpriced_non_subscription_model_leaves_the_equivalent_unmarked_on_both_sides() {
-    // Arrange
-    let fx = fixture();
+fn an_unpriced_model_marks_the_cli_row_and_leaves_the_equivalent_status_alone() {
+    // Arrange: every login's usage has a price; the client's `unlisted` and
+    // the configured key's `unlisted-key` have none.
+    let fx = four_source_fixture("env://SHARED_KEY");
+    let unlisted_key = source_shape("unlisted-key", RowCredential::Key, 1_000_000);
+    insert(
+        &open(&fx.ledger).expect("open ledger"),
+        "unlisted-key",
+        instants()[0],
+        &unlisted_key,
+    );
 
     // Act
     let endpoint = endpoint_result(&fx, "all", "seat");
     let cli = cli_report_with(&fx, "--all", Some(GroupDim::Seat), true);
     let out = render_report(&cli, &zone());
 
-    // Assert: the unseated group mixes the fully priced subscription model
-    // with the forwarded one no source prices, and the totals add the
-    // unpriced API-key model; neither gap marks the equivalent.
-    let endpoint_unseated = &endpoint
-        .groups
-        .iter()
-        .find(|g| g.label == "(unattributed)")
-        .expect("endpoint unseated group")
-        .metrics;
-    let cli_unseated = &cli
-        .groups
-        .iter()
-        .find(|row| row.label == "(unattributed)")
-        .expect("cli unseated row")
-        .metrics;
-    let cases = [
-        ("(unattributed)", endpoint_unseated, cli_unseated, "relayed"),
-        ("total", &endpoint.totals, &cli.total.metrics, "haiku"),
-    ];
-    for (label, endpoint_m, cli_m, unpriced_model) in cases {
+    // Assert: neither gap marks the equivalent, and the CLI row is marked. The
+    // control is a ledger whose logins have a gap of their own.
+    let login_gap = endpoint_result(&fixture(), "all", "seat").totals;
+    assert_eq!(login_gap.equivalent_status, EquivalentStatus::Partial);
+    let (label, endpoint_m, cli_m) = ("total", &endpoint.totals, &cli.total.metrics);
+    for unpriced_model in ["unlisted", "unlisted-key"] {
         assert_eq!(cli_m, endpoint_m, "{label}");
         assert_eq!(
             endpoint_m.equivalent_status,
-            routectl_usage::EquivalentStatus::Complete,
+            EquivalentStatus::Complete,
             "{label}"
         );
         assert!(
@@ -682,13 +724,8 @@ fn an_unpriced_non_subscription_model_leaves_the_equivalent_unmarked_on_both_sid
             "{label}: the {unpriced_model} gap is listed: {:?}",
             endpoint_m.missing_prices
         );
-        let usd = endpoint_m.equivalent_cost_usd.expect("an equivalent");
-        let line = out
-            .lines()
-            .find(|l| l.split_whitespace().next() == Some(label))
-            .unwrap_or_else(|| panic!("rendered `{label}` row in\n{out}"));
-        let shown = format!("~${})", dashboard_money(usd));
-        assert!(line.contains(&shown), "{label}: `{shown}` in {line}");
+        let cell = cost_cell_text(&out, label);
+        assert!(cell.ends_with(") partial"), "{label}: {cell}");
     }
 }
 
@@ -751,8 +788,8 @@ fn detail_percentiles_equal_the_query_endpoint_for_every_window_and_grouping() {
 #[test]
 fn the_parity_fixture_yields_every_percentile_in_every_window() {
     // The control for the test above: equal `None`s on both sides would pass
-    // it, so every window's total must carry all six figures. Six copies of
-    // each shape put rank 44 of 48 (latency p90) in the top block already.
+    // it, so every window's total must carry all six figures. Over six copies
+    // of the ten shapes, latency p90 is rank 54 of 60: the last 6 s row.
     let fx = fixture();
 
     for (_, token) in WINDOWS {
@@ -770,7 +807,7 @@ fn the_parity_fixture_yields_every_percentile_in_every_window() {
             Some(900),
             Some(900),
             Some(1_500),
-            Some(30_000),
+            Some(6_000),
             Some(30_000)
         ]
     );
@@ -778,7 +815,7 @@ fn the_parity_fixture_yields_every_percentile_in_every_window() {
 
 /// Under `--detail` each group's TTFT percentiles come from the rows
 /// labelled the way the group is: the API-key entry's unseated stream lands
-/// on its account's row, and the forwarded entry's on `(unattributed)`.
+/// on its account's row, and the forwarded entry's on `(client-provided)`.
 #[test]
 fn detail_ttft_follows_the_seat_label_of_each_group() {
     // Arrange
@@ -802,7 +839,8 @@ fn detail_ttft_follows_the_seat_label_of_each_group() {
             )
     };
     assert_eq!(ttft("#paid"), (Some(700), Some(700), Some(700)));
-    assert_eq!(ttft("(unattributed)"), (Some(500), Some(900), Some(900)));
+    assert_eq!(ttft("(client-provided)"), (Some(900), Some(900), Some(900)));
+    assert_eq!(ttft("(unattributed)"), (Some(500), Some(500), Some(500)));
     assert_eq!(
         ttft("work"),
         (Some(120), Some(300), Some(300)),
@@ -823,59 +861,4 @@ fn dashboard_money(v: f64) -> String {
     }
 }
 
-#[test]
-fn the_cli_shows_each_money_figure_as_the_dashboard_does() {
-    // Arrange
-    let fx = fixture();
-
-    // Act
-    let endpoint = endpoint_result(&fx, "all", "model");
-    let cli = cli_report_with(&fx, "--all", Some(GroupDim::Model), true);
-    let out = render_report(&cli, &zone());
-    let line_for = |label: &str| {
-        out.lines()
-            .find(|l| l.split_whitespace().next() == Some(label))
-            .unwrap_or_else(|| panic!("rendered `{label}` row in\n{out}"))
-    };
-
-    // Assert: every figure the endpoint hands the dashboard appears in the
-    // CLI row as the dashboard would print it.
-    let mut figures = Vec::new();
-    let groups = endpoint
-        .groups
-        .iter()
-        .map(|g| (g.label.as_str(), &g.metrics))
-        .chain([("total", &endpoint.totals)]);
-    for (label, m) in groups {
-        let line = line_for(label);
-        if let Some(usd) = m.cost_usd {
-            let shown = format!("${} ", dashboard_money(usd));
-            assert!(line.contains(&shown), "{label}: `{shown}` in {line}");
-            figures.push(usd);
-        }
-        if let Some(usd) = m.equivalent_cost_usd {
-            let shown = format!("~${})", dashboard_money(usd));
-            assert!(line.contains(&shown), "{label}: `{shown}` in {line}");
-            figures.push(usd);
-        }
-    }
-    let sonnet = endpoint
-        .groups
-        .iter()
-        .find(|g| g.label == "sonnet")
-        .expect("endpoint sonnet group");
-    let equivalent = sonnet.metrics.equivalent_cost_usd.expect("an equivalent");
-    assert!(
-        equivalent < 1.0 && format!("{equivalent:.2}") != dashboard_money(equivalent),
-        "the control: a sub-dollar figure that two decimals would change"
-    );
-    assert!(
-        line_for("sonnet").contains(&format!("n/a (sub ~${})", dashboard_money(equivalent))),
-        "{}",
-        line_for("sonnet")
-    );
-    assert!(
-        figures.len() >= 4,
-        "priced, partial and equivalent figures all checked: {figures:?}"
-    );
-}
+include!("query_cli_source_parity_tests.rs");

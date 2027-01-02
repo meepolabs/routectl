@@ -34,6 +34,15 @@ const NON_RANKED_ROWS: &[&str] = &[
     "max_tokens",
 ];
 
+/// The grounded rows only the direct Chat egress carries.
+const DIRECT_CHAT_ROWS: &[&str] = &["parallel_tool_calls"];
+
+/// The grounded row only the Converse egress carries.
+const CONVERSE_ROW: &str = "searchResult";
+
+/// The grounded row only the OpenAI-format egresses carry.
+const OFF_ROW: &str = "output_config.effort.none";
+
 /// The grounded effort-level rows.
 const RANKED_ROWS: &[&str] = &[
     "output_config.effort.minimal",
@@ -65,6 +74,12 @@ fn set(paths: &[&'static str]) -> BTreeSet<&'static str> {
 #[test]
 fn each_direct_egress_carries_its_kinds_literal_row_set() {
     let all: BTreeSet<&str> = NON_RANKED_ROWS.iter().chain(RANKED_ROWS).copied().collect();
+    let direct_chat: BTreeSet<&str> = NON_RANKED_ROWS
+        .iter()
+        .chain(DIRECT_CHAT_ROWS)
+        .chain([&OFF_ROW])
+        .copied()
+        .collect();
     let cases = [
         (
             "anthropic-api",
@@ -82,25 +97,29 @@ fn each_direct_egress_carries_its_kinds_literal_row_set() {
             "bedrock converse",
             BEDROCK,
             EgressKind::BedrockConverse,
-            all,
+            all.iter().copied().chain([CONVERSE_ROW]).collect(),
         ),
         (
             "openai-compat",
             OPENAI_COMPAT,
             EgressKind::OpenaiCompat,
-            set(NON_RANKED_ROWS),
+            direct_chat,
         ),
         (
             "openai-responses",
             OPENAI_RESPONSES,
             EgressKind::OpenaiResponses,
-            set(RANKED_ROWS),
+            RANKED_ROWS
+                .iter()
+                .copied()
+                .chain(["max_tokens", OFF_ROW])
+                .collect(),
         ),
     ];
 
     assert_eq!(
         FieldRepairTable::grounded_only().rows().len(),
-        NON_RANKED_ROWS.len() + RANKED_ROWS.len(),
+        NON_RANKED_ROWS.len() + RANKED_ROWS.len() + DIRECT_CHAT_ROWS.len() + 2,
         "premise: the literal sets name every grounded row",
     );
     for (name, kind, egress, expected) in cases {
@@ -108,9 +127,9 @@ fn each_direct_egress_carries_its_kinds_literal_row_set() {
     }
 }
 
-/// Each Mantle egress reads exactly its own allowlist, never its direct
-/// sibling's rows, and each allowlist is the literal set of rows a refusal
-/// captured on that sub-lane grounds.
+/// Each Mantle egress reads exactly its own allowlist, and on the OpenAI formats
+/// the row of "none", never its direct sibling's other rows, and each allowlist
+/// is the literal set of rows a refusal captured on that sub-lane grounds.
 ///
 /// Mutation check: map a Mantle egress to its kind's scope in
 /// `RowScope::of_lane` -> red on that sub-lane; add or drop a path in an
@@ -149,7 +168,11 @@ fn each_mantle_egress_carries_exactly_its_allowlist() {
 
     for (name, kind, egress, allowlist, literal) in cases {
         assert_eq!(set(allowlist), set(literal), "{name}: the allowlist");
-        assert_eq!(lane_paths(kind, Some(egress)), set(literal), "{name}");
+        let mut expected = set(literal);
+        if kind != ANTHROPIC_API {
+            expected.insert(OFF_ROW);
+        }
+        assert_eq!(lane_paths(kind, Some(egress)), expected, "{name}");
     }
 }
 

@@ -1,12 +1,15 @@
 //! Reasoning dialect enum and per-dialect format tag strings.
 
+use routectl_core::RequestProvenance;
+
 /// Identifies which reasoning wire-format quirks a given endpoint uses.
 /// Chosen once per `OpenAiCompatConfig` at construction time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReasoningDialect {
-    /// Vanilla OpenAI o-series: `reasoning_effort` request param; reasoning
-    /// is hidden inside the completion, not surfaced in the response body
-    /// (unless `reasoning_content` sneaks through, in which case we lift it).
+    /// The default: `reasoning_effort` request param. OpenAI itself sends no
+    /// reasoning text; a host that sends some, under `reasoning_content` or
+    /// `reasoning`, has it lifted for a Messages or Responses client; a
+    /// Chat client gets the host's own members.
     OpenAi,
 
     /// DeepSeek: `reasoning_content` field on the response message.
@@ -36,11 +39,13 @@ impl ReasoningDialect {
     pub const fn format_tag(self) -> &'static str {
         match self {
             // Deliberately the Gray-mapped compatibility tag: no lane-faithful
-            // tag is proven for this dialect, so its artifacts ride the
-            // learned replay ladder instead of a hand-encoded carry/strip rule.
+            // tag is proven for this dialect. A Responses client is rendered
+            // only the tags `renders_reasoning_format` names, so another tag
+            // would hide the text from it. Unsigned, the text is no replay
+            // artifact on any lane.
             Self::OpenAi => "openai-responses-v1",
-            Self::DeepSeek => "deepseek-v1",
-            Self::Vllm => "vllm-reasoning-v1",
+            Self::DeepSeek => routectl_core::DEEPSEEK_V1,
+            Self::Vllm => routectl_core::VLLM_REASONING_V1,
             Self::RawThinkTag => "raw-think-tag-v1",
             Self::OpenRouter => "openrouter-passthrough-v1",
             Self::Passthrough => "passthrough-v1",
@@ -56,8 +61,38 @@ impl ReasoningDialect {
     /// Returns true if the response carries a `reasoning_content` field that
     /// must be lifted into `reasoning_details`.
     pub const fn lifts_reasoning_content(self) -> bool {
-        matches!(self, Self::DeepSeek | Self::Vllm)
+        matches!(self, Self::OpenAi | Self::DeepSeek | Self::Vllm)
     }
+
+    /// The dialect a reply to a caller of `provenance` is read with. The
+    /// default dialect lifts reasoning only for a client that is shown typed
+    /// reasoning alone; any other caller gets the host's own members, which
+    /// is what [`Self::Passthrough`] reads.
+    pub(super) const fn for_reply(self, provenance: RequestProvenance) -> Self {
+        match self {
+            Self::OpenAi if !reads_typed_reasoning_only(provenance) => Self::Passthrough,
+            other => other,
+        }
+    }
+
+    /// Whether plain, unsigned reasoning in the history of a client of
+    /// `provenance` is not sent back unless the operator asks for it: on the
+    /// default dialect, for a client that was shown reasoning lifted here. No
+    /// refusal of it is repaired, so a host that takes no reasoning back would
+    /// end the conversation on its second turn.
+    pub(super) const fn keeps_back_plain_reasoning(self, provenance: RequestProvenance) -> bool {
+        matches!(self, Self::OpenAi) && reads_typed_reasoning_only(provenance)
+    }
+}
+
+/// Whether the client is shown reasoning only from `reasoning_details`: a
+/// Messages or Responses client. A Chat client and a library caller get the
+/// plain `reasoning` member as well.
+pub(super) const fn reads_typed_reasoning_only(provenance: RequestProvenance) -> bool {
+    matches!(
+        provenance,
+        RequestProvenance::AnthropicIngress | RequestProvenance::ResponsesIngress
+    )
 }
 
 /// Default required by `OpenAiCompatConfig`'s `Default::default()`

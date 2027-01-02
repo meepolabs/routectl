@@ -13,10 +13,16 @@
 //! named by its `[providers]` table key, its kind by the fixed kind token,
 //! and its failure by an allowlisted cause.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::runtime_state::UnusableCause;
 use crate::seat_pool::SeatTarget;
+
+/// What a live router knows of the pool members a rebuild must take over
+/// without reading their logins, by `(pool, member)`: `None` for a member it
+/// built, the build cause for one it keeps as a placeholder.
+pub type KnownPoolMembers = BTreeMap<(String, String), Option<UnusableCause>>;
 
 /// One pool member kept as a placeholder seat, in the only facts that may
 /// leave the build: the member's `[providers]` table key, its fixed

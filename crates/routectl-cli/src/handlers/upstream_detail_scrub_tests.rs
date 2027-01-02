@@ -134,14 +134,14 @@ fn headers() -> HeaderMap {
     headers
 }
 
-/// A non-AWS upstream answering every call with HTTP 400 carrying `error`,
-/// after `delay`.
-async fn upstream_400(error: Value, delay: Duration) -> MockServer {
+/// A non-AWS upstream answering every call with HTTP 400 and `body`, after
+/// `delay`.
+async fn upstream_400(body: String, delay: Duration) -> MockServer {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .respond_with(
             ResponseTemplate::new(400)
-                .set_body_json(json!({ "error": error }))
+                .set_body_raw(body, "application/json")
                 .set_delay(delay),
         )
         .mount(&server)
@@ -179,15 +179,20 @@ fn stream_error(text: &str) -> Value {
         .unwrap_or_else(|| panic!("no terminal error event in {text}"))
 }
 
-/// The `error` object a client of `dialect` in `mode` reads when the upstream
-/// answers 400 with `error`. Asserts the response status shows which side of
-/// the SSE head the error landed on.
+/// [`client_error_for_body`] for a body nesting `error`.
 async fn client_error(dialect: Dialect, mode: Mode, error: Value) -> Value {
+    client_error_for_body(dialect, mode, json!({ "error": error }).to_string()).await
+}
+
+/// The `error` object a client of `dialect` in `mode` reads when the upstream
+/// answers 400 with `body`. Asserts the response status shows which side of
+/// the SSE head the error landed on.
+async fn client_error_for_body(dialect: Dialect, mode: Mode, body: String) -> Value {
     let delay = match mode {
         Mode::NonStream => Duration::ZERO,
         Mode::Stream => PAST_GRACE,
     };
-    let upstream = upstream_400(error, delay).await;
+    let upstream = upstream_400(body, delay).await;
     let state = single_target(&upstream.uri()).await;
     let body = Ok(request_body(dialect, mode));
     let resp = Box::pin(async {
@@ -358,6 +363,175 @@ async fn a_long_detail_is_bounded_identically_on_the_stream_and_non_stream_paths
     }
 }
 
+/// The flat rejection NVIDIA NIM answers, with no `error` member.
+fn flat_body(message: &str) -> String {
+    json!({"code": 400, "message": message, "type": "Bad Request"}).to_string()
+}
+
+/// The client message on every dialect and mode when the upstream answers 400
+/// with `body`.
+async fn messages_on_every_sink(body: &str) -> Vec<(Dialect, Mode, String)> {
+    join_all(every_sink().map(|(dialect, mode)| async move {
+        let error = client_error_for_body(dialect, mode, body.to_string()).await;
+        (dialect, mode, message_of(&error))
+    }))
+    .await
+}
+
+#[tokio::test]
+async fn a_flat_rejection_message_arrives_on_every_dialect_and_mode() {
+    let cases = [
+        (CONTROL, CONTROL),
+        ("champ dupliqu\u{e9} `top_k`", "champ dupliqu? `top_k`"),
+    ];
+    for (sent, detail) in cases {
+        for (dialect, mode, message) in messages_on_every_sink(&flat_body(sent)).await {
+            assert_eq!(
+                message,
+                format!("{}{detail}", mode.lead()),
+                "{dialect:?} {mode:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_planted_flat_message_is_redacted_on_every_dialect_and_mode() {
+    let plants = plants();
+
+    let rows = join_all(plants.iter().map(|plant| async move {
+        let body = flat_body(&format!("{CONTROL}; {}", plant.value));
+        (plant, messages_on_every_sink(&body).await)
+    }))
+    .await;
+
+    for (plant, messages) in rows {
+        for (dialect, mode, message) in messages {
+            let row = format!("{dialect:?} {mode:?} {}", plant.name);
+            assert!(
+                message.starts_with(&format!("{}{CONTROL}; ", mode.lead())),
+                "{row}: control text verbatim: {message}"
+            );
+            assert!(!message.contains(&plant.secret), "{row}: {message}");
+            assert!(message.contains(PLACEHOLDER), "{row}: {message}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_control_character_in_a_flat_message_is_filtered_on_every_dialect_and_mode() {
+    let body = flat_body(&format!("{CONTROL}\u{1b}[31m\r\nforged"));
+
+    for (dialect, mode, message) in messages_on_every_sink(&body).await {
+        assert_eq!(
+            message,
+            format!("{}{CONTROL}?[31m??forged", mode.lead()),
+            "{dialect:?} {mode:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_long_flat_message_is_bounded_like_a_nested_one_on_every_dialect_and_mode() {
+    let long = format!("{CONTROL} {}", "x".repeat(2 * MAX_UPSTREAM_DETAIL_CHARS));
+    let bounded: String = long.chars().take(MAX_UPSTREAM_DETAIL_CHARS).collect();
+
+    for (dialect, mode, message) in messages_on_every_sink(&flat_body(&long)).await {
+        assert_eq!(
+            message,
+            format!("{}{bounded}{TRUNCATED}", mode.lead()),
+            "{dialect:?} {mode:?}"
+        );
+    }
+}
+
+#[test]
+fn rendering_a_client_detail_logs_none_of_it() {
+    let sentinel = "SENTINEL_CLIENT_DETAIL";
+    let build =
+        || Error::upstream("p", 400, "refused").with_client_detail(Some(sentinel.to_string()));
+    let mut stream_message = String::new();
+
+    let events = routectl_testkit::capture_events(|| {
+        stream_message = sanitize_stream_error_for_client(&build());
+        let _ = map_error(ErrorEnvelopeShape::OpenAi, build());
+    });
+
+    assert_eq!(stream_message, format!("{STREAM_LEAD}{sentinel}"));
+    assert!(!events.is_empty(), "map_error logs the sanitized error");
+    for event in &events {
+        assert!(!format!("{event:?}").contains(sentinel), "{event:?}");
+    }
+}
+
+/// Bodies that are not exactly the flat rejection, each holding `MARKER` where
+/// a looser reader would find it.
+fn unrecognized_bodies() -> Vec<(&'static str, String)> {
+    const MARKER: &str = "unsurfaced-detail";
+    let over_cap = format!(
+        "{MARKER} {}",
+        "x".repeat(routectl_core::MAX_ERROR_BODY_BYTES)
+    );
+    vec![
+        (
+            "no code",
+            json!({"message": MARKER, "type": "t"}).to_string(),
+        ),
+        (
+            "no type",
+            json!({"code": 400, "message": MARKER}).to_string(),
+        ),
+        (
+            "no message",
+            json!({"code": 400, "type": MARKER}).to_string(),
+        ),
+        (
+            "code differs from the status",
+            json!({"code": 422, "message": MARKER, "type": "t"}).to_string(),
+        ),
+        (
+            "AWS type member",
+            json!({"__type": "ValidationException", "message": MARKER}).to_string(),
+        ),
+        (
+            "null error member",
+            json!({"code": 400, "message": MARKER, "type": "t", "error": null}).to_string(),
+        ),
+        (
+            "extra scalar member",
+            json!({"code": 400, "message": MARKER, "type": "t", "id": "x"}).to_string(),
+        ),
+        (
+            "extra container member",
+            json!({"code": 400, "message": MARKER, "type": "t", "detail": [MARKER]}).to_string(),
+        ),
+        ("over the parse cap", flat_body(&over_cap)),
+        ("not JSON", format!("400 Bad Request {MARKER}")),
+    ]
+}
+
+#[tokio::test]
+async fn an_unrecognized_flat_body_stays_status_only_on_every_dialect_and_mode() {
+    let bodies = unrecognized_bodies();
+
+    let rows = join_all(
+        bodies
+            .iter()
+            .map(|(name, body)| async move { (*name, messages_on_every_sink(body).await) }),
+    )
+    .await;
+
+    for (name, messages) in rows {
+        for (dialect, mode, message) in messages {
+            assert_eq!(
+                message,
+                mode.lead().trim_end_matches(": "),
+                "{name}: {dialect:?} {mode:?}"
+            );
+        }
+    }
+}
+
 /// The longest messages the stream path builds: an oversized upstream detail
 /// under a three-digit status with each reason suffix, and an oversized local
 /// refusal.
@@ -408,7 +582,7 @@ fn the_stream_message_cap_holds_the_longest_message_the_handler_builds() {
 #[tokio::test]
 async fn a_stream_framing_error_quoting_upstream_bytes_is_scrubbed_on_the_envelope() {
     for plant in plants() {
-        let err = Error::Streaming(format!("provider `p`: SSE JSON: {}", plant.value));
+        let err = Error::streaming(format!("provider `p`: SSE JSON: {}", plant.value));
 
         let resp = map_error(ErrorEnvelopeShape::OpenAi, err);
 

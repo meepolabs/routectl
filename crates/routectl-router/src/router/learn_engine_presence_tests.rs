@@ -218,6 +218,17 @@ mod closed_table_presence {
         converse_body(&with_temperature())
     }
     #[cfg(feature = "bedrock")]
+    fn converse_search_result(_: &ChatRequest, _: Value) -> Value {
+        let mut req = base();
+        req.messages = serde_json::from_value::<Vec<routectl_core::Message>>(json!([
+            {"role": "tool", "tool_call_id": "t1", "content": [
+                {"type": "search_result", "source": "s", "title": "t",
+                 "content": [{"type": "text", "text": "x"}]}]}]))
+        .expect("messages parse")
+        .into();
+        converse_body(&req)
+    }
+    #[cfg(feature = "bedrock")]
     fn converse_above_limit(_: &ChatRequest, _: Value) -> Value {
         converse_body(&above_limit())
     }
@@ -477,11 +488,15 @@ mod closed_table_presence {
         "../../tests/fixtures/rejections/bedrock/max-tokens-above-model-limit-invoke.json"
     );
     #[cfg(feature = "bedrock")]
+    const SEARCH_RESULT_FIXTURE: &str = include_str!(
+        "../../tests/fixtures/rejections/bedrock/search-result-field-unsupported.json"
+    );
+    #[cfg(feature = "bedrock")]
     const CONVERSE_CEILING_FIXTURE: &str =
         include_str!("../../tests/fixtures/rejections/bedrock/max-tokens-above-model-limit.json");
 
     #[cfg(feature = "bedrock")]
-    fn bedrock_presence_rows() -> [SiteRow; 8] {
+    fn bedrock_presence_rows() -> [SiteRow; 9] {
         [
             carried(
                 "thinking.type.disabled, invoke",
@@ -521,6 +536,12 @@ mod closed_table_presence {
                 CONVERSE,
                 converse_temperature,
                 || fixture_rejection(BEDROCK_TEMPERATURE_FIXTURE),
+            ),
+            carried(
+                "searchResult, converse",
+                CONVERSE,
+                converse_search_result,
+                || fixture_rejection(SEARCH_RESULT_FIXTURE),
             ),
             carried(
                 "max_tokens, converse",
@@ -574,7 +595,8 @@ mod closed_table_presence {
 
     /// The presence rows cover every effort row on every lane that spells the
     /// effort field on a Messages-shape body, so a level missing from them
-    /// is a level whose presence nothing pins.
+    /// is a level whose presence nothing pins. The row of "none" is on no such
+    /// lane.
     #[test]
     fn the_presence_rows_cover_every_effort_level_on_each_messages_lane() {
         let names: Vec<&str> = presence_rows().iter().map(|row| row.name).collect();
@@ -589,7 +611,7 @@ mod closed_table_presence {
                 matches!(
                     row.transform,
                     super::super::super::field_repair::FieldTransform::RankedRewrite { .. }
-                )
+                ) && row.path != "output_config.effort.none"
             });
         let mut covered = 0;
         for row in effort_rows {

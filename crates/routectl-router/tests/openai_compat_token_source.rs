@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_trait::async_trait;
 use routectl_auth::{SecretRef, SecretStore};
-use routectl_core::{ChatRequest, Message, MessageContent, Provider, Role};
+use routectl_core::{AuthRecovery, ChatRequest, Message, MessageContent, Provider, Role};
 use routectl_router::{
     AliasValue, BuildOptions, Config, Dispatched, ProviderEntry, ResolvedModel, Router,
     RouterOptions, build_provider_with_options,
@@ -62,10 +62,13 @@ impl SecretStore for RotatingStore {
     async fn delete(&self, _: &SecretRef) -> routectl_core::Result<()> {
         Ok(())
     }
-    async fn on_auth_failure(&self, _: &SecretRef) -> routectl_core::Result<()> {
+    async fn on_auth_failure(&self, _: &SecretRef) -> routectl_core::Result<AuthRecovery> {
         self.auth_failures.fetch_add(1, Ordering::SeqCst);
         self.rotate();
-        Ok(())
+        Ok(AuthRecovery::Renewed)
+    }
+    async fn on_credential_rejected(&self, _: &SecretRef) -> routectl_core::Result<AuthRecovery> {
+        Ok(AuthRecovery::NotRenewable)
     }
 }
 
@@ -234,4 +237,19 @@ async fn an_upstream_401_refreshes_the_managed_login_and_retries_once() {
         vec!["Bearer token-0".to_string(), "Bearer token-1".to_string()],
         "one rejected dial, one retry with the refreshed token",
     );
+}
+
+#[tokio::test]
+async fn a_managed_ref_answers_a_rejected_credential_from_the_store() {
+    // Arrange
+    let store = Arc::new(RotatingStore::default());
+    let entry = ProviderEntry::openai_compat("http://127.0.0.1:1", MANAGED_REF);
+    let provider = build(&entry, &store).await;
+
+    // Act
+    let recovery = provider.on_credential_rejected().await.expect("answered");
+
+    // Assert
+    assert_eq!(recovery, AuthRecovery::NotRenewable);
+    assert_eq!(store.auth_failures(), 0, "no refresh is asked for");
 }

@@ -95,6 +95,16 @@
     ]);
   });
 
+  // The fallback count zero in every bucket, then the same above zero in
+  // every bucket, then zero in some.
+  d.scenario('tiles-flat-lines', function () {
+    return acrossRounds('Served by fallback', [
+      { fallback_served: [0, 0, 0, 0, 0, 0] },
+      { fallback_served: [3, 3, 3, 3, 3, 3] },
+      { fallback_served: [0, 0, 3, 0, 0, 0] }
+    ]);
+  });
+
   // Totals and buckets whose mean and median disagree, so a tile reading the
   // mean anywhere shows it: the headline, its note and the sparkline.
   d.scenario('tiles-ttft-p50', function () {
@@ -133,15 +143,126 @@
     return acrossRounds('Cache traffic', [
       {
         cache_read_billed: [50, 60, 70, 80, 90, 100],
+        cache_read_present: [1, 1, 1, 1, 1, 1],
         cache_write_tokens: [10, 20, 0, 0, 30, 40],
         cache_write_present: [1, 1, 0, 0, 1, 1]
       },
       {
         cache_read_billed: [50, 60, 70, 80, 90, 100],
+        cache_read_present: [1, 1, 1, 1, 1, 1],
         cache_write_tokens: [0, 0, 0, 0, 0, 0],
         cache_write_present: [0, 0, 0, 0, 0, 0]
       }
     ]);
+  });
+
+  // Serve `answers` in turn as the series answer, each as the server built it
+  // (the last repeats), and take one `observe()` once each has been drawn.
+  function acrossAnswers(answers, label, observe) {
+    var served = 0;
+    d.rewrite(function (url, text) {
+      if (url.pathname !== '/status/query') { return text; }
+      var panel = JSON.parse(text);
+      if (!panel.data || !panel.data.series) { return text; }
+      var answer = answers[Math.min(served, answers.length - 1)];
+      served += 1;
+      return JSON.stringify(answer);
+    });
+    var out = [];
+    var step = d.waitUntil('the ' + label + ' tile', function () { return tileByLabel(label); })
+      .then(function () { out.push(observe()); });
+    answers.slice(1).forEach(function () {
+      step = step.then(function () { return d.waitFor('/status/query', 1); })
+        .then(function () { out.push(observe()); });
+    });
+    return step.then(function () { return out; });
+  }
+
+  // The lines under the Requests tile, per answer of
+  // `window.routectlRequestAnswers`.
+  d.scenario('tiles-requests-line', function () {
+    return acrossAnswers(window.routectlRequestAnswers, 'Requests', function () {
+      var tile = tileByLabel('Requests');
+      var sub = tile.querySelector('.kpi-sub');
+      return {
+        value: tile.querySelector('.kpi-value').textContent,
+        lines: Array.prototype.map.call(sub.children, function (line) {
+          return {
+            text: d.shownText(line),
+            failing: line.classList.contains('neg'),
+            top: line.getBoundingClientRect().top,
+            in_tile: line.getBoundingClientRect().right <= tile.getBoundingClientRect().right &&
+              line.scrollWidth <= Math.ceil(line.getBoundingClientRect().width),
+            color: getComputedStyle(line).color
+          };
+        }),
+        note_color: getComputedStyle(sub).color,
+        inner_width: window.innerWidth,
+        root_font_px: parseFloat(getComputedStyle(document.documentElement).fontSize),
+        page_scrolls_sideways: document.documentElement.scrollWidth > window.innerWidth
+      };
+    });
+  });
+
+  function notSentLine() {
+    return document.querySelector('#body-now .kpi .ended-line.neg');
+  }
+
+  // The "not sent" line under the Requests tile: how it is named, what
+  // keyboard focus on it shows, the tile's keyboard stops, and the boxes of
+  // the tile's parts and of every tile beside the same with the line's text
+  // alone.
+  d.scenario('tiles-not-sent-hint', function () {
+    return acrossAnswers(window.routectlRequestAnswers, 'Requests', function () {
+      var tile = tileByLabel('Requests');
+      var line = notSentLine();
+      var parts = Array.prototype.slice.call(tile.querySelectorAll('.kpi-sub > *, .spark'))
+        .concat(Array.prototype.slice.call(document.querySelectorAll('#body-now .kpi')));
+      return {
+        stops: d.tabStops(tile),
+        label: d.metricLabel(line, tile),
+        line_height: line.getBoundingClientRect().height /
+          parseFloat(getComputedStyle(line).lineHeight),
+        boxes: d.boxesWithPlainText(line, parts)
+      };
+    });
+  });
+
+  // The "not sent" line's hint focused once, then read again after each
+  // further answer.
+  d.scenario('tiles-not-sent-focus', function () {
+    var node = null;
+    return acrossAnswers(window.routectlRequestAnswers, 'Requests', function () {
+      if (!node) {
+        node = notSentLine().querySelector('.hint-label') || notSentLine();
+        node.closest('.pane').getAnimations().forEach(function (a) { a.finish(); });
+        node.focus();
+      }
+      return { text: d.shownText(notSentLine()), hint: d.hintNow(node) };
+    });
+  });
+
+  function figureSeen(node) {
+    return { text: node.textContent, faint: !!node.querySelector('.mag-zero') };
+  }
+
+  // Both cache tiles, per answer of `window.routectlCacheAnswers`: their
+  // figures, the line under each, and the lines drawn.
+  d.scenario('tiles-cache-reads', function () {
+    return acrossAnswers(window.routectlCacheAnswers, 'Cache traffic', function () {
+      var traffic = tileByLabel('Cache traffic');
+      var hit = tileByLabel('Cache hit');
+      var halves = traffic.querySelectorAll('.kpi-halfvalue');
+      return {
+        read: figureSeen(halves[0]),
+        write: figureSeen(halves[1]),
+        traffic_note: traffic.querySelector('.kpi-sub').textContent,
+        traffic_spark: sparkOf('Cache traffic'),
+        hit: figureSeen(hit.querySelector('.kpi-value')),
+        hit_note: hit.querySelector('.kpi-sub').textContent,
+        hit_spark: sparkOf('Cache hit')
+      };
+    });
   });
 
   // A day-wide grid whose third bucket is the busiest. Each bucket starts at
@@ -175,7 +296,7 @@
 (function (d) {
   'use strict';
 
-  var COST_TILE = 'Est. cost';
+  var COST_TILE = 'Estimated cost';
 
   function textOr(node, selector) {
     var found = node.querySelector(selector);
@@ -207,42 +328,59 @@
   function costTile() {
     var tiles = document.querySelectorAll('#body-now .kpi');
     for (var i = 0; i < tiles.length; i++) {
-      if (textOr(tiles[i], '.kpi-label') === COST_TILE) { return tiles[i]; }
+      if (d.shownText(tiles[i].querySelector('.kpi-label')) === COST_TILE) { return tiles[i]; }
     }
     return null;
   }
 
   // What one estimated-cost figure shows and says: its visible text, whether
-  // it carries the API-price star and is faint, its hover title and the name
-  // a screen reader is handed.
+  // it is faint, its hover title and the name a screen reader is handed.
   function costFigureSeen(fig) {
     if (!fig) { return null; }
     return {
       shown: d.shownText(fig),
-      star: !!fig.querySelector('.cost-star'),
       faint: fig.classList.contains('mag-zero'),
       title: fig.title || null,
       name: d.accessibleName(fig)
     };
   }
 
-  // The cost tile's figure and note, every drawn provider card's figure, and
-  // how many times Now says what the star means.
+  // The text `aria-describedby` hands a screen reader for `node`.
+  function describedBy(node) {
+    var ids = (node.getAttribute('aria-describedby') || '').split(' ').filter(Boolean);
+    return ids.map(function (id) {
+      var target = document.getElementById(id);
+      return target ? d.accessibleName(target) : null;
+    }).join(' ');
+  }
+
+  // The cost tile's label, figure and note, every drawn provider card's
+  // figure with how its explanation reaches it, and the earlier cost marks
+  // anywhere on Now.
   function costObservation() {
     var tile = costTile();
     if (!tile) { throw new Error('no ' + COST_TILE + ' tile'); }
     var body = document.getElementById('body-now');
     return {
+      label: d.metricLabel(tile.querySelector('.kpi-label'), tile),
       tile: costFigureSeen(tile.querySelector('.kpi-value .cost-fig')),
       sub: textOr(tile, '.kpi-sub'),
+      sub_name: d.accessibleName(tile.querySelector('.kpi-sub')),
       cards: Array.prototype.map.call(
         body.querySelectorAll('.provcard-scope[aria-pressed]'),
         function (btn) {
-          return { id: btn.id, cost: costFigureSeen(btn.querySelector('.provcard-cost .cost-fig')) };
+          return {
+            id: btn.id,
+            name: btn.computedName,
+            label: textOr(btn, '.provcard-name'),
+            facts: textOr(btn, '.provcard-facts'),
+            cost: costFigureSeen(btn.querySelector('.provcard-cost .cost-fig')),
+            enabled: !btn.disabled,
+            described: describedBy(btn),
+            shown: d.shownText(btn)
+          };
         }),
-      star_notes: Array.prototype.filter.call(body.querySelectorAll('*'), function (n) {
-        return n.children.length === 0 && n.textContent === window.routectlApiPriceNote;
-      }).length
+      old_marks: d.oldCostMarks(body)
     };
   }
 
@@ -270,6 +408,17 @@
     return costAcrossRounds(window.routectlCostRows.map(function (row) {
       return { totals: row.metrics, groups: [row.metrics] };
     }));
+  });
+
+  // The tile and cards over `window.routectlCostAnswer`, a bucketed answer as
+  // the server built it.
+  d.scenario('tiles-cost-answer', function () {
+    d.rewrite(function (url, text) {
+      if (url.pathname !== '/status/query') { return text; }
+      var panel = JSON.parse(text);
+      return panel.data && panel.data.series ? JSON.stringify(window.routectlCostAnswer) : text;
+    });
+    return d.waitUntil('the cost tile', costTile).then(costObservation);
   });
 
   // The series answer reports no request in the window, and the ledger's
@@ -372,8 +521,8 @@
 //
 // Two series answers in turn, the second with the totals' figures each
 // line shows only when it matters set to the value where it should not show
-// (no fallback, no p90, a cache hit share above zero), so each line is read
-// in both forms.
+// (no p90, a cache hit share above zero) and the fallback count at zero, so
+// each line is read in both forms.
 (function (d) {
   'use strict';
 
@@ -388,6 +537,14 @@
       out[d.shownText(tile.querySelector('.kpi-label'))] = tile.querySelector('.kpi-sub').textContent;
     });
     return out;
+  }
+
+  // The Cache hit label's tooltip and what a screen reader says for it.
+  function cacheHitMethod() {
+    var labels = Array.prototype.filter.call(document.querySelectorAll('#body-now .kpi-label'),
+      function (l) { return d.shownText(l) === 'Cache hit'; });
+    var titled = labels[0].querySelector('[title]');
+    return { title: titled ? titled.title : null, spoken: d.accessibleName(labels[0]) };
   }
 
   function providerRow() {
@@ -436,10 +593,100 @@
       return document.querySelectorAll('#body-now .kpi').length > 0 &&
         document.getElementById('overview-provider-all');
     }).then(function () {
-      out.push({ tiles: tileLines(), providers: providerRow() });
+      out.push({ tiles: tileLines(), providers: providerRow(), cache_hit: cacheHitMethod() });
       return d.waitFor('/status/query', 1);
     }).then(function () {
       out.push({ tiles: tileLines(), providers: providerRow() });
+      return out;
+    });
+  });
+})(window.routectlDriver);
+
+// ---- scenario: the fallback tile across the provider scope and the range --
+//
+// Each series answer takes its totals from the request it answers, by range
+// and provider scope, so a tile left on an earlier scope or range shows
+// another pair of figures.
+(function (d) {
+  'use strict';
+
+  var PROVIDER = 'anthropic';
+  var TOTALS = {
+    'today': { requests: 100, ok: 100, errors: 0, fallback_served: 0 },
+    'today anthropic': { requests: 100, ok: 100, errors: 0, fallback_served: 15 },
+    'last24h anthropic': {
+      requests: 2, ok: 0, errors: 0, fallback_served: 0, client_disconnect_total: 0, cancelled_total: 2
+    },
+    'week anthropic': { requests: 0, ok: 0, errors: 0, fallback_served: 0 }
+  };
+
+  function serveTotalsByRequest() {
+    var inner = window.fetch;
+    window.fetch = function (input, init) {
+      var url = new URL(String(input), location.href);
+      if (url.pathname !== '/status/query') { return inner(input, init); }
+      var asked = JSON.parse(init.body);
+      var totals = TOTALS[asked.window + (asked.provider ? ' ' + asked.provider : '')];
+      return inner(input, init).then(function (resp) {
+        return resp.json().then(function (panel) {
+          if (totals && panel.data && panel.data.series) {
+            Object.keys(totals).forEach(function (k) { panel.data.totals[k] = totals[k]; });
+          }
+          return new Response(JSON.stringify(panel), {
+            status: resp.status, statusText: resp.statusText, headers: resp.headers
+          });
+        });
+      });
+    };
+  }
+
+  function tile(label) {
+    return Array.prototype.filter.call(document.querySelectorAll('#body-now .kpi'), function (t) {
+      return d.shownText(t.querySelector('.kpi-label')) === label;
+    })[0];
+  }
+
+  function tileSeen() {
+    var fallback = tile('Served by fallback');
+    if (!fallback) { return null; }
+    return {
+      value: d.shownText(fallback.querySelector('.kpi-value')),
+      sub: d.shownText(fallback.querySelector('.kpi-sub')),
+      spoken: d.accessibleName(fallback),
+      requests_sub: d.shownText(tile('Requests').querySelector('.kpi-sub'))
+    };
+  }
+
+  function emptySeen() {
+    var body = document.getElementById('body-now');
+    var title = body.querySelector('.card.empty .empty-title');
+    return title ? { empty_title: title.textContent, body: body.textContent } : null;
+  }
+
+  function providerCard() {
+    return Array.prototype.filter.call(document.querySelectorAll('#body-now .provcard-scope'),
+      function (btn) { return btn.querySelector('.provcard-name').textContent === PROVIDER; })[0];
+  }
+
+  d.scenario('tiles-fallback-scope', function () {
+    var out = {};
+    serveTotalsByRequest();
+    function readAfter(key, act) {
+      act();
+      return d.waitFor('/status/query', 1).then(function () { out[key] = tileSeen(); });
+    }
+    return d.waitFor('/status/query', 1).then(function () {
+      return d.waitUntil('the ' + PROVIDER + ' card', providerCard);
+    }).then(function () {
+      out.today = tileSeen();
+      return readAfter('today_scoped', function () { providerCard().click(); });
+    }).then(function () {
+      return readAfter('last24h_scoped', function () { d.pickWindow('last24h'); });
+    }).then(function () {
+      d.pickWindow('week');
+      return d.waitUntil('the empty state', emptySeen);
+    }).then(function (empty) {
+      out.week_scoped = empty;
       return out;
     });
   });

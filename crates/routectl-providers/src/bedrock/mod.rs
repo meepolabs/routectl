@@ -55,8 +55,8 @@ use serde_json::Value;
 
 use routectl_core::wire_check::{EgressKind, captures_stream_unknowns};
 use routectl_core::{
-    ChatChunk, ChatRequest, ChatResponse, Error, Provider, Result, TokenCount, UpstreamBody,
-    sanitize_for_log,
+    ChatChunk, ChatRequest, ChatResponse, Error, Provider, ReplyFault, Result, TokenCount,
+    UpstreamBody, sanitize_for_log,
 };
 
 use crate::anthropic_family::{AnthropicFamily, anthropic_family};
@@ -374,7 +374,7 @@ impl BedrockProvider {
             .client
             .execute(request)
             .await
-            .map_err(|e| Error::upstream(&self.cfg.id, 0, e.to_string()))?;
+            .map_err(|e| crate::http_client::send_error(&self.cfg.id, None, &e))?;
 
         let status = resp.status().as_u16();
         if (300..400).contains(&status) {
@@ -384,7 +384,7 @@ impl BedrockProvider {
         }
         if status >= 400 {
             self.log_invoke_system_role_turns(status, &body);
-            return Err(self.map_error_response(resp).await);
+            return Err(self.map_error_response(req, resp).await);
         }
 
         // Dir 3: upstream response headers, read BEFORE the body read
@@ -398,7 +398,9 @@ impl BedrockProvider {
         let (body_bytes, hit_cap) =
             crate::http_client::read_body_capped(resp, crate::http_client::MAX_RESPONSE_BODY_BYTES)
                 .await
-                .map_err(|e| Error::upstream(&self.cfg.id, status, e.to_string()))?;
+                .map_err(|e| {
+                    Error::normalize_response(&self.cfg.id, ReplyFault::cut(e.to_string()))
+                })?;
         if hit_cap {
             crate::http_client::warn_body_cap(
                 &self.cfg.id,
@@ -409,7 +411,7 @@ impl BedrockProvider {
         }
         let body_bytes = crate::wire_declare::deposit_response(req, body_bytes);
         let raw_body: Value =
-            crate::upstream_error::map_success_body(&self.cfg.id, status, &body_bytes, hit_cap)?;
+            crate::upstream_error::map_success_body(&self.cfg.id, &body_bytes, hit_cap)?;
         // Trace upstream success body pre-normalize. Distinct
         // provider_kind per shape so operators can grep
         // `provider_kind=bedrock-invoke` vs `bedrock-converse`.
@@ -418,7 +420,10 @@ impl BedrockProvider {
             &self.cfg.id,
             &raw_body,
         );
-        let mut chat_resp = self.normalize_response(raw_body)?;
+        let mut chat_resp = match self.cfg.api_shape {
+            BedrockApiShape::Invoke => self.normalize_response(raw_body)?,
+            BedrockApiShape::Converse => converse::normalize_reply(&self.cfg.id, &raw_body, req)?,
+        };
         chat_resp.routectl_provider = Some(self.cfg.id.clone());
         Ok(chat_resp)
     }
@@ -464,7 +469,7 @@ impl BedrockProvider {
             .client
             .execute(request)
             .await
-            .map_err(|e| Error::upstream(&self.cfg.id, 0, e.to_string()))?;
+            .map_err(|e| crate::http_client::send_error(&self.cfg.id, None, &e))?;
 
         let status = resp.status().as_u16();
         if (300..400).contains(&status) {
@@ -474,7 +479,7 @@ impl BedrockProvider {
         }
         if status >= 400 {
             self.log_invoke_system_role_turns(status, &body);
-            return Err(self.map_error_response(resp).await);
+            return Err(self.map_error_response(req, resp).await);
         }
 
         // Dir 3: upstream response headers, read BEFORE `resp` is moved
@@ -496,6 +501,7 @@ impl BedrockProvider {
             &endpoint,
             resp.bytes_stream(),
             captures_stream_unknowns(req.routectl_internal.provenance, EgressKind::BedrockInvoke),
+            req.routectl_internal.background_probe,
             crate::wire_declare::response_tap(req),
             req.routectl_internal.observation.clone(),
         );
@@ -539,7 +545,7 @@ impl BedrockProvider {
             .client
             .execute(request)
             .await
-            .map_err(|e| Error::upstream(&self.cfg.id, 0, e.to_string()))?;
+            .map_err(|e| crate::http_client::send_error(&self.cfg.id, None, &e))?;
 
         let status = resp.status().as_u16();
         if (300..400).contains(&status) {
@@ -548,7 +554,7 @@ impl BedrockProvider {
             ));
         }
         if status >= 400 {
-            return Err(self.map_error_response(resp).await);
+            return Err(self.map_error_response(req, resp).await);
         }
 
         crate::header_trace::upstream(
@@ -560,7 +566,9 @@ impl BedrockProvider {
         let (body_bytes, hit_cap) =
             crate::http_client::read_body_capped(resp, crate::http_client::MAX_RESPONSE_BODY_BYTES)
                 .await
-                .map_err(|e| Error::upstream(&self.cfg.id, status, e.to_string()))?;
+                .map_err(|e| {
+                    Error::normalize_response(&self.cfg.id, ReplyFault::cut(e.to_string()))
+                })?;
         if hit_cap {
             crate::http_client::warn_body_cap(
                 &self.cfg.id,
@@ -570,7 +578,7 @@ impl BedrockProvider {
             );
         }
         let raw_body: Value =
-            crate::upstream_error::map_success_body(&self.cfg.id, status, &body_bytes, hit_cap)?;
+            crate::upstream_error::map_success_body(&self.cfg.id, &body_bytes, hit_cap)?;
         routectl_core::trace_upstream_success_body(
             self.cfg.api_shape.provider_kind_str(),
             &self.cfg.id,
@@ -615,10 +623,11 @@ impl BedrockProvider {
     /// map it to the client-facing error. One chokepoint for complete,
     /// stream, and count_tokens so the three paths log, classify, and lift
     /// identically.
-    async fn map_error_response(&self, resp: reqwest::Response) -> Error {
+    async fn map_error_response(&self, req: &ChatRequest, resp: reqwest::Response) -> Error {
         let read = UpstreamErrorRead::read(&self.cfg.id, resp)
             .await
-            .aws_backed(true);
+            .aws_backed(true)
+            .caller_logs_rate_limit(req.routectl_internal.caller_logs_rate_limit);
         map_bedrock_upstream_error(self.cfg.api_shape.provider_kind_str(), &self.cfg.id, read)
     }
 
@@ -828,13 +837,13 @@ where
 }
 
 /// Map a `bedrock::auth::resolve` failure to a probe outcome. A credential
-/// error (`Error::Auth` or `Error::Credential`) is an auth problem; any other
-/// error is treated as the chain being unreachable. Reason strings are fixed literals so no
-/// profile name, ARN, or SDK detail leaks into an operator-facing
-/// message.
+/// error (`Error::Auth`, `Error::StoredLogin` or `Error::Credential`) is an
+/// auth problem; any other error is treated as the chain being unreachable.
+/// Reason strings are fixed literals so no profile name, ARN, or SDK detail
+/// leaks into an operator-facing message.
 fn probe_outcome_for_resolve_error(err: &Error) -> routectl_core::ProbeOutcome {
     match err {
-        Error::Auth(_) | Error::Credential { .. } => {
+        Error::Auth(_) | Error::StoredLogin(_) | Error::Credential { .. } => {
             routectl_core::ProbeOutcome::AuthFailed("credential resolution failed".into())
         }
         _ => routectl_core::ProbeOutcome::Unreachable("credential chain unavailable".into()),
@@ -870,7 +879,7 @@ fn map_bedrock_upstream_error(
     read.into_error(provider, carried, retry_after)
 }
 
-/// Emit the WARN and DEBUG lines for a Bedrock error read.
+/// Emit the status-specific and the DEBUG body line for a Bedrock error read.
 fn log_error_read(provider_kind: &str, provider: &str, read: &UpstreamErrorRead) {
     let status = read.status();
     // On a request-fault status (400/422) the type token is what the
@@ -892,13 +901,19 @@ fn log_error_read(provider_kind: &str, provider: &str, read: &UpstreamErrorRead)
         );
     }
     let detail = read.access_denied_detail();
-    log_bedrock_upstream_error(provider, status, read.body(), read.hit_cap(), &detail);
+    log_bedrock_upstream_error(
+        provider,
+        status,
+        read.body(),
+        read.hit_cap(),
+        &detail,
+        read.is_rate_limit_logged_by_caller(),
+    );
     // The full (capped) upstream error body at debug level, beside the
-    // status-specific WARN above. A 403 body carries the caller's principal
+    // status-specific line above. A 403 body carries the caller's principal
     // ARN, account id, and the resource ARN, so for a 403 an action-only
     // string derived from the classifier is logged instead.
-    let debug_body = sanitized_debug_body(status, read.text(), &detail);
-    routectl_core::debug_upstream_error_body(provider_kind, provider, status, &debug_body);
+    read.log_debug_body(provider_kind, provider, status == 403);
 }
 
 /// Bedrock upstream statuses whose flat AWS envelope is a request fault the
@@ -969,7 +984,8 @@ fn map_error_message(read: &UpstreamErrorRead) -> String {
 ///   streaming variant -- a common gotcha.
 /// - **400** -> WARN, "validation error" with body excerpt
 /// - **5xx** -> WARN, "upstream 5xx" (transient AWS issues)
-/// - other 4xx -> WARN, generic "upstream error"
+/// - other 4xx -> WARN, generic "upstream error"; a **429** the caller logs
+///   itself (`caller_logs_rate_limit`) -> the same line at DEBUG
 ///
 /// Body excerpt is bounded to keep log lines scannable. Bedrock error
 /// bodies can name principals (a role ARN, an account id) and echo
@@ -990,6 +1006,7 @@ fn log_bedrock_upstream_error(
     body: &UpstreamBody,
     hit_cap: bool,
     detail: &AccessDeniedDetail,
+    caller_logs_rate_limit: bool,
 ) {
     // A 403 body names the principal ARN, account id and resource ARN,
     // which prompt redaction does not touch, so its excerpt is the same
@@ -1001,6 +1018,8 @@ fn log_bedrock_upstream_error(
         routectl_core::upstream_text_for_log(&sanitized_debug_body(status, body.text(), detail))
     } else if hit_cap {
         crate::http_client::body_cap_exceeded_message()
+    } else if let Some(hidden) = routectl_core::hidden_error_text(body.text()) {
+        routectl_core::upstream_text_for_log(&hidden)
     } else {
         let excerpt = routectl_core::sanitize_upstream_body_with_cap(
             &crate::aws_error::redacted_body_text(body),
@@ -1051,6 +1070,14 @@ fn log_bedrock_upstream_error(
                 status = s,
                 body_excerpt = %safe_excerpt,
                 "bedrock upstream 5xx",
+            );
+        }
+        429 if caller_logs_rate_limit => {
+            tracing::debug!(
+                provider = %provider,
+                status,
+                body_excerpt = %safe_excerpt,
+                "bedrock upstream error",
             );
         }
         _ => {
@@ -1150,6 +1177,7 @@ mod tests {
             &UpstreamBody::new(body),
             hit_cap,
             &AccessDeniedDetail::default(),
+            false,
         );
     }
 
@@ -1284,10 +1312,10 @@ mod tests {
         );
     }
 
-    /// The resolve-error mapping: a credential error (`Error::Auth` or
-    /// `Error::Credential`) is `AuthFailed`; any other error is
-    /// `Unreachable`. Reason strings carry no profile name, ARN, or SDK
-    /// detail.
+    /// The resolve-error mapping: a credential error (`Error::Auth`,
+    /// `Error::StoredLogin` or `Error::Credential`) is `AuthFailed`; any
+    /// other error is `Unreachable`. Reason strings carry no profile name,
+    /// ARN, or SDK detail.
     #[test]
     fn probe_outcome_maps_resolve_errors() {
         let rows = [
@@ -1296,6 +1324,7 @@ mod tests {
                 Error::Auth("bedrock: failed to load AWS profile `x`: boom".into()),
                 true,
             ),
+            ("stored login", Error::StoredLogin("gone".into()), true),
             (
                 "credential",
                 Error::Credential {

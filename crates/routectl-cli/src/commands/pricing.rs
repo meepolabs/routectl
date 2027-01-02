@@ -1,8 +1,8 @@
 //! The CLI's shared cost-pricing seams: the pinned price tables a cost read
 //! resolves against, the one conversion from router pricing to the usage
-//! leaf's `Rates`, the one managed-subscription predicate every cost surface
-//! consults before looking a rate up, and the rate-coverage rule an
-//! API-equivalent value is gated on.
+//! leaf's `Rates`, the one predicate for a target that is a managed
+//! subscription now, and the rate-coverage rule an API-equivalent value is
+//! gated on.
 //!
 //! Lives CLI-side because `Rates` belongs to `routectl-usage`, a zero-dep
 //! leaf the router must not depend on: the router owns the per-field price
@@ -80,12 +80,10 @@ impl PriceSnapshot {
 /// all, is NOT subscription (it simply carries no cost). This is the ONLY
 /// subscription signal -- `auth` is deliberately not consulted.
 ///
-/// THE shared predicate: every cost surface (the usage report's row
-/// classification, the doctor pricing section, the probe estimate) checks it
-/// FIRST, before any rate lookup. A subscription is billed by seat, so what
-/// its per-token rates would have been is not a fact about the bill, and a
-/// surface that resolved rates anyway would render a figure the other
-/// surfaces correctly refuse to.
+/// It describes the CURRENT config, for the surfaces that show it: the doctor
+/// pricing section and the Accounts panel. Recorded usage is never classified
+/// by it, because the entry may have changed since; a row's own
+/// `CredentialSource` does that.
 pub(crate) fn is_subscription(config: &Config, target: &str) -> bool {
     if let Some(entry) = config.providers.get(target) {
         return entry

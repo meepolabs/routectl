@@ -6,9 +6,8 @@ routectl answers a request on your machine; if it does not yet, start with
 
 Each section below says how well that harness is covered:
 
-- **TESTED** means the harness ran in routectl's release run at a named version: Claude Code 2.1.341 and
-  Codex 0.177.1 for this release. [Tested models](TESTED_MODELS.md) has the result for each provider and
-  model.
+- **TESTED** means the harness ran in routectl's release run. [Tested models](TESTED_MODELS.md) lists the
+  versions, the providers and the models.
 - **SHOULD WORK** means the client speaks one of the three API formats routectl accepts, so it is expected to
   work, but it is not part of the release run.
 
@@ -193,7 +192,7 @@ Anthropic Messages:
 curl http://127.0.0.1:8787/v1/messages \
   -H 'content-type: application/json' \
   -H 'anthropic-version: 2023-06-01' \
-  -d '{"model":"default","max_tokens":64,"messages":[{"role":"user","content":"hello"}]}'
+  -d '{"model":"default","max_tokens":1024,"messages":[{"role":"user","content":"hello"}]}'
 ```
 
 OpenAI Responses:
@@ -212,8 +211,9 @@ Send one message from the harness, then look in either place:
 
 - Open `http://127.0.0.1:8787/` in a browser. On the Traffic tab, the Requests figure of the model that
   answered goes up by one.
-- Read the terminal where `routectl serve` runs. Each request ends with a log line that contains
-  `request finished` and `http_status=200`.
+- Read the terminal where `routectl serve` runs. A request that worked ends with a log line that
+  contains `request finished` and `http_status=200`. A line that contains `request refused` means that
+  the request reached routectl, which refused it.
 
 If neither shows the request, the harness is still talking to its vendor directly.
 

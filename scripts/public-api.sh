@@ -21,7 +21,7 @@
 # Deterministic feature set per crate (see feature_args_for): every
 # library crate is audited at its DEFAULT feature set. For
 # routectl-providers and routectl-router that default IS the shipped
-# provider surface; the other four carry no non-default features that
+# provider surface; the others carry no non-default features that
 # affect the public API. `generate` and `--check` route through the same
 # function, so the two modes can never disagree on features.
 #
@@ -52,6 +52,7 @@ CRATES=(
     routectl-auth
     routectl-usage
     routectl-testkit
+    routectl-wiremock
 )
 
 # Emit the cargo-public-api feature flags for a crate, one flag per line

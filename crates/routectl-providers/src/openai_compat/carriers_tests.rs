@@ -1,6 +1,6 @@
 use routectl_core::{
-    CacheControl, ChatRequest, ContentPart, KnownContentPart, Message, MessageContent,
-    RequestProvenance, Role,
+    CacheControl, ChatRequest, ContentPart, CustomTool, KnownContentPart, Message, MessageContent,
+    RequestProvenance, Role, ToolDef,
 };
 use serde_json::{Map, Value, json};
 
@@ -281,4 +281,221 @@ fn a_chat_message_level_cache_control_member_is_withheld_and_declared_removed() 
     assert!(body["messages"][0].get("cache_control").is_none(), "{body}");
     assert!(edits.contains(&marker), "{edits:?}");
     assert!(!control.contains(&marker), "{control:?}");
+}
+
+#[test]
+fn a_chat_history_is_sent_as_written_apart_from_cache_markers() {
+    // Arrange
+    let history = json!([
+        {"role": "user", "name": "alice", "content": [
+            {"type": "text", "text": "compare these"},
+            {"type": "image_url",
+             "image_url": {"url": "data:image/png;base64,iVBORw0KGgo=", "detail": "high"}},
+        ]},
+        {"role": "assistant", "content": "checking both", "tool_calls": [
+            {"id": "call_b", "type": "function",
+             "function": {"name": "lookup", "arguments": "{\"city\": \"Oslo\"}"}},
+            {"id": "call_a", "type": "function",
+             "function": {"name": "lookup", "arguments": "{\"city\": \"Bergen\"}"}},
+        ]},
+        {"role": "tool", "tool_call_id": "call_b", "content": "rain"},
+        {"role": "tool", "tool_call_id": "call_a", "content": "sun"},
+        {"role": "assistant", "content": "partial", "refusal": "I cannot continue."},
+        {"role": "user", "content": "why?"},
+    ]);
+    let mut marked = history.clone();
+    marked[0]["content"][0]["cache_control"] = json!({"type": "ephemeral"});
+
+    for (name, sent) in [("as written", &history), ("with a cache marker", &marked)] {
+        let messages: Vec<Message> =
+            serde_json::from_value(sent.clone()).expect("fixture is a canonical history");
+
+        // Act
+        let body = wire(&request(RequestProvenance::OpenaiIngress, messages));
+
+        // Assert
+        assert_eq!(body["messages"], history, "{name}");
+    }
+}
+
+fn foreign_extra_count() -> u64 {
+    crate::translation_drop_metrics::translation_drop_snapshot()
+        .into_iter()
+        .find(|e| e.lane == crate::openai_compat::LANE && e.drop_class == "foreign_dialect_extra")
+        .map_or(0, |e| e.drop_count)
+}
+
+/// What one request declaring `tools` sent, counted, declared and logged.
+struct SentTools {
+    tools: Value,
+    count: u64,
+    removed: Vec<String>,
+    logged: String,
+}
+
+fn send_tools(provenance: RequestProvenance, tools: &Value) -> SentTools {
+    send_parsed(
+        provenance,
+        serde_json::from_value(tools.clone()).expect("the tools parse"),
+    )
+}
+
+fn send_parsed(provenance: RequestProvenance, tools: Vec<ToolDef>) -> SentTools {
+    use routectl_core::wire_check::{EditKind, EditSite, Leg, WireTap};
+
+    let turn = message(Role::User, MessageContent::Text("hi".into()), Map::new());
+    let mut req = request(provenance, vec![turn]);
+    req.tools = Some(tools);
+    let tap = WireTap::default();
+    req.routectl_internal.wire_tap = Some(tap.clone());
+
+    let before = foreign_extra_count();
+    let mut body = Value::Null;
+    let events = routectl_testkit::capture_events(|| body = wire(&req));
+    SentTools {
+        tools: body["tools"].clone(),
+        count: foreign_extra_count() - before,
+        removed: tap
+            .take_request()
+            .edits(Leg::Request)
+            .iter()
+            .filter(|e| e.site() == EditSite::ManagedExtrasStrip && e.kind() == EditKind::Remove)
+            .map(|e| e.path().to_string())
+            .collect(),
+        logged: format!("{events:?}"),
+    }
+}
+
+/// Every origin whose tools take the canonical `ToolDef` parse.
+const CANONICAL_TOOL_ORIGINS: [RequestProvenance; 3] = [
+    RequestProvenance::OpenaiIngress,
+    RequestProvenance::Library,
+    RequestProvenance::AnthropicIngress,
+];
+
+#[test]
+fn a_named_tools_member_with_no_chat_slot_is_left_out_declared_and_counted_once() {
+    let sent_as = json!([{"type": "function", "function": {
+        "name": "top_marker", "parameters": {"type": "object"}}}]);
+    let named = |members: Value| {
+        let mut tool = json!({"type": "custom", "name": "top_marker",
+                              "input_schema": {"type": "object"}});
+        for (key, value) in members.as_object().expect("members") {
+            tool[key] = value.clone();
+        }
+        tool
+    };
+    let rows = [
+        (
+            "a freeform body",
+            json!({"custom": {"name": "inner_marker", "format": {"type": "text"}}}),
+            vec!["custom"],
+        ),
+        (
+            "an unknown member",
+            json!({"zz_member": "inner_marker"}),
+            vec!["zz_member"],
+        ),
+        (
+            "a deferred-loading hint",
+            json!({"defer_loading": true}),
+            vec!["defer_loading"],
+        ),
+        (
+            "several at once",
+            json!({"custom": {"name": "inner_marker"}, "defer_loading": true, "zz_member": 1}),
+            vec!["custom", "defer_loading", "zz_member"],
+        ),
+    ];
+    for provenance in CANONICAL_TOOL_ORIGINS {
+        for (row, members, unsent) in &rows {
+            // The shared foreign-dialect withhold declares by pattern.
+            let is_foreign = provenance == RequestProvenance::AnthropicIngress;
+            let mut expected: Vec<String> = unsent
+                .iter()
+                .map(|key| match *key {
+                    "defer_loading" => format!("/tools/0/{key}"),
+                    _ if is_foreign => format!("/tools/*/{key}"),
+                    _ => format!("/tools/0/{key}"),
+                })
+                .collect();
+            expected.sort_unstable();
+
+            // Act
+            let mut sent = send_tools(provenance, &json!([named(members.clone())]));
+
+            // Assert
+            sent.removed.sort_unstable();
+            assert_eq!(sent.tools, sent_as, "{provenance:?}, {row}");
+            assert_eq!(sent.count, 1, "{provenance:?}, {row}");
+            assert_eq!(sent.removed, expected, "{provenance:?}, {row}");
+            for content in ["top_marker", "inner_marker"] {
+                assert!(
+                    !sent.logged.contains(content),
+                    "{provenance:?}, {row}: {}",
+                    sent.logged
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn two_tools_with_unsent_members_count_one_request_and_declare_each_tool() {
+    let tool = |name: &str| json!({"type": "custom", "name": name, "custom": {"name": "inner"}});
+
+    let sent = send_tools(
+        RequestProvenance::OpenaiIngress,
+        &json!([tool("a"), tool("b")]),
+    );
+
+    assert_eq!(sent.tools.as_array().map(Vec::len), Some(2));
+    assert_eq!(sent.count, 1);
+    assert_eq!(sent.removed, ["/tools/0/custom", "/tools/1/custom"]);
+}
+
+#[test]
+fn a_chat_clients_tools_that_lose_no_member_are_neither_counted_nor_declared() {
+    let function = json!({"type": "function", "zz_outer": 1, "defer_loading": true,
+                          "function": {"name": "f", "zz_inner": 2}});
+    let freeform = json!({"type": "custom", "zz_outer": 1,
+                          "custom": {"name": "free", "zz_inner": 2}});
+    let rows = [
+        ("a function", function.clone(), function),
+        ("a freeform tool", freeform.clone(), freeform),
+        (
+            "a named custom tool",
+            json!({"type": "custom", "name": "top", "description": "d", "strict": true,
+                   "input_schema": {"type": "object"}}),
+            json!({"type": "function", "function": {"name": "top", "description": "d",
+                   "strict": true, "parameters": {"type": "object"}}}),
+        ),
+    ];
+    for (row, tool, expected) in rows {
+        let sent = send_tools(RequestProvenance::OpenaiIngress, &json!([tool]));
+
+        assert_eq!(sent.tools, json!([expected]), "{row}");
+        assert_eq!(sent.count, 0, "{row}");
+        assert_eq!(sent.removed, Vec::<String>::new(), "{row}");
+    }
+}
+
+#[test]
+fn a_responses_clients_function_members_are_declared_and_counted_only_once() {
+    let function = json!({"type": "function", "name": "f", "parameters": {"type": "object"},
+                          "defer_loading": true, "custom": {"name": "inner"}});
+    let parsed = CustomTool::from_responses_function(&function).expect("a Responses function");
+
+    let sent = send_parsed(
+        RequestProvenance::ResponsesIngress,
+        vec![ToolDef::Custom(parsed)],
+    );
+
+    assert_eq!(
+        sent.tools,
+        json!([{"type": "function",
+                "function": {"name": "f", "parameters": {"type": "object"}}}])
+    );
+    assert_eq!(sent.count, 1);
+    assert_eq!(sent.removed, ["/tools/*/custom", "/tools/*/defer_loading"]);
 }

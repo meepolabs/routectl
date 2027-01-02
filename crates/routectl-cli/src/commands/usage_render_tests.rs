@@ -24,7 +24,15 @@ fn report_all(
     detail: bool,
 ) -> WindowReport {
     let bounds = window_bounds(&zone(), WindowFlag::All, fixed_now());
-    build_window_report(db, config, &no_prices(), "t".into(), bounds, by, detail).unwrap()
+    build_window_report(
+        db,
+        config,
+        &no_prices(),
+        report_window("t", bounds),
+        by,
+        detail,
+    )
+    .unwrap()
 }
 
 /// A `paid` row with an explicit model and outcome, for grouping/error tests.
@@ -80,74 +88,6 @@ fn render_non_detail_header_has_expected_columns() {
             "header should not contain {dropped}"
         );
     }
-}
-
-/// Insert a row carrying a steady-state would-trim candidate, so the
-/// --detail would-trim opportunity line is testable.
-fn would_trim_row(db: &UsageDb, request_id: &str, would_trim_tokens: i64) {
-    db.conn()
-        .execute(
-            "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
-             requested_model, alias, model, provider, upstream, stream, outcome, \
-             latency_ms, tool_count, msg_count, attempt_count, fallback_count, \
-             would_trim_tokens) \
-             VALUES (1000, 1000, ?1, 'openai', 'req-model', 'al', 'm', 'paid', \
-             'up-paid', 0, 'ok', 5, 0, 0, 1, 0, ?2)",
-            rusqlite::params![request_id, would_trim_tokens],
-        )
-        .expect("insert would-trim row");
-}
-
-#[test]
-fn render_detail_shows_would_trim_opportunity_line() {
-    // Arrange: two rows with would-cut candidates.
-    let (_dir, _path, mut db) = temp_db();
-    would_trim_row(&db, "wt1", 40_000);
-    would_trim_row(&db, "wt2", 20_000);
-    let report = report_all(&mut db, &cost_config(), None, true);
-
-    // Act
-    let out = render_report(&report, &zone());
-
-    // Assert: the compact advisory line names the candidate count, the summed
-    // tokens (humanized 60_000 -> "60K"), and flags that it is not applied.
-    assert!(
-        out.contains("would-trim: 2 reqs with a would-cut candidate"),
-        "detail output must surface the would-trim opportunity: {out}"
-    );
-    assert!(out.contains("60K"), "summed candidate tokens: {out}");
-    assert!(out.contains("not applied"), "advisory framing: {out}");
-}
-
-#[test]
-fn render_non_detail_omits_would_trim_line() {
-    // Arrange: a would-cut candidate exists, but the default table must not
-    // surface it (only --detail does).
-    let (_dir, _path, mut db) = temp_db();
-    would_trim_row(&db, "wt1", 40_000);
-    let report = report_all(&mut db, &cost_config(), None, false);
-
-    // Act + Assert
-    let out = render_report(&report, &zone());
-    assert!(
-        !out.contains("would-trim"),
-        "the default (non-detail) table must omit the would-trim line: {out}"
-    );
-}
-
-#[test]
-fn render_detail_omits_would_trim_line_when_no_candidates() {
-    // Arrange: a plain row, no would-cut candidate.
-    let (_dir, _path, mut db) = temp_db();
-    paid_row(&db, "plain", Some(10), Some(20));
-    let report = report_all(&mut db, &cost_config(), None, true);
-
-    // Act + Assert: a window with no candidates stays uncluttered.
-    let out = render_report(&report, &zone());
-    assert!(
-        !out.contains("would-trim"),
-        "no candidates -> no would-trim line: {out}"
-    );
 }
 
 #[test]
@@ -319,7 +259,7 @@ fn detail_latency_lines_show_the_window_ttft_and_end_to_end_percentiles() {
     );
     assert_eq!(
         latency_lines[1],
-        "latency: end-to-end p50 5.0s / p90 9.0s / p99 9.9s (every request)"
+        "latency: end-to-end p50 5.0s / p90 9.0s / p99 9.9s (every request sent)"
     );
 }
 
@@ -338,7 +278,7 @@ fn detail_latency_lines_show_dashes_on_an_empty_window() {
         "{out}"
     );
     assert!(
-        out.contains("latency: end-to-end p50 - / p90 - / p99 - (every request)"),
+        out.contains("latency: end-to-end p50 - / p90 - / p99 - (every request sent)"),
         "{out}"
     );
 }
@@ -352,13 +292,41 @@ fn the_legend_names_every_detail_column() {
     for col in DETAIL_HEADERS {
         assert!(detail.contains(col), "legend --detail entry omits {col}");
     }
+    assert!(
+        detail.contains("end-to-end latency line (p50/p90/p99 over every request sent)"),
+        "{detail}"
+    );
 }
 
 #[test]
-fn the_legend_says_what_a_partial_figure_and_an_api_price_figure_are() {
+fn the_legend_says_which_requests_err_leaves_out() {
+    let entry = concat!(
+        "  err         = requests that failed after routectl sent them to a provider or tried to; those that\n",
+        "                disconnected, were cancelled or were not sent are in reqs only, counted under the table\n",
+        "  not sent    = the request was not sent to a provider: routectl held it back, refused it or could not prepare it\n",
+    );
+    assert!(LEGEND.contains(entry), "{LEGEND}");
+}
+
+#[test]
+fn the_legend_says_which_requests_the_hit_rate_covers() {
+    let entry = concat!(
+        "  hit%        = token-weighted cache-hit rate: cache_read / cache-inclusive prompt tokens,\n",
+        "                over the requests that reported a cache read\n",
+    );
+    assert!(LEGEND.contains(entry), "{LEGEND}");
+}
+
+#[test]
+fn the_legend_says_what_each_amount_is_and_never_calls_one_spend() {
     for phrase in [
-        "partial     = priced subtotal only",
-        "\"~$\"        = At API prices",
+        "partial     = priced subtotal only: some of the row's usage has no price\n",
+        "\"$\"         = estimate at API prices for requests sent with a configured credential;\n",
+        "charges are not recorded",
+        "\"~$\"        = the same estimate for the source named beside it, never added to \"$\":\n",
+        "sub (a managed login, see quota)",
+        "client (the client's own credential, forwarded)",
+        "unknown (the request does not record which)",
         "unknown-lifetime cache writes (written tokens with no reported lifetime) are never priced",
     ] {
         assert!(
@@ -366,10 +334,9 @@ fn the_legend_says_what_a_partial_figure_and_an_api_price_figure_are() {
             "legend omits {phrase:?}:\n{LEGEND}"
         );
     }
-    assert!(
-        !LEGEND.contains("absent when the subscription rows' rates are incomplete"),
-        "a part-priced equivalent is shown, marked partial"
-    );
+    for claim in ["spend", "spent", "paid", "real cost", "cost_usd"] {
+        assert!(!LEGEND.contains(claim), "legend says {claim:?}:\n{LEGEND}");
+    }
 }
 
 #[test]
@@ -441,9 +408,9 @@ fn render_detail_latency_summary_uses_window_total_not_alias_named_total() {
                 "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
                  requested_model, alias, model, provider, upstream, stream, outcome, \
                  latency_ms, ttfb_ms, tool_count, msg_count, attempt_count, \
-                 fallback_count, output_tokens) \
+                 fallback_count, output_tokens, operation) \
                  VALUES (1000, 1000, ?1, 'openai', 'req-model', ?2, 'm', 'paid', \
-                 'up-paid', 1, 'ok', ?3, ?4, 0, 0, 1, 0, 1)",
+                 'up-paid', 1, 'ok', ?3, ?4, 0, 0, 1, 0, 1, 'inference')",
                 rusqlite::params![id, alias, ttfb + 1000, ttfb],
             )
             .expect("insert stream alias row");
@@ -509,7 +476,7 @@ fn cost_prices_summed_cache_read_not_peak() {
 
     // Act
     let total = find(&report, "total");
-    let cost = total.metrics.cost_usd.expect("priced cost present");
+    let cost = configured_usd(&total.metrics).expect("priced cost present");
 
     // Assert: cost is the SUM-based figure (268000 * rate / 1e6), strictly
     // greater than the peak-based figure (91000 * rate / 1e6). This MUST fail
@@ -553,8 +520,8 @@ fn detail_ctx_columns_show_the_whole_per_request_prompt() {
     // ctx_peak = 97_000 -> "97K"; ctx_avg = 186_000 / 2 = 93_000 -> "93K".
     // The cached-read size alone would read 91K and 89.5K.
     let (_dir, _path, mut db) = temp_db();
-    insert_prompt_row(&db, "p1", "up-paid", 1_000, Some(88_000), None);
-    insert_prompt_row(&db, "p2", "up-paid", 2_000, Some(91_000), Some(4_000));
+    insert_prompt_row(&db, "p1", "m", "up-paid", 1_000, Some(88_000), None);
+    insert_prompt_row(&db, "p2", "m", "up-paid", 2_000, Some(91_000), Some(4_000));
     let report = report_all(&mut db, &cost_config(), Some(GroupDim::Model), true);
 
     // Act
@@ -590,7 +557,7 @@ fn detail_ctx_columns_read_dash_when_no_request_reported_a_prompt() {
 fn by_seat_groups_by_the_recorded_seat_under_a_seat_header() {
     // Arrange: one model on the API-key entry `paid`, three seat values (one
     // NULL), so only a seat grouping splits the rows; the unseated row is the
-    // entry's own account.
+    // entry's own account. The seated rows are from when `paid` named a login.
     let (_dir, _path, mut db) = temp_db();
     for (id, seat) in [
         ("s1", Some("work")),
@@ -683,14 +650,9 @@ fn render_footer_cache_hit_rate_is_token_weighted_over_reporting_rows() {
     // input 100. num = 900 + 0 = 900; den = (100+900) + (100+0) = 1100;
     // 900/1100 = 0.81818 -> "82%".
     let (_dir, _path, mut db) = temp_db();
-    // Group A "ga": a stream row carries the cache_read billed volume (900); a
-    // paid row carries the fresh input (100). Both share (model, provider,
-    // upstream, alias) so they roll into one aggregate group.
-    insert_stream_row(&db, "ga_s", 1000, "ga", 100, 600, Some(5), None, Some(900));
-    paid_model_row(&db, "ga_i", "ga", "ok", 100, 0);
-    // Group B "gb": cache_read reported as 0 (present), input 100.
-    insert_stream_row(&db, "gb_s", 1100, "gb", 100, 600, Some(5), None, Some(0));
-    paid_model_row(&db, "gb_i", "gb", "ok", 100, 0);
+    insert_prompt_row(&db, "ga", "ga", "up-paid", 100, Some(900), None);
+    // Group B's cache_read is reported as 0 (present).
+    insert_prompt_row(&db, "gb", "gb", "up-paid", 100, Some(0), None);
     let report = report_all(&mut db, &cost_config(), Some(GroupDim::Model), false);
 
     // Act
@@ -756,21 +718,8 @@ fn per_group_cache_hit_matches_footer_in_mixed_provider_group() {
     // ALL rows in the group: 900/(600+900) = 60.0%, showing a diluted per-group
     // rate beside the footer's correct one in the same report.
     let (_dir, _path, mut db) = temp_db();
-    // Reporting aggregate (model "rep"): a stream row carries the billed
-    // cache-read volume (900); a paid row carries the fresh input (100). Both
-    // share (provider "paid", upstream "up-paid", alias "al").
-    insert_stream_row(
-        &db,
-        "rep_s",
-        1000,
-        "rep",
-        100,
-        600,
-        Some(5),
-        None,
-        Some(900),
-    );
-    paid_model_row(&db, "rep_i", "rep", "ok", 100, 0);
+    // Reporting aggregate (model "rep"): cache_read 900, input 100.
+    insert_prompt_row(&db, "rep", "rep", "up-paid", 100, Some(900), None);
     // Non-reporting aggregate (model "norep"): input 500, NULL cache_read.
     paid_model_row(&db, "norep_i", "norep", "ok", 500, 0);
     let report = report_all(&mut db, &cost_config(), Some(GroupDim::Alias), false);
@@ -822,15 +771,14 @@ fn non_reporting_only_group_renders_no_data_marker() {
 #[test]
 fn render_footer_not_equal_to_old_peak_based_value() {
     // Arrange: a regression guard for the footer-formula rewrite. The OLD footer
-    // was a per-group mean of peak/(peak+input). For ONE group with two stream
-    // rows (cache_read snapshots 100 then 900) plus input 100, the old value used
+    // was a per-group mean of peak/(peak+input). For ONE group with two rows
+    // (cache_read 100 then 900), the first with input 100, the old value used
     // the PEAK (900): 900/(900+100) = 0.90 -> "90%". The NEW token-weighted
     // value sums the billed cache-read flow (100+900=1000): 1000/(100+1000) =
     // 0.90909 -> "91%". These differ, proving the footer no longer uses peak.
     let (_dir, _path, mut db) = temp_db();
-    insert_stream_row(&db, "pk1", 1000, "pk", 100, 600, Some(5), None, Some(100));
-    insert_stream_row(&db, "pk2", 1100, "pk", 100, 600, Some(5), None, Some(900));
-    paid_model_row(&db, "pk_i", "pk", "ok", 100, 0);
+    insert_prompt_row(&db, "pk1", "pk", "up-paid", 100, Some(100), None);
+    insert_prompt_row(&db, "pk2", "pk", "up-paid", 0, Some(900), None);
     let report = report_all(&mut db, &cost_config(), Some(GroupDim::Model), false);
 
     // Act
@@ -855,9 +803,10 @@ fn client_disconnect_row(db: &UsageDb, request_id: &str, model: Option<&str>) {
         .execute(
             "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
              requested_model, alias, model, provider, upstream, stream, outcome, \
-             latency_ms, tool_count, msg_count, attempt_count, fallback_count) \
+             latency_ms, tool_count, msg_count, attempt_count, fallback_count, \
+             operation) \
              VALUES (1000, 1000, ?1, 'openai', 'req-model', 'al', ?2, ?2, ?2, 0, \
-             'client_disconnect', 5, 0, 0, 0, 0)",
+             'client_disconnect', 5, 0, 0, 0, 0, 'inference')",
             rusqlite::params![request_id, model],
         )
         .expect("insert client_disconnect row");
@@ -889,18 +838,19 @@ fn outcome_row(db: &UsageDb, request_id: &str, outcome: &str) {
         .execute(
             "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
              requested_model, alias, model, provider, upstream, stream, outcome, \
-             latency_ms, tool_count, msg_count, attempt_count, fallback_count) \
+             latency_ms, tool_count, msg_count, attempt_count, fallback_count, \
+             operation) \
              VALUES (1000, 1000, ?1, 'openai', 'req-model', 'al', 'm', 'm', 'm', 0, \
-             ?2, 5, 0, 0, 0, 0)",
+             ?2, 5, 0, 0, 0, 0, 'inference')",
             rusqlite::params![request_id, outcome],
         )
         .expect("insert outcome row");
 }
 
 #[test]
-fn report_counts_cancelled_apart_from_errors_and_disconnects() {
-    // Arrange: one row per outcome class, plus a second cancelled row so the
-    // cancelled count is distinguishable from every other count.
+fn report_counts_cancelled_and_not_sent_apart_from_errors_and_disconnects() {
+    // Arrange: one row per outcome class, plus a second cancelled row and two
+    // more never sent, so each of those counts differs from every other.
     let (_dir, _path, mut db) = temp_db();
     for (request_id, outcome) in [
         ("ok1", "ok"),
@@ -908,6 +858,9 @@ fn report_counts_cancelled_apart_from_errors_and_disconnects() {
         ("cd1", "client_disconnect"),
         ("cx1", "cancelled"),
         ("cx2", "cancelled"),
+        ("ns1", "gate_blocked"),
+        ("ns2", "gate_blocked"),
+        ("ns3", "gate_blocked"),
     ] {
         outcome_row(&db, request_id, outcome);
     }
@@ -916,22 +869,23 @@ fn report_counts_cancelled_apart_from_errors_and_disconnects() {
     // Act
     let out = render_report(&report, &zone());
 
-    // Assert: the footer reports the cancelled count on its own line, and the
+    // Assert: the footer reports each count on its own line, and the
     // model row's err cell counts only the upstream_error (header order is
     // key|reqs|err|...).
     assert_eq!(report.total.metrics.errors, 1);
     assert_eq!(report.total.metrics.client_disconnect_total, 1);
     assert_eq!(report.total.metrics.cancelled_total, 2);
+    assert_eq!(report.total.metrics.not_sent_total, 3);
     assert!(
-        out.contains("client disconnects: 1 (0 pre-dispatch)\ncancelled: 2\n"),
-        "footer must report the cancelled count: {out:?}"
+        out.contains("client disconnects: 1 (0 pre-dispatch)\ncancelled: 2\nnot sent: 3\n"),
+        "footer must report both counts: {out:?}"
     );
     let row_line = out
         .lines()
         .find(|l| l.trim_start().starts_with("m "))
         .expect("model row present");
     let cells: Vec<&str> = row_line.split_whitespace().collect();
-    assert_eq!(cells.get(1).copied(), Some("5"), "reqs cell: {row_line:?}");
+    assert_eq!(cells.get(1).copied(), Some("8"), "reqs cell: {row_line:?}");
     assert_eq!(cells.get(2).copied(), Some("1"), "err cell: {row_line:?}");
 }
 
@@ -960,8 +914,8 @@ fn render_footer_client_disconnect_excluded_from_error_column() {
 
 #[test]
 fn render_hit_pct_column_is_token_weighted_over_billed_not_peak() {
-    // Arrange: one model group with two stream rows carrying a CLIMBING cache_read
-    // snapshot (100 then 900) plus a paid row with fresh input 100. The hit%
+    // Arrange: one model group with two rows carrying a CLIMBING cache_read
+    // snapshot (100 then 900), the first with fresh input 100. The hit%
     // column is token-weighted over the BILLED (summed) cache-read volume:
     //   billed = 100 + 900 = 1000; input = 100; cache_write = 0
     //   hit% = 1000 / (100 + 1000) = 0.90909 -> "91%"
@@ -969,9 +923,8 @@ fn render_hit_pct_column_is_token_weighted_over_billed_not_peak() {
     // (900 / (100 + 900)). The group's own per-row cell must show the billed
     // figure, proving SUM not peak.
     let (_dir, _path, mut db) = temp_db();
-    insert_stream_row(&db, "hp1", 1000, "hp", 100, 600, Some(5), None, Some(100));
-    insert_stream_row(&db, "hp2", 1100, "hp", 100, 600, Some(5), None, Some(900));
-    paid_model_row(&db, "hp_i", "hp", "ok", 100, 0);
+    insert_prompt_row(&db, "hp1", "hp", "up-paid", 100, Some(100), None);
+    insert_prompt_row(&db, "hp2", "hp", "up-paid", 0, Some(900), None);
     let report = report_all(&mut db, &cost_config(), Some(GroupDim::Model), false);
 
     // Act
@@ -1032,18 +985,7 @@ fn render_total_row_hit_pct_mirrors_footer_in_mixed_window() {
     // non-reporting input: 900 / (100 + 900 + 1000) = 900/2000 = 45%. The
     // total must read 90%, never 45%.
     let (_dir, _path, mut db) = temp_db();
-    insert_stream_row(
-        &db,
-        "rep_s",
-        1000,
-        "rep",
-        100,
-        600,
-        Some(5),
-        None,
-        Some(900),
-    );
-    paid_model_row(&db, "rep_i", "rep", "ok", 100, 0);
+    insert_prompt_row(&db, "rep", "rep", "up-paid", 100, Some(900), None);
     paid_model_row(&db, "norep_i", "norep", "ok", 1000, 0);
     let report = report_all(&mut db, &cost_config(), Some(GroupDim::Model), false);
 
@@ -1126,7 +1068,9 @@ fn insert_quota_row(
 
 /// Insert a quota-bearing row with an explicit `seat` and individually
 /// nullable quota columns, so the per-seat render loop and a vendor that
-/// reports utilization without a status token are both exercisable.
+/// reports utilization without a status token are both exercisable. The entry
+/// is a login, so a row with no `seat` is from before the ledger recorded a
+/// seat or an operation, and records neither.
 #[allow(clippy::too_many_arguments)]
 fn insert_seat_quota_row(
     db: &UsageDb,
@@ -1144,9 +1088,9 @@ fn insert_seat_quota_row(
              requested_model, alias, model, provider, upstream, stream, outcome, \
              latency_ms, tool_count, msg_count, attempt_count, fallback_count, \
              input_tokens, output_tokens, seat, quota_status, quota_utilization, \
-             quota_overage_status, quota_reset) \
+             quota_overage_status, quota_reset, operation) \
              VALUES (?1, ?1, ?2, 'openai', 'req-model', 'al', 'm', 'sub', 'up-sub', 0, 'ok', \
-             10, 0, 0, 1, 0, 100, 50, ?3, ?4, ?5, ?6, ?7)",
+             10, 0, 0, 1, 0, 100, 50, ?3, ?4, ?5, ?6, ?7, ?8)",
             rusqlite::params![
                 ts_start,
                 request_id,
@@ -1155,6 +1099,7 @@ fn insert_seat_quota_row(
                 quota_utilization,
                 quota_overage_status,
                 quota_reset_s,
+                seat.map(|_| "inference"),
             ],
         )
         .expect("insert quota row");
@@ -1200,7 +1145,7 @@ fn render_report_includes_quota_line() {
     );
     assert!(quota_line.contains("status=allowed"));
     assert!(quota_line.contains("utilization=22%"));
-    assert!(quota_line.contains("overage=none"));
+    assert!(quota_line.contains("overage_status=none"));
     assert!(quota_line.contains("reset="));
 }
 
@@ -1260,7 +1205,7 @@ fn render_report_includes_one_quota_line_per_seat() {
         .expect("codex seat line");
     assert!(codex.contains("status=unknown"), "{codex}");
     assert!(codex.contains("utilization=16%"), "{codex}");
-    assert!(codex.contains("overage=-"), "{codex}");
+    assert!(codex.contains("overage_status=-"), "{codex}");
 }
 
 /// A seat logged out of and removed from the config, and a row with no
@@ -1345,7 +1290,6 @@ fn since_with_until_builds_single_range_titled_block() {
         by: None,
         detail: false,
         db: None,
-        k_calibration: false,
     };
 
     // Act
@@ -1368,7 +1312,6 @@ fn since_without_until_builds_single_open_ended_block() {
         by: None,
         detail: false,
         db: None,
-        k_calibration: false,
     };
 
     // Act
@@ -1410,9 +1353,9 @@ fn by_model_null_model_attributes_to_requested_model() {
             "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
              requested_model, alias, model, provider, upstream, stream, outcome, \
              latency_ms, tool_count, msg_count, attempt_count, fallback_count, \
-             input_tokens, output_tokens) \
+             input_tokens, output_tokens, operation) \
              VALUES (1000, 1000, 'nm1', 'openai', 'gpt-asked', 'al', NULL, NULL, \
-             NULL, 0, 'client_disconnect', 5, 0, 0, 0, 0, 8, 9)",
+             NULL, 0, 'client_disconnect', 5, 0, 0, 0, 0, 8, 9, 'inference')",
             [],
         )
         .expect("insert null-model row");
@@ -1446,9 +1389,9 @@ fn insert_cache_write_row(
             "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
              requested_model, alias, model, provider, upstream, stream, outcome, \
              latency_ms, tool_count, msg_count, attempt_count, fallback_count, \
-             input_tokens, output_tokens, cache_write_5m, cache_write_1h) \
+             input_tokens, output_tokens, cache_write_5m, cache_write_1h, operation) \
              VALUES (1000, 1000, ?1, 'openai', 'req-model', 'al', 'm', 'paid', \
-             'up-paid', 0, 'ok', 5, 0, 0, 1, 0, ?2, 10, ?3, ?4)",
+             'up-paid', 0, 'ok', 5, 0, 0, 1, 0, ?2, 10, ?3, ?4, 'inference')",
             rusqlite::params![request_id, input, cache_write_5m, cache_write_1h],
         )
         .expect("insert cache-write row");
@@ -1518,9 +1461,10 @@ fn current_era_write_total_feeds_displayed_input_and_hit_rate() {
             "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
              requested_model, alias, model, provider, upstream, stream, outcome, \
              latency_ms, tool_count, msg_count, attempt_count, fallback_count, \
-             input_tokens, output_tokens, cache_read, cache_write_tokens) \
+             input_tokens, output_tokens, cache_read, cache_write_tokens, operation) \
              VALUES (1000, 1000, 'cur1', 'anthropic', 'req-model', 'al', 'm', 'paid', \
-             'up-paid', 0, 'ok', 5, 0, 0, 1, 0, 100, 10, 300, 100)",
+             'up-paid', 0, 'ok', 5, 0, 0, 1, 0, 100, 10, 300, 100, \
+             'inference')",
             [],
         )
         .expect("insert current-era row");
@@ -1540,192 +1484,11 @@ fn current_era_write_total_feeds_displayed_input_and_hit_rate() {
     assert!(out.contains("cache hit 60%"), "footer: {out}");
 }
 
-/// Insert a would-trim candidate row with the verdict-related advisory
-/// columns. `break_even` = None means unpriced; `k_floor` = None means cold.
-fn would_trim_verdict_row(
-    db: &UsageDb,
-    request_id: &str,
-    would_trim_tokens: i64,
-    break_even: Option<f64>,
-    k_floor: Option<f64>,
-) {
-    db.conn()
-        .execute(
-            "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
-             requested_model, alias, model, provider, upstream, stream, outcome, \
-             latency_ms, tool_count, msg_count, attempt_count, fallback_count, \
-             would_trim_tokens, would_trim_break_even_k, would_trim_k_floor) \
-             VALUES (1000, 1000, ?1, 'openai', 'req-model', 'al', 'm', 'paid', \
-             'up-paid', 0, 'ok', 5, 0, 0, 1, 0, ?2, ?3, ?4)",
-            rusqlite::params![request_id, would_trim_tokens, break_even, k_floor],
-        )
-        .expect("insert would-trim verdict row");
-}
-
-#[test]
-fn would_trim_verdict_counts_one_of_each_shape() {
-    // Arrange: one row of each verdict shape.
-    //   unpriced : break_even=None
-    //   cold     : break_even=Some(2.0), k_floor=None
-    //   met      : break_even=Some(2.0), k_floor=Some(3.0)  (3 >= 2)
-    //   unmet    : break_even=Some(5.0), k_floor=Some(2.0)  (2 < 5)
-    let (_dir, _path, mut db) = temp_db();
-    would_trim_verdict_row(&db, "v-unpriced", 10_000, None, None);
-    would_trim_verdict_row(&db, "v-cold", 10_000, Some(2.0), None);
-    would_trim_verdict_row(&db, "v-met", 10_000, Some(2.0), Some(3.0));
-    would_trim_verdict_row(&db, "v-unmet", 10_000, Some(5.0), Some(2.0));
-    let report = report_all(&mut db, &cost_config(), None, true);
-
-    // Act
-    let wt = &report.would_trim;
-
-    // Assert: counts partition the 4 candidate rows exactly.
-    assert_eq!(wt.candidate_requests, 4);
-    assert_eq!(wt.verdict_met, 1, "met");
-    assert_eq!(wt.verdict_unmet, 1, "unmet");
-    assert_eq!(wt.verdict_cold, 1, "cold");
-    assert_eq!(wt.verdict_unpriced, 1, "unpriced");
-}
-
-#[test]
-fn would_trim_render_verdict_line_present_when_candidates() {
-    // Arrange
-    let (_dir, _path, mut db) = temp_db();
-    would_trim_verdict_row(&db, "vm1", 20_000, Some(2.0), Some(3.0));
-    would_trim_verdict_row(&db, "vm2", 20_000, Some(5.0), Some(2.0));
-    let report = report_all(&mut db, &cost_config(), None, true);
-
-    // Act
-    let out = render_report(&report, &zone());
-
-    // Assert: first line survives, verdict line appended.
-    assert!(
-        out.contains("would-trim:"),
-        "first line must be present: {out}"
-    );
-    assert!(
-        out.contains("verdict: met=1 unmet=1 cold=0 unpriced=0"),
-        "verdict line must match counts: {out}"
-    );
-}
-
-#[test]
-fn would_trim_render_no_verdict_line_when_zero_candidates() {
-    // Arrange: no candidates at all.
-    let (_dir, _path, mut db) = temp_db();
-    paid_row(&db, "plain", Some(10), Some(20));
-    let report = report_all(&mut db, &cost_config(), None, true);
-
-    // Act + Assert: verdict line must not appear.
-    let out = render_report(&report, &zone());
-    assert!(
-        !out.contains("verdict:"),
-        "no verdict line when no candidates: {out}"
-    );
-}
-
-/// Insert a row carrying the near-lossless attribution columns.
-/// `recorder_version = None` yields a baseline (pre-recorder) row that must
-/// never surface in the near-lossless attribution render block.
-#[allow(clippy::too_many_arguments)]
-fn near_lossless_attribution_row(
-    db: &UsageDb,
-    request_id: &str,
-    recorder_version: Option<i64>,
-    dedup_tokens: i64,
-    supersession_tokens: i64,
-    path_units: i64,
-    path_extractable: i64,
-) {
-    db.conn()
-        .execute(
-            "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
-             requested_model, alias, model, provider, upstream, stream, outcome, \
-             latency_ms, tool_count, msg_count, attempt_count, fallback_count, \
-             would_trim_recorder_version, would_trim_dedup_tokens, \
-             would_trim_supersession_tokens, would_trim_path_units, \
-             would_trim_path_extractable) \
-             VALUES (1000, 1000, ?1, 'openai', 'req-model', 'al', 'm', 'paid', \
-             'up-paid', 0, 'ok', 5, 0, 0, 1, 0, ?2, ?3, ?4, ?5, ?6)",
-            rusqlite::params![
-                request_id,
-                recorder_version,
-                dedup_tokens,
-                supersession_tokens,
-                path_units,
-                path_extractable
-            ],
-        )
-        .expect("insert near-lossless attribution row");
-}
-
-#[test]
-fn render_detail_shows_near_lossless_attribution_line() {
-    // Arrange: two recorder-marked rows.
-    let (_dir, _path, mut db) = temp_db();
-    near_lossless_attribution_row(&db, "m1", Some(1), 40_000, 10_000, 4, 3);
-    near_lossless_attribution_row(&db, "m2", Some(1), 20_000, 20_000, 2, 2);
-    let report = report_all(&mut db, &cost_config(), None, true);
-
-    // Act
-    let out = render_report(&report, &zone());
-
-    // Assert: recorder count, per-heuristic freed-token breakdown (summed and
-    // humanized: 60_000 -> "60K", 30_000 -> "30K"), the extractability rate
-    // (5/6 -> 83%), and the advisory framing.
-    assert!(
-        out.contains("near-lossless-attribution: 2 reqs recorded"),
-        "detail output must surface the near-lossless attribution block: {out}"
-    );
-    assert!(out.contains("dedup=60K"), "summed dedup tokens: {out}");
-    assert!(
-        out.contains("supersession=30K"),
-        "summed supersession tokens: {out}"
-    );
-    assert!(
-        out.contains("path-extractable 83%"),
-        "path-extractability rate divides summed counts: {out}"
-    );
-    assert!(out.contains("not applied"), "advisory framing: {out}");
-}
-
-#[test]
-fn render_non_detail_omits_near_lossless_attribution_line() {
-    // Arrange: a near-lossless recording exists, but the default table must not
-    // surface it (only --detail does).
-    let (_dir, _path, mut db) = temp_db();
-    near_lossless_attribution_row(&db, "m1", Some(1), 40_000, 10_000, 4, 3);
-    let report = report_all(&mut db, &cost_config(), None, false);
-
-    // Act + Assert
-    let out = render_report(&report, &zone());
-    assert!(
-        !out.contains("near-lossless-attribution"),
-        "the default (non-detail) table must omit the near-lossless attribution line: {out}"
-    );
-}
-
-#[test]
-fn render_detail_omits_near_lossless_attribution_line_when_no_recorder_rows() {
-    // Arrange: only a baseline (pre-recorder) row -- would_trim_recorder_version
-    // is NULL, so it must not surface a near-lossless attribution block even
-    // under --detail.
-    let (_dir, _path, mut db) = temp_db();
-    near_lossless_attribution_row(&db, "baseline", None, 0, 0, 0, 0);
-    let report = report_all(&mut db, &cost_config(), None, true);
-
-    // Act + Assert: no recorder rows -> no attribution block.
-    let out = render_report(&report, &zone());
-    assert!(
-        !out.contains("near-lossless-attribution"),
-        "no recorder rows -> no near-lossless attribution line: {out}"
-    );
-}
-
 // --- cache-breakpoint decision render tests ------------------------------
 
 /// Insert a row carrying the v16 cache-decision columns. All three are
-/// `Option` so the NULL (pre-v16) shape is exercisable.
+/// `Option` so the NULL (pre-v16) shape is exercisable; a row with none of
+/// them predates the operation column too, so it records no operation.
 fn cache_decision_row(
     db: &UsageDb,
     request_id: &str,
@@ -1733,15 +1496,23 @@ fn cache_decision_row(
     terminal: Option<&str>,
     epoch: Option<i64>,
 ) {
+    let decided = front.is_some() || terminal.is_some() || epoch.is_some();
     db.conn()
         .execute(
             "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
              requested_model, alias, model, provider, upstream, stream, outcome, \
              latency_ms, tool_count, msg_count, attempt_count, fallback_count, \
-             cache_front_decision, cache_terminal_decision, prefix_epoch_event) \
+             cache_front_decision, cache_terminal_decision, prefix_epoch_event, \
+             operation) \
              VALUES (1000, 1000, ?1, 'openai', 'req-model', 'al', 'm', 'paid', \
-             'up-paid', 0, 'ok', 5, 0, 0, 1, 0, ?2, ?3, ?4)",
-            rusqlite::params![request_id, front, terminal, epoch],
+             'up-paid', 0, 'ok', 5, 0, 0, 1, 0, ?2, ?3, ?4, ?5)",
+            rusqlite::params![
+                request_id,
+                front,
+                terminal,
+                epoch,
+                decided.then_some("inference"),
+            ],
         )
         .expect("insert cache-decision row");
 }
@@ -1837,220 +1608,6 @@ fn render_detail_omits_the_prefix_epoch_line_when_no_epoch_was_classified() {
     );
 }
 
-// --- k-calibration render tests ------------------------------------------
-
-/// Insert a calibration row: a request with an optional `would_trim_k_floor`
-/// (None -> uncalibrated, still counts as future reuse) and enough session
-/// context to drive the remaining-future realized-reuse count. `session_id`,
-/// `provider_kind`, and `model` must be non-NULL so the calibration SQL
-/// includes it; `ts_start` drives the remaining-future ordering; a
-/// `cache_read > 0` row counts as a reuse event.
-#[allow(clippy::too_many_arguments)]
-fn insert_calib_row(
-    db: &UsageDb,
-    request_id: &str,
-    ts_start: i64,
-    session_id: &str,
-    provider_kind: &str,
-    model: &str,
-    k_floor: Option<f64>,
-    cache_read: i64,
-) {
-    db.conn()
-        .execute(
-            "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
-             requested_model, alias, model, provider, upstream, provider_kind, \
-             session_id, stream, outcome, latency_ms, tool_count, msg_count, \
-             attempt_count, fallback_count, would_trim_tokens, \
-             would_trim_break_even_k, would_trim_k_floor, cache_read) \
-             VALUES (?7, ?7, ?1, 'openai', 'req-model', 'al', ?4, 'paid', \
-             'up-paid', ?3, ?2, 0, 'ok', 5, 0, 0, 1, 0, 10, 1.0, ?5, ?6)",
-            rusqlite::params![
-                request_id,
-                session_id,
-                provider_kind,
-                model,
-                k_floor,
-                cache_read,
-                ts_start
-            ],
-        )
-        .expect("insert calibration row");
-}
-
-#[test]
-fn k_calibration_zero_n_returns_friendly_no_data() {
-    // Arrange: empty DB.
-    let (_dir, _path, db) = temp_db();
-
-    // Act
-    let cal = k_calibration_summary(&db).unwrap();
-    let out = render_k_calibration(&cal);
-
-    // Assert: no-data path, not a divide-by-zero panic.
-    assert_eq!(cal.n, 0);
-    assert!(
-        out.contains("no calibrated predictions"),
-        "must surface friendly message: {out}"
-    );
-}
-
-#[test]
-fn k_calibration_known_population_matches_remaining_future_values() {
-    // Arrange: ONE session with reuse concentrated EARLY, so whole-session
-    // realized reuse and REMAINING-FUTURE realized reuse diverge. The v2
-    // calibration compares each floor against reuse that remains AFTER that
-    // row -- a late over-prediction is now a miss, not a bogus success.
-    //   r1 ts=100 hit,  floor=1.0  -> 1 future hit (r2) -> covered (1>=1)
-    //   r2 ts=200 hit,  UNCALIBRATED (feeds future reuse, not population)
-    //   r3 ts=300 miss, floor=2.0  -> 0 future hits      -> MISS (0<2)
-    //   r4 ts=400 miss, floor=0.5  -> 0 future hits      -> MISS (0<0.5)
-    // Whole-session (v1) would have blessed all three (group total = 2 hits).
-    // Per-row errors: |1-1|/2=0, |2-0|/1=2, |0.5-0|/1=0.5 -> median 0.5.
-    let (_dir, _path, db) = temp_db();
-    insert_calib_row(&db, "r1", 100, "s1", "anth", "m1", Some(1.0), 5);
-    insert_calib_row(&db, "r2", 200, "s1", "anth", "m1", None, 5);
-    insert_calib_row(&db, "r3", 300, "s1", "anth", "m1", Some(2.0), 0);
-    insert_calib_row(&db, "r4", 400, "s1", "anth", "m1", Some(0.5), 0);
-
-    // Act
-    let cal = k_calibration_summary(&db).unwrap();
-
-    // Assert hand-computed remaining-future values.
-    assert_eq!(cal.n, 3, "only the 3 calibrated rows form the population");
-    let coverage_expected = 1.0_f64 / 3.0;
-    assert!(
-        (cal.coverage - coverage_expected).abs() < 1e-9,
-        "remaining-future coverage mismatch: got {}, expected {}",
-        cal.coverage,
-        coverage_expected
-    );
-    assert!(
-        (cal.accuracy - 0.5).abs() < 1e-9,
-        "per-row-normalized median accuracy mismatch: got {}",
-        cal.accuracy
-    );
-}
-
-#[test]
-fn k_calibration_sufficiency_below_200_fails() {
-    // Arrange: 3 rows -> n=3 < 200.
-    let (_dir, _path, db) = temp_db();
-    insert_calib_row(&db, "x1", 100, "s1", "a", "m", Some(1.0), 1);
-    insert_calib_row(&db, "x2", 200, "s2", "a", "m", Some(1.0), 1);
-    insert_calib_row(&db, "x3", 300, "s3", "a", "m", Some(1.0), 1);
-
-    let cal = k_calibration_summary(&db).unwrap();
-    let out = render_k_calibration(&cal);
-
-    assert!(
-        out.contains("sufficiency") && out.contains("FAIL"),
-        "sufficiency must FAIL when n < 200: {out}"
-    );
-    assert!(out.contains("overall: FAIL"), "overall must FAIL: {out}");
-}
-
-#[test]
-fn k_calibration_render_all_pass_when_thresholds_met() {
-    // Arrange: craft a KCalibration that passes both gates (coverage +
-    // sufficiency). hazard_decay and accuracy are diagnostics and never
-    // affect the pass/fail verdict.
-    let cal = KCalibration {
-        n: 250,
-        coverage: 0.92,
-        accuracy: 0.30,
-        hazard_decay: -0.05,
-    };
-
-    let out = render_k_calibration(&cal);
-
-    assert!(out.contains("overall: PASS"), "all gates pass: {out}");
-    assert!(!out.contains("FAIL"), "no FAIL in output: {out}");
-}
-
-#[test]
-fn k_calibration_render_accuracy_is_diagnostic_not_a_gate() {
-    // Arrange: accuracy fails its reference threshold (0.80 > 0.40) but
-    // coverage and sufficiency both pass. Accuracy is a diagnostic, not a
-    // safety gate -- overall must still be PASS.
-    let cal = KCalibration {
-        n: 250,
-        coverage: 0.92,
-        accuracy: 0.80,
-        hazard_decay: 0.0,
-    };
-
-    let out = render_k_calibration(&cal);
-
-    assert!(
-        out.contains("overall: PASS"),
-        "failing accuracy must not flip the gate: {out}"
-    );
-    assert!(!out.contains("FAIL"), "no FAIL in output: {out}");
-}
-
-#[test]
-fn k_calibration_render_surfaces_hazard_decay_diagnostic_line() {
-    // Arrange: a decaying hazard should render on its own signed diagnostic
-    // line, clearly labelled as NOT a gate.
-    let cal = KCalibration {
-        n: 250,
-        coverage: 0.95,
-        accuracy: 0.20,
-        hazard_decay: -0.12,
-    };
-
-    // Act
-    let out = render_k_calibration(&cal);
-
-    // Assert: the line shows the signed value and marks itself a diagnostic.
-    assert!(
-        out.contains("hazard_decay"),
-        "hazard_decay line must be present: {out}"
-    );
-    assert!(
-        out.contains("-0.120"),
-        "hazard_decay value must render signed: {out}"
-    );
-    assert!(
-        out.contains("diagnostic") && out.contains("not a gate"),
-        "hazard_decay must be labelled a non-gate diagnostic: {out}"
-    );
-    // It must not flip the overall verdict (a diagnostic, not a gate).
-    assert!(out.contains("overall: PASS"), "gates still pass: {out}");
-}
-
-#[test]
-fn k_calibration_remaining_future_counts_only_later_group_reuse() {
-    // Arrange: two rows sharing one (session, provider_kind, model). An early
-    // calibrated row sees the LATER row's reuse; the later calibrated row sees
-    // none. The v1 whole-session join gave BOTH rows the group total (1); v2
-    // gives each row only the reuse that remains after it.
-    //   mc1 ts=100 hit,  floor=0.5 -> 0 future hits (mc2 is a miss) -> MISS
-    //   mc2 ts=200 miss, floor=0.5 -> 0 future hits                 -> MISS
-    let (_dir, _path, db) = temp_db();
-    insert_calib_row(&db, "mc1", 100, "shared-sess", "anth", "opus", Some(0.5), 5);
-    insert_calib_row(&db, "mc2", 200, "shared-sess", "anth", "opus", Some(0.5), 0);
-
-    // Act
-    let cal = k_calibration_summary(&db).unwrap();
-
-    // Assert: both calibrated rows counted; neither has remaining reuse >=
-    // 0.5, so coverage is 0 (v1 whole-session would have covered both).
-    assert_eq!(cal.n, 2, "both calibrated rows are counted");
-    assert_eq!(
-        cal.coverage, 0.0,
-        "no reuse remains after either row: coverage must be 0, got {}",
-        cal.coverage
-    );
-    // errors: mc1 |0.5-0|/1=0.5, mc2 |0.5-0|/1=0.5 -> median 0.5.
-    assert!(
-        (cal.accuracy - 0.5).abs() < 1e-9,
-        "per-row-normalized median accuracy should be 0.5: got {}",
-        cal.accuracy
-    );
-}
-
 // --- walk line ---
 
 /// Insert a row carrying the five dispatch walk counts, in the order
@@ -2062,9 +1619,9 @@ fn walk_row(db: &UsageDb, request_id: &str, ts_start: i64, walk: [i64; 5]) {
              requested_model, alias, model, provider, upstream, stream, outcome, \
              latency_ms, tool_count, msg_count, attempt_count, fallback_count, \
              request_caused_failures, excluded_endpoint, excluded_model, \
-             excluded_target, excluded_probe_run) \
+             excluded_target, excluded_probe_run, operation) \
              VALUES (?1, ?1, ?2, 'openai', 'req-model', 'al', 'm', 'paid', \
-             'up-paid', 0, 'ok', 5, 0, 0, 1, 0, ?3, ?4, ?5, ?6, ?7)",
+             'up-paid', 0, 'ok', 5, 0, 0, 1, 0, ?3, ?4, ?5, ?6, ?7, 'inference')",
             rusqlite::params![
                 ts_start, request_id, walk[0], walk[1], walk[2], walk[3], walk[4],
             ],
@@ -2091,8 +1648,7 @@ fn walk_report(db: &mut UsageDb) -> WindowReport {
         db,
         &cost_config(),
         &no_prices(),
-        "t".into(),
-        WALK_WINDOW,
+        report_window("t", WALK_WINDOW),
         None,
         false,
     )
@@ -2182,7 +1738,7 @@ fn the_walk_line_says_lower_bound_only_when_the_window_has_a_gap() {
 /// A fixed +05:30 zone with no DST.
 const PLUS_0530_TZ: &str = "<+0530>-5:30";
 
-/// `(name, epoch ms, suppression text, minute text)` under
+/// `(name, epoch ms, seconds text, minute text)` under
 /// `test_tz::eastern()`.
 /// Rows were recorded from the formatter these renderers used before.
 const EASTERN_LOCAL_TEXT: &[(&str, i64, &str, &str)] = &[
@@ -2279,7 +1835,7 @@ const EASTERN_LOCAL_TEXT: &[(&str, i64, &str, &str)] = &[
     ),
 ];
 
-/// `(name, epoch ms, suppression text, minute text)` under [`PLUS_0530_TZ`].
+/// `(name, epoch ms, seconds text, minute text)` under [`PLUS_0530_TZ`].
 const PLUS_0530_LOCAL_TEXT: &[(&str, i64, &str, &str)] = &[
     (
         "winter",
@@ -2303,7 +1859,7 @@ const PLUS_0530_LOCAL_TEXT: &[(&str, i64, &str, &str)] = &[
 ];
 
 #[test]
-fn local_suppression_and_reset_text_is_pinned_per_zone() {
+fn local_seconds_and_reset_text_is_pinned_per_zone() {
     for (tz, rows) in [
         (crate::test_tz::eastern(), EASTERN_LOCAL_TEXT),
         (PLUS_0530_TZ.to_string(), PLUS_0530_LOCAL_TEXT),
@@ -2311,15 +1867,20 @@ fn local_suppression_and_reset_text_is_pinned_per_zone() {
         crate::test_tz::in_zone(
             &tz,
             module_path!(),
-            "local_suppression_and_reset_text_is_pinned_per_zone",
+            "local_seconds_and_reset_text_is_pinned_per_zone",
             || {
                 for (name, ms, seconds_text, minute_text) in rows {
+                    let is_raw_fallback = *minute_text == ms.to_string();
                     assert_eq!(
-                        format_suppression_ts(&LocalZone::load(), *ms),
-                        *seconds_text,
+                        local_time::local_text(
+                            &LocalZone::load(),
+                            ms.div_euclid(1000),
+                            local_time::TextLayout::Seconds,
+                        )
+                        .as_deref(),
+                        (!is_raw_fallback).then_some(*seconds_text),
                         "{tz} {name}"
                     );
-                    let is_raw_fallback = *minute_text == ms.to_string();
                     if ms.rem_euclid(1000) == 0 && !is_raw_fallback {
                         assert_eq!(
                             format_reset(&LocalZone::load(), ms / 1000),

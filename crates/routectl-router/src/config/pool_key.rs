@@ -109,17 +109,21 @@ impl ProviderEntry {
 
 /// Where the entry's requests go, in a form two equivalent spellings share.
 ///
-/// A base URL is parsed the way the HTTP client parses it (scheme and host
-/// lowercased, a default port dropped, the path kept), then loses every
-/// trailing `/`, which providers strip before appending their endpoint
-/// path. A base URL that does not parse is compared as written, minus
-/// trailing `/`; base URL validation refuses it separately. A cloud entry
-/// is `aws:<region>`.
+/// A base URL is in its [`normalized_base_url`] form; a cloud entry is
+/// `aws:<region>`.
 fn normalized_destination(entry: &ProviderEntry) -> String {
     if let Some(cloud) = &entry.cloud {
         return format!("aws:{}", cloud.aws_region());
     }
-    let raw = entry.base_url.as_deref().unwrap_or_default();
+    normalized_base_url(entry.base_url.as_deref().unwrap_or_default())
+}
+
+/// `raw` parsed the way the HTTP client parses it (scheme and host
+/// lowercased, a default port dropped, the path kept), without its trailing
+/// `/`s, which providers strip before appending their endpoint path. Text that
+/// does not parse is compared as written, minus trailing `/`; base URL
+/// validation refuses it separately.
+pub fn normalized_base_url(raw: &str) -> String {
     let parsed = url::Url::parse(raw).map_or_else(|_| raw.to_owned(), String::from);
     parsed.trim_end_matches('/').to_owned()
 }

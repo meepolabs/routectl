@@ -367,10 +367,9 @@ fn rows_of<'a>(data: &'a Value, key: &str) -> &'a Vec<Value> {
 }
 
 /// The dense case's doctor report, from the real section producers: about
-/// a hundred passes over many sections with the `cache markers` summary
-/// and its evaluated panel, and warnings and a failure in three or more
-/// sections. Mutation check: drop the cache section from the offline
-/// report's sections -> red (no `cache markers` pass, no panel counts).
+/// a hundred passes over many sections, and warnings and a failure in three
+/// or more sections. Mutation check: drop the tuning section from the offline
+/// report's sections -> red (no `tuning` pass).
 #[test]
 fn the_dense_case_doctor_reads_a_whole_report() {
     let agg = aggregate(UiCase::Dense);
@@ -391,7 +390,6 @@ fn the_dense_case_doctor_reads_a_whole_report() {
         "pricing",
         "knobs",
         "tuning",
-        "cache",
         "pools",
         "auth",
     ] {
@@ -404,27 +402,6 @@ fn the_dense_case_doctor_reads_a_whole_report() {
         .collect();
     assert!(flagged.len() >= 3, "{flagged:?}");
     assert_eq!(with("Fail").len(), 1, "{:#?}", with("Fail"));
-    let markers = with("Pass")
-        .into_iter()
-        .find(|f| f["section"] == "cache" && f["name"] == "cache markers")
-        .expect("a `cache markers` pass");
-    assert!(
-        markers["detail"]
-            .as_str()
-            .is_some_and(|d| d.starts_with("3 lanes evaluated")),
-        "{markers}"
-    );
-    let counts = &report["panels"]["cache_markers"];
-    assert_eq!(counts["state"], "evaluated", "{counts}");
-    assert_eq!(
-        (
-            &counts["ignoring"],
-            &counts["clear"],
-            &counts["insufficient"]
-        ),
-        (&Value::from(1), &Value::from(1), &Value::from(1)),
-        "{counts}"
-    );
 }
 
 /// The dense case's pool: five seats with a five-hour and a seven-day
@@ -552,7 +529,7 @@ fn the_dense_case_models_show_seven_lanes_transit_and_capabilities() {
     assert_eq!(learned_seats, 3);
 }
 
-/// The dense case's prices: most from the shipped table with its date,
+/// The dense case's prices: most from the shipped layer with its date,
 /// one model's own `[models.X.pricing]`, derived one-hour writes and an
 /// unpriced model.
 #[test]

@@ -176,52 +176,70 @@ async fn content_before_a_later_error_leaves_a_resident_ceiling_standing() {
     );
 }
 
-/// A row pre-flight already rewrote is not repaired again when the rewritten
-/// request is refused: the verdict was handled before dispatch, so the refusal
-/// reaches the client and nothing is learned or cleared.
+/// A learned ceiling the model has since lowered: the request pre-flight
+/// clamped to it is refused, clamped to the limit that refusal names, and
+/// served, and the next request goes out at the new limit.
 ///
-/// Mutation check: leave the rewritten rows out of
-/// `FieldPreflightPlan::handled_keys` -> red (the clamped request is clamped a
-/// second time and retried).
+/// Mutation check: refuse a `PreflightedRow::Changed` row its admission in
+/// `plan_field_carry` -> red (the refusal reaches the client).
 #[tokio::test]
-async fn a_refused_pre_flighted_ceiling_is_not_repaired_again() {
+async fn a_refused_pre_flighted_ceiling_is_replaced_by_the_limit_it_names() {
     // Arrange
     const LOWER_LIMIT: u32 = 4096;
-    let teacher = ConverseSeat::new(Seat::CapsThenServes);
-    let mut router = converse_router(&[&teacher]);
-    learn_and_acknowledge(&router).await;
-    let stricter = ConverseSeat::naming(Seat::CapsThenServes, LOWER_LIMIT);
-    router.install_resolved_models(
-        std::iter::once((
-            "m0".to_string(),
-            Arc::new(ResolvedModel::new(
-                "m0",
-                "p0",
-                Arc::clone(&stricter) as Arc<dyn Provider>,
-                "wire-0".to_string(),
-            )),
-        ))
-        .collect(),
-    );
+    for stream in [false, true] {
+        let teacher = ConverseSeat::new(Seat::CapsThenServes);
+        let mut router = converse_router(&[&teacher]);
+        learn_and_acknowledge(&router).await;
+        let stricter = ConverseSeat::naming(Seat::CapsThenServes, LOWER_LIMIT);
+        router.install_resolved_models(
+            std::iter::once((
+                "m0".to_string(),
+                Arc::new(ResolvedModel::new(
+                    "m0",
+                    "p0",
+                    Arc::clone(&stricter) as Arc<dyn Provider>,
+                    "wire-0".to_string(),
+                )),
+            ))
+            .collect(),
+        );
 
-    // Act
-    let (second, served) = dispatch(&router, false, client_req(CLIENT_MAX_TOKENS)).await;
+        // Act
+        let (second, served) = dispatch(&router, stream, client_req(CLIENT_MAX_TOKENS)).await;
 
-    // Assert
-    assert!(
-        ceiling_record(&second).acted,
-        "premise: pre-flight clamped it"
-    );
-    assert!(
-        !served,
-        "the refusal of the clamped request reaches the client"
-    );
-    assert_eq!(
-        stricter.sent_limits(),
-        vec![json!(NAMED_LIMIT)],
-        "one attempt at the learned ceiling, no reactive retry",
-    );
-    assert!(second.field_repairs.is_empty(), "no reactive repair");
-    assert!(second.learned_capabilities.is_empty(), "nothing learned");
-    assert!(second.cleared_capabilities.is_empty(), "nothing cleared");
+        // Assert
+        assert!(
+            ceiling_record(&second).acted,
+            "premise: pre-flight clamped it"
+        );
+        assert!(served, "stream={stream}");
+        assert_eq!(
+            stricter.sent_limits(),
+            vec![json!(NAMED_LIMIT), json!(LOWER_LIMIT)],
+            "stream={stream}: sent at the learned limit, then at the named one",
+        );
+        assert_eq!(second.field_repairs.len(), 1, "stream={stream}");
+        assert!(second.cleared_capabilities.is_empty(), "stream={stream}");
+        let event = second.learned_capabilities.first().expect("one commit");
+        assert_eq!(
+            event.value,
+            Some(crate::VerdictValue::Ceiling(LOWER_LIMIT)),
+            "stream={stream}",
+        );
+        assert!(router.acknowledge_durable_field_confirmation(
+            &event.state_key,
+            &event.capability_key,
+            &event.provider_kind,
+            event.persistence_generation,
+            event.incarnation,
+            event.observations,
+        ));
+        let (_, served) = dispatch(&router, stream, client_req(CLIENT_MAX_TOKENS)).await;
+        assert!(served, "stream={stream}");
+        assert_eq!(
+            stricter.sent_limits()[2..],
+            [json!(LOWER_LIMIT)],
+            "stream={stream}: the next request goes out at the new limit",
+        );
+    }
 }

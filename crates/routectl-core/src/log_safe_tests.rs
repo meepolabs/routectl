@@ -656,8 +656,7 @@ fn redact_function_call_arguments_string_redacted() {
 fn redact_openai_responses_function_call_output_string_form_redacted() {
     // OpenAI Responses outgoing body carries prior turns'
     // function_call_output items in `input`. The `output` field is the
-    // tool result -- either a flat string (most common; codex parity)
-    // or an array of typed parts. The flat-string form previously fell
+    // tool result -- either a flat string or an array of typed parts. The flat-string form previously fell
     // into the generic `_` arm of the per-key sweep, which is a no-op
     // on Strings, so the tool result leaked verbatim into the trace
     // log even with ROUTECTL_LOG_REDACT_PROMPTS=1.
@@ -909,6 +908,27 @@ fn redact_web_search_call_action_text_keeps_action_type() {
             vec![
                 ("/output/0/type", json!("web_search_call")),
                 ("/output/0/id", json!("ws_1")),
+                ("/output/0/status", json!("completed")),
+                ("/output/0/action/type", json!("search")),
+            ],
+        ),
+        (
+            "responses web_search_call sources",
+            json!({"output": [{"type": "web_search_call", "id": "ws_4", "status": "completed",
+                "action": {"type": "search", "query": "q", "sources": [
+                    {"type": "url", "url": format!("https://example.com/?q={s}"), "title": s}]}}]}),
+            vec![
+                ("/output/0/id", json!("ws_4")),
+                ("/output/0/action/type", json!("search")),
+            ],
+        ),
+        (
+            "responses web_search_call made from a Claude search",
+            json!({"output": [{"type": "web_search_call", "id": "ws_routectl_1_srvtoolu_1",
+                "status": "completed", "action": {"type": "search", "query": s, "queries": [s],
+                    "sources": [{"type": "url", "url": format!("https://example.com/{s}")}]}}]}),
+            vec![
+                ("/output/0/id", json!("ws_routectl_1_srvtoolu_1")),
                 ("/output/0/status", json!("completed")),
                 ("/output/0/action/type", json!("search")),
             ],
@@ -1329,10 +1349,7 @@ fn redact_source_and_document_titles() {
             vec![
                 ("/content/0/tool_use_id", json!("srvtoolu_4")),
                 ("/content/0/content/0/type", json!("web_search_result")),
-                (
-                    "/content/0/content/0/url",
-                    json!("https://example.com/page"),
-                ),
+                ("/content/0/content/0/url", json!("<redacted len=24>")),
             ],
         ),
         (
@@ -1374,7 +1391,1352 @@ fn redact_source_and_document_titles() {
                 ("/messages/0/content/0/source/type", json!("url")),
             ],
         ),
+        (
+            "document named by its member",
+            json!({"messages": [{"role": "user", "content": [{"document": {"format": "pdf",
+                "name": s, "context": s, "source": {"bytes": s}}}]}]}),
+            vec![
+                ("/messages/0/role", json!("user")),
+                ("/messages/0/content/0/document/format", json!("pdf")),
+            ],
+        ),
+        (
+            "document in a tool result, named by its member",
+            json!({"messages": [{"role": "user", "content": [{"toolResult": {"toolUseId": "t1",
+                "status": "success", "content": [{"document": {"format": "txt", "name": s,
+                "source": {"text": s}}}]}}]}]}),
+            vec![
+                ("/messages/0/content/0/toolResult/toolUseId", json!("t1")),
+                ("/messages/0/content/0/toolResult/status", json!("success")),
+                (
+                    "/messages/0/content/0/toolResult/content/0/document/format",
+                    json!("txt"),
+                ),
+            ],
+        ),
+        (
+            "search result named by its member",
+            json!({"messages": [{"role": "user", "content": [{"search_result": {
+                "source": "https://example.com/kb", "title": s, "content": [{"text": s}]}}]}]}),
+            vec![(
+                "/messages/0/content/0/search_result/source",
+                json!("https://example.com/kb"),
+            )],
+        ),
+        (
+            "search result named by its member, camel case",
+            json!({"messages": [{"role": "user", "content": [{"searchResult": {
+                "source": "https://example.com/kb", "title": s, "content": [{"text": s}]}}]}]}),
+            vec![(
+                "/messages/0/content/0/searchResult/source",
+                json!("https://example.com/kb"),
+            )],
+        ),
+        (
+            "search result typed in camel case",
+            json!({"messages": [{"role": "user", "content": [{"type": "searchResult",
+                "source": "https://example.com/kb", "title": s, "content": []}]}]}),
+            vec![
+                ("/messages/0/content/0/type", json!("searchResult")),
+                (
+                    "/messages/0/content/0/source",
+                    json!("https://example.com/kb"),
+                ),
+            ],
+        ),
+        (
+            "tool call typed in camel case",
+            json!({"content": [{"type": "toolUse", "id": "t1", "name": "lookup",
+                "input": {"q": s}}]}),
+            vec![
+                ("/content/0/type", json!("toolUse")),
+                ("/content/0/id", json!("t1")),
+                ("/content/0/name", json!("lookup")),
+            ],
+        ),
+        (
+            "found page named by its member",
+            json!({"content": [{"webSearchResult": {"title": s, "url": s, "rank": 1}}]}),
+            vec![("/content/0/webSearchResult/rank", json!(1))],
+        ),
+        (
+            "short image bytes",
+            json!({"messages": [{"role": "user", "content": [{"image": {"format": "png",
+                "source": {"bytes": s}}}]}]}),
+            vec![("/messages/0/content/0/image/format", json!("png"))],
+        ),
     ]);
+}
+
+/// A list or an object in place of a block's text is hidden whole; a value
+/// that can hold no text stays.
+#[test]
+fn redact_the_text_of_a_block_given_in_another_form() {
+    let s = TOOL_TEXT_SENTINEL;
+    let hidden = json!({"redacted": true});
+    let values = [
+        (json!([s]), hidden.clone()),
+        (json!({"a": s}), hidden.clone()),
+        (json!({ s: 1 }), hidden),
+        (json!("a"), json!("<redacted len=1>")),
+        (json!(null), json!(null)),
+        (json!(7), json!(7)),
+        (json!(true), json!(true)),
+    ];
+    for (kind, member) in [
+        ("document", "name"),
+        ("document", "title"),
+        ("document", "context"),
+        ("search_result", "title"),
+        ("web_search_result", "url"),
+        ("web_fetch_result", "url"),
+        ("file", "filename"),
+        ("file", "file_data"),
+        ("input_file", "filename"),
+        ("input_file", "file_data"),
+        ("document_url", "document_name"),
+        ("inline_data", "displayName"),
+        ("inline_data", "display_name"),
+        ("file_data", "displayName"),
+        ("file_data", "display_name"),
+        ("resource", "blob"),
+    ] {
+        for (value, expected) in &values {
+            let typed = json!({"type": kind, "format": "pdf", member: value});
+            let named = json!({ kind: {"format": "pdf", member: value} });
+
+            let got = redact_prompts_with_flag(&json!([typed, named]), true);
+
+            assert_eq!(
+                got,
+                json!([{"type": kind, "format": "pdf", member: expected},
+                    { kind: {"format": "pdf", member: expected} }]),
+                "{kind} {member}: {value}"
+            );
+        }
+    }
+    for (value, expected) in &values {
+        let body = json!({"image": {"format": "png", "source": {"bytes": value}}});
+
+        let got = redact_prompts_with_flag(&body, true);
+
+        assert_eq!(
+            got,
+            json!({"image": {"format": "png", "source": {"bytes": expected}}}),
+            "{value}"
+        );
+    }
+}
+
+/// The name of a file, and the attributes a client gave it, wherever a block or
+/// an item holds them. What says which file it is and of which form stays.
+#[test]
+fn redact_file_names_and_keep_ids_and_formats() {
+    let s = TOOL_TEXT_SENTINEL;
+    let marker = json!(format!("<redacted len={}>", s.len()));
+    let hidden = json!({"redacted": true});
+    assert_rows_redact_and_keep_structure(vec![
+        (
+            "chat file",
+            json!({"messages": [{"role": "user", "content": [{"type": "file", "file": {
+                "filename": s, "file_id": "file_1", "format": "application/pdf"}}]}]}),
+            vec![
+                ("/messages/0/content/0/type", json!("file")),
+                ("/messages/0/content/0/file/filename", marker.clone()),
+                ("/messages/0/content/0/file/file_id", json!("file_1")),
+                (
+                    "/messages/0/content/0/file/format",
+                    json!("application/pdf"),
+                ),
+            ],
+        ),
+        (
+            "responses file",
+            json!({"input": [{"type": "message", "role": "user", "content": [{
+                "type": "input_file", "filename": s, "file_id": "file_1", "detail": "high"}]}]}),
+            vec![
+                ("/input/0/content/0/type", json!("input_file")),
+                ("/input/0/content/0/filename", marker.clone()),
+                ("/input/0/content/0/file_id", json!("file_1")),
+                ("/input/0/content/0/detail", json!("high")),
+            ],
+        ),
+        (
+            "responses file in a tool output",
+            json!({"input": [{"type": "function_call_output", "call_id": "call_1", "output": [
+                {"type": "input_file", "filename": s, "file_id": "file_1"}]}]}),
+            vec![
+                ("/input/0/call_id", json!("call_1")),
+                ("/input/0/output/0/filename", marker.clone()),
+                ("/input/0/output/0/file_id", json!("file_1")),
+            ],
+        ),
+        (
+            "document given by its address",
+            json!({"messages": [{"role": "user", "content": [{"type": "document_url",
+                "document_url": "https://example.com/a.pdf", "document_name": s}]}]}),
+            vec![
+                ("/messages/0/content/0/document_name", marker.clone()),
+                (
+                    "/messages/0/content/0/document_url",
+                    json!("https://example.com/a.pdf"),
+                ),
+            ],
+        ),
+        (
+            "files a gemini reply holds",
+            json!({"candidates": [{"content": {"role": "model", "parts": [
+                {"inlineData": {"mimeType": "image/png", "displayName": s}},
+                {"fileData": {"mimeType": "text/csv", "displayName": s}}]}}]}),
+            vec![
+                (
+                    "/candidates/0/content/parts/0/inlineData",
+                    json!({"mimeType": "image/png", "displayName": marker}),
+                ),
+                (
+                    "/candidates/0/content/parts/1/fileData",
+                    json!({"mimeType": "text/csv", "displayName": marker}),
+                ),
+            ],
+        ),
+        (
+            "files a search found",
+            json!({"output": [{"type": "file_search_call", "id": "fs_1", "status": "completed",
+                "queries": [], "results": [
+                    {"file_id": "file_1", "filename": s, "score": 0.5, "text": s,
+                        "attributes": {s: 1}},
+                    {"file_id": "file_2", "filename": [s], "attributes": null}]}]}),
+            vec![
+                ("/output/0/id", json!("fs_1")),
+                (
+                    "/output/0/results",
+                    json!([
+                        {"file_id": "file_1", "filename": marker, "score": 0.5, "text": marker,
+                            "attributes": hidden},
+                        {"file_id": "file_2", "filename": hidden, "attributes": null}]),
+                ),
+            ],
+        ),
+    ]);
+}
+
+/// For each row, the body sent and what is left of it with redaction on. With
+/// redaction off it is shown as sent.
+fn assert_shown_with_redaction_on(rows: Vec<(&str, serde_json::Value, serde_json::Value)>) {
+    let mut wrong = Vec::new();
+    for (row, sent, shown) in rows {
+        assert_eq!(redact_prompts_with_flag(&sent, false), sent, "{row}: off");
+        let got = redact_prompts_with_flag(&sent, true);
+        if got != shown {
+            wrong.push(format!("{row}: {got}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The files a search found are hidden in whatever form the item lists them.
+#[test]
+fn redact_the_files_a_search_found_given_in_another_form() {
+    let found = json!({"file_id": "file_1", "filename": "a.txt", "score": 0.5, "text": "abc",
+        "attributes": {"k": "v"}});
+    let left = json!({"file_id": "file_1", "filename": "<redacted len=5>", "score": 0.5,
+        "text": "<redacted len=3>", "attributes": {"redacted": true}});
+    let item = |results: &serde_json::Value| {
+        json!({"output": [{"type": "file_search_call", "id": "fs_1", "status": "completed",
+            "results": results}]})
+    };
+    let rows = [
+        ("one object", found.clone(), left.clone()),
+        ("nested list", json!([[found, 7]]), json!([[left, 7]])),
+        ("string", json!("a.txt"), json!("<redacted len=5>")),
+        (
+            "list of strings",
+            json!(["a.txt"]),
+            json!(["<redacted len=5>"]),
+        ),
+        ("no results", json!(null), json!(null)),
+    ];
+    assert_shown_with_redaction_on(
+        rows.iter()
+            .map(|(row, sent, shown)| (*row, item(sent), item(shown)))
+            .collect(),
+    );
+}
+
+/// A bare string in place of a file cannot be told from its name, so it goes;
+/// an id under its own key stays.
+#[test]
+fn redact_the_file_of_a_block_given_in_another_form() {
+    let block = |file: &serde_json::Value| {
+        json!({"messages": [{"role": "user", "content": [
+            {"type": "file", "id": "b_1", "file": file}]}]})
+    };
+    let file = json!({"file_id": "file_1", "filename": "a.txt", "file_data": "QUJD",
+        "format": "text/plain"});
+    let left = json!({"file_id": "file_1", "filename": "<redacted len=5>",
+        "file_data": "<redacted len=4>", "format": "text/plain"});
+    let rows = [
+        ("string", json!("a.txt"), json!("<redacted len=5>")),
+        (
+            "list",
+            json!(["a.txt", file, 7]),
+            json!(["<redacted len=5>", left, 7]),
+        ),
+        (
+            "nested list",
+            json!([["a.txt", file]]),
+            json!([["<redacted len=5>", left]]),
+        ),
+        ("no file", json!(null), json!(null)),
+    ];
+    assert_shown_with_redaction_on(
+        rows.iter()
+            .map(|(row, sent, shown)| (*row, block(sent), block(shown)))
+            .collect(),
+    );
+}
+
+#[test]
+fn redact_the_blob_of_an_embedded_resource() {
+    let result = |blob: &str| {
+        json!({"messages": [{"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "toolu_1", "content": [
+                {"type": "resource", "resource": {"uri": "file:///docs/a.pdf",
+                    "mimeType": "application/pdf", "blob": blob}}]}]}]})
+    };
+    assert_shown_with_redaction_on(vec![(
+        "resource in a tool result",
+        result("QUJD"),
+        result("<redacted len=4>"),
+    )]);
+}
+
+/// The texts a client asks a reply to stop at, the one a reply stopped at, and
+/// the client's id for its user. The reason a reply ended stays.
+#[test]
+fn redact_stop_sequences_and_the_safety_identifier() {
+    assert_shown_with_redaction_on(vec![
+        (
+            "chat request, one stop",
+            json!({"model": "m", "temperature": 0.5, "stop": "END", "safety_identifier": "user-7"}),
+            json!({"model": "m", "temperature": 0.5, "stop": "<redacted len=3>",
+                "safety_identifier": "<redacted len=6>"}),
+        ),
+        (
+            "chat request, listed stops",
+            json!({"max_tokens": 9, "stop": ["END", "a", 7]}),
+            json!({"max_tokens": 9, "stop": ["<redacted len=3>", "<redacted len=1>", 7]}),
+        ),
+        (
+            "a stop that is an object",
+            json!({"max_tokens": 9, "stop": {"END": 1}, "safety_identifier": ["user-7"]}),
+            json!({"max_tokens": 9, "stop": {"redacted": true},
+                "safety_identifier": ["<redacted len=6>"]}),
+        ),
+        (
+            "no stop",
+            json!({"stop": null, "stop_sequence": null, "safety_identifier": null}),
+            json!({"stop": null, "stop_sequence": null, "safety_identifier": null}),
+        ),
+        (
+            "messages request",
+            json!({"max_tokens": 9, "stop_sequences": ["END"]}),
+            json!({"max_tokens": 9, "stop_sequences": ["<redacted len=3>"]}),
+        ),
+        (
+            "converse request",
+            json!({"inferenceConfig": {"maxTokens": 9, "stopSequences": ["END"]}}),
+            json!({"inferenceConfig": {"maxTokens": 9, "stopSequences": ["<redacted len=3>"]}}),
+        ),
+        (
+            "messages reply",
+            json!({"id": "msg_1", "stop_reason": "stop_sequence", "stop_sequence": "END"}),
+            json!({"id": "msg_1", "stop_reason": "stop_sequence",
+                "stop_sequence": "<redacted len=3>"}),
+        ),
+        (
+            "stream event",
+            json!({"type": "message_delta", "delta": {"stop_reason": "stop_sequence",
+                "stop_sequence": "END"}, "usage": {"output_tokens": 3}}),
+            json!({"type": "message_delta", "delta": {"stop_reason": "stop_sequence",
+                "stop_sequence": "<redacted len=3>"}, "usage": {"output_tokens": 3}}),
+        ),
+        (
+            "chat reply",
+            json!({"choices": [{"index": 0, "finish_reason": "stop"}]}),
+            json!({"choices": [{"index": 0, "finish_reason": "stop"}]}),
+        ),
+    ]);
+}
+
+/// A name of a file is hidden for the block it stands in, not for its key: a
+/// tool, its parameters and a tool's structured result keep theirs.
+#[test]
+fn redact_leaves_file_name_members_of_no_file_block_visible() {
+    let text = json!({"type": "string", "description": "d"});
+    let block = json!({"type": "object", "properties": {"filename": text, "file_data": text}});
+    let schema = json!({"type": "object", "required": ["filename"], "properties": {
+        "filename": text, "document_name": text, "displayName": text, "display_name": text,
+        "file": block, "input_file": block, "inlineData": block, "file_data": block,
+        "file_search_call": {"type": "object", "properties": {"results": text}}}});
+    for body in [
+        json!({"tools": [{"name": "file", "input_schema": schema}]}),
+        json!({"tools": [{"type": "function", "name": "input_file", "parameters": schema}]}),
+        json!({"tools": [{"type": "function",
+            "function": {"name": "file", "parameters": schema}}]}),
+        json!({"input": [{"type": "function_call_output", "call_id": "call_1",
+            "output": {"filename": "a.txt"}}]}),
+        json!({"results": [{"filename": "a.txt", "attributes": {"k": "v"}}]}),
+        json!({"results": {"filename": "a.txt", "attributes": {"k": "v"}}}),
+        json!({"file": "a.txt"}),
+        json!({"file": ["a.txt"]}),
+        json!({"tools": [{"name": "f", "input_schema": {"type": "object",
+            "properties": {"file": text, "resource": {"type": "object",
+                "properties": {"blob": text, "uri": text}}}}}]}),
+    ] {
+        assert_eq!(redact_prompts_with_flag(&body, true), body);
+    }
+}
+
+/// A tool's parameter may have the name of a block; its schema stays.
+#[test]
+fn redact_leaves_a_tool_schema_naming_a_block_visible() {
+    let named = json!({"type": "object", "title": "t", "context": "c", "name": "n"});
+    let body = json!({"tools": [{"name": "attach", "input_schema": {"type": "object",
+        "properties": {"document": named, "search_result": named, "searchResult": named}}}]});
+
+    assert_eq!(redact_prompts_with_flag(&body, true), body);
+}
+
+/// The address of a page a search found, wherever a traced body or one event
+/// of a stream holds it. What says which search and which block stays.
+#[test]
+fn redact_the_address_of_a_page_a_search_found() {
+    let s = TOOL_TEXT_SENTINEL;
+    let page = format!("https://example.com/?q={s}");
+    let own_id = "srvtoolu_routectl_1_ws_1";
+    let converted = json!({"type": "web_search_tool_result", "tool_use_id": own_id,
+        "content": [{"type": "web_search_result", "url": page, "title": "t"}]});
+    let claude_citation = json!({"type": "web_search_result_location", "url": page,
+        "title": "t", "cited_text": "c", "encrypted_index": "e"});
+    let openai_citation = json!({"type": "url_citation", "url": page, "title": "t",
+        "start_index": 0, "end_index": 1});
+    let collapsed = json!({"redacted": true});
+    assert_rows_redact_and_keep_structure(vec![
+        (
+            "converted result, whole",
+            json!({"content": [converted]}),
+            vec![
+                ("/content/0/type", json!("web_search_tool_result")),
+                ("/content/0/tool_use_id", json!(own_id)),
+                ("/content/0/content/0/type", json!("web_search_result")),
+                (
+                    "/content/0/content/0/url",
+                    json!(format!("<redacted len={}>", page.len())),
+                ),
+            ],
+        ),
+        (
+            "converted result, stream event",
+            json!({"type": "content_block_start", "index": 1, "content_block": converted}),
+            vec![
+                ("/index", json!(1)),
+                ("/content_block/tool_use_id", json!(own_id)),
+                ("/content_block/content/0/type", json!("web_search_result")),
+            ],
+        ),
+        (
+            "converted result, sent back as history",
+            json!({"messages": [{"role": "assistant", "content": [converted]}]}),
+            vec![("/messages/0/content/0/tool_use_id", json!(own_id))],
+        ),
+        (
+            "claude citation, whole",
+            json!({"content": [{"type": "text", "text": "a", "citations": [claude_citation]}]}),
+            vec![("/content/0/citations", collapsed.clone())],
+        ),
+        (
+            "claude citation, stream event",
+            json!({"type": "content_block_delta", "index": 2,
+                "delta": {"type": "citations_delta", "citation": claude_citation}}),
+            vec![
+                ("/delta/type", json!("citations_delta")),
+                ("/delta/citation/type", json!("web_search_result_location")),
+            ],
+        ),
+        (
+            "openai citation, whole",
+            json!({"output": [{"type": "message", "id": "msg_1", "content": [
+                {"type": "output_text", "text": "a", "annotations": [openai_citation]}]}]}),
+            vec![
+                ("/output/0/id", json!("msg_1")),
+                ("/output/0/content/0/annotations", collapsed.clone()),
+            ],
+        ),
+        (
+            "openai citation, stream event",
+            json!({"type": "response.output_text.annotation.added", "output_index": 1,
+                "item_id": "msg_1", "annotation": openai_citation}),
+            vec![
+                ("/item_id", json!("msg_1")),
+                ("/annotation/type", json!("url_citation")),
+                ("/annotation/start_index", json!(0)),
+                ("/annotation/end_index", json!(1)),
+            ],
+        ),
+        (
+            "openai citation of a Claude reply, stream event",
+            json!({"type": "response.output_text.annotation.added", "output_index": 1,
+                "content_index": 0, "annotation_index": 2, "sequence_number": 7,
+                "annotation": {"type": "url_citation", "url": page, "title": page,
+                    "start_index": 6, "end_index": 10}}),
+            vec![
+                ("/content_index", json!(0)),
+                ("/annotation_index", json!(2)),
+                ("/annotation/type", json!("url_citation")),
+                ("/annotation/start_index", json!(6)),
+                ("/annotation/end_index", json!(10)),
+            ],
+        ),
+        (
+            "openai search results",
+            json!({"output": [{"type": "web_search_call", "id": "ws_1", "status": "completed",
+                "action": {"type": "search"}, "results": [
+                    {"type": "text_result", "ref_id": "r1", "url": page, "title": "t"}]}]}),
+            vec![
+                ("/output/0/id", json!("ws_1")),
+                ("/output/0/results/0/type", json!("text_result")),
+                ("/output/0/results/0/ref_id", json!("r1")),
+                ("/output/0/results/0/title", json!("<redacted len=1>")),
+            ],
+        ),
+        (
+            "chat citations and search results",
+            json!({"id": "c1", "citations": [page], "search_results": [
+                {"url": page, "title": "t", "date": "2026-01-01"}]}),
+            vec![
+                ("/id", json!("c1")),
+                ("/search_results/0/title", json!("<redacted len=1>")),
+            ],
+        ),
+        (
+            "chat search results under a results list",
+            json!({"id": "c1", "choices": [{"index": 0, "message": {"role": "assistant",
+                "executed_tools": [{"index": 0, "type": "search", "search_results": {
+                    "results": [{"url": page, "title": "t", "score": 0.5}]}}]}}]}),
+            vec![
+                ("/choices/0/message/executed_tools/0/type", json!("search")),
+                (
+                    "/choices/0/message/executed_tools/0/search_results/results/0/title",
+                    json!("<redacted len=1>"),
+                ),
+                (
+                    "/choices/0/message/executed_tools/0/search_results/results/0/score",
+                    json!(0.5),
+                ),
+            ],
+        ),
+        (
+            "chat search results under a results list, stream event",
+            json!({"id": "c1", "choices": [{"index": 0, "delta": {"executed_tools": [
+                {"search_results": {"results": [{"url": page, "title": "t"}]}}]}}]}),
+            vec![("/choices/0/index", json!(0))],
+        ),
+        (
+            "an address as the id of a result",
+            json!({"search_results": [{"id": page, "page_id": page, "type": page}]}),
+            vec![(
+                "/search_results/0/id",
+                json!(format!("<redacted len={}>", page.len())),
+            )],
+        ),
+        (
+            "an address as the id of a cited page, stream event",
+            json!({"type": "response.output_text.annotation.added", "item_id": "msg_1",
+                "annotation": {"type": "url_citation", "page_id": page}}),
+            vec![
+                ("/item_id", json!("msg_1")),
+                ("/annotation/type", json!("url_citation")),
+            ],
+        ),
+        (
+            "gemini citations and fetched pages",
+            json!({"candidates": [{"index": 0,
+                "citationMetadata": {"citationSources": [{"uri": page}]},
+                "urlContextMetadata": {"urlMetadata": [{"retrievedUrl": page}]}}]}),
+            vec![
+                ("/candidates/0/index", json!(0)),
+                ("/candidates/0/citationMetadata", collapsed.clone()),
+                ("/candidates/0/urlContextMetadata", collapsed.clone()),
+            ],
+        ),
+        (
+            "gemini grounding",
+            json!({"candidates": [{"index": 0, "groundingMetadata": {
+                "webSearchQueries": ["q"], "groundingChunks": [
+                    {"web": {"uri": page, "title": "t"}}]}}]}),
+            vec![
+                ("/candidates/0/index", json!(0)),
+                ("/candidates/0/groundingMetadata", collapsed),
+            ],
+        ),
+    ]);
+}
+
+/// Two rules can cover one string: the length shown is that of the text.
+#[test]
+fn redact_a_text_two_rules_cover_to_its_own_length() {
+    let page = |kind: &str| json!({"search_results": [{"type": kind, "title": "abcd"}]});
+    let title = "/search_results/0/title";
+    let rows = [
+        ("search_result", page("search_result"), title),
+        ("web_search_result", page("web_search_result"), title),
+        ("document", page("document"), title),
+        (
+            "credential-named key of a page",
+            json!({"search_results": [{"access_token": "abcd"}]}),
+            "/search_results/0/access_token",
+        ),
+    ];
+    for (row, body, pointer) in rows {
+        let got = redact_prompts_with_flag(&body, true);
+
+        assert_eq!(
+            got.pointer(pointer),
+            Some(&json!("<redacted len=4>")),
+            "{row}: {got}"
+        );
+    }
+}
+
+/// A text written like a marker stays only in the exact form a marker has,
+/// which holds nothing but a number. Any other is redacted like all text.
+#[test]
+fn redact_a_text_written_like_a_marker() {
+    let rows = [
+        ("<redacted len=7>", "<redacted len=7>"),
+        ("<redacted len=007>", "<redacted len=18>"),
+        ("<redacted len=+7>", "<redacted len=17>"),
+        ("<redacted len=-7>", "<redacted len=17>"),
+        ("<redacted len=>", "<redacted len=15>"),
+        ("<redacted len=abc>", "<redacted len=18>"),
+        ("<redacted len=7> abc", "<redacted len=20>"),
+        (
+            "<redacted len=99999999999999999999999>",
+            "<redacted len=38>",
+        ),
+    ];
+    for (text, expected) in rows {
+        for (key, enabled) in [("text", true), ("cited_text", true), ("api_key", false)] {
+            let got = redact_prompts_with_flag(&json!({ key: text }), enabled);
+
+            assert_eq!(got[key], expected, "{key}: {text}");
+        }
+    }
+}
+
+/// The text a reply quotes from a page and the index that points at it,
+/// wherever a traced body or one event of a stream holds them.
+#[test]
+fn redact_cited_text_and_encrypted_index_wherever_they_stand() {
+    let s = TOOL_TEXT_SENTINEL;
+    let marker = json!(format!("<redacted len={}>", s.len()));
+    let citation = json!({"type": "new_location", "cited_text": s, "title": s, "url": s,
+        "encrypted_index": s, "start_index": 3});
+    assert_rows_redact_and_keep_structure(vec![
+        (
+            "search error object",
+            json!({"content": [{"type": "web_search_tool_result", "tool_use_id": "srvtoolu_1",
+                "content": {"type": "web_search_tool_result_error",
+                    "error_code": "max_uses_exceeded", "cited_text": s, "encrypted_index": s}}]}),
+            vec![
+                (
+                    "/content/0/content/type",
+                    json!("web_search_tool_result_error"),
+                ),
+                ("/content/0/content/error_code", json!("max_uses_exceeded")),
+                ("/content/0/content/cited_text", marker.clone()),
+                ("/content/0/content/encrypted_index", marker.clone()),
+            ],
+        ),
+        (
+            "text block, client request",
+            json!({"model": "m", "messages": [{"role": "assistant", "content": [
+                {"type": "text", "text": "a", "cited_text": s, "encrypted_index": s}]}]}),
+            vec![
+                ("/model", json!("m")),
+                ("/messages/0/content/0/type", json!("text")),
+                ("/messages/0/content/0/cited_text", marker.clone()),
+            ],
+        ),
+        (
+            "delta of a new type, stream event",
+            json!({"type": "content_block_delta", "index": 2,
+                "delta": {"type": "new_delta", "cited_text": s, "encrypted_index": s}}),
+            vec![
+                ("/index", json!(2)),
+                ("/delta/type", json!("new_delta")),
+                ("/delta/encrypted_index", marker.clone()),
+            ],
+        ),
+        (
+            "one citation in a delta of a new type, stream event",
+            json!({"type": "content_block_delta", "index": 2,
+                "delta": {"type": "new_delta", "citation": citation}}),
+            vec![
+                ("/delta/type", json!("new_delta")),
+                ("/delta/citation/type", json!("new_location")),
+                ("/delta/citation/start_index", json!(3)),
+                ("/delta/citation/title", marker.clone()),
+            ],
+        ),
+        (
+            "one citation on a chat message",
+            json!({"id": "c1", "choices": [{"index": 0, "message": {"role": "assistant",
+                "citation": [citation, s]}}], "usage": {"total_tokens": 9}}),
+            vec![
+                ("/id", json!("c1")),
+                ("/usage/total_tokens", json!(9)),
+                ("/choices/0/message/citation/0/type", json!("new_location")),
+                ("/choices/0/message/citation/1", marker.clone()),
+            ],
+        ),
+        (
+            "camel case",
+            json!({"content": [{"type": "text", "citedText": s, "encryptedIndex": s}]}),
+            vec![
+                ("/content/0/type", json!("text")),
+                ("/content/0/citedText", marker.clone()),
+                ("/content/0/encryptedIndex", marker),
+            ],
+        ),
+    ]);
+}
+
+/// The place a client gives a search, in the form of each client format, in
+/// every body that can hold it.
+#[test]
+fn redact_the_place_of_a_search_wherever_it_stands() {
+    let s = TOOL_TEXT_SENTINEL;
+    let place = json!({"city": s, "region": s, "country": s, "timezone": s, "postal": s});
+    let mut flat = place.clone();
+    flat["type"] = json!("approximate");
+    let hidden = json!({"redacted": true, "type": "approximate"});
+    let claude = json!({"type": "web_search_20250305", "name": "web_search", "max_uses": 5,
+        "user_location": flat});
+    let openai = json!({"type": "web_search", "search_context_size": "low",
+        "user_location": flat});
+    let option = json!({"search_context_size": "high",
+        "user_location": {"type": "approximate", "approximate": place}});
+    assert_rows_redact_and_keep_structure(vec![
+        (
+            "claude search tool, request",
+            json!({"model": "m", "max_tokens": 7, "tools": [claude]}),
+            vec![
+                ("/model", json!("m")),
+                ("/max_tokens", json!(7)),
+                ("/tools/0/type", json!("web_search_20250305")),
+                ("/tools/0/name", json!("web_search")),
+                ("/tools/0/max_uses", json!(5)),
+                ("/tools/0/user_location", hidden.clone()),
+            ],
+        ),
+        (
+            "openai search tool, request",
+            json!({"model": "m", "tools": [openai]}),
+            vec![
+                ("/tools/0/type", json!("web_search")),
+                ("/tools/0/search_context_size", json!("low")),
+                ("/tools/0/user_location", hidden.clone()),
+            ],
+        ),
+        (
+            "openai search tool, echoed by a reply",
+            json!({"id": "resp_1", "object": "response", "tools": [openai],
+                "usage": {"total_tokens": 9}}),
+            vec![
+                ("/id", json!("resp_1")),
+                ("/usage/total_tokens", json!(9)),
+                ("/tools/0/user_location", hidden.clone()),
+            ],
+        ),
+        (
+            "openai search tool, echoed by a stream event",
+            json!({"type": "response.created", "sequence_number": 0,
+                "response": {"id": "resp_1", "tools": [openai]}}),
+            vec![
+                ("/type", json!("response.created")),
+                ("/response/id", json!("resp_1")),
+                ("/response/tools/0/search_context_size", json!("low")),
+                ("/response/tools/0/user_location", hidden.clone()),
+            ],
+        ),
+        (
+            "chat search option, request",
+            json!({"model": "m", "web_search_options": option}),
+            vec![
+                ("/model", json!("m")),
+                (
+                    "/web_search_options",
+                    json!({"search_context_size": "high", "user_location": hidden}),
+                ),
+            ],
+        ),
+        (
+            "place outside a search tool",
+            json!({"id": "x_1", "detail": [{"user_location": flat}]}),
+            vec![
+                ("/id", json!("x_1")),
+                ("/detail/0/user_location", hidden.clone()),
+            ],
+        ),
+        (
+            "camel case, in a tool",
+            json!({"tools": [{"type": "web_search", "userLocation": flat}]}),
+            vec![
+                ("/tools/0/type", json!("web_search")),
+                ("/tools/0/userLocation", hidden.clone()),
+            ],
+        ),
+        (
+            "camel case, search option",
+            json!({"model": "m", "webSearchOptions": {"searchContextSize": "high",
+                "userLocation": {"type": "approximate", "approximate": place}, "near": s}}),
+            vec![
+                ("/model", json!("m")),
+                (
+                    "/webSearchOptions",
+                    json!({"searchContextSize": "high", "userLocation": hidden, "redacted": true}),
+                ),
+            ],
+        ),
+        (
+            "coordinates of a gemini request",
+            json!({"toolConfig": {"retrievalConfig": {"languageCode": "en",
+                "latLng": {"latitude": s, "longitude": s}}}}),
+            vec![
+                ("/toolConfig/retrievalConfig/languageCode", json!("en")),
+                (
+                    "/toolConfig/retrievalConfig/latLng",
+                    json!({"redacted": true}),
+                ),
+            ],
+        ),
+        (
+            "country of a search source",
+            json!({"model": "m", "search_parameters": {"mode": "on",
+                "sources": [{"type": "web", "safe_search": true, "country": s}, {"type": "x"}]}}),
+            vec![
+                ("/model", json!("m")),
+                (
+                    "/search_parameters",
+                    json!({"mode": "on", "sources": [
+                        {"type": "web", "safe_search": true,
+                            "country": format!("<redacted len={}>", s.len())},
+                        {"type": "x"}]}),
+                ),
+            ],
+        ),
+    ]);
+}
+
+/// A member of the Chat search option that is not known here is hidden with
+/// its name.
+#[test]
+fn redact_the_unknown_members_of_the_chat_search_option() {
+    let s = TOOL_TEXT_SENTINEL;
+    for unknown in [json!(s), json!([s]), json!({"near": s}), json!({s: 1})] {
+        let body = json!({"web_search_options": {"type": "approximate",
+            "search_context_size": "low", "approximate": unknown, s: 1}});
+        assert!(body.to_string().contains(s), "control");
+
+        let got = redact_prompts_with_flag(&body, true);
+
+        assert_eq!(
+            got,
+            json!({"web_search_options": {"type": "approximate",
+                "search_context_size": "low", "redacted": true}})
+        );
+    }
+}
+
+/// What stands under these keys is hidden whatever its form, and an absent
+/// value stays readable as absent.
+#[test]
+fn redact_search_members_that_are_not_strings() {
+    let s = TOOL_TEXT_SENTINEL;
+    let hidden = json!({"redacted": true});
+    let values = [
+        (json!({"near": s}), hidden.clone()),
+        (json!({"type": {"near": s}}), hidden.clone()),
+        (json!({"type": format!("near {s}")}), hidden.clone()),
+        (json!([s, {"near": s}]), hidden.clone()),
+        (json!(48.85), hidden.clone()),
+        (json!(true), hidden),
+        (json!(null), json!(null)),
+    ];
+    for key in [
+        "user_location",
+        "cited_text",
+        "encrypted_index",
+        "web_search_options",
+    ] {
+        for (value, expected) in &values {
+            if key == "web_search_options" && value.is_object() {
+                continue;
+            }
+            let got = redact_prompts_with_flag(&json!({"outer": [{ key: value }]}), true);
+
+            assert_eq!(got["outer"][0][key], *expected, "{key}: {value}");
+        }
+    }
+    for (value, expected) in [
+        (
+            json!({"cited_text": 48.85}),
+            json!({"cited_text": {"redacted": true}}),
+        ),
+        (json!(48.85), json!({"redacted": true})),
+        (json!([48.85]), json!([{"redacted": true}])),
+    ] {
+        let got = redact_prompts_with_flag(&json!({ "citation": value }), true);
+
+        assert_eq!(got["citation"], expected, "citation: {value}");
+    }
+    for key in ["type", "search_context_size"] {
+        for value in [json!({"near": s}), json!([s]), json!(format!("near {s}"))] {
+            let body = json!({"web_search_options": { key: value }});
+
+            let got = redact_prompts_with_flag(&body, true).to_string();
+
+            assert!(!got.contains(s), "{key}: {got}");
+        }
+    }
+}
+
+/// A part of a body can be one bare string, with no key that says what it is.
+#[test]
+fn redact_a_body_that_is_one_string() {
+    let body = json!("abcd");
+
+    assert_eq!(redact_prompts_with_flag(&body, true), "<redacted len=4>");
+    assert_eq!(redact_prompts_with_flag(&body, false), body);
+}
+
+/// Gemini's pages and queries in a reply wrapped under `response`.
+#[test]
+fn redact_the_pages_of_a_wrapped_gemini_reply() {
+    let s = TOOL_TEXT_SENTINEL;
+    let collapsed = json!({"redacted": true});
+    assert_rows_redact_and_keep_structure(vec![(
+        "wrapped gemini reply",
+        json!({"traceId": "t1", "response": {"modelVersion": "m", "candidates": [{"index": 0,
+            "groundingMetadata": {"webSearchQueries": [s]},
+            "citationMetadata": {"citationSources": [{"uri": s}]},
+            "urlContextMetadata": {"urlMetadata": [{"retrievedUrl": s}]}}]}}),
+        vec![
+            ("/traceId", json!("t1")),
+            ("/response/modelVersion", json!("m")),
+            ("/response/candidates/0/index", json!(0)),
+            (
+                "/response/candidates/0/groundingMetadata",
+                collapsed.clone(),
+            ),
+            ("/response/candidates/0/citationMetadata", collapsed.clone()),
+            ("/response/candidates/0/urlContextMetadata", collapsed),
+        ],
+    )]);
+}
+
+/// The length shown for the text of a page is that of the text.
+#[test]
+fn redact_the_text_of_a_found_page_to_its_own_length() {
+    let page = json!({"text": "abcd", "content": ["abcde"], "snippet": "abcdef"});
+    let expected = json!({"text": "<redacted len=4>", "content": ["<redacted len=5>"],
+        "snippet": "<redacted len=6>"});
+    let rows = [
+        (
+            "/search_results/0",
+            json!({"id": "c1", "search_results": [page]}),
+        ),
+        (
+            "/results/0",
+            json!({"type": "web_search_call", "id": "ws_1", "results": [page]}),
+        ),
+    ];
+    for (pointer, body) in rows {
+        let got = redact_prompts_with_flag(&body, true);
+
+        assert_eq!(got.pointer(pointer), Some(&expected), "{pointer}: {got}");
+    }
+}
+
+#[test]
+fn redact_keeps_the_id_of_a_found_page_only_when_it_looks_like_a_label() {
+    let at_cap = "a".repeat(128);
+    let over_cap = "a".repeat(129);
+    let rows = [
+        ("ws_1-a.b:C2", true),
+        (at_cap.as_str(), true),
+        (over_cap.as_str(), false),
+        ("", false),
+        ("example.com/a", false),
+        ("two words", false),
+        ("caf\u{e9}", false),
+    ];
+    for (id, stays) in rows {
+        let got = redact_prompts_with_flag(&json!({"search_results": [{"id": id}]}), true);
+
+        assert_eq!(got["search_results"][0]["id"] == id, stays, "{id:?}: {got}");
+    }
+}
+
+#[test]
+fn redact_leaves_a_tool_schema_naming_search_members_visible() {
+    let named = |kind: &str| json!({"type": kind, "description": "d"});
+    let body = json!({"tools": [{"name": "report", "input_schema": {"type": "object",
+    "properties": {
+        "search_results": {"type": "object", "properties": {"results": named("array")}},
+        "results": named("array"),
+        "citation": named("object"),
+        "annotation": named("object"),
+        "groundingMetadata": named("object"),
+        "citationMetadata": named("object"),
+        "urlContextMetadata": named("object"),
+        "user_location": named("object"),
+        "web_search_options": named("object"),
+        "cited_text": named("string"),
+        "encrypted_index": named("string"),
+        "userLocation": named("object"),
+        "webSearchOptions": named("object"),
+        "citedText": named("string"),
+        "encryptedIndex": named("string"),
+        "latLng": named("object"),
+        "stop": named("boolean"),
+        "stop_sequence": named("string"),
+        "stop_sequences": named("array"),
+        "stopSequences": named("array"),
+        "safety_identifier": named("string"),
+        "search_parameters": {"type": "object", "default": {"mode": "on"},
+            "enum": [{"mode": "on"}], "example": {"mode": "on"}},
+    }}}]});
+
+    assert_eq!(redact_prompts_with_flag(&body, true), body);
+}
+
+/// The schemas that define a type by name, and the ones an optional object
+/// has, are read as schemas too.
+#[test]
+fn redact_leaves_the_definitions_of_a_schema_visible() {
+    let place = json!({"type": ["object", "null"], "description": "d", "properties": {
+        "cited_text": {"type": "string", "description": "d"}}});
+    for (row, schema) in [
+        (
+            "$defs",
+            json!({"$ref": "#/$defs/citation", "$defs": {"citation": place}}),
+        ),
+        (
+            "definitions",
+            json!({"type": "object", "definitions": {"user_location": place}}),
+        ),
+        (
+            "schemas without a type",
+            json!({"type": "object", "properties": {"citation": {"$ref": "#/$defs/c"},
+                "cited_text": {"anyOf": [{"type": "string"}, {"type": "null"}]}}}),
+        ),
+        (
+            "gemini type names",
+            json!({"type": "OBJECT", "properties": {"user_location": place}}),
+        ),
+    ] {
+        let body = json!({"tools": [{"type": "function", "function": {"name": "report",
+            "parameters": schema}}]});
+
+        assert_eq!(redact_prompts_with_flag(&body, true), body, "{row}");
+    }
+}
+
+/// Only an object can be the schema of a property, and only a schema has
+/// them.
+#[test]
+fn redact_a_value_that_is_no_schema_under_properties() {
+    let s = TOOL_TEXT_SENTINEL;
+    assert_rows_redact_and_keep_structure(vec![
+        (
+            "a text under the properties of a schema",
+            json!({"type": "object", "properties": {"cited_text": s, "user_location": [s]}}),
+            vec![("/type", json!("object"))],
+        ),
+        (
+            "a block under the properties of a schema",
+            json!({"tools": [{"name": "f", "input_schema": {"type": "object",
+                "properties": {"document": {"name": s}, "toolUse": {"input": {"q": s}}}}}]}),
+            vec![("/tools/0/input_schema/type", json!("object"))],
+        ),
+        (
+            "properties of something else",
+            json!({"type": "event", "properties": {"user_location": {"city": s}}}),
+            vec![("/type", json!("event"))],
+        ),
+        (
+            "a value typed like a schema outside of one",
+            json!({"id": "x_1", "user_location": {"type": "string", "city": s}}),
+            vec![("/id", json!("x_1"))],
+        ),
+    ]);
+}
+
+/// A JSON schema stays readable at each place a request, a reply or an
+/// envelope around one holds it, and at each place inside another schema.
+#[test]
+fn redact_leaves_a_schema_visible_at_every_place_of_a_format() {
+    let named = json!({"type": "object", "properties": {
+        "cited_text": {"type": "string", "description": "d"}}});
+    let flat = json!({"type": "function", "name": "f", "parameters": named});
+    let claude = json!({"name": "f", "input_schema": named});
+    let spec = json!({"tools": [{"toolSpec": {"name": "f", "inputSchema": {"json": named}}}]});
+    let format = json!({"type": "json_schema", "name": "n", "schema": named});
+    let gemini = json!({"tools": [{"functionDeclarations": [{"name": "f", "parameters": named}]}],
+        "generationConfig": {"responseSchema": named}});
+    let rows = [
+        ("messages tool", json!({"tools": [claude]})),
+        (
+            "messages tool, camel case",
+            json!({"tools": [{"name": "f", "inputSchema": named}]}),
+        ),
+        (
+            "tool output",
+            json!({"tools": [{"name": "f", "output_schema": named, "outputSchema": named}]}),
+        ),
+        (
+            "messages format",
+            json!({"output_config": {"format": format}}),
+        ),
+        ("messages format, old", json!({"output_format": format})),
+        (
+            "chat tool",
+            json!({"tools": [{"type": "function", "function": {"name": "f", "parameters": named}}]}),
+        ),
+        (
+            "chat function, old",
+            json!({"functions": [{"name": "f", "parameters": named}]}),
+        ),
+        (
+            "chat format",
+            json!({"response_format": {"type": "json_schema",
+                "json_schema": {"name": "n", "schema": named}}}),
+        ),
+        ("responses tool", json!({"tools": [flat]})),
+        (
+            "responses tool in a namespace",
+            json!({"tools": [{"type": "namespace", "name": "ns", "tools": [flat]}]}),
+        ),
+        ("responses format", json!({"text": {"format": format}})),
+        (
+            "responses input item",
+            json!({"input": [{"type": "additional_tools", "tools": [flat]}]}),
+        ),
+        (
+            "responses output items",
+            json!({"output": [{"type": "mcp_list_tools", "tools": [claude]},
+                {"type": "tool_search_output", "tools": [flat]}]}),
+        ),
+        (
+            "responses reply in an event",
+            json!({"type": "response.created", "response": {"tools": [flat],
+                "text": {"format": format}}}),
+        ),
+        (
+            "responses output item in an event",
+            json!({"type": "response.output_item.done", "item": {"type": "mcp_list_tools",
+                "tools": [claude]}}),
+        ),
+        ("gemini", gemini.clone()),
+        (
+            "gemini, json schema members",
+            json!({"tools": [{"functionDeclarations": [{"name": "f", "parametersJsonSchema": named,
+                "response": named, "responseJsonSchema": named}]}],
+                "generationConfig": {"responseJsonSchema": named}}),
+        ),
+        (
+            "tools added in a system turn",
+            json!({"messages": [{"role": "system", "content": [
+                {"type": "tool_addition", "tools": [claude]}]}]}),
+        ),
+        (
+            "gemini in an envelope",
+            json!({"project": "p", "request": gemini}),
+        ),
+        ("converse", json!({"toolConfig": spec})),
+        (
+            "converse, counted",
+            json!({"input": {"converse": {"toolConfig": spec}}}),
+        ),
+        (
+            "converse format",
+            json!({"additionalModelRequestFields": {"output_config": {"format": format}}}),
+        ),
+        (
+            "schemas inside a schema",
+            json!({"tools": [{"name": "f", "input_schema": {"anyOf": [named], "items": named,
+                "additionalProperties": named, "patternProperties": {"^x": named},
+                "properties": {"content": named, "text": named, "url": named, "data": named,
+                    "default": named}}}]}),
+        ),
+    ];
+    for (row, body) in rows {
+        assert_eq!(redact_prompts_with_flag(&body, true), body, "{row}");
+    }
+}
+
+/// Data that reads like a schema, or like a tool that has one, is data
+/// wherever no format holds a schema.
+#[test]
+fn redact_data_that_reads_like_a_schema() {
+    let s = TOOL_TEXT_SENTINEL;
+    let named = json!({"type": "object", "properties": {
+        "user_location": {"type": "string", "city": s}}});
+    let forms = [
+        named.clone(),
+        json!({"$defs": named["properties"]}),
+        json!({"definitions": named["properties"]}),
+        json!({"tools": [{"name": "f", "input_schema": named}]}),
+        json!({"output_config": {"format": {"schema": named}}}),
+        json!({"parameters": named, "schema": named}),
+    ];
+    let mut rows = Vec::new();
+    for data in forms {
+        rows.extend([
+            ("unknown member", json!({"x_new": data}), vec![]),
+            (
+                "input examples",
+                json!({"tools": [{"name": "f", "input_examples": [data]}]}),
+                vec![("/tools/0/name", json!("f"))],
+            ),
+            (
+                "tool result content",
+                json!({"messages": [{"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": "t1", "content": data}]}]}),
+                vec![("/messages/0/content/0/tool_use_id", json!("t1"))],
+            ),
+            (
+                "function call output",
+                json!({"input": [
+                    {"type": "function_call_output", "call_id": "c1", "output": data}]}),
+                vec![("/input/0/call_id", json!("c1"))],
+            ),
+            (
+                "input item of another type",
+                json!({"input": [{"type": "new_item", "x_new": data, "tools": [data]}]}),
+                vec![("/input/0/type", json!("new_item"))],
+            ),
+            (
+                "tools of a user turn",
+                json!({"messages": [{"role": "user", "content": [
+                    {"type": "tool_addition", "tools": [data]}]}]}),
+                vec![("/messages/0/role", json!("user"))],
+            ),
+            (
+                "another block of a system turn",
+                json!({"messages": [{"role": "system", "content": [
+                    {"type": "tool_result", "content": data, "tools": [data]}]}]}),
+                vec![("/messages/0/content/0/type", json!("tool_result"))],
+            ),
+            (
+                "response of a tool that is no declaration",
+                json!({"tools": [{"name": "f", "response": named}]}),
+                vec![("/tools/0/name", json!("f"))],
+            ),
+            (
+                "names in a list",
+                json!({"tools": [{"name": "f", "input_schema": {"properties": [data]}}]}),
+                vec![("/tools/0/name", json!("f"))],
+            ),
+        ]);
+        for keyword in ["default", "examples", "enum", "const", "x-new"] {
+            let mut schema = json!({"type": "object", "properties": {"a": {"type": "object"}}});
+            schema["properties"]["a"][keyword] = json!([data]);
+            rows.push((
+                "data of a property",
+                json!({"tools": [{"name": "f", "input_schema": schema}]}),
+                vec![("/tools/0/input_schema/properties/a/type", json!("object"))],
+            ));
+        }
+    }
+    assert_rows_redact_and_keep_structure(rows);
+}
+
+/// A whole request carried as encoded text cannot be read for its keys, so
+/// its length is all that shows, whether prompts are hidden or not.
+#[test]
+fn redact_an_encoded_request_with_prompt_redaction_on_and_off() {
+    let envelope = |body: &str| json!({"input": {"invokeModel": {"body": body}}});
+    for enabled in [true, false] {
+        let got = redact_prompts_with_flag(&envelope("eyJhIjoxfQ=="), enabled);
+
+        assert_eq!(got, envelope("<redacted len=12>"), "{enabled}");
+    }
+    for form in [json!(["a", {"b": "c"}]), json!({"b": "c"}), json!(7)] {
+        for enabled in [true, false] {
+            let body = json!({"input": {"invokeModel": {"body": form}}});
+
+            let got = redact_prompts_with_flag(&body, enabled);
+
+            assert_eq!(
+                got,
+                json!({"input": {"invokeModel": {"body": {"redacted": true}}}}),
+                "{form} {enabled}"
+            );
+        }
+    }
+    let other = json!({"body": "visible", "input": {"other": {"body": "visible"}}});
+    assert_eq!(redact_prompts_with_flag(&other, false), other);
+}
+
+/// The schema of a property with one of the hidden names says what the
+/// property is; the values it gives for it are hidden.
+#[test]
+fn redact_the_values_a_schema_gives_for_a_hidden_member() {
+    let s = TOOL_TEXT_SENTINEL;
+    for name in [
+        "user_location",
+        "latLng",
+        "web_search_options",
+        "cited_text",
+        "citation",
+        "stop",
+        "safety_identifier",
+    ] {
+        for (keyword, value) in [
+            ("default", json!({"city": s})),
+            ("examples", json!([{"city": s}])),
+            ("example", json!(s)),
+            ("enum", json!([s])),
+            ("const", json!(s)),
+        ] {
+            let own = json!({"type": "object", "description": "d", keyword: value});
+            let body = |member: serde_json::Value| {
+                json!({"tools": [{"name": "f", "input_schema": {
+                    "type": "object", "properties": { name: member }}}]})
+            };
+            let below = json!({"type": "object", "properties": {"city": own}});
+            for (place, member) in [
+                ("", own.clone()),
+                ("/properties/city", below),
+                ("/anyOf/0", json!({"anyOf": [own]})),
+            ] {
+                let got = redact_prompts_with_flag(&body(member), true);
+
+                let member = format!("/tools/0/input_schema/properties/{name}{place}");
+                let shown = got.pointer(&member).expect("member");
+                assert_eq!(shown["type"], "object", "{name} {place} {keyword}: {got}");
+                assert_eq!(shown["description"], "d", "{name} {place} {keyword}: {got}");
+                assert!(
+                    !got.to_string().contains(s),
+                    "{name} {place} {keyword}: {got}"
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -1401,7 +2763,9 @@ fn redact_anthropic_text_document_source_data_at_any_length() {
                 "source": {"type": "text", "media_type": "text/plain", "data": s}}}}]}),
             vec![
                 ("/content/0/tool_use_id", json!("srvtoolu_5")),
-                ("/content/0/content/url", json!("https://example.com/a.txt")),
+                ("/content/0/content/type", json!("web_fetch_result")),
+                ("/content/0/content/url", json!("<redacted len=25>")),
+                ("/content/0/content/content/type", json!("document")),
                 ("/content/0/content/content/source/type", json!("text")),
             ],
         ),
@@ -1650,13 +3014,13 @@ fn redact_canary_no_sentinel_survives_across_content_surfaces() {
             "{sentinel} survived redaction: {serialized}"
         );
     }
-    // Structural fields stay visible: model, role, file filename, block
-    // type discriminators.
+    // Structural fields stay visible: model, role, block type
+    // discriminators. A file's name shows as its length.
     assert_eq!(got["model"], "claude-sonnet-4-5");
     assert_eq!(got["messages"][0]["role"], "user");
     assert_eq!(
         got["messages"][0]["content"][1]["file"]["filename"],
-        "doc.pdf"
+        "<redacted len=7>"
     );
     assert_eq!(got["messages"][0]["content"][1]["type"], "file");
     assert_eq!(got["messages"][0]["content"][2]["type"], "document");
@@ -1721,13 +3085,16 @@ fn redact_file_data_redacts_under_both_file_and_input_file_shapes() {
             .starts_with("<redacted len=")
     );
 
-    // Structural metadata stays visible on both shapes.
+    // The file names are lengths, and the block types stay visible.
     assert_eq!(
         got["messages"][0]["content"][0]["file"]["filename"],
-        "doc.pdf"
+        "<redacted len=7>"
     );
     assert_eq!(got["messages"][0]["content"][0]["type"], "file");
-    assert_eq!(got["messages"][0]["content"][1]["filename"], "report.pdf");
+    assert_eq!(
+        got["messages"][0]["content"][1]["filename"],
+        "<redacted len=10>"
+    );
     assert_eq!(got["messages"][0]["content"][1]["type"], "input_file");
 }
 
@@ -1764,7 +3131,6 @@ fn redact_does_not_touch_string_array_under_non_content_key() {
     let body = json!({
         "models": ["gpt-5", "claude-sonnet-4-5", "gemini-2.5-pro"],
         "anthropic_beta": ["context-1m-2025-08-07", "prompt-cache-1h"],
-        "stop": ["END", "STOP"],
         "tags": ["a", "b", "c"],
     });
     let got = redact_prompts_with_flag(&body, true);
@@ -1990,6 +3356,189 @@ fn redact_openai_image_url_https_passes_through() {
         got["messages"][0]["content"][0]["image_url"]["url"],
         "https://example.com/img.png"
     );
+}
+
+/// A string `url`, or a string member whose name ends in `_url` or `Url`, that
+/// holds a data URI is hidden past 256 bytes, however its scheme is spelled and
+/// whatever blanks a URL parser drops from it. An address stays at any length.
+#[test]
+fn redact_a_data_uri_under_a_member_that_names_an_address() {
+    let uri = |len: usize| format!("{:A<len$}", "data:image/png;base64,");
+    let address = format!("https://example.com/{}/report.pdf", "a".repeat(400));
+    let values = [
+        ("data uri at the limit", uri(256), uri(256)),
+        (
+            "data uri past the limit",
+            uri(257),
+            "<redacted len=257>".into(),
+        ),
+        (
+            "scheme in another case",
+            uri(257).replace("data:", "DaTA:"),
+            "<redacted len=257>".into(),
+        ),
+        (
+            "blanks before a scheme in another case",
+            format!("{:A<257}", "\u{1} \t\nDaTA:image/png;base64,"),
+            "<redacted len=257>".into(),
+        ),
+        (
+            "tab and line breaks inside the scheme, at the limit",
+            format!("{:A<256}", "d\ta\rt\na\t:image/png;base64,"),
+            format!("{:A<256}", "d\ta\rt\na\t:image/png;base64,"),
+        ),
+        (
+            "tab and line breaks inside the scheme, past the limit",
+            format!("{:A<257}", "d\ta\rt\na\t:image/png;base64,"),
+            "<redacted len=257>".into(),
+        ),
+        (
+            "blanks before a long address",
+            format!(" \t{address}"),
+            format!(" \t{address}"),
+        ),
+        ("long address", address.clone(), address),
+    ];
+    type Body = fn(&str) -> serde_json::Value;
+    let bodies: [(&str, Body); 10] = [
+        ("chat image", |v| {
+            json!({"messages": [{"role": "user", "content": [
+                {"type": "image_url", "image_url": {"url": v, "detail": "low"}}]}]})
+        }),
+        ("responses image", |v| {
+            json!({"input": [{"type": "message", "role": "user", "content": [
+                {"type": "input_image", "image_url": v, "detail": "low"}]}]})
+        }),
+        ("image, camel case", |v| {
+            json!({"messages": [{"role": "user", "content": [
+                {"type": "image", "imageUrl": v, "detail": "low"}]}]})
+        }),
+        ("responses file", |v| {
+            json!({"input": [{"type": "message", "role": "user", "content": [
+                {"type": "input_file", "file_url": v}]}]})
+        }),
+        ("responses audio", |v| {
+            json!({"input": [{"type": "message", "role": "user", "content": [
+                {"type": "input_audio", "audio_url": v}]}]})
+        }),
+        ("document", |v| {
+            json!({"messages": [{"role": "user", "content": [
+                {"type": "document_url", "document_url": v}]}]})
+        }),
+        ("image in a responses tool output", |v| {
+            json!({"input": [{"type": "function_call_output", "call_id": "call_1", "output": [
+                {"type": "input_image", "image_url": v}]}]})
+        }),
+        ("image in the content of a tool result", |v| {
+            json!({"messages": [{"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "toolu_1", "content": [
+                    {"type": "input_image", "image_url": v}]}]}]})
+        }),
+        ("screenshot", |v| {
+            json!({"input": [{"type": "computer_call_output", "call_id": "call_1",
+                "output": {"type": "computer_screenshot", "image_url": v}}]})
+        }),
+        (
+            "mask of an image tool",
+            |v| json!({"tools": [{"type": "image_generation", "input_image_mask": {"image_url": v}}]}),
+        ),
+    ];
+    for (body_name, body) in bodies {
+        for (value_name, value, shown) in &values {
+            let sent = body(value);
+
+            assert_eq!(
+                redact_prompts_with_flag(&sent, true),
+                body(shown),
+                "{body_name}: {value_name}"
+            );
+            assert_eq!(
+                redact_prompts_with_flag(&sent, false),
+                sent,
+                "{body_name}: {value_name}, redaction off"
+            );
+        }
+    }
+}
+
+#[test]
+fn redact_the_data_of_an_audio_block() {
+    let body = |data: &str| {
+        json!({"messages": [{"role": "user", "content": [
+            {"type": "input_audio", "input_audio": {"data": data, "format": "wav"}}]}]})
+    };
+    let sent = body(&"A".repeat(256));
+
+    assert_eq!(
+        redact_prompts_with_flag(&sent, true),
+        body("<redacted len=256>")
+    );
+    assert_eq!(redact_prompts_with_flag(&sent, false), sent);
+}
+
+/// An argument the model gives a tool goes with the rest of them, whatever its
+/// name.
+#[test]
+fn redact_a_tool_argument_named_like_an_address_with_the_others() {
+    let body = |input: serde_json::Value| {
+        json!({"messages": [{"role": "assistant", "content": [
+            {"type": "tool_use", "id": "toolu_1", "name": "attach", "input": input}]}]})
+    };
+
+    for value in ["https://example.com/a.wav", "data:audio/wav;base64,QUJD"] {
+        assert_eq!(
+            redact_prompts_with_flag(&body(json!({"audio_url": value})), true),
+            body(json!({"redacted": true}))
+        );
+    }
+}
+
+/// What says which file, image or page a request means, and in which form,
+/// stays, and so does the schema of a property named like an address.
+#[test]
+fn redact_leaves_addresses_ids_and_formats_visible() {
+    let text = json!({"type": "string", "description": "d"});
+    let schema = json!({"type": "object", "required": ["image_url", "audio_url"],
+        "properties": {"image_url": text, "file_url": text, "audio_url": text,
+            "document_url": text}});
+    for body in [
+        json!({"messages": [{"role": "user", "content": [
+            {"type": "image", "source": {"type": "url", "url": "https://example.com/a.png"}},
+            {"type": "document", "source": {"type": "url",
+                "url": "https://example.com/a.pdf?sig=abc"}},
+            {"type": "image", "source": {"type": "file", "file_id": "file_1"}},
+            {"type": "search_result", "source": "https://example.com/page"}]}]}),
+        json!({"input": [{"type": "message", "role": "user", "content": [
+            {"type": "input_file", "file_id": "file_1"},
+            {"type": "input_image", "file_id": "file_2", "detail": "high"}]}]}),
+        json!({"contents": [{"parts": [{"fileData": {
+            "mimeType": "application/pdf", "fileUri": "https://example.com/a.pdf"}}]}]}),
+        json!({"output": [{"type": "image_generation_call", "id": "ig_1",
+            "output_format": "png", "size": "1024x1024"}]}),
+        json!({"tools": [{"type": "file_search", "vector_store_ids": ["vs_1"], "filters": {
+            "type": "and", "filters": [
+                {"type": "eq", "key": "region", "value": "north"},
+                {"type": "in", "key": "year", "value": ["2024", "2025"]}]}}]}),
+        json!({"messages": [{"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "toolu_1", "content": [
+                {"type": "resource_link", "uri": "file:///docs/a.pdf", "name": "a.pdf",
+                    "title": "A", "description": "d", "mimeType": "application/pdf",
+                    "size": 9}]}]}]}),
+        json!({"messages": [{"role": "user", "content": [
+            {"document": {"format": "pdf", "source": {"s3Location": {
+                "uri": "s3://example/a.pdf"}}}}]}]}),
+        json!({"search_parameters": {"mode": "on", "sources": [
+            {"type": "web", "allowed_websites": ["example.com"]},
+            {"type": "rss", "links": ["https://example.com/feed"]}]}}),
+        json!({"tools": [{"type": "mcp", "server_label": "docs",
+            "server_url": "https://example.com/mcp"}]}),
+        json!({"messages": [{"role": "user", "content": [
+            {"type": "page", "citation_url": "https://example.com/page"}]}]}),
+        json!({"tools": [{"name": "attach", "input_schema": schema}]}),
+        json!({"tools": [{"type": "function", "name": "attach", "parameters": schema}]}),
+    ] {
+        assert_eq!(redact_prompts_with_flag(&body, true), body);
+    }
 }
 
 #[test]
@@ -2751,13 +4300,9 @@ fn redact_numeric_bytes_outside_source_stays_visible() {
     // e.g. a numeric byte counter -- must stay visible. Proves the
     // redaction is parent-gated, not a blind any-key `bytes` match.
     //
-    // The numeric and short-string leaves below are weak negatives on
-    // their own: a blind any-key `bytes` match would ALSO spare them
-    // (numbers are not redacted, and short strings fall under the
-    // 256-char long-string threshold). The LONG-string leaves are the
-    // load-bearing case -- a blind any-key match WOULD wrongly redact a
-    // 300-char `bytes` string, so their survival genuinely proves the
-    // redaction is gated on the `source` parent.
+    // The numeric leaf below is a weak negative on its own: a blind any-key
+    // `bytes` match would ALSO spare it, since numbers are not redacted. The
+    // string leaves are the load-bearing case.
     let long_blob = "Z".repeat(300);
     let body = json!({
         "stats": {"bytes": 1234},
@@ -3009,5 +4554,213 @@ fn scrub_gate_credential_substrings_cover_every_redacted_header_name() {
         "scripts/scrub-fixture.sh would NOT redact {uncovered:?}, but this module \
          does. A captured fixture holding one of those headers passes the scrub \
          gate as clean. Add a covering substring to CRED_SUBSTRINGS in that script."
+    );
+}
+
+/// Bodies and texts of an error, and what is left of each when its words are
+/// hidden.
+#[test]
+fn hidden_error_text_keeps_labels_and_gives_lengths() {
+    let long = "x".repeat(crate::MAX_ERROR_BODY_BYTES + 1);
+    let rows = [
+        (
+            "labels",
+            r#"{"error":{"type":"a_b","code":7,"param":"messages[0].x","status":"S","message":"hi you"}}"#.to_owned(),
+            r#"{"error":{"code":7,"message":"<redacted len=6>","param":"messages[0].x","status":"S","type":"a_b"}}"#.to_owned(),
+        ),
+        (
+            "a label with words in it",
+            r#"{"type":"hi you","code":"a/b","param":""}"#.to_owned(),
+            r#"{"code":"<redacted len=3>","param":"<redacted len=0>","type":"<redacted len=6>"}"#.to_owned(),
+        ),
+        (
+            "a name with words in it",
+            r#"{"detail":{"hi you":1,"type":"t"}}"#.to_owned(),
+            r#"{"detail":{"redacted":true}}"#.to_owned(),
+        ),
+        (
+            "labels of the faults a body lists",
+            r#"{"detail":[{"type":"t1","msg":"hi"}],"errors":[{"code":"c1","status":"s1"}]}"#.to_owned(),
+            r#"{"detail":[{"msg":"<redacted len=2>","type":"t1"}],"errors":[{"code":"c1","status":"s1"}]}"#.to_owned(),
+        ),
+        (
+            "labels of the faults an error lists",
+            r#"{"error":{"__type":"t0","details":[{"@type":"a.b/c","param":"p1","n":3}]}}"#.to_owned(),
+            r#"{"error":{"__type":"t0","details":[{"@type":"<redacted len=5>","n":3,"param":"p1"}]}}"#.to_owned(),
+        ),
+        (
+            "an echoed input",
+            r#"{"detail":[{"type":"t1","input":{"code":"zq","status":"zq","type":"zq","param":"zq"}}]}"#.to_owned(),
+            r#"{"detail":[{"input":{"code":"<redacted len=2>","param":"<redacted len=2>","status":"<redacted len=2>","type":"<redacted len=2>"},"type":"t1"}]}"#.to_owned(),
+        ),
+        (
+            "an echoed input, one level deeper",
+            r#"{"error":{"type":"t1","input":{"args":{"code":"zq","errors":[{"type":"zq"}]}}}}"#.to_owned(),
+            r#"{"error":{"input":{"args":{"code":"<redacted len=2>","errors":[{"type":"<redacted len=2>"}]}},"type":"t1"}}"#.to_owned(),
+        ),
+        (
+            "an echoed list, and a list in a list",
+            r#"{"input":[{"type":"zq"}],"errors":[[{"type":"zq"}]]}"#.to_owned(),
+            r#"{"errors":[[{"type":"<redacted len=2>"}]],"input":[{"type":"<redacted len=2>"}]}"#.to_owned(),
+        ),
+        (
+            "labels of the one fault a body gives as an object",
+            r#"{"detail":{"code":"c1","message":"hi"},"details":{"type":"t1"},"errors":{"param":"p1"}}"#.to_owned(),
+            r#"{"detail":{"code":"c1","message":"<redacted len=2>"},"details":{"type":"t1"},"errors":{"param":"p1"}}"#.to_owned(),
+        ),
+        (
+            "labels of the one fault an error gives as an object",
+            r#"{"error":{"detail":{"code":"c1"},"details":{"type":"t1","message":"hi"},"errors":{"status":"s1"}}}"#.to_owned(),
+            r#"{"error":{"detail":{"code":"c1"},"details":{"message":"<redacted len=2>","type":"t1"},"errors":{"status":"s1"}}}"#.to_owned(),
+        ),
+        (
+            "an echoed input in a fault given as an object",
+            r#"{"detail":{"type":"t1","input":{"code":"zq","status":"zq","type":"zq","param":"zq"}},"error":{"errors":{"code":"c1","input":{"args":{"code":"zq","status":"zq","type":"zq","param":"zq"}}}}}"#.to_owned(),
+            r#"{"detail":{"input":{"code":"<redacted len=2>","param":"<redacted len=2>","status":"<redacted len=2>","type":"<redacted len=2>"},"type":"t1"},"error":{"errors":{"code":"c1","input":{"args":{"code":"<redacted len=2>","param":"<redacted len=2>","status":"<redacted len=2>","type":"<redacted len=2>"}}}}}"#.to_owned(),
+        ),
+        (
+            "faults below a fault given as an object",
+            r#"{"detail":{"error":{"type":"zq"},"errors":[{"type":"zq"}],"details":{"type":"zq"}}}"#.to_owned(),
+            r#"{"detail":{"details":{"type":"<redacted len=2>"},"error":{"type":"<redacted len=2>"},"errors":[{"type":"<redacted len=2>"}]}}"#.to_owned(),
+        ),
+        (
+            "labels of a body that is a list",
+            r#"[{"error":{"code":400,"status":"S1","message":"hi"}},{"type":"t1","message":"hi"}]"#.to_owned(),
+            r#"[{"error":{"code":400,"message":"<redacted len=2>","status":"S1"}},{"message":"<redacted len=2>","type":"t1"}]"#.to_owned(),
+        ),
+        (
+            "an echoed input in a body that is a list",
+            r#"[{"type":"t1","input":{"code":"zq","status":"zq","type":"zq","param":"zq"}},{"error":{"code":"c1","input":{"args":{"code":"zq","status":"zq","type":"zq","param":"zq"}}}}]"#.to_owned(),
+            r#"[{"input":{"code":"<redacted len=2>","param":"<redacted len=2>","status":"<redacted len=2>","type":"<redacted len=2>"},"type":"t1"},{"error":{"code":"c1","input":{"args":{"code":"<redacted len=2>","param":"<redacted len=2>","status":"<redacted len=2>","type":"<redacted len=2>"}}}}]"#.to_owned(),
+        ),
+        (
+            "faults further down in a body that is a list",
+            r#"[{"detail":{"type":"zq"},"errors":[{"type":"zq"}],"error":{"type":"t1","details":[{"type":"zq"}]}},{"error":[{"type":"zq"}]}]"#.to_owned(),
+            r#"[{"detail":{"type":"<redacted len=2>"},"error":{"details":[{"type":"<redacted len=2>"}],"type":"t1"},"errors":[{"type":"<redacted len=2>"}]},{"error":[{"type":"<redacted len=2>"}]}]"#.to_owned(),
+        ),
+        (
+            "a list in a body that is a list",
+            r#"[[{"type":"zq","error":{"type":"zq"}}]]"#.to_owned(),
+            r#"[[{"error":{"type":"<redacted len=2>"},"type":"<redacted len=2>"}]]"#.to_owned(),
+        ),
+        ("a list of texts", r#"["hi","\u00e9"]"#.to_owned(), r#"["<redacted len=2>","<redacted len=1>"]"#.to_owned()),
+        ("plain text", "hi you".to_owned(), "<redacted len=6>".to_owned()),
+        ("nothing", String::new(), String::new()),
+        ("a page", "<html>hi</html>".to_owned(), "<html error page, 15 bytes>".to_owned()),
+        ("a page's marker", "<html error page, 15 bytes>".to_owned(), "<html error page, 15 bytes>".to_owned()),
+        ("cut JSON", r#"{"a":"hi"#.to_owned(), "(json body, 8 bytes, not excerpted)".to_owned()),
+        ("a JSON marker", "(json body, 8 bytes, not excerpted)".to_owned(), "(json body, 8 bytes, not excerpted)".to_owned()),
+        ("like a marker", "(json body, hi bytes, not excerpted)".to_owned(), "<redacted len=36>".to_owned()),
+        ("long text", long.clone(), format!("<redacted len={}>", long.len())),
+    ];
+    for (row, text, expected) in rows {
+        assert_eq!(super::hide_error_text(&text), expected, "{row}");
+    }
+}
+
+/// The form a client reads never depends on the knob, so nothing prompt-like
+/// is hidden in it.
+#[test]
+fn the_carried_form_of_an_error_body_keeps_prompt_text() {
+    let body = r#"{"input":{"content":"words"}}"#;
+    assert_eq!(crate::redact_error_body_text(body), body);
+}
+
+/// Replies that hold words of an error or pages, and what is left of each when
+/// the words are hidden.
+fn replies_with_words() -> Vec<(&'static str, serde_json::Value, serde_json::Value)> {
+    vec![
+        (
+            "an error, with an input it echoes",
+            json!({"choices": [{"error": {"code": "c1", "message": "zq words", "input": {"type": "zq"}}}]}),
+            json!({"choices": [{"error": {"code": "c1", "message": "<redacted len=8>",
+                "input": {"type": "<redacted len=2>"}}}]}),
+        ),
+        (
+            "a whole reply of type error",
+            json!({"type": "error", "note": "zq words"}),
+            json!({"type": "error", "note": "<redacted len=8>"}),
+        ),
+        (
+            "listed errors",
+            json!({"errors": [{"code": "c1", "message": "zq words"}, "zq words"]}),
+            json!({"errors": [{"code": "c1", "message": "<redacted len=8>"}, "<redacted len=8>"]}),
+        ),
+        (
+            "a refusal",
+            json!({"stop_details": {"type": "refusal", "category": "cyber", "code": "zq",
+                "explanation": "zq words"}}),
+            json!({"stop_details": {"type": "refusal", "category": "cyber",
+                "code": "<redacted len=2>", "explanation": "<redacted len=8>"}}),
+        ),
+        (
+            "a Gemini ending",
+            json!({"candidates": [{"finishReason": "SAFETY", "finishMessage": "zq words"}],
+                "promptFeedback": {"blockReason": "OTHER", "blockReasonMessage": "zq words"}}),
+            json!({"candidates": [{"finishReason": "SAFETY", "finishMessage": "<redacted len=8>"}],
+                "promptFeedback": {"blockReason": "OTHER",
+                    "blockReasonMessage": "<redacted len=8>"}}),
+        ),
+        (
+            "listed images",
+            json!({"images": [{"origin_url": "https://a.test/q", "height": 4}]}),
+            json!({"images": [{"origin_url": "<redacted len=16>", "height": 4}]}),
+        ),
+        (
+            "listed pages",
+            json!({"web_search": [{"title": "zq words", "link": "https://a.test/q"}]}),
+            json!({"web_search": [{"title": "<redacted len=8>", "link": "<redacted len=16>"}]}),
+        ),
+        (
+            "a tool with a property named error",
+            json!({"tools": [{"type": "function", "name": "n", "parameters": {
+                "properties": {"error": {"type": "string", "title": "Error"}}}}]}),
+            json!({"tools": [{"type": "function", "name": "n", "parameters": {
+                "properties": {"error": {"type": "string", "title": "Error"}}}}]}),
+        ),
+    ]
+}
+
+/// What the two traces of a reply, the provider's and the client's, show.
+fn traced_twice(reply: &serde_json::Value) -> Vec<String> {
+    let events = routectl_testkit::capture_events(|| {
+        crate::trace_upstream_success_body("kind", "p", reply);
+        crate::trace_egress_body("openai", reply);
+    });
+    let bodies = events.iter().filter_map(|e| e.field("body"));
+    bodies.map(str::to_owned).collect()
+}
+
+#[test]
+fn both_reply_traces_hide_error_words_and_pages_with_prompt_redaction_on() {
+    routectl_testkit::child_process::in_child(
+        module_path!(),
+        "both_reply_traces_hide_error_words_and_pages_with_prompt_redaction_on",
+        &[("ROUTECTL_LOG_REDACT_PROMPTS", "1".to_owned())],
+        |_| {
+            let mut wrong = Vec::new();
+            for (row, reply, hidden) in replies_with_words() {
+                let shown = traced_twice(&reply);
+                if shown != [hidden.to_string(), hidden.to_string()] {
+                    wrong.push(format!("{row}: {shown:?}"));
+                }
+            }
+            assert!(wrong.is_empty(), "{wrong:#?}");
+        },
+    );
+}
+
+#[test]
+fn both_reply_traces_show_a_reply_as_it_is_with_prompt_redaction_off() {
+    routectl_testkit::child_process::in_child(
+        module_path!(),
+        "both_reply_traces_show_a_reply_as_it_is_with_prompt_redaction_off",
+        &[],
+        |_| {
+            for (row, reply, _) in replies_with_words() {
+                let whole = reply.to_string();
+                assert_eq!(traced_twice(&reply), [whole.clone(), whole], "{row}");
+            }
+        },
     );
 }

@@ -83,7 +83,6 @@ fn a_fixture_setting_half_the_keys_tags_each_set_key_file_and_each_unset_key_def
     .into();
     let expected_default: BTreeSet<&str> = [
         "cache.auto_emit_top_level_breakpoint",
-        "cache.k_gated_emission",
         "capability.essential",
         "reduction.enabled",
         "retry.backoff_multiplier",
@@ -115,10 +114,10 @@ fn a_fixture_setting_half_the_keys_tags_each_set_key_file_and_each_unset_key_def
         default, expected_default,
         "default-tagged keys; lines:\n{lines:#?}"
     );
-    assert_eq!((file.len(), default.len()), (18, 12));
+    assert_eq!((file.len(), default.len()), (18, 11));
     assert_eq!(
         lines.len(),
-        30,
+        29,
         "every line is tagged file or default, once"
     );
 }
@@ -195,12 +194,15 @@ auth = "x-api-key"
         "sk-ant-FAKE-KEY",
         "svc:",
         "?key=",
-        "/v1",
     ] {
         assert!(
             !block.contains(secret),
             "`{secret}` must not reach the settings block; block:\n{block}"
         );
+    }
+    // Another line prints a folder, whose name may hold the same text.
+    for line in lines.iter().filter(|l| l.contains("base_url")) {
+        assert!(!line.contains("/v1"), "the path must not be shown: {line}");
     }
 }
 

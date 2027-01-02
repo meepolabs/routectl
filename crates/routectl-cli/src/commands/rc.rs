@@ -139,17 +139,13 @@ mod tests {
         assert!(ca::ca_cert_path(dir.path()).exists());
     }
 
-    #[cfg(unix)]
     #[test]
     fn regen_ca_wraps_ca_error_as_internal_error() {
-        use std::fs;
-        use std::os::unix::fs::PermissionsExt;
-
-        // Arrange: cert_dir's parent is unwritable, so ca::regenerate
-        // cannot even create cert_dir, forcing a CaError::CreateDir.
+        // Arrange: a file stands where cert_dir must go, so ca::regenerate
+        // cannot create it, forcing a CaError::CreateDir.
         let parent = tempfile::tempdir().unwrap();
-        fs::set_permissions(parent.path(), fs::Permissions::from_mode(0o500)).unwrap();
         let cert_dir = parent.path().join("certs");
+        std::fs::write(&cert_dir, "").unwrap();
         let config = Config {
             mitm: Some(mitm_config(cert_dir)),
             ..Default::default()
@@ -158,16 +154,14 @@ mod tests {
         // Act
         let result = regen_ca(&config);
 
-        // Restore write permission before the tempdir's Drop cleans up,
-        // regardless of the assertion outcome.
-        fs::set_permissions(parent.path(), fs::Permissions::from_mode(0o700)).unwrap();
-
         // Assert: the CaError is preserved via Display in an
         // Error::Internal, not silently dropped or panicked on.
         match result {
             Err(Error::Internal(msg)) => {
                 assert!(
-                    msg.contains("mitm CA regeneration failed"),
+                    msg.contains(
+                        "mitm CA regeneration failed: failed to create MITM cert directory"
+                    ),
                     "expected wrapped CaError context, got: {msg}"
                 );
             }

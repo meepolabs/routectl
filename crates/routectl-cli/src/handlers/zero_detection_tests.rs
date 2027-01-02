@@ -4,7 +4,7 @@
 //! upstream, with every request checked on each leg its lane compares. Any
 //! finding is either an intended routectl edit, which must be declared at
 //! the site that makes it, or a known loss listed in [`KNOWN_UNDECLARED`] by
-//! lane, leg and path with its reason.
+//! lane, leg, path and case with its reason.
 //!
 //! The Responses lane through Bedrock Mantle is walked with a real Mantle
 //! egress aimed at the mock.
@@ -43,18 +43,28 @@ use crate::ingress::openai::OpenAiIngress;
 use crate::ingress::openai_responses::ResponsesIngress;
 use crate::server::AppState;
 
-const ALIAS: &str = "zero-detection";
+pub(super) const ALIAS: &str = "zero-detection";
 const NICKNAME: &str = "m";
-const PROVIDER: &str = "p";
-const UPSTREAM: &str = "upstream";
+pub(super) const PROVIDER: &str = "p";
+pub(super) const UPSTREAM: &str = "upstream";
 
-/// A finding the harness tolerates, keyed by lane, leg and the path the
-/// check names, with why it is not declared.
+/// A finding the harness tolerates in one case, keyed by lane, leg and the
+/// path the check names, with why it is not declared.
 struct KnownUndeclared {
     lane: &'static str,
     leg: Leg,
     path: &'static str,
+    case: &'static str,
     reason: &'static str,
+}
+
+impl KnownUndeclared {
+    fn matches(&self, seen: &Seen) -> bool {
+        self.lane == seen.lane
+            && self.leg == seen.leg
+            && self.path == seen.path
+            && self.case == seen.case
+    }
 }
 
 const CHAT: &str = "chat->openai-compat";
@@ -72,13 +82,14 @@ const KNOWN_UNDECLARED: &[KnownUndeclared] = &[KnownUndeclared {
     lane: RESPONSES,
     leg: Leg::Request,
     path: "/input",
-    reason: "undeclared routectl edit: the Responses egress sends a string input as a \
-                 one-message list without declaring the rewrite",
+    case: "responses/empty-text-input",
+    reason: "the Responses egress leaves out a message without content, so an empty text \
+             input goes out as an empty list and nothing of it is left to explain",
 }];
 
 /// The client dialect a case speaks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Ingress {
+pub(super) enum Ingress {
     Anthropic,
     Chat,
     Responses,
@@ -96,7 +107,7 @@ impl Ingress {
 
 /// The Bedrock API a case's provider speaks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum BedrockShape {
+pub(super) enum BedrockShape {
     Invoke,
     Converse,
 }
@@ -105,7 +116,7 @@ enum BedrockShape {
 /// builds aimed at the mock, or a real Bedrock provider whose transport is
 /// aimed at the mock (a Bedrock entry derives its host from its region).
 #[derive(Clone, Copy)]
-enum Egress {
+pub(super) enum Egress {
     Entry(fn(&str) -> ProviderEntry),
     Bedrock {
         shape: BedrockShape,
@@ -129,14 +140,14 @@ enum Egress {
 
 /// One request through the harness: what the client sends, how the
 /// upstream answers, and the provider config the lane uses.
-struct Case {
+pub(super) struct Case {
     name: String,
-    ingress: Ingress,
-    headers: HeaderMap,
-    body: Value,
-    upstream: ResponseTemplate,
-    egress: Egress,
-    model: fn() -> ModelEntry,
+    pub(super) ingress: Ingress,
+    pub(super) headers: HeaderMap,
+    pub(super) body: Value,
+    pub(super) upstream: ResponseTemplate,
+    pub(super) egress: Egress,
+    pub(super) model: fn() -> ModelEntry,
     /// A member the router's tap removes from the deposited egress body, so
     /// the check sees a body that lost it; `None` for real traffic.
     tap_drop: Option<&'static str>,
@@ -183,7 +194,7 @@ impl Case {
     }
 }
 
-fn json_headers() -> HeaderMap {
+pub(super) fn json_headers() -> HeaderMap {
     let mut headers = HeaderMap::new();
     headers.insert(
         header::CONTENT_TYPE,
@@ -193,15 +204,15 @@ fn json_headers() -> HeaderMap {
     headers
 }
 
-fn anthropic_provider(base: &str) -> ProviderEntry {
+pub(super) fn anthropic_provider(base: &str) -> ProviderEntry {
     ProviderEntry::anthropic_api(crate::test_secret::file_ref("k")).with_base_url(base)
 }
 
-fn chat_provider(base: &str) -> ProviderEntry {
+pub(super) fn chat_provider(base: &str) -> ProviderEntry {
     ProviderEntry::openai_compat(base, crate::test_secret::file_ref("k"))
 }
 
-fn responses_provider(base: &str) -> ProviderEntry {
+pub(super) fn responses_provider(base: &str) -> ProviderEntry {
     ProviderEntry::openai_responses(crate::test_secret::file_ref("k"))
         .with_openai_responses_auth_kind(routectl_providers::openai_responses::AuthKind::ApiKey)
         .with_openai_responses_base_url(base)
@@ -215,7 +226,7 @@ fn plain_model() -> ModelEntry {
 // Upstream answers
 // ---------------------------------------------------------------------------
 
-fn sse(frames: &[(Option<&str>, Value)], done: bool) -> String {
+pub(super) fn sse(frames: &[(Option<&str>, Value)], done: bool) -> String {
     let mut wire = String::new();
     for (event, data) in frames {
         if let Some(event) = event {
@@ -229,13 +240,13 @@ fn sse(frames: &[(Option<&str>, Value)], done: bool) -> String {
     wire
 }
 
-fn sse_response(body: String) -> ResponseTemplate {
+pub(super) fn sse_response(body: String) -> ResponseTemplate {
     ResponseTemplate::new(200)
         .insert_header("content-type", "text/event-stream")
         .set_body_string(body)
 }
 
-fn anthropic_complete() -> ResponseTemplate {
+pub(super) fn anthropic_complete() -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_json(json!({
         "id": "msg_1", "type": "message", "role": "assistant", "model": UPSTREAM,
         "content": [{"type": "text", "text": "ok"}],
@@ -306,6 +317,25 @@ fn anthropic_complete_text_with_block_member() -> ResponseTemplate {
     }))
 }
 
+/// A complete Anthropic answer of thinking, then plain, empty and cited text
+/// blocks, whose usage counts a server tool.
+fn anthropic_complete_cited() -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({
+        "id": "msg_1", "type": "message", "role": "assistant", "model": UPSTREAM,
+        "content": [{"type": "thinking", "thinking": "h", "signature": "sig"},
+                    {"type": "text", "text": "a"}, {"type": "text", "text": ""},
+                    {"type": "text", "text": "b"},
+                    {"type": "text", "text": "c", "citations": [
+                        {"type": "web_search_result_location", "cited_text": "caf\u{e9}",
+                         "url": "https://example.com/a", "title": "t",
+                         "encrypted_index": "aW5kZXg="}]},
+                    {"type": "text", "text": "d", "citations": null}],
+        "stop_reason": "end_turn", "stop_sequence": null,
+        "usage": {"input_tokens": 3, "output_tokens": 1,
+                  "server_tool_use": {"web_search_requests": 2}}
+    }))
+}
+
 /// A complete Anthropic answer whose top level and usage each carry a member
 /// no canonical field models.
 fn anthropic_complete_with_top_level_and_usage_members() -> ResponseTemplate {
@@ -327,7 +357,7 @@ fn anthropic_complete_without_stop_sequence() -> ResponseTemplate {
     }))
 }
 
-fn chat_complete() -> ResponseTemplate {
+pub(super) fn chat_complete() -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_json(json!({
         "id": "c1", "object": "chat.completion", "created": 1_700_000_000_i64,
         "model": UPSTREAM, "system_fingerprint": null,
@@ -697,7 +727,7 @@ fn anthropic_stream_with_thinking_and_cache_write() -> ResponseTemplate {
     ))
 }
 
-fn deepseek_model() -> ModelEntry {
+pub(super) fn deepseek_model() -> ModelEntry {
     ModelEntry::new(PROVIDER, UPSTREAM)
         .with_reasoning_dialect(routectl_router::ReasoningDialect::Deepseek)
 }
@@ -916,7 +946,7 @@ fn responses_document() -> Value {
 }
 
 /// The Responses egress reads every answer as a stream.
-fn responses_stream() -> ResponseTemplate {
+pub(super) fn responses_stream() -> ResponseTemplate {
     responses_stream_of(responses_document())
 }
 
@@ -1048,7 +1078,7 @@ fn driver_cases() -> Vec<Case> {
 // Representative traffic for the other FIDELITY lanes
 // ---------------------------------------------------------------------------
 
-fn case(
+pub(super) fn case(
     name: &str,
     ingress: Ingress,
     body: Value,
@@ -1074,6 +1104,28 @@ fn chat_cases() -> Vec<Case> {
             "chat/plain",
             Ingress::Chat,
             json!({"model": ALIAS, "messages": hi}),
+            chat_complete(),
+            chat_provider,
+        ),
+        case(
+            "chat/effort-none",
+            Ingress::Chat,
+            json!({"model": ALIAS, "messages": hi, "reasoning_effort": "none"}),
+            chat_complete(),
+            chat_provider,
+        ),
+        case(
+            "chat/reasoning-disabled",
+            Ingress::Chat,
+            json!({"model": ALIAS, "messages": hi, "reasoning": {"enabled": false}}),
+            chat_complete(),
+            chat_provider,
+        ),
+        case(
+            "chat/search-option",
+            Ingress::Chat,
+            json!({"model": ALIAS, "messages": hi,
+                   "web_search_options": {"search_context_size": "low"}}),
             chat_complete(),
             chat_provider,
         ),
@@ -1412,6 +1464,15 @@ fn responses_cases() -> Vec<Case> {
                         "content": [{"type": "input_text", "text": "hi"}]}]);
     vec![
         case(
+            "responses/effort-none",
+            Ingress::Responses,
+            json!({"model": ALIAS, "input": input,
+                   "reasoning": {"effort": "none", "summary": "concise",
+                                 "context": "all_turns", "zz/key": true}}),
+            responses_stream(),
+            responses_provider,
+        ),
+        case(
             "responses/output-text-logprobs",
             Ingress::Responses,
             json!({"model": ALIAS, "input": input}),
@@ -1538,6 +1599,13 @@ fn responses_cases() -> Vec<Case> {
             "responses/string-input",
             Ingress::Responses,
             json!({"model": ALIAS, "input": "hi"}),
+            responses_stream(),
+            responses_provider,
+        ),
+        case(
+            "responses/empty-text-input",
+            Ingress::Responses,
+            json!({"model": ALIAS, "input": ""}),
             responses_stream(),
             responses_provider,
         ),
@@ -2123,7 +2191,40 @@ fn responses_carrier_cases() -> Vec<Case> {
                 responses_provider,
             )
         },
+        case(
+            "responses/images-by-file-id",
+            Ingress::Responses,
+            images_by_file_id_body(),
+            responses_stream(),
+            responses_provider,
+        ),
+        Case {
+            egress: Egress::ResponsesChatgptOauth,
+            ..case(
+                "responses-chatgpt-oauth/images-by-file-id",
+                Ingress::Responses,
+                images_by_file_id_body(),
+                responses_stream(),
+                responses_provider,
+            )
+        },
     ]
+}
+
+/// A Responses request naming images by file id in a message and in a tool
+/// output, one spelling its unused members as null and one carrying a member
+/// the block does not type.
+fn images_by_file_id_body() -> Value {
+    json!({"model": ALIAS, "input": [
+        {"type": "message", "role": "user", "content": [
+            {"type": "input_text", "text": "look"},
+            {"type": "input_image", "file_id": "file-synthetic-1", "detail": "low",
+             "zz_part_future": 1},
+            {"type": "input_image", "file_id": "file-synthetic-2", "image_url": null,
+             "detail": null}]},
+        {"type": "function_call", "call_id": "c1", "name": "f", "arguments": "{}"},
+        {"type": "function_call_output", "call_id": "c1", "output": [
+            {"type": "input_image", "file_id": "file-synthetic-3", "image_url": null}]}]})
 }
 
 /// A Responses request whose `function_call_output` returns two text items,
@@ -2259,7 +2360,25 @@ fn responses_mantle_cases() -> Vec<Case> {
             "responses-mantle/tool-output-text-member",
             tool_output_text_member_body(),
         ),
+        mantle("responses-mantle/past-refusal-part", past_refusal_body()),
+        mantle(
+            "responses-mantle/images-by-file-id",
+            images_by_file_id_body(),
+        ),
     ]
+}
+
+/// A history whose assistant turn holds a refusal part between two texts,
+/// beside an answered call.
+fn past_refusal_body() -> Value {
+    json!({"model": ALIAS, "input": [
+        {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hi"}]},
+        {"type": "message", "role": "assistant", "content": [
+            {"type": "output_text", "text": "Here is", "annotations": []},
+            {"type": "refusal", "refusal": "I can't help with that."},
+            {"type": "output_text", "text": "Anything else?"}]},
+        {"type": "function_call", "call_id": "c1", "name": "look", "arguments": "{}"},
+        {"type": "function_call_output", "call_id": "c1", "output": "42"}]})
 }
 
 /// A codex-shaped request carrying every kind of member the Mantle surface
@@ -2339,7 +2458,36 @@ fn cross_dialect_responses_cases() -> Vec<Case> {
                 responses_provider,
             )
         },
+        Case {
+            egress: Egress::Translation {
+                provider: responses_provider,
+                lane: CHAT_TO_RESPONSES,
+            },
+            ..case(
+                "chat-to-responses/search-option",
+                Ingress::Chat,
+                json!({"model": ALIAS, "messages": hi, "web_search_options": {}}),
+                responses_stream(),
+                responses_provider,
+            )
+        },
     ]
+}
+
+/// A history whose first answer holds a search converted from an OpenAI reply
+/// beside text, and whose second holds nothing else.
+fn past_converted_search_body() -> Value {
+    let id = "srvtoolu_routectl_1_ws_1";
+    let search = json!({"type": "server_tool_use", "id": id, "name": "web_search",
+                        "input": {"query": "q"}});
+    let found = json!({"type": "web_search_tool_result", "tool_use_id": id, "content": [
+        {"type": "web_search_result", "url": "https://example.com/a", "title": "t"}]});
+    json!({"model": ALIAS, "max_tokens": 16, "messages": [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": [search, found, {"type": "text", "text": "ok"}]},
+        {"role": "user", "content": "again"},
+        {"role": "assistant", "content": [search, found]},
+        {"role": "user", "content": "more"}]})
 }
 
 /// An Anthropic request carrying an unmodeled member at each carrier level:
@@ -2372,6 +2520,13 @@ fn anthropic_cases() -> Vec<Case> {
             anthropic_provider,
         ),
         case(
+            "anthropic/past-converted-search",
+            Ingress::Anthropic,
+            past_converted_search_body(),
+            anthropic_complete(),
+            anthropic_provider,
+        ),
+        case(
             "anthropic/response-part-members",
             Ingress::Anthropic,
             json!({"model": ALIAS, "max_tokens": 16, "messages": hi}),
@@ -2386,10 +2541,24 @@ fn anthropic_cases() -> Vec<Case> {
             anthropic_provider,
         ),
         case(
+            "anthropic/cited-text-blocks",
+            Ingress::Anthropic,
+            json!({"model": ALIAS, "max_tokens": 16, "messages": hi}),
+            anthropic_complete_cited(),
+            anthropic_provider,
+        ),
+        case(
             "anthropic/stream",
             Ingress::Anthropic,
             json!({"model": ALIAS, "max_tokens": 16, "stream": true, "messages": hi}),
             anthropic_stream(),
+            anthropic_provider,
+        ),
+        case(
+            "anthropic/stream-block-start-content",
+            Ingress::Anthropic,
+            json!({"model": ALIAS, "max_tokens": 16, "stream": true, "messages": hi}),
+            super::reply_content_e2e_tests::named_sse(&anthropic_frames_with_block_start_content()),
             anthropic_provider,
         ),
         case(
@@ -2510,7 +2679,12 @@ fn anthropic_cases() -> Vec<Case> {
 // Bedrock: Invoke on both legs, Converse on the request leg
 // ---------------------------------------------------------------------------
 
-fn bedrock_case(name: &str, shape: BedrockShape, body: Value, upstream: ResponseTemplate) -> Case {
+pub(super) fn bedrock_case(
+    name: &str,
+    shape: BedrockShape,
+    body: Value,
+    upstream: ResponseTemplate,
+) -> Case {
     Case {
         egress: Egress::Bedrock {
             shape,
@@ -2534,6 +2708,30 @@ fn invoke_stream_of(events: &[Value]) -> ResponseTemplate {
         .flat_map(super::response_wire::trace_tests::invoke_chunk)
         .collect();
     ResponseTemplate::new(200).set_body_raw(body, "application/vnd.amazon.eventstream")
+}
+
+/// An Anthropic stream whose text and tool input arrive inside their
+/// `content_block_start`, the text's tail in a delta.
+fn anthropic_frames_with_block_start_content() -> Vec<Value> {
+    vec![
+        json!({"type": "message_start", "message": {
+            "id": "msg_1", "type": "message", "role": "assistant", "model": UPSTREAM,
+            "content": [], "stop_reason": null, "stop_sequence": null,
+            "usage": {"input_tokens": 3, "output_tokens": 0}}}),
+        json!({"type": "content_block_start", "index": 0,
+               "content_block": {"type": "text", "text": "caf"}}),
+        json!({"type": "content_block_delta", "index": 0,
+               "delta": {"type": "text_delta", "text": "\u{e9}"}}),
+        json!({"type": "content_block_stop", "index": 0}),
+        json!({"type": "content_block_start", "index": 1,
+               "content_block": {"type": "tool_use", "id": "toolu_1", "name": "lookup",
+                                 "input": {"city": "Paris"}}}),
+        json!({"type": "content_block_stop", "index": 1}),
+        json!({"type": "message_delta",
+               "delta": {"stop_reason": "tool_use", "stop_sequence": null},
+               "usage": {"output_tokens": 1}}),
+        json!({"type": "message_stop"}),
+    ]
 }
 
 /// An Anthropic stream whose message_start message, message_delta event,
@@ -2576,7 +2774,7 @@ const INVOKE_REPLY_MEMBERS: [&str; 7] = [
     "service_tier",
 ];
 
-fn converse_complete() -> ResponseTemplate {
+pub(super) fn converse_complete() -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_json(json!({
         "output": {"message": {"role": "assistant", "content": [{"text": "ok"}]}},
         "stopReason": "end_turn",
@@ -2591,6 +2789,10 @@ fn bedrock_invoke_cases() -> Vec<Case> {
         invoke(
             "bedrock-invoke/plain",
             json!({"model": ALIAS, "max_tokens": 16, "messages": hi}),
+        ),
+        invoke(
+            "bedrock-invoke/past-converted-search",
+            past_converted_search_body(),
         ),
         invoke(
             "bedrock-invoke/sub-level-unknowns",
@@ -2611,9 +2813,23 @@ fn bedrock_invoke_cases() -> Vec<Case> {
             )
         },
         Case {
+            upstream: anthropic_complete_cited(),
+            ..invoke(
+                "bedrock-invoke/cited-text-blocks",
+                json!({"model": ALIAS, "max_tokens": 16, "messages": hi}),
+            )
+        },
+        Case {
             upstream: invoke_stream(),
             ..invoke(
                 "bedrock-invoke/stream",
+                json!({"model": ALIAS, "max_tokens": 16, "stream": true, "messages": hi}),
+            )
+        },
+        Case {
+            upstream: invoke_stream_of(&anthropic_frames_with_block_start_content()),
+            ..invoke(
+                "bedrock-invoke/stream-block-start-content",
                 json!({"model": ALIAS, "max_tokens": 16, "stream": true, "messages": hi}),
             )
         },
@@ -2705,6 +2921,10 @@ fn bedrock_converse_cases() -> Vec<Case> {
             json!({"model": ALIAS, "max_tokens": 16, "messages": hi}),
         ),
         converse(
+            "bedrock-converse/past-converted-search",
+            past_converted_search_body(),
+        ),
+        converse(
             "bedrock-converse/sampling",
             json!({"model": ALIAS, "max_tokens": 16, "temperature": 0.3,
                    "stop_sequences": ["END"], "messages": hi}),
@@ -2755,7 +2975,7 @@ fn bedrock_converse_cases() -> Vec<Case> {
 // ---------------------------------------------------------------------------
 
 /// Checks every request on each leg its lane compares.
-async fn router_for(case: &Case, base: &str) -> Router {
+pub(super) async fn router_for(case: &Case, base: &str) -> Router {
     let provider = match case.egress {
         Egress::Entry(provider) | Egress::Translation { provider, .. } => provider,
         Egress::Bedrock { shape, model_id } => return bedrock_router(shape, model_id, base).await,
@@ -2774,20 +2994,55 @@ async fn router_for(case: &Case, base: &str) -> Router {
         ..Default::default()
     };
     let secrets: Arc<dyn routectl_auth::SecretStore> = Arc::new(routectl_auth::MemoryStore::new());
-    let router = crate::server::build_router_from_config(Arc::new(config), secrets)
-        .await
-        .expect("build router");
+    let cookies = tempfile::tempdir().expect("cookie scratch");
+    let router = crate::server::build_router_from_config_with_cookie_path_for_tests(
+        Arc::new(config),
+        secrets,
+        cookies.path().join("chatgpt.json"),
+        false,
+    )
+    .await
+    .expect("build router");
     check_every_request(router)
 }
 
 const BEDROCK_REGION: &str = "us-east-1";
-const BEDROCK_MODEL_ID: &str = "us.anthropic.claude-sonnet-4-5";
+pub(super) const BEDROCK_MODEL_ID: &str = "us.anthropic.claude-sonnet-4-5";
 /// A model id outside the Anthropic family, whose Converse bag cannot carry
 /// `output_config`.
 const NON_CLAUDE_MODEL_ID: &str = "zz.zero-detection-test";
 
 fn bedrock_key() -> String {
     ["zero", "detection", "key"].join("-")
+}
+
+/// A real Bedrock provider of `shape` serving `model_id`, its transport aimed
+/// at `origin`.
+pub(super) async fn bedrock_provider(
+    shape: BedrockShape,
+    model_id: &str,
+    origin: &str,
+) -> BedrockProvider {
+    let api_shape = match shape {
+        BedrockShape::Invoke => BedrockApiShape::Invoke,
+        BedrockShape::Converse => BedrockApiShape::Converse,
+    };
+    let creds = BedrockCreds::BearerKey { key: bedrock_key() };
+    let cfg = BedrockConfig {
+        id: format!("bedrock:{PROVIDER}"),
+        region: BEDROCK_REGION.into(),
+        model_id: model_id.into(),
+        api_shape,
+        creds: creds.clone(),
+        user_agent: None,
+        header_extras: Vec::new(),
+    };
+    let resolved = auth::resolve(&creds, BEDROCK_REGION)
+        .await
+        .expect("bearer creds resolve");
+    BedrockProvider::new(cfg, resolved)
+        .expect("canonical region")
+        .with_runtime_origin_for_tests(origin)
 }
 
 /// A router whose one target is a real Bedrock provider of `shape` serving
@@ -2803,9 +3058,9 @@ async fn bedrock_router_wrapped(
     origin: &str,
     wrap: impl FnOnce(Arc<dyn Provider>) -> Arc<dyn Provider>,
 ) -> Router {
-    let (api_shape, format) = match shape {
-        BedrockShape::Invoke => (BedrockApiShape::Invoke, "bedrock-invoke"),
-        BedrockShape::Converse => (BedrockApiShape::Converse, "bedrock-converse"),
+    let format = match shape {
+        BedrockShape::Invoke => "bedrock-invoke",
+        BedrockShape::Converse => "bedrock-converse",
     };
     let text = format!(
         "version = {CURRENT_CONFIG_VERSION}\n\n\
@@ -2824,22 +3079,7 @@ async fn bedrock_router_wrapped(
         key_ref = crate::test_secret::file_ref(&bedrock_key()),
     );
     let config = parse_config(&text).expect("valid bedrock test config");
-    let creds = BedrockCreds::BearerKey { key: bedrock_key() };
-    let cfg = BedrockConfig {
-        id: format!("bedrock:{PROVIDER}"),
-        region: BEDROCK_REGION.into(),
-        model_id: model_id.into(),
-        api_shape,
-        creds: creds.clone(),
-        user_agent: None,
-        header_extras: Vec::new(),
-    };
-    let resolved = auth::resolve(&creds, BEDROCK_REGION)
-        .await
-        .expect("bearer creds resolve");
-    let provider = BedrockProvider::new(cfg, resolved)
-        .expect("canonical region")
-        .with_runtime_origin_for_tests(origin);
+    let provider = bedrock_provider(shape, model_id, origin).await;
     let mut router = check_every_request(Router::new(Arc::new(config)));
     router.install_resolved_models(BTreeMap::from([(
         NICKNAME.to_string(),
@@ -3022,13 +3262,19 @@ fn responses_chatgpt_oauth_router(base: &str) -> Router {
     cfg.account_id = Some("acct-synthetic".into());
     cfg.base_url = base.to_string();
     cfg.auth_kind = AuthKind::ChatgptOauth;
+    cfg.persist_cookie_jar = false;
+    let cookies = tempfile::tempdir().expect("cookie scratch");
+    let provider = OpenAiResponsesProvider::new_with_cookie_path_for_tests(
+        cfg,
+        cookies.path().join("chatgpt.json"),
+    );
     let mut router = check_every_request(Router::new(Arc::new(config)));
     router.install_resolved_models(BTreeMap::from([(
         NICKNAME.to_string(),
         Arc::new(ResolvedModel::new(
             NICKNAME,
             PROVIDER,
-            Arc::new(OpenAiResponsesProvider::new(cfg)),
+            Arc::new(provider),
             UPSTREAM,
         )),
     )]));
@@ -3074,6 +3320,13 @@ fn compared_checks(snapshot: &WireCheckSnapshot) -> u64 {
         .sum()
 }
 
+/// The undeclared findings of `case`, once every leg of it was compared.
+pub(super) async fn undeclared(case: Case) -> Vec<String> {
+    let walked = Box::pin(walk_all(vec![case])).await;
+    assert!(walked.incomplete.is_empty(), "{:?}", walked.incomplete);
+    walked.unexplained()
+}
+
 /// Send `case` through the ingress against its own mock upstream and return
 /// what the check recorded, once the response is over.
 async fn walk(case: Case) -> (Case, WireCheckSnapshot) {
@@ -3084,7 +3337,15 @@ async fn walk(case: Case) -> (Case, WireCheckSnapshot) {
 
 /// Send `case` through the ingress against its own mock upstream; return
 /// the router it ran on and the body its client received.
-async fn serve(case: &Case) -> (Arc<arc_swap::ArcSwap<Router>>, Bytes) {
+pub(super) async fn serve(case: &Case) -> (Arc<arc_swap::ArcSwap<Router>>, Bytes) {
+    let (swap, client, _upstream) = serve_recording(case).await;
+    (swap, client)
+}
+
+/// [`serve`], also returning each body the upstream received, as sent.
+pub(super) async fn serve_recording(
+    case: &Case,
+) -> (Arc<arc_swap::ArcSwap<Router>>, Bytes, Vec<Vec<u8>>) {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .respond_with(case.upstream.clone())
@@ -3118,7 +3379,8 @@ async fn serve(case: &Case) -> (Arc<arc_swap::ArcSwap<Router>>, Bytes) {
         case.name,
         String::from_utf8_lossy(&bytes)
     );
-    (swap, bytes)
+    let sent = server.received_requests().await.expect("recorded requests");
+    (swap, bytes, sent.into_iter().map(|r| r.body).collect())
 }
 
 /// The wire-check state once `legs` checks have recorded: a stream's
@@ -3137,9 +3399,7 @@ async fn settled_snapshot(swap: &Arc<arc_swap::ArcSwap<Router>>, legs: usize) ->
 }
 
 fn is_known(seen: &Seen) -> bool {
-    KNOWN_UNDECLARED
-        .iter()
-        .any(|k| k.lane == seen.lane && k.leg == seen.leg && k.path == seen.path)
+    KNOWN_UNDECLARED.iter().any(|k| k.matches(seen))
 }
 
 /// What one walk over `cases` saw: requests compared per (lane, leg), the
@@ -3229,10 +3489,7 @@ async fn every_walked_request_is_clean_or_a_listed_known_loss_on_both_legs() {
         println!("zero-detection finding {line}");
     }
     let seen = &walked.seen;
-    let matches = |k: &KnownUndeclared| {
-        seen.iter()
-            .any(|s| k.lane == s.lane && k.leg == s.leg && k.path == s.path)
-    };
+    let matches = |k: &KnownUndeclared| seen.iter().any(|s| k.matches(s));
     for k in KNOWN_UNDECLARED.iter().filter(|k| matches(k)) {
         println!(
             "zero-detection known {} {} {}: {}",
@@ -4531,7 +4788,7 @@ async fn an_anthropic_client_on_a_responses_lane_gets_one_thinking_block_per_sum
 }
 
 /// The `data:` payloads of an SSE body, in order.
-fn event_payloads(body: &[u8]) -> Vec<Value> {
+pub(super) fn event_payloads(body: &[u8]) -> Vec<Value> {
     String::from_utf8_lossy(body)
         .lines()
         .filter_map(|line| line.strip_prefix("data: "))
@@ -5051,27 +5308,23 @@ async fn a_responses_client_gets_the_output_text_logprobs() {
     }
 }
 
-/// Two message items each keep their own text and logprobs on a stream,
-/// whatever their ids: none, the same one, an empty one, or two distinct
-/// ones. A complete answer renders one message item under the first id the
-/// upstream sent, joining the text, and the joined part takes neither
-/// item's logprobs: they describe only part of its text.
+/// Two message items each keep their own text and logprobs, whole and
+/// streamed, whatever their ids: none, the same one, an empty one, or two
+/// distinct ones.
 #[tokio::test]
 async fn each_message_item_keeps_its_own_output_text_logprobs() {
     let input = json!([{"type": "message", "role": "user",
                         "content": [{"type": "input_text", "text": "hi"}]}]);
-    let plain = |text: &str| json!({"type": "output_text", "text": text, "annotations": []});
     let (m1, m2, none) = (json!("m1"), json!("m2"), Value::Null);
-    // (row, the two item ids, the ids a stream client gets them under, the
-    // id of the complete answer's one item)
+    // (row, the two item ids, the ids the client gets them under)
     let rows = [
-        ("distinct ids", [Some("m1"), Some("m2")], [&m1, &m2], &m1),
-        ("first without an id", [None, Some("m2")], [&none, &m2], &m2),
-        ("no ids", [None, None], [&none, &none], &none),
-        ("duplicate id", [Some("m1"), Some("m1")], [&m1, &m1], &m1),
-        ("empty ids", [Some(""), Some("")], [&none, &none], &none),
+        ("distinct ids", [Some("m1"), Some("m2")], [&m1, &m2]),
+        ("first without an id", [None, Some("m2")], [&none, &m2]),
+        ("no ids", [None, None], [&none, &none]),
+        ("duplicate id", [Some("m1"), Some("m1")], [&m1, &m1]),
+        ("empty ids", [Some(""), Some("")], [&none, &none]),
     ];
-    for (row, ids, client_ids, complete_id) in rows {
+    for (row, ids, client_ids) in rows {
         let items = [(ids[0], "a", -1), (ids[1], "b", -2)];
         for streamed in [true, false] {
             // Arrange
@@ -5091,14 +5344,10 @@ async fn each_message_item_keeps_its_own_output_text_logprobs() {
             let (_swap, client) = serve(&probe).await;
 
             // Assert
-            let expected = if streamed {
-                vec![
-                    (client_ids[0].clone(), output_text_with_logprobs("a", -1)),
-                    (client_ids[1].clone(), output_text_with_logprobs("b", -2)),
-                ]
-            } else {
-                vec![(complete_id.clone(), plain("ab"))]
-            };
+            let expected = [
+                (client_ids[0].clone(), output_text_with_logprobs("a", -1)),
+                (client_ids[1].clone(), output_text_with_logprobs("b", -2)),
+            ];
             assert_eq!(
                 client_output_text_parts(&client, streamed),
                 expected,
@@ -5258,5 +5507,46 @@ async fn the_automatic_marker_lands_before_a_trailing_system_turn_on_invoke() {
         seen.is_empty(),
         "{:?}",
         seen.iter().map(|s| (&s.path, s.class)).collect::<Vec<_>>()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_router_helpers_keep_off_an_overriding_cookie_file() {
+    use routectl_testkit::cookie_probe::{CookieFileProbe, in_child_with_cookie_override};
+    in_child_with_cookie_override(
+        module_path!(),
+        "the_router_helpers_keep_off_an_overriding_cookie_file",
+        |over, _| {
+            crate::test_child::single_blocking_thread_runtime().block_on(async {
+                // Arrange
+                let probe = CookieFileProbe::arm(over);
+                let case = Case {
+                    name: "cookie probe".into(),
+                    ingress: Ingress::Responses,
+                    headers: HeaderMap::new(),
+                    body: json!({"model": ALIAS, "input": "hi"}),
+                    upstream: ResponseTemplate::new(200),
+                    egress: Egress::Entry(responses_provider),
+                    model: plain_model,
+                    tap_drop: None,
+                };
+
+                // Act
+                let built = router_for(&case, "https://example.invalid").await;
+                let direct = responses_chatgpt_oauth_router("https://example.invalid");
+                let settle = crate::test_child::COOKIE_PROBE_SETTLE;
+                let read_at_build = probe.was_read_within(settle);
+                drop((built, direct));
+                crate::test_child::drain_blocking_pool().await;
+
+                // Assert
+                assert!(!read_at_build, "the override must not be read");
+                assert!(
+                    !probe.was_replaced_within(settle),
+                    "the override must not be replaced"
+                );
+            });
+        },
     );
 }

@@ -12,11 +12,11 @@ use crate::db::{UsageDb, open};
 const WINDOW_ORACLE_SQL: &str = "\
 SELECT seat, provider_kind, ts_start, quota_claim, quota_status,
        quota_overage_status, quota_utilization, quota_overage_utilization,
-       quota_reset
+       quota_reset, quota_extras
 FROM (
     SELECT seat, provider_kind, ts_start, quota_claim, quota_status,
            quota_overage_status, quota_utilization, quota_overage_utilization,
-           quota_reset,
+           quota_reset, quota_extras,
            ROW_NUMBER() OVER (
                PARTITION BY seat ORDER BY ts_start DESC, rowid DESC) AS rn
     FROM requests
@@ -64,9 +64,9 @@ fn seeded_db() -> (TempDir, UsageDb) {
                  requested_model, alias, stream, outcome, latency_ms, tool_count, \
                  msg_count, attempt_count, fallback_count, seat, provider_kind, \
                  quota_claim, quota_status, quota_overage_status, quota_utilization, \
-                 quota_overage_utilization, quota_reset) \
+                 quota_overage_utilization, quota_reset, quota_extras) \
                  VALUES (?1, ?1, ?2, 'openai', 'm', 'a', 0, 'ok', 0, 0, 0, 1, 0, \
-                 ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                 ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 rusqlite::params![
                     ts_start,
                     format!("q{i}"),
@@ -78,6 +78,7 @@ fn seeded_db() -> (TempDir, UsageDb) {
                     utilization,
                     0.01 * f64::from(u8::try_from(i).expect("small fixture")),
                     10_000 + n,
+                    format!("{{\"row\":\"{i}\"}}"),
                 ],
             )
             .expect("seed quota row");

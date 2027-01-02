@@ -38,6 +38,7 @@
     input_tokens: 2912345,
     output_tokens: 10234567,
     cache_read_billed: 1234567890,
+    cache_read_present: 316,
     cache_write_tokens: 23456789,
     cache_write_present: 316,
     ttft_avg_ms: 11634,
@@ -46,7 +47,9 @@
     ctx_peak: 449412,
     ctx_avg: 162345,
     stream_count: 7311,
-    cost_usd: 1234.56
+    credential_sources: {
+      managed_login: { requests: 316, estimated_cost_usd: 1234.56 }
+    }
   };
 
   function widenMetrics(m) {
@@ -1033,11 +1036,17 @@
   // The source each checked view's first head belongs to.
   var HEAD_SOURCE = { now: 'query_series', config: 'config', doctor: 'doctor' };
 
+  // The node that holds the head and the card of `source` on the view in the
+  // address: the section itself, or the one card around Doctor's rows.
+  function headedSection(source) {
+    return source === 'doctor' ? document.getElementById('doctor-report')
+      : document.querySelector('#body-' + addressView() + ' [data-source="' + source + '"]');
+  }
+
   // The head of the section reading `source` on the view in the address:
   // its title text and its layout top, or null before it is drawn.
   function sectionHeadReading(source) {
-    var section = document.querySelector('#body-' + addressView() +
-      ' [data-source="' + source + '"]');
+    var section = headedSection(source);
     var title = section && section.querySelector('.card-title');
     return title ? { text: title.textContent, top: layoutBox(title).top } : null;
   }
@@ -1046,9 +1055,10 @@
   // card in its place and once it has its answer. Config and Now's
   // Providers are read over their loading card (the first /status answer,
   // or the series QUERY, held). The Doctor report's loading card is never
-  // drawn, as it waits hidden under the attention section, so it is read
+  // drawn, as it waits hidden under the attention section, so its head is read
   // over its failure card: the first answer reports the doctor panel
-  // unavailable and the next one serves it.
+  // unavailable and the next one serves it, without findings, which stand
+  // above the report.
   d.scenario('layout-head-across-load', function () {
     var view = addressView();
     var source = HEAD_SOURCE[view];
@@ -1062,16 +1072,20 @@
     });
     if (view === 'doctor') {
       d.rewrite(function (url, text, n) {
-        if (url.pathname !== '/status' || n !== 0) { return text; }
+        if (url.pathname !== '/status') { return text; }
         var agg = JSON.parse(text);
         var panel = agg.panels.doctor;
-        agg.panels.doctor = { schema_version: panel.schema_version, as_of: panel.as_of, unavailable: 'probe_down' };
+        var report = panel.data.report;
+        report.findings = report.findings.filter(function (f) { return f.status === 'Pass'; });
+        if (n === 0) {
+          agg.panels.doctor = { schema_version: panel.schema_version, as_of: panel.as_of, unavailable: 'probe_down' };
+        }
         return JSON.stringify(agg);
       });
     }
     var out = {};
     function sectionNode() {
-      return document.querySelector('#body-' + view + ' [data-source="' + source + '"]');
+      return headedSection(source);
     }
     function readCard() {
       var section = sectionNode();
@@ -1492,5 +1506,38 @@
     }, 30000).then(function () { return d.sleep(200); }).then(function () {
       return readFrom(SPACING_SWEEP.from);
     });
+  });
+})(window.routectlDriver);
+
+// ---- scenario: the headings a screen reader walks on every view ------------
+(function (d) {
+  'use strict';
+
+  function headings() {
+    return Array.prototype.filter.call(document.querySelectorAll('h1, h2, h3, h4, h5, h6'), function (h) {
+      return h.getClientRects().length > 0;
+    }).map(function (h) {
+      var r = h.getBoundingClientRect();
+      return { level: Number(h.tagName.slice(1)), text: h.textContent, hidden: r.width <= 1 && r.height <= 1 };
+    });
+  }
+
+  d.scenario('layout-headings', function () {
+    var out = {};
+    var step = Promise.resolve();
+    ['now', 'accounts', 'traffic', 'models', 'config', 'doctor'].forEach(function (view) {
+      step = step.then(function () {
+        document.getElementById('tab-' + view).click();
+        return d.waitUntil('the ' + view + ' view', function () {
+          var body = document.getElementById('body-' + view);
+          return body.querySelector('h2') && !body.querySelector('.skeleton');
+        }, 30000);
+      }).then(function () {
+        Array.prototype.forEach.call(document.querySelectorAll('#body-' + view + ' .exp-btn[aria-expanded="false"]'),
+          function (btn) { btn.click(); });
+        out[view] = headings();
+      });
+    });
+    return step.then(function () { return out; });
   });
 })(window.routectlDriver);

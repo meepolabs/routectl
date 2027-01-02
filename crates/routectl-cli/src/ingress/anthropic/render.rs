@@ -1,11 +1,13 @@
 use serde_json::{Map, Value, json};
 
-use routectl_core::wire_check::{EditKind, EditSite, IngressDialect};
-use routectl_core::{ChatResponse, ContentPart, Message, MessageContent, renders_unknowns};
+use routectl_core::wire_check::{EditKind, EditSite, IngressDialect, WirePath};
+use routectl_core::{
+    ChatResponse, ContentPart, KnownContentPart, Message, MessageContent, renders_unknowns,
+};
 
 use crate::ingress::ResponseEdits;
 
-use super::{cache_fields_into, openai_finish_to_anthropic_stop};
+use super::{cache_fields_into, openai_finish_to_anthropic_stop, refused_stop_reason};
 
 // ---------------------------------------------------------------------------
 // Response rendering
@@ -26,8 +28,9 @@ pub(super) fn render_messages_response(resp: ChatResponse, edits: &mut ResponseE
     let content = resp
         .choices
         .first()
-        .map(|c| build_content_array(&c.message, carries_unknowns))
+        .map(|c| build_content_array(&c.message, carries_unknowns, edits))
         .unwrap_or_default();
+    let has_call = content.iter().any(|block| block["type"] == "tool_use");
     body.insert("content".into(), Value::Array(content));
 
     // When the upstream surfaced a matched stop sequence, emit the
@@ -36,9 +39,14 @@ pub(super) fn render_messages_response(resp: ChatResponse, edits: &mut ResponseE
     // mapping (which collapses canonical `"stop"` to `end_turn`). The
     // matched_stop_sequence is populated by Anthropic-shape egresses
     // from the wire `stop_sequence` field, and by the openai-compat
-    // egress via a suffix-match / single-stop heuristic.
+    // egress via a suffix-match / single-stop heuristic. A reply that
+    // shows refusal text stops as `refused_stop_reason` says.
     let first_choice = resp.choices.first();
     let (stop_reason, stop_sequence_value) = match first_choice {
+        Some(c) if refusal_text(&c.message).is_some() => {
+            let stop_reason = refused_stop_reason(c.finish_reason.as_deref(), has_call);
+            (Some(stop_reason.to_string()), Value::Null)
+        }
         Some(c) if c.matched_stop_sequence.is_some() => (
             Some("stop_sequence".to_string()),
             c.matched_stop_sequence
@@ -84,6 +92,9 @@ pub(super) fn render_messages_response(resp: ChatResponse, edits: &mut ResponseE
             u.cache_read_input_tokens,
             u.cache_creation.as_ref(),
         );
+        if let Some(server_tool_use) = &u.server_tool_use {
+            usage_map.insert("server_tool_use".into(), server_tool_use.clone());
+        }
         // Unknown usage members (e.g. `service_tier`) parsed from an
         // Anthropic body. Typed fields above win on key conflict.
         if carries_unknowns {
@@ -123,11 +134,20 @@ pub(super) fn render_messages_response(resp: ChatResponse, edits: &mut ResponseE
 }
 
 /// Build the Anthropic `content[]` array from a canonical assistant
-/// `Message`. Order: thinking blocks (in detail-index order) first,
-/// then tool_use blocks (one per tool_call), then any text content.
-/// `carries_unknowns` adds each typed part's carried members after its
-/// typed members.
-fn build_content_array(msg: &Message, carries_unknowns: bool) -> Vec<Value> {
+/// `Message`. Order: thinking blocks (in detail-index order), then the
+/// message content (text, or typed parts in their own order), then a
+/// tool_use block for each tool_call the parts do not already hold.
+/// Refusal text is a text block of its own right before the first tool_use.
+/// Text goes before the calls because the Anthropic-family egresses drop
+/// text that follows the last tool_use when the client sends the turn back.
+/// `carries_unknowns`, set for a reply parsed from a Messages body, adds each
+/// typed part's carried members after its typed members, and leaves out a
+/// text block that holds nothing, as the stream render does.
+fn build_content_array(
+    msg: &Message,
+    carries_unknowns: bool,
+    edits: &mut ResponseEdits,
+) -> Vec<Value> {
     let mut blocks: Vec<Value> = Vec::new();
 
     // Thinking + redacted_thinking blocks from reasoning_details.
@@ -146,11 +166,7 @@ fn build_content_array(msg: &Message, carries_unknowns: bool) -> Vec<Value> {
     for d in &details {
         match &d.kind {
             routectl_core::ReasoningDetailKind::Text => {
-                let text = d
-                    .payload
-                    .get("text")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default();
+                let text = super::shown_text(d).unwrap_or_default();
                 blocks.push(thinking_block_with_optional_signature(
                     text,
                     d.payload.get("signature"),
@@ -176,11 +192,7 @@ fn build_content_array(msg: &Message, carries_unknowns: bool) -> Vec<Value> {
             // present, and contribute nothing otherwise.
             routectl_core::ReasoningDetailKind::Summary
             | routectl_core::ReasoningDetailKind::Other(_) => {
-                let text = d
-                    .payload
-                    .get("text")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default();
+                let text = super::shown_text(d).unwrap_or_default();
                 if !text.is_empty() {
                     blocks.push(thinking_block_with_optional_signature(
                         text,
@@ -191,11 +203,44 @@ fn build_content_array(msg: &Message, carries_unknowns: bool) -> Vec<Value> {
         }
     }
 
+    match &msg.content {
+        MessageContent::Text(t) if !t.is_empty() => {
+            blocks.push(json!({"type": "text", "text": t}));
+        }
+        MessageContent::Parts(parts) => {
+            let first_part = blocks.len();
+            for (offset, p) in parts.iter().enumerate() {
+                if carries_unknowns && is_empty_plain_text(p) {
+                    edits.declare_at(
+                        EditSite::EmptyValueOmit,
+                        || WirePath::root().child("content").index(first_part + offset),
+                        EditKind::Remove,
+                    );
+                    continue;
+                }
+                if let Ok(v) = serde_json::to_value(p) {
+                    blocks.push(if carries_unknowns {
+                        with_carried_members(v, p)
+                    } else {
+                        v
+                    });
+                }
+            }
+        }
+        _ => {}
+    }
+
+    if let Some(refusal) = refusal_text(msg) {
+        let first_call = blocks.iter().position(|block| block["type"] == "tool_use");
+        let block = json!({"type": "text", "text": refusal});
+        blocks.insert(first_call.unwrap_or(blocks.len()), block);
+    }
+
     // Pre-scan `msg.content` for ToolUse parts and collect their ids.
     // Some egresses populate BOTH the OpenAI-shape `msg.tool_calls`
     // AND the typed `ContentPart::ToolUse` part for the same upstream
     // function_call (openai-responses, anthropic-api response paths).
-    // Without dedup, the renderer below would emit the same tool_use
+    // Without dedup, the renderer would emit the same tool_use
     // block twice in the Anthropic `content` array -- once from the
     // tool_calls loop, once from the parts iteration. cc and the
     // Anthropic SDK tolerate the dupes during streaming (where the
@@ -236,7 +281,7 @@ fn build_content_array(msg: &Message, carries_unknowns: bool) -> Vec<Value> {
 
     // Tool-use blocks from tool_calls (OpenAI shape). Skip any whose
     // id already appears as a ContentPart::ToolUse in `msg.content`
-    // (the parts iteration below will emit those in Anthropic-native
+    // (the parts iteration above emitted those in Anthropic-native
     // shape).
     if let Some(tcs) = msg.tool_calls.as_ref() {
         for tc in tcs {
@@ -267,27 +312,21 @@ fn build_content_array(msg: &Message, carries_unknowns: bool) -> Vec<Value> {
         }
     }
 
-    // Text content -- last so it follows thinking + tool_use, matching
-    // Anthropic's natural ordering.
-    match &msg.content {
-        MessageContent::Text(t) if !t.is_empty() => {
-            blocks.push(json!({"type": "text", "text": t}));
-        }
-        MessageContent::Parts(parts) => {
-            for p in parts {
-                if let Ok(v) = serde_json::to_value(p) {
-                    blocks.push(if carries_unknowns {
-                        with_carried_members(v, p)
-                    } else {
-                        v
-                    });
-                }
-            }
-        }
-        _ => {}
-    }
-
     blocks
+}
+
+/// The refusal text `msg` holds; an empty one is not a refusal.
+fn refusal_text(msg: &Message) -> Option<&str> {
+    msg.refusal.as_deref().filter(|text| !text.is_empty())
+}
+
+/// Whether `part` is a text part with no text, citations or members.
+fn is_empty_plain_text(part: &ContentPart) -> bool {
+    matches!(
+        part,
+        ContentPart::Known(KnownContentPart::Text { text, citations: None, extras, .. })
+            if text.is_empty() && extras.is_empty()
+    )
 }
 
 /// `block` with each member `part` carries added where `block` has no

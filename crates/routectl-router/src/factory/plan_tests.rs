@@ -4,7 +4,11 @@
 
 use super::*;
 use crate::config::{Auth, Config, ModelEntry, PoolEntry};
-use crate::factory::{BuildOptions, build_provider, build_resolved_models, pool_member_refusals};
+use crate::cookie_jar_test_support::ScratchJar;
+use crate::factory::{
+    BuildOptions, build_provider, build_provider_with_options, build_resolved_models,
+    pool_member_refusals,
+};
 use async_trait::async_trait;
 use routectl_auth::{CredentialProbeFailure, SecretRef, SecretStore};
 use routectl_providers::anthropic_api::AuthKind;
@@ -15,6 +19,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[derive(Default)]
 struct CountingStore {
     calls: AtomicUsize,
+    account_reads: AtomicUsize,
 }
 
 impl CountingStore {
@@ -24,6 +29,11 @@ impl CountingStore {
 
     fn calls(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
+    }
+
+    #[cfg(feature = "openai-responses")]
+    fn account_reads(&self) -> usize {
+        self.account_reads.load(Ordering::SeqCst)
     }
 }
 
@@ -45,12 +55,16 @@ impl SecretStore for CountingStore {
         self.touch();
         Ok(())
     }
-    async fn on_auth_failure(&self, _: &SecretRef) -> routectl_core::Result<()> {
+    async fn on_auth_failure(
+        &self,
+        _: &SecretRef,
+    ) -> routectl_core::Result<routectl_core::AuthRecovery> {
         self.touch();
-        Ok(())
+        Ok(routectl_core::AuthRecovery::Renewed)
     }
     async fn account_id(&self, _: &SecretRef) -> routectl_core::Result<Option<String>> {
         self.touch();
+        self.account_reads.fetch_add(1, Ordering::SeqCst);
         Ok(Some("counted-account".to_string()))
     }
     async fn list_seats(&self, sr: &SecretRef) -> routectl_core::Result<Vec<SecretRef>> {
@@ -369,12 +383,15 @@ async fn containment_refuses_before_any_store_call() {
 /// the zero count on those lanes' refused rows a pin for the plan.
 #[tokio::test]
 async fn the_own_lane_reaches_the_store_on_every_build_path() {
+    let jar = ScratchJar::new();
     for lane in vendor_lanes() {
         let r = format!("oauth://{}", lane.vendor);
         let entry = (lane.entry)(&r, lane.own_base);
 
         let (direct, store) = counting();
-        let built = build_provider("p", &entry, store).await;
+        let built =
+            build_provider_with_options("p", &entry, store, jar.options(BuildOptions::default()))
+                .await;
         assert!(built.is_ok(), "{r}: {:?}", built.err());
         assert_eq!(
             direct.calls() > 0,
@@ -386,7 +403,7 @@ async fn the_own_lane_reaches_the_store_on_every_build_path() {
         let refusals = pool_member_refusals(
             &one_member_pool(entry.clone(), lane.upstream),
             store,
-            quiet(),
+            jar.options(quiet()),
         )
         .await;
         assert!(refusals.is_empty(), "{r}: {refusals:?}");
@@ -397,7 +414,7 @@ async fn the_own_lane_reaches_the_store_on_every_build_path() {
             ("direct", direct_model(entry.clone(), lane.upstream)),
         ] {
             let (resolved, store) = counting();
-            let (models, failed) = build_resolved_models(&cfg, store, quiet())
+            let (models, failed) = build_resolved_models(&cfg, store, jar.options(quiet()))
                 .await
                 .expect("the own lane builds");
             assert!(failed.is_empty(), "{r} {path}: {failed:?}");
@@ -429,14 +446,20 @@ async fn a_second_slot_naming_another_vendor_refuses_before_any_store_call() {
     }
 
     let (direct, store) = counting();
-    let built = build_provider(
+    let jar = ScratchJar::new();
+    let built = build_provider_with_options(
         "p",
         &own().with_account_id_ref("oauth://codex#seat-b"),
         store,
+        jar.options(BuildOptions::default()),
     )
     .await;
     assert!(built.is_ok(), "{:?}", built.err());
-    assert!(direct.calls() > 0, "its own account id slot is read");
+    assert_eq!(
+        direct.account_reads(),
+        1,
+        "its own account id slot is read as account metadata"
+    );
 }
 
 /// Positive control for the Bedrock credential path of
@@ -827,5 +850,137 @@ async fn an_entry_shape_refusal_holds_on_every_build_path() {
     assert!(control.calls() > 0, "control reads the store at build");
     for (case, entry, rule) in rows {
         assert_refused_on_every_path(case, &entry, "claude-opus-4-7", rule).await;
+    }
+}
+
+/// A login provider no build knows, and a seat label. Neither may be shown.
+const STRAY_PROVIDER: &str = "stray-provider-text";
+const STRAY_LABEL: &str = "stray-label-text";
+
+/// The refusal of a reference whose login provider is not registered.
+fn unknown_login(entry: &str, setting: &str) -> String {
+    let known = routectl_auth::oauth::known_provider_ids().join(", ");
+    format!(
+        "provider `{entry}`: the login provider named in `{setting}` is unknown \
+         (known: {known}). Correct it in the config file."
+    )
+}
+
+/// Every entry shape with an unknown login provider: row, entry, setting.
+fn unknown_login_rows() -> Vec<(&'static str, ProviderEntry, &'static str)> {
+    let stray = format!("oauth://{STRAY_PROVIDER}");
+    let labeled = format!("{stray}#{STRAY_LABEL}");
+    #[cfg_attr(not(feature = "openai-responses"), allow(unused_mut))]
+    let mut rows = vec![
+        (
+            "credential on anthropic-messages",
+            anthropic(&stray, VENDOR_BASES[0]),
+            "credential",
+        ),
+        (
+            "credential with a label",
+            anthropic(&labeled, VENDOR_BASES[0]),
+            "credential",
+        ),
+        (
+            "credential on openai-chat, loopback",
+            openai_chat(&stray, "http://127.0.0.1:1/v1"),
+            "credential",
+        ),
+        (
+            "credential in another case",
+            anthropic("oauth://Anthropic", VENDOR_BASES[0]),
+            "credential",
+        ),
+    ];
+    #[cfg(feature = "openai-responses")]
+    rows.extend([
+        (
+            "credential on openai-responses",
+            codex(&stray, VENDOR_BASES[1]),
+            "credential",
+        ),
+        (
+            "credential beside a working account_id_ref",
+            codex(&stray, VENDOR_BASES[1]).with_account_id_ref("oauth://codex"),
+            "credential",
+        ),
+        (
+            "account_id_ref beside a login",
+            codex("oauth://codex", VENDOR_BASES[1]).with_account_id_ref(&stray),
+            "account_id_ref",
+        ),
+        (
+            "account_id_ref with a label, beside a static key",
+            codex("env://ROUTECTL_PLAN_TEST_KEY", VENDOR_BASES[1]).with_account_id_ref(&labeled),
+            "account_id_ref",
+        ),
+    ]);
+    rows
+}
+
+#[tokio::test]
+async fn an_unknown_login_provider_is_refused_on_every_build_path_without_its_text() {
+    for (row, entry, setting) in unknown_login_rows() {
+        let refused = plan_provider("p", &entry).map_err(|e| e.to_string());
+
+        assert_eq!(
+            refused,
+            Err(format!("config: {}", unknown_login("p", setting))),
+            "{row}"
+        );
+        assert_refused_on_every_path(row, &entry, "claude-opus-4-7", &unknown_login("p", setting))
+            .await;
+    }
+}
+
+#[test]
+fn config_validation_names_every_entry_with_an_unknown_login_provider() {
+    let mut cfg = Config::default();
+    let stray = format!("oauth://{STRAY_PROVIDER}#{STRAY_LABEL}");
+    for name in ["east", "west"] {
+        cfg.providers
+            .insert(name.into(), anthropic(&stray, VENDOR_BASES[0]));
+    }
+    cfg.providers.insert(
+        "good".into(),
+        anthropic("oauth://anthropic", VENDOR_BASES[0]),
+    );
+
+    let errors = crate::factory::collect_config_validation(&cfg).errors;
+
+    assert_eq!(
+        errors,
+        [
+            unknown_login("east", "credential"),
+            unknown_login("west", "credential")
+        ]
+    );
+}
+
+/// The accepted side: every registered login, bare and labeled, in each slot
+/// its own lane takes it, and an `account_id_ref` of another scheme.
+#[test]
+fn every_known_login_plans_in_each_slot_with_and_without_a_label() {
+    for lane in vendor_lanes() {
+        for suffix in ["", "#work"] {
+            let r = format!("oauth://{}{suffix}", lane.vendor);
+            let planned = plan_provider("p", &(lane.entry)(&r, lane.own_base));
+            assert!(planned.is_ok(), "{r}: {planned:?}");
+        }
+    }
+    #[cfg(feature = "openai-responses")]
+    for account in [
+        "oauth://codex",
+        "oauth://codex#work",
+        "env://ROUTECTL_PLAN_TEST_ACCOUNT",
+        "file:///nonexistent/account",
+        "not-a-reference",
+    ] {
+        for credential in ["oauth://codex#own", "env://ROUTECTL_PLAN_TEST_KEY"] {
+            let entry = codex(credential, VENDOR_BASES[1]).with_account_id_ref(account);
+            let planned = plan_provider("p", &entry);
+            assert!(planned.is_ok(), "{credential} {account}: {planned:?}");
+        }
     }
 }

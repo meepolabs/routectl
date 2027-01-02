@@ -133,7 +133,8 @@ async fn responses_ingress_http_complete_and_stream() {
     );
     eprintln!("PASS responses-ingress complete target={target}");
 
-    // Streaming: collect the SSE text and find `response.completed`.
+    // Streaming: collect the SSE text and find the terminal event. A reply
+    // cut at `max_output_tokens` ends with `response.incomplete`.
     let resp = tokio::time::timeout(
         Duration::from_secs(TIMEOUT_SECS),
         client
@@ -155,8 +156,8 @@ async fn responses_ingress_http_complete_and_stream() {
         .expect("stream body timed out")
         .expect("stream body read failed");
     assert!(
-        sse.contains("response.completed"),
-        "stream SSE missing the response.completed event; got:\n{sse}"
+        sse.contains("response.completed") || sse.contains("response.incomplete"),
+        "stream SSE missing its terminal event; got:\n{sse}"
     );
     eprintln!("PASS responses-ingress stream target={target}");
 }

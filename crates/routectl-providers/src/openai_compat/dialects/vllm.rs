@@ -11,17 +11,19 @@
 //!   max_tokens > 8192 (high, xhigh or max band) -> "high"
 //! Operator-supplied effort always wins over the derived value.
 
+use std::borrow::Cow;
+
 use serde_json::{Value, json};
 
 use routectl_core::wire_check::{EditKind, EditSite};
-use routectl_core::{ChatRequest, Message, Result};
+use routectl_core::{ChatRequest, Message, RequestProvenance, Result};
 
 use super::super::dialect::ReasoningDialect;
 use super::util::{
-    derive_reasoning_effort, insert_reasoning_effort, lift_delta_reasoning_content,
-    lift_reasoning_content_field, preserve_history_reasoning_content, reasoning_enabled_for_wire,
+    derive_reasoning_effort, insert_reasoning_effort, lift_reasoning_runs, lift_unshown_reasoning,
+    preserve_history_reasoning_content, reasoning_enabled_for_wire,
 };
-use super::{Dialect, HistoryReplay};
+use super::{Dialect, HistoryReplay, StreamedReasoning};
 use crate::effort::wire_effort;
 
 /// vLLM-served thinking-model reasoning dialect (see module docs).
@@ -40,6 +42,11 @@ impl Dialect for VllmDialect {
 
     fn lifts_reasoning_content(&self) -> bool {
         true
+    }
+
+    fn emitted_effort<'r>(&self, req: &'r ChatRequest) -> Option<Cow<'r, str>> {
+        let effort = derive_reasoning_effort(req)?;
+        wire_effort(&effort).map(|level| Cow::Owned(level.to_string()))
     }
 
     fn apply_request(
@@ -68,9 +75,7 @@ impl Dialect for VllmDialect {
             }
         }
         let tap = crate::wire_declare::tap(req);
-        if let Some(effort) = derive_reasoning_effort(req) {
-            insert_reasoning_effort(obj, wire_effort(&effort), tap);
-        }
+        insert_reasoning_effort(obj, self.emitted_effort(req).as_deref(), tap);
         // History-reasoning shaping (strip vs preserve) is owned by
         // the egress runtime; see DeepSeekDialect::apply_request for
         // the rationale.
@@ -89,13 +94,23 @@ impl Dialect for VllmDialect {
         preserve_history_reasoning_content(id, obj, replay)
     }
 
-    fn apply_response(&self, _id: &str, msg: &mut Message) -> Result<()> {
-        lift_reasoning_content_field(msg, self.format_tag());
+    fn apply_response(
+        &self,
+        _id: &str,
+        msg: &mut Message,
+        client: RequestProvenance,
+    ) -> Result<()> {
+        lift_unshown_reasoning(msg, self.format_tag(), client);
         Ok(())
     }
 
-    fn apply_chunk(&self, id: &str, val: &mut Value, reasoning_index: &mut u32) -> Result<()> {
-        lift_delta_reasoning_content(id, val, self.format_tag(), reasoning_index)
+    fn apply_chunk(
+        &self,
+        id: &str,
+        val: &mut Value,
+        reasoning: &mut StreamedReasoning,
+    ) -> Result<()> {
+        lift_reasoning_runs(id, val, self.format_tag(), reasoning)
     }
 }
 

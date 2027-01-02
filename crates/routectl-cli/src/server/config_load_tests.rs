@@ -376,6 +376,46 @@ fn hot_reload_parse_error_warn_redacts_literal_secret() {
     }
 }
 
+/// The reload WARN names an unknown key's table on its one line, and the key
+/// when it is shaped like a schema key; no captured event carries the value
+/// or a key shaped like a secret.
+#[test]
+#[serial_test::serial]
+fn hot_reload_warn_names_an_unknown_key_and_withholds_secrets() {
+    let secret = LITERAL_SECRET_SUBSTRING;
+    let named = "unknown key `max_atempts` in `[retry]`";
+    let withheld = "unknown key (name withheld) in `[retry]`";
+    let cases = [
+        (format!("max_atempts = \"{secret}\""), named),
+        (format!("max_atempts = {{ inner = \"{secret}\" }}"), named),
+        (format!("max_atempts = [\"{secret}\"]"), named),
+        (format!("sk-live-{secret} = 1"), withheld),
+        (format!("\"literal:{secret}\" = 1"), withheld),
+        ("deadbeef0123456789abcdef = 1".to_string(), withheld),
+    ];
+    for (line, expected) in cases {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", dir.path());
+        let cfg_path = dir.path().join("config.toml");
+        let text = format!("version = {CURRENT_CONFIG_VERSION}\n[retry]\n{line}\n");
+        std::fs::write(&cfg_path, text).expect("write config.toml");
+
+        let events = routectl_testkit::capture_events(|| {
+            assert!(read_parse_validate_config(&cfg_path).is_err());
+        });
+
+        let is_named = events.iter().any(|e| {
+            e.level == tracing::Level::WARN
+                && e.field("error")
+                    .is_some_and(|error| error.contains(expected))
+        });
+        assert!(is_named, "{line}: {events:#?}");
+        let logged = format!("{events:?}");
+        assert!(!logged.contains(secret), "{logged}");
+        assert!(!logged.contains("deadbeef"), "{logged}");
+    }
+}
+
 /// Two same-kind OAuth accounts every pool fixture below groups.
 const POOL_ACCOUNTS: &str = "[providers.anthropic-default]\n\
      format = \"anthropic-messages\"\n\

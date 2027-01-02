@@ -185,6 +185,7 @@ async fn an_all_placeholder_pool_projects_an_inert_provider_that_refuses_locally
             routectl_core::Error::LocallyUnavailable {
                 reason: routectl_core::EligibilityReason::CredentialUnusable,
                 retry_after: None,
+                stored_login: true,
             }
         ),
         "{err:?}"

@@ -216,8 +216,12 @@ fn a_canary_restoration_records_the_provenance_it_spent_on_re_verification() {
     );
 
     let target = target_for(&router, "m0", "p0");
-    let (_planned, records, plan) =
-        router.plan_field_preflight(&req_on(ALIAS), &target, DispatchSurface::Complete);
+    let (_planned, records, plan) = router.plan_field_preflight(
+        &req_on(ALIAS),
+        &req_on(ALIAS),
+        &target,
+        DispatchSurface::Complete,
+    );
 
     let decision = envelope_decision(&records);
     assert_eq!(
@@ -280,16 +284,24 @@ fn a_canary_already_in_flight_is_reported_as_such_on_the_next_requests_record() 
 
     // The first request CLAIMS the canary and its plan is HELD, so the claim is
     // still outstanding while the second request plans.
-    let (_planned, first_records, held) =
-        router.plan_field_preflight(&req_on(ALIAS), &target, DispatchSurface::Complete);
+    let (_planned, first_records, held) = router.plan_field_preflight(
+        &req_on(ALIAS),
+        &req_on(ALIAS),
+        &target,
+        DispatchSurface::Complete,
+    );
     assert_eq!(
         envelope_decision(&first_records).reason,
         FIELD_PREFLIGHT_CANARY_RESTORED,
         "premise: the first request must hold the claim",
     );
 
-    let (_planned, records, plan) =
-        router.plan_field_preflight(&req_on(ALIAS), &target, DispatchSurface::Complete);
+    let (_planned, records, plan) = router.plan_field_preflight(
+        &req_on(ALIAS),
+        &req_on(ALIAS),
+        &target,
+        DispatchSurface::Complete,
+    );
 
     let decision = envelope_decision(&records);
     assert!(
@@ -332,13 +344,21 @@ fn a_settled_canary_outcome_reaches_the_next_requests_record() {
 
     // First request claims the canary; dropping its plan settles INCONCLUSIVE,
     // which is what an abandoned re-verification IS.
-    let (_planned, _records, plan) =
-        router.plan_field_preflight(&req_on(ALIAS), &target, DispatchSurface::Complete);
+    let (_planned, _records, plan) = router.plan_field_preflight(
+        &req_on(ALIAS),
+        &req_on(ALIAS),
+        &target,
+        DispatchSurface::Complete,
+    );
     drop(plan);
 
     // The NEXT request's record carries that settled outcome.
-    let (_planned, records, plan) =
-        router.plan_field_preflight(&req_on(ALIAS), &target, DispatchSurface::Complete);
+    let (_planned, records, plan) = router.plan_field_preflight(
+        &req_on(ALIAS),
+        &req_on(ALIAS),
+        &target,
+        DispatchSurface::Complete,
+    );
     let decision = envelope_decision(&records);
     assert!(
         decision.acted,

@@ -1,9 +1,10 @@
-use crate::server::test_support::drain_usage_writer_strict;
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::server::test_support::{drain_usage_writer_strict, drain_usage_writer_with_losses};
 use routectl_auth::{MemoryStore, SecretStore};
 use routectl_router::{Config, Router};
+use routectl_usage::test_support::{Losses, start_writer};
 use routectl_usage::{CHANNEL_CAPACITY, UsageHandle, UsageWriter, latest_tombstone, open};
 use rusqlite::params;
 use tempfile::TempDir;
@@ -70,7 +71,7 @@ fn warm_reporting_off_runtime(
 }
 
 fn writer_at(path: &std::path::Path) -> (UsageHandle, UsageWriter) {
-    UsageWriter::start(path.to_path_buf(), CHANNEL_CAPACITY, 0)
+    start_writer(path.to_path_buf(), CHANNEL_CAPACITY, 0)
 }
 
 /// Insert one non-tombstone capability event row directly, so the replay
@@ -190,9 +191,8 @@ async fn absent_ledger_read_is_silent_and_enqueues_one_boot_tombstone() {
 
 /// A never-migrated ledger (a raw sqlite file, `PRAGMA user_version` still at
 /// its default 0) fails closed exactly like any other unreadable ledger --
-/// this warm does not attempt its own migrating open (see the module doc for
-/// why: it would race the writer's own open on the same file). The
-/// distinction from a cold ledger is made legible on the read side instead
+/// this warm reads only: the start's one writable open has already ended, and
+/// its outcome is final. The distinction from a cold ledger is made legible on the read side instead
 /// (`ledger_reader::open_error_class`'s `version_too_old` token), not by
 /// changing what this warm does with it.
 #[tokio::test]
@@ -532,7 +532,14 @@ async fn revision_bump_boot_boundary_failure_commits_nothing_and_installs_nothin
     // Act
     let events = warm_off_runtime(&ledger, &router, &handle);
     drop(handle);
-    drain_usage_writer_strict(writer).await;
+    let losses = drain_usage_writer_with_losses(writer).await;
+    assert_eq!(
+        losses,
+        Losses {
+            write_errors: 1,
+            ..Losses::default()
+        }
+    );
 
     // Assert
     assert!(
@@ -1079,7 +1086,14 @@ async fn warm_report_is_restate_failed_when_the_boundary_batch_is_rejected() {
     // Act
     let (report, _) = warm_reporting_off_runtime(&ledger, &router, &handle);
     drop(handle);
-    drain_usage_writer_strict(writer).await;
+    let losses = drain_usage_writer_with_losses(writer).await;
+    assert_eq!(
+        losses,
+        Losses {
+            write_errors: 1,
+            ..Losses::default()
+        }
+    );
 
     // Assert
     assert_eq!(

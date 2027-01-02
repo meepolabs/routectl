@@ -111,7 +111,7 @@ fn carried(with_caller: bool) -> Map<String, Value> {
 }
 
 /// A client that sent both members, parsed as the ingress parses it.
-fn caller_req() -> ChatRequest {
+pub(in crate::router) fn caller_req() -> ChatRequest {
     member_req(carried(true), &client_body(Some(caller())))
 }
 
@@ -137,6 +137,8 @@ const CALLER_POINTER: &str = "/messages/1/content/0/caller";
 struct MemberSeat {
     message: &'static str,
     pointer: &'static str,
+    /// Whether a body without the member is answered 503 rather than served.
+    is_unavailable: bool,
     bodies: Mutex<Vec<Value>>,
     edits: Mutex<Vec<Vec<routectl_core::wire_check::DeclaredEdit>>>,
 }
@@ -147,9 +149,19 @@ impl MemberSeat {
     }
 
     fn refusing_at(message: &'static str, pointer: &'static str) -> Arc<Self> {
+        Self::answering(message, pointer, false)
+    }
+
+    /// A seat refusing at `pointer` that cannot serve any other body either.
+    fn refusing_then_unavailable(message: &'static str, pointer: &'static str) -> Arc<Self> {
+        Self::answering(message, pointer, true)
+    }
+
+    fn answering(message: &'static str, pointer: &'static str, is_unavailable: bool) -> Arc<Self> {
         Arc::new(Self {
             message,
             pointer,
+            is_unavailable,
             bodies: Mutex::new(Vec::new()),
             edits: Mutex::new(Vec::new()),
         })
@@ -182,6 +194,9 @@ impl MemberSeat {
             .push(req.routectl_internal.declared_edits.clone());
         if refused {
             return Err(rejection(self.message));
+        }
+        if self.is_unavailable {
+            return Err(Error::upstream("member-seat", 503, "unavailable"));
         }
         Ok(())
     }
@@ -232,9 +247,21 @@ fn content_chunk() -> ChatChunk {
 }
 
 fn member_router(seat: &Arc<MemberSeat>) -> Router {
-    let toml_text = "[providers.p0]\nformat = \"anthropic-messages\"\nbase_url = \"https://api.anthropic.com\"\ncredential = \"literal:k\"\nauth = \"x-api-key\"\n";
-    let mut config: Config = toml::from_str(toml_text).expect("valid test toml");
+    member_router_learning(seat, true)
+}
+
+/// [`member_router`] with the learned-capability switch at `enabled`.
+fn member_router_learning(seat: &Arc<MemberSeat>, enabled: bool) -> Router {
+    member_router_on("https://api.anthropic.com", seat, enabled)
+}
+
+fn member_router_on(base_url: &str, seat: &Arc<MemberSeat>, enabled: bool) -> Router {
+    let toml_text = format!(
+        "[providers.p0]\nformat = \"anthropic-messages\"\nbase_url = \"{base_url}\"\ncredential = \"literal:k\"\nauth = \"x-api-key\"\n"
+    );
+    let mut config: Config = toml::from_str(&toml_text).expect("valid test toml");
     config.retry.max_attempts = 1;
+    config.capability.enabled = enabled;
     config
         .aliases
         .insert(ALIAS.to_string(), AliasValue::Chain(vec!["m0".to_string()]));
@@ -295,6 +322,32 @@ async fn a_refused_carried_member_retries_without_it_and_settles_that_member_onl
     assert_eq!(repair.field_path, super::FIELD_PATH_CARRIED_MEMBER);
     assert_eq!(repair.member_path.as_deref(), Some(CALLER_PATH));
     assert!(repair.repair_succeeded && repair.learned);
+}
+
+#[tokio::test]
+async fn a_loopback_target_drops_a_refused_member_on_every_request_and_learns_nothing() {
+    let seat = MemberSeat::new(REFUSED_CALLER);
+    let router = member_router_on("http://127.0.0.1:18080", &seat, true);
+
+    for request in 1..=2 {
+        let dispatched = Box::pin(
+            router.complete_with_options(caller_req(), crate::router::RouterOptions::new()),
+        )
+        .await;
+
+        assert!(dispatched.result.is_ok(), "{:?}", dispatched.result.err());
+        let carried: Vec<bool> = seat
+            .bodies()
+            .iter()
+            .map(|body| sent_part(body).get("caller").is_some())
+            .collect();
+        assert_eq!(carried, [true, false].repeat(request), "request {request}");
+        assert_eq!(learned_keys(&dispatched.meta), Vec::<String>::new());
+        let repair = &dispatched.meta.field_repairs[0];
+        assert_eq!(repair.member_path.as_deref(), Some(CALLER_PATH));
+        assert!(repair.repair_succeeded && !repair.learned);
+        assert!(router.learned_capability_snapshot().is_empty());
+    }
 }
 
 /// Mutation check: make the removal clear the whole carrier -> red.
@@ -444,9 +497,21 @@ fn system_block_case() -> CarrierCase {
     }
 }
 
+/// `body` with the member at `pointer` gone and everything else as sent.
+fn without(body: &Value, pointer: &str) -> Value {
+    let mut body = body.clone();
+    let (parent, key) = pointer.rsplit_once('/').expect("a member pointer");
+    body.pointer_mut(parent)
+        .and_then(Value::as_object_mut)
+        .expect("the member's parent is an object")
+        .remove(key)
+        .expect("the member was sent");
+    body
+}
+
 /// Every carrier kind the arm reaches, through the complete walk: the
-/// refused member is gone from the retried wire and only its verdict is
-/// learned.
+/// retried wire is the refused one less the refused member, and only its
+/// verdict is learned.
 ///
 /// Mutation check: drop one kind from `Carrier::ALL` -> red on that row.
 #[tokio::test]
@@ -473,15 +538,7 @@ async fn a_refused_member_is_removed_from_each_carrier_kind() {
         );
         let bodies = seat.bodies();
         assert_eq!(bodies.len(), 2, "{name}: one refused attempt, one retry");
-        assert!(
-            bodies[0].pointer(case.pointer).is_some(),
-            "{name}: premise: sent"
-        );
-        assert!(
-            bodies[1].pointer(case.pointer).is_none(),
-            "{name}: {}",
-            bodies[1]
-        );
+        assert_eq!(bodies[1], without(&bodies[0], case.pointer), "{name}");
         let key = crate::field_capability::field_capability_key(case.member_path).expect(name);
         assert_eq!(learned_keys(&dispatched.meta), vec![key], "{name}");
         assert_eq!(
@@ -553,12 +610,7 @@ async fn a_pre_content_stream_rejection_removes_the_member_and_settles_it() {
     assert!(dispatched.result.is_ok(), "{:?}", dispatched.result.err());
     let bodies = seat.bodies();
     assert_eq!(bodies.len(), 2, "one refused attempt, one retry");
-    assert!(
-        sent_part(&bodies[1]).get("caller").is_none(),
-        "{}",
-        bodies[1]
-    );
-    assert_eq!(sent_part(&bodies[1])["estimated_tokens"], json!(12));
+    assert_eq!(bodies[1], without(&bodies[0], CALLER_POINTER));
     assert_eq!(learned_keys(&dispatched.meta), vec![caller_key()]);
 }
 
@@ -689,7 +741,7 @@ fn only_the_exact_member_path_removes_a_carried_member() {
         let path = RawPath::for_tests(segments);
 
         let applied = plan.apply_member(
-            &path,
+            (&path, super::MemberOwner::Client),
             SignalTier::SelfIdentifying,
             &mut req,
             &mut meta,
@@ -726,7 +778,10 @@ fn a_translation_lane_plan_removes_no_member() {
     let mut budget = super::super::repair_budget::RepairBudget::per_request();
 
     let applied = plan.apply_member(
-        &RawPath::for_tests(&["messages", "content", "caller"]),
+        (
+            &RawPath::for_tests(&["messages", "content", "caller"]),
+            super::MemberOwner::Client,
+        ),
         SignalTier::SelfIdentifying,
         &mut req,
         &mut meta,
@@ -762,7 +817,10 @@ fn a_spent_repair_allowance_removes_no_member_and_charges_nothing() {
     assert_eq!(budget.spent(), REPAIRS_PER_REQUEST, "premise: spent");
 
     let applied = plan.apply_member(
-        &RawPath::for_tests(&["messages", "content", "caller"]),
+        (
+            &RawPath::for_tests(&["messages", "content", "caller"]),
+            super::MemberOwner::Client,
+        ),
         SignalTier::SelfIdentifying,
         &mut req,
         &mut meta,
@@ -806,3 +864,8 @@ impl Provider for NoopSeat {
 
 #[path = "field_preflight_member_tests.rs"]
 mod preflight;
+
+#[path = "field_repair_region_tests.rs"]
+mod region;
+
+include!("field_repair_generic_learning_off_tests.rs");

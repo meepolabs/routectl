@@ -27,19 +27,22 @@
 
 pub(crate) mod file_io;
 pub(crate) mod login;
+#[cfg(any(test, feature = "test-utils"))]
+mod network_fence;
 pub(crate) mod pkce;
 pub(crate) mod project_cache;
 pub(crate) mod providers;
 pub(crate) mod rate_limit;
 pub(crate) mod store;
+pub mod token_scope;
 pub mod types;
 
 pub use login::{LoginOptions, run as run_login};
 pub use project_cache::OAuthStoreProjectCache;
-pub use providers::known_provider_ids;
+pub use providers::{is_known_provider, known_provider_ids};
 pub use store::{
-    DefinitiveCause, ForcedRefreshError, LocalProbe, OAuthStore, OpenOutcome, PeekedAccessToken,
-    PeekedCredential, RefreshOutcome,
+    ChangedLogins, DefinitiveCause, ForcedRefreshError, LocalProbe, OAuthStore, OpenOutcome,
+    PeekedAccessToken, PeekedCredential, RefreshOutcome, RenewalFailure, RenewalFailureReason,
 };
 
 /// Where the credentials store lives by default
@@ -68,15 +71,20 @@ pub use types::{
 /// to keep this out of the published surface contract.
 #[doc(hidden)]
 pub mod testing {
+    #[cfg(any(test, feature = "test-utils"))]
+    pub use super::file_io::held_lock;
+    #[cfg(any(test, feature = "test-utils"))]
+    pub use super::network_fence::{fence, refused_hosts};
     pub use super::providers::testing::*;
     #[cfg(any(test, feature = "test-utils"))]
-    pub use super::store::scripted::{ScriptedRefresh, ScriptedRefreshFlow};
+    pub use super::store::scripted::{ScriptedRefresh, ScriptedRefreshFlow, TokenEndpoint};
 }
 
+use crate::UnreadableLogins;
 use thiserror::Error;
 
 /// Errors specific to the OAuth subsystem. Bubbles up through
-/// `routectl_core::Error::Auth` at API boundaries, but exposed here
+/// `routectl_core::Error::StoredLogin` at API boundaries, but exposed here
 /// for callers that need to dispatch on cause (e.g. login command
 /// distinguishing "browser failed to open" from "user closed tab").
 #[derive(Debug, Error)]
@@ -94,8 +102,8 @@ pub enum OAuthError {
     /// The on-disk credentials store uses a schema version this binary
     /// does not support.
     #[error(
-        "credentials store schema is v{found}; this binary expects v{expected}; \
-             upgrade routectl or delete {path} and re-run `routectl login`"
+        "credentials store at {path}: schema is v{found}; this binary expects v{expected}; {}",
+        UnreadableLogins::OtherVersion.advice()
     )]
     SchemaMismatch {
         /// Schema version found on disk.
@@ -107,7 +115,10 @@ pub enum OAuthError {
     },
 
     /// The credentials file could not be parsed.
-    #[error("oauth credentials file at {path} is corrupted: {detail}")]
+    #[error(
+        "oauth credentials file at {path} is corrupted: {detail}; {}",
+        UnreadableLogins::Damaged.advice()
+    )]
     CorruptedFile {
         /// Path to the credentials file.
         path: String,
@@ -118,7 +129,7 @@ pub enum OAuthError {
     /// A `serve`-owned store opened over a credentials file that failed to
     /// load is kept PRESENT but degraded: every request and every write
     /// surfaces this pre-sanitized cause (path-free, value-free, built at
-    /// open time by `store::sanitize_open_error`) instead of resolving or
+    /// open time by `store::LoadError`) instead of resolving or
     /// overwriting the unreadable file. `Display` is the cause verbatim so
     /// the operator sees the true failure class plus the
     /// reloads-without-restart hint. Cleared when the file is fixed and
@@ -151,9 +162,32 @@ pub enum OAuthError {
     )]
     RefreshExpired(String),
 
+    /// Another process kept the credentials file locked for as long as an
+    /// update waits. Nothing was written.
+    #[error("the credentials file is locked by another routectl process")]
+    Locked,
+
+    /// A finished sign-in could not be stored, so its tokens are gone.
+    #[error("the login was not saved: {0}")]
+    LoginNotSaved(#[source] Box<Self>),
+
+    /// The login was renewed in a process that does not go on, and the renewed
+    /// login could not be saved. The one in the file may not work any more.
+    #[error("the renewed login could not be saved")]
+    RenewalNotSaved,
+
+    /// The Cloud Code project id stored with a login could not be set or
+    /// cleared.
+    #[error("the stored Cloud Code project id could not be updated")]
+    ProjectIdNotUpdated,
+
     /// A network error occurred during the flow.
     #[error("network error during oauth flow: {0}")]
     Network(String),
+
+    /// Opening the credentials file was denied, or other users can read it.
+    #[error("io error: {0}; {advice}", advice = UnreadableLogins::NotPermitted.advice())]
+    NotPermitted(String),
 
     /// An I/O error occurred.
     #[error("io error: {0}")]
@@ -164,9 +198,54 @@ pub enum OAuthError {
     Internal(String),
 }
 
+impl OAuthError {
+    /// Why the credentials file cannot be read, for a store that failed to
+    /// open with this error.
+    #[must_use]
+    pub const fn unreadable_logins(&self) -> UnreadableLogins {
+        match self {
+            Self::NotPermitted(_) => UnreadableLogins::NotPermitted,
+            Self::SchemaMismatch { .. } => UnreadableLogins::OtherVersion,
+            _ => UnreadableLogins::Damaged,
+        }
+    }
+
+    /// This error for a request: `instead` in place of a failure of the
+    /// credentials file, any other error as it is.
+    pub(crate) fn for_request(self, instead: Self) -> Self {
+        match self {
+            Self::Io(_)
+            | Self::NotPermitted(_)
+            | Self::CorruptedFile { .. }
+            | Self::SchemaMismatch { .. } => instead,
+            err => err,
+        }
+    }
+
+    /// The class of the failure of a store that failed to open with this
+    /// error, with no path and no value. The error's own text names the file's
+    /// location or its permission bits, so every variant with no words here
+    /// gets those of the last arm.
+    #[must_use]
+    pub fn store_open_class(&self) -> String {
+        match self {
+            Self::SchemaMismatch {
+                found, expected, ..
+            } => format!("credentials store schema is v{found}; this binary expects v{expected}"),
+            Self::CorruptedFile { .. } => {
+                "oauth credentials file (credentials.json) is corrupted".to_string()
+            }
+            Self::Io(_) | Self::NotPermitted(_) => {
+                "oauth credentials file (credentials.json) could not be read".to_string()
+            }
+            _ => "oauth credentials store (credentials.json) could not be opened".to_string(),
+        }
+    }
+}
+
 impl From<OAuthError> for routectl_core::Error {
     fn from(e: OAuthError) -> Self {
-        Self::Auth(e.to_string())
+        Self::StoredLogin(e.to_string())
     }
 }
 

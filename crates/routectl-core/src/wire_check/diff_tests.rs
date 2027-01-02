@@ -228,6 +228,69 @@ fn scalar_rewrite_matches_only_its_own_path() {
 }
 
 #[test]
+fn a_text_declared_as_a_user_message_is_explained_only_in_that_form() {
+    let message = |text: &str| {
+        json!([{"type": "message", "role": "user",
+                "content": [{"type": "input_text", "text": text}]}])
+    };
+    let changed = |path: &str| vec![finding(path, PathClass::Changed)];
+    let body = |value: Value| json!({"input": value});
+    let rows = [
+        (
+            "its message",
+            "/input",
+            body(json!("a")),
+            body(message("a")),
+            vec![],
+        ),
+        (
+            "other text",
+            "/input",
+            body(json!("a")),
+            body(message("b")),
+            changed("/input"),
+        ),
+        (
+            "another scalar",
+            "/input",
+            body(json!("a")),
+            body(json!("b")),
+            changed("/input"),
+        ),
+        (
+            "null client value",
+            "/input",
+            body(json!(null)),
+            body(message("a")),
+            changed("/input"),
+        ),
+        (
+            "lost",
+            "/input",
+            body(json!("a")),
+            json!({}),
+            vec![finding("/input", PathClass::Missing)],
+        ),
+        (
+            "by pattern",
+            "/input/*",
+            body(json!(["a", "b"])),
+            body(json!([message("a"), message("c")])),
+            changed("/input/1"),
+        ),
+    ];
+
+    for (name, pattern, input, output, expected) in rows {
+        let declared = DeclaredEdit::text_to_user_message(EditSite::Cloak, pattern)
+            .unwrap_or_else(|e| panic!("row {name}: {e}"));
+
+        let outcome = fidelity(&input, &output, &[declared]);
+
+        assert_eq!(outcome.findings, expected, "row {name}");
+    }
+}
+
+#[test]
 fn scalar_rewrite_lookup_is_charged_to_the_node_budget() {
     let input = json!({"system": "a"});
     let output = json!({"system": "b"});
@@ -934,4 +997,222 @@ fn a_register_larger_than_the_budget_truncates_before_walking() {
 
     assert!(outcome.truncated);
     assert!(outcome.findings.is_empty());
+}
+
+/// Client bodies whose `system` holds nothing.
+fn bodies_without_system() -> [(&'static str, Value); 4] {
+    [
+        ("absent", json!({"model": "m"})),
+        ("null", json!({"model": "m", "system": null})),
+        ("empty string", json!({"model": "m", "system": ""})),
+        ("blank string", json!({"model": "m", "system": " \r\n"})),
+    ]
+}
+
+#[test]
+fn an_add_naming_an_element_explains_it_in_an_array_sent_where_the_client_sent_nothing() {
+    let declared = [edit("/system/0", EditKind::Add)];
+    let rows: [(&str, Value, Vec<Finding>); 3] = [
+        ("the named element alone", json!(["line"]), vec![]),
+        (
+            "one element nobody declared",
+            json!(["line", "extra"]),
+            vec![finding("/system/1", PathClass::Added)],
+        ),
+        (
+            "two elements nobody declared",
+            json!(["line", {"text": "a"}, "b"]),
+            vec![
+                finding("/system/1", PathClass::Added),
+                finding("/system/2", PathClass::Added),
+            ],
+        ),
+    ];
+
+    for (shape, input) in bodies_without_system() {
+        for (name, system, expected) in &rows {
+            let output = json!({"model": "m", "system": system});
+
+            let outcome = fidelity(&input, &output, &declared);
+
+            assert_eq!(&outcome.findings, expected, "row {shape}, {name}");
+            assert!(!outcome.truncated, "row {shape}, {name}");
+        }
+    }
+}
+
+#[test]
+fn an_array_sent_for_nothing_stays_one_difference_unless_an_add_names_its_element() {
+    let rows: [(&str, Value, Vec<DeclaredEdit>); 9] = [
+        ("nothing declared", json!(["line"]), vec![]),
+        (
+            "wildcard element below",
+            json!([{"a b": 1}]),
+            vec![edit("/system/*/*", EditKind::Add)],
+        ),
+        (
+            "a member inside the element",
+            json!([{"cache_control": 1}]),
+            vec![edit("/system/0/cache_control", EditKind::Add)],
+        ),
+        (
+            "an element of another array",
+            json!(["line"]),
+            vec![edit("/messages/0", EditKind::Add)],
+        ),
+        (
+            "an element of an array inside",
+            json!([["line"]]),
+            vec![edit("/system/0/0", EditKind::Add)],
+        ),
+        (
+            "a removed element",
+            json!(["line"]),
+            vec![edit("/system/0", EditKind::Remove)],
+        ),
+        (
+            "a rewritten element",
+            json!(["line"]),
+            vec![edit("/system/0", EditKind::Rewrite)],
+        ),
+        (
+            "an empty array",
+            json!([]),
+            vec![edit("/system/0", EditKind::Add)],
+        ),
+        (
+            "a string",
+            json!("line"),
+            vec![edit("/system/0", EditKind::Add)],
+        ),
+    ];
+
+    for (shape, input) in bodies_without_system() {
+        let class = if shape == "absent" {
+            PathClass::Added
+        } else {
+            PathClass::Changed
+        };
+        for (name, system, declared) in &rows {
+            let output = json!({"model": "m", "system": system});
+
+            let outcome = fidelity(&input, &output, declared);
+
+            assert_eq!(
+                outcome.findings,
+                [finding("/system", class)],
+                "row {shape}, {name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_add_naming_an_element_explains_no_client_value_that_is_gone() {
+    let rows: [(&str, Value, Finding); 5] = [
+        (
+            "text",
+            json!("rules"),
+            finding("/system", PathClass::Changed),
+        ),
+        (
+            "object",
+            json!({"text": "rules"}),
+            finding("/system", PathClass::Changed),
+        ),
+        ("number", json!(0), finding("/system", PathClass::Changed)),
+        ("bool", json!(false), finding("/system", PathClass::Changed)),
+        (
+            "array",
+            json!(["rules"]),
+            finding("/system/0", PathClass::Missing),
+        ),
+    ];
+    let output = json!({"system": ["line"]});
+
+    for (name, system, expected) in rows {
+        let input = json!({"system": system});
+
+        let outcome = fidelity(&input, &output, &[edit("/system/0", EditKind::Add)]);
+
+        assert_eq!(outcome.findings, [expected], "row {name}");
+    }
+}
+
+#[test]
+fn a_wildcard_add_does_not_open_an_array_sent_for_nothing() {
+    let output = json!({"messages": [{"content": ["line"]}]});
+
+    for (name, input, class) in [
+        ("absent", json!({"messages": [{}]}), PathClass::Added),
+        (
+            "null",
+            json!({"messages": [{"content": null}]}),
+            PathClass::Changed,
+        ),
+    ] {
+        for (pattern, expected) in [
+            (
+                "/messages/0/content/*",
+                vec![finding("/messages/0/content", class)],
+            ),
+            (
+                "/messages/*/content/0",
+                vec![finding("/messages/0/content", class)],
+            ),
+            ("/messages/0/content/0", vec![]),
+        ] {
+            let outcome = fidelity(&input, &output, &[edit(pattern, EditKind::Add)]);
+
+            assert_eq!(outcome.findings, expected, "row {name}, {pattern}");
+        }
+    }
+}
+
+#[test]
+fn an_edit_that_accounts_for_the_whole_array_still_does() {
+    let absent = json!({"messages": [{}]});
+    let null = json!({"messages": [{"content": null}]});
+    let blank = json!({"messages": [{"content": ""}]});
+    let output = json!({"messages": [{"content": ["a", "b"]}]});
+    let scalar = DeclaredEdit::scalar_rewrite(EditSite::Cloak, "/messages/0/content")
+        .unwrap_or_else(|e| panic!("refused: {e}"));
+    let rows = [
+        ("added", absent, edit("/messages/0/content", EditKind::Add)),
+        (
+            "rewritten",
+            null.clone(),
+            edit("/messages/0/content", EditKind::Rewrite),
+        ),
+        (
+            "rewritten by pattern",
+            null,
+            edit("/messages/*/content", EditKind::Rewrite),
+        ),
+        ("scalar rewritten", blank, scalar),
+    ];
+
+    for (name, input, whole) in rows {
+        let element = edit("/messages/0/content/0", EditKind::Add);
+
+        let outcome = fidelity(&input, &output, &[element, whole]);
+
+        assert_eq!(outcome.findings, [], "row {name}");
+    }
+}
+
+#[test]
+fn an_array_sent_for_nothing_is_charged_to_the_node_budget() {
+    let output = json!({"system": Value::Array(vec![json!(0); MAX_DIFF_NODES])});
+    let declared = [edit("/system/0", EditKind::Add)];
+
+    for (name, input) in [("absent", json!({})), ("null", json!({"system": null}))] {
+        let mut walker = Walker::new(&declared);
+
+        walker.compare(&input, &output, &WirePath::root(), 0);
+
+        assert!(walker.truncated, "row {name}");
+        assert!(walker.visited <= MAX_DIFF_NODES, "row {name}");
+        assert_eq!(walker.collected, 0, "row {name}");
+    }
 }

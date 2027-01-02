@@ -19,8 +19,7 @@ mod test_loopback;
 pub mod xai;
 
 use async_trait::async_trait;
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use routectl_core::jwt::{JwtPayloadError, decode_payload};
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 use url::Url;
@@ -121,14 +120,15 @@ pub trait OAuthFlow: Send + Sync {
         redirect_uri: &str,
     ) -> OAuthResult<TokenRecord>;
 
-    /// POST to the token endpoint with `grant_type=refresh_token`.
+    /// POST to the token endpoint with `grant_type=refresh_token`, spending
+    /// the refresh token of `spent`, the stored login being renewed.
     /// Provider-specific for the same reasons as `exchange_code`.
-    /// Called from `OAuthStore::refresh_under_lock` for both the
+    /// Called from `OAuthStore::renew` for both the
     /// near-expiry (`get`) and 401-recovery (`on_auth_failure`) paths.
     async fn refresh_token(
         &self,
         http: &reqwest::Client,
-        refresh_token: &str,
+        spent: &TokenRecord,
     ) -> OAuthResult<TokenRecord>;
 }
 
@@ -145,6 +145,12 @@ pub fn lookup(provider_id: &str) -> OAuthResult<&'static dyn OAuthFlow> {
         test_loopback::PROVIDER_ID => Ok(&test_loopback::TestLoopback),
         other => Err(OAuthError::UnknownProvider(other.to_string())),
     }
+}
+
+/// Whether `lookup` has a provider registered under `provider_id`, so a
+/// config may name it in an `oauth://` reference.
+pub fn is_known_provider(provider_id: &str) -> bool {
+    lookup(provider_id).is_ok()
 }
 
 /// All known provider ids. Used by the in-crate consistency test below
@@ -167,7 +173,23 @@ pub mod testing {
     use super::codex::{Codex, decode_token_response_traced};
     use super::xai::{Xai, decode_token_response_traced as xai_decode_token_response_traced};
     use crate::oauth::OAuthResult;
-    use crate::oauth::types::TokenRecord;
+    use crate::oauth::types::{AccountInfo, SecretToken, TokenRecord};
+
+    /// A stored login of which a refresh spends `refresh_token`. Its access
+    /// token has no claims.
+    fn login_spending(refresh_token: &str) -> TokenRecord {
+        TokenRecord {
+            access_token: SecretToken::new("synthetic-access"),
+            refresh_token: SecretToken::new(refresh_token),
+            token_type: "Bearer".into(),
+            expires_at_unix: 0,
+            scopes: Vec::new(),
+            account: AccountInfo::default(),
+            obtained_at_unix: 0,
+            session_id: None,
+            cloud_project_id: None,
+        }
+    }
 
     /// Drive the codex provider's refresh-token leg. Wraps the
     /// `OAuthFlow::refresh_token` call so the integration test can
@@ -176,7 +198,9 @@ pub mod testing {
         http: &reqwest::Client,
         refresh_token: &str,
     ) -> OAuthResult<TokenRecord> {
-        Codex.refresh_token(http, refresh_token).await
+        Codex
+            .refresh_token(http, &login_spending(refresh_token))
+            .await
     }
 
     /// Drive the response-side of a refresh-token call through the
@@ -199,7 +223,8 @@ pub mod testing {
         http: &reqwest::Client,
         refresh_token: &str,
     ) -> OAuthResult<TokenRecord> {
-        Xai.refresh_token(http, refresh_token).await
+        Xai.refresh_token(http, &login_spending(refresh_token))
+            .await
     }
 
     /// Drive the response-side of an xai refresh-token call through the
@@ -467,29 +492,19 @@ pub(super) async fn decode_token_response<R>(
     map_to_record(parsed, prior_refresh)
 }
 
-/// Decode the payload segment of a JWT (`header.payload.signature`, all
-/// three non-empty, payload base64url without padding) into `T`.
-///
-/// Decode only: the signature is NOT verified and no claim is validated.
-/// Callers must treat the result as untrusted hints (refresh timing,
-/// display-only identity), never as an authorization decision.
-/// `token_label` names the token in the not-a-JWT error.
+/// [`decode_payload`] parsed into `T`: untrusted hints (refresh timing,
+/// display-only identity), never an authorization decision. `token_label` names
+/// the token in the error for one that cannot be decoded.
 pub(super) fn decode_jwt_payload<T: DeserializeOwned>(
     jwt: &str,
     token_label: &str,
 ) -> OAuthResult<T> {
-    let mut parts = jwt.split('.');
-    let payload_b64 = match (parts.next(), parts.next(), parts.next()) {
-        (Some(h), Some(p), Some(s)) if !h.is_empty() && !p.is_empty() && !s.is_empty() => p,
-        _ => {
-            return Err(OAuthError::TokenEndpoint(format!(
-                "{token_label} is not a JWT"
-            )));
-        }
-    };
-    let bytes = URL_SAFE_NO_PAD
-        .decode(payload_b64)
-        .map_err(|e| OAuthError::TokenEndpoint(format!("JWT payload base64 decode: {e}")))?;
+    let bytes = decode_payload(jwt).map_err(|e| {
+        OAuthError::TokenEndpoint(match e {
+            JwtPayloadError::NotAJwt => format!("{token_label} is not a JWT"),
+            JwtPayloadError::Base64(_) => format!("{token_label} payload is not base64url"),
+        })
+    })?;
     serde_json::from_slice(&bytes).map_err(|e| {
         OAuthError::TokenEndpoint(format!(
             "JWT payload JSON parse: {}",
@@ -504,6 +519,9 @@ mod token_transport_tests;
 
 #[cfg(test)]
 mod tests {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
     use super::*;
 
     const PRODUCTION_ENDPOINTS: [(&str, &TokenEndpoint); 4] = [
@@ -634,7 +652,8 @@ mod tests {
                 )
                 .await,
             );
-            let refresh = network_message(flow.refresh_token(&http, "refresh-a").await);
+            let spent = crate::oauth::store::scripted::token_record("access-a", 0);
+            let refresh = network_message(flow.refresh_token(&http, &spent).await);
 
             assert!(
                 exchange.starts_with("token endpoint POST: "),
@@ -665,24 +684,15 @@ mod tests {
     }
 
     #[test]
-    fn jwt_payload_decode_keeps_base64_and_json_messages() {
-        let not_json = URL_SAFE_NO_PAD.encode(b"not json");
-        let rows = [
-            (
-                "base64",
-                "h.!!!.s".to_string(),
-                "JWT payload base64 decode: ",
-            ),
-            (
-                "json",
-                format!("h.{not_json}.s"),
-                "JWT payload JSON parse: ",
-            ),
-        ];
-        for (row, jwt, prefix) in rows {
-            match decode_jwt_payload::<serde_json::Value>(&jwt, "id_token") {
-                Err(OAuthError::TokenEndpoint(m)) => assert!(m.starts_with(prefix), "{row}: {m}"),
-                other => panic!("{row}: expected TokenEndpoint, got {other:?}"),
+    fn jwt_payload_decode_names_the_token_label_when_not_base64url() {
+        for label in ["access_token", "id_token"] {
+            for jwt in ["h.ab!d.s", "h.abcde.s", "h.YWI=.s"] {
+                match decode_jwt_payload::<serde_json::Value>(jwt, label) {
+                    Err(OAuthError::TokenEndpoint(m)) => {
+                        assert_eq!(m, format!("{label} payload is not base64url"), "{jwt}");
+                    }
+                    other => panic!("{label}/{jwt}: expected TokenEndpoint, got {other:?}"),
+                }
             }
         }
     }
@@ -705,7 +715,10 @@ mod tests {
 
         let msg = err.to_string();
         assert!(!msg.contains(&marker), "value leaked: {msg}");
-        assert!(msg.contains("data error at line 1 column"), "{msg}");
+        assert!(
+            msg.contains("JWT payload JSON parse: data error at line 1 column"),
+            "{msg}"
+        );
     }
 
     #[test]
@@ -775,6 +788,23 @@ mod tests {
         // Every id in `known_provider_ids()` must resolve via `lookup`.
         for id in known_provider_ids() {
             assert!(lookup(id).is_ok(), "lookup missing entry for {id}");
+        }
+    }
+
+    #[test]
+    fn only_a_registered_id_written_exactly_is_a_known_provider() {
+        for id in known_provider_ids() {
+            assert!(is_known_provider(id), "{id}");
+        }
+        for (row, id) in [
+            ("empty", ""),
+            ("not registered", "made-up"),
+            ("other case", "Anthropic"),
+            ("trailing space", "anthropic "),
+            ("with a label", "anthropic#a"),
+            ("a known id and more", "anthropic-a"),
+        ] {
+            assert!(!is_known_provider(id), "{row}");
         }
     }
 

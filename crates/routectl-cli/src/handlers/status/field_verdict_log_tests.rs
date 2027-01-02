@@ -155,6 +155,10 @@ fn every_counter_field_carries_the_value_of_the_counter_it_is_named_for() {
             seeded.disproved_requests,
         ),
         ("rc_field_preflight_actions_total", seeded.preflight_actions),
+        (
+            "rc_field_preflight_lossy_drops_total",
+            seeded.preflight_lossy_drops,
+        ),
         ("rc_parser_unlocalized_total", seeded.parser_unlocalized),
         ("rc_field_named_no_row_total", seeded.field_named_no_row),
         (
@@ -187,6 +191,7 @@ fn every_counter_field_carries_the_value_of_the_counter_it_is_named_for() {
         seeded.outstanding_unconfirmed,
         seeded.disproved_requests,
         seeded.preflight_actions,
+        seeded.preflight_lossy_drops,
         seeded.parser_unlocalized,
         seeded.field_named_no_row,
         seeded.chain_steps_committed,
@@ -279,6 +284,7 @@ fn every_count_is_reported_even_at_zero() {
         "rc_field_outstanding_unconfirmed_total",
         "rc_field_disproved_requests_total",
         "rc_field_preflight_actions_total",
+        "rc_field_preflight_lossy_drops_total",
         "rc_parser_unlocalized_total",
         "rc_field_named_no_row_total",
         "rc_field_chain_steps_committed_total",
@@ -723,6 +729,7 @@ fn every_count_renders_as_a_bare_integer() {
         "rc_field_repair_lossy_lanes_total",
         "rc_field_repair_lossy_lanes_omitted",
         "rc_field_preflight_actions_total",
+        "rc_field_preflight_lossy_drops_total",
         "rc_parser_unlocalized_total",
         "rc_field_named_no_row_total",
         "rc_field_chain_steps_committed_total",
@@ -1260,6 +1267,11 @@ fn a_change_to_any_reported_input_emits_a_line() {
             name: "preflight actions",
             setup: no_setup,
             change: |i| i.snapshot.counters.preflight_actions += 1,
+        },
+        FingerprintRow {
+            name: "preflight lossy drops",
+            setup: no_setup,
+            change: |i| i.snapshot.counters.preflight_lossy_drops += 1,
         },
         FingerprintRow {
             name: "parser unlocalized",

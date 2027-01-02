@@ -2,7 +2,8 @@
 //! probe` and `doctor`, driven against the REAL binary. The owning command
 //! modules unit-test each classification branch; this binary pins the seams
 //! of the whole composition: that a real process invocation over a config
-//! mixing every credential shape mutates nothing on disk, exits per the
+//! mixing every credential shape leaves its config folder as it was (the
+//! usage DB's `-wal` and `-shm` files aside), exits per the
 //! PASS/WARN=0 / FAIL=nonzero contract deterministically, and emits valid
 //! `--json` carrying a `schema_version`.
 //!
@@ -23,6 +24,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use routectl_router::CURRENT_CONFIG_VERSION as CURRENT;
+use routectl_usage::test_support::start_writer;
 
 mod common;
 
@@ -157,6 +159,17 @@ fn routectl_dir(xdg: &Path) -> PathBuf {
 /// prompt) never sends, so `recv_timeout` fails the test instead of stalling
 /// the suite. This is the no-hang budget -- enforced without a fixed sleep.
 fn run_bounded(xdg: &Path, config: &Path, args: &[&str]) -> CmdResult {
+    run_bounded_logging(xdg, config, args, None)
+}
+
+/// [`run_bounded`] with `ROUTECTL_LOG` set to `directive`, when one is given.
+fn run_bounded_logging(
+    xdg: &Path,
+    config: &Path,
+    args: &[&str],
+    directive: Option<&str>,
+) -> CmdResult {
+    let directive = directive.map(str::to_owned);
     let xdg = xdg.to_path_buf();
     let config = config.to_path_buf();
     let args: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
@@ -170,14 +183,18 @@ fn run_bounded(xdg: &Path, config: &Path, args: &[&str]) -> CmdResult {
         }
         // Scope the child's config root and clear the two ambient variables
         // that could otherwise steer resolution away from the tempdir.
-        // ROUTECTL_LOG is deliberately left unset: the binary routes tracing
-        // to stderr, so default-level logs never contaminate `--json` stdout.
+        // ROUTECTL_LOG stays unset unless the case names a directive: the
+        // binary routes tracing to stderr, so default-level logs never
+        // contaminate `--json` stdout.
         cmd.env("XDG_CONFIG_HOME", &xdg)
             .env_remove("ROUTECTL_CONFIG")
             .env_remove("ANTHROPIC_API_KEY")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if let Some(directive) = directive {
+            cmd.env("ROUTECTL_LOG", directive);
+        }
         let _ = tx.send(cmd.output());
     });
 
@@ -249,7 +266,7 @@ fn seed_overlay(xdg: &Path) -> PathBuf {
 }
 
 /// Seed a real, current-schema usage DB at the default path. Doctor opens it
-/// read-only (the would-trim panel); the byte-identical assertion over the
+/// read-only (the capability replay); the byte-identical assertion over the
 /// main DB file then proves the open never wrote to it.
 fn seed_usage_db(xdg: &Path) -> PathBuf {
     let dir = routectl_dir(xdg);
@@ -262,10 +279,12 @@ fn seed_usage_db(xdg: &Path) -> PathBuf {
     path
 }
 
-/// Seed the usage ledger with a matched boot tombstone plus three
-/// post-boundary capability events across two lanes: a verified live
-/// positive, a probe negative, and a live negative the config override
-/// overrules. Stamped at the current instant and the frozen catalog version /
+/// Seed the usage ledger with a matched boot tombstone plus post-boundary
+/// capability events across two lanes: a verified live positive, a probe
+/// negative, and a live negative the config override overrules on one; a
+/// single live suspicion and a corroborated pair of them on the other; and a
+/// learned output ceiling on each, 8192 (usable) and 1000 (below the routing
+/// floor). Stamped at the current instant and the frozen catalog version /
 /// overlay revision 0, so the doctor's read-only replay resolves the boundary
 /// and admits every row. Mirrors the persistence lifecycle suite's seeding.
 fn seed_capability_ledger(xdg: &Path) -> PathBuf {
@@ -283,6 +302,11 @@ fn seed_capability_ledger(xdg: &Path) -> PathBuf {
     .expect("epoch ms fits i64");
 
     let event = |lane: &str, cap: &str, verdict: &str, phase: &str, source: &str, evidence| {
+        let tier = if verdict == "suspect" {
+            "inferred"
+        } else {
+            "self-identifying"
+        };
         routectl_usage::CapabilityEvent {
             ts,
             lane_key: lane.to_string(),
@@ -290,7 +314,7 @@ fn seed_capability_ledger(xdg: &Path) -> PathBuf {
             verdict: verdict.to_string(),
             phase: phase.to_string(),
             source: source.to_string(),
-            tier: "self-identifying".to_string(),
+            tier: tier.to_string(),
             evidence_class: evidence,
             upstream_token: None,
             catalog_version: cat,
@@ -328,8 +352,119 @@ fn seed_capability_ledger(xdg: &Path) -> PathBuf {
         "live",
         None,
     ));
+    let suspect = |cap: &str, evidence: &str| {
+        event(
+            "local#m-b",
+            cap,
+            "suspect",
+            "f3",
+            "live",
+            Some(evidence.to_string()),
+        )
+    };
+    insert(&suspect("structured_output", "schema_mismatch"));
+    insert(&suspect("web_search", "search_absent_forced"));
+    insert(&suspect("web_search", "search_absent_forced"));
+    let ceiling = |lane: &str, tokens: u32| routectl_usage::CapabilityEvent {
+        upstream_token: Some(format!("ceiling:{tokens}")),
+        ..event(lane, &ceiling_key(), "broken", "f1", "live", None)
+    };
+    insert(&ceiling("local#m-a", 8_192));
+    insert(&ceiling("local#m-b", 1_000));
     drop(db);
     path
+}
+
+/// Seed the usage ledger with a matched boot tombstone and one inferred live
+/// F3 suspicion of `capability` on `lane` (a provider entry of
+/// `provider_kind`), stamped like [`seed_capability_ledger`]'s rows.
+fn seed_suspicion_ledger(xdg: &Path, lane: &str, capability: &str, provider_kind: &str) {
+    let dir = routectl_dir(xdg);
+    std::fs::create_dir_all(&dir).expect("create routectl config dir");
+    let db = routectl_usage::open(dir.join("usage.db")).expect("create + migrate usage db");
+    let cat = i64::from(routectl_router::FROZEN_CATALOG_VERSION);
+    let ts = i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .expect("epoch ms fits i64");
+    let suspicion = routectl_usage::CapabilityEvent {
+        ts,
+        lane_key: lane.to_string(),
+        capability: capability.to_string(),
+        verdict: "suspect".to_string(),
+        phase: "f3".to_string(),
+        source: "live".to_string(),
+        tier: "inferred".to_string(),
+        evidence_class: Some("search_absent_forced".to_string()),
+        upstream_token: None,
+        catalog_version: cat,
+        overlay_revision: 0,
+        provider_kind: Some(provider_kind.to_string()),
+        vocab_version: Some(routectl_router::CURRENT_VOCAB_VERSION),
+    };
+    for event in [
+        routectl_usage::CapabilityEvent::tombstone(ts, cat, 0),
+        suspicion,
+    ] {
+        routectl_usage::insert_capability_event(db.conn(), &event)
+            .expect("insert capability event");
+    }
+}
+
+/// Append one explicit live learned output ceiling of `tokens` on `lane` to
+/// a ledger [`seed_suspicion_ledger`] already opened with its tombstone.
+fn seed_ceiling_row(xdg: &Path, lane: &str, tokens: u32) {
+    let db = routectl_usage::open(routectl_dir(xdg).join("usage.db")).expect("open usage db");
+    let ts = i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .expect("epoch ms fits i64");
+    let ceiling = routectl_usage::CapabilityEvent {
+        ts,
+        lane_key: lane.to_string(),
+        capability: ceiling_key(),
+        verdict: "broken".to_string(),
+        phase: "f1".to_string(),
+        source: "live".to_string(),
+        tier: "self-identifying".to_string(),
+        evidence_class: None,
+        upstream_token: Some(format!("ceiling:{tokens}")),
+        catalog_version: i64::from(routectl_router::FROZEN_CATALOG_VERSION),
+        overlay_revision: 0,
+        provider_kind: Some("openai-compat".to_string()),
+        vocab_version: Some(routectl_router::CURRENT_VOCAB_VERSION),
+    };
+    routectl_usage::insert_capability_event(db.conn(), &ceiling).expect("insert capability event");
+}
+
+/// The `doctor --json` matrix cell for `(lane, capability)`.
+fn matrix_cell(report: &serde_json::Value, lane: &str, capability: &str) -> serde_json::Value {
+    let panel = &report["panels"]["capability_matrix"];
+    let column = panel["columns"]
+        .as_array()
+        .expect("columns array")
+        .iter()
+        .position(|c| c == capability)
+        .unwrap_or_else(|| panic!("column {capability} missing: {panel}"));
+    panel["lanes"]
+        .as_array()
+        .expect("lanes array")
+        .iter()
+        .find(|l| l["lane"] == lane)
+        .unwrap_or_else(|| panic!("lane {lane} missing: {panel}"))["cells"][column]
+        .clone()
+}
+
+/// The grounded `max_tokens` capability key, spelled in pieces so the field
+/// prefix literal keeps its single owner.
+fn ceiling_key() -> String {
+    format!("{}{}max_tokens", "fie", "ld:")
 }
 
 /// Full recursive byte snapshot of `dir`, EXCLUDING the WAL sidecars the
@@ -502,45 +637,54 @@ fn doctor_exit_is_zero_when_healthy_and_nonzero_with_an_unreachable_provider() {
 // --json is valid JSON carrying schema_version, for both commands.
 // ---------------------------------------------------------------------
 
+/// The unreachable provider forces a real provider build (the probe constructs
+/// it to attempt the connection), whose instrument span closes at INFO. That
+/// close line reaches stderr only under a debug directive, not in the default
+/// log nor in the one an unusable `ROUTECTL_LOG` falls back to, and never
+/// reaches `--json` stdout.
 #[test]
-fn json_stdout_stays_clean_while_a_provider_is_built_without_a_log_override() {
+fn json_stdout_stays_clean_and_build_close_lines_need_a_debug_directive() {
     let xdg = tempfile::tempdir().unwrap();
     seed_credentials(xdg.path(), OAUTH_PROVIDER);
     seed_overlay(xdg.path());
     seed_usage_db(xdg.path());
-    // The unreachable provider forces a real provider build (the probe
-    // constructs it to attempt the connection), whose instrument span closes
-    // at the default INFO level -- the exact tracing that used to interleave
-    // with `--json` stdout. `run_bounded` sets no ROUTECTL_LOG, so this pins
-    // the default-level contract, not a suppressed one.
     let config = write_config(xdg.path(), &mixed_config());
 
     for args in [
         ["provider", "probe", "--json"].as_slice(),
         ["doctor", "--json"].as_slice(),
     ] {
-        let run = run_bounded(xdg.path(), &config, args);
-        // A single clean JSON document: serde_json rejects any interleaved log
-        // line as trailing/leading garbage, so a successful parse proves stdout
-        // carries nothing but the document.
-        let value = parse_json(&run);
-        assert!(
-            value.get("schema_version").is_some(),
-            "{args:?} stdout must be a single clean JSON document:\n{}",
-            run.context()
-        );
-        // Logging is moved off stdout, not disabled: the provider-build span
-        // still emits on stderr at the default level.
-        assert!(
-            run.stderr.contains("provider"),
-            "{args:?} must still emit provider-build tracing on stderr:\n{}",
-            run.context()
-        );
-        assert!(
-            !run.stdout.contains("time.busy"),
-            "{args:?} stdout must carry no span-close tracing:\n{}",
-            run.context()
-        );
+        for (directive, close_lines_expected) in [
+            (None, false),
+            (Some("routectl_router=not-a-level"), false),
+            (Some("debug,aws_config=warn"), true),
+        ] {
+            let run = run_bounded_logging(xdg.path(), &config, args, directive);
+            // A single clean JSON document: serde_json rejects any interleaved
+            // log line as trailing/leading garbage, so a successful parse
+            // proves stdout carries nothing but the document.
+            let value = parse_json(&run);
+            assert!(
+                value.get("schema_version").is_some(),
+                "{args:?} stdout must be a single clean JSON document:\n{}",
+                run.context()
+            );
+            let build_close_line = run
+                .stderr
+                .lines()
+                .any(|l| l.contains("build_provider") && l.contains("time.busy"));
+            assert_eq!(
+                build_close_line,
+                close_lines_expected,
+                "{args:?} under {directive:?}:\n{}",
+                run.context()
+            );
+            assert!(
+                !run.stdout.contains("time.busy"),
+                "{args:?} stdout must carry no span-close tracing:\n{}",
+                run.context()
+            );
+        }
     }
 }
 
@@ -597,34 +741,145 @@ fn doctor_json_is_valid_and_carries_schema_version() {
     );
 }
 
-/// `doctor --json` carries the cache-marker counts as `panels.cache_markers`
-/// under schema 32: an evaluated panel over the seeded, empty ledger.
+/// Both renders carry the capability matrix and no trim figure, over a ledger that still holds advisory trim values as
+/// over an empty, absent or unopenable one, and leave the ledger as it was.
 #[test]
-fn doctor_json_carries_the_cache_markers_panel_under_schema_32() {
+fn doctor_reports_no_trim_figure_whatever_the_ledger_holds() {
+    for ledger in ["old trim values", "empty", "absent", "unopenable"] {
+        // Arrange
+        let xdg = tempfile::tempdir().unwrap();
+        let config = write_config(xdg.path(), &healthy_config());
+        let db_path = routectl_dir(xdg.path()).join("usage.db");
+        match ledger {
+            "old trim values" => {
+                let db = routectl_usage::open(&db_path).expect("open ledger");
+                let rows = db
+                    .conn()
+                    .execute(
+                        "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
+                         requested_model, alias, stream, outcome, latency_ms, tool_count, \
+                         msg_count, attempt_count, fallback_count, would_trim_tokens, \
+                         would_trim_break_even_k, would_trim_k_floor) \
+                         VALUES (1, 1, 'r', 'openai', 'm', 'a', 0, 'ok', 0, 0, 0, 1, 0, \
+                         40000, 2.0, 3.0)",
+                        [],
+                    )
+                    .expect("seed trim row");
+                assert_eq!(rows, 1);
+            }
+            "empty" => {
+                seed_usage_db(xdg.path());
+            }
+            "unopenable" => std::fs::create_dir(&db_path).unwrap(),
+            _ => assert!(!db_path.exists()),
+        }
+        let before = snapshot(xdg.path());
+
+        // Act
+        let human = run_bounded(xdg.path(), &config, &["doctor"]);
+        let json = run_bounded(xdg.path(), &config, &["doctor", "--json"]);
+
+        // Assert
+        assert!(
+            human.stdout.contains("capability matrix:"),
+            "{ledger}: {}",
+            human.context()
+        );
+        assert!(
+            !human.stdout.contains("trim") && !human.stdout.contains("steady-state"),
+            "{ledger}: {}",
+            human.context()
+        );
+        let value = parse_json(&json);
+        let panels = value["panels"].as_object().expect("panels object");
+        assert_eq!(
+            panels.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["capability_matrix"],
+            "{ledger}"
+        );
+        assert!(
+            !json.stdout.contains("trim"),
+            "{ledger}: {}",
+            json.context()
+        );
+        assert_eq!(
+            snapshot(xdg.path()),
+            before,
+            "{ledger}: doctor wrote a file"
+        );
+        for run in [&human, &json] {
+            assert!(
+                !run.context().contains(&*db_path.to_string_lossy()),
+                "{ledger}: the ledger path is printed: {}",
+                run.context()
+            );
+        }
+    }
+}
+
+/// A lane whose caller cache markers drew no cache activity is no finding:
+/// neither render has a `cache` section or advises on `cache_capability`, and
+/// `--json` reads schema 35.
+#[test]
+fn doctor_says_nothing_about_marked_turns_without_cache_activity() {
+    // Arrange
     let xdg = tempfile::tempdir().unwrap();
     seed_credentials(xdg.path(), OAUTH_PROVIDER);
-    seed_overlay(xdg.path());
-    seed_usage_db(xdg.path());
-    let config = write_config(xdg.path(), &mixed_config());
+    let config = write_config(xdg.path(), &healthy_config());
+    {
+        let db = routectl_usage::open(seed_usage_db(xdg.path())).expect("open ledger");
+        let now_ms = i64::try_from(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+        )
+        .expect("the clock fits an i64");
+        for turn in 0..4_i64 {
+            db.conn()
+                .execute(
+                    "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
+                     requested_model, alias, model, provider, provider_kind, session_id, \
+                     stream, outcome, latency_ms, tool_count, msg_count, attempt_count, \
+                     fallback_count, input_tokens, cache_read, cache_write_tokens, \
+                     cache_front_decision, prefix_epoch_event, operation, probe) \
+                     VALUES (?1, ?1, 'turn-' || ?1, 'anthropic', 'm', 'a', 'm', 'anthropic', \
+                     'anthropic-api', 'sess-1', 0, 'ok', 0, 0, 0, 1, 0, 5000, 0, 0, ?2, 0, \
+                     'inference', 0)",
+                    rusqlite::params![
+                        now_ms - 3_600_000 + turn * 1_000,
+                        routectl_core::cache_decision::CALLER_SUPPLIED,
+                    ],
+                )
+                .expect("seed a marked turn");
+        }
+    }
 
-    let run = run_bounded(xdg.path(), &config, &["doctor", "--json"]);
-    let value = parse_json(&run);
+    // Act
+    let human = run_bounded(xdg.path(), &config, &["doctor"]);
+    let json = run_bounded(xdg.path(), &config, &["doctor", "--json"]);
 
-    assert_eq!(value["schema_version"], 32, "{}", run.context());
-    assert_eq!(
-        value["panels"]["cache_markers"],
-        serde_json::json!({
-            "state": "evaluated",
-            "window_hours": 6,
-            "lanes_evaluated": 0,
-            "ignoring": 0,
-            "clear": 0,
-            "insufficient": 0,
-            "truncated": false,
-        }),
-        "{}",
-        run.context()
+    // Assert
+    let value = parse_json(&json);
+    assert_eq!(value["schema_version"], 35, "{}", json.context());
+    let sections: std::collections::BTreeSet<&str> = value["findings"]
+        .as_array()
+        .expect("findings")
+        .iter()
+        .filter_map(|f| f["section"].as_str())
+        .collect();
+    assert!(
+        sections.contains("tuning"),
+        "positive control: {sections:?}"
     );
+    assert!(!sections.contains("cache"), "{}", json.context());
+    for run in [&human, &json] {
+        assert!(
+            !run.stdout.contains("no cache activity") && !run.stdout.contains("cache_capability"),
+            "{}",
+            run.context()
+        );
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -653,9 +908,14 @@ fn doctor_binary_renders_seeded_capability_matrix_and_leftover_files() {
         human.context()
     );
     for token in [
-        "verified[live]",
-        "broken[probe]",
-        "forced_supported[override]",
+        "verified[live]->allow",
+        "refused[probe]->route_away",
+        "forced_supported[override]->allow",
+        "suspected (1 observation)[live] routing unaffected",
+        "possibly ignored[live] routing unaffected",
+        "limit 8,192 tokens[live] may use fallback above 8,192 value=ceiling:8192",
+        "unusable limit[live] may use fallback when a limit is sent value=ceiling:1000",
+        "Output limit",
     ] {
         assert!(
             human.stdout.contains(token),
@@ -704,6 +964,59 @@ fn doctor_binary_renders_seeded_capability_matrix_and_leftover_files() {
     let verified = cell("local#m-a", "web_search");
     assert_eq!(verified["verdict"], serde_json::json!("verified"));
     assert_eq!(verified["source"], serde_json::json!("live"));
+    let tokens = |c: &serde_json::Value| {
+        serde_json::json!([c["verdict"], c["action"], c["layer"], c["evidence"]])
+    };
+    let states = [
+        ("verified", "local#m-a", "web_search"),
+        ("probe refusal", "local#m-a", "computer_use"),
+        ("override", "local#m-a", "prompt_caching"),
+        ("pending", "local#m-b", "structured_output"),
+        ("advisory", "local#m-b", "web_search"),
+    ]
+    .map(|(name, lane, cap)| (name, tokens(&cell(lane, cap))));
+    assert_eq!(
+        states,
+        [
+            (
+                "verified",
+                serde_json::json!(["verified", "allow", "learned", "verified"])
+            ),
+            (
+                "probe refusal",
+                serde_json::json!(["broken", "route_away", "learned", "authoritative"]),
+            ),
+            (
+                "override",
+                serde_json::json!(["forced_supported", "allow", "override", null]),
+            ),
+            (
+                "pending",
+                serde_json::json!(["broken", "none", "learned", "pending"])
+            ),
+            (
+                "advisory",
+                serde_json::json!(["broken", "none", "learned", "advisory"])
+            ),
+        ],
+        "{}",
+        json.context()
+    );
+    let ceilings =
+        [("local#m-a", 8_192, true), ("local#m-b", 1_000, false)].map(|(lane, tokens, usable)| {
+            let c = cell(lane, &ceiling_key());
+            assert_eq!(
+                serde_json::json!([c["ceiling"], c["ceiling_usable"], c["value"], c["action"]]),
+                serde_json::json!([tokens, usable, format!("ceiling:{tokens}"), "route_away"]),
+                "{lane}: {}",
+                json.context()
+            );
+            c["ceiling_usable"].clone()
+        });
+    assert_eq!(
+        ceilings,
+        [serde_json::json!(true), serde_json::json!(false)]
+    );
     let overridden = cell("local#m-a", "prompt_caching");
     assert_eq!(
         overridden["verdict"],
@@ -725,6 +1038,169 @@ fn doctor_binary_renders_seeded_capability_matrix_and_leftover_files() {
             .iter()
             .all(|f| f["section"] != serde_json::json!("freshness")),
         "doctor --json findings must carry no freshness section:\n{}",
+        json.context()
+    );
+}
+
+// ---------------------------------------------------------------------
+// A learned suspicion never reads as a refusal or as the cause of an action
+// in the real binary's grid, and a learned ceiling never reads as a refusal:
+// inside a cell whose nicknames disagree, and on a beta flag the shipped seed
+// withholds. The JSON tokens stay as they were.
+// ---------------------------------------------------------------------
+
+/// Two nicknames share one lane; only `second` force-supports `web_search`
+/// (over one live suspicion of it on the lane) and the output limit key the
+/// test appends (over a learned ceiling).
+const SHARED_LANE_CONFIG_BODY: &str = "\
+[providers.local]
+format = \"openai-chat\"
+base_url = \"http://127.0.0.1:1\"
+credential = \"__API_KEY_REF__\"
+auth = \"bearer\"
+
+[models.first]
+provider = \"local\"
+upstream = \"m-a\"
+
+[models.second]
+provider = \"local\"
+upstream = \"m-a\"
+
+[capability.overrides.\"local:second\"]
+force_supported = [\"web_search\", ";
+
+#[test]
+fn doctor_binary_words_each_nickname_inside_a_mixed_cell() {
+    // Arrange
+    let xdg = tempfile::tempdir().unwrap();
+    seed_suspicion_ledger(xdg.path(), "local#m-a", "web_search", "openai-compat");
+    seed_ceiling_row(xdg.path(), "local#m-a", 8_192);
+    let config = write_config(
+        xdg.path(),
+        &format!(
+            "version = {CURRENT}\n{SHARED_LANE_CONFIG_BODY}\"{}\"]\n",
+            ceiling_key()
+        ),
+    );
+
+    // Act
+    let human = run_bounded(xdg.path(), &config, &["doctor"]);
+    let json = run_bounded(xdg.path(), &config, &["doctor", "--json"]);
+
+    // Assert
+    assert!(
+        human.stdout.contains(
+            "mixed(first=none[suspected (1 observation) routing unaffected],\
+             second=allow[forced_supported])"
+        ) && !human.stdout.contains("[broken]"),
+        "the mixed cell words first's suspicion, never `broken`:\n{}",
+        human.context()
+    );
+    assert!(
+        human.stdout.contains(
+            "mixed(first=route_away[limit 8,192 tokens may use fallback above 8,192],\
+             second=allow[forced_supported]) value=ceiling:8192"
+        ) && !human.stdout.contains("[refused]"),
+        "the mixed cell words first's ceiling as its limit, never `refused`:\n{}",
+        human.context()
+    );
+    let cell = matrix_cell(&parse_json(&json), "local#m-a", "web_search");
+    assert_eq!(
+        serde_json::json!([
+            cell["verdict"],
+            cell["action"],
+            cell["evidence"],
+            cell["nickname_actions"],
+        ]),
+        serde_json::json!([
+            "mixed",
+            "mixed",
+            null,
+            [
+                {
+                    "nickname": "first", "verdict": "broken", "layer": "learned",
+                    "evidence": "pending", "overrode_layer": null, "action": "none",
+                },
+                {
+                    "nickname": "second", "verdict": "forced_supported", "layer": "override",
+                    "evidence": null, "overrode_layer": null, "action": "allow",
+                },
+            ],
+        ]),
+        "{}",
+        json.context()
+    );
+}
+
+/// One Bedrock Messages lane behind a Bedrock API key, so the probe resolves
+/// without any network.
+const BEDROCK_CONFIG_BODY: &str = "\
+[providers.bed]
+format = \"bedrock-invoke\"
+cloud = { name = \"aws\", region = \"us-east-1\" }
+credential = \"__API_KEY_REF__\"
+auth = \"bearer\"
+
+[models.claude]
+provider = \"bed\"
+upstream = \"anthropic.claude-test-v1:0\"
+";
+
+#[test]
+fn doctor_binary_names_the_seed_withhold_apart_from_a_suspicion() {
+    // Arrange
+    let seeded = routectl_router::shipped_beta_seed_scope()
+        .seeded_keys()
+        .into_iter()
+        .next()
+        .expect("the shipped seed withholds at least one flag");
+    let lane = "bed#anthropic.claude-test-v1:0";
+    let config_body = format!("version = {CURRENT}\n{BEDROCK_CONFIG_BODY}");
+    let suspected = tempfile::tempdir().unwrap();
+    seed_suspicion_ledger(suspected.path(), lane, &seeded, "bedrock");
+    let seed_only = tempfile::tempdir().unwrap();
+    seed_usage_db(seed_only.path());
+    let suspected_config = write_config(suspected.path(), &config_body);
+    let seed_only_config = write_config(seed_only.path(), &config_body);
+
+    // Act
+    let human = run_bounded(suspected.path(), &suspected_config, &["doctor"]);
+    let json = run_bounded(suspected.path(), &suspected_config, &["doctor", "--json"]);
+    let control = run_bounded(seed_only.path(), &seed_only_config, &["doctor"]);
+
+    // Assert
+    assert!(
+        human.stdout.contains(
+            "suspected (1 observation)[live] routing unaffected; \
+             withheld by default[seed]->withhold value=-"
+        ),
+        "the suspicion leaves routing alone and the seed's withhold is named apart:\n{}",
+        human.context()
+    );
+    assert!(
+        !human.stdout.contains("suspected (1 observation)[live]->"),
+        "the suspicion never carries the seed's action:\n{}",
+        human.context()
+    );
+    assert!(
+        control
+            .stdout
+            .contains("withheld by default[seed]->withhold")
+            && !control.stdout.contains("routing unaffected"),
+        "positive control: the seed alone reads as the default it is:\n{}",
+        control.context()
+    );
+    let cell = matrix_cell(&parse_json(&json), lane, &seeded);
+    assert_eq!(
+        serde_json::json!([
+            cell["verdict"],
+            cell["layer"],
+            cell["evidence"],
+            cell["action"]
+        ]),
+        serde_json::json!(["broken", "learned", "pending", "withhold"]),
+        "{}",
         json.context()
     );
 }
@@ -830,13 +1306,14 @@ fn doctor_version_finding_never_echoes_a_secret_from_a_parse_error() {
 
 // ---------------------------------------------------------------------
 // Credential-path hygiene: a credentials store that fails to open never
-// discloses its filesystem path in the doctor auth-section finding -- the
-// OAuthError Display embeds the FULL store path (via a `path` field or an
-// interpolated Io message), so the finding must render a class-only message.
+// discloses its filesystem path in a doctor finding -- the OAuthError Display
+// embeds the FULL store path (via a `path` field or an interpolated Io
+// message), so the finding must render a class-only message. The terminal
+// output names the file once, on a line of its own; `--json` never does.
 // ---------------------------------------------------------------------
 
 #[test]
-fn doctor_auth_finding_never_discloses_the_credentials_store_path() {
+fn doctor_names_the_credentials_store_path_on_its_own_terminal_line_alone() {
     let xdg = tempfile::tempdir().unwrap();
     // A syntactically broken credentials.json makes the store open fail. The
     // full store path lives under the scoped XDG dir; it must not surface.
@@ -855,9 +1332,15 @@ fn doctor_auth_finding_never_discloses_the_credentials_store_path() {
     let dir_path = dir.display().to_string();
 
     let human = run_bounded(xdg.path(), &config, &["doctor"]);
-    assert!(
-        !human.stdout.contains(&store_path) && !human.stdout.contains(&dir_path),
-        "the doctor human render leaked the credentials-store path:\n{}",
+    let naming: Vec<&str> = human
+        .stdout
+        .lines()
+        .filter(|line| line.contains(&dir_path))
+        .collect();
+    assert_eq!(
+        naming,
+        [format!("       file: {store_path}")],
+        "only the file line names the credentials-store path:\n{}",
         human.context()
     );
 
@@ -1007,5 +1490,46 @@ fn a_pool_member_without_its_own_login_fails_in_probe_and_doctor_alike() {
         Some("FAIL"),
         "doctor's probe section must fail home:\n{}",
         doctor.context()
+    );
+}
+
+/// With no daemon running, doctor replays the ledger itself: an entry the
+/// config now points elsewhere shows none of the facts of its old address.
+#[test]
+fn doctor_shows_no_learned_fact_of_an_entry_at_another_address() {
+    let replay = |run: &CmdResult| {
+        let panel = parse_json(run)["panels"]["capability_matrix"].clone();
+        let availability = panel["availability"]["state"].as_str().map(str::to_string);
+        (availability, panel["replay"]["replayed"].as_u64())
+    };
+    let xdg = tempfile::tempdir().unwrap();
+    let db = seed_capability_ledger(xdg.path());
+    let config = write_config(xdg.path(), &capability_config());
+    let entries: std::collections::BTreeMap<String, routectl_router::ProviderEntry> =
+        std::collections::BTreeMap::from([(
+            "local".to_string(),
+            routectl_router::ProviderEntry::openai_compat("http://127.0.0.1:1", "env://K"),
+        )]);
+    let (usage, writer) = start_writer(db, routectl_usage::CHANNEL_CAPACITY, 0);
+    usage.confirm_addresses(routectl_router::address_digests(&entries));
+    drop(usage);
+    routectl_usage::test_support::drain_writer(writer);
+
+    let same = run_bounded(xdg.path(), &config, &["doctor", "--json"]);
+    let moved_config = capability_config().replace("127.0.0.1:1", "127.0.0.1:2");
+    let config = write_config(xdg.path(), &moved_config);
+    let moved = run_bounded(xdg.path(), &config, &["doctor", "--json"]);
+
+    assert_eq!(
+        replay(&same),
+        (Some("available".to_string()), Some(8)),
+        "control: {}",
+        same.context()
+    );
+    assert_eq!(
+        replay(&moved),
+        (Some("empty".to_string()), Some(0)),
+        "{}",
+        moved.context()
     );
 }

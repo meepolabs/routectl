@@ -80,13 +80,13 @@ fn the_doctor_action_for_a_recheck_owned_negative_matches_runtime_across_the_bac
             "at the decay deadline",
             expires_at,
             NegativeState::Acting,
-            "route_away",
+            "adjust",
         ),
         (
             "just inside the backstop",
             expires_at + RECHECK_BACKSTOP.saturating_sub(Duration::from_secs(1)),
             NegativeState::Acting,
-            "route_away",
+            "adjust",
         ),
         (
             "at the backstop",

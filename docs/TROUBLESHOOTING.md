@@ -11,9 +11,11 @@ screen.
 1. **Keep the exact error text.** Copy the message your harness or `curl` showed. The first words tell you
    who refused the request:
    - `upstream error (HTTP <status>)` means the provider answered and refused. Status `0` is the exception:
-     no answer came back.
+     no HTTP failure status from the provider was recorded (see below).
    - `no eligible target for this request` means routectl refused before calling a provider.
    - `alias ... not configured` means routectl has no route for that model name.
+   - `model ... is configured but failed to load` means the model is in your config, but routectl could not
+     build its provider.
    - A connection error means routectl was not reached at all.
 2. **Run `routectl doctor`.** It checks the config, the credentials and whether each provider can be used.
 3. **Open the dashboard** at `http://127.0.0.1:8787/`.
@@ -46,7 +48,8 @@ summary: PASS 14  WARN 1  FAIL 0
   [Needs attention] unavailable (not_running): the current-conditions list needs the running daemon at http://127.0.0.1:8787/status/attention
   ```
 
-  What `[Needs attention]` shows does not change the exit status.
+  A `[Model access]` block appears below it when Codex has refused a model for one of your ChatGPT accounts, or
+  when that list cannot be read. What either block shows does not change the exit status.
 
 The lines you are most likely to act on:
 
@@ -65,10 +68,12 @@ The dashboard at `http://127.0.0.1:8787/` has six tabs: Now, Accounts, Traffic, 
 Now shows what needs attention. Traffic shows the requests of the chosen range in groups, by model, alias,
 provider or account, with the error rate of each group; it does not list single requests.
 
-routectl writes its log to the terminal, on standard error. Every request ends with one line that contains
-`request finished`, the outcome and the HTTP status. When a provider refused the request, `WARN` lines above
-it name the provider and the status it returned. A request that routectl itself refused has no such lines;
-its reason is in the reply.
+routectl writes its log to the terminal, on standard error. A request that routectl could read ends with one
+line that contains `request finished`, the outcome and the HTTP status. One that it refused before that, for
+example because the body is not valid JSON, has a line with `request refused` and the status instead. When a
+provider refused the request, `WARN` lines above `request finished` name the provider and the status it
+returned. A rate limit (status 429) that another entry or account made up for is an `INFO` line that contains
+`fallback to next`, not a `WARN`. When routectl itself refused the request, the reason is in the reply.
 
 For more detail, raise the log level for one run:
 
@@ -115,13 +120,28 @@ The provider answered that something in the request is not valid for that model.
 names what. If the same request works when sent to the provider directly, this is worth
 [reporting](#report-a-problem).
 
-**The provider could not be reached.**
+**No upstream HTTP status.**
 
 ```
 upstream error (HTTP 0)
 ```
 
-Status 0 means no answer came back at all: the network is down, or the provider's address is wrong.
+When the request fails before a response has started, the client receives HTTP 502 with this message;
+when the provider sent an error message of its own, it follows a colon. Status 0 is routectl's internal status for a failed attempt with no upstream HTTP failure
+status recorded. The failure class tells the causes apart. The common ones are:
+
+- `network-error`: usually the connection failed. The network is down, or the provider's address is wrong.
+- `timeout`: routectl's own deadline ran out first (`request_timeout_ms`, or `stream_first_byte_timeout_ms`
+  for a stream). The provider may be overloaded, or the deadline too short for the request.
+- `refused-reply`: the provider answered, and routectl could not accept the reply. The log says what was wrong
+  with it: see [Why a reply was refused](LOGGING.md#why-a-reply-was-refused).
+
+`network-error` does not always mean the connection failed: an OpenAI Responses provider that answers HTTP 200
+and then reports the response `failed` or `cancelled` is also recorded at status 0 and classifies `network-error`.
+
+The class is `effective_class` in the logs (`timeout`, `network_error`, ...) and `resolved_class` in the
+usage ledger. The `/status/usage` error breakdown (`errors_by_class`) counts inference requests only; a
+token-count failure is in the ledger and the logs but not in that breakdown.
 
 ## routectl refused the request
 
@@ -144,12 +164,23 @@ Fix the cause, then wait for the time in the message.
 **No usable credential.**
 
 ```
-auth error: server-side credential resolution failed (reason: credential-invalid)
+auth error: server-side credential resolution failed; run `routectl doctor` to see why
 ```
 
 The status is 503. routectl could not get a working credential for the provider, for example because a
-subscription login has expired. Run `routectl doctor`, then sign in again with `routectl login <provider>`
-if it says so.
+subscription login has expired. The message ends with the words about `routectl doctor` when a stored login is
+the cause: run it, then sign in again with `routectl login <provider>` if it says so. Without those words the
+cause is another credential, such as an environment variable, a key file or AWS signing. A login that fails
+after the reply has started to stream reads `upstream stream error` with the same ending.
+
+```
+no eligible target for this request (reason: credential_unusable); run `routectl doctor` to see why
+```
+
+The status is 503. routectl already knows that no login for this model can be used, for example because it is not
+stored, was refused, or `credentials.json` cannot be read, so it called no provider. `routectl doctor` names the
+login and what to do under `[Needs attention]`. Restoring an older `credentials.json` can cost a new sign-in,
+because a provider may accept each refresh token only once.
 
 **No route for the model name.**
 
@@ -165,6 +196,17 @@ routectl config set aliases.default <model-name>
 ```
 
 `curl http://127.0.0.1:8787/v1/models` lists the model names routectl knows.
+
+**The model is configured but failed to load.**
+
+```
+model `gpt-5` is configured but failed to load; run `routectl doctor` to see why
+```
+
+The status is 404. The model is in your config, but routectl could not build its provider, for example because
+its login is not stored or the variable that holds its key is not set. Run `routectl doctor` for the reason. The
+dashboard lists the model under "Needs attention" too. With a `default` alias you do not see this message: the
+request goes to the default model instead, and "Needs attention" is where the failed model shows.
 
 **A 404 with an empty body.** The harness called an address routectl does not serve, usually `/v1` in the
 wrong place. See [Connect a harness](CONNECT-A-HARNESS.md).
@@ -281,6 +323,36 @@ the steps, and the report `routectl doctor` prints. Read the report before you p
 secret values, but it shows the names you gave your providers, pools and accounts and the model ids you
 configured, and it can show a file path. A Bedrock profile ARN used as a model id can contain your AWS
 account id. Do not paste your config file or unreviewed logs.
+
+### Report a problem routectl listed itself
+
+The Doctor tab of the dashboard lists, under "Problems since routectl started", the requests that failed
+because of routectl itself, the replies it could not read or pass on, and changes to a request or a reply that
+it cannot explain. "Known limits" below it holds what a provider's format has no place for, which routectl
+therefore leaves out. The lists are kept in memory and start again when routectl does. A provider's outages,
+rate limits and refused logins are not in them. While there are such problems, a line near the top of the tab
+says how many, and its link goes to the list.
+
+1. Choose **Report** beside a row. A window names the problem at its top and shows the text of the report
+   below. Nothing has been sent yet.
+2. Read the text. It holds the routectl version, your harness and its version when known, your operating
+   system, the kind of problem, the formats, the count and the times, and the model id when routectl's price
+   table lists it. For a change it also names the fields that differed. **Include reproduction details** adds
+   an outline of a request that showed the problem: its settings, its tools, and the shape and size of its
+   messages. The outline holds no text of your messages. The report can contain names of settings or fields
+   that your client or provider made up. To leave the outline out, clear the option.
+3. Choose **Continue to GitHub**. This opens the bug form in a new tab with those fields filled in. **Opening
+   it already sends the text to GitHub**, before you submit anything. The issue is public once you submit it.
+4. Fill in the rest, which the window lists under "Still to fill in on GitHub": the setup, what you expected,
+   and the `routectl doctor` report, which you read first as described above. Tick the box under "Before you
+   submit", then submit the form.
+
+When the outline is too long for a link, the report leaves it out, and the window says so under the option,
+with a **Copy** button. Copy it before you continue, then paste it into "Steps to reproduce" on the form.
+
+routectl never sends a report by itself.
+
+### Security problems
 
 A security problem does not go in a public issue. Report it by email as described in
 [SECURITY.md](../SECURITY.md).

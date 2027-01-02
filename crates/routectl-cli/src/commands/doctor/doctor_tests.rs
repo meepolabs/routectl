@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use routectl_auth::{OAuthError, OAuthStore};
 use routectl_providers::anthropic_api::AuthKind;
@@ -12,9 +12,9 @@ use crate::commands::parse_error_redaction::redact_config_load_error;
 use routectl_router::prices::shipped_table;
 
 use super::gather::{
-    derive_knob_rows, derive_pricing_rows, gather_capability_matrix, gather_context,
-    gather_context_no_network, gather_orphan_seats, gather_orphan_secrets, gather_secret_checks,
-    sanitize_store_open_error,
+    StoreOpenError, derive_knob_rows, derive_pricing_rows, gather_capability_matrix,
+    gather_context, gather_context_no_network, gather_orphan_seats, gather_orphan_secrets,
+    gather_secret_checks,
 };
 use super::matrix::build_capability_matrix_panel;
 use super::sections::{
@@ -50,18 +50,6 @@ fn token_record_with_refresh(expires_at: u64, refresh: &str) -> TokenRecord {
     serde_json::from_value(json).expect("valid TokenRecord json")
 }
 
-/// A cache report that evaluated a ledger holding no lanes.
-pub(super) fn empty_cache_report() -> crate::cache_ignore::CacheIgnoreReport {
-    crate::cache_ignore::CacheIgnoreReport {
-        window: crate::cache_ignore::CacheIgnoreWindow::ending_at(0),
-        status: crate::cache_ignore::CacheIgnoreStatus::Evaluated,
-        lanes: Vec::new(),
-        evaluated: Vec::new(),
-        not_evaluated: Vec::new(),
-        truncated: false,
-    }
-}
-
 pub(super) fn ctx(
     config: Config,
     raw_config: Option<&str>,
@@ -91,8 +79,6 @@ pub(super) fn ctx(
         orphan_secrets: Vec::new(),
         orphan_seats: Vec::new(),
         probe_results: Vec::new(),
-        would_trim: None,
-        cache_ignore: empty_cache_report(),
         now_unix: 1_000,
         binary_version: "test",
         capability,
@@ -195,6 +181,59 @@ fn referenced_unresolved_provider_warns_with_login_remediation() {
         "expected login remediation, got {:?}",
         f.remediation
     );
+}
+
+#[test]
+fn a_missing_login_used_only_through_a_pool_warns_with_login_remediation() {
+    let config: Config = toml::from_str(
+        r#"
+version = 2
+
+[providers.seat-a]
+format = "anthropic-messages"
+base_url = "https://api.anthropic.com"
+credential = "oauth://anthropic#a"
+auth = "bearer"
+
+[providers.seat-b]
+format = "anthropic-messages"
+base_url = "https://api.anthropic.com"
+credential = "oauth://anthropic#b"
+auth = "bearer"
+
+[pools.seats]
+members = ["seat-a", "seat-b"]
+
+[models.pooled]
+provider = "seats"
+upstream = "claude-sonnet-4-5"
+
+[aliases]
+fast = "pooled"
+"#,
+    )
+    .unwrap();
+    let context = ctx(
+        config,
+        Some(&current_version_stamp()),
+        vec![
+            ("anthropic", LocalProbe::Missing),
+            ("xai", LocalProbe::Missing),
+        ],
+        Vec::new(),
+    );
+
+    let report = build_report(&context);
+
+    let pooled = find(&report.findings, "inventory", "anthropic");
+    assert_eq!(pooled.status, Status::Warn);
+    assert_eq!(
+        pooled.remediation.as_deref(),
+        Some("run `routectl login anthropic` to activate this provider")
+    );
+    let unused = find(&report.findings, "inventory", "xai");
+    assert_eq!(unused.status, Status::Pass);
+    assert!(unused.remediation.is_none());
 }
 
 #[test]
@@ -334,8 +373,13 @@ fn corrupted_store_reports_error_not_no_seats() {
         Vec::new(),
         Vec::new(),
     );
-    context.auth_store_error =
-        Some("oauth credentials file at /x/credentials.json is corrupted: bad json".to_string());
+    context.auth_store_error = Some(StoreOpenError::of(
+        &OAuthError::CorruptedFile {
+            path: "/x/credentials.json".into(),
+            detail: "bad json".into(),
+        },
+        None,
+    ));
     let findings = section_auth(&context);
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].status, Status::Fail);
@@ -708,14 +752,22 @@ fn capability_section_emits_no_finding_for_a_loaded_config() {
     assert!(findings.is_empty(), "{findings:?}");
 }
 
+const LEARNING_OFF_DETAIL: &str = "Learning is off. Stored entries are not used or updated. \
+     Eligible requests can still be repaired after rejection, within the per-request limit.";
+
+const LEARNING_OFF_REMEDIATION: &str =
+    "set `[capability] enabled = true` to learn and apply capability verdicts again";
+
 /// A loaded config with capability learning switched off yields exactly one
-/// Warn saying nothing is learned or applied; the default (enabled) config
-/// yields none. Neither moves the exit code.
+/// Warn with the exact learning-off sentence and remediation; an enabled
+/// config yields none. Neither moves the exit code. The sentence promises no
+/// repair and no single retry.
 ///
-/// Mutation check: drop the disabled arm of `section_capability` -> the
-/// `disabled` row goes red.
+/// Mutation checks: drop the disabled arm of `section_capability` -> the
+/// `disabled` row goes red; restore any other detail text in
+/// `capability_learning_off` -> red.
 #[test]
-fn capability_disabled_yields_one_warn_saying_nothing_is_learned_or_applied() {
+fn capability_disabled_yields_one_warn_with_the_learning_off_sentence() {
     let rows: [(&str, Option<bool>, usize); 3] = [
         ("disabled", Some(false), 1),
         ("explicitly enabled", Some(true), 0),
@@ -743,15 +795,15 @@ fn capability_disabled_yields_one_warn_saying_nothing_is_learned_or_applied() {
             assert_eq!(finding.section, "capability", "{name}");
             assert_eq!(finding.name, "learning", "{name}");
             assert_eq!(finding.status, Status::Warn, "{name}");
-            assert!(
-                finding.detail.contains("nothing is learned")
-                    && finding
-                        .detail
-                        .contains("no learned verdict or limit is applied"),
-                "{name}: {}",
-                finding.detail
+            assert_eq!(finding.detail, LEARNING_OFF_DETAIL, "{name}");
+            for promise in ["once", "will be repaired"] {
+                assert!(!finding.detail.contains(promise), "{name}: {promise}");
+            }
+            assert_eq!(
+                finding.remediation.as_deref(),
+                Some(LEARNING_OFF_REMEDIATION),
+                "{name}"
             );
-            assert!(finding.remediation.is_some(), "{name}");
         }
         assert_eq!(overall_exit(&findings), 0, "{name}");
     }
@@ -771,60 +823,63 @@ fn a_report_with_capability_learning_off_exits_zero() {
 
     let report = build_report(&context);
 
-    assert!(
-        report
-            .findings
-            .iter()
-            .any(|f| f.section == "capability" && f.name == "learning" && f.status == Status::Warn),
-        "{:?}",
-        report.findings
-    );
+    let learning: Vec<&Finding> = report
+        .findings
+        .iter()
+        .filter(|f| f.section == "capability" && f.name == "learning")
+        .collect();
+    assert_eq!(learning.len(), 1, "{:?}", report.findings);
+    assert_eq!(learning[0].status, Status::Warn);
+    assert_eq!(learning[0].detail, LEARNING_OFF_DETAIL);
     assert_eq!(overall_exit(&report.findings), 0);
 }
 
 /// The doctor `config` remediation for an `oauth://` ref naming a provider
-/// this build cannot log in to is the same sentence the served seat fix
-/// gives for that entry and provider.
-///
-/// Mutation check: restore the fixed "correct the provider id" text in the
-/// `UnknownOauthProvider` arm of `secret_finding` -> red here.
+/// this build cannot log in to is the same sentence the served seat fix gives
+/// for that entry: it names the setting that holds the ref, never its text.
 #[test]
 fn unknown_oauth_provider_remediation_matches_the_served_seat_fix() {
-    // Arrange
-    let cfg: Config = toml::from_str(
-        "version = 3\n\
-         [providers.gamma]\n\
-         format = \"anthropic-messages\"\n\
-         base_url = \"https://api.anthropic.com\"\n\
-         credential = \"oauth://made-up\"\n\
-         auth = \"x-api-key\"\n",
-    )
-    .expect("unknown-provider fixture parses");
-    let checks = gather_secret_checks(&cfg, Some(&[]), 1_000);
+    let rows = [
+        ("credential", "credential = \"oauth://made-up\"", 0),
+        (
+            "account_id_ref",
+            "credential = \"env://KEY\"\naccount_id_ref = \"oauth://made-up\"",
+            1,
+        ),
+    ];
+    for (setting, lines, position) in rows {
+        // Arrange
+        let cfg: Config = toml::from_str(&format!(
+            "[providers.gamma]\nformat = \"openai-responses\"\n\
+             base_url = \"https://chatgpt.com/backend-api/codex\"\nauth = \"bearer\"\n{lines}\n"
+        ))
+        .expect("unknown-provider fixture parses");
+        let checks = gather_secret_checks(&cfg, Some(&[]), 1_000);
 
-    // Act
-    let finding = secret_finding(&checks[0]);
-    let served = SeatFix::of(&cfg, "gamma");
+        // Act
+        let finding = secret_finding(&checks[position], None);
+        let served = SeatFix::of(&cfg, "gamma");
 
-    // Assert
-    assert_eq!(finding.status, Status::Warn);
-    assert!(
-        matches!(served, SeatFix::UnknownProvider { .. }),
-        "{served:?}"
-    );
-    assert_eq!(finding.remediation, Some(served.remediation()));
-    assert_eq!(
-        finding.remediation.as_deref(),
-        Some(
-            "correct the unknown oauth provider `made-up` of provider entry `gamma`, then reload \
-             the config"
-        )
-    );
+        // Assert
+        assert_eq!(finding.status, Status::Warn, "{setting}");
+        assert!(
+            matches!(served, SeatFix::UnknownProvider { .. }),
+            "{setting}: {served:?}"
+        );
+        assert_eq!(finding.remediation, Some(served.remediation()), "{setting}");
+        assert_eq!(
+            finding.remediation,
+            Some(format!(
+                "correct the unknown login provider in `{setting}` of provider entry `gamma` in \
+                 the config file"
+            ))
+        );
+    }
 }
 
 #[test]
-fn schema_version_is_thirty_two() {
-    assert_eq!(SCHEMA_VERSION, 32);
+fn schema_version_is_thirty_five() {
+    assert_eq!(SCHEMA_VERSION, 35);
 
     let context = ctx(
         config_with_overrides(),
@@ -833,7 +888,7 @@ fn schema_version_is_thirty_two() {
         Vec::new(),
     );
     let report = build_report(&context);
-    assert_eq!(report.schema_version, 32);
+    assert_eq!(report.schema_version, 35);
 
     // JSON mode carries the structured capability matrix panel; the
     // superseded override / prior / learned finding text is gone.
@@ -915,17 +970,6 @@ fn json_report_carries_schema_version_findings_and_panels() {
     assert!(obj.contains_key("schema_version"));
     assert!(obj["findings"].is_array());
     assert!(obj.contains_key("panels"));
-}
-
-fn a_panel() -> WouldTrimPanel {
-    WouldTrimPanel {
-        candidate_requests: 5,
-        would_trim_tokens: 42_000,
-        verdict_met: 2,
-        verdict_unmet: 1,
-        verdict_cold: 1,
-        verdict_unpriced: 1,
-    }
 }
 
 /// The probe section is one finding per configured provider, each mapped
@@ -1050,63 +1094,6 @@ fn probe_section_keeps_exit_deterministic_across_ordering() {
     );
 }
 
-/// A computed would-trim panel is wired into `panels.would_trim` and
-/// rendered in the human battery.
-#[test]
-fn would_trim_panel_populates_report_and_human_render() {
-    let mut context = ctx(
-        Config::default(),
-        Some(&current_version_stamp()),
-        Vec::new(),
-        Vec::new(),
-    );
-    context.would_trim = Some(a_panel());
-    let report = build_report(&context);
-    assert_eq!(report.panels.would_trim, Some(a_panel()));
-    let text = render_human(&report).join("\n");
-    assert!(
-        text.contains("would-trim"),
-        "human battery must render the panel: {text}"
-    );
-    assert!(text.contains("5 reqs"), "panel counts must appear: {text}");
-}
-
-/// A no-data window yields `panels.would_trim = None` and the human battery
-/// omits the would-trim block entirely.
-#[test]
-fn no_data_would_trim_is_none_and_omitted_from_human_render() {
-    let context = ctx(
-        Config::default(),
-        Some(&current_version_stamp()),
-        Vec::new(),
-        Vec::new(),
-    );
-    let report = build_report(&context);
-    assert_eq!(report.panels.would_trim, None);
-    let text = render_human(&report).join("\n");
-    assert!(
-        !text.contains("would-trim"),
-        "no panel -> no would-trim block: {text}"
-    );
-}
-
-/// The would-trim panel appears under `panels.would_trim` in `--json`.
-#[test]
-fn would_trim_panel_serializes_under_panels_in_json() {
-    let mut context = ctx(
-        Config::default(),
-        Some(&current_version_stamp()),
-        Vec::new(),
-        Vec::new(),
-    );
-    context.would_trim = Some(a_panel());
-    let report = build_report(&context);
-    let value: serde_json::Value = serde_json::to_value(&report).expect("serialize doctor report");
-    let panel = &value["panels"]["would_trim"];
-    assert_eq!(panel["candidate_requests"], serde_json::json!(5));
-    assert_eq!(panel["would_trim_tokens"], serde_json::json!(42_000));
-}
-
 /// Narrow `path` to `mode`: the credential and secret loaders refuse a
 /// group- or world-readable file on unix. Elsewhere there is no mode to set.
 #[cfg(unix)]
@@ -1137,33 +1124,56 @@ fn snapshot_dir(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     out
 }
 
-#[tokio::test]
-#[serial_test::serial]
-async fn full_run_leaves_config_dir_byte_identical() {
-    let tmp = tempfile::tempdir().unwrap();
-    let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", tmp.path());
-    let cfg_dir = tmp.path().join("routectl");
-    std::fs::create_dir_all(&cfg_dir).unwrap();
-    let config_path = cfg_dir.join("config.toml");
-    std::fs::write(&config_path, current_version_stamp().as_bytes()).unwrap();
+#[test]
+fn full_run_leaves_config_dir_byte_identical() {
+    crate::test_child::in_child(
+        module_path!(),
+        "full_run_leaves_config_dir_byte_identical",
+        &[],
+        |home| {
+            crate::test_child::current_thread(async {
+                let cfg_dir = home.join("routectl");
+                std::fs::create_dir_all(&cfg_dir).unwrap();
+                // The run reads the daemon's attention list at the configured
+                // address; a socket bound but never listening, held for the
+                // whole run, makes that read a refused dial no other process
+                // can answer.
+                let daemon = tokio::net::TcpSocket::new_v4().expect("socket");
+                daemon
+                    .bind("127.0.0.1:0".parse().expect("loopback addr"))
+                    .expect("bind");
+                let daemon_port = daemon.local_addr().expect("addr").port();
+                let config_path = cfg_dir.join("config.toml");
+                std::fs::write(
+                    &config_path,
+                    format!(
+                        "{}[server]\nhost = \"127.0.0.1\"\nport = {daemon_port}\n",
+                        current_version_stamp()
+                    ),
+                )
+                .unwrap();
 
-    // Seed a credentials file the store will read, at 0600 (the loader
-    // refuses a world-readable credentials file). A doctor run must
-    // leave it byte-identical.
-    let creds_path = cfg_dir.join("credentials.json");
-    std::fs::write(&creds_path, br#"{"schema_version":1,"providers":{}}"#).unwrap();
-    set_mode(&creds_path, 0o600);
+                // Seed a credentials file the store will read, at 0600 (the loader
+                // refuses a world-readable credentials file). A doctor run must
+                // leave it byte-identical.
+                let creds_path = cfg_dir.join("credentials.json");
+                std::fs::write(&creds_path, br#"{"schema_version":1,"providers":{}}"#).unwrap();
+                set_mode(&creds_path, 0o600);
 
-    let before = snapshot_dir(tmp.path());
-    let code = run(&config_path, &[], false).await;
-    let after = snapshot_dir(tmp.path());
+                let before = snapshot_dir(home);
+                let code = run(&config_path, &[], false).await;
+                let after = snapshot_dir(home);
 
-    assert_eq!(
-        before, after,
-        "a doctor run must not mutate or create any file"
+                assert_eq!(
+                    before, after,
+                    "a doctor run must not mutate or create any file"
+                );
+                // v3 config, empty credentials store: no Fail -> exit 0.
+                assert_eq!(code, 0);
+                drop(daemon);
+            });
+        },
     );
-    // v3 config, empty credentials store: no Fail -> exit 0.
-    assert_eq!(code, 0);
 }
 
 #[tokio::test]
@@ -1194,7 +1204,7 @@ async fn refused_version_config_is_not_stamped_and_reports_fail() {
         std::fs::write(&config_path, original).unwrap();
 
         // Act
-        let context = gather_context(&config_path, &[], &crate::local_time::LocalZone::utc()).await;
+        let context = gather_context(&config_path, &[]).await;
         let report = build_report(&context);
 
         // Assert
@@ -1233,7 +1243,7 @@ async fn present_but_unparseable_config_yields_fail_end_to_end() {
     )
     .unwrap();
 
-    let context = gather_context(&config_path, &[], &crate::local_time::LocalZone::utc()).await;
+    let context = gather_context(&config_path, &[]).await;
     let report = build_report(&context);
 
     let f = find(&report.findings, "version", "config schema");
@@ -1592,12 +1602,12 @@ fn oauth_secret_present_passes_missing_warns_with_login() {
 
     let stored = [("anthropic".to_string(), token_record(2_000))];
     let present = gather_secret_checks(&cfg, Some(&stored), 1_000);
-    let f = secret_finding(&present[0]);
+    let f = secret_finding(&present[0], None);
     assert_eq!(f.status, Status::Pass);
     assert!(f.remediation.is_none());
 
     let missing = gather_secret_checks(&cfg, Some(&[]), 1_000);
-    let f = secret_finding(&missing[0]);
+    let f = secret_finding(&missing[0], None);
     assert_eq!(f.status, Status::Warn);
     assert!(
         f.remediation
@@ -1626,7 +1636,7 @@ fn a_missing_labeled_oauth_ref_names_the_labeled_login() {
 
     // Act
     let checks = gather_secret_checks(&cfg, Some(&[]), 1_000);
-    let finding = secret_finding(&checks[0]);
+    let finding = secret_finding(&checks[0], None);
 
     // Assert
     assert_eq!(
@@ -1676,7 +1686,7 @@ fn a_labeled_login_remediation_is_the_exact_command_or_none() {
 
         // Act
         let checks = gather_secret_checks(&cfg, Some(&[]), 1_000);
-        let finding = secret_finding(&checks[0]);
+        let finding = secret_finding(&checks[0], None);
 
         // Assert
         let expected = shown.map_or_else(str::to_string, |shown| {
@@ -1717,7 +1727,7 @@ fn a_label_in_account_id_ref_gets_the_label_sentence() {
         .iter()
         .find(|check| check.scheme == "oauth://")
         .unwrap_or_else(|| panic!("no oauth:// check among {} checks", checks.len()));
-    let finding = secret_finding(oauth_check);
+    let finding = secret_finding(oauth_check, None);
 
     // Assert
     assert_eq!(finding.remediation.as_deref(), Some(NO_EXACT_LOGIN_COMMAND));
@@ -1734,7 +1744,7 @@ fn oauth_secret_expired_warns_with_login() {
     let cfg = config_referencing_anthropic();
     let stored = [("anthropic".to_string(), token_record_no_refresh(500))];
     let checks = gather_secret_checks(&cfg, Some(&stored), 1_000);
-    let f = secret_finding(&checks[0]);
+    let f = secret_finding(&checks[0], None);
     assert_eq!(f.status, Status::Warn);
     assert!(
         f.remediation
@@ -1760,7 +1770,7 @@ fn unreadable_file_ref_warns_without_leaking_path() {
         ),
     );
     let checks = gather_secret_checks(&cfg, None, 1_000);
-    let f = secret_finding(&checks[0]);
+    let f = secret_finding(&checks[0], None);
     assert_eq!(f.status, Status::Warn);
     assert!(f.remediation.is_some());
     assert!(
@@ -1784,14 +1794,14 @@ fn env_ref_resolves_passes_unset_warns_without_leaking_name() {
     {
         let _var = ScopedEnv::set("ROUTECTL_DOCTOR_TEST_KEY", "sk-secret-value");
         let checks = gather_secret_checks(&cfg, None, 1_000);
-        let f = secret_finding(&checks[0]);
+        let f = secret_finding(&checks[0], None);
         assert_eq!(f.status, Status::Pass);
     }
 
     // The guard above restored the variable to its prior (unset) state on
     // drop, so the ref no longer resolves here.
     let checks = gather_secret_checks(&cfg, None, 1_000);
-    let f = secret_finding(&checks[0]);
+    let f = secret_finding(&checks[0], None);
     assert_eq!(f.status, Status::Warn);
     assert!(f.remediation.is_some());
     assert!(
@@ -1812,7 +1822,7 @@ fn missing_file_ref_warns_without_leaking_path() {
         ProviderEntry::openai_compat("https://example.test/v1", format!("file://{secret_path}")),
     );
     let checks = gather_secret_checks(&cfg, None, 1_000);
-    let f = secret_finding(&checks[0]);
+    let f = secret_finding(&checks[0], None);
     assert_eq!(f.status, Status::Warn);
     assert!(f.remediation.is_some());
     assert!(
@@ -2560,7 +2570,10 @@ fn seat_pool_findings_stay_pass_with_unknown_presence_when_the_store_is_unreadab
         Vec::new(),
         Vec::new(),
     );
-    context.auth_store_error = Some("oauth credentials store could not be opened".to_string());
+    context.auth_store_error = Some(StoreOpenError::of(
+        &OAuthError::Internal("planted".into()),
+        None,
+    ));
 
     // Act
     let pools = section_seat_pools(&context);
@@ -2616,66 +2629,67 @@ fn pools_section_is_in_both_section_lists_and_renders_its_title() {
 /// End-to-end through the real gather: a stored seat with no matching
 /// provider entry surfaces on the report, and the run leaves the credentials
 /// file byte-identical.
-#[tokio::test]
-#[serial_test::serial]
-async fn full_run_reports_an_orphan_seat_without_touching_the_store() {
-    let tmp = tempfile::tempdir().unwrap();
-    let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", tmp.path());
-    let cfg_dir = tmp.path().join("routectl");
-    std::fs::create_dir_all(&cfg_dir).unwrap();
-    let config_path = cfg_dir.join("config.toml");
-    std::fs::write(
-        &config_path,
-        format!(
-            "version = {CURRENT_CONFIG_VERSION}\n[providers.anthropic]\n\
+#[test]
+fn full_run_reports_an_orphan_seat_without_touching_the_store() {
+    crate::test_child::in_child(
+        module_path!(),
+        "full_run_reports_an_orphan_seat_without_touching_the_store",
+        &[],
+        |home| {
+            crate::test_child::current_thread(async {
+                let cfg_dir = home.join("routectl");
+                std::fs::create_dir_all(&cfg_dir).unwrap();
+                let config_path = cfg_dir.join("config.toml");
+                std::fs::write(
+                    &config_path,
+                    format!(
+                        "version = {CURRENT_CONFIG_VERSION}\n[providers.anthropic]\n\
              format = \"anthropic-messages\"\nbase_url = \"https://api.anthropic.com\"\n\
              credential = \"oauth://anthropic#seat-b\"\nauth = \"bearer\"\n"
-        )
-        .as_bytes(),
-    )
-    .unwrap();
+                    )
+                    .as_bytes(),
+                )
+                .unwrap();
 
-    // Two stored seats: the label-pinned one the config reaches, and the
-    // default seat nothing references.
-    let creds_path = cfg_dir.join("credentials.json");
-    std::fs::write(
-        &creds_path,
-        br#"{"schema_version":1,"providers":{
+                // Two stored seats: the label-pinned one the config reaches, and the
+                // default seat nothing references.
+                let creds_path = cfg_dir.join("credentials.json");
+                std::fs::write(
+                    &creds_path,
+                    br#"{"schema_version":1,"providers":{
             "anthropic":{"access_token":"at-orphan","refresh_token":"rt-orphan",
               "expires_at_unix":9999999999,"scopes":["user:inference"],"obtained_at_unix":0},
             "anthropic#seat-b":{"access_token":"at-used","refresh_token":"rt-used",
               "expires_at_unix":9999999999,"scopes":["user:inference"],"obtained_at_unix":0}
         }}"#,
-    )
-    .unwrap();
-    set_mode(&creds_path, 0o600);
+                )
+                .unwrap();
+                set_mode(&creds_path, 0o600);
 
-    let before = snapshot_dir(tmp.path());
-    let context = gather_context_no_network(
-        &config_path,
-        GatherSources::Disk,
-        &[],
-        &crate::local_time::LocalZone::utc(),
-    )
-    .await;
-    let report = build_report_no_network(&context);
-    let after = snapshot_dir(tmp.path());
+                let before = snapshot_dir(home);
+                let context =
+                    gather_context_no_network(&config_path, GatherSources::Disk, &[]).await;
+                let report = build_report_no_network(&context);
+                let after = snapshot_dir(home);
 
-    assert_eq!(before, after, "the seat scan must not mutate any file");
-    assert_eq!(
-        find(&report.findings, "seats", "anthropic").status,
-        Status::Warn
+                assert_eq!(before, after, "the seat scan must not mutate any file");
+                assert_eq!(
+                    find(&report.findings, "seats", "anthropic").status,
+                    Status::Warn
+                );
+                assert!(
+                    !report
+                        .findings
+                        .iter()
+                        .any(|f| f.section == "seats" && f.name == "anthropic#seat-b"),
+                    "the referenced seat must not be reported as an orphan"
+                );
+                let human = render_human(&report).join("\n");
+                assert!(!human.contains("at-orphan"), "token leaked: {human}");
+                assert!(!human.contains("rt-orphan"), "token leaked: {human}");
+            });
+        },
     );
-    assert!(
-        !report
-            .findings
-            .iter()
-            .any(|f| f.section == "seats" && f.name == "anthropic#seat-b"),
-        "the referenced seat must not be reported as an orphan"
-    );
-    let human = render_human(&report).join("\n");
-    assert!(!human.contains("at-orphan"), "token leaked: {human}");
-    assert!(!human.contains("rt-orphan"), "token leaked: {human}");
 }
 
 /// End-to-end: a doctor run over a config with an `oauth://` provider and
@@ -2683,82 +2697,120 @@ async fn full_run_reports_an_orphan_seat_without_touching_the_store() {
 /// credentials record, and the secret dir byte-identical -- the oauth
 /// presence check uses `probe_local` (no refresh) and the orphan scan is
 /// read-only.
-#[tokio::test]
-#[serial_test::serial]
-async fn full_run_leaves_secret_dir_byte_identical() {
-    let tmp = tempfile::tempdir().unwrap();
-    let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", tmp.path());
-    let cfg_dir = tmp.path().join("routectl");
-    std::fs::create_dir_all(&cfg_dir).unwrap();
-    let config_path = cfg_dir.join("config.toml");
-    std::fs::write(
-        &config_path,
-        format!(
-            "version = {CURRENT_CONFIG_VERSION}\n[providers.anthropic]\n\
+#[test]
+fn full_run_leaves_secret_dir_byte_identical() {
+    crate::test_child::in_child(
+        module_path!(),
+        "full_run_leaves_secret_dir_byte_identical",
+        &[],
+        |home| {
+            crate::test_child::current_thread(async {
+                let cfg_dir = home.join("routectl");
+                std::fs::create_dir_all(&cfg_dir).unwrap();
+                let config_path = cfg_dir.join("config.toml");
+                std::fs::write(
+                    &config_path,
+                    format!(
+                        "version = {CURRENT_CONFIG_VERSION}\n[providers.anthropic]\n\
              format = \"anthropic-messages\"\nbase_url = \"https://api.anthropic.com\"\n\
              credential = \"oauth://anthropic\"\nauth = \"bearer\"\n"
-        )
-        .as_bytes(),
-    )
-    .unwrap();
+                    )
+                    .as_bytes(),
+                )
+                .unwrap();
 
-    let creds_path = cfg_dir.join("credentials.json");
-    std::fs::write(&creds_path, br#"{"schema_version":1,"providers":{}}"#).unwrap();
-    set_mode(&creds_path, 0o600);
+                let creds_path = cfg_dir.join("credentials.json");
+                std::fs::write(&creds_path, br#"{"schema_version":1,"providers":{}}"#).unwrap();
+                set_mode(&creds_path, 0o600);
 
-    let secret_dir = cfg_dir.join("secrets");
-    std::fs::create_dir_all(&secret_dir).unwrap();
-    set_mode(&secret_dir, 0o700);
-    let orphan = secret_dir.join("stranded-key");
-    std::fs::write(&orphan, b"secret-bytes").unwrap();
-    set_mode(&orphan, 0o600);
+                let secret_dir = cfg_dir.join("secrets");
+                std::fs::create_dir_all(&secret_dir).unwrap();
+                set_mode(&secret_dir, 0o700);
+                let orphan = secret_dir.join("stranded-key");
+                std::fs::write(&orphan, b"secret-bytes").unwrap();
+                set_mode(&orphan, 0o600);
 
-    let before = snapshot_dir(tmp.path());
-    let context = gather_context(&config_path, &[], &crate::local_time::LocalZone::utc()).await;
-    let report = build_report(&context);
-    let after = snapshot_dir(tmp.path());
+                let before = snapshot_dir(home);
+                let context = gather_context(&config_path, &[]).await;
+                let report = build_report(&context);
+                let after = snapshot_dir(home);
 
-    assert_eq!(
-        before, after,
-        "a doctor run must not mutate, create, or delete any file"
+                assert_eq!(
+                    before, after,
+                    "a doctor run must not mutate, create, or delete any file"
+                );
+                let orphan_finding = find(&report.findings, "secrets", "stranded-key");
+                assert_eq!(orphan_finding.status, Status::Warn);
+                assert!(orphan.exists(), "the orphan secret must survive the run");
+            });
+        },
     );
-    let orphan_finding = find(&report.findings, "secrets", "stranded-key");
-    assert_eq!(orphan_finding.status, Status::Warn);
-    assert!(orphan.exists(), "the orphan secret must survive the run");
 }
 
+/// Each error's own text holds the location of the store, and that of a refused
+/// mode its bits. The finding made from it holds neither, also when the
+/// location is kept beside it for the terminal.
 #[test]
-fn store_open_error_never_discloses_the_full_credentials_path() {
-    // Every path-bearing variant embeds the FULL store path in its Display
-    // (SchemaMismatch/CorruptedFile via `path`, Io via the interpolated
-    // message); the sanitized message keeps only the failure class +
-    // basename.
-    let full = "/home/someone/.config/routectl/credentials.json";
-    let schema = sanitize_store_open_error(&OAuthError::SchemaMismatch {
-        found: 1,
-        expected: 2,
-        path: full.to_string(),
-    });
-    assert!(!schema.contains(full), "path leaked: {schema}");
-    assert!(!schema.contains("/home/someone"), "dir leaked: {schema}");
-    assert!(schema.contains("credentials.json"), "{schema}");
+fn a_store_open_finding_names_the_file_and_neither_its_location_nor_its_mode() {
+    const FULL: &str = "/home/someone/.config/routectl/credentials.json";
+    let rows = [
+        (
+            "another version",
+            OAuthError::SchemaMismatch {
+                found: 1,
+                expected: 2,
+                path: FULL.into(),
+            },
+            "schema is v1",
+        ),
+        (
+            "damaged",
+            OAuthError::CorruptedFile {
+                path: FULL.into(),
+                detail: "trailing comma at line 4".into(),
+            },
+            "is corrupted",
+        ),
+        (
+            "open to others",
+            OAuthError::NotPermitted(format!(
+                "credentials file {FULL} has permissions 644; use chmod 600 to restrict reads \
+                 to the owner"
+            )),
+            "could not be read",
+        ),
+        (
+            "open denied",
+            OAuthError::NotPermitted(format!("open {FULL}: Permission denied (os error 13)")),
+            "could not be read",
+        ),
+        (
+            "another failure",
+            OAuthError::Io(format!("read {FULL}: Input/output error (os error 5)")),
+            "could not be read",
+        ),
+    ];
+    for (case, error, class) in rows {
+        assert!(error.to_string().contains(FULL), "control, {case}: {error}");
+        let mut context = ctx(
+            Config::default(),
+            Some(&current_version_stamp()),
+            Vec::new(),
+            Vec::new(),
+        );
+        context.auth_store_error = Some(StoreOpenError::of(&error, Some(Path::new(FULL))));
 
-    let corrupt = sanitize_store_open_error(&OAuthError::CorruptedFile {
-        path: full.to_string(),
-        detail: "trailing comma at line 4".to_string(),
-    });
-    assert!(!corrupt.contains(full), "path leaked: {corrupt}");
-    assert!(!corrupt.contains("/home/someone"), "dir leaked: {corrupt}");
-    assert!(corrupt.contains("credentials.json"), "{corrupt}");
+        let findings = section_auth(&context);
 
-    // The Io variant interpolates the path mid-message, so it too must be
-    // reduced to a class-only string.
-    let io = sanitize_store_open_error(&OAuthError::Io(format!(
-        "credentials file {full} has permissions 644; use chmod 600"
-    )));
-    assert!(!io.contains(full), "path leaked: {io}");
-    assert!(!io.contains("/home/someone"), "dir leaked: {io}");
-    assert!(io.contains("credentials.json"), "{io}");
+        assert_eq!(findings.len(), 1, "{case}");
+        let shown = serde_json::to_string(&findings).expect("serializes");
+        for part in [class, "credentials.json"] {
+            assert!(shown.contains(part), "{case}, {part}: {shown}");
+        }
+        for hidden in ["/home/someone", ".config", "644", "os error"] {
+            assert!(!shown.contains(hidden), "{case}, {hidden}: {shown}");
+        }
+    }
 }
 
 #[test]
@@ -2766,9 +2818,10 @@ fn store_open_error_wildcard_is_a_path_free_class_message() {
     // A variant the sanitizer does not special-case must NOT forward its
     // raw Display (the enum is #[non_exhaustive] and a future variant could
     // embed a path); the fallback is a fixed class-only message.
-    let msg = sanitize_store_open_error(&OAuthError::Internal(
+    let msg = OAuthError::Internal(
         "/home/someone/.config/routectl/credentials.json is wedged".to_string(),
-    ));
+    )
+    .store_open_class();
     assert!(!msg.contains("/home/someone"), "path leaked: {msg}");
     assert!(msg.contains("credentials.json"), "{msg}");
 }
@@ -2824,7 +2877,7 @@ fn rendered_report_leaks_neither_a_config_secret_nor_a_store_path() {
          |        ^^^^^^\ninvalid type: string \"{SECRET}\", expected u16"
     );
     let raw_store_error =
-        OAuthError::Io(format!("open {FULL_PATH}: Permission denied (os error 13)"));
+        OAuthError::NotPermitted(format!("open {FULL_PATH}: Permission denied (os error 13)"));
 
     let context = DoctorContext {
         config: Config::default(),
@@ -2833,13 +2886,14 @@ fn rendered_report_leaks_neither_a_config_secret_nor_a_store_path() {
         accepted_config_version: None,
         probes: Vec::new(),
         seats: Vec::new(),
-        auth_store_error: Some(sanitize_store_open_error(&raw_store_error)),
+        auth_store_error: Some(StoreOpenError::of(
+            &raw_store_error,
+            Some(Path::new(FULL_PATH)),
+        )),
         secret_checks: Vec::new(),
         orphan_secrets: Vec::new(),
         orphan_seats: Vec::new(),
         probe_results: Vec::new(),
-        would_trim: None,
-        cache_ignore: empty_cache_report(),
         now_unix: 1_000,
         binary_version: "test",
         capability: CapabilityInputs {
@@ -2980,13 +3034,7 @@ async fn gather_context_no_network_yields_no_probe_results() {
     std::fs::write(&creds_path, br#"{"schema_version":1,"providers":{}}"#).unwrap();
     set_mode(&creds_path, 0o600);
 
-    let context = gather_context_no_network(
-        &config_path,
-        GatherSources::Disk,
-        &[],
-        &crate::local_time::LocalZone::utc(),
-    )
-    .await;
+    let context = gather_context_no_network(&config_path, GatherSources::Disk, &[]).await;
     assert!(
         context.probe_results.is_empty(),
         "the no-network gather must not populate probe results"
@@ -3025,7 +3073,7 @@ fn build_report_no_network_matches_network_minus_probe() {
     let network = build_report(&context);
     let no_net = build_report_no_network(&context);
 
-    assert_eq!(no_net.schema_version, 32);
+    assert_eq!(no_net.schema_version, 35);
     assert!(
         no_net.findings.iter().all(|f| f.section != "probe"),
         "no-network report must have no probe rows"
@@ -3063,14 +3111,8 @@ async fn network_and_no_network_gather_agree_outside_probe() {
     std::fs::write(&creds_path, br#"{"schema_version":1,"providers":{}}"#).unwrap();
     set_mode(&creds_path, 0o600);
 
-    let network = gather_context(&config_path, &[], &crate::local_time::LocalZone::utc()).await;
-    let no_network = gather_context_no_network(
-        &config_path,
-        GatherSources::Disk,
-        &[],
-        &crate::local_time::LocalZone::utc(),
-    )
-    .await;
+    let network = gather_context(&config_path, &[]).await;
+    let no_network = gather_context_no_network(&config_path, GatherSources::Disk, &[]).await;
 
     // Both contexts fed through the no-network builder must agree: the
     // shared gather body produced the same non-probe inputs on both paths.
@@ -3412,7 +3454,10 @@ mod matrix_panel {
             Vec::new(),
         );
         DoctorContext {
-            capability_matrix: source,
+            capability_matrix: super::super::lane_matrix_tests::answered_at_start(
+                &base.config,
+                source,
+            ),
             ..base
         }
     }
@@ -3458,6 +3503,7 @@ mod matrix_panel {
             ),
         ];
         let ctx = matrix_ctx(CapabilityMatrixSource::Available {
+            refusal_answers: LearnedRefusalAnswers::default(),
             entries,
             now,
             now_ms: 0,
@@ -3521,6 +3567,7 @@ mod matrix_panel {
             })
             .collect();
         let ctx = matrix_ctx(CapabilityMatrixSource::Available {
+            refusal_answers: LearnedRefusalAnswers::default(),
             entries,
             now,
             now_ms,
@@ -3622,6 +3669,7 @@ mod matrix_panel {
             base,
         )];
         let ctx = matrix_ctx(CapabilityMatrixSource::Available {
+            refusal_answers: LearnedRefusalAnswers::default(),
             entries,
             now,
             now_ms: 0,
@@ -3653,6 +3701,7 @@ mod matrix_panel {
             base,
         )];
         let ctx = matrix_ctx(CapabilityMatrixSource::Available {
+            refusal_answers: LearnedRefusalAnswers::default(),
             entries,
             now,
             now_ms: 0,
@@ -3685,6 +3734,7 @@ mod matrix_panel {
             now,
         )];
         let ctx = matrix_ctx(CapabilityMatrixSource::Available {
+            refusal_answers: LearnedRefusalAnswers::default(),
             entries,
             now,
             now_ms: 0,
@@ -3882,9 +3932,9 @@ mod seeded_matrix_surfaces {
             "human render must carry the replayed matrix state line: {human}"
         );
         for token in [
-            "verified[live]",
-            "broken[probe]",
-            "forced_supported[override]",
+            "verified[live]->allow",
+            "refused[probe]->route_away",
+            "forced_supported[override]->allow",
         ] {
             assert!(
                 human.contains(token),
@@ -3913,12 +3963,20 @@ mod seeded_matrix_surfaces {
         assert_eq!(broken["verdict"], Value::from("broken"));
         assert_eq!(broken["source"], Value::from("probe"));
         assert_eq!(broken["supported"], Value::from(false));
+        assert_eq!(broken["evidence"], Value::from("authoritative"));
+        assert_eq!(verified["evidence"], Value::from("verified"));
 
         // Override-won: the operator override overrules the seeded live
         // negative for the same cell.
         let overridden = json_cell(panel, LANE_A, "prompt_caching");
         assert_eq!(overridden["verdict"], Value::from("forced_supported"));
         assert_eq!(overridden["source"], Value::from("override"));
+        for key in ["evidence", "ceiling", "ceiling_usable"] {
+            let field = overridden
+                .get(key)
+                .unwrap_or_else(|| panic!("`{key}` is missing from {overridden}"));
+            assert!(field.is_null(), "{key}: {overridden}");
+        }
         assert!(
             overridden["age_ms"].is_null(),
             "an override cell carries no learned age: {overridden}"

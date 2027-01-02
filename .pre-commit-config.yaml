@@ -166,29 +166,45 @@ repos:
         always_run: true
         pass_filenames: false
 
-      - id: cargo-clippy
-        name: cargo clippy --workspace --all-targets --all-features
-        entry: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      # The four hooks that compile go through commit-compile-checks.sh, which
+      # skips them on a wt-* branch and for a commit that only adds or edits
+      # documentation, and otherwise runs the command it is given. They are
+      # `verbose` because pre-commit hides a passing hook's output, and a
+      # skipped check would then read as "Passed" with nothing to say it
+      # never ran.
+      - id: compile-checks-self-test
+        name: compiling-check skip rules self-test
+        entry: bash scripts/commit-compile-checks.test.sh
         language: system
         always_run: true
         pass_filenames: false
+
+      - id: cargo-clippy
+        name: cargo clippy --workspace --all-targets --all-features
+        entry: bash scripts/commit-compile-checks.sh cargo clippy --workspace --all-targets --all-features -- -D warnings
+        language: system
+        always_run: true
+        pass_filenames: false
+        verbose: true
 
       # The live provider test targets are `test = false`, which hides them
       # from `--all-targets` -- even when `--test` names them in the same
       # invocation -- so they get their own lint hook.
       - id: cargo-clippy-live-targets
         name: cargo clippy (live provider test targets)
-        entry: cargo clippy -p routectl-cli -p routectl-router --all-features --test live_matrix --test live_anthropic_oauth --test live_learned_capability -- -D warnings
+        entry: bash scripts/commit-compile-checks.sh cargo clippy -p routectl-cli -p routectl-router --all-features --test live_matrix --test live_anthropic_oauth --test live_learned_capability -- -D warnings
         language: system
         always_run: true
         pass_filenames: false
+        verbose: true
 
       - id: cargo-check-lean-providers
         name: cargo check (lean providers build)
-        entry: cargo check -p routectl-providers --no-default-features --features openai-compat,anthropic-api
+        entry: bash scripts/commit-compile-checks.sh cargo check -p routectl-providers --no-default-features --features openai-compat,anthropic-api
         language: system
         always_run: true
         pass_filenames: false
+        verbose: true
 
       # Scoped to the PUBLIC doc surface (no --document-private-items): the
       # private-items pass resolves links that break in the published docs,
@@ -196,10 +212,11 @@ repos:
       # gate exists to catch.
       - id: cargo-doc
         name: cargo doc (rustdoc lints denied)
-        entry: env "RUSTDOCFLAGS=-D rustdoc::all" cargo doc --workspace --all-features --no-deps
+        entry: bash scripts/commit-compile-checks.sh env "RUSTDOCFLAGS=-D rustdoc::all" cargo doc --workspace --all-features --no-deps
         language: system
         always_run: true
         pass_filenames: false
+        verbose: true
 
       # commit-msg stage: both hooks receive the prepared commit-message file
       # as their sole argument.
@@ -242,22 +259,25 @@ repos:
       # an ignored router smoke that reads ROUTECTL_LIVE_* and dials out.
       #
       # The conservation suite is deliberately NOT run here. It is a known
-      # intermittent (the shared test module compiles into 21 test binaries
-      # that run in parallel, and its process-global counters race), which
-      # blocked roughly one commit in two while it was a commit-stage leg.
+      # intermittent (the shared replay helpers keep process-global
+      # counters, and tests on parallel threads of one binary race on them),
+      # which blocked roughly one commit in two while it was a commit-stage
+      # leg.
       # A flaky check on a path where a human is waiting costs more than it
       # catches; CI runs it serially with nobody blocked.
       #
       # The commands themselves live in scripts/test-gate.sh (`pre-push`),
       # the one place every gate command is defined: the wire-watch
-      # self-test first (no build, under a minute; it holds the wire-watch
-      # welds to the daemon's schema versions), then the workspace cargo
-      # test. The cargo test builds with the `test-release` profile:
-      # release correctness semantics (opt-level, no debug assertions, no
-      # overflow checks) without the thin-LTO, single-codegen-unit and
+      # self-test first (no build, two to four minutes; it holds the wire-watch
+      # welds to the daemon's schema versions), then clippy and cargo test on
+      # the reduced-feature lanes CI's debug-lanes job covers, then the
+      # workspace cargo test. The workspace test builds with the
+      # `test-release` profile:
+      # release correctness semantics (no debug assertions, no overflow
+      # checks) without the opt-level 3, thin-LTO, single-codegen-unit and
       # panic=abort build cost of the shipped release profile.
       - id: cargo-test-workspace
-        name: wire-watch self-test + cargo test --workspace --profile test-release (pre-push)
+        name: wire-watch self-test + reduced-feature lanes + cargo test --workspace --profile test-release (pre-push)
         entry: bash scripts/test-gate.sh pre-push
         language: system
         stages: [pre-push]

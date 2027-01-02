@@ -29,7 +29,9 @@
 //! panel to degrade.
 
 use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use tokio::sync::Notify;
 
 use super::field_verdict_log::FidelityEvent;
 
@@ -117,6 +119,98 @@ pub(crate) struct StatusTestHooks {
     /// response looks the same however many ran, so only a count shows the
     /// aggregate sharing one gather between its panels.
     pub(crate) doctor_gathers: Arc<AtomicUsize>,
+    /// Hold an attention read before its doctor gather.
+    pub(crate) hold_before_gather: Arc<ReadHold>,
+    /// Hold a read whose doctor report is built, inside its doctor gather:
+    /// before the gather is marked ended.
+    pub(crate) hold_in_gather: Arc<ReadHold>,
+    /// Hold a read whose doctor gather is marked ended, before its builder
+    /// goes on to the rest of the doctor panel.
+    pub(crate) hold_after_gather: Arc<ReadHold>,
+    /// Hold an attention read with its doctor findings in hand, before it
+    /// samples the daemon.
+    pub(crate) hold_before_sample: Arc<ReadHold>,
+    /// Hold an attention read that has sampled the daemon, before it reaches
+    /// the attention memory.
+    pub(crate) hold_before_reconcile: Arc<ReadHold>,
+    /// Make the next no-network doctor gather fail, so that read has no
+    /// doctor report. A panic, for the reason `fail_health_builder` states.
+    pub(crate) fail_next_doctor_gather: Arc<AtomicBool>,
+}
+
+/// A one-shot hold, disarmed until [`ReadHold::arm`]: the first read to reach
+/// an armed hold reports its arrival and waits for [`ReadHold::release`];
+/// every other read passes. `Notify` keeps a permit, so neither side can miss
+/// the other's signal.
+#[derive(Debug, Default)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "the module is private, but this is a \
+    test-only seam named from a sibling module tree, so the crate visibility is \
+    load-bearing rather than cosmetic -- `pub` would widen it past the crate"
+)]
+pub(crate) struct ReadHold {
+    armed: AtomicBool,
+    arrived: Notify,
+    released: Notify,
+}
+
+impl ReadHold {
+    /// Hold the next read to arrive.
+    pub(crate) fn arm(&self) {
+        self.armed.store(true, Ordering::SeqCst);
+    }
+
+    /// Hold the caller if it is the first to arrive.
+    pub(super) async fn pass(&self) {
+        if self.armed.swap(false, Ordering::SeqCst) {
+            self.arrived.notify_one();
+            self.released.notified().await;
+        }
+    }
+
+    /// Wait until the held read has arrived.
+    pub(crate) async fn arrived(&self) {
+        self.arrived.notified().await;
+    }
+
+    /// Let the held read go on.
+    pub(crate) fn release(&self) {
+        self.released.notify_one();
+    }
+}
+
+/// The holds a doctor builder passes on its blocking worker, around the
+/// instant its report is built.
+#[derive(Debug)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "the module is private, but this is a \
+    test-only seam named from a sibling module tree, so the crate visibility is \
+    load-bearing rather than cosmetic -- `pub` would widen it past the crate"
+)]
+pub(crate) struct GatherHolds {
+    in_gather: Arc<ReadHold>,
+    after_gather: Arc<ReadHold>,
+}
+
+impl GatherHolds {
+    pub(super) fn of(hooks: &StatusTestHooks) -> Self {
+        Self {
+            in_gather: Arc::clone(&hooks.hold_in_gather),
+            after_gather: Arc::clone(&hooks.hold_after_gather),
+        }
+    }
+
+    /// Pass [`StatusTestHooks::hold_in_gather`], blocking this worker.
+    pub(super) fn in_gather(&self) {
+        futures::executor::block_on(self.in_gather.pass());
+    }
+
+    /// Pass [`StatusTestHooks::hold_after_gather`], blocking this worker.
+    pub(super) fn after_gather(&self) {
+        futures::executor::block_on(self.after_gather.pass());
+    }
 }
 
 impl StatusTestHooks {
@@ -129,6 +223,12 @@ impl StatusTestHooks {
                 fail_health_builder: false,
                 stall_query_read: false,
                 doctor_gathers: Arc::default(),
+                hold_before_gather: Arc::default(),
+                hold_in_gather: Arc::default(),
+                hold_after_gather: Arc::default(),
+                hold_before_sample: Arc::default(),
+                hold_before_reconcile: Arc::default(),
+                fail_next_doctor_gather: Arc::default(),
             },
             events,
         )

@@ -300,6 +300,13 @@ async fn a_rejection_naming_the_rechecked_field_refreshes_the_negative() {
     assert_eq!(refreshed_observations, observations + 1);
     assert!(is_acting(&router));
     assert!(ack.seen.lock().is_empty(), "a rejection never clears");
+    let refused = ack.refused.lock().clone();
+    assert_eq!(refused.len(), 1, "one row handed over: {refused:?}");
+    assert_eq!(
+        (refused[0].incarnation, refused[0].phase),
+        (resident_incarnation(&router), FailurePhase::F1),
+        "the row describes the refreshed version",
+    );
     let snap = router.probe_scheduler_snapshot();
     assert_eq!(snap.resolved_total, 0);
     assert_eq!(snap.free_exhausted_total, 1, "the step was spent");
@@ -352,4 +359,290 @@ async fn a_negative_relearned_while_its_clear_is_pending_survives_the_ack() {
     assert!(is_acting(&router), "the clear named the superseded version");
     assert_ne!(resident_incarnation(&router), asked, "premise: relearned");
     assert_eq!(router.probe_scheduler_snapshot().resolved_total, 0);
+}
+
+// ---- learning disabled while a re-check is out ---------------------------
+
+/// A replacement for `previous` on the same config and lanes with learning at
+/// `enabled`, carried over and published the way the reload coordinator
+/// publishes one.
+fn publish(previous: &Router, enabled: bool) -> Arc<Router> {
+    let mut config = (*previous.config).clone();
+    config.capability.enabled = enabled;
+    let mut next = Router::new(Arc::new(config));
+    next.install_resolved_models(previous.resolved_models.clone());
+    next.carry_over_learned_from(previous);
+    let next = Arc::new(next);
+    let mut stored = None;
+    next.publish_probe_incarnation_into(|published| stored = Some(published));
+    stored.expect("the publication stores the router")
+}
+
+/// What is published while a leased re-check is out.
+#[derive(Debug, Clone, Copy)]
+enum WhileOut {
+    Disable,
+    DisableThenEnable,
+    EnabledReload,
+}
+
+impl WhileOut {
+    /// Publish this row's replacements; the last one is returned so the
+    /// shared state outlives the call.
+    fn publish(self, router: &Router) -> Arc<Router> {
+        match self {
+            Self::Disable => publish(router, false),
+            Self::DisableThenEnable => publish(&publish(router, false), true),
+            Self::EnabledReload => publish(router, true),
+        }
+    }
+}
+
+/// Lease the queued re-check, publish `around`, then run the leased probe.
+async fn run_leased_across(router: &Router, around: WhileOut) -> Arc<Router> {
+    let lease = router
+        .lease_due_probe(Instant::now())
+        .expect("premise: the queued re-check leases");
+    let published = around.publish(router);
+    router.execute_leased_probe_for_tests(lease).await;
+    published
+}
+
+#[tokio::test]
+async fn a_recheck_accepted_after_a_disable_admits_no_clear() {
+    for around in [WhileOut::Disable, WhileOut::DisableThenEnable] {
+        // Arrange
+        let ack = RecordingClearAck::new(AckAnswer::Durable);
+        let router = router_with_queued_recheck(ok_provider())
+            .await
+            .with_probe_clear_acknowledgement(ack.clone());
+
+        // Act
+        let _live = run_leased_across(&router, around).await;
+
+        // Assert
+        assert!(ack.seen.lock().is_empty(), "{around:?}: nothing admitted");
+        assert!(is_acting(&router), "{around:?}: the negative stays");
+        let snap = router.probe_scheduler_snapshot();
+        assert_eq!(snap.resolved_total, 0, "{around:?}");
+        assert_eq!(
+            (snap.queued, snap.in_flight, snap.backing_off),
+            (0, 0, 0),
+            "{around:?}: the lease is released and nothing follows it",
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_recheck_accepted_across_an_enabled_reload_clears() {
+    // Arrange
+    let ack = RecordingClearAck::new(AckAnswer::Durable);
+    let router = router_with_queued_recheck(ok_provider())
+        .await
+        .with_probe_clear_acknowledgement(ack.clone());
+
+    // Act
+    let _live = run_leased_across(&router, WhileOut::EnabledReload).await;
+
+    // Assert
+    assert_eq!(ack.seen.lock().len(), 1, "the clear was admitted");
+    assert!(!is_acting(&router), "the disproved negative is cleared");
+}
+
+/// An acknowledgement whose writer takes the row at admission, while the
+/// disable publication lands before the row is reported durable.
+struct DisabledBeforeDurableAck {
+    registry: Arc<crate::learned_capability::LearnedCapabilityRegistry>,
+    admitted: AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl super::ProbeClearAcknowledgement for DisabledBeforeDurableAck {
+    async fn acknowledge_clear(&self, _: super::CapabilityClearedEvent) -> bool {
+        unreachable!("the admission path is overridden")
+    }
+
+    fn admit_clear(
+        &self,
+        _: super::CapabilityClearedEvent,
+    ) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + '_>>> {
+        self.admitted
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Some(Box::pin(async move {
+            self.registry.close_learning_lifetime();
+            true
+        }))
+    }
+}
+
+#[tokio::test]
+async fn a_clear_admitted_before_a_disable_drains_its_removal() {
+    // Arrange
+    let router = router_with_queued_recheck(ok_provider()).await;
+    let ack = Arc::new(DisabledBeforeDurableAck {
+        registry: Arc::clone(&router.learned_capabilities),
+        admitted: AtomicUsize::new(0),
+    });
+    let router = router.with_probe_clear_acknowledgement(ack.clone());
+    let lifetime_before = router.learned_capabilities.learning_lifetime();
+
+    // Act
+    router.run_due_probes().await;
+
+    // Assert
+    assert_ne!(
+        router.learned_capabilities.learning_lifetime(),
+        lifetime_before,
+        "premise: the lifetime closed between admission and durability",
+    );
+    assert_eq!(ack.admitted.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(!is_acting(&router), "the admitted clear drained to memory");
+    assert_eq!(router.probe_scheduler_snapshot().resolved_total, 1);
+}
+
+/// The resident re-check row's `(observations, last_seen, expires_at)`.
+fn resident_decay(router: &Router) -> (u32, Instant, Instant) {
+    let key = recheck_key();
+    router
+        .learned_capabilities
+        .snapshot()
+        .into_iter()
+        .find(|row| row.state_key == key.registry_key() && row.feature_key == key.capability_key())
+        .map(|row| (row.observations, row.last_seen, row.expires_at))
+        .expect("the re-check negative is resident")
+}
+
+#[tokio::test]
+async fn a_reconfirmed_recheck_after_a_disable_refreshes_nothing() {
+    for around in [WhileOut::Disable, WhileOut::DisableThenEnable] {
+        // Arrange
+        let ack = RecordingClearAck::new(AckAnswer::Durable);
+        let router = router_with_queued_recheck(Arc::new(FailingProvider {
+            status: 400,
+            calls: AtomicUsize::new(0),
+            count_calls: AtomicUsize::new(0),
+        }))
+        .await
+        .with_probe_clear_acknowledgement(ack.clone());
+        let before = resident_decay(&router);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+
+        // Act
+        let _named = provisional::inject(RECHECK_PATH);
+        let _live = run_leased_across(&router, around).await;
+
+        // Assert
+        assert_eq!(resident_decay(&router), before, "{around:?}: untouched");
+        assert!(ack.refused.lock().is_empty(), "{around:?}: no row");
+        assert_eq!(
+            router.probe_scheduler_snapshot().free_exhausted_total,
+            0,
+            "{around:?}: no step spent",
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_reconfirmed_recheck_across_an_enabled_reload_refreshes() {
+    // Arrange
+    let router = router_with_queued_recheck(Arc::new(FailingProvider {
+        status: 400,
+        calls: AtomicUsize::new(0),
+        count_calls: AtomicUsize::new(0),
+    }))
+    .await;
+    let (observations, _, expires_at) = resident_decay(&router);
+    std::thread::sleep(std::time::Duration::from_millis(5));
+
+    // Act
+    let _named = provisional::inject(RECHECK_PATH);
+    let _live = run_leased_across(&router, WhileOut::EnabledReload).await;
+
+    // Assert
+    let (refreshed, _, refreshed_expiry) = resident_decay(&router);
+    assert_eq!(refreshed, observations + 1, "refreshed");
+    assert!(refreshed_expiry > expires_at, "the decay was extended");
+}
+
+#[tokio::test]
+async fn an_old_router_activation_after_a_disable_stays_retired_after_re_enable() {
+    // Arrange
+    let old = remote_router(ok_provider());
+    let key = recheck_key();
+    let validator = crate::probe_scheduler::ProbeValidator::CountTokens;
+    assert_eq!(
+        old.activate_probe_lane(&key, validator),
+        crate::probe_scheduler::ProbeActivation::Queued,
+        "premise: the unpublished router activates",
+    );
+
+    // Act
+    let disabled = publish(&old, false);
+    let after_disable = old.activate_probe_lane(&key, validator);
+    let _reenabled = publish(&disabled, true);
+    let after_re_enable = old.activate_probe_lane(&key, validator);
+
+    // Assert
+    let retired = crate::probe_scheduler::ProbeActivation::Retired;
+    assert_eq!(after_disable, retired);
+    assert_eq!(after_re_enable, retired);
+}
+
+/// An acknowledgement that implements only the durable wait, as one written
+/// before admission was a separate step.
+struct WaitOnlyAck {
+    calls: AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl super::ProbeClearAcknowledgement for WaitOnlyAck {
+    async fn acknowledge_clear(&self, _: super::CapabilityClearedEvent) -> bool {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        true
+    }
+}
+
+#[tokio::test]
+async fn an_acknowledgement_without_its_own_admission_clears_as_before() {
+    // Arrange
+    let ack = Arc::new(WaitOnlyAck {
+        calls: AtomicUsize::new(0),
+    });
+    let router = router_with_queued_recheck(ok_provider())
+        .await
+        .with_probe_clear_acknowledgement(ack.clone());
+
+    // Act
+    router.run_due_probes().await;
+
+    // Assert
+    assert_eq!(ack.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(!is_acting(&router), "the disproved negative is cleared");
+    assert_eq!(router.probe_scheduler_snapshot().resolved_total, 1);
+}
+
+#[tokio::test]
+async fn the_default_admission_submits_nothing_until_it_is_awaited() {
+    // Arrange
+    let ack = WaitOnlyAck {
+        calls: AtomicUsize::new(0),
+    };
+    let cleared = super::CapabilityClearedEvent {
+        persistence_generation: 1,
+        incarnation: 1,
+        state_key: "s".to_string(),
+        capability_key: "c".to_string(),
+        provider_kind: "k".to_string(),
+    };
+
+    // Act
+    let durability =
+        super::ProbeClearAcknowledgement::admit_clear(&ack, cleared).expect("the default admits");
+    let before_poll = ack.calls.load(std::sync::atomic::Ordering::SeqCst);
+    let durable = durability.await;
+
+    // Assert
+    assert_eq!(before_poll, 0, "nothing ran while the guard would be held");
+    assert!(durable);
+    assert_eq!(ack.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
 }

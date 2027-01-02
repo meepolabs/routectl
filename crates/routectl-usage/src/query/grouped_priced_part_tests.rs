@@ -1,7 +1,7 @@
 // A row priced only in part: its covered cost reaches `cost_usd` and the
 // metric set reads `partial`, with the row's missing dimensions listed; and
-// how completely a metric set's API-equivalent value covers its subscription
-// rows (`equivalent_status`).
+// how completely a metric set's API-equivalent value covers its managed-login
+// rows (`equivalent_status`); and the rows that reach neither cost field.
 // `include!`d into `grouped_tests.rs`, so the fixtures there stay in scope.
 // All imports come from the host -- do not add `use` lines here.
 
@@ -342,5 +342,114 @@ fn a_series_bucket_reads_the_equivalent_status_of_its_own_rows() {
             "{name}"
         );
         assert_eq!(buckets[0].metrics.equivalent_status, expected, "{name}");
+    }
+}
+
+fn estimated(usd: Option<f64>, missing: &[&str]) -> RowCost {
+    RowCost::Estimated(usd, missing.iter().map(ToString::to_string).collect())
+}
+
+/// `cost_usd`, `cost_status`, `equivalent_cost_usd`, `equivalent_status` and
+/// `missing_price_dimensions` of one metric set.
+type CostFields<'a> = (
+    Option<f64>,
+    CostStatus,
+    Option<f64>,
+    EquivalentStatus,
+    &'a [&'a str],
+);
+
+/// An estimated row's dollars are in neither cost field, so a set that holds
+/// one is never fully `priced`, and its gap is listed without marking the
+/// managed logins' value. A row with no usage leaves every field alone.
+#[test]
+fn estimated_and_unused_rows_reach_neither_cost_field() {
+    use EquivalentStatus::{Complete, NoSubscription};
+    let cases: [(&str, Vec<RowCost>, CostFields<'_>); 9] = [
+        (
+            "an estimate alone",
+            vec![estimated(Some(4.0), &[])],
+            (None, CostStatus::Unpriced, None, NoSubscription, &[]),
+        ),
+        (
+            "an estimate with a gap",
+            vec![estimated(Some(4.0), &["input"])],
+            (None, CostStatus::Unpriced, None, NoSubscription, &["input"]),
+        ),
+        (
+            "an estimate beside a priced row",
+            vec![estimated(Some(4.0), &[]), RowCost::Priced(1.0)],
+            (Some(1.0), CostStatus::Partial, None, NoSubscription, &[]),
+        ),
+        (
+            "an estimate with a gap beside a login",
+            vec![estimated(Some(4.0), &["input"]), sub(Some(2.0), &[])],
+            (None, CostStatus::Partial, Some(2.0), Complete, &["input"]),
+        ),
+        (
+            "no usage alone",
+            vec![RowCost::NoUsage],
+            (None, CostStatus::Unpriced, None, NoSubscription, &[]),
+        ),
+        (
+            "no usage beside a priced row",
+            vec![RowCost::NoUsage, RowCost::Priced(1.0)],
+            (Some(1.0), CostStatus::Priced, None, NoSubscription, &[]),
+        ),
+        (
+            "no usage beside a login",
+            vec![RowCost::NoUsage, sub(Some(2.0), &[])],
+            (None, CostStatus::Subscription, Some(2.0), Complete, &[]),
+        ),
+        (
+            "no usage beside an estimate",
+            vec![RowCost::NoUsage, estimated(Some(4.0), &[])],
+            (None, CostStatus::Unpriced, None, NoSubscription, &[]),
+        ),
+        (
+            "every kind of row",
+            vec![
+                RowCost::NoUsage,
+                estimated(Some(4.0), &[]),
+                sub(Some(2.0), &[]),
+                RowCost::Priced(1.0),
+            ],
+            (Some(1.0), CostStatus::Partial, Some(2.0), Complete, &[]),
+        ),
+    ];
+    for (name, costs, expected) in cases {
+        // Arrange: an upstream per row, so each is priced on its own.
+        let rows: Vec<(&'static str, &'static str, RowCost)> = ["u-a", "u-b", "u-c", "u-d"]
+            .into_iter()
+            .zip(costs)
+            .map(|(upstream, cost)| (upstream, "m1", cost))
+            .collect();
+
+        // Act
+        let result = query_equivalent_rows(&rows, GroupDim::Model);
+
+        // Assert
+        for (set, m) in [
+            ("group", &group(&result, "m1").metrics),
+            ("totals", &result.totals),
+        ] {
+            let missing: Vec<&str> = m
+                .missing_price_dimensions
+                .iter()
+                .map(String::as_str)
+                .collect();
+            assert_eq!(
+                (
+                    m.cost_usd,
+                    m.cost_status,
+                    m.equivalent_cost_usd,
+                    m.equivalent_status,
+                    missing.as_slice(),
+                ),
+                expected,
+                "{name}: {set}"
+            );
+            assert_eq!(m.requests, rows.len() as i64, "{name}: {set}");
+        }
     }
 }

@@ -16,22 +16,24 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use routectl_auth::oauth::token_scope;
 use routectl_core::context_reduction::{ReductionDelta, ReductionOutcome, apply_json_minify};
 use routectl_core::failure_class::{ClassifiedFailure, FailureClass};
 use routectl_core::wire_check::{IngressDialect, WireTap};
 use routectl_core::{
-    ChatRequest, EligibilityReason, Error, Provider, RefusalReason, RequestObservation, Result,
-    TranslationReport, UpstreamReason, WalkCounts, sanitize_for_log,
+    AuthRecovery, ChatRequest, EligibilityReason, Error, Provider, RefusalReason,
+    RequestObservation, Result, TranslationReport, UpstreamReason, WalkCounts, sanitize_for_log,
 };
 
 use crate::capability_matcher::names_requested_capability;
 use crate::config::{ResolvedTuning, RetryPolicy};
+use crate::request_limit::LimitCounts;
 
 use super::beta_report_learn::install_beta_assembly;
 use super::cache_plan::{AutoCacheRequestPlan, apply_auto_cache_placement, cache_target_gates};
 use super::capability_learn::LearnDedupeKey;
 use super::capability_observe::{UntranslatedCapabilities, install_translation_report};
-use super::chain_error::{ChainError, Returned};
+use super::chain_error::{ChainError, Returned, Verdict, refusal_name};
 use super::class_observe::{DispatchSurface, upstream_facts};
 use super::credential_park::{
     CREDENTIAL_PARKED_GATE_KIND, CREDENTIAL_UNUSABLE_GATE_KIND, log_gate_refusal,
@@ -46,19 +48,22 @@ use super::field_repair::{FieldSettlementMode, emit_field_repair};
 use super::learn_engine::{AttemptLearning, FailureDecision, Rejection, RejectionSite};
 use super::local_refusal::RefusalOrigin;
 use super::outcome_rule::{
-    BreakerOutcome, Failure, Next, SameProvider, decide, rate_limit_reset_hint,
+    BreakerOutcome, Failure, Next, SameProvider, decide, is_passing_login_failure,
+    rate_limit_reset_hint,
 };
 use super::overlays::apply_layered_overlays;
 use super::probe_payload_capture::ProbeFieldCapture;
 use super::repair_budget::RepairBudget;
-use super::replay_repair::{emit_replay_degradation, replay_rejection_body_free};
+use super::replay_repair::{
+    emit_replay_degradation, replay_rejection_body_free, restamp_calibration_estimate,
+};
 use super::runtime_gate::{LearnedProbeGuard, ProbeAdmission, ProbeAdmissionSet, is_probe_request};
 use super::transcript_defect::{
     egress_pairing_refusal, is_transcript_rejection, record_transcript_defect,
 };
 use super::walk_state::{RequestWalk, WalkTarget};
 use super::wire_check::SampleCharge;
-use super::{DispatchMeta, DispatchTarget, Router, RouterOptions};
+use super::{DispatchMeta, DispatchTarget, Router, RouterOptions, wire_upstream};
 
 /// A per-attempt deadline a surface asks the walk to enforce around its
 /// provider call, and the message its expiry carries.
@@ -82,11 +87,12 @@ impl Deadline {
 struct DeadlineFired(Deadline);
 
 impl DeadlineFired {
-    /// The status-0 upstream error the walk records for the expired attempt,
-    /// attributed to the config-key provider name the chain walks so it lines
-    /// up with gate errors and `routectl_provider`, never `provider.id()`.
+    /// The status-0 attempt-deadline error the walk records for the expired
+    /// attempt (the `timeout` class), attributed to the config-key provider
+    /// name the chain walks so it lines up with gate errors and
+    /// `routectl_provider`, never `provider.id()`.
     fn error(self, provider_name: &str) -> Error {
-        Error::upstream(provider_name, 0, (self.0.describe)(self.0.ms))
+        Error::attempt_deadline(provider_name, (self.0.describe)(self.0.ms))
     }
 }
 
@@ -120,14 +126,15 @@ pub(super) enum ErrorDisposition {
     /// Learner repair, then the failure decision: the common path.
     Common,
     /// The target cannot serve this surface after all: free its probe slot
-    /// without a breaker debit, record no last error, and walk on.
+    /// without a breaker debit, keep its answer only against a refusal that
+    /// follows ([`ChainError::note_incapable`]), and walk on.
     WalkWithoutDebit,
 }
 
 /// What the walk knows when no attempt committed.
 pub(super) struct Exhaustion<'a> {
     /// The error the walk returns: the highest-ranked failure it recorded
-    /// (see [`ChainError`]), else its folded gate refusal, if any.
+    /// or its folded gate refusal, if any (see [`ChainError`]).
     pub(super) chosen: Option<Error>,
     /// The client's requested alias.
     pub(super) alias: &'a str,
@@ -248,6 +255,87 @@ pub(super) trait SurfaceAdapter: Send + Sync {
     }
 }
 
+/// The 401 recoveries one chain entry has used. It gets one for the current
+/// token and one more for a token that was replaced before its rejection
+/// arrived, which costs no token call.
+#[derive(Default)]
+struct AuthRetries {
+    replaced_token: bool,
+    current_token: bool,
+}
+
+impl AuthRetries {
+    /// Use up the recovery for this rejection, returning whether it was left.
+    const fn admit(&mut self, used_replaced_token: bool) -> bool {
+        let used = if used_replaced_token {
+            &mut self.replaced_token
+        } else {
+            &mut self.current_token
+        };
+        !std::mem::replace(used, true)
+    }
+}
+
+/// Whether the stored-login token this request last used on `target` has been
+/// replaced since.
+fn used_replaced_token(target: &DispatchTarget) -> bool {
+    target
+        .seat
+        .as_deref()
+        .is_some_and(token_scope::is_token_replaced)
+}
+
+const fn is_unauthorized(err: &Error) -> bool {
+    matches!(err, Error::Upstream { status: 401, .. })
+}
+
+/// Have `target`'s credential source recover from the upstream 401 `rejection`.
+/// `Some` is a recovery to act on: retry on `Ok`, settle the refresh failure
+/// on `Err`. `None` leaves the rejection to settle as it stands.
+///
+/// A static key the upstream typed as invalid is not asked: nothing revives
+/// it.
+///
+/// The wait takes a `deadline` of its own, since the rejection may have used up
+/// the attempt's. When it expires only the wait ends: a renewal under way is
+/// finished by the credentials store.
+async fn recover_auth(
+    target: &DispatchTarget,
+    provider: &dyn Provider,
+    rejection: &Error,
+    deadline: Option<Deadline>,
+) -> Option<Result<()>> {
+    let is_named = rejection.upstream_reason() == Some(UpstreamReason::CredentialInvalid);
+    if is_named {
+        target.seat.as_ref()?;
+    }
+    let recovery = async {
+        if is_named {
+            provider.on_credential_rejected().await
+        } else {
+            provider.on_auth_failure().await
+        }
+    };
+    let recovery = match deadline {
+        Some(deadline) => tokio::time::timeout(deadline.after(), recovery)
+            .await
+            .unwrap_or_else(|_| Err(renewal_not_awaited(deadline))),
+        None => recovery.await,
+    };
+    match recovery {
+        Ok(AuthRecovery::Renewed) => Some(Ok(())),
+        Ok(AuthRecovery::NotRenewable) => None,
+        Err(refresh_err) => Some(Err(refresh_err)),
+    }
+}
+
+fn renewal_not_awaited(deadline: Deadline) -> Error {
+    Error::StoredLogin(format!(
+        "oauth refresh still running after {}ms; the request did not wait for it",
+        deadline.ms
+    ))
+}
+
 impl Router {
     /// Close a resolved walk: count the reactive repairs it drew and report
     /// its replay degradations, field repairs, wire rejections and field
@@ -267,7 +355,8 @@ impl Router {
     ///
     /// `walk` is the request's walk state on `surface`; its summary line is
     /// logged here, once, when the walk took a detour, and its counts are
-    /// stamped on `observation`.
+    /// stamped on `observation`. A request that ended with nothing sent counts
+    /// as held for each model whose request limit held it back.
     pub(super) fn finish_dispatch(
         &self,
         meta: &DispatchMeta,
@@ -277,6 +366,11 @@ impl Router {
         observation: Option<&RequestObservation>,
     ) {
         walk.log_summary(surface, meta.attempt_count);
+        if meta.attempt_count == 0 {
+            for model in walk.held_by_limit() {
+                self.count_for_limit(model, LimitCounts::count_held);
+            }
+        }
         let spent = repair_budget.spent();
         self.metrics.record_repairs_per_request(spent);
         if let Some(observation) = observation {
@@ -287,14 +381,30 @@ impl Router {
         emit_field_repair(meta);
         self.emit_wire_rejections(meta);
         emit_field_preflight(meta);
+        self.warn_config_settings(meta);
+    }
+
+    /// [`Self::run_walk`] with the request's record of the stored-login
+    /// tokens it uses. The only way into the walk, so no surface can run
+    /// without one.
+    pub(super) async fn walk_request<A: SurfaceAdapter>(
+        &self,
+        adapter: A,
+        req: ChatRequest,
+        opts: RouterOptions,
+        meta: &mut DispatchMeta,
+        repair_budget: &mut RepairBudget,
+        walk: &mut RequestWalk,
+    ) -> Result<A::Output> {
+        token_scope::per_request(self.run_walk(adapter, req, opts, meta, repair_budget, walk)).await
     }
 
     /// Walk the resolved chain for `req` on `adapter`'s surface. Mutates
-    /// `meta` as the chain is walked -- `attempt_count` on every upstream
-    /// attempt, `fallback_count` on every hop to a later entry, and the
+    /// `meta` as the chain is walked -- `attempt_count` on every call
+    /// that was sent or tried, `fallback_count` on every hop to a later entry, and the
     /// served_* fields on each dispatched target -- so the caller's `meta`
     /// is correct at every early return, including the all-failed Err path.
-    pub(super) async fn run_walk<A: SurfaceAdapter>(
+    async fn run_walk<A: SurfaceAdapter>(
         &self,
         adapter: A,
         mut req: ChatRequest,
@@ -335,6 +445,9 @@ impl Router {
         // output is unread, so the failure decision keeps it in its own
         // run of seats and never retries it. See `decide`.
         let is_probe = is_probe_request(&req, &policy);
+        if is_probe {
+            token_scope::mark_probe();
+        }
         if let Some(observation) = req.routectl_internal.observation.as_ref() {
             observation.set_probe(is_probe);
         }
@@ -359,6 +472,8 @@ impl Router {
             self.observe_prefix_epoch(&req, meta);
         }
         let mut chain_err = ChainError::default();
+        // The first stored login the walk passed over as unusable.
+        let mut unusable_login: Option<&str> = None;
         let mut any_admitted = false;
         // One learned-capability observation per request per
         // (state_key, feature): the error arm fires per attempt, so this
@@ -372,8 +487,8 @@ impl Router {
         let mut reasoning_drop_warned = false;
         // `repair_budget` is the reactive-repair ceiling for THIS client
         // request, declared by the caller above the chain loop: each repair
-        // kind gates itself to at most once per target, and this bounds their
-        // SUM across every target the fallback walk reaches. Never declared
+        // kind has its own gates per target, and this bounds their SUM across
+        // every target the fallback walk reaches. Never declared
         // inside the loop -- a per-target budget lets an N-target chain pay N
         // repairs for one logical request. Every surface adapter draws from
         // this one request-scoped `repair_budget`. `walk` is its sibling for
@@ -388,6 +503,10 @@ impl Router {
                 continue;
             }
             any_admitted = true;
+            let has_next = |walk: &RequestWalk| {
+                !opts.disable_fallbacks
+                    && self.walk_reaches_beyond(&adapter, &chain, chain_idx, walk, &req.model)
+            };
             let walk_target = WalkTarget::at(&chain, chain_idx, &self.config, &req.model)
                 .expect("the walk index lies inside the chain it enumerates");
             // An excluded target is passed over before it is marked or gated:
@@ -412,6 +531,7 @@ impl Router {
             let mut learning = AttemptLearning::new(self, A::SURFACE, learned_probe_guard);
             let Some(provider) = target.provider.clone() else {
                 if target.is_placeholder_seat() {
+                    unusable_login = unusable_login.or_else(|| login_of(target));
                     let identity = meta.mark_target(target, &req.model);
                     if let Some(observation) = req.routectl_internal.observation.as_ref() {
                         observation.set_last_target(identity);
@@ -421,6 +541,7 @@ impl Router {
                     chain_err.merge_refusal(super::credential_park::refuse_placeholder_seat(
                         provider_name,
                         target.nickname.as_deref().unwrap_or(""),
+                        target.account.as_deref(),
                         A::SURFACE.gate_blocked_message(),
                     ));
                     if opts.disable_fallbacks {
@@ -432,9 +553,9 @@ impl Router {
                 // placeholder seat, which the arm above handles.
                 let err = Error::UnknownProvider(provider_name.to_string());
                 if !A::SURFACE.unknown_provider_walks() {
-                    return Err(err);
+                    return Err(end_on_refusal(target, chain_err, err));
                 }
-                chain_err.record_local(err);
+                log_refused_walk_on(target, has_next(walk), &mut chain_err, err);
                 if opts.disable_fallbacks {
                     break 'chain;
                 }
@@ -459,9 +580,9 @@ impl Router {
             // Terminal on purpose, unlike the walking refusals below: a
             // client that sent no credential for a forwarded target must not
             // be served on a later target's own key instead.
-            if let Some(err) = missing_forwarded_bearer_error(target, &req) {
+            if let Some(err) = missing_forwarded_bearer_error(target, &req, unusable_login) {
                 self.count_refusal_error(&refusal_origin, target, &err);
-                return Err(err);
+                return Err(end_on_refusal(target, chain_err, err));
             }
             // A Gemini egress cannot translate a defective tool pairing; the
             // next target may forward it.
@@ -469,7 +590,7 @@ impl Router {
                 && let Some(err) = egress_pairing_refusal(target, pairing.as_ref())
             {
                 self.count_refusal_error(&refusal_origin, target, &err);
-                chain_err.record_local(err);
+                log_refused_walk_on(target, has_next(walk), &mut chain_err, err);
                 if opts.disable_fallbacks {
                     break 'chain;
                 }
@@ -501,8 +622,8 @@ impl Router {
                 StripDecision::Proceed => {}
                 StripDecision::RouteAway(err) => {
                     self.count_refusal_error(&refusal_origin, target, &err);
-                    if A::SURFACE.holds_recovered_errors() {
-                        chain_err.record_local(err);
+                    if A::SURFACE.records_strip_refusals() {
+                        log_refused_walk_on(target, has_next(walk), &mut chain_err, err);
                     }
                     if opts.disable_fallbacks {
                         break 'chain;
@@ -521,7 +642,7 @@ impl Router {
             // about.
             let probe_fields = ProbeFieldCapture::of(self.field_repair_table(), &attempt_req);
             let (preflighted_req, preflight_records, field_canary) =
-                self.plan_field_preflight(&attempt_req, target, A::SURFACE);
+                self.plan_field_preflight(&attempt_req, &req, target, A::SURFACE);
             attempt_req = preflighted_req;
             meta.field_preflight.extend(preflight_records);
             // The canary plan and the modified-request accounting guard live
@@ -534,16 +655,16 @@ impl Router {
             // settlement site somebody has to remember.
             learning.hold_preflight(field_canary);
             if let Some(plan) = &auto_cache_plan {
-                self.shape_message_attempt(target, &req, plan, &mut attempt_req, meta);
+                self.shape_message_attempt(target, plan, &mut attempt_req, meta);
             }
 
             // Reasoning-replay carry admission: claim the single-flight slot
             // for every non-portable artifact scheme this request carries
-            // toward the target lane. `Some` holds the guards and leaves the
-            // carried variant intact; `None` either found nothing to repair or
-            // already stripped `attempt_req` proactively (an acting negative or
-            // a peer probe). Runs after every request-shaping step so the
-            // gray-artifact count reflects the exact carried bytes. A proactive
+            // toward the target lane, or strip those artifacts off
+            // `attempt_req` proactively (an acting negative or a peer probe).
+            // Reasoning the lane accepts claims no slot. Runs after every
+            // request-shaping step so the plan reflects the exact carried
+            // bytes. A proactive
             // strip re-stamps the calibration estimate, so the evidence
             // numerator describes the stripped payload the upstream will price.
             //
@@ -565,17 +686,10 @@ impl Router {
             let tuning = self.tuning_for(target);
             let mut backoff = Duration::from_millis(policy.initial_backoff_ms);
             let mut attempts_made: u32 = 0;
-            // Per-chain-entry one-shot auth-recovery flag. Set after a
-            // 401 triggers `provider.on_auth_failure()`; ensures we
-            // retry the SAME chain entry with the freshly-rotated
-            // token at most once. Reset implicitly when the outer
-            // 'chain loop moves to the next target. Note: if the
-            // operator has the same provider in the chain twice
-            // (different model overrides), each entry gets its own
-            // flag -- the per-provider single-flight in OAuthStore
-            // (double-check on access_token equality) is the safety
-            // net that prevents redundant rotations across entries.
-            let mut auth_retry_attempted = false;
+            // Bounds the 401 recoveries of THIS chain entry; the next entry
+            // starts its own. Two entries on one login still share its one
+            // token call per request, which the credentials store enforces.
+            let mut auth_retries = AuthRetries::default();
 
             loop {
                 // Per-attempt gate: rate limit + circuit breaker.
@@ -598,6 +712,9 @@ impl Router {
                         if attempts_made == 0 {
                             tally_gate_skip(req.routectl_internal.observation.as_ref(), &gate_err);
                         }
+                        if A::SURFACE.counts_for_request_limit() && is_limit_refusal(&gate_err) {
+                            walk.note_limit_refusal(&target.model.nickname);
+                        }
                         log_gate_refusal(
                             provider_name,
                             target.nickname.as_deref().unwrap_or(""),
@@ -609,7 +726,10 @@ impl Router {
                             && gate_kind != CREDENTIAL_UNUSABLE_GATE_KIND
                             && !A::SURFACE.gate_refusal_walks()
                         {
-                            return Err(gate_err);
+                            return Err(chain_err.end_on_gate_refusal(gate_err));
+                        }
+                        if gate_kind == CREDENTIAL_UNUSABLE_GATE_KIND {
+                            unusable_login = unusable_login.or_else(|| login_of(target));
                         }
                         // A local refusal never displaces an earlier entry's
                         // genuine upstream failure, or the client would see
@@ -624,6 +744,13 @@ impl Router {
                     }
                     guard
                 };
+                // Counted here and not at the walk's end, which a client that
+                // leaves never reaches.
+                if A::SURFACE.counts_for_request_limit()
+                    && walk.note_let_through(&target.model.nickname)
+                {
+                    self.count_for_limit(&target.model.nickname, LimitCounts::count_let_through);
+                }
                 // Read before any settle site disarms the guard: only a probe's
                 // commit closes the breaker on a surface that does not record
                 // success at commit.
@@ -677,9 +804,15 @@ impl Router {
                 } else {
                     TranslationReport::default()
                 };
+                attempt_req.routectl_internal.caller_logs_rate_limit = true;
                 let beta_assembly = install_beta_assembly(&mut attempt_req);
                 let (wire_tap, sample_charge) =
                     adapter.install_wire(self, target, &mut attempt_req);
+                if let Some(observation) = attempt_req.routectl_internal.observation.as_ref() {
+                    let upstream =
+                        wire_upstream(target.use_forwarded_credential, &req.model, model);
+                    observation.begin_attempt(target.egress_kind, upstream);
+                }
                 let invoked = adapter.invoke(target, provider.clone(), attempt_req.clone());
                 let (result, deadline_fired) = match adapter.deadline(&tuning) {
                     Some(deadline) => match tokio::time::timeout(deadline.after(), invoked).await {
@@ -689,16 +822,23 @@ impl Router {
                     None => (invoked.await, false),
                 };
                 attempts_made += 1;
-                meta.attempt_count += 1;
+                if result.as_ref().err().is_none_or(was_sent) {
+                    meta.attempt_count += 1;
+                }
 
                 match result {
                     Ok(out) => {
+                        chain_err.rate_limits.settle_served(chain_idx);
                         let breaker_epoch = self.settle_seat_success(
                             state_key,
                             target.account.as_deref(),
                             A::SURFACE.records_success_on_commit() || was_half_open_probe,
                             &probe_guard,
                         );
+                        if let Some(seat) = target.seat.as_deref() {
+                            token_scope::mark_token_served(seat);
+                        }
+                        learning.settle_model_served(target, probe_guard.credential_generation());
                         probe_guard.disarm();
                         sample_charge.keep();
                         self.check_request_wire(target, &attempt_req, wire_tap.as_ref());
@@ -717,6 +857,7 @@ impl Router {
                         return Ok(adapter.on_commit(ctx, out));
                     }
                     Err(mut e) => {
+                        chain_err.rate_limits.hold(chain_idx, target, &e);
                         let rejection_site = adapter.read_failed_wire(
                             self,
                             target,
@@ -726,12 +867,7 @@ impl Router {
                             &e,
                             meta,
                         );
-                        // Read off the status before any lift: see
-                        // `is_transcript_rejection`.
-                        let transcript_rejection =
-                            is_transcript_rejection(&e, req.routectl_internal.transcript_defect);
-                        let cf = learning.classify(&e, target.provider_kind);
-                        let original_class = cf.class.clone();
+                        let mut cf = learning.classify(&e, target.provider_kind);
                         // A forwarded-credential TARGET that drew
                         // an upstream 401/403/429 is TERMINAL -- bypass BOTH
                         // the on_auth_failure refresh-and-retry (below) AND
@@ -766,78 +902,105 @@ impl Router {
                         // upstream rejects the token (typically a 401
                         // on a stale oauth:// credential that slipped
                         // past the near-expiry check), ask the provider
-                        // to rotate via on_auth_failure, then retry
-                        // exactly once. The OAuth store's per-provider
-                        // mutex collapses concurrent 401-storms to a
-                        // single token-endpoint POST. A refused refresh
-                        // token marks the seat unusable and walks on; any
-                        // other refresh failure is surfaced at once. A
+                        // to recover via on_auth_failure, then retry
+                        // (see `AuthRetries` for how often). The OAuth
+                        // store renews only a token that is still the
+                        // stored one, so a 401 storm costs a single
+                        // token-endpoint POST. A refused refresh
+                        // token marks the seat unusable and walks on. A
+                        // failure that may pass takes the place of the 401
+                        // and is decided below like one met before the
+                        // request was sent. Any other error of the refresh
+                        // is surfaced at once. A
                         // 401 the upstream typed as an invalid credential
                         // skips the redial on a static key: no refresh
                         // revives a key that was never valid, so it falls
-                        // through to the terminal park. An OAuth seat
-                        // keeps its refresh: another client sharing the
-                        // login may have rotated the access token away.
-                        if !auth_retry_attempted
-                            && matches!(&e, Error::Upstream { status: 401, .. })
-                            && (target.seat.is_some()
-                                || e.upstream_reason() != Some(UpstreamReason::CredentialInvalid))
+                        // through to the terminal park. An OAuth seat asks
+                        // its credential source: another client sharing the
+                        // login may have rotated the access token away. A
+                        // stored login the source cannot renew falls through
+                        // like a static key.
+                        let recovery = if is_unauthorized(&e)
+                            && auth_retries.admit(used_replaced_token(target))
                         {
-                            auth_retry_attempted = true;
+                            recover_auth(target, provider.as_ref(), &e, adapter.deadline(&tuning))
+                                .await
+                        } else {
+                            None
+                        };
+                        if recovery.is_some() {
                             tracing::debug!(
                                 provider = provider_name,
                                 model = %routectl_core::sanitize_for_log(target.nickname.as_deref().unwrap_or("")),
                                 attempt = attempts_made,
                                 "upstream 401; refreshing auth and retrying once",
                             );
-                            // Every refresh-failure exit first releases any
+                        }
+                        let mut has_failed_renewal = false;
+                        match recovery {
+                            None => {}
+                            Some(Err(login_err)) if is_passing_login_failure(&login_err) => {
+                                e = login_err;
+                                cf = learning.classify(&e, target.provider_kind);
+                                has_failed_renewal = true;
+                            }
+                            // Both exits first release any
                             // half-open probe slot this attempt claimed via
                             // the gate, or the breaker stays locked open
                             // until restart. A refused refresh token marked
                             // under this admission's generation walks on as
                             // the unusable refusal later requests answer;
-                            // any other refresh failure, or a refusal a
-                            // reload has since overtaken, is surfaced.
-                            if let Err(refresh_err) = provider.on_auth_failure().await {
-                                let marked = self.mark_unusable_on_refused_refresh(
-                                    target.account.as_deref(),
-                                    &refresh_err,
-                                    is_probe,
-                                    probe_guard.credential_generation(),
-                                );
+                            // a refusal a reload has since overtaken, and an
+                            // error of another kind, is surfaced.
+                            Some(Err(refresh_err)) => {
+                                let marked = !used_replaced_token(target)
+                                    && self.mark_unusable_on_refused_refresh(
+                                        target.account.as_deref(),
+                                        &refresh_err,
+                                        is_probe,
+                                        probe_guard.credential_generation(),
+                                    );
                                 probe_guard.release();
                                 if !marked {
                                     return Err(refresh_err);
                                 }
-                                chain_err.merge_refusal(unusable_seat_error());
+                                chain_err.merge_dialed_login(unusable_seat_error(
+                                    target.account.as_deref(),
+                                ));
                                 if opts.disable_fallbacks {
                                     break 'chain;
                                 }
                                 continue 'chain;
                             }
-                            // Refresh succeeded. Release the half-open probe
-                            // slot this attempt claimed at the gate BEFORE the
-                            // `continue` re-enters the loop and re-runs
-                            // the gate. While this caller still holds the
-                            // slot, the in-loop re-gate's `try_dispatch` sees
-                            // `half_open_in_flight` and returns CircuitOpen,
-                            // which would leave the breaker locked open until
-                            // restart. Releasing here lets the re-gate claim a
-                            // fresh slot (the per-attempt accounting the
-                            // in-loop gate promises).
-                            probe_guard.release();
-                            // Hold the genuine upstream 401 across the
-                            // re-gate. If the re-gate then refuses
-                            // (CircuitOpen / RPM), the refusal cannot displace
-                            // it, so the client sees the true 401.
-                            if A::SURFACE.holds_recovered_errors() {
+                            Some(Ok(())) => {
+                                // Refresh succeeded. Release the half-open probe
+                                // slot this attempt claimed at the gate BEFORE the
+                                // `continue` re-enters the loop and re-runs
+                                // the gate. While this caller still holds the
+                                // slot, the in-loop re-gate's `try_dispatch` sees
+                                // `half_open_in_flight` and returns CircuitOpen,
+                                // which would leave the breaker locked open until
+                                // restart. Releasing here lets the re-gate claim a
+                                // fresh slot (the per-attempt accounting the
+                                // in-loop gate promises).
+                                probe_guard.release();
+                                // Hold the genuine upstream 401 across the
+                                // re-gate. If the re-gate then refuses
+                                // (CircuitOpen / RPM), the refusal cannot displace
+                                // it, so the client sees the true 401.
                                 chain_err.hold_recovered(e, &cf.class);
+                                continue;
                             }
-                            continue;
                         }
+                        // Read off the status before any lift: see
+                        // `is_transcript_rejection`.
+                        let transcript_rejection =
+                            is_transcript_rejection(&e, req.routectl_internal.transcript_defect);
+                        let original_class = cf.class.clone();
                         learning.settle_failure();
                         if adapter.disposition(target, &e) == ErrorDisposition::WalkWithoutDebit {
                             probe_guard.release();
+                            chain_err.note_incapable(e, &cf.class);
                             if opts.disable_fallbacks {
                                 break 'chain;
                             }
@@ -845,15 +1008,28 @@ impl Router {
                         }
                         // The learner repair branches: replay strip, then
                         // envelope field, then the canary's same-field retry,
-                        // then the named beta withhold.
+                        // then a carried member, then the named beta withhold,
+                        // then leaving out a part the turn runs without.
                         // A FIXED correctness branch, not a retry policy: each
-                        // fires at most once per target, re-dispatches this
+                        // is limited by its own gates, re-dispatches this
                         // same target with no backoff, and draws the shared
                         // per-request repair ceiling. They sit after auth
                         // recovery and BEFORE the terminal and fallback
                         // handling below, which a canary's provoked 400 would
                         // otherwise reach.
-                        let untranslated = UntranslatedCapabilities::take_from(&translation_report);
+                        let untranslated = UntranslatedCapabilities::of_attempt(
+                            &translation_report,
+                            target,
+                            &req,
+                            &attempt_req,
+                        );
+                        // Defensive ordering: read from the body, so before a
+                        // repair or the body-free swap takes it.
+                        let account_refused_model = self.is_model_refusal(target, &e);
+                        let verdict = Verdict {
+                            class: &cf.class,
+                            account_refused_model,
+                        };
                         let assembly = beta_assembly.take();
                         let rejection = Rejection {
                             err: &e,
@@ -865,18 +1041,21 @@ impl Router {
                             transcript_rejection,
                             beta_assembly: assembly.as_ref(),
                         };
-                        if let FailureDecision::Retry { last_err_body_free } =
-                            learning.on_rejection(rejection, &mut attempt_req, meta, repair_budget)
+                        if let FailureDecision::Retry { last_err_body_free } = learning
+                            .on_rejection(
+                                rejection,
+                                &mut attempt_req,
+                                meta,
+                                repair_budget,
+                                &mut learn_dedupe,
+                            )
                         {
                             probe_guard.release();
                             // Hold the genuine rejection across the re-gate of
                             // the repaired attempt: if the re-gate refuses
                             // (CircuitOpen / RPM), the refusal cannot displace
                             // the real upstream rejection.
-                            if A::SURFACE.holds_recovered_errors() {
-                                chain_err
-                                    .hold_recovered(last_err_body_free.unwrap_or(e), &cf.class);
-                            }
+                            chain_err.hold_recovered(last_err_body_free.unwrap_or(e), verdict);
                             continue;
                         }
 
@@ -901,6 +1080,7 @@ impl Router {
                                 native_class: &original_class,
                                 class: &cf.class,
                                 native_capability_typed,
+                                account_refused_model,
                                 is_probe,
                                 surface: A::SURFACE,
                                 deadline_fired,
@@ -923,17 +1103,25 @@ impl Router {
                         // it here, before the breaker is read and before any
                         // retry, walk or terminal exit.
                         probe_guard.settle(disposition.breaker);
-                        let disposition =
+                        let mut disposition =
                             disposition.after_breaker(self.breaker_reads_open(state_key));
+                        // A retry could only send the rejected token again.
+                        if has_failed_renewal {
+                            disposition = disposition.without_retry();
+                        }
                         disposition.record_on(walk);
                         // Outside the debit gate: a credential rejection
                         // classifies Auth, which never debits.
-                        self.park_credential_on_rejection(
-                            target.account.as_deref(),
-                            &e,
-                            is_probe,
-                            probe_guard.credential_generation(),
-                        );
+                        // A rejection of a token that has been replaced since
+                        // says nothing about the stored login.
+                        if !used_replaced_token(target) {
+                            self.park_credential_on_rejection(
+                                target.account.as_deref(),
+                                &e,
+                                is_probe,
+                                probe_guard.credential_generation(),
+                            );
+                        }
                         adapter.observe_failure(
                             self,
                             &FailureObservation {
@@ -949,6 +1137,14 @@ impl Router {
                                 refusal_origin: &refusal_origin,
                             },
                         );
+                        if account_refused_model {
+                            learning.settle_model_refused(
+                                target,
+                                probe_guard.credential_generation(),
+                                &mut learn_dedupe,
+                                meta,
+                            );
+                        }
                         learning.observe_generic(
                             &e,
                             &cf,
@@ -971,22 +1167,27 @@ impl Router {
                             // Record the genuine upstream error before
                             // re-gating, so a gate refusal on the retry cannot
                             // replace it.
-                            chain_err.record(e, &cf.class);
+                            chain_err.record(e, verdict);
                             if let Some(floor) = sleep_floor {
                                 backoff = backoff.max(floor);
                             }
                             continue;
                         }
                         if disposition.next == Next::Terminal {
+                            if refusal_name(&e).is_some() {
+                                return Err(end_on_refusal(target, chain_err, e));
+                            }
                             return Err(e);
                         }
-                        log_walk_on(
-                            target,
-                            self.walk_reaches_beyond(&adapter, &chain, chain_idx, walk, &req.model),
-                            &e,
-                            &chain_err.returned_after(&e, &cf.class),
-                        );
-                        chain_err.record(e, &cf.class);
+                        let walks_on = has_next(walk);
+                        if !walks_on {
+                            chain_err.rate_limits.warn_all();
+                        }
+                        if !walks_on || !is_rate_limit(&e) {
+                            let returned = chain_err.returned_after(&e, verdict);
+                            log_walk_on(target, walks_on, &e, &returned);
+                        }
+                        chain_err.record(e, verdict);
                         continue 'chain;
                     }
                 }
@@ -1020,13 +1221,12 @@ impl Router {
     }
 
     /// Shape one target's attempt as a message dispatch: context reduction,
-    /// auto-cache placement and its observability, and the would-trim
-    /// advisory. Runs once per chain entry, outside the attempt loop, so
-    /// every retry on the target reuses identical bytes.
+    /// auto-cache placement and its observability, and the calibration
+    /// estimate of the shaped body. Runs once per chain entry, outside the
+    /// attempt loop, so every retry on the target reuses identical bytes.
     fn shape_message_attempt(
         &self,
         target: &DispatchTarget,
-        req: &ChatRequest,
         auto_cache_plan: &AutoCacheRequestPlan,
         attempt_req: &mut ChatRequest,
         meta: &mut DispatchMeta,
@@ -1050,20 +1250,10 @@ impl Router {
         // Transactional: both markers validate as one candidate and
         // commit or discard together. Never mutates the original `req`;
         // any doubt sends un-injected.
-        //
-        // The K-gated verdict is consulted HERE, once per chain entry, so
-        // it is constant across this target's retries and re-derived for
-        // the next fallback target against its own row and triple.
-        let k_suppressed = self.k_emission_suppressed(
-            auto_cache_plan,
-            target,
-            req.routectl_internal.inbound_session_key.as_deref(),
-        );
         let cache_decision = apply_auto_cache_placement(
             attempt_req,
             auto_cache_plan,
             cache_target_gates(provider_cfg),
-            k_suppressed,
         );
         declare_cache_placement(
             attempt_req,
@@ -1089,17 +1279,49 @@ impl Router {
             "cache_auto_decision",
         );
 
-        // Steady-state would-trim advisory: NON-MUTATING. Reads the
-        // dispatched clone, prices the would-cut candidate, and records it
-        // onto `meta`. Never touches `attempt_req` (no `apply_trim_plan`),
-        // so what is sent upstream is byte-identical with or without this.
-        self.record_would_trim(
-            attempt_req,
-            target.provider_kind,
-            target.nickname.as_deref().unwrap_or(model),
-            target.model.context_window_tokens(),
-            meta,
-        );
+        // After minification and marker placement so the estimate describes
+        // the shaped body, and never gated on request size: a size gate would
+        // train the correction factor on large requests only.
+        restamp_calibration_estimate(attempt_req, meta);
+        #[cfg(test)]
+        super::dispatch::tally_calibration_stamp();
+    }
+}
+
+/// Whether a provider call that returned `err` was sent, or tried to be: the
+/// upstream answered, the connection failed, or the attempt's deadline
+/// expired. An expired deadline counts wherever it fired, also while the
+/// provider was still reading its credential.
+///
+/// The variants read as not sent are raised while a provider builds the
+/// request, reads its credential or signs. One exception: when a Cloud Code
+/// login's project setup gets an answer it cannot use, or cannot save the
+/// project id it found, it returns `Internal` or `StoredLogin` too. The
+/// client's request was not sent then either, so it is not counted.
+///
+/// Apart from that deadline, `Upstream`, `NormalizeResponse` and `Streaming`
+/// are raised only after a call to the provider was sent or tried, a login's
+/// project setup call included. A token source that reports its own
+/// unreachable endpoint as `Upstream` counts too.
+const fn was_sent(err: &Error) -> bool {
+    match err {
+        Error::Upstream { .. } | Error::NormalizeResponse(..) | Error::Streaming(_) => true,
+        Error::NormalizeRequest(..)
+        | Error::UnknownProvider(_)
+        | Error::UnknownAlias(_)
+        | Error::ModelNotLoaded(_)
+        | Error::Auth(_)
+        | Error::StoredLogin(_)
+        | Error::Credential { .. }
+        | Error::Config(_)
+        | Error::Internal(_)
+        | Error::Validation(..)
+        | Error::LocalRefusal { .. }
+        | Error::NotImplemented(..)
+        | Error::CapabilityUnsupportedEverywhere { .. }
+        | Error::LocallyUnavailable { .. }
+        | Error::Io(_)
+        | Error::Json(_) => false,
     }
 }
 
@@ -1285,10 +1507,13 @@ pub(super) fn log_forwarded_auth_terminal(status: u16, has_client_session_id: bo
 /// never reaches a forwarded target is unaffected. Emits a WARN with
 /// SAFE dimensions only (reason, credential_source, provider_kind --
 /// never the token, host, or provider name), mirroring the shape of the
-/// deleted whole-chain gate's refusal log.
+/// deleted whole-chain gate's refusal log. `unusable_login`, the stored login
+/// this walk already passed over, is named beside them: this refusal is the
+/// error the client gets in its place.
 pub(super) fn missing_forwarded_bearer_error(
     target: &DispatchTarget,
     req: &ChatRequest,
+    unusable_login: Option<&str>,
 ) -> Option<Error> {
     if !target.use_forwarded_credential || req.routectl_internal.forwarded_bearer.is_some() {
         return None;
@@ -1297,6 +1522,8 @@ pub(super) fn missing_forwarded_bearer_error(
         reason = "missing_forwarded_bearer",
         credential_source = "forwarded",
         provider_kind = target.provider_kind.unwrap_or("unknown"),
+        unusable_login =
+            unusable_login.map(|login| tracing::field::display(sanitize_for_log(login))),
         "forwarded target has no captured client bearer; refusing before egress",
     );
     Some(Error::Validation(
@@ -1305,6 +1532,14 @@ pub(super) fn missing_forwarded_bearer_error(
             .to_string(),
         RefusalReason::ForwardedBearerMissing,
     ))
+}
+
+/// The credential account of `target` when that is a stored login.
+fn login_of(target: &DispatchTarget) -> Option<&str> {
+    target
+        .account
+        .as_deref()
+        .filter(|account| crate::seat_pool::is_login_account(Some(account)))
 }
 
 /// DEBUG-log the failure decision for one failed attempt, and the same-target
@@ -1326,7 +1561,7 @@ fn log_retry_decision(
         surface = surface.as_str(),
         attempt,
         status = ?facts.status,
-        upstream_type = ?facts.upstream_type,
+        upstream_type = ?facts.upstream_type.map(routectl_core::upstream_label_for_log),
         retry_after_ms = ?reset_hint.map(|d| d.as_millis()),
         breaker_effect,
         same_provider_retry = retries,
@@ -1344,27 +1579,158 @@ fn log_retry_decision(
     }
 }
 
-/// WARN that the walk leaves `target` after `err`, naming whether it would
-/// still dial a later chain entry. When none is left (the chain ends, or the
-/// walk's exclusions cover every later entry) it also names the error the
-/// request returns, which an earlier, higher-ranked failure may be.
-fn log_walk_on(target: &DispatchTarget, has_next: bool, err: &Error, returned: &Returned) {
+/// The error a walk ended by `refusal` of `target` returns. A dialed error
+/// returned in its place leaves the refusal to the exhausted-chain WARN.
+fn end_on_refusal(target: &DispatchTarget, mut chain_err: ChainError, refusal: Error) -> Error {
+    let returned = chain_err.record_local(refusal);
+    if !returned.is_candidate {
+        chain_err.rate_limits.warn_all();
+        log_walk_on(
+            target,
+            false,
+            &returned.refusal.unwrap_or_default(),
+            &returned,
+        );
+    }
+    chain_err
+        .into_error()
+        .expect("the refusal was just recorded")
+}
+
+/// Record `refusal`, raised before dialing `target`, and [`log_walk_on`] it.
+/// It logs the refusal's name alone, because the error's own text can quote
+/// the client's request.
+fn log_refused_walk_on(
+    target: &DispatchTarget,
+    has_next: bool,
+    chain_err: &mut ChainError,
+    refusal: Error,
+) {
+    let returned = chain_err.record_local(refusal);
+    if !has_next {
+        chain_err.rate_limits.warn_all();
+    }
+    log_walk_on(
+        target,
+        has_next,
+        &returned.refusal.unwrap_or_default(),
+        &returned,
+    );
+}
+
+/// WARN that the walk leaves `target` after `error`, naming whether it would
+/// still dial a later chain entry. When none is left (the chain ends, the
+/// walk's exclusions cover every later entry, or a refusal ended it) it also
+/// names the error the request returns, which an earlier, higher-ranked
+/// failure may be, and the last refusal the walk met, if any.
+fn log_walk_on(
+    target: &DispatchTarget,
+    has_next: bool,
+    error: &dyn std::fmt::Debug,
+    returned: &Returned,
+) {
     let model = sanitize_for_log(target.nickname.as_deref().unwrap_or(""));
     let state_key = sanitize_for_log(&target.state_key);
     let provider = target.provider_name.as_str();
     if has_next {
-        tracing::warn!(provider, model = %model, state_key = %state_key, error = ?err, "fallback to next");
+        tracing::warn!(provider, model = %model, state_key = %state_key, error = ?error, "fallback to next");
     } else {
         tracing::warn!(
             provider,
             model = %model,
             state_key = %state_key,
-            error = ?err,
+            error = ?error,
             returned_class = returned.class,
             returned_status = ?returned.status,
             returned_from = if returned.is_candidate { "this_attempt" } else { "earlier_attempt" },
+            refusal = returned.refusal,
             "chain exhausted; no fallback target available; request will fail",
         );
+    }
+}
+
+/// Whether the upstream answered `err` with a 429, whatever it classifies as.
+const fn is_rate_limit(err: &Error) -> bool {
+    matches!(err, Error::Upstream { status: 429, .. })
+}
+
+/// One attempt an upstream refused with a 429. Holds log text only, never
+/// the error or the request.
+struct HeldRateLimit {
+    chain_idx: usize,
+    provider: String,
+    model: String,
+    state_key: String,
+    error: String,
+    refused_at: Instant,
+}
+
+impl HeldRateLimit {
+    fn warn(&self) {
+        tracing::warn!(
+            provider = self.provider.as_str(),
+            model = %self.model,
+            state_key = %self.state_key,
+            status = 429_u16,
+            error = %self.error,
+            refused_ms_ago = u64::try_from(self.refused_at.elapsed().as_millis()).unwrap_or(u64::MAX),
+            "upstream error",
+        );
+    }
+}
+
+/// The 429s of one walk, one entry per refused attempt, held until the walk
+/// knows whether a later target serves the request. Every entry is logged
+/// once: when a target serves ([`Self::settle_served`]), else as a WARN ahead
+/// of the exhausted-chain line or when the walk is dropped, which covers its
+/// other ends and a caller that stops polling it.
+#[derive(Default)]
+pub(super) struct HeldRateLimits(Vec<HeldRateLimit>);
+
+impl HeldRateLimits {
+    fn hold(&mut self, chain_idx: usize, target: &DispatchTarget, err: &Error) {
+        if !is_rate_limit(err) {
+            return;
+        }
+        self.0.push(HeldRateLimit {
+            chain_idx,
+            provider: target.provider_name.clone(),
+            model: sanitize_for_log(target.nickname.as_deref().unwrap_or("")),
+            state_key: sanitize_for_log(&target.state_key),
+            error: format!("{err:?}"),
+            refused_at: Instant::now(),
+        });
+    }
+
+    /// The chain entry at `served` answered: one INFO line for each earlier
+    /// entry it stood in for, a WARN for each attempt it refused itself.
+    fn settle_served(&mut self, served: usize) {
+        let held = std::mem::take(&mut self.0);
+        for attempts in held.chunk_by(|a, b| a.chain_idx == b.chain_idx) {
+            let target = &attempts[0];
+            if target.chain_idx == served {
+                attempts.iter().for_each(HeldRateLimit::warn);
+                continue;
+            }
+            tracing::info!(
+                provider = target.provider.as_str(),
+                model = %target.model,
+                state_key = %target.state_key,
+                status = 429_u16,
+                refused_attempts = attempts.len(),
+                "fallback to next",
+            );
+        }
+    }
+
+    fn warn_all(&mut self) {
+        self.0.drain(..).for_each(|held| held.warn());
+    }
+}
+
+impl Drop for HeldRateLimits {
+    fn drop(&mut self) {
+        self.warn_all();
     }
 }
 
@@ -1377,6 +1743,17 @@ fn walk_counts(walk: &RequestWalk) -> WalkCounts {
         u64::from(excluded.model),
         u64::from(excluded.target),
         u64::from(excluded.probe_run),
+    )
+}
+
+/// Whether the gate refused a target because its request limit is reached.
+const fn is_limit_refusal(refusal: &Error) -> bool {
+    matches!(
+        refusal,
+        Error::LocallyUnavailable {
+            reason: EligibilityReason::RateLimited,
+            ..
+        }
     )
 }
 
@@ -1413,3 +1790,15 @@ mod skip_tally_tests;
 #[cfg(test)]
 #[path = "failure_scope_walk_tests.rs"]
 mod failure_scope_walk_tests;
+
+#[cfg(test)]
+#[path = "rate_limit_walk_log_tests.rs"]
+mod rate_limit_walk_log_tests;
+
+#[cfg(test)]
+#[path = "attempt_count_tests.rs"]
+mod attempt_count_tests;
+
+#[cfg(test)]
+#[path = "request_limit_walk_tests.rs"]
+mod request_limit_walk_tests;

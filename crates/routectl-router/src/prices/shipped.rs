@@ -24,3 +24,21 @@ pub fn shipped_table() -> Option<&'static PriceTable> {
         })
         .as_ref()
 }
+
+/// What stands before a model's id in [`SHIPPED_JSON`], which is canonical:
+/// one member per line, a provider's id indented less.
+const MODEL_ID_LINE: &str = "\n          \"id\": \"";
+
+/// The shipped table's own copy of the model id `id`, when it lists `id`
+/// exactly under any provider: a public name, never the caller's bytes.
+/// Searches the embedded text, so it neither parses the table nor allocates
+/// more than the text it looks for.
+pub fn shipped_model_id(id: &str) -> Option<&'static str> {
+    // Text JSON escapes would not stand in the table as it is.
+    if id.contains(|c: char| c == '"' || c == '\\' || c.is_control()) {
+        return None;
+    }
+    let line = format!("{MODEL_ID_LINE}{id}\"");
+    let start = SHIPPED_JSON.find(&line)?.checked_add(MODEL_ID_LINE.len())?;
+    SHIPPED_JSON.get(start..start.checked_add(id.len())?)
+}

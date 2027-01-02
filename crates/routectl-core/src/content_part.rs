@@ -104,7 +104,9 @@ pub enum KnownContentPart {
     },
     /// OpenAI-shape image block (`{type: "image_url", image_url: {url,
     /// detail}}`). Kept distinct from `Image` so each ingress emits its
-    /// native shape and round-tripping is byte-stable.
+    /// native shape and round-tripping is byte-stable. An image named by an
+    /// uploaded file's id holds `file_id` in place of `url`; read it through
+    /// [`image_file_id`].
     ImageUrl {
         /// Nested `image_url` object, preserved verbatim.
         image_url: Value,
@@ -229,6 +231,15 @@ pub enum KnownContentPart {
         #[serde(skip)]
         extras: Map<String, Value>,
     },
+}
+
+/// The file id an `image_url` object names its image by: a string `file_id`
+/// with no string `url`. An object holding both is an image by url.
+pub fn image_file_id(image_url: &Value) -> Option<&str> {
+    if image_url.get("url").is_some_and(Value::is_string) {
+        return None;
+    }
+    image_url.get("file_id").and_then(Value::as_str)
 }
 
 /// Whether `tag` is the wire `type` of a [`KnownContentPart`] shape. A
@@ -377,6 +388,39 @@ mod tests {
         });
         let part: ContentPart = serde_json::from_value(v.clone()).unwrap();
         assert_eq!(serde_json::to_value(&part).unwrap(), v);
+    }
+
+    #[test]
+    fn an_image_is_named_by_file_id_only_without_a_string_url() {
+        let rows = [
+            ("id alone", json!({"file_id": "f"}), Some("f")),
+            (
+                "id beside detail",
+                json!({"file_id": "f", "detail": "low"}),
+                Some("f"),
+            ),
+            (
+                "id beside a null url",
+                json!({"file_id": "f", "url": null}),
+                Some("f"),
+            ),
+            (
+                "id beside a url",
+                json!({"file_id": "f", "url": "https://e/a.png"}),
+                None,
+            ),
+            (
+                "id beside an empty url",
+                json!({"file_id": "f", "url": ""}),
+                None,
+            ),
+            ("url alone", json!({"url": "https://e/a.png"}), None),
+            ("non-string id", json!({"file_id": 7}), None),
+            ("not an object", json!("https://e/a.png"), None),
+        ];
+        for (row, image_url, expected) in rows {
+            assert_eq!(image_file_id(&image_url), expected, "{row}");
+        }
     }
 
     #[test]

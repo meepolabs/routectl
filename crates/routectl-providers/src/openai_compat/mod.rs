@@ -7,17 +7,18 @@
 //! Reasoning normalization overview:
 //!   - `normalize_request`: strip/translate per dialect before sending upstream.
 //!   - `normalize_response`: lift provider-specific reasoning fields into
-//!     `reasoning_details` (DeepSeek `reasoning_content`, vLLM same, `<think>`
-//!     tags for RawThinkTag).
-//!   - `stream`: owns a `ThinkTagAccumulator` for RawThinkTag state; all other
-//!     dialects delegate to the stateless `parse_event`.
+//!     `reasoning_details` (`reasoning_content` or `reasoning` on DeepSeek and
+//!     vLLM, and on the default dialect for a Messages or Responses client;
+//!     `<think>` tags for RawThinkTag).
+//!   - `stream`: owns a `ThinkTagAccumulator` for RawThinkTag state and a
+//!     `StreamedReasoning` for the lifts of every other dialect.
 //!
 //! NOTE on `stream` statefulness:
 //!   The `<think>` tag state machine needs to track whether we are inside or
-//!   outside a tag across multiple SSE chunks. The stateless `parse_event`
-//!   handles the stateless dialects (DeepSeek, vLLM, OpenAI, etc.); the
-//!   stateful `ThinkTagAccumulator` lives inside `stream()` as a local
-//!   variable captured by the stream future for RawThinkTag.
+//!   outside a tag across multiple SSE chunks, and the default dialect which
+//!   reasoning it already showed. Both states live inside `stream()` as local
+//!   variables captured by the stream future. `parse_event` is the entry point
+//!   for one event alone.
 
 mod carriers;
 pub mod dialect;
@@ -28,14 +29,20 @@ pub mod sse;
 pub(crate) mod util;
 pub(crate) mod wire_lift;
 
+pub use crate::parallel_tools::{
+    PARALLEL_TOOL_CALLS_KEY, carried_choice, chat_carries_parallel_choice, chat_states_one_call,
+    take_parallel_choice,
+};
+pub(crate) use carriers::emits_carriers as forwards_client_extras;
 pub use dialect::ReasoningDialect;
+pub use request::emitted_effort;
 pub use response::COMPLETE_CHOICE_KEYS;
 pub use sse::{CHAT_CHUNK_KEYS, CHAT_CHUNK_MANAGED_KEYS, CHUNK_CHOICE_KEYS};
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use eventsource_stream::Eventsource;
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
@@ -44,8 +51,8 @@ use tracing::debug;
 
 use routectl_core::wire_check::{EgressKind, captures_stream_unknowns};
 use routectl_core::{
-    ChatChunk, ChatRequest, ChatResponse, Error, Provider, Result, StaticToken, TokenSource,
-    UpstreamBody, debug_upstream_error_body, sanitize_for_log, trace_outgoing_body,
+    AuthRecovery, ChatChunk, ChatRequest, ChatResponse, Error, Provider, ReplyFault, Result,
+    StaticToken, TokenSource, UpstreamBody, sanitize_for_log, trace_outgoing_body,
     trace_upstream_success_body, upstream_message_or_excerpt,
 };
 
@@ -172,7 +179,8 @@ impl OpenAiCompatConfig {
 pub enum HistoryReasoning {
     /// Use the dialect's default. DeepSeek and Vllm strip; OpenRouter
     /// replays as `reasoning_details`; the others replay under the Chat
-    /// client's own key.
+    /// client's own key. The default dialect strips the plain, unsigned
+    /// reasoning of a Messages or Responses client.
     #[default]
     Auto,
     /// Force-strip reasoning fields from outgoing assistant messages.
@@ -258,6 +266,20 @@ impl OpenAiCompatProvider {
             ca_pem,
         );
         self
+    }
+
+    /// The base URL as configured; `None` on the mantle lane, whose address
+    /// routectl derives from the region.
+    fn configured_base(&self) -> Option<&str> {
+        (!self.is_mantle()).then_some(self.cfg.base_url.as_str())
+    }
+
+    /// [`Self::completions_url`] as a log line may show it.
+    fn loggable_completions_url(&self) -> String {
+        reqwest::Url::parse(&self.completions_url()).map_or_else(
+            |_| "invalid URL".to_string(),
+            |url| crate::http_client::loggable_url(&url, self.configured_base()),
+        )
     }
 
     fn completions_url(&self) -> String {
@@ -351,6 +373,12 @@ impl OpenAiCompatProvider {
         req.routectl_internal
             .reasoning_dialect
             .map_or(self.cfg.reasoning_dialect, ReasoningDialect::from)
+    }
+
+    /// The dialect the reply to `req` is read with.
+    fn reply_dialect_for(&self, req: &ChatRequest) -> ReasoningDialect {
+        self.dialect_for(req)
+            .for_reply(req.routectl_internal.provenance)
     }
 
     /// Same fallback contract as `dialect_for` but for the history-
@@ -499,7 +527,9 @@ impl Provider for OpenAiCompatProvider {
         // fall back to the config-side default. Streaming callers
         // route through `stream()` which captures the per-request
         // dialect into the SSE state machine via `dialect_for(req)`.
-        response::normalize(&self.cfg.id, raw, self.cfg.reasoning_dialect)
+        let caller = routectl_core::RequestProvenance::Library;
+        let dialect = self.cfg.reasoning_dialect.for_reply(caller);
+        response::normalize(&self.cfg.id, raw, dialect)
     }
 
     #[tracing::instrument(skip_all, fields(provider = %self.cfg.id, model = %sanitize_for_log(&req.model), lane = tracing::field::Empty, auth_mode = tracing::field::Empty, region = tracing::field::Empty))]
@@ -516,7 +546,7 @@ impl Provider for OpenAiCompatProvider {
         let bearer = self.bearer_token().await?;
         let headers = self.build_headers_with(&req, bearer.as_deref(), &header_extras)?;
         let url = self.completions_url();
-        debug!(provider = %self.cfg.id, url = %url, "POST chat/completions");
+        debug!(provider = %self.cfg.id, url = %self.loggable_completions_url(), "POST chat/completions");
 
         // Trace-level outgoing body for triage. Gated by
         // `tracing::Level::TRACE`; default `info` filter pays
@@ -537,11 +567,9 @@ impl Provider for OpenAiCompatProvider {
         // signer attached it above); capture the full set from the built
         // request. Opt-in via ROUTECTL_TRACE_HEADERS.
         crate::header_trace::outgoing(PROVIDER_KIND, &self.cfg.id, request.headers());
-        let resp = self
-            .client
-            .execute(request)
-            .await
-            .map_err(|e| Error::upstream(&self.cfg.id, 0, e.to_string()))?;
+        let resp = self.client.execute(request).await.map_err(|e| {
+            crate::http_client::send_error(&self.cfg.id, self.configured_base(), &e)
+        })?;
 
         let status = resp.status().as_u16();
         if (300..400).contains(&status) {
@@ -552,7 +580,8 @@ impl Provider for OpenAiCompatProvider {
         if !resp.status().is_success() {
             let read = UpstreamErrorRead::read(&self.cfg.id, resp)
                 .await
-                .aws_backed(self.is_mantle());
+                .aws_backed(self.is_mantle())
+                .caller_logs_rate_limit(req.routectl_internal.caller_logs_rate_limit);
             return Err(map_openai_compat_upstream_error(&self.cfg.id, read));
         }
 
@@ -568,7 +597,9 @@ impl Provider for OpenAiCompatProvider {
         let (body_bytes, hit_cap) =
             crate::http_client::read_body_capped(resp, crate::http_client::MAX_RESPONSE_BODY_BYTES)
                 .await
-                .map_err(|e| Error::normalize_response(&self.cfg.id, e.to_string()))?;
+                .map_err(|e| {
+                    Error::normalize_response(&self.cfg.id, ReplyFault::cut(e.to_string()))
+                })?;
         if hit_cap {
             // An unreadable 2xx body is an invalid upstream response: a
             // 502-class upstream error (ServerError) so it debits the
@@ -579,15 +610,14 @@ impl Provider for OpenAiCompatProvider {
                 content_length,
                 "complete_success_body",
             );
-            return Err(Error::upstream(
+            return Err(Error::upstream_own(
                 &self.cfg.id,
                 502,
                 crate::http_client::body_cap_exceeded_message(),
             ));
         }
         let body_bytes = crate::wire_declare::deposit_response(&req, body_bytes);
-        let raw: Value = serde_json::from_slice(&body_bytes)
-            .map_err(|e| Error::normalize_response(&self.cfg.id, e.to_string()))?;
+        let raw: Value = crate::upstream_error::reply_json(&self.cfg.id, &body_bytes)?;
 
         // An OpenRouter-style inline `{"error":{...}}` envelope can arrive
         // in a 200-OK body. Classify it here BEFORE normalize so it surfaces
@@ -600,6 +630,7 @@ impl Provider for OpenAiCompatProvider {
             &response_headers,
             &String::from_utf8_lossy(&body_bytes),
             self.is_mantle(),
+            req.routectl_internal.caller_logs_rate_limit,
         ) {
             return Err(err);
         }
@@ -617,9 +648,10 @@ impl Provider for OpenAiCompatProvider {
         // DeepSeek-dialect model lifts reasoning_content even though
         // the trait-level `normalize_response` only sees the
         // config-side default.
-        let dialect = self.dialect_for(&req);
+        let dialect = self.reply_dialect_for(&req);
         response::declare_response_lifts(crate::wire_declare::tap(&req), &raw, dialect, false);
-        let mut chat_resp = response::normalize(&self.cfg.id, raw, dialect)?;
+        let client = req.routectl_internal.provenance;
+        let mut chat_resp = response::normalize_for_client(&self.cfg.id, raw, dialect, client)?;
         response::apply_stop_sequence_heuristic(&mut chat_resp, req.stop.as_deref());
         chat_resp.routectl_provider = Some(self.cfg.id.clone());
         Ok(chat_resp)
@@ -645,7 +677,7 @@ impl Provider for OpenAiCompatProvider {
         let bearer = self.bearer_token().await?;
         let headers = self.build_headers_with(&req, bearer.as_deref(), &header_extras)?;
         let url = self.completions_url();
-        debug!(provider = %self.cfg.id, url = %url, "POST chat/completions (stream)");
+        debug!(provider = %self.cfg.id, url = %self.loggable_completions_url(), "POST chat/completions (stream)");
 
         trace_outgoing_body(PROVIDER_KIND, &self.cfg.id, &body);
         routectl_core::trace_structural_summary("outgoing", PROVIDER_KIND, &self.cfg.id, &body);
@@ -659,11 +691,9 @@ impl Provider for OpenAiCompatProvider {
         // Dir 2: outgoing request headers (incl. auth) for the stream
         // path. Opt-in via ROUTECTL_TRACE_HEADERS.
         crate::header_trace::outgoing(PROVIDER_KIND, &self.cfg.id, request.headers());
-        let resp = self
-            .client
-            .execute(request)
-            .await
-            .map_err(|e| Error::upstream(&self.cfg.id, 0, e.to_string()))?;
+        let resp = self.client.execute(request).await.map_err(|e| {
+            crate::http_client::send_error(&self.cfg.id, self.configured_base(), &e)
+        })?;
 
         let status = resp.status().as_u16();
         if (300..400).contains(&status) {
@@ -674,7 +704,8 @@ impl Provider for OpenAiCompatProvider {
         if !resp.status().is_success() {
             let read = UpstreamErrorRead::read(&self.cfg.id, resp)
                 .await
-                .aws_backed(self.is_mantle());
+                .aws_backed(self.is_mantle())
+                .caller_logs_rate_limit(req.routectl_internal.caller_logs_rate_limit);
             return Err(map_openai_compat_upstream_error(&self.cfg.id, read));
         }
 
@@ -685,7 +716,7 @@ impl Provider for OpenAiCompatProvider {
         crate::header_trace::upstream(PROVIDER_KIND, &self.cfg.id, resp.headers());
 
         let provider_id = self.cfg.id.clone();
-        let dialect = self.dialect_for(&req);
+        let dialect = self.reply_dialect_for(&req);
         // Capture the request stop list for the openai-compat stop-sequence
         // heuristic (see `response::apply_stop_sequence_heuristic`). Cloned
         // up front because `req` doesn't survive into the async_stream
@@ -696,20 +727,20 @@ impl Provider for OpenAiCompatProvider {
         // stream task closure for RawThinkTag dialect.
         // async_stream::stream! lets us hold mutable local state (think_acc)
         // across yield points, which filter_map/FnMut cannot do.
-        let mut event_stream = resp.bytes_stream().eventsource();
+        let event_stream = crate::event_stream::events(resp.bytes_stream());
         let response_tap = crate::wire_declare::response_tap(&req);
         let observation = req.routectl_internal.observation.clone();
         let captures =
             captures_stream_unknowns(req.routectl_internal.provenance, self.egress_kind());
 
+        let client = req.routectl_internal.provenance;
+
         let out = async_stream::stream! {
             let mut think_acc = ThinkTagAccumulator::new().capturing(captures);
-            // Per-stream, monotonically incrementing reasoning detail
-            // index for the stateless dialects (DeepSeek/Vllm). Threaded
-            // into `parse_event` so successive streamed reasoning deltas
-            // carry distinct `index` values instead of collapsing onto 0.
-            // RawThinkTag threads its own counter inside ThinkTagAccumulator.
-            let mut reasoning_index: u32 = 0;
+            // What the reasoning lifts share across the stream's chunks,
+            // threaded into the event parse. RawThinkTag keeps its own
+            // counter inside ThinkTagAccumulator.
+            let mut reasoning = dialects::StreamedReasoning::for_client(client);
             // Per-stream synthesizer for missing streamed tool-call ids.
             // Applied to every emitted chunk (both the stateless
             // parse_event path and the RawThinkTag process path) so an
@@ -726,14 +757,15 @@ impl Provider for OpenAiCompatProvider {
             // never bleeds one choice's content into another choice's
             // suffix match.
             let mut accumulated_text: Vec<String> = Vec::new();
-            // Per-choice terminal-signal tracking for the no-`[DONE]` tail
-            // below, keyed by `choice.index`. Global tracking mis-handled
+            // Per-choice terminal-signal tracking for the end of the stream,
+            // keyed by `choice.index`. Global tracking mis-handled
             // `n > 1`: a sibling choice's `finish_reason` would mask a
             // different choice whose tool-call args were still in flight at
             // FIN, committing a truncated tool call as complete. Per-choice
             // state flags that truncation instead.
             let mut choice_tails: Vec<ChoiceTail> = Vec::new();
             let mut had_output = false;
+            futures::pin_mut!(event_stream);
             while let Some(event_result) = event_stream.next().await {
                 let event = match event_result {
                     Ok(e) => e,
@@ -741,9 +773,10 @@ impl Provider for OpenAiCompatProvider {
                         if let Some(flushed) = take_think_flush(dialect, &mut think_acc) {
                             yield Ok(flushed);
                         }
-                        yield Err(Error::Streaming(format!(
-                            "provider `{provider_id}`: SSE error: {e}"
-                        )));
+                        yield Err(crate::reply_read::event_stream_error(
+                            format!("provider `{provider_id}`: SSE error: {e}"),
+                            &e,
+                        ));
                         return;
                     }
                 };
@@ -764,6 +797,17 @@ impl Provider for OpenAiCompatProvider {
                     if let Some(flushed) = take_think_flush(dialect, &mut think_acc) {
                         yield Ok(flushed);
                     }
+                    // The marker ends the transport; it does not make cut
+                    // tool-call arguments whole.
+                    if choice_tails.iter().any(ChoiceTail::has_cut_call) {
+                        tracing::warn!(
+                            provider = %provider_id,
+                            "openai-compat stream closed mid tool-call: [DONE] arrived with \
+                             no finish_reason and tool-call arguments that are not one \
+                             whole JSON value"
+                        );
+                        yield Err(truncated_tool_call(&provider_id));
+                    }
                     return;
                 }
                 if trimmed.is_empty() {
@@ -777,7 +821,7 @@ impl Provider for OpenAiCompatProvider {
                         &provider_id,
                         &data,
                         dialect,
-                        &mut reasoning_index,
+                        &mut reasoning,
                         captures,
                     )
                 };
@@ -808,11 +852,13 @@ impl Provider for OpenAiCompatProvider {
                                 && let Some(t) = choice_tail_mut(&mut choice_tails, choice.index)
                             {
                                 t.saw_terminal = true;
+                                t.call_arguments.clear();
                             }
                             if choice_carries_tool_call_delta(choice)
                                 && let Some(t) = choice_tail_mut(&mut choice_tails, choice.index)
                             {
                                 t.saw_tool_call_delta = true;
+                                t.hold_arguments(choice);
                             }
                         }
                         // Only accumulate content text when stop-sequence
@@ -852,6 +898,12 @@ impl Provider for OpenAiCompatProvider {
                             }
                         }
                         had_output = true;
+                        if dialect.lifts_reasoning_content()
+                            && dialect::reads_typed_reasoning_only(client)
+                            && let Some(opening) = sse::take_leading_reasoning(&mut chunk)
+                        {
+                            yield Ok(opening);
+                        }
                         yield Ok(chunk);
                     }
                     Err(e) => {
@@ -893,11 +945,7 @@ impl Provider for OpenAiCompatProvider {
                          signal ([DONE] or finish_reason); tool-call arguments are \
                          likely truncated"
                     );
-                    yield Err(Error::Streaming(format!(
-                        "provider `{provider_id}`: upstream closed the stream without a \
-                         terminal signal ([DONE] or finish_reason) while tool-call \
-                         arguments were still accumulating; the tool call is likely truncated"
-                    )));
+                    yield Err(truncated_tool_call(&provider_id));
                 }
             }
         };
@@ -913,8 +961,12 @@ impl Provider for OpenAiCompatProvider {
     /// Forward an upstream 401 to the token source so a managed login
     /// can rotate before the router's single retry. A no-op for a static
     /// credential.
-    async fn on_auth_failure(&self) -> Result<()> {
+    async fn on_auth_failure(&self) -> Result<AuthRecovery> {
         self.cfg.auth.on_auth_failure().await
+    }
+
+    async fn on_credential_rejected(&self) -> Result<AuthRecovery> {
+        self.cfg.auth.on_credential_rejected().await
     }
 
     async fn probe(&self) -> routectl_core::ProbeOutcome {
@@ -1048,12 +1100,63 @@ enum StreamTail {
 
 /// Per-choice terminal-signal state accumulated across a stream, keyed by
 /// `choice.index` (the vec index). Tracks whether a choice saw its own
-/// terminal `finish_reason` and whether it was streaming tool-call
-/// argument deltas.
-#[derive(Debug, Default, Clone, Copy)]
+/// terminal `finish_reason`, whether it was streaming tool-call argument
+/// deltas, and the arguments of its calls until it finishes.
+#[derive(Debug, Default)]
 struct ChoiceTail {
     saw_terminal: bool,
     saw_tool_call_delta: bool,
+    call_arguments: BTreeMap<u64, String>,
+}
+
+/// The slot of the call a tool-call delta belongs to. A missing or unusable
+/// `index` is slot 0, as the Messages and Responses renderers read it, so a
+/// call is judged by the arguments those clients receive.
+fn call_slot(call: &Value) -> u64 {
+    call.get("index").and_then(Value::as_u64).unwrap_or(0)
+}
+
+impl ChoiceTail {
+    /// Append the argument text of `choice`'s tool-call deltas. Nothing is
+    /// held for a choice that has finished.
+    fn hold_arguments(&mut self, choice: &routectl_core::schema::ChunkChoice) {
+        if self.saw_terminal {
+            return;
+        }
+        for call in choice.delta.tool_calls.iter().flatten() {
+            if let Some(text) = call.pointer("/function/arguments").and_then(Value::as_str)
+                && !text.is_empty()
+            {
+                self.call_arguments
+                    .entry(call_slot(call))
+                    .or_default()
+                    .push_str(text);
+            }
+        }
+    }
+
+    /// True when an unfinished choice holds arguments that are not one whole
+    /// JSON value. A call that sent no argument text does not show a cut.
+    fn has_cut_call(&self) -> bool {
+        self.call_arguments
+            .values()
+            .any(|text| !is_whole_json(text))
+    }
+}
+
+/// True when `text` is one JSON value, with nothing but whitespace around
+/// it. `IgnoredAny` builds no value and has no nesting limit, so a deeply
+/// nested value is whole too.
+fn is_whole_json(text: &str) -> bool {
+    serde_json::from_str::<serde::de::IgnoredAny>(text).is_ok()
+}
+
+/// The error a stream ends with when it closed with a tool call still open.
+fn truncated_tool_call(provider_id: &str) -> Error {
+    Error::stream_cut(format!(
+        "provider `{provider_id}`: the stream ended without a finish_reason \
+         while a tool call was still open; the tool call is likely truncated"
+    ))
 }
 
 /// Classify a no-`[DONE]` stream tail from PER-CHOICE terminal state. The
@@ -1155,24 +1258,22 @@ fn map_openai_compat_upstream_error(provider_id: &str, read: UpstreamErrorRead) 
         None,
         &warn_excerpt,
         "openai-compat",
+        read.is_rate_limit_logged_by_caller(),
     );
-    debug_upstream_error_body(
-        PROVIDER_KIND,
-        provider_id,
-        read.status(),
-        &read.debug_body(),
-    );
+    read.log_debug_body(PROVIDER_KIND, provider_id, read.needs_access_denied_scrub());
     // The carried parse is always the parse of the carried text: the raw
     // parse rides along only when the scrub left the text unchanged.
     let carried = if read.hit_cap() {
-        CarriedBody::Replacement(crate::http_client::body_cap_exceeded_message())
+        CarriedBody::Own(crate::http_client::body_cap_exceeded_message())
     } else if is_native_envelope {
         CarriedBody::Original
     } else {
         read.aws_carried(client_msg)
     };
     let retry_after = read.retry_after();
+    let client_detail = read.flat_rejection_message();
     read.into_error(provider_id, carried, retry_after)
+        .with_client_detail(client_detail)
 }
 
 /// Detect a top-level `{"error":{...}}` envelope returned inside a
@@ -1195,6 +1296,7 @@ fn detect_inline_error_2xx(
     headers: &HeaderMap,
     body_text: &str,
     aws_backed: bool,
+    caller_logs_rate_limit: bool,
 ) -> Option<Error> {
     let err = raw.get("error")?;
     if err.is_null() || err.as_object().is_some_and(serde_json::Map::is_empty) {
@@ -1209,7 +1311,8 @@ fn detect_inline_error_2xx(
             UpstreamBody::from_parse(body_text, raw),
             false,
         )
-        .aws_backed(aws_backed),
+        .aws_backed(aws_backed)
+        .caller_logs_rate_limit(caller_logs_rate_limit),
     ))
 }
 
@@ -1235,12 +1338,14 @@ mod helper_tests {
         let terminated = [ChoiceTail {
             saw_terminal: true,
             saw_tool_call_delta: false,
+            ..ChoiceTail::default()
         }];
         assert_eq!(classify_stream_tail(&terminated), StreamTail::Terminated);
 
         let terminated_with_tc = [ChoiceTail {
             saw_terminal: true,
             saw_tool_call_delta: true,
+            ..ChoiceTail::default()
         }];
         assert_eq!(
             classify_stream_tail(&terminated_with_tc),
@@ -1257,6 +1362,7 @@ mod helper_tests {
         let tails = [ChoiceTail {
             saw_terminal: false,
             saw_tool_call_delta: true,
+            ..ChoiceTail::default()
         }];
         assert_eq!(classify_stream_tail(&tails), StreamTail::TruncatedToolCall);
     }
@@ -1268,6 +1374,7 @@ mod helper_tests {
         let tails = [ChoiceTail {
             saw_terminal: false,
             saw_tool_call_delta: false,
+            ..ChoiceTail::default()
         }];
         assert_eq!(classify_stream_tail(&tails), StreamTail::TruncatedText);
         assert_eq!(
@@ -1400,6 +1507,7 @@ mod helper_tests {
         let terminated = [ChoiceTail {
             saw_terminal: true,
             saw_tool_call_delta: true,
+            ..ChoiceTail::default()
         }];
         assert_eq!(
             classify_stream_tail(&terminated),
@@ -1411,6 +1519,7 @@ mod helper_tests {
         let truncated = [ChoiceTail {
             saw_terminal: false,
             saw_tool_call_delta: true,
+            ..ChoiceTail::default()
         }];
         assert_eq!(
             classify_stream_tail(&truncated),
@@ -2070,7 +2179,7 @@ mod helper_tests {
         let raw: serde_json::Value = serde_json::from_str(body).unwrap();
 
         // Act
-        let err = detect_inline_error_2xx("p", &raw, &HeaderMap::new(), body, false)
+        let err = detect_inline_error_2xx("p", &raw, &HeaderMap::new(), body, false, false)
             .expect("inline error envelope must be detected");
 
         // Assert
@@ -2103,7 +2212,7 @@ mod helper_tests {
         let body = r#"{"error":{"type":"server_error","code":503,"message":"overloaded"}}"#;
         let raw: serde_json::Value = serde_json::from_str(body).unwrap();
 
-        let err = detect_inline_error_2xx("p", &raw, &HeaderMap::new(), body, false)
+        let err = detect_inline_error_2xx("p", &raw, &HeaderMap::new(), body, false, false)
             .expect("inline error envelope must be detected");
 
         match err {
@@ -2128,7 +2237,7 @@ mod helper_tests {
             let raw = json!({"error": {"code": code, "message": "m"}});
             let body = raw.to_string();
 
-            let err = detect_inline_error_2xx("p", &raw, &HeaderMap::new(), &body, false)
+            let err = detect_inline_error_2xx("p", &raw, &HeaderMap::new(), &body, false, false)
                 .expect("inline error envelope must be detected");
 
             let Error::Upstream { status, .. } = err else {
@@ -2148,21 +2257,25 @@ mod helper_tests {
             "id": "cmpl-1",
             "choices": [{"index": 0, "message": {"role": "assistant", "content": "hi"}}]
         });
-        assert!(detect_inline_error_2xx("p", &ok, &HeaderMap::new(), "", false).is_none());
+        assert!(detect_inline_error_2xx("p", &ok, &HeaderMap::new(), "", false, false).is_none());
 
         // A healthy body carrying a null `error` sentinel (LiteLLM shape).
         let null_err = serde_json::json!({
             "choices": [{"index": 0, "message": {"content": "hi"}}],
             "error": null
         });
-        assert!(detect_inline_error_2xx("p", &null_err, &HeaderMap::new(), "", false).is_none());
+        assert!(
+            detect_inline_error_2xx("p", &null_err, &HeaderMap::new(), "", false, false).is_none()
+        );
 
         // A healthy body carrying an empty `error: {}` sentinel.
         let empty_err = serde_json::json!({
             "choices": [{"index": 0, "message": {"content": "hi"}}],
             "error": {}
         });
-        assert!(detect_inline_error_2xx("p", &empty_err, &HeaderMap::new(), "", false).is_none());
+        assert!(
+            detect_inline_error_2xx("p", &empty_err, &HeaderMap::new(), "", false, false).is_none()
+        );
     }
 
     #[test]
@@ -2223,6 +2336,10 @@ mod helper_tests {
 mod parse_once_tests;
 
 #[cfg(test)]
+#[path = "flat_rejection_tests.rs"]
+mod flat_rejection_tests;
+
+#[cfg(test)]
 #[path = "wire_tap_tests.rs"]
 mod wire_tap_tests;
 
@@ -2249,6 +2366,10 @@ mod mantle_usage_detail_tests;
 #[cfg(test)]
 #[path = "stream_capture_tests.rs"]
 mod stream_capture_tests;
+
+#[cfg(test)]
+#[path = "reply_fidelity_tests.rs"]
+mod reply_fidelity_tests;
 
 #[cfg(all(test, feature = "bedrock"))]
 mod mantle_header_tests {

@@ -24,9 +24,8 @@ use super::Config;
 /// Operator-facing `[cache]` config block. Global policy for the
 /// dispatch-path auto-cache feature. A missing `[cache]` table
 /// deserializes to `CacheConfig::default()` (auto-emit enabled), and the
-/// per-field `#[serde(default)]` gives an omitted key that same default --
-/// on for the two emission/normalization switches, off for
-/// `k_gated_emission`.
+/// per-field `#[serde(default)]` gives an omitted key that same default:
+/// both switches are on.
 ///
 /// This is the only operator switch for auto-emission; past it, each
 /// provider kind's capability and default decide.
@@ -45,14 +44,6 @@ pub struct CacheConfig {
     /// restores verbatim tool order.
     #[serde(default = "default_true")]
     pub normalize_tools: bool,
-    /// Master switch for withholding auto-emitted cache breakpoints on a
-    /// session whose measured per-turn reuse sits below the marker's
-    /// break-even point. Default OFF: K windows recorded before front-marker
-    /// emission shipped describe a world with less caching, so acting on them
-    /// would suppress emission on evidence that predates the caching, and a
-    /// wrong suppression costs money at HTTP 200 with no error signal.
-    #[serde(default)]
-    pub k_gated_emission: bool,
 }
 
 impl Default for CacheConfig {
@@ -60,7 +51,6 @@ impl Default for CacheConfig {
         Self {
             auto_emit_top_level_breakpoint: true,
             normalize_tools: true,
-            k_gated_emission: false,
         }
     }
 }
@@ -902,6 +892,7 @@ pub struct CacheCapability {
     pub supports_top_level_cache_control: bool,
     /// Whether the upstream reports cache-hit usage (e.g.
     /// `cache_read_input_tokens` / `cached_tokens`) back in its response.
+    /// Accepted, but it has no effect: nothing reads it.
     pub cache_hit_observable: bool,
 }
 
@@ -1602,8 +1593,9 @@ impl ProviderEntry {
 
     /// Redact every credential-bearing value in this entry, in place, so the
     /// entry is safe to serialize into diagnostics: a credential or
-    /// account-id reference that is not an `env://` / `file://` / `oauth://`
-    /// pointer, an AWS form or `forwarded` becomes a sentinel, every
+    /// account-id reference that is not an `env://` pointer, a `file://`
+    /// pointer that parses, an `oauth://` pointer to a known login provider,
+    /// an AWS form or `forwarded` becomes a sentinel, every
     /// `header_extras` value and every string leaf of `payload_extras`
     /// becomes `[REDACTED]`, and `base_url` is reduced to its origin.
     ///
@@ -1699,11 +1691,12 @@ fn redact_credential(credential: &str) -> String {
 /// What a redacted credential-bearing value prints as.
 const REDACTED: &str = "[REDACTED]";
 
-/// A secret ref as it may be displayed: a `file://` or `oauth://` pointer and
-/// an empty slot print as written; an `env://` pointer prints per
-/// [`routectl_auth::secret_uri_for_display`]; a `literal:` value keeps only
-/// its scheme; anything else (a bare value is most likely a pasted key) is
-/// withheld whole.
+/// A secret ref as it may be displayed: a `file://` pointer that parses, an
+/// `oauth://` pointer to a known login provider and an empty slot print as
+/// written; an `env://` pointer prints per
+/// [`routectl_auth::secret_uri_for_display`]; any other `file://` or
+/// `oauth://` text and a `literal:` value keep only their scheme;
+/// anything else (a bare value is most likely a pasted key) is withheld whole.
 fn redact_literal_secret(uri: &str) -> String {
     if uri.is_empty() {
         return String::new();
@@ -1712,13 +1705,27 @@ fn redact_literal_secret(uri: &str) -> String {
         Some(routectl_auth::SecretScheme::Env) => {
             routectl_auth::secret_uri_for_display(uri).into_owned()
         }
-        Some(routectl_auth::SecretScheme::File | routectl_auth::SecretScheme::OAuth) => {
+        Some(routectl_auth::SecretScheme::File) if routectl_auth::SecretRef::parse(uri).is_ok() => {
             uri.to_string()
+        }
+        Some(routectl_auth::SecretScheme::OAuth) if names_known_login(uri) => uri.to_string(),
+        Some(scheme @ (routectl_auth::SecretScheme::File | routectl_auth::SecretScheme::OAuth)) => {
+            format!("{}{REDACTED}", scheme.as_prefix())
         }
         Some(routectl_auth::SecretScheme::Literal) if uri == "literal:" => uri.to_string(),
         Some(routectl_auth::SecretScheme::Literal) => format!("literal:{REDACTED}"),
         _ => REDACTED.to_string(),
     }
+}
+
+/// Whether `uri` parses as an `oauth://` reference to a login provider this
+/// build knows.
+fn names_known_login(uri: &str) -> bool {
+    matches!(
+        routectl_auth::SecretRef::parse(uri),
+        Ok(routectl_auth::SecretRef::OAuth { provider, .. })
+            if routectl_auth::oauth::is_known_provider(&provider)
+    )
 }
 
 /// Replace every header value with the sentinel (names stay) and every
@@ -1903,7 +1910,9 @@ impl From<ReasoningDialect> for routectl_core::CoreReasoningDialect {
 
 /// Outgoing-history reasoning policy for openai-compat providers.
 ///   - `auto` (default): use the dialect's default. DeepSeek and vLLM
-///     strip; OpenAI and OpenRouter pass through.
+///     strip; OpenAI strips the plain, unsigned reasoning of a Messages
+///     or Responses client and passes the rest through; OpenRouter passes
+///     through.
 ///   - `strip`: force-drop reasoning fields from outgoing assistant
 ///     messages, regardless of dialect. Use for DeepSeek v3 / vLLM <=
 ///     0.6 hosts that 400 on echo-back.
@@ -1914,8 +1923,9 @@ impl From<ReasoningDialect> for routectl_core::CoreReasoningDialect {
 )]
 #[serde(rename_all = "kebab-case")]
 pub enum HistoryReasoning {
-    /// Use the dialect's default (DeepSeek/vLLM strip; OpenAI/OpenRouter
-    /// pass through). Backward-compatible.
+    /// Use the dialect's default (DeepSeek/vLLM strip; OpenAI strips the
+    /// plain, unsigned reasoning of a Messages or Responses client;
+    /// OpenRouter passes through).
     #[default]
     Auto,
     /// Force-strip reasoning fields from outgoing assistant messages.
@@ -1938,6 +1948,7 @@ impl From<HistoryReasoning> for routectl_core::CoreHistoryReasoning {
 /// Retry and backoff policy for a provider chain: attempt caps, backoff
 /// timing, and optional per-error-class overrides.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct RetryPolicy {
     /// Retry-attempts cap per provider in the chain for the five health
@@ -1959,9 +1970,12 @@ pub struct RetryPolicy {
 
     /// End-to-end per-attempt timeout on complete and count-tokens
     /// requests. The router wraps each such upstream call in
-    /// `tokio::time::timeout` and treats expiry as a network error
-    /// (status 0, retryable). A stream that has committed content is not
-    /// bounded by it. The workspace-wide tier: `[providers.X]` and
+    /// `tokio::time::timeout` and classifies expiry as a `timeout` failure,
+    /// as it does an expired `stream_first_byte_timeout_ms`. Only a
+    /// completion retries the same target, up to `[retry.classes] timeout`
+    /// (or the `network-error` count when `timeout` is unset); an expired
+    /// token count or stream walks on to the next eligible target. A stream
+    /// that has committed content is not bounded by it. The workspace-wide tier: `[providers.X]` and
     /// `[pools.X]` values win over this one. None here means inherit the
     /// shipped 30 min default, not "no timeout".
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2002,7 +2016,9 @@ pub struct RetryPolicy {
     /// Same-target retry count per failure class, written
     /// `[retry.classes] server-error = 2`. A class named here takes this
     /// count as its retry cap in place of its built-in one; a class not
-    /// named keeps the built-in cap. Fallback is never configured here:
+    /// named keeps the built-in cap, except `timeout`, which without its
+    /// own count takes the `network-error` count when that one is set.
+    /// Fallback is never configured here:
     /// every class but an unknown failure walks on. See
     /// [`RetryPolicy::resolved_class`].
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

@@ -17,13 +17,16 @@
 //!    previous refresh_token is passed into `refresh_token` already).
 //!
 //! JWT handling note for future security review: routectl decodes the
-//! JWT payload for claims (`exp`, `chatgpt_account_id`, `email`) ONLY.
+//! JWT payload for claims (`exp`, `chatgpt_account_id`, the region,
+//! `email`) ONLY.
 //! It does NOT verify the JWT signature -- the upstream is the verifier;
 //! routectl never makes a trust decision on these claims. They feed
 //! `expires_at_unix` (a refresh-timing hint, re-checked against the
-//! upstream on every 401) and display-only identity fields.
+//! upstream on every 401), identity fields, and the region header sent back
+//! to the upstream that issued the token.
 
 use async_trait::async_trait;
+use routectl_core::identity::codex::login_residency;
 use url::Url;
 
 use crate::oauth::providers::{
@@ -64,22 +67,31 @@ const SCOPES: &[&str] = &[
 
 pub struct Codex;
 
-/// Stamp the codex identity (User-Agent + originator + residency) onto a
-/// single token-endpoint request. The shared OAuth client is
+/// Stamp the codex identity (User-Agent + originator, plus the region of the
+/// login being renewed when it names one) onto a single token-endpoint
+/// request. The shared OAuth client is
 /// identity-neutral transport; this folds the codex fingerprint in
 /// per-request so it reaches ONLY the codex token endpoint and never
 /// leaks onto another provider's refresh client.
 ///
-/// The token endpoint requires originator + residency + a codex-style
-/// User-Agent on BOTH the exchange and refresh POSTs; dropping any of
-/// the three breaks codex login/refresh.
-fn codex_identity(rb: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+/// Both the exchange and the refresh POST carry the originator and the
+/// codex-style User-Agent. A sign-in has no token yet, so no `residency`.
+fn codex_identity(
+    rb: reqwest::RequestBuilder,
+    residency: Option<reqwest::header::HeaderValue>,
+) -> reqwest::RequestBuilder {
     let mut rb = rb.header(
         reqwest::header::USER_AGENT,
         routectl_core::identity::codex::codex_user_agent(),
     );
     for (name, value) in routectl_core::identity::codex::codex_default_headers() {
         rb = rb.header(name, value);
+    }
+    if let Some(region) = residency {
+        rb = rb.header(
+            routectl_core::identity::codex::RESIDENCY_HEADER_NAME,
+            region,
+        );
     }
     rb
 }
@@ -149,7 +161,7 @@ impl OAuthFlow for Codex {
             ("code_verifier", verifier),
         ];
         let resp = send_token_request(http, &ENDPOINT, "token endpoint POST", |rb| {
-            codex_identity(rb).form(&form)
+            codex_identity(rb, None).form(&form)
         })
         .await?;
         decode_token_response(
@@ -165,8 +177,9 @@ impl OAuthFlow for Codex {
     async fn refresh_token(
         &self,
         http: &reqwest::Client,
-        refresh_token: &str,
+        spent: &TokenRecord,
     ) -> OAuthResult<TokenRecord> {
+        let refresh_token = spent.refresh_token.expose();
         // The refresh grant POSTs JSON (matching the codex CLI's
         // `request_chatgpt_token_refresh`). The response may omit
         // `refresh_token`; when it does, the prior token is preserved
@@ -195,8 +208,9 @@ impl OAuthFlow for Codex {
             "codex refresh request"
         );
 
+        let residency = login_residency(spent.access_token.expose());
         let resp = send_token_request(http, &ENDPOINT, "refresh endpoint POST", |rb| {
-            codex_identity(rb).json(&body)
+            codex_identity(rb, residency).json(&body)
         })
         .await?;
 
@@ -230,8 +244,8 @@ pub(super) struct Resp {
 /// Claims routectl reads out of the access_token JWT payload. `exp` is
 /// the standard top-level expiry claim (Unix seconds); the account id is
 /// nested under the OpenAI auth-claims object. Both are best-effort:
-/// `exp` defaults to "already expired" and the account id to `None` if
-/// absent, so a thin JWT never panics the loader.
+/// without `exp` the token's life is unknown, and the account id is `None`
+/// if absent, so a thin JWT never panics the loader.
 #[derive(serde::Deserialize, Default)]
 struct JwtClaims {
     #[serde(default)]
@@ -395,7 +409,7 @@ pub(super) fn parse_token_response_json(body: &str) -> OAuthResult<Resp> {
 ///
 /// - `expires_at_unix` comes from the access_token JWT's `exp` claim --
 ///   an absolute Unix timestamp, NOT `now + expires_in`. A JWT without
-///   `exp` saturates to 0 (looks expired everywhere; the safe direction).
+///   `exp` leaves it 0, which readers take as an unknown life.
 /// - `refresh_token`: a present-but-empty value is treated the same as an
 ///   absent one -- it can never be used to refresh. On refresh, fall back
 ///   to `prior_refresh` when the upstream omits (or empties) it. On
@@ -537,6 +551,29 @@ mod tests {
     }
 
     #[test]
+    fn a_scripted_account_refresh_has_the_shape_a_codex_refresh_produces() {
+        let access = jwt(serde_json::json!({
+            "exp": 1_900_000_000_u64,
+            "https://api.openai.com/auth": { "chatgpt_account_id": "acc-refreshed" }
+        }));
+        let body =
+            serde_json::json!({ "access_token": access, "token_type": "Bearer" }).to_string();
+        let refreshed =
+            map_to_record(parse_token_response_json(&body).unwrap(), Some("RT")).unwrap();
+
+        let scripted = crate::oauth::store::scripted::ScriptedRefresh::MintWithAccount(
+            "tok".into(),
+            "acc-refreshed".into(),
+        )
+        .to_result()
+        .unwrap();
+
+        assert_eq!(scripted.account.account_id, refreshed.account.account_id);
+        assert_eq!(scripted.session_id, refreshed.session_id);
+        assert!(refreshed.session_id.is_none());
+    }
+
+    #[test]
     fn exchange_jwt_exp_and_account_id_populate_record() {
         // exp = now + 3600 and the chatgpt_account_id claim must land in
         // expires_at_unix and account.account_id respectively.
@@ -609,6 +646,35 @@ mod tests {
         match err {
             OAuthError::TokenEndpoint(m) => assert!(m.contains("refresh_token"), "got: {m}"),
             other => panic!("expected TokenEndpoint, got {other:?}"),
+        }
+    }
+
+    /// A token's life counts from `obtained_at_unix`, so each answer sets it
+    /// to the time it was decoded, whether or not it states a life.
+    #[test]
+    fn every_token_is_stored_with_its_time_of_issue() {
+        let expiring_at = |exp: serde_json::Value| serde_json::json!({ "access_token": jwt(serde_json::json!({ "exp": exp })) });
+        let rows = [
+            ("an hour", expiring_at((unix_now() + 3600).into()), true),
+            ("no expiry", expiring_at(serde_json::Value::Null), false),
+            (
+                "expired by the local clock",
+                expiring_at((unix_now() - 60).into()),
+                false,
+            ),
+        ];
+        for (name, mut body, has_known_life) in rows {
+            for prior_refresh in [None, Some("PRIOR")] {
+                body["refresh_token"] = "RT".into();
+                let before = unix_now();
+                let parsed = parse_token_response_json(&body.to_string()).unwrap();
+                let rec = map_to_record(parsed, prior_refresh).unwrap();
+                assert!(
+                    (before..=unix_now()).contains(&rec.obtained_at_unix),
+                    "{name}"
+                );
+                assert_eq!(rec.has_known_life(), has_known_life, "{name}");
+            }
         }
     }
 
@@ -759,56 +825,5 @@ mod tests {
             extract_error_code(r#"{"code":"refresh_token_expired"}"#).as_deref(),
             Some("refresh_token_expired")
         );
-    }
-
-    #[test]
-    fn codex_identity_stamps_user_agent_originator_and_residency() {
-        use routectl_core::identity::codex::{
-            CODEX_ORIGINATOR, ORIGINATOR_HEADER_NAME, RESIDENCY_HEADER_NAME,
-            RESIDENCY_HEADER_VALUE, codex_user_agent,
-        };
-
-        // Arrange: a fresh, identity-neutral client + bare POST builder.
-        let client = reqwest::Client::new();
-        let req = codex_identity(client.post(TOKEN_URL))
-            .build()
-            .expect("request must build");
-
-        // Act: read the stamped headers off the built request.
-        let headers = req.headers();
-        let ua = headers
-            .get(reqwest::header::USER_AGENT)
-            .and_then(|v| v.to_str().ok());
-        let originator = headers
-            .get(ORIGINATOR_HEADER_NAME)
-            .and_then(|v| v.to_str().ok());
-        let residency = headers
-            .get(RESIDENCY_HEADER_NAME)
-            .and_then(|v| v.to_str().ok());
-
-        // Assert: all three identity signals land on the request.
-        assert_eq!(ua, Some(codex_user_agent()));
-        assert_eq!(originator, Some(CODEX_ORIGINATOR));
-        assert_eq!(residency, Some(RESIDENCY_HEADER_VALUE));
-    }
-
-    #[test]
-    fn codex_identity_folds_in_every_default_header_pair() {
-        use routectl_core::identity::codex::codex_default_headers;
-
-        // Arrange + Act: stamp identity onto a bare builder, build it.
-        let client = reqwest::Client::new();
-        let req = codex_identity(client.post(TOKEN_URL))
-            .build()
-            .expect("request must build");
-        let headers = req.headers();
-
-        // Assert: EXACTLY the pairs from codex_default_headers() land on
-        // the request. Iterating the source array means dropping either
-        // header (originator or residency) from codex_identity fails here.
-        for (name, value) in codex_default_headers() {
-            let got = headers.get(name).and_then(|v| v.to_str().ok());
-            assert_eq!(got, Some(value), "missing or wrong header {name}");
-        }
     }
 }

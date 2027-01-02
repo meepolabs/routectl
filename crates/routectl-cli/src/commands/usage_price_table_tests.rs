@@ -84,7 +84,8 @@ fn table_config(api_key_ref: &str) -> Config {
     config
 }
 
-/// Insert one 1M-in / 1M-out row served by `provider` on `upstream`.
+/// Insert one 1M-in / 1M-out row served by `provider` on `upstream` with the
+/// `served_by` credential.
 fn insert_table_row(
     db: &UsageDb,
     request_id: &str,
@@ -92,22 +93,25 @@ fn insert_table_row(
     upstream: &str,
     kind: Option<&str>,
     cache_read: Option<i64>,
+    served_by: ServedBy,
 ) {
     db.conn()
         .execute(
             "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
              requested_model, alias, model, provider, upstream, provider_kind, \
              stream, outcome, latency_ms, tool_count, msg_count, attempt_count, \
-             fallback_count, input_tokens, output_tokens, cache_read) \
+             fallback_count, input_tokens, output_tokens, cache_read, \
+             operation, seat) \
              VALUES (1000, 1000, ?1, 'openai', 'req-model', 'al', ?2, ?3, ?4, ?5, \
-             0, 'ok', 10, 0, 0, 1, 0, 1000000, 1000000, ?6)",
+             0, 'ok', 10, 0, 0, 1, 0, 1000000, 1000000, ?6, 'inference', ?7)",
             rusqlite::params![
                 request_id,
                 TABLE_MODEL,
                 provider,
                 upstream,
                 kind,
-                cache_read
+                cache_read,
+                served_by.seat(),
             ],
         )
         .expect("insert table-priced row");
@@ -120,9 +124,9 @@ fn table_verdict(db: &UsageDb, config: &Config, prices: &PriceSnapshot) -> RowCo
     cost_for_row(config, prices, &rows[0])
 }
 
-fn seeded(upstream: &str, kind: Option<&str>) -> (TempDir, UsageDb) {
+fn seeded(upstream: &str, kind: Option<&str>, served_by: ServedBy) -> (TempDir, UsageDb) {
     let (dir, _path, db) = temp_db();
-    insert_table_row(&db, "r", TABLE_PROVIDER, upstream, kind, None);
+    insert_table_row(&db, "r", TABLE_PROVIDER, upstream, kind, None, served_by);
     (dir, db)
 }
 
@@ -200,7 +204,7 @@ fn each_price_source_wins_in_its_precedence_order() {
         },
     ];
     for row in rows {
-        let (_dir, db) = seeded(TABLE_UPSTREAM, Some("anthropic-api"));
+        let (_dir, db) = seeded(TABLE_UPSTREAM, Some("anthropic-api"), ServedBy::Key);
         let mut config = table_config("env://ANTH_KEY");
         (row.configure)(&mut config);
 
@@ -219,8 +223,8 @@ fn shipped_rows() -> serde_json::Value {
 fn a_model_no_table_prices_is_unpriced_never_zero() {
     // Arrange: both tables loaded, but neither lists the upstream. The
     // positive control is the listed upstream under the same tables.
-    let (_dir, unlisted) = seeded(UNLISTED_UPSTREAM, Some("anthropic-api"));
-    let (_dir2, listed) = seeded(TABLE_UPSTREAM, Some("anthropic-api"));
+    let (_dir, unlisted) = seeded(UNLISTED_UPSTREAM, Some("anthropic-api"), ServedBy::Key);
+    let (_dir2, listed) = seeded(TABLE_UPSTREAM, Some("anthropic-api"), ServedBy::Key);
     let config = table_config("env://ANTH_KEY");
 
     // Act
@@ -237,7 +241,7 @@ fn a_model_no_table_prices_is_unpriced_never_zero() {
 /// model with a `[models.X.pricing]` entry is priced at that entry.
 #[test]
 fn an_unlisted_model_is_priced_only_by_its_own_pricing() {
-    let (_dir, db) = seeded(UNLISTED_UPSTREAM, Some("anthropic-api"));
+    let (_dir, db) = seeded(UNLISTED_UPSTREAM, Some("anthropic-api"), ServedBy::Key);
     let mut unpriced = table_config("env://ANTH_KEY");
     unpriced.models.get_mut(TABLE_MODEL).unwrap().upstream = UNLISTED_UPSTREAM.to_string();
     let mut priced = unpriced.clone();
@@ -252,8 +256,8 @@ fn an_unlisted_model_is_priced_only_by_its_own_pricing() {
 
 #[test]
 fn a_subscription_row_on_an_unpriced_model_carries_no_equivalent() {
-    let (_dir, unlisted) = seeded(UNLISTED_UPSTREAM, Some("anthropic-api"));
-    let (_dir2, listed) = seeded(TABLE_UPSTREAM, Some("anthropic-api"));
+    let (_dir, unlisted) = seeded(UNLISTED_UPSTREAM, Some("anthropic-api"), ServedBy::Login);
+    let (_dir2, listed) = seeded(TABLE_UPSTREAM, Some("anthropic-api"), ServedBy::Login);
     let config = table_config("oauth://anthropic");
 
     let miss = table_verdict(&unlisted, &config, &both_tables());
@@ -282,6 +286,7 @@ fn a_known_zero_price_keeps_the_equivalent_complete() {
         "free-model",
         Some("anthropic-api"),
         Some(500),
+        ServedBy::Login,
     );
     let without_cache_read = tables(
         Some(serde_json::json!([{ "id": "free-model", "input": 0.0, "output": 0.0 }])),
@@ -378,6 +383,7 @@ fn a_row_with_a_used_unpriced_dimension_is_unpriced() {
             TABLE_UPSTREAM,
             Some("anthropic-api"),
             row.cache_read,
+            ServedBy::Key,
         );
 
         // Act
@@ -394,8 +400,8 @@ fn a_removed_provider_prices_a_first_party_upstream_by_its_persisted_kind() {
     // with the row can select the `anthropic` table provider. A kindless row
     // selects nothing and fails closed.
     let config = Config::default();
-    let (_dir, kinded) = seeded(TABLE_UPSTREAM, Some("anthropic-api"));
-    let (_dir2, kindless) = seeded(TABLE_UPSTREAM, None);
+    let (_dir, kinded) = seeded(TABLE_UPSTREAM, Some("anthropic-api"), ServedBy::Key);
+    let (_dir2, kindless) = seeded(TABLE_UPSTREAM, None, ServedBy::Key);
 
     let with_kind = table_verdict(&kinded, &config, &both_tables());
     let without_kind = table_verdict(&kindless, &config, &both_tables());
@@ -408,10 +414,76 @@ fn a_removed_provider_prices_a_first_party_upstream_by_its_persisted_kind() {
 }
 
 #[test]
+fn a_persisted_row_keeps_its_price_when_its_provider_name_is_reused_by_another_kind() {
+    // One stored row per case, read back under a config whose entry of the
+    // same name has another kind. The table prices the upstream at $18.00
+    // under `anthropic` and $90.00 under the listed gateway's host.
+    let doc = serde_json::json!({
+        "schema_version": 1,
+        "generated_at": "2026-11-01",
+        "providers": [
+            { "id": "anthropic", "models": refreshed_rows() },
+            { "id": "gateway", "api_host": "https://gateway.example/v1",
+              "models": [{ "id": TABLE_UPSTREAM, "input": 15.0, "output": 75.0 }] },
+        ],
+    });
+    let table = routectl_router::prices::parse_and_validate(&serde_json::to_vec(&doc).unwrap())
+        .expect("fixture table parses");
+    let prices = PriceSnapshot::from_tables(Some(std::sync::Arc::new(table)), None);
+    let anthropic = || ProviderEntry::anthropic_api("env://ANTH_KEY");
+    let gateway = |base_url| ProviderEntry::openai_compat(base_url, "env://GATEWAY_KEY");
+    let listed = "https://gateway.example/v1";
+    let unlisted = "https://unlisted.example/v1";
+    let unpriced = || RowCost::Unpriced(labels(&["input", "output"]));
+    let rows = [
+        (
+            "anthropic row, name now a listed gateway",
+            "anthropic-api",
+            anthropic(),
+            RowCost::Priced(REFRESHED_USD),
+            gateway(listed),
+            RowCost::Priced(REFRESHED_USD),
+        ),
+        (
+            "anthropic row, name now an unlisted gateway",
+            "anthropic-api",
+            anthropic(),
+            RowCost::Priced(REFRESHED_USD),
+            gateway(unlisted),
+            RowCost::Priced(REFRESHED_USD),
+        ),
+        (
+            "gateway row, name now an anthropic entry",
+            "openai-compat",
+            gateway(listed),
+            RowCost::Priced(90.0),
+            anthropic(),
+            unpriced(),
+        ),
+    ];
+    for (name, kind, served_by, before, reused_by, after) in rows {
+        let (_dir, db) = seeded(TABLE_UPSTREAM, Some(kind), ServedBy::Key);
+        let mut config = table_config("env://ANTH_KEY");
+
+        config
+            .providers
+            .insert(TABLE_PROVIDER.to_string(), served_by);
+        let original = table_verdict(&db, &config, &prices);
+        config
+            .providers
+            .insert(TABLE_PROVIDER.to_string(), reused_by);
+        let reused = table_verdict(&db, &config, &prices);
+
+        assert_eq!(original, before, "{name}: before the reuse");
+        assert_eq!(reused, after, "{name}: after the reuse");
+    }
+}
+
+#[test]
 fn a_mixed_window_reports_the_priced_subtotal_only() {
     // Three rows in ONE display group: table-priced, subscription, and an
-    // unpriced upstream. The group surfaces all three markers and a subtotal
-    // covering the priced row alone.
+    // unpriced upstream. The group shows both amounts and says that the third
+    // row is left out of them.
     let (_dir, _path, mut db) = temp_db();
     let mut config = table_config("env://ANTH_KEY");
     config.providers.insert(
@@ -425,6 +497,7 @@ fn a_mixed_window_reports_the_priced_subtotal_only() {
         TABLE_UPSTREAM,
         Some("anthropic-api"),
         None,
+        ServedBy::Key,
     );
     insert_table_row(
         &db,
@@ -433,6 +506,7 @@ fn a_mixed_window_reports_the_priced_subtotal_only() {
         UNLISTED_UPSTREAM,
         Some("anthropic-api"),
         None,
+        ServedBy::Key,
     );
     insert_table_row(
         &db,
@@ -441,17 +515,20 @@ fn a_mixed_window_reports_the_priced_subtotal_only() {
         TABLE_UPSTREAM,
         Some("anthropic-api"),
         None,
+        ServedBy::Login,
     );
 
     let report = build_window_report(
         &mut db,
         &config,
         &both_tables(),
-        "t".into(),
-        window_bounds(
-            &crate::local_time::LocalZone::utc(),
-            WindowFlag::All,
-            fixed_now(),
+        report_window(
+            "t",
+            window_bounds(
+                &crate::local_time::LocalZone::utc(),
+                WindowFlag::All,
+                fixed_now(),
+            ),
         ),
         Some(GroupDim::Alias),
         false,
@@ -461,6 +538,7 @@ fn a_mixed_window_reports_the_priced_subtotal_only() {
 
     assert_eq!(total.metrics.cost_usd, Some(REFRESHED_USD));
     assert_eq!(total.metrics.equivalent_cost_usd, Some(REFRESHED_USD));
-    assert!(total.any_subscription);
     assert_eq!(total.metrics.cost_status, CostStatus::Partial);
+    let usd = money_text(REFRESHED_USD);
+    assert_eq!(cost_cell(total), format!("${usd} (+sub ~${usd}) partial"));
 }

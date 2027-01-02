@@ -271,6 +271,7 @@
     return d.waitUntil('the pool tables', function () {
       return !!document.querySelector('#body-accounts .acct-table .meter-bar');
     }, 30000).then(function () {
+      document.getElementById('pane-accounts').getAnimations().forEach(function (a) { a.finish(); });
       return {
         inner_width: window.innerWidth,
         root_font_px: parseFloat(getComputedStyle(document.documentElement).fontSize),
@@ -290,7 +291,7 @@
     }, 30000).then(function () {
       var table = document.querySelector('#body-accounts .acct-pool .acct-table');
       var heads = Array.prototype.map.call(table.querySelectorAll('thead th'), function (th) {
-        return th.textContent;
+        return d.shownText(th);
       });
       return {
         heads: heads,
@@ -388,7 +389,7 @@
     doctor: [
       ['seat', '#doctor-passes-kauth .docpass-name'],
       ['nickname', '#doctor-passes-kknobs .docpass-name'],
-      ['words', '#doctor-passes-kcache .docpass-name'],
+      ['words', '#doctor-findings-kconfig .docfinding-name'],
       ['figure', '.docreach-value']
     ]
   };
@@ -457,6 +458,40 @@
       });
     });
     return step.then(function () { return { places: out }; });
+  });
+
+  // Every account name the Now, Accounts, Config and Traffic (by seat) views
+  // draw, each Traffic one after its key, and the subject of each
+  // needs-attention item on Now and Doctor.
+  d.scenario('case-account-names', function () {
+    var out = {};
+    return openView('now', '.attn-subject').then(function () {
+      out.now = texts(document, '#body-now .glance-seat-name');
+      out.now_items = texts(document, '#body-now .attn-subject');
+      return openView('accounts', '.acct-name');
+    }).then(function () {
+      out.accounts = texts(document, '#body-accounts .acct-name');
+      return openView('config', '.cfgpool-entry');
+    }).then(function () {
+      out.config = texts(document, '#body-config .cfgpool-entry');
+      out.config_no_label = document.querySelectorAll('#body-config .cfgpool-login').length;
+      return openView('doctor', '.attn-subject');
+    }).then(function () {
+      out.doctor_items = texts(document, '#body-doctor .attn-subject');
+      return openView('traffic', '#traffic-groups');
+    }).then(function () {
+      document.getElementById('usage-groupby-kseat').click();
+      return d.waitUntil('the traffic by seat', function () {
+        return !!document.getElementById('traffic-groups-kanthropic_23_a');
+      }, 30000);
+    }).then(function () {
+      out.traffic = {};
+      Array.prototype.forEach.call(
+        document.querySelectorAll('#traffic-groups tr.exp-row'), function (tr) {
+          out.traffic[tr.id] = tr.querySelector('th').textContent;
+        });
+      return out;
+    });
   });
 
   // ---- table rows: one pitch, figures in one right-aligned column -----------

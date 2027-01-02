@@ -118,14 +118,14 @@ impl ToolCallIdentity {
         let key = (choice_index, tool_index(call)?);
         let slot = self.slot_mut(key)?;
         for field in FIELDS {
-            apply_field(field, call, slot, key)?;
+            apply_field(field, call, slot)?;
         }
         Ok(())
     }
 
     fn slot_mut(&mut self, key: (u32, u32)) -> Result<&mut SlotIdentity> {
         if !self.slots.contains_key(&key) && self.slots.len() >= MAX_IDENTITY_SLOTS {
-            return Err(Error::Streaming(format!(
+            return Err(Error::streaming(format!(
                 "openai ingress: more than {MAX_IDENTITY_SLOTS} streamed tool calls in one response"
             )));
         }
@@ -139,18 +139,13 @@ fn tool_index(call: &Map<String, Value>) -> Result<u32> {
         .filter(|index| *index < MAX_TOOL_CALL_INDEX)
         .and_then(|index| u32::try_from(index).ok())
         .ok_or_else(|| {
-            Error::Streaming(format!(
+            Error::streaming(format!(
                 "openai ingress: streamed tool call has no index below {MAX_TOOL_CALL_INDEX}"
             ))
         })
 }
 
-fn apply_field(
-    field: Field,
-    call: &mut Map<String, Value>,
-    slot: &mut SlotIdentity,
-    (choice, index): (u32, u32),
-) -> Result<()> {
+fn apply_field(field: Field, call: &mut Map<String, Value>, slot: &mut SlotIdentity) -> Result<()> {
     let Some(container) = field.container(call) else {
         return Ok(());
     };
@@ -168,9 +163,8 @@ fn apply_field(
             container.remove(field.key());
         }
         Some(_) => {
-            return Err(Error::Streaming(format!(
-                "openai ingress: streamed tool call {} changed within one call \
-                 (choice {choice}, index {index})",
+            return Err(Error::streaming(format!(
+                "openai ingress: streamed tool call {} changed within one call",
                 field.label()
             )));
         }

@@ -23,6 +23,8 @@ use routectl_core::{EligibilityReason, UpstreamReason};
 
 use crate::config::ProviderRuntimePolicy;
 use crate::config::tuning::{BreakerThreshold, GateTuning, ResolvedTuning};
+use crate::request_limit::LimitCounts;
+
 const RPM_WINDOW_MS: u64 = 60_000;
 
 /// How long a credential park holds before the half-open path re-tests the
@@ -91,8 +93,9 @@ impl UnusableCause {
 /// An account whose credential is known to be unusable, and since when.
 ///
 /// Unlike a [`CredentialPark`] it never lapses and never re-tests: only a
-/// reload that may have changed the credential, or a successful refresh of an
-/// expired one, readmits the account.
+/// reload that may have changed the credential, or, for an expired one, a
+/// successful refresh or a check that finds its token valid, readmits the
+/// account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unusable {
     /// Why the credential is unusable.
@@ -103,7 +106,8 @@ pub struct Unusable {
 
 /// One credential account's park, unusable mark and generation.
 ///
-/// The generation advances on every [`Self::reset`]. An attempt captures it at
+/// The generation advances on every [`Self::reset`] and when the stored login
+/// is found gone ([`Self::mark_login_gone`], [`Self::start_generation`]). An attempt captures it at
 /// admission, and its rejection parks (or its success lifts) only while it
 /// still matches, so an attempt admitted before a reload can neither re-park
 /// the account nor lift a park set after it. A generation-gated unusable mark
@@ -150,6 +154,30 @@ impl AccountCredential {
         outcome
     }
 
+    /// Mark the account unusable for `cause`, which a reading of the stored
+    /// login gave. The login served until then is gone when the mark changes
+    /// or `is_removed` says so: a new generation starts, so no outcome still in
+    /// flight from it applies to the account or to the next login. Otherwise
+    /// the mark and the generation stay as they are.
+    pub(crate) fn mark_login_gone(
+        &mut self,
+        cause: UnusableCause,
+        now: Instant,
+        is_removed: bool,
+    ) -> MarkOutcome {
+        let outcome = self.mark_unusable(cause, now, None);
+        if is_removed || outcome == MarkOutcome::Transitioned {
+            self.start_generation();
+        }
+        outcome
+    }
+
+    /// Start a new generation and leave the park and the mark as they are, so
+    /// that no outcome still in flight applies.
+    pub(crate) const fn start_generation(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+    }
+
     /// Settle a successful refresh of the credential observed under
     /// `generation`. While that generation is current it starts a new one, so
     /// every outcome still in flight from the old credential is fenced out,
@@ -160,17 +188,27 @@ impl AccountCredential {
         if generation != self.generation {
             return RefreshSettlement::Stale;
         }
-        let cleared_expired = self
-            .unusable
-            .is_some_and(|mark| mark.cause == UnusableCause::Expired);
-        if cleared_expired {
-            self.unusable = None;
-        }
+        let cleared_expired = self.clear_expired_in_generation(generation);
         self.generation = self.generation.wrapping_add(1);
         RefreshSettlement::Settled {
             cleared_expired,
             generation: self.generation,
         }
+    }
+
+    /// Clear an [`UnusableCause::Expired`] mark while `generation` is
+    /// current, returning whether one was cleared. The generation stays: the
+    /// caller knows only that the token is valid now, not when it was
+    /// renewed, and an outcome still in flight may be about that token.
+    pub(crate) fn clear_expired_in_generation(&mut self, generation: u64) -> bool {
+        let is_expired = self
+            .unusable
+            .is_some_and(|mark| mark.cause == UnusableCause::Expired);
+        let clears = is_expired && generation == self.generation;
+        if clears {
+            self.unusable = None;
+        }
+        clears
     }
 
     /// The generation an admission captures.
@@ -359,6 +397,11 @@ pub struct ProviderState {
     /// Monotonic instant `last_outcome` was stamped, for elapsed-age
     /// exposure via `gate_status`.
     last_outcome_at: Option<Instant>,
+
+    /// How the request limit treated the requests of the model whose
+    /// nickname keys this slot. A pooled model counts here and not in the
+    /// slots of its accounts, so a request counts once.
+    pub(crate) limit_counts: LimitCounts,
 }
 
 /// What one failure debit did to the breaker; see
@@ -508,6 +551,7 @@ impl ProviderState {
             epoch: 0,
             last_outcome: None,
             last_outcome_at: None,
+            limit_counts: LimitCounts::starting_at(now),
         }
     }
 

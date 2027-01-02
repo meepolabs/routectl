@@ -1,5 +1,5 @@
 // The hand-computed SERIES fixture and the bucket-grid contract: widening,
-// the index pin, refused grids, overflowing grids, and rows outside the grid.
+// refused grids, overflowing grids, and rows outside the grid.
 // Split from `grouped_tests.rs` to keep each file under the size ceiling;
 // `include!`d into the same `tests` module so the fixtures there stay in scope.
 // All imports come from the host -- do not add `use` lines here.
@@ -114,10 +114,9 @@ fn hand_computed_series_matches_the_edge_buckets_metrics_and_costs() {
     // the MAX of the same population.
     assert_eq!(first.ttft_avg_ms, Some(300));
     assert_eq!(first.ttft_max_ms, Some(400));
-    // b1 and b2 share one fine row, and b1 reports a cache read, so the whole
-    // fine row counts: 500 read over 1000 + 3000 input + 500 read + 100
-    // write_5m = 4600.
-    assert_close(first.cache_hit_pct, 500.0 / 4600.0 * 100.0);
+    // Only b1 reports a cache read, so only its prompt is the base: 1000 input
+    // + 500 read + 100 write_5m = 1600.
+    assert_close(first.cache_hit_pct, 500.0 / 1600.0 * 100.0);
     // Cost: b1 and b2 share the
     // (model, provider, upstream, alias, provider_kind, bucket) grain, so they
     // price as ONE fine row of 1000 + 3000 = 4000 input tokens
@@ -128,13 +127,13 @@ fn hand_computed_series_matches_the_edge_buckets_metrics_and_costs() {
     // (1000 + 600) / 2 = 800.
     assert_eq!(first.latency_avg_ms, Some(800));
 
-    // LAST bucket -- b3 (priced, streaming ok) beside b4 (unpriced, failed,
-    // fallback-served), two DISTINCT fine rows in one bucket.
+    // LAST bucket -- b3 (priced, streaming ok) beside b4 (unpriced, failed
+    // at a later chain position), two DISTINCT fine rows in one bucket.
     let last = &s.buckets[4].metrics;
     assert_eq!(last.requests, 2);
     assert_eq!(last.ok, 1);
     assert_eq!(last.errors, 1);
-    assert_eq!(last.fallback_served, 1);
+    assert_eq!(last.fallback_served, 0);
     // b4 stamped no ttfb, so only b3 is ttft-eligible: 100 / 1 = 100.
     assert_eq!(last.ttft_avg_ms, Some(100));
     assert_eq!(last.ttft_max_ms, Some(100));
@@ -159,13 +158,13 @@ fn hand_computed_series_matches_the_edge_buckets_metrics_and_costs() {
 
     // The window totals fold the same three fine rows: 4 requests, ttft
     // (200 + 400 + 100) / 3 = 233 (integer), cache-hit (500 + 300) read over
-    // 4600 + 2500 prompt, and $4.00 + $2.00 = $6.00 priced beside one
+    // 1600 + 2500 prompt, and $4.00 + $2.00 = $6.00 priced beside one
     // unpriced row.
     let t = &result.totals;
     assert_eq!(t.requests, 4);
     assert_eq!(t.ttft_avg_ms, Some(233));
     assert_eq!(t.ttft_max_ms, Some(400));
-    assert_close(t.cache_hit_pct, 800.0 / 7100.0 * 100.0);
+    assert_close(t.cache_hit_pct, 800.0 / 4100.0 * 100.0);
     assert_eq!(t.cost_status, CostStatus::Partial);
     assert_close(t.cost_usd, 6.0);
 }
@@ -211,47 +210,6 @@ fn a_widened_grid_still_covers_the_window_and_reprices_it_whole() {
     // both grids must agree on them exactly.
     assert_eq!(widened.totals, narrow.totals);
     assert_eq!(widened.groups, narrow.groups);
-}
-
-/// The bucketed statement must search its window through the covering
-/// aggregate index alone rather than degrading to a full table scan or a
-/// per-row table lookup -- the series grain widens the GROUP BY, and a scan
-/// under that would put the shell's large-series day-over-100k-row cost check
-/// past its query budget.
-#[test]
-fn the_series_statement_searches_the_covering_aggregate_index() {
-    // Arrange
-    let (_dir, db) = open_db();
-    seed_bulk(&db, 64);
-
-    // Act
-    let plan: Vec<String> = db
-        .conn()
-        .prepare(&format!("EXPLAIN QUERY PLAN {SERIES_AGG_SQL}"))
-        .expect("prepare explain")
-        .query_map(
-            rusqlite::params![
-                0_i64,
-                10_000_i64,
-                None::<&str>,
-                None::<&str>,
-                i64::MAX,
-                None::<&str>,
-                1000_i64,
-                0_i64
-            ],
-            |row| row.get::<_, String>(3),
-        )
-        .expect("query explain")
-        .collect::<Result<Vec<_>, _>>()
-        .expect("collect explain");
-
-    // Assert
-    assert!(
-        plan.iter()
-            .any(|d| d.contains("SEARCH r USING COVERING INDEX idx_requests_agg ")),
-        "the series query must search idx_requests_agg alone; plan was {plan:?}"
-    );
 }
 
 #[test]

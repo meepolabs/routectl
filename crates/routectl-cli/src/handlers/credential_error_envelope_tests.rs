@@ -131,3 +131,37 @@ fn a_credential_error_takes_the_auth_row_at_every_classifying_site() {
     );
     assert_no_operator_detail("stream", &stream);
 }
+
+/// The store's own error names the credentials file and what to do with it,
+/// for the operator's commands and the log.
+#[tokio::test]
+async fn a_store_that_may_not_read_its_file_tells_the_client_neither_where_nor_what_to_do() {
+    let error = || {
+        Error::from(routectl_auth::OAuthError::NotPermitted(
+            "open /planted-folder/credentials.json: Permission denied".into(),
+        ))
+    };
+    let text = error().to_string();
+    let hidden = [
+        "planted-folder",
+        "credentials.json",
+        "readable for the user",
+    ];
+    assert!(
+        hidden.iter().all(|part| text.contains(part)),
+        "control: {text}"
+    );
+
+    let mut shown = vec![sanitize_stream_error_for_client(&error())];
+    for shape in [ErrorEnvelopeShape::OpenAi, ErrorEnvelopeShape::Anthropic] {
+        let (status, _, body) = rendered(shape, error()).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        shown.push(body.to_string());
+    }
+
+    for text in shown {
+        for part in hidden {
+            assert!(!text.contains(part), "{part}: {text}");
+        }
+    }
+}

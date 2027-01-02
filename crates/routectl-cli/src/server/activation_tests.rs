@@ -1,5 +1,6 @@
 use super::*;
 use routectl_testkit::with_capture;
+use routectl_usage::test_support::start_writer;
 
 fn now_unix() -> u64 {
     std::time::SystemTime::now()
@@ -290,6 +291,7 @@ async fn credentials_reload_adding_live_token_emits_activated() {
         secrets,
         &router_swap,
         &activation_swap,
+        ReadCause::FileEvent,
     )))
     .await;
 
@@ -328,6 +330,7 @@ async fn credentials_reload_removing_token_emits_deactivated_with_reason() {
         secrets,
         &router_swap,
         &activation_swap,
+        ReadCause::FileEvent,
     )))
     .await;
 
@@ -370,6 +373,7 @@ async fn credentials_reload_unchanged_seat_set_recomputes_without_router_rebuild
         secrets,
         &router_swap,
         &activation_swap,
+        ReadCause::FileEvent,
     )))
     .await;
 
@@ -411,7 +415,7 @@ async fn failed_config_reload_keeps_previous_activation() {
     // before any overlay / XDG read, so no environment isolation needed).
     let cfg_path = dir.path().join("config.toml");
     std::fs::write(&cfg_path, b"<<<not valid toml>>>").unwrap();
-    let (usage, _writer) = UsageWriter::start(
+    let (usage, _writer) = start_writer(
         crate::test_usage_dir::usage_dir().join("usage.db"),
         CHANNEL_CAPACITY,
         0,
@@ -424,9 +428,12 @@ async fn failed_config_reload_keeps_previous_activation() {
     reload_tx.send(ReloadRequest::Config).await.unwrap();
     drop(reload_tx);
     let (_shutdown_tx, shutdown_rx) = watch::channel(());
+    // Without a store the coordinator reads no logins at its start, which
+    // would recompute the activation itself. A recompute here would show: it
+    // finds the provider gone.
     let ctx = ReloadContext {
         config_path: Some(cfg_path),
-        oauth_store: oauth,
+        oauth_store: None,
         secrets,
         router_swap,
         activation_swap: activation_swap.clone(),
@@ -532,14 +539,10 @@ async fn startup_warns_once_naming_unresolved_alias_referenced_entries() {
     assert_eq!(warn.field("omitted"), Some("0"));
 }
 
-#[tokio::test]
-async fn startup_warns_once_naming_the_logged_out_members_of_an_alias_reached_pool() {
+/// Alias `fast` reaches model `pooled` on a pool of two anthropic seats, which
+/// no model names directly.
+fn config_with_an_alias_reached_pool() -> Config {
     use routectl_router::{AliasValue, ModelEntry, PoolEntry, ProviderEntry};
-    // Arrange: no anthropic login; alias `fast` reaches model `pooled` on a
-    // pool of two seats.
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("credentials.json");
-    seed_missing(&path);
     let mut cfg = Config::default();
     for key in ["seat-a", "seat-b"] {
         cfg.providers.insert(
@@ -557,6 +560,17 @@ async fn startup_warns_once_naming_the_logged_out_members_of_an_alias_reached_po
     );
     cfg.aliases
         .insert("fast".to_string(), AliasValue::Single("pooled".to_string()));
+    cfg
+}
+
+#[tokio::test]
+async fn startup_warns_once_naming_the_logged_out_members_of_an_alias_reached_pool() {
+    // Arrange: no anthropic login; alias `fast` reaches model `pooled` on a
+    // pool of two seats.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("credentials.json");
+    seed_missing(&path);
+    let cfg = config_with_an_alias_reached_pool();
     let swap = Arc::new(ArcSwap::from_pointee(ActivationState::default()));
 
     // Act
@@ -573,6 +587,33 @@ async fn startup_warns_once_naming_the_logged_out_members_of_an_alias_reached_po
     assert_eq!(warns.len(), 1, "one summary per boot, got {warns:?}");
     assert_eq!(warns[0].field("count"), Some("2"));
     assert_eq!(warns[0].field("entries"), Some(r#"["seat-a", "seat-b"]"#));
+}
+
+#[tokio::test]
+async fn a_login_used_only_through_a_pool_is_logged_as_referenced() {
+    // Arrange
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("credentials.json");
+    seed_present(&path, "anthropic", now_unix() + 3600);
+    let swap = Arc::new(ArcSwap::from_pointee(ActivationState::default()));
+
+    // Act
+    let ((), events) = with_capture(apply_activation(
+        &oauth_at(&path).await,
+        &config_with_an_alias_reached_pool(),
+        &swap,
+        ActivationTrigger::CredentialsChange,
+    ))
+    .await;
+
+    // Assert
+    let activated: Vec<_> = events
+        .iter()
+        .filter(|e| e.message == ACTIVATION_EVENT_MSG)
+        .collect();
+    assert_eq!(activated.len(), 1, "{activated:?}");
+    assert_eq!(activated[0].field("provider"), Some("anthropic"));
+    assert_eq!(activated[0].field("referenced_by_aliases"), Some("true"));
 }
 
 #[tokio::test]

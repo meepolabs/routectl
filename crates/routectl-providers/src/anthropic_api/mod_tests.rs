@@ -1847,10 +1847,11 @@ fn cloak_body_non_cc_stamps_identity_and_metadata_and_strips_billing() {
 }
 
 /// (b) OauthBearer + api.anthropic.com + GENUINE-CC req (captured
-/// `x-claude-code-session-id`): the billing block is stripped, but NO
-/// identity stamp and NO metadata mint.
+/// `x-claude-code-session-id`): the billing block is stripped and the
+/// missing identity line added, but the client system stays in `system` and
+/// NO metadata is minted.
 #[test]
-fn cloak_body_genuine_cc_strips_billing_only() {
+fn cloak_body_genuine_cc_strips_billing_and_adds_the_missing_line() {
     let provider = AnthropicApiProvider::new(oauth_cfg_with_session(
         "https://api.anthropic.com",
         Some("session-stable-123".into()),
@@ -1865,15 +1866,15 @@ fn cloak_body_genuine_cc_strips_billing_only() {
         .cloak_body(&mut body, &req, None)
         .expect("cloak applies");
 
-    // Billing block stripped, leaving only the client system block.
+    // Billing block stripped, leaving the line and the client system block.
     let arr = body["system"].as_array().expect("system is array");
-    assert_eq!(arr.len(), 1, "only the client system block must remain");
-    assert_eq!(arr[0]["text"], "client system prompt");
+    assert_eq!(arr.len(), 2, "the line and the client system block: {body}");
+    assert_eq!(arr[1]["text"], "client system prompt");
     assert!(
         !body_has_billing(&body),
         "billing block must be stripped on the genuine-CC path"
     );
-    // No identity stamp, no metadata mint.
+    // No metadata mint.
     assert!(
         body.get("metadata").is_none(),
         "genuine-CC path must not mint metadata"
@@ -2069,8 +2070,8 @@ fn cloak_mode_always_stamps_identity_even_with_session_header() {
 }
 
 /// `mode = auto` (the default) keeps the original heuristic: a request
-/// WITH a session-id capture is treated as genuine CC (no identity stamp,
-/// no metadata), billing still stripped.
+/// WITH a session-id capture is treated as genuine CC (client system kept in
+/// `system`, no metadata), billing still stripped.
 #[test]
 fn cloak_mode_auto_matches_baseline_for_genuine_cc() {
     let provider = oauth_provider_with_cloak(CloakConfig::default());
@@ -2081,10 +2082,11 @@ fn cloak_mode_auto_matches_baseline_for_genuine_cc() {
         .cloak_body(&mut body, &req, None)
         .expect("cloak applies");
 
-    // Genuine CC under Auto: only the client block remains, no metadata.
+    // Genuine CC under Auto: the client block stays after the line, no
+    // metadata.
     let arr = body["system"].as_array().expect("system is array");
-    assert_eq!(arr.len(), 1);
-    assert_eq!(arr[0]["text"], "client system prompt");
+    assert_eq!(arr.len(), 2);
+    assert_eq!(arr[1]["text"], "client system prompt");
     assert!(body.get("metadata").is_none());
     assert!(!body_has_billing(&body));
 }
@@ -2953,12 +2955,12 @@ fn beta_decision_effort_body_sets_both_effort_booleans() {
     );
 }
 
-/// Drive `log_beta_decision_on_4xx` directly (bypassing a full HTTP
+/// Drive `log_beta_decision_on_400` directly (bypassing a full HTTP
 /// round-trip) and assert the beta-context fields land on the emitted
 /// event, so a beta-caused 400 recurrence is diagnosable without
 /// enabling header tracing.
 #[test]
-fn log_beta_decision_on_4xx_emits_beta_context_fields() {
+fn log_beta_decision_on_400_emits_beta_context_fields() {
     let provider = AnthropicApiProvider::new(oauth_cfg(Vec::new(), None));
     let decision = BetaDecision {
         is_non_cc: true,
@@ -2975,7 +2977,7 @@ fn log_beta_decision_on_4xx_emits_beta_context_fields() {
     };
 
     let events = routectl_testkit::capture_events(|| {
-        provider.log_beta_decision_on_4xx(400, &decision, "invalid_request_error: bad beta");
+        provider.log_beta_decision_on_400(400, &decision, "invalid_request_error: bad beta");
     });
 
     let matches: Vec<_> = events
@@ -3021,7 +3023,7 @@ fn log_beta_decision_on_4xx_emits_beta_context_fields() {
 }
 
 /// The system-role-turn 4xx WARN is lane-INDEPENDENT: an api-key provider
-/// (which `log_beta_decision_on_4xx` never covers) still gets the line,
+/// (which `log_beta_decision_on_400` never covers) still gets the line,
 /// carrying the count, the resolved mid-conversation-system beta decision,
 /// and nothing from the body.
 #[traced_test]
@@ -3049,7 +3051,7 @@ fn log_system_role_turns_on_4xx_reports_an_absent_beta_as_false() {
 }
 
 /// Two gates, both required: a 4xx with no system turns and a success with
-/// system turns are each silent.
+/// system turns are each silent, and so is a 429, which no body causes.
 #[test]
 fn log_system_role_turns_on_4xx_is_silent_without_both_conditions() {
     let provider = AnthropicApiProvider::new(api_key_cfg_for_betas());
@@ -3058,6 +3060,7 @@ fn log_system_role_turns_on_4xx_is_silent_without_both_conditions() {
         provider.log_system_role_turns_on_4xx(400, 0, true);
         provider.log_system_role_turns_on_4xx(200, 3, true);
         provider.log_system_role_turns_on_4xx(500, 3, true);
+        provider.log_system_role_turns_on_4xx(429, 3, true);
         // Capture-is-live control: both conditions hold, so this one logs.
         provider.log_system_role_turns_on_4xx(404, 7, true);
     });
@@ -3113,7 +3116,7 @@ fn count_system_role_turns_counts_wire_system_messages() {
 ///   by the excerpt, never by a decision field.
 #[traced_test]
 #[test]
-fn log_beta_decision_on_4xx_decision_fields_never_render_a_beta_literal() {
+fn log_beta_decision_on_400_decision_fields_never_render_a_beta_literal() {
     let provider = AnthropicApiProvider::new(oauth_cfg(Vec::new(), None));
     // Every pass-through boolean TRUE: if any field rendered its flag name
     // instead of a bool, this is the shape that would expose it.
@@ -3133,7 +3136,7 @@ fn log_beta_decision_on_4xx_decision_fields_never_render_a_beta_literal() {
     let planted = routectl_core::identity::anthropic::ADVISOR_TOOL_BETA;
     let excerpt = format!("invalid_request_error: unsupported beta {planted}");
 
-    provider.log_beta_decision_on_4xx(400, &decision, &excerpt);
+    provider.log_beta_decision_on_400(400, &decision, &excerpt);
 
     logs_assert(|lines: &[&str]| {
         let line = lines
@@ -3194,30 +3197,30 @@ fn log_beta_decision_on_4xx_decision_fields_never_render_a_beta_literal() {
     });
 }
 
-/// `should_log_beta_4xx` is the single gate shared by `complete()`,
+/// `should_log_beta_400` is the single gate shared by `complete()`,
 /// `stream()`, and `count_tokens()` -- exercise the full matrix here
 /// instead of trusting three copy-pasted conditions to stay in sync.
-/// Baseline: TRUE only for a 4xx, OauthBearer, api.anthropic.com,
+/// Baseline: TRUE only for a 400, OauthBearer, api.anthropic.com,
 /// non-forwarded request. Each deviation below flips exactly one
 /// dimension of that baseline and must land on false.
 #[test]
-fn should_log_beta_4xx_gate_matrix() {
+fn should_log_beta_400_gate_matrix() {
     let oauth_provider = AnthropicApiProvider::new(oauth_cfg(Vec::new(), None));
     assert!(
-        oauth_provider.should_log_beta_4xx(400, false),
-        "baseline: 4xx + OauthBearer + api.anthropic.com + own leg must fire"
+        oauth_provider.should_log_beta_400(400, false),
+        "baseline: 400 + OauthBearer + api.anthropic.com + own leg must fire"
     );
 
-    for status in [500, 502] {
+    for status in [401, 403, 404, 422, 429, 500, 502] {
         assert!(
-            !oauth_provider.should_log_beta_4xx(status, false),
-            "5xx status {status} must not fire (beta gating cannot cause a 5xx)"
+            !oauth_provider.should_log_beta_400(status, false),
+            "status {status} must not fire: a rejected beta draws a 400"
         );
     }
 
     let api_key_provider = AnthropicApiProvider::new(cfg_with_allowlist(Vec::new()));
     assert!(
-        !api_key_provider.should_log_beta_4xx(400, false),
+        !api_key_provider.should_log_beta_400(400, false),
         "ApiKey auth must not fire even on api.anthropic.com"
     );
 
@@ -3228,18 +3231,18 @@ fn should_log_beta_4xx_gate_matrix() {
         false,
     ));
     assert!(
-        !non_anthropic_provider.should_log_beta_4xx(400, false),
+        !non_anthropic_provider.should_log_beta_400(400, false),
         "a non-anthropic base_url must not fire even with OauthBearer"
     );
 
     assert!(
-        !oauth_provider.should_log_beta_4xx(400, true),
+        !oauth_provider.should_log_beta_400(400, true),
         "forwarded_leg must suppress the log (own-token lane only)"
     );
 
     for status in [200, 204, 301] {
         assert!(
-            !oauth_provider.should_log_beta_4xx(status, false),
+            !oauth_provider.should_log_beta_400(status, false),
             "2xx/3xx status {status} must not fire"
         );
     }
@@ -4408,7 +4411,7 @@ fn every_recorder_call_on_this_lane_is_probe_gated() {
     // of THAT gate visible to this guard too; the sibling behavioral tests pin
     // its effect.
     for (name, src, expected_calls, expected_gates) in [
-        ("request.rs", REQUEST, 14usize, 14usize),
+        ("request.rs", REQUEST, 19usize, 19usize),
         ("client.rs", CLIENT, 2, 2),
         ("cloak.rs", CLOAK, 3, 1),
     ] {

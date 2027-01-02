@@ -134,24 +134,29 @@ fn render_seat(seat: &SeatView<'_>, now: u64, login_config: Option<&Path>) -> Ve
 }
 
 fn format_expires_in(seat: &SeatView<'_>, now: u64, login_config: Option<&Path>) -> String {
-    let expires_at = seat.rec.expires_at_unix;
+    let expiry = seat.rec.expiry();
+    let is_known = seat.rec.has_known_life();
     if !seat.rec.is_locally_usable(now) {
         let hint = seat_login_hint(
             seat_login_command(seat.provider, seat.label, login_config),
             "to refresh",
             no_exact_login_sentence(seat.provider, seat.label, login_config, SeatSurface::Listed),
         );
-        return format!(
-            "expired {} ago ({hint})",
-            format_duration(now.saturating_sub(expires_at))
-        );
+        let ago = format_duration(now.saturating_sub(expiry));
+        return if is_known {
+            format!("expired {ago} ago ({hint})")
+        } else {
+            format!("lifetime unknown; assumed expired {ago} ago and no longer used ({hint})")
+        };
     }
-    match expires_at.saturating_sub(now) {
+    match expiry.saturating_sub(now) {
         0 => format!(
-            "access token expired {} ago; refreshes on next use",
-            format_duration(now - expires_at)
+            "access token {}expired {} ago; refreshes on next use",
+            if is_known { "" } else { "assumed " },
+            format_duration(now - expiry)
         ),
-        remaining => format_duration(remaining),
+        remaining if is_known => format_duration(remaining),
+        remaining => format!("assumed {} (lifetime unknown)", format_duration(remaining)),
     }
 }
 
@@ -234,6 +239,41 @@ mod tests {
         ];
         for (row, record) in rows {
             assert_eq!(expires_line(record.clone(), 1500), "8m 20s", "row `{row}`");
+        }
+    }
+
+    /// A token whose life is unknown is shown by the hour assumed for it, and
+    /// as assumed.
+    #[test]
+    fn a_seat_with_an_unknown_token_life_shows_an_assumed_expiry() {
+        const ISSUED: u64 = 100_000;
+        let rows: &[(&str, u64, &str, &str)] = &[
+            (
+                "within the hour",
+                ISSUED + 600,
+                "rtok",
+                "assumed 50m 0s (lifetime unknown)",
+            ),
+            (
+                "past it, with a refresh token",
+                ISSUED + 3660,
+                "rtok",
+                "access token assumed expired 1m 0s ago; refreshes on next use",
+            ),
+            (
+                "past it, without one",
+                ISSUED + 3660,
+                "",
+                "lifetime unknown; assumed expired 1m 0s ago and no longer used \
+                 (run `routectl login anthropic` to refresh)",
+            ),
+        ];
+        for (row, now, refresh_token, expected) in rows {
+            for expires_at in [0, ISSUED] {
+                let mut record = rec_with_refresh("a@example.com", expires_at, refresh_token);
+                record.obtained_at_unix = ISSUED;
+                assert_eq!(expires_line(record, *now), *expected, "row `{row}`");
+            }
         }
     }
 

@@ -5,11 +5,13 @@
 //!
 //! [`ConfigFailureClass`] is the closed, operator-nameable subset of the
 //! canonical (`#[non_exhaustive]`) [`FailureClass`]: it omits `Unknown`
-//! (an operator never targets the unclassified bucket) and it flattens
+//! (an operator never targets the unclassified bucket) and `RefusedReply`
+//! (the same target is never asked again for one), and it flattens
 //! `FeatureUnsupported`'s upstream `capability` token away, since the
 //! config surface names a class, not a specific upstream capability.
 
 use routectl_core::failure_class::FailureClass;
+use serde::de::value::{Error as ValueError, StrDeserializer};
 use serde::{Deserialize, Serialize};
 
 use crate::config::RetryPolicy;
@@ -46,6 +48,11 @@ pub enum ConfigFailureClass {
 }
 
 impl ConfigFailureClass {
+    /// Whether `key` is exactly the config name of a class.
+    pub(crate) fn is_config_name(key: &str) -> bool {
+        Self::deserialize(StrDeserializer::<ValueError>::new(key)).is_ok()
+    }
+
     /// Map this config-facing class to the canonical [`FailureClass`].
     /// `FeatureUnsupported` carries an empty `capability`: the config surface
     /// names a class, never an upstream capability.
@@ -68,7 +75,7 @@ impl ConfigFailureClass {
     }
 
     /// Map a canonical [`FailureClass`] back to its config-facing class.
-    /// Returns `None` for `Unknown` and for any future
+    /// Returns `None` for `Unknown`, `RefusedReply` and any future
     /// (`#[non_exhaustive]`) variant this closed set does not name.
     #[must_use]
     pub const fn from_failure_class(class: &FailureClass) -> Option<Self> {
@@ -83,7 +90,7 @@ impl ConfigFailureClass {
             FailureClass::NetworkError => Some(Self::NetworkError),
             FailureClass::Overloaded => Some(Self::Overloaded),
             FailureClass::FeatureUnsupported { .. } => Some(Self::FeatureUnsupported),
-            FailureClass::Unknown => None,
+            FailureClass::RefusedReply | FailureClass::Unknown => None,
             _ => None,
         }
     }
@@ -92,15 +99,30 @@ impl ConfigFailureClass {
 impl RetryPolicy {
     /// Resolve the `(retry_cap, fallback)` pair for `class`: the built-in
     /// class default, with the retry cap replaced by the operator's
-    /// `[retry.classes]` count for that class when one is set. Fallback is
-    /// always the built-in value.
+    /// `[retry.classes]` count for that class when one is set. A `timeout`
+    /// with no count of its own takes the `network-error` count when that
+    /// one is set. Fallback is always the built-in value.
     #[must_use]
     pub fn resolved_class(&self, class: &FailureClass) -> (u32, bool) {
         let (built_in_cap, fallback) = baked_class_defaults(self, class);
-        let retry_cap = ConfigFailureClass::from_failure_class(class)
-            .and_then(|cfg_class| self.classes.get(&cfg_class).copied())
-            .unwrap_or(built_in_cap);
+        let retry_cap = self.configured_cap(class).unwrap_or(built_in_cap);
         (retry_cap, fallback)
+    }
+
+    /// The `[retry.classes]` count that sets `class`'s retry cap, if any:
+    /// its own count, or for `timeout` without one, the `network-error`
+    /// count. Older configs bound deadline retries with `network-error`
+    /// alone, so an unset `timeout` keeps following it.
+    #[must_use]
+    pub(crate) fn configured_cap(&self, class: &FailureClass) -> Option<u32> {
+        let own = ConfigFailureClass::from_failure_class(class)
+            .and_then(|cfg_class| self.classes.get(&cfg_class).copied());
+        match class {
+            FailureClass::Timeout => {
+                own.or_else(|| self.classes.get(&ConfigFailureClass::NetworkError).copied())
+            }
+            _ => own,
+        }
     }
 }
 
@@ -112,16 +134,12 @@ const fn baked_class_defaults(policy: &RetryPolicy, class: &FailureClass) -> (u3
         FailureClass::RateLimited | FailureClass::ServerError | FailureClass::Overloaded => {
             (policy.max_attempts, true)
         }
-        // `Timeout` has no live producer in the classifier yet (router.rs's
-        // predicate wildcard currently gives it a 0 cap); this arm
-        // anticipates the classifier gaining a Timeout producer and
-        // intentionally diverges from that wildcard so the two don't
-        // silently drift once it does.
         FailureClass::Timeout | FailureClass::NetworkError => (policy.max_attempts, true),
         FailureClass::Auth
         | FailureClass::BadRequest
         | FailureClass::ContentPolicy
         | FailureClass::ContextWindow
+        | FailureClass::RefusedReply
         | FailureClass::FeatureUnsupported { .. } => (0, true),
         FailureClass::Unknown => (0, false),
         _ => (0, false),
@@ -167,6 +185,7 @@ mod tests {
             FailureClass::Timeout,
             FailureClass::NetworkError,
             FailureClass::Overloaded,
+            FailureClass::RefusedReply,
             FailureClass::FeatureUnsupported {
                 capability: "some_upstream_token".to_string(),
             },
@@ -203,7 +222,14 @@ mod tests {
 
     #[test]
     fn deserialize_rejects_typo_key() {
-        for typo in ["rate_limited", "ratelimited", "bad_request", "unknown", ""] {
+        for typo in [
+            "rate_limited",
+            "ratelimited",
+            "bad_request",
+            "refused-reply",
+            "unknown",
+            "",
+        ] {
             // Arrange
             let json = format!("\"{typo}\"");
 
@@ -320,11 +346,10 @@ mod tests {
     }
 
     #[test]
-    fn from_failure_class_returns_none_for_unknown() {
-        assert_eq!(
-            ConfigFailureClass::from_failure_class(&FailureClass::Unknown),
-            None
-        );
+    fn from_failure_class_returns_none_for_the_classes_without_a_config_key() {
+        for class in [FailureClass::Unknown, FailureClass::RefusedReply] {
+            assert_eq!(ConfigFailureClass::from_failure_class(&class), None);
+        }
     }
 
     #[test]
@@ -369,6 +394,7 @@ mod tests {
             | FailureClass::BadRequest
             | FailureClass::ContentPolicy
             | FailureClass::ContextWindow
+            | FailureClass::RefusedReply
             | FailureClass::FeatureUnsupported { .. } => (0, true),
             FailureClass::Unknown => (0, false),
             _ => (0, false),
@@ -400,8 +426,9 @@ mod tests {
     }
 
     #[test]
-    fn a_class_count_sets_only_its_own_retry_cap_and_keeps_the_built_in_fallback() {
-        // Arrange: one count per row; every other class must keep the baked row.
+    fn a_class_count_sets_its_own_retry_cap_and_keeps_the_built_in_fallback() {
+        // Arrange: one count per row; every other class must keep the baked
+        // row, except that an unset `timeout` inherits a `network-error` count.
         for (cfg_class, _key) in all_kebab_pairs() {
             let mut policy = RetryPolicy {
                 max_attempts: 7,
@@ -413,7 +440,10 @@ mod tests {
             // Act + Assert
             for class in all_core_variants() {
                 let baked = expected_baked(&class, 7);
-                let expected = if ConfigFailureClass::from_failure_class(&class) == Some(cfg_class)
+                let inherits =
+                    cfg_class == ConfigFailureClass::NetworkError && class == FailureClass::Timeout;
+                let expected = if inherits
+                    || ConfigFailureClass::from_failure_class(&class) == Some(cfg_class)
                 {
                     (2, baked.1)
                 } else {
@@ -439,7 +469,46 @@ mod tests {
     }
 
     #[test]
-    fn unknown_has_no_config_class_so_it_stays_terminal() {
+    fn a_timeout_cap_is_its_own_count_else_the_resolved_network_error_cap() {
+        let rows: [(&str, &str, u32, u32); 6] = [
+            ("both omitted", "", 7, 7),
+            ("timeout only", "timeout = 0\n", 0, 7),
+            ("network-error only", "network-error = 0\n", 0, 0),
+            ("network-error only, raised", "network-error = 9\n", 9, 9),
+            (
+                "timeout 0 beats network-error 2",
+                "timeout = 0\nnetwork-error = 2\n",
+                0,
+                2,
+            ),
+            (
+                "timeout 2 beats network-error 0",
+                "timeout = 2\nnetwork-error = 0\n",
+                2,
+                0,
+            ),
+        ];
+        for (name, classes, timeout_cap, network_cap) in rows {
+            // Arrange
+            let policy = parse_retry(&format!(
+                "[retry]\nmax_attempts = 7\n[retry.classes]\n{classes}"
+            ));
+
+            // Act
+            let timeout = policy.resolved_class(&FailureClass::Timeout);
+            let network = policy.resolved_class(&FailureClass::NetworkError);
+
+            // Assert
+            assert_eq!(
+                (timeout, network),
+                ((timeout_cap, true), (network_cap, true)),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn classes_without_a_config_key_keep_their_row_under_any_count() {
         // Arrange: counts on every nameable class.
         let mut policy = RetryPolicy::default();
         for (cfg_class, _key) in all_kebab_pairs() {
@@ -448,6 +517,10 @@ mod tests {
 
         // Act + Assert
         assert_eq!(policy.resolved_class(&FailureClass::Unknown), (0, false));
+        assert_eq!(
+            policy.resolved_class(&FailureClass::RefusedReply),
+            (0, true)
+        );
     }
 
     // --- Config deserialize boundary ---

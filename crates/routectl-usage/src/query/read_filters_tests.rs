@@ -1,17 +1,18 @@
 //! Every statement of the grouped read takes its window, filters and
 //! watermark from the one shared predicate, and the side reads it feeds agree
-//! with the aggregate under each filter.
+//! with the aggregate under each filter. Only the client grouping's
+//! statements read a table row.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use rusqlite::Transaction;
+use rusqlite::{Connection, Transaction};
 use tempfile::TempDir;
 
 use super::aggregate::{
-    ERRORS_BY_CLASS_BUCKETED_SQL, ERRORS_BY_CLASS_SQL, QUERY_AGG_SQL, ReadWindow, SERIES_AGG_SQL,
-    read_error_classes, read_fine_rows,
+    Grain, ReadWindow, aggregate_statements, error_class_statements, read_error_classes,
+    read_fine_rows,
 };
-use super::cache_lifetimes::{CACHE_LIFETIMES_BUCKETED_SQL, CACHE_LIFETIMES_SQL, read_lifetimes};
+use super::cache_lifetimes::{lifetimes_statements, read_lifetimes};
 use super::deadline::ReadLimit;
 use super::grouped::GroupDim;
 use super::timings::{read_timings, statements};
@@ -43,26 +44,35 @@ fn filter_clauses() -> Vec<(&'static str, String)> {
 }
 
 /// Every statement the grouped read prepares: the aggregate and the error
-/// classes and cache-write lifetimes beside it, each unbucketed and bucketed,
-/// and the timing read's pair per grouping.
+/// classes and cache-write lifetimes beside it at each grain, and the timing
+/// read per grouping, each unbucketed and bucketed.
 fn grouped_read_statements() -> Vec<(String, &'static str)> {
-    let mut out: Vec<(String, &'static str)> = [
-        ("aggregate", QUERY_AGG_SQL),
-        ("aggregate bucketed", SERIES_AGG_SQL),
-        ("error classes", ERRORS_BY_CLASS_SQL),
-        ("error classes bucketed", ERRORS_BY_CLASS_BUCKETED_SQL),
-        ("cache lifetimes", CACHE_LIFETIMES_SQL),
-        ("cache lifetimes bucketed", CACHE_LIFETIMES_BUCKETED_SQL),
-    ]
-    .into_iter()
-    .map(|(name, sql)| (name.to_string(), sql))
-    .collect();
-    for group_by in GroupDim::ALL {
-        let (unbucketed, bucketed) = statements(group_by);
-        out.push((format!("timings by {group_by:?}"), unbucketed));
-        out.push((format!("timings by {group_by:?} bucketed"), bucketed));
+    let mut pairs = Vec::new();
+    for grain in [Grain::Base, Grain::Client] {
+        pairs.push((format!("{grain:?} aggregate"), aggregate_statements(grain)));
+        pairs.push((
+            format!("{grain:?} error classes"),
+            error_class_statements(grain),
+        ));
+        pairs.push((
+            format!("{grain:?} cache lifetimes"),
+            lifetimes_statements(grain),
+        ));
     }
-    out
+    for group_by in GroupDim::ALL {
+        pairs.push((format!("{group_by:?} timings"), statements(group_by)));
+    }
+    pairs
+        .into_iter()
+        .flat_map(|(name, (unbucketed, bucketed))| {
+            [(format!("{name} bucketed"), bucketed), (name, unbucketed)]
+        })
+        .collect()
+}
+
+/// Whether `name` is a statement only the client grouping runs.
+fn is_client_only(name: &str) -> bool {
+    name.starts_with("Client ")
 }
 
 #[test]
@@ -71,11 +81,11 @@ fn every_grouped_read_statement_takes_the_shared_predicate_and_no_other_filter()
     let statements = grouped_read_statements();
     let filters_in_predicate = READ_FILTERS.matches(OPTIONAL_FILTER).count();
 
-    // Assert: the census holds the six aggregate-side statements and the
-    // eight timing statements, and the predicate carries every filter and the
+    // Assert: the census holds six aggregate-side statements per grain and
+    // two timing statements per grouping, and the predicate carries every filter and the
     // inference-row predicate (the source scan of every requests reader
     // relies on that).
-    assert_eq!(statements.len(), 14, "statement census");
+    assert_eq!(statements.len(), 22, "statement census");
     assert_eq!(
         filters_in_predicate,
         FILTERS.len(),
@@ -106,6 +116,121 @@ fn every_grouped_read_statement_takes_the_shared_predicate_and_no_other_filter()
     }
 }
 
+/// How many instructions of `sql`'s program read or look up a row of the
+/// `requests` table. A query plan cannot stand in for this: it calls an index
+/// that holds an expression covering when it is only likely to be.
+fn table_row_reads(conn: &Connection, sql: &str) -> usize {
+    let table: i64 = conn
+        .query_row(
+            "SELECT rootpage FROM sqlite_master WHERE type = 'table' AND name = 'requests'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("requests root page");
+    let mut stmt = conn.prepare(&format!("EXPLAIN {sql}")).expect("explain");
+    let nulls = vec![None::<i64>; stmt.parameter_count()];
+    let program: Vec<(String, i64, i64)> = stmt
+        .query_map(rusqlite::params_from_iter(nulls), |r| {
+            Ok((r.get(1)?, r.get(2)?, r.get(3)?))
+        })
+        .expect("explain")
+        .collect::<Result<_, _>>()
+        .expect("program");
+    let cursors: BTreeSet<i64> = program
+        .iter()
+        .filter(|(op, _, root)| op == "OpenRead" && *root == table)
+        .map(|(_, cursor, _)| *cursor)
+        .collect();
+    program
+        .iter()
+        .filter(|(op, cursor, _)| {
+            ["Column", "SeekRowid", "NotExists"].contains(&op.as_str()) && cursors.contains(cursor)
+        })
+        .count()
+}
+
+#[test]
+fn only_the_client_groupings_statements_read_a_table_row() {
+    // Arrange
+    let (_dir, db) = open_db();
+    let reading = |conn: &Connection| -> Vec<String> {
+        grouped_read_statements()
+            .into_iter()
+            .filter(|(_, sql)| table_row_reads(conn, sql) > 0)
+            .map(|(name, _)| name)
+            .collect()
+    };
+
+    // Act
+    let with_index = reading(db.conn());
+    db.conn()
+        .execute_batch("DROP INDEX idx_requests_agg")
+        .expect("drop the index");
+    let without_index = reading(db.conn());
+
+    // Assert
+    let client_only: Vec<String> = grouped_read_statements()
+        .into_iter()
+        .map(|(name, _)| name)
+        .filter(|name| is_client_only(name))
+        .collect();
+    assert_eq!(client_only.len(), 8);
+    assert_eq!(with_index, client_only);
+    assert_eq!(
+        without_index.len(),
+        grouped_read_statements().len(),
+        "control: without the index every statement reads rows"
+    );
+}
+
+/// 64-bit FNV-1a, a digest that is the same in every build.
+fn digest(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// The digest of every statement the groupings other than the client one run.
+/// A mismatch means their SQL text changed: re-run the read-budget benchmark
+/// before recording the new value.
+const BASE_STATEMENT_DIGESTS: [(&str, u64); 14] = [
+    ("Base aggregate bucketed", 0xda03_d392_ce53_474e),
+    ("Base aggregate", 0x798b_2ac9_a07b_bedc),
+    ("Base error classes bucketed", 0x6585_0774_da10_a5d3),
+    ("Base error classes", 0x67b7_b8c8_b51d_054d),
+    ("Base cache lifetimes bucketed", 0x56c6_e9d0_2c0b_26c3),
+    ("Base cache lifetimes", 0x6261_df32_4b90_5a67),
+    ("Model timings bucketed", 0x1482_7f0d_7367_1d84),
+    ("Model timings", 0xc903_b0f7_86c8_4368),
+    ("Alias timings bucketed", 0xcbf3_9455_fb25_a2d3),
+    ("Alias timings", 0x9c7f_b04d_2dc6_9ea9),
+    ("Provider timings bucketed", 0x660a_13e7_552e_d0ae),
+    ("Provider timings", 0xa97e_5d4f_ca0b_6e96),
+    ("Seat timings bucketed", 0x78e8_8571_4044_3584),
+    ("Seat timings", 0xc48c_fdfa_ba6d_8b68),
+];
+
+#[test]
+fn the_other_groupings_run_their_recorded_statements_and_never_name_the_client() {
+    // Act
+    let (client, base): (Vec<_>, Vec<_>) = grouped_read_statements()
+        .into_iter()
+        .partition(|(name, _)| is_client_only(name));
+
+    // Assert
+    let digests: Vec<(&str, u64)> = base
+        .iter()
+        .map(|(name, sql)| (name.as_str(), digest(sql)))
+        .collect();
+    assert_eq!(digests, BASE_STATEMENT_DIGESTS);
+    for (name, sql) in &base {
+        assert!(!sql.contains("harness"), "{name} names the client column");
+    }
+    for (name, sql) in &client {
+        assert_eq!(sql.matches("harness").count(), 1, "{name}");
+    }
+}
+
 fn open_db() -> (TempDir, UsageDb) {
     let dir = TempDir::new().expect("tempdir");
     let db = crate::db::open(dir.path().join("usage.db")).expect("open");
@@ -114,8 +239,8 @@ fn open_db() -> (TempDir, UsageDb) {
 
 /// Rows over two aliases, two providers and two models, with error rows of
 /// several classes (one unclassified), a success, outcomes a breakdown must
-/// not count, and an error never dispatched (no served model or provider,
-/// requested as `m2`), spread over two buckets of 1000 ms.
+/// not count, and an error with no served model or provider recorded
+/// (requested as `m2`), spread over two buckets of 1000 ms.
 fn seed(db: &UsageDb) {
     let rows = [
         (
@@ -170,7 +295,7 @@ fn seed(db: &UsageDb) {
             "bl",
             None,
             None,
-            "gate_blocked",
+            "upstream_error",
             Some("rate-limited"),
         ),
         (
@@ -240,15 +365,16 @@ fn error_classes_sum_to_errors_on_every_fine_row_under_each_filter() {
         alias_filter,
         provider_filter,
         model_filter,
+        grain: Grain::Base,
         watermark: i64::MAX,
         anchor_ms: 0,
     };
     // (case, alias filter, provider filter, model filter, total errors the
     // filter keeps)
     let cases = [
-        ("unfiltered", None, None, None, 6),
+        ("unfiltered", None, None, None, 5),
         ("alias filter", Some("al"), None, None, 3),
-        ("provider filter", None, Some("pa"), None, 3),
+        ("provider filter", None, Some("pa"), None, 2),
         ("model filter", None, None, Some("m2"), 3),
     ];
 
@@ -433,8 +559,7 @@ fn cache_lifetimes_seen(tx: &Transaction<'_>, window: &ReadWindow<'_>, width: Op
 /// The window's latency p99 under the model grouping.
 fn timings_seen(tx: &Transaction<'_>, window: &ReadWindow<'_>, width: Option<i64>) -> Seen {
     let limit = ReadLimit::unbounded();
-    let samples = read_timings(tx, window, GroupDim::Model, &BTreeMap::new(), width, &limit)
-        .expect("timings");
+    let samples = read_timings(tx, window, GroupDim::Model, width, &limit).expect("timings");
     let labels = samples.by_label.keys().cloned().collect();
     let ranks = samples
         .finish(width.map(|_| 2), &limit)
@@ -459,6 +584,7 @@ fn the_model_filter_keeps_only_that_models_rows_in_every_read() {
         alias_filter: None,
         provider_filter: None,
         model_filter,
+        grain: Grain::Base,
         watermark: i64::MAX,
         anchor_ms: 0,
     };
@@ -467,7 +593,7 @@ fn the_model_filter_keeps_only_that_models_rows_in_every_read() {
     // as m1 but served by m2 is m2's.
     let cases: [(&str, ReadSeen, i64, i64); 4] = [
         ("aggregate requests", aggregate_seen, 3, 5),
-        ("error classes", error_classes_seen, 2, 3),
+        ("error classes", error_classes_seen, 1, 2),
         ("cache lifetimes", cache_lifetimes_seen, 30, 60),
         ("timing latency p99", timings_seen, 200, 900),
     ];

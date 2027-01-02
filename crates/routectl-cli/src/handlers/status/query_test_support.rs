@@ -25,9 +25,9 @@ fn seed_ledger(path: &Path, timestamps: &[i64]) {
                 "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
                  requested_model, alias, model, provider, upstream, stream, outcome, \
                  latency_ms, ttfb_ms, tool_count, msg_count, attempt_count, fallback_count, \
-                 input_tokens, output_tokens) \
+                 input_tokens, output_tokens, operation) \
                  VALUES (?1, ?1, ?2, 'openai', 'm', 'a', 'm', 'p', 'u', 1, 'ok', \
-                 50, 10, 0, 0, 1, 0, 100, 20)",
+                 50, 10, 0, 0, 1, 0, 100, 20, 'inference')",
                 rusqlite::params![ts, format!("r{i}")],
             )
             .expect("seed row");
@@ -78,9 +78,9 @@ fn seed_wide_ledger(path: &Path, rows: usize) {
             "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
              requested_model, alias, model, provider, upstream, stream, outcome, \
              latency_ms, ttfb_ms, tool_count, msg_count, attempt_count, fallback_count, \
-             input_tokens, output_tokens) \
+             input_tokens, output_tokens, operation) \
              VALUES (?1, ?1, ?2, 'openai', ?3, ?4, ?3, 'p', 'u', 1, 'ok', \
-             50, 10, 0, 0, 1, 0, 100, 20)",
+             50, 10, 0, 0, 1, 0, 100, 20, 'inference')",
             rusqlite::params![now, format!("r{i}"), format!("m{i}"), format!("a{i}")],
         )
         .expect("seed row");

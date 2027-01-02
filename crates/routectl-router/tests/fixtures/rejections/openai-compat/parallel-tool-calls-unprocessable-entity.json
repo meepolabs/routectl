@@ -1,0 +1,5 @@
+{
+  "note": "Tier 2, quoted public report, not captured here: an OpenAI-compatible Chat Completions host (Cohere) rejecting parallel_tool_calls, as reported at https://github.com/wazuh/wazuh-dashboard-plugins/issues/9394. Quoted: the message text alone. Assumed: the status and the {error: {message}} envelope; the report confirms neither.",
+  "status": 422,
+  "body": "{\"error\":{\"message\":\"unprocessable entity: parallel_tool_calls is not supported\"}}"
+}

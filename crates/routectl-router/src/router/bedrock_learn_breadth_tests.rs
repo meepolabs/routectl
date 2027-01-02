@@ -490,7 +490,7 @@ fn web_search_row(fx: &Value) -> ReplayRow {
 }
 
 /// A restart's view of the ledger: one boundary and the rows after it.
-struct Ledger(Vec<CapabilityEventRow>);
+pub(super) struct Ledger(pub(super) Vec<CapabilityEventRow>);
 
 impl CapabilityLedgerReader for Ledger {
     fn tombstone(&self) -> Option<ReplayTombstone> {
@@ -503,7 +503,7 @@ impl CapabilityLedgerReader for Ledger {
 }
 
 /// The persisted rows of the learned events one request carried.
-fn persisted_rows(meta: &DispatchMeta) -> Vec<CapabilityEventRow> {
+pub(super) fn persisted_rows(meta: &DispatchMeta) -> Vec<CapabilityEventRow> {
     meta.learned_capabilities
         .iter()
         .zip(1_i64..)

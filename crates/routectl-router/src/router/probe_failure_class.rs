@@ -70,7 +70,8 @@ pub(super) fn probe_outcome_for_class(
         FailureClass::BadRequest
         | FailureClass::Auth
         | FailureClass::ContextWindow
-        | FailureClass::ContentPolicy => FreeValidatorOutcome::ProbeRequestRefused,
+        | FailureClass::ContentPolicy
+        | FailureClass::RefusedReply => FreeValidatorOutcome::ProbeRequestRefused,
         // The upstream says the capability is not supported HERE. That is an
         // answer about the lane, but not one this stage may spend a step on:
         // a lane whose `count_tokens` is unsupported has no free evidence to

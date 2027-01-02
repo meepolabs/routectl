@@ -253,11 +253,17 @@ pub(super) const fn field_wire_pointer(
         (FieldSurface::SamplingParam(param), IngressDialect::Anthropic | IngressDialect::Chat) => {
             Some(param.wire_pointer())
         }
+        (FieldSurface::ParallelToolCalls, IngressDialect::Chat) => Some("/parallel_tool_calls"),
         (FieldSurface::MaxTokens, IngressDialect::Anthropic | IngressDialect::Chat) => {
             Some("/max_tokens")
         }
+        (FieldSurface::MaxTokens, IngressDialect::Responses) => Some("/max_output_tokens"),
+        (FieldSurface::ThinkingBudget, IngressDialect::Anthropic) => {
+            Some("/thinking/budget_tokens")
+        }
         (FieldSurface::Effort(_), IngressDialect::Anthropic) => Some("/output_config/effort"),
         (FieldSurface::Effort(_), IngressDialect::Responses) => Some("/reasoning/effort"),
+        (FieldSurface::Effort(_), IngressDialect::Chat) => Some("/reasoning_effort"),
         _ => None,
     }
 }
@@ -276,6 +282,29 @@ pub(super) fn declare_field_edit(
     declare(req, site, pointer, kind);
     if matches!(surface, FieldSurface::AnthropicThinkingType(_)) && kind == EditKind::Rewrite {
         declare_thinking_type_rewrite(req, site);
+    }
+    if surface == FieldSurface::MaxTokens && wire == Some(IngressDialect::Chat) {
+        declare_chat_limit_rewrite(req, site, kind);
+    }
+}
+
+/// Declare the rest of an output limit rewritten on a Chat body, which the
+/// modern shape spells `max_completion_tokens`. A client that used that name
+/// had its value moved to `max_tokens`; the move's own declaration pairs equal
+/// values only, so a rewritten one is declared as gone from the one name and
+/// new at the other. The wire check drops the first half when the limit arrives
+/// under neither name.
+fn declare_chat_limit_rewrite(req: &mut ChatRequest, site: EditSite, kind: EditKind) {
+    const MODERN: &str = "/max_completion_tokens";
+    let was_moved = req.routectl_internal.declared_edits.iter().any(|edit| {
+        edit.site() == EditSite::LegacyFieldFold
+            && edit.kind() == EditKind::Relocate
+            && edit.path() == MODERN
+    });
+    declare(req, site, MODERN, kind);
+    if was_moved {
+        declare(req, site, MODERN, EditKind::Remove);
+        declare(req, site, "/max_tokens", EditKind::Add);
     }
 }
 

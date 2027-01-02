@@ -27,7 +27,8 @@ oauth = [
     "dep:fd-lock",
 ]
 # Scripted token-refresh seam (`OAuthStore::open_with_scripted_refresh_for_tests`,
-# `oauth::testing::ScriptedRefreshFlow`) for dependent crates' tests. Enable it
+# `oauth::testing::ScriptedRefreshFlow`) for dependent crates' tests, and the
+# fence that lets the store's HTTP client resolve no host name. Enable it
 # only from `[dev-dependencies]`, so a release build carries no override.
 test-utils = []
 
@@ -61,7 +62,20 @@ webbrowser = { version = "1", optional = true }
 # so the lean build does not pull it in.
 fd-lock = { version = "4", optional = true }
 
+# O_NONBLOCK for opening a `file://` secret, so the regular-file check
+# runs on the opened descriptor for every file type. libc's
+# platform-correct constant is preferred over hardcoding the raw flag
+# value, which differs between Linux and macOS. Already resolved across
+# the dependency graph; a direct dep here since this crate's own code now
+# names it.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
+# This crate's own `test-utils` feature, for its integration tests: they link
+# the library without `cfg(test)`, so the fence needs a feature. Default features
+# stay off, or a `--no-default-features` test run would build with `oauth`.
+routectl-auth = { path = ".", default-features = false, features = ["test-utils"] }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "test-util"] }
 uuid.workspace = true
 serial_test = "3"

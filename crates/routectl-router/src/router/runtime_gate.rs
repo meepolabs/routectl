@@ -11,6 +11,7 @@ use routectl_core::{
 };
 
 use crate::config::RetryPolicy;
+use crate::learned_capability::{AppliedMutation, ProbeRefusal, RefusedNegative};
 use crate::runtime_state::{
     AdmissionKind, CircuitPhase, GateAdmission, GateDecision, ProviderState,
 };
@@ -47,10 +48,10 @@ fn run_after_admission_hook() {
 }
 
 /// The gate kind and error a credential-unusable refusal answers with.
-const fn unusable_refusal() -> (&'static str, Error) {
+fn unusable_refusal(account: Option<&str>) -> (&'static str, Error) {
     (
         super::credential_park::CREDENTIAL_UNUSABLE_GATE_KIND,
-        super::credential_park::unusable_seat_error(),
+        super::credential_park::unusable_seat_error(account),
     )
 }
 
@@ -198,6 +199,7 @@ impl Router {
                 Error::LocallyUnavailable {
                     reason: EligibilityReason::RateLimited,
                     retry_after: retry_in,
+                    stored_login: false,
                 },
             )),
             GateDecision::CircuitOpen { retry_in } => Some((
@@ -205,13 +207,14 @@ impl Router {
                 Error::LocallyUnavailable {
                     reason: EligibilityReason::BreakerOpen,
                     retry_after: retry_in,
+                    stored_login: false,
                 },
             )),
             GateDecision::CredentialParked { until, .. } => Some((
                 super::credential_park::CREDENTIAL_PARKED_GATE_KIND,
-                super::credential_park::parked_seat_error(until, now),
+                super::credential_park::parked_seat_error(account, until, now),
             )),
-            GateDecision::CredentialUnusable { .. } => Some(unusable_refusal()),
+            GateDecision::CredentialUnusable { .. } => Some(unusable_refusal(account)),
         };
         (refusal, guard)
     }
@@ -237,7 +240,7 @@ impl Router {
             .entry(account.to_string())
             .or_default();
         if record.unusable().is_some() {
-            return (Some(unusable_refusal()), record.generation());
+            return (Some(unusable_refusal(Some(account))), record.generation());
         }
         let refusal = record
             .park()
@@ -245,7 +248,7 @@ impl Router {
             .map(|park| {
                 (
                     super::credential_park::CREDENTIAL_PARKED_GATE_KIND,
-                    super::credential_park::parked_seat_error(park.until, now),
+                    super::credential_park::parked_seat_error(Some(account), park.until, now),
                 )
             });
         (refusal, record.generation())
@@ -511,13 +514,17 @@ pub(super) struct ProbeAdmission {
     /// Carried on the admission rather than sampled when the guard is built: the
     /// chain resolve sits between the two, and a boundary completing there would
     /// have the settlement validated against a generation that never admitted
-    /// it.
-    pub(super) generation: u64,
+    /// it. The learning lifetime rides with it: a settlement after that
+    /// lifetime closed only releases the slot.
+    pub(super) admission: crate::learned_capability::LearningAdmission,
+    /// The claim the read granted. Every settlement presents it, so a slot
+    /// claimed again after an expiry or a replacement is not released here.
+    pub(super) claim: crate::learned_capability::ProbeClaimId,
 }
 
 /// What a same-capability rejection did to the held admission.
 ///
-/// Three outcomes, not a boolean. The retired `bool` conflated APPLIED with
+/// Distinct outcomes, not a boolean. The retired `bool` conflated APPLIED with
 /// STALE, so a settlement refused for staleness still made its caller bump the
 /// probe-failure metric, record the cross-lane F1Seen marker, and insert the
 /// request-local dedupe key -- observable consequences of a settlement that
@@ -527,11 +534,17 @@ pub(super) struct ProbeAdmission {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum SameCapabilitySettlement {
     /// Recorded against the live generation: backoff refreshed, event emitted.
-    /// Only this outcome earns the caller's metric, marker and dedupe.
+    /// Only this outcome earns the caller's failure metric.
     Applied,
     /// Refused as stale: the admission was released, nothing was recorded, and
     /// no event or metric may follow.
     Stale,
+    /// The request no longer held the re-probe: an override change dropped its
+    /// hold, or the entry was replaced since. The entry is unchanged and no
+    /// event or failure metric may follow, but the rejection is consumed: the
+    /// caller's marker and dedupe still apply, so this request does not teach
+    /// it as a new observation, on a retry either.
+    HoldLost,
     /// This guard held no admission for the `(learned_key, feature, provider_kind)`
     /// triple, so the rejection is not a probe settlement at all and falls
     /// through to the ordinary observe path.
@@ -548,7 +561,7 @@ pub(super) enum SameCapabilitySettlement {
 /// outcome. Held across the whole chain-iteration (including same-provider
 /// retries, which stay within the iteration). A 2xx settles all of them:
 /// [`settle_success`](Self::settle_success) clears every held entry (proof the
-/// capability is not rejected). [`settle_same_capability`](Self::settle_same_capability)
+/// capability is not rejected). [`settle_refused`](Self::settle_refused)
 /// refreshes the one matching entry with capped backoff and drops it from the
 /// held set. Any other way of leaving the target -- fallback, terminal error,
 /// gate block, cancellation -- drops the guard, which records `OtherError` for
@@ -604,7 +617,8 @@ impl LearnedProbeGuard {
     /// per cleared entry so the caller can ride the clears out on the dispatch
     /// meta; this is the ONLY settlement arm that clears a resident negative
     /// (a same-capability rejection refreshes with backoff, a drop records a
-    /// transient error -- neither clears), so it is the ONLY arm that emits.
+    /// transient error -- neither clears), so it is the ONLY arm that emits a
+    /// cleared event.
     ///
     /// A withheld capability never reached the upstream, so the 2xx is no
     /// evidence it is accepted and must not clear its negative. Its admission
@@ -627,14 +641,19 @@ impl LearnedProbeGuard {
         if let Some(registry) = registry {
             let now = Instant::now();
             for probe in settled {
-                let settled = registry.record_probe_outcome_in_generation(
-                    probe.generation,
+                let settled = registry.record_probe_outcome_admitted(
+                    probe.admission,
+                    probe.claim,
                     &probe.learned_key,
                     &probe.feature,
                     probe.provider_kind,
                     crate::learned_capability::ProbeOutcome::Success,
                     now,
                 );
+                let Ok(settled) = settled else {
+                    emit_closed_probe_settlement(&probe, self.surface, "success");
+                    continue;
+                };
                 // The generation comes FROM the settlement, under its guard: a
                 // separately-sampled value could straddle a boundary and stamp
                 // the cleared row with a generation that does not match the
@@ -690,60 +709,148 @@ impl LearnedProbeGuard {
         taken
     }
 
-    /// The dispatch hit the same capability rejection for one held probe:
-    /// refresh that entry with capped backoff and drop it from the held set.
-    /// Returns `true` when a held probe matched.
+    /// Let go of the held admission for `feature` after a served attempt whose
+    /// caller already cleared the entry itself, or found none. Changes nothing
+    /// in the registry: the claim went with the entry.
+    pub(super) fn release_served(&mut self, feature: &str) {
+        if let Some(probe) = self.take_held(feature) {
+            emit_probe_settlement(&probe, self.surface, "success", true, "success");
+        }
+    }
+
+    /// Let go of the held admission for `feature` when the caller refused to
+    /// settle it as `attempted`. Frees the slot of an entry that is still
+    /// there, so a later request re-probes, and records nothing else.
+    pub(super) fn release_refused(&mut self, feature: &str, attempted: &str) {
+        let Some(probe) = self.take_held(feature) else {
+            return;
+        };
+        if let Some(registry) = &self.registry {
+            let _ = registry.record_probe_outcome_admitted(
+                probe.admission,
+                probe.claim,
+                &probe.learned_key,
+                &probe.feature,
+                probe.provider_kind,
+                crate::learned_capability::ProbeOutcome::OtherError,
+                Instant::now(),
+            );
+        }
+        emit_refused_probe_settlement(&probe, self.surface, attempted);
+    }
+
+    /// Let go of the held admission for `feature` when the attempt ends without
+    /// having tested it: the entry stays as it was and a later request
+    /// re-probes.
+    pub(super) fn release_untested(&mut self, feature: &str) {
+        let Some(probe) = self.take_held(feature) else {
+            return;
+        };
+        drop(Self {
+            registry: self.registry.clone(),
+            probes: vec![probe],
+            surface: self.surface,
+        });
+    }
+
+    fn take_held(&mut self, feature: &str) -> Option<ProbeAdmission> {
+        let held = self.probes.iter().position(|p| p.feature == feature)?;
+        Some(self.probes.remove(held))
+    }
+
+    /// [`settle_refused`](Self::settle_refused) without the negative it
+    /// updated.
+    #[cfg(test)]
     pub(super) fn settle_same_capability(
         &mut self,
         learned_key: &str,
         feature: &str,
         provider_kind: &str,
     ) -> SameCapabilitySettlement {
+        self.settle_refused(learned_key, feature, provider_kind).0
+    }
+
+    /// The dispatch hit the same capability rejection for one held probe:
+    /// refresh that entry with capped backoff and drop it from the held set.
+    ///
+    /// The second value is the negative that was backed off, stamped by the
+    /// guarded mutation. It is `None` beside
+    /// [`SameCapabilitySettlement::Applied`] too, when the entry is gone or a
+    /// purge holds its lease: nothing was updated, so nothing may be persisted.
+    /// A probe that lost its hold is [`SameCapabilitySettlement::HoldLost`].
+    pub(super) fn settle_refused(
+        &mut self,
+        learned_key: &str,
+        feature: &str,
+        provider_kind: &str,
+    ) -> (
+        SameCapabilitySettlement,
+        Option<AppliedMutation<RefusedNegative>>,
+    ) {
         if self.registry.is_none() {
-            return SameCapabilitySettlement::NoMatch;
+            return (SameCapabilitySettlement::NoMatch, None);
         }
         let Some(pos) = self.probes.iter().position(|probe| {
             probe.learned_key == learned_key
                 && probe.feature == feature
                 && probe.provider_kind == provider_kind
         }) else {
-            return SameCapabilitySettlement::NoMatch;
+            return (SameCapabilitySettlement::NoMatch, None);
         };
         // The admission is RELEASED either way -- for a stale settlement too,
         // because the slot is request-local coordination and leaking it would
         // latch the pair forever. What differs is whether anything was recorded.
         let probe = self.probes.remove(pos);
         let mut outcome = SameCapabilitySettlement::NoMatch;
+        let mut refused = None;
         if let Some(registry) = &self.registry {
-            if matches!(
-                registry.record_probe_outcome_in_generation(
-                    probe.generation,
-                    &probe.learned_key,
-                    &probe.feature,
-                    probe.provider_kind,
-                    crate::learned_capability::ProbeOutcome::SameCapabilityRejection,
-                    Instant::now(),
-                ),
-                crate::learned_capability::GenerationOutcome::Stale
+            match registry.refuse_probe_admitted(
+                probe.admission,
+                probe.claim,
+                &probe.learned_key,
+                &probe.feature,
+                probe.provider_kind,
+                Instant::now(),
             ) {
-                emit_stale_probe_settlement(&probe, self.surface, "same_capability");
-                outcome = SameCapabilitySettlement::Stale;
-            } else {
-                emit_probe_settlement(
-                    &probe,
-                    self.surface,
-                    "same_capability",
-                    true,
-                    "same_capability",
-                );
-                outcome = SameCapabilitySettlement::Applied;
+                Err(_) => {
+                    emit_closed_probe_settlement(&probe, self.surface, "same_capability");
+                    outcome = SameCapabilitySettlement::Stale;
+                }
+                Ok(settled) if settled.is_stale() => {
+                    emit_stale_probe_settlement(&probe, self.surface, "same_capability");
+                    outcome = SameCapabilitySettlement::Stale;
+                }
+                Ok(settled) => {
+                    let applied = settled.applied();
+                    if applied.is_some_and(|applied| applied.value == ProbeRefusal::HoldLost) {
+                        emit_lost_probe_settlement(&probe, self.surface, "same_capability");
+                        outcome = SameCapabilitySettlement::HoldLost;
+                    } else {
+                        emit_probe_settlement(
+                            &probe,
+                            self.surface,
+                            "same_capability",
+                            true,
+                            "same_capability",
+                        );
+                        outcome = SameCapabilitySettlement::Applied;
+                    }
+                    refused = applied.and_then(|applied| match applied.value {
+                        ProbeRefusal::BackedOff(value) => Some(AppliedMutation {
+                            value,
+                            incarnation: applied.incarnation,
+                            generation: applied.generation,
+                        }),
+                        ProbeRefusal::HoldLost | ProbeRefusal::NoNegative => None,
+                    });
+                }
             }
         }
         // Once the last held admission settles, disarm so drop is a no-op.
         if self.probes.is_empty() {
             self.registry = None;
         }
-        outcome
+        (outcome, refused)
     }
 }
 
@@ -753,15 +860,16 @@ impl Drop for LearnedProbeGuard {
             let now = Instant::now();
             for probe in &self.probes {
                 if matches!(
-                    registry.record_probe_outcome_in_generation(
-                        probe.generation,
+                    registry.record_probe_outcome_admitted(
+                        probe.admission,
+                        probe.claim,
                         &probe.learned_key,
                         &probe.feature,
                         probe.provider_kind,
                         crate::learned_capability::ProbeOutcome::OtherError,
                         now,
                     ),
-                    crate::learned_capability::GenerationOutcome::Stale
+                    Ok(crate::learned_capability::GenerationOutcome::Stale)
                 ) {
                     emit_stale_probe_settlement(probe, self.surface, "other_error");
                     continue;
@@ -837,15 +945,16 @@ impl Drop for ProbeAdmissionSet {
         for admissions in self.pending.values() {
             for admission in admissions {
                 if matches!(
-                    self.registry.record_probe_outcome_in_generation(
-                        admission.generation,
+                    self.registry.record_probe_outcome_admitted(
+                        admission.admission,
+                        admission.claim,
                         &admission.learned_key,
                         &admission.feature,
                         admission.provider_kind,
                         crate::learned_capability::ProbeOutcome::OtherError,
                         now,
                     ),
-                    crate::learned_capability::GenerationOutcome::Stale
+                    Ok(crate::learned_capability::GenerationOutcome::Stale)
                 ) {
                     emit_stale_probe_settlement(admission, self.surface, "other_error");
                     continue;
@@ -868,6 +977,46 @@ fn emit_stale_probe_settlement(probe: &ProbeAdmission, surface: &str, attempted:
         capability_key = %probe.feature,
         attempted_outcome = attempted,
         "probe settlement refused: its admission predates the live capability generation"
+    );
+}
+
+/// Record that a settlement was refused because what the attempt was admitted
+/// under no longer stands, though the capability generation may.
+fn emit_refused_probe_settlement(probe: &ProbeAdmission, surface: &str, attempted: &str) {
+    tracing::debug!(
+        event = "probe_settlement_stale",
+        surface,
+        state_key = %routectl_core::sanitize_for_log(&probe.state_key),
+        capability_key = %probe.feature,
+        attempted_outcome = attempted,
+        "probe settlement refused: its login or configuration was replaced, or a purge holds the entry"
+    );
+}
+
+/// Record that a refused re-probe settled nothing because its request no
+/// longer held the re-probe.
+fn emit_lost_probe_settlement(probe: &ProbeAdmission, surface: &str, attempted: &str) {
+    tracing::debug!(
+        event = "probe_settlement_stale",
+        surface,
+        state_key = %routectl_core::sanitize_for_log(&probe.state_key),
+        capability_key = %probe.feature,
+        attempted_outcome = attempted,
+        "probe settlement ignored: the request no longer holds the re-probe"
+    );
+}
+
+/// Record that a settlement was refused because learning was closed after
+/// the admission was granted. The slot was released; nothing else moved, so
+/// the ordinary settlement event is not emitted.
+fn emit_closed_probe_settlement(probe: &ProbeAdmission, surface: &str, attempted: &str) {
+    tracing::debug!(
+        event = "probe_settlement_closed",
+        surface,
+        state_key = %routectl_core::sanitize_for_log(&probe.state_key),
+        capability_key = %probe.feature,
+        attempted_outcome = attempted,
+        "probe settlement refused: learning was closed after the admission was granted"
     );
 }
 

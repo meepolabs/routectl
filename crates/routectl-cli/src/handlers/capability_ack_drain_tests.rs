@@ -26,6 +26,8 @@ fn learn_event(capability_key: &str) -> CapabilityLearnEvent {
         phase: routectl_core::capability::FailurePhase::F1,
         source: routectl_core::capability::EvidenceSource::Live,
         value: None,
+        evidence_class: None,
+        settled_at: None,
     }
 }
 

@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
+use routectl_core::capability::MODEL_ACCESS;
 use routectl_core::{ChatRequest, EligibilityReason, Error, RequestObservation, Result};
 
 use crate::resolved::ResolvedModel;
@@ -172,13 +173,15 @@ impl Router {
 
     /// Resolve the wire `model` value into a chain of `DispatchTarget`s
     /// the dispatch loop can walk, by [`ROUTE_PRECEDENCE`]; no step
-    /// yielding a chain is `Error::UnknownAlias`.
+    /// yielding a chain is `Error::ModelNotLoaded` for a configured model
+    /// the build left out, and `Error::UnknownAlias` for any other name.
     ///
     /// Shadowing rule: when the same string is both an `[aliases]` key
     /// AND a `[models.X]` nickname, the alias wins. This is intentional
     /// so an operator can shadow a model nickname with a multi-target
-    /// fallback chain (e.g. `[aliases] foo = ["foo", "backup"]` to add
-    /// a backup behind an existing direct nickname). Glob keys also win
+    /// fallback chain (e.g. `[aliases] foo = ["foo-primary", "foo-backup"]`
+    /// to route the wire name `foo` through a chain even when a model
+    /// nickname `foo` exists). Glob keys also win
     /// over direct nicknames -- e.g. `"claude-*" = "fallback"` shadows
     /// any nickname starting with `claude-`.
     pub(super) fn dispatch_chain(
@@ -188,6 +191,9 @@ impl Router {
     ) -> Result<Vec<DispatchTarget>> {
         match self.resolve_route(model, true)? {
             Some(chain) => self.expand_resolved_chain(chain, session_key),
+            None if self.load_failures.iter().any(|f| f.model == model) => {
+                Err(Error::ModelNotLoaded(model.to_string()))
+            }
             None => Err(Error::UnknownAlias(model.to_string())),
         }
     }
@@ -373,6 +379,10 @@ impl Router {
     /// clearly cannot hold the estimated request, under its own kill
     /// switch. That pass never empties the chain and never errors.
     ///
+    /// A hosted web search tool is judged per target: one the target's body
+    /// leaves out, on a turn that does not require search, is not a feature
+    /// that target must support.
+    ///
     /// The second tuple element carries the re-probes the filter admitted
     /// (a lapsed learned negative whose single probe slot this request
     /// claimed). Each one MUST be settled by the dispatch path -- success,
@@ -394,11 +404,27 @@ impl Router {
         #[cfg(test)]
         let chain = self.detach_providers_for_tests(chain);
         let observation = req.routectl_internal.observation.as_ref();
-        let features = super::field_repair::request_feature_keys(self.field_repair_table(), req);
+        let mut features =
+            super::field_repair::request_feature_keys(self.field_repair_table(), req);
+        // Not a request feature, so it joins here and not in
+        // `request_feature_keys`, which also feeds evidence and ledger rows.
+        if chain
+            .iter()
+            .any(|target| self.can_learn_model_access(target))
+        {
+            features.push(MODEL_ACCESS.to_string());
+        }
+        let facts = super::feature_filter::RequestFacts::of(req);
         let mut admissions = Vec::new();
         let before = observation.map(|_| tally_keys(&chain));
-        let filtered =
-            self.filter_chain_by_features(chain, &features, &req.model, surface, &mut admissions);
+        let filtered = self.filter_chain_for_request(
+            chain,
+            &features,
+            facts,
+            &req.model,
+            surface,
+            &mut admissions,
+        );
         if let (Some(observation), Some(before)) = (observation, before.as_deref()) {
             // An error means the filter dropped every target, so each one
             // is tallied before the error propagates.
@@ -510,6 +536,7 @@ pub(super) const fn empty_pool_error() -> Error {
     Error::LocallyUnavailable {
         reason: EligibilityReason::CredentialUnusable,
         retry_after: None,
+        stored_login: false,
     }
 }
 

@@ -1,10 +1,15 @@
+use routectl_auth::RenewalFailureReason;
 use routectl_core::UpstreamReason;
 use routectl_core::failure_class::LastOutcome;
 use routectl_router::runtime_state::UnusableCause;
-use routectl_router::{Billing, Finding, Status};
+use routectl_router::{
+    Billing, Finding, LoadFailureCause, ModelLoadFailure, RequestLimitPlace, RequestLimitStatus,
+    Status,
+};
 use serde_json::Value;
 
 use super::*;
+use crate::commands::doctor::SeatFix;
 
 const NOW: i64 = 1_800_000_000_000;
 const SEC: i64 = 1_000;
@@ -250,8 +255,9 @@ fn account_parked_is_listed_for_an_account_with_a_parked_credential() {
 #[test]
 fn account_refresh_failing_is_listed_for_a_usable_account_with_a_failure_run() {
     let failing = RefreshFailure {
-        first_failure_ms: NOW - 4 * MIN,
-        token: "transient",
+        since_ms: NOW - 4 * MIN,
+        reason: RenewalFailureReason::Network,
+        is_retried: true,
     };
     let rows = vec![
         (
@@ -549,6 +555,70 @@ fn field_rows() -> Vec<(AttentionKind, AttentionInputs, Expected)> {
             },
         ),
         (
+            AttentionKind::ModelNotLoaded,
+            AttentionInputs {
+                load_failures: vec![LoadFailureSnapshot {
+                    failure: ModelLoadFailure {
+                        model: "sonnet".to_string(),
+                        provider_entry: "claude-a".to_string(),
+                        cause: LoadFailureCause::LoginNotStored {
+                            provider: "anthropic".to_string(),
+                            label: Some("seat-a".to_string()),
+                        },
+                    },
+                    account: Some(ACCOUNT.to_string()),
+                    entry_fix: SeatFix::Login {
+                        provider: "anthropic".to_string(),
+                        label: Some("seat-a".to_string()),
+                    },
+                    unreadable_file: None,
+                }],
+                ..with_account(seat_a())
+            },
+            Expected {
+                key: "model_not_loaded:claude-a/login_not_stored",
+                severity: Severity::Degraded,
+                subject: "sonnet",
+                account: Some(ACCOUNT),
+                cause: "Failed to load: this login is not stored",
+                raw_token: "model_not_loaded (login_not_stored)",
+                since_ms: None,
+                until_ms: None,
+                fix: Some(FIX),
+                remediation: None,
+                target: ViewTarget::Accounts,
+            },
+        ),
+        (
+            AttentionKind::RequestLimitReached,
+            AttentionInputs {
+                request_limits: vec![RequestLimitStatus {
+                    model: "sonnet".to_string(),
+                    place: RequestLimitPlace::Pool("team".to_string()),
+                    held: 4,
+                    let_through: 3,
+                    minutes_held: 3,
+                }],
+                ..with_account(seat_a())
+            },
+            Expected {
+                key: "request_limit_reached:sonnet",
+                severity: Severity::Degraded,
+                subject: "sonnet",
+                account: None,
+                cause: "Request limit reached, more requests held back than let through",
+                raw_token: "rate_limited (held=4, let_through=3)",
+                since_ms: None,
+                until_ms: None,
+                fix: None,
+                remediation: Some(
+                    "raise `rpm_limit` of pool `team` in the config, or use an alias with a \
+                     fallback model",
+                ),
+                target: ViewTarget::Traffic,
+            },
+        ),
+        (
             AttentionKind::RouteCircuitOpen,
             AttentionInputs {
                 routes: vec![route("fast#seat-a", Some(ACCOUNT), true)],
@@ -615,8 +685,9 @@ fn field_rows() -> Vec<(AttentionKind, AttentionInputs, Expected)> {
             AttentionKind::AccountRefreshFailing,
             with_account(AccountSnapshot {
                 refresh_failure: Some(RefreshFailure {
-                    first_failure_ms: NOW - 4 * MIN,
-                    token: "transient",
+                    since_ms: NOW - 4 * MIN,
+                    reason: RenewalFailureReason::Network,
+                    is_retried: true,
                 }),
                 ..seat_a()
             }),
@@ -625,8 +696,8 @@ fn field_rows() -> Vec<(AttentionKind, AttentionInputs, Expected)> {
                 severity: Severity::Degraded,
                 subject: DISPLAY,
                 account: Some(ACCOUNT),
-                cause: "Token refresh failing, for 4 min",
-                raw_token: "refresh_failing (transient)",
+                cause: "Token refresh failing, for 4 min (no answer from the provider's login server)",
+                raw_token: "refresh_failing (network)",
                 since_ms: Some(NOW - 4 * MIN),
                 until_ms: None,
                 fix: Some(FIX),
@@ -974,8 +1045,9 @@ fn an_unusable_account_with_a_failing_refresh_is_one_unusable_item_naming_the_re
             since_ms: NOW - 3 * MIN,
         },
         refresh_failure: Some(RefreshFailure {
-            first_failure_ms: NOW - 10 * MIN,
-            token: "transient",
+            since_ms: NOW - 10 * MIN,
+            reason: RenewalFailureReason::Network,
+            is_retried: true,
         }),
         ..seat_a()
     });
@@ -986,7 +1058,7 @@ fn an_unusable_account_with_a_failing_refresh_is_one_unusable_item_naming_the_re
     assert_eq!(items[0].kind, AttentionKind::AccountUnusable);
     assert_eq!(
         items[0].raw_token,
-        "credential_unusable (expired); refresh_failing (transient)"
+        "credential_unusable (expired); refresh_failing (network)"
     );
 }
 
@@ -998,8 +1070,9 @@ fn a_parked_account_with_a_failing_refresh_is_one_parked_item_naming_the_refresh
             until_ms: NOW + 5 * MIN,
         },
         refresh_failure: Some(RefreshFailure {
-            first_failure_ms: NOW - 10 * MIN,
-            token: "transient",
+            since_ms: NOW - 10 * MIN,
+            reason: RenewalFailureReason::Network,
+            is_retried: true,
         }),
         ..seat_a()
     });
@@ -1010,7 +1083,7 @@ fn a_parked_account_with_a_failing_refresh_is_one_parked_item_naming_the_refresh
     assert_eq!(items[0].kind, AttentionKind::AccountParked);
     assert_eq!(
         items[0].raw_token,
-        "account_parked (credential-expired); refresh_failing (transient)"
+        "account_parked (credential-expired); refresh_failing (network)"
     );
 }
 
@@ -1146,7 +1219,11 @@ fn credential_cause_words_each_state_with_its_age() {
     ];
 
     for (name, state, expected) in rows {
-        assert_eq!(credential_cause(&state, NOW).as_deref(), expected, "{name}");
+        assert_eq!(
+            credential_cause(&state, None, NOW).as_deref(),
+            expected,
+            "{name}"
+        );
     }
 }
 
@@ -1167,6 +1244,7 @@ fn item(kind: AttentionKind, subject: &str) -> AttentionItem {
         remediation: None,
         target: Some(kind.target()),
         targets: None,
+        verdict_cause: None,
     }
 }
 
@@ -1366,8 +1444,9 @@ fn the_built_list_serializes_every_contract_key_with_closed_tokens() {
 #[test]
 fn an_account_fix_is_a_bare_command_and_a_correction_is_a_remediation() {
     let failing = Some(RefreshFailure {
-        first_failure_ms: NOW - 4 * MIN,
-        token: "transient",
+        since_ms: NOW - 4 * MIN,
+        reason: RenewalFailureReason::Network,
+        is_retried: true,
     });
     let correction = "provide a readable env credential for provider entry `gamma`";
     let corrected = |credential| AccountSnapshot {
@@ -1424,8 +1503,9 @@ fn an_account_fix_is_a_bare_command_and_a_correction_is_a_remediation() {
 #[test]
 fn a_condition_folded_into_a_worse_item_is_reported_as_subsumed() {
     let failing = Some(RefreshFailure {
-        first_failure_ms: NOW - 4 * MIN,
-        token: "transient",
+        since_ms: NOW - 4 * MIN,
+        reason: RenewalFailureReason::Network,
+        is_retried: true,
     });
     let parked = CredentialState::Parked {
         reason: UpstreamReason::CredentialInvalid,
@@ -1888,5 +1968,41 @@ fn a_provider_fold_names_an_account_only_when_its_routes_share_one() {
             "{name}"
         );
         assert_eq!(items[0].account.as_deref(), expected, "{name}");
+    }
+}
+
+/// A fold after router deadlines says the routes timed out; one after
+/// transport failures says the connection failed. Each keeps its own key and
+/// raw token.
+#[test]
+fn a_deadline_fold_reads_timed_out_and_a_transport_fold_connection_failed() {
+    let rows = [
+        (
+            LastOutcome::Timeout,
+            "provider_failing:relay/timeout",
+            "Circuit open on 2 routes, last outcome timed out, for 2 min",
+            "breaker_open (last_outcome=timeout, routes=2)",
+        ),
+        (
+            LastOutcome::TransportError,
+            "provider_failing:relay/transport_error",
+            "Circuit open on 2 routes, last outcome connection failed, for 2 min",
+            "breaker_open (last_outcome=transport_error, routes=2)",
+        ),
+    ];
+    for (outcome, key, cause, raw_token) in rows {
+        let row = AttentionInputs {
+            routes: vec![
+                on_entry("pt-a", "relay", outcome),
+                on_entry("pt-b", "relay", outcome),
+            ],
+            ..inputs()
+        };
+
+        let items = active_items(&row);
+
+        assert_eq!(keys_of(&items), [key], "{outcome:?}");
+        assert_eq!(items[0].cause, cause, "{outcome:?}");
+        assert_eq!(items[0].raw_token, raw_token, "{outcome:?}");
     }
 }

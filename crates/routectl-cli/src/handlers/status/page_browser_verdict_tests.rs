@@ -716,15 +716,15 @@ fn page_browser_a_query_source_left_behind_stays_stale_until_its_own_query() {
             "cycle {i}: {out:#}"
         );
         assert_eq!(cycle["revisit"]["stale"], true, "cycle {i}: {out:#}");
-        let status = cycle["revisit"]["status"].as_str().expect("status line");
-        assert!(status.starts_with("Stale: "), "cycle {i}: {out:#}");
+        let hint = cycle["revisit"]["hint"].as_str().expect("the stale words");
+        assert!(hint.starts_with("Stale: "), "cycle {i}: {out:#}");
         assert!(
             cycle["revisit"]["traffic_badge"].is_null(),
             "cycle {i}: {out:#}"
         );
     }
     assert_eq!(out["cleared"]["stale"], false, "{out:#}");
-    assert_eq!(out["cleared"]["status"], "", "{out:#}");
+    assert_eq!(out["cleared"]["hint"], out["answered"]["hint"], "{out:#}");
 }
 
 /// The page derives no verdict of its own: the health-reading verdict and

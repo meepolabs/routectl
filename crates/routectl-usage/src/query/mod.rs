@@ -83,6 +83,47 @@ macro_rules! cache_write_total_expr {
     };
 }
 
+/// The fine grain every keyed statement of this module reads at, in
+/// [`GroupKey`] field order. One text is both the leading SELECT columns and
+/// the GROUP BY terms: SQLite answers a column that is selected but not grouped
+/// with the value of an arbitrary row, and raises no error.
+///
+/// `$source` is `credential_source_expr!()` for a read whose rows are priced or
+/// matched to priced rows, or the name of a column that holds its value, and
+/// `"NULL"` for a read that never reports a source.
+macro_rules! fine_key {
+    ($source:expr) => {
+        concat!(
+            "COALESCE(model, requested_model), provider, upstream, alias,
+    provider_kind, seat, ",
+            $source
+        )
+    };
+}
+
+/// The persisted `harness` token of a client no rule recognizes. A macro for
+/// the same reason as [`count_tokens_operation`]; welded to
+/// [`Harness::Other`](crate::record::Harness::Other) at compile time.
+macro_rules! other_client {
+    () => {
+        "other"
+    };
+}
+
+/// One row's client. A row written before the `harness` column existed reads
+/// as the unrecognized client. No index holds `harness`, so a statement that
+/// takes this expression reads the table row.
+macro_rules! client_expr {
+    () => {
+        concat!("COALESCE(harness, '", other_client!(), "')")
+    };
+}
+
+const _: () = assert!(
+    const_str_eq(other_client!(), crate::record::Harness::Other.as_str()),
+    "the client expression must name the persisted token of an unrecognized client"
+);
+
 const _: () = assert!(
     const_str_eq(
         count_tokens_operation!(),
@@ -106,9 +147,12 @@ const fn const_str_eq(a: &str, b: &str) -> bool {
     true
 }
 
+#[macro_use]
+mod credential_source;
+
+#[macro_use]
 mod aggregate;
 mod cache_decision;
-mod cache_ignore;
 mod cache_lifetimes;
 mod calibration;
 mod capability;
@@ -116,40 +160,29 @@ mod deadline;
 mod grouped;
 mod observation;
 mod reduction;
-mod session_ref;
 mod slices;
 mod stream_extra;
 mod timings;
-mod would_trim;
 
 pub use aggregate::{
     QuotaSnapshot, aggregate, earliest_ts_start, errors_by_class, latest_quota_by_seat,
 };
-pub use cache_decision::{
-    CacheDecisionSummary, SUPPRESSED_SESSION_CAP, SuppressedSessionRow, SuppressedSessions,
-    cache_decision_summary, suppressed_sessions,
-};
-pub use cache_ignore::{
-    CACHE_IGNORE_LANE_CAP, CacheIgnoreLane, CacheIgnoreLanes, CacheIgnoreRule, cache_ignore_lanes,
-};
+pub use cache_decision::{CacheDecisionSummary, cache_decision_summary};
 pub use cache_lifetimes::{CacheWriteLifetimes, aggregate_with_cache_lifetimes};
 pub use calibration::{CalibrationSampleRow, read_calibration_samples_since};
 pub use capability::{
     CapabilityEventRow, TombstoneRow, latest_tombstone, read_capability_events_after,
 };
+pub use credential_source::CredentialSource;
 pub use deadline::{CancelFlag, DeadlineGuard, ReadLimit};
 pub use grouped::{
-    BucketSpec, CostStatus, EquivalentStatus, GroupDim, MissingPrice, QueryGroup, QueryMetrics,
-    QueryResult, QuerySeries, QuerySpec, QueryTotals, RowCost, SeriesBucket, UNATTRIBUTED, query,
+    BucketSpec, CLIENT_PROVIDED, CostStatus, EquivalentStatus, GroupDim, MissingPrice, QueryGroup,
+    QueryMetrics, QueryResult, QuerySeries, QuerySpec, QueryTotals, RowCost, SeriesBucket,
+    SourceUsage, UNATTRIBUTED, query,
 };
 pub use observation::{ObservationTotals, observation_totals};
 pub use reduction::{ReductionSummary, reduction_summary};
 pub use stream_extra::{StreamExtraRow, for_each_stream_extra};
-pub use would_trim::{
-    KCalibration, NearLosslessAttributionSummary, ReuseSampleRow, ShadowMisfireSummary,
-    WouldTrimSummary, k_calibration_summary, near_lossless_attribution_summary,
-    read_reuse_samples_since, shadow_misfire_summary, would_trim_summary,
-};
 
 /// Errors raised while querying the usage DB.
 #[derive(Debug, thiserror::Error)]
@@ -170,6 +203,12 @@ pub enum QueryError {
     /// dividing by zero in SQL or densifying an unbounded vector.
     #[error("usage query received an unusable bucket grid")]
     InvalidBucket,
+
+    /// Cache writes were read for a group the aggregate did not return, so the
+    /// two statements split the ledger differently. Answering anyway would
+    /// price those writes at nothing.
+    #[error("usage query read cache writes that belong to no aggregate row")]
+    UnmatchedLifetimes,
 }
 
 /// Separate a fired-deadline interrupt from every other SQLite failure, so a
@@ -223,12 +262,21 @@ pub struct GroupKey {
     /// credentials. One provider can serve under several seats, so this is
     /// never derived from `provider`.
     pub seat: Option<String>,
+    /// Where the credential the row was served with came from, decided from
+    /// the row's own evidence. `None` for rows with neither an attempt nor
+    /// usage to price, and always on [`aggregate`] and [`errors_by_class`],
+    /// which do not decide it.
+    pub source: Option<CredentialSource>,
+    /// The `requests.harness` token of the client that sent the requests,
+    /// `other` for an unrecognized one. `Some` only on the rows of a
+    /// [`GroupDim::Client`] query, the one read that splits by it.
+    pub client: Option<String>,
 }
 
 /// One aggregate row at the finest cost-relevant granularity:
-/// `(model, provider, upstream, alias, provider_kind, seat)`, where `model` coalesces
-/// to `requested_model` so pre-dispatch aborts (NULL `model`) attribute to the
-/// route the caller asked for rather than a NULL bucket, and `provider_kind` is
+/// `(model, provider, upstream, alias, provider_kind, seat, source)`, where
+/// `model` coalesces to `requested_model` so pre-dispatch aborts (NULL `model`)
+/// attribute to the route the caller asked for rather than a NULL bucket, and `provider_kind` is
 /// the kind persisted with the row so each era of a re-kinded provider prices
 /// under what it actually was. Token FLOW dims
 /// (`input_tokens`, `output_tokens`, `cache_write_*`) are summed with
@@ -246,17 +294,17 @@ pub struct GroupKey {
 /// (`stream=1 AND outcome='ok' AND ttfb_ms IS NOT NULL AND latency_ms >
 /// ttfb_ms`); they feed a robust generation-throughput estimate.
 ///
-/// `errors` counts `outcome NOT IN ('ok', 'client_disconnect', 'cancelled')`
-/// -- a client hangup, or a request abandoned before it finalized, is not a
-/// routing failure, so both are excluded and reported separately via
-/// `client_disconnect_total` / `client_disconnect_pre_dispatch` and
-/// `cancelled_total` instead. `gate_blocked` and `upstream_error` remain inside
-/// `errors`, so `requests == ok + errors + client_disconnect_total +
-/// cancelled_total` per group.
+/// `errors` counts the requests that were sent to a provider, or tried, and
+/// failed. A client hangup, a request abandoned before it finalized and a
+/// request never sent (`gate_blocked`) are not a provider's failure, so they
+/// are excluded and reported separately via `client_disconnect_total` /
+/// `client_disconnect_pre_dispatch`, `cancelled_total` and `not_sent_total`:
+/// `requests == ok + errors + client_disconnect_total + cancelled_total +
+/// not_sent_total` per group.
 #[derive(Debug, Clone)]
 pub struct AggRow {
-    /// The group's `(model, provider, upstream, alias, provider_kind, seat)`
-    /// key.
+    /// The group's `(model, provider, upstream, alias, provider_kind, seat,
+    /// source)` key.
     pub key: GroupKey,
     /// Total requests in the group.
     pub requests: i64,
@@ -333,6 +381,9 @@ pub struct AggRow {
     /// drop to a client hangup. Excluded from `errors` -- see that field's
     /// note.
     pub cancelled_total: i64,
+    /// Rows in the group whose terminal outcome is `gate_blocked`: nothing was
+    /// sent to a provider. Excluded from `errors` -- see that field's note.
+    pub not_sent_total: i64,
     /// Summed cache-write tokens over the group, across both ledger eras: a
     /// row's write total, or for a row written before that column existed its
     /// 5-minute plus 1-hour columns. Rows reporting no write add 0.
@@ -350,9 +401,13 @@ pub struct AggRow {
 use crate::db::UsageDb;
 #[cfg(test)]
 pub use aggregate::{
-    AGG_SQL, ERROR_ROWS_PREDICATE, ERRORS_BY_CLASS_BUCKETED_SQL, ERRORS_BY_CLASS_SQL,
-    LATEST_QUOTA_BY_SEAT_SQL, QUERY_AGG_SQL, QUOTA_ROWS_PREDICATE, SERIES_AGG_SQL,
+    AGG_SQL, ERROR_INDEX_PREDICATE, ERROR_ROWS_PREDICATE, ERRORS_BY_CLASS_BUCKETED_SQL,
+    ERRORS_BY_CLASS_SQL, LATEST_QUOTA_BY_SEAT_SQL, PANEL_ERRORS_BY_CLASS_SQL, QUERY_AGG_SQL,
+    QUOTA_ROWS_PREDICATE, SERIES_AGG_SQL,
 };
+
+#[cfg(test)]
+pub use cache_lifetimes::{CACHE_LIFETIMES_BUCKETED_SQL, CACHE_LIFETIMES_SQL};
 
 #[cfg(test)]
 #[path = "tests.rs"]

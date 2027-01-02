@@ -406,17 +406,17 @@ mod build_resolved_models_tests {
         }
     }
 
-    /// A store whose `get` refuses for one named provider, so exactly one pool
+    /// A store whose `get` refuses for one named account, so exactly one pool
     /// member fails to build the way an un-logged-in account does.
     struct OneDeadCredentialStore {
-        dead_provider: String,
+        dead_account: String,
     }
 
     #[async_trait::async_trait]
     impl SecretStore for OneDeadCredentialStore {
         async fn get(&self, secret_ref: &SecretRef) -> routectl_core::Result<String> {
-            if let SecretRef::OAuth { provider, .. } = secret_ref
-                && *provider == self.dead_provider
+            if let SecretRef::OAuth { provider, label } = secret_ref
+                && label.as_deref() == Some(&*self.dead_account)
             {
                 return Err(routectl_core::Error::Auth(format!(
                     "no credentials for {provider}; run `routectl login {provider}`"
@@ -435,8 +435,8 @@ mod build_resolved_models_tests {
     /// An oauth-bearer anthropic entry for one account. `auth_kind` matters:
     /// the oauth-bearer arm wraps a lazy `ManagedToken` rather than resolving
     /// at build, which is what lets a healthy member build without a store hit.
-    fn oauth_member(provider: &str) -> ProviderEntry {
-        ProviderEntry::anthropic_api(format!("oauth://{provider}"))
+    fn oauth_member(account: &str) -> ProviderEntry {
+        ProviderEntry::anthropic_api(format!("oauth://test-loopback#{account}"))
             .with_auth_kind(routectl_providers::anthropic_api::AuthKind::OauthBearer)
     }
 
@@ -483,7 +483,10 @@ mod build_resolved_models_tests {
             .collect();
         assert_eq!(
             refs,
-            vec!["oauth://anthropic-a", "oauth://anthropic-b"],
+            vec![
+                "oauth://test-loopback#anthropic-a",
+                "oauth://test-loopback#anthropic-b"
+            ],
             "each seat must be built from its own member's api_key_ref"
         );
     }
@@ -584,7 +587,7 @@ mod build_resolved_models_tests {
         // Degraded, not failed: the pool keeps serving through the survivor,
         // and the dead member stays in the seat set with no provider.
         let store: Arc<dyn SecretStore> = Arc::new(OneDeadCredentialStore {
-            dead_provider: "anthropic-b".into(),
+            dead_account: "anthropic-b".into(),
         });
         let cfg = pooled_config("anthropic-pool", &["anthropic-a", "anthropic-b"], &["opus"]);
 
@@ -613,7 +616,7 @@ mod build_resolved_models_tests {
                 member: "anthropic-b".into(),
                 provider_kind: "anthropic-api",
                 cause: crate::runtime_state::UnusableCause::Unreadable,
-                account: Some("anthropic-b".into()),
+                account: Some("test-loopback#anthropic-b".into()),
             }]
         );
     }
@@ -1026,6 +1029,7 @@ mod openai_responses_account_id_tests {
             opts: BuildOptions::default(),
         })
         .await
+        .map_err(Into::into)
     }
 
     #[tokio::test]
@@ -1039,7 +1043,14 @@ mod openai_responses_account_id_tests {
             .expect("derivation should succeed");
         assert_eq!(derived, Some("acct-from-jwt".to_string()));
 
-        let provider = build_provider("codex-pro", &entry, store.clone()).await;
+        let jar = crate::cookie_jar_test_support::ScratchJar::new();
+        let provider = build_provider_with_options(
+            "codex-pro",
+            &entry,
+            store.clone(),
+            jar.options(BuildOptions::default()),
+        )
+        .await;
         assert!(
             provider.is_ok(),
             "provider should build from a logged-in session: {:?}",
@@ -1447,6 +1458,7 @@ mod gemini_cloud_code_factory_tests {
             opts: BuildOptions::default(),
         })
         .await
+        .map_err(Into::into)
     }
 
     fn gemini_ok_response() -> serde_json::Value {
@@ -2278,6 +2290,11 @@ mod member_refusal_tests {
                 MemberRefusal::CredentialUnresolvedAtBuild,
             ),
             (
+                "stored login",
+                Error::StoredLogin("not logged in".into()),
+                MemberRefusal::CredentialUnresolvedAtBuild,
+            ),
+            (
                 "credential",
                 Error::Credential {
                     detail: "refresh token expired".into(),
@@ -2352,9 +2369,12 @@ mod managed_family_store_read_tests {
             self.probes.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
-        async fn on_auth_failure(&self, _: &SecretRef) -> routectl_core::Result<()> {
+        async fn on_auth_failure(
+            &self,
+            _: &SecretRef,
+        ) -> routectl_core::Result<routectl_core::AuthRecovery> {
             self.touch();
-            Ok(())
+            Ok(routectl_core::AuthRecovery::Renewed)
         }
         async fn account_id(&self, _: &SecretRef) -> routectl_core::Result<Option<String>> {
             self.touch();
@@ -2529,13 +2549,15 @@ mod managed_family_store_read_tests {
 
     #[tokio::test]
     async fn an_accepted_managed_family_probes_its_credential_once() {
+        let jar = crate::cookie_jar_test_support::ScratchJar::new();
         for lane in lanes() {
             let r = format!("oauth://{}", lane.family);
             let counting = Arc::new(CountingStore::default());
             let store: Arc<dyn SecretStore> = counting.clone();
             let cfg = one_member_pool((lane.entry)(&r, lane.own_base), lane.upstream);
 
-            let built = build_resolved_models_reported(&cfg, store, quiet_options()).await;
+            let built =
+                build_resolved_models_reported(&cfg, store, jar.options(quiet_options())).await;
 
             let built = built.unwrap_or_else(|e| panic!("{r} on {}: {e}", lane.own_base));
             assert!(built.failed.is_empty(), "{r}: {:?}", built.failed);
@@ -2556,5 +2578,61 @@ mod managed_family_store_read_tests {
 
         assert!(built.models.contains_key("m"));
         assert_eq!(counting.probes(), 1);
+    }
+}
+
+#[cfg(test)]
+mod future_size_tests {
+    use super::*;
+    use routectl_auth::MemoryStore;
+    use std::mem::size_of_val;
+
+    /// A caller that wraps a build holds its future more than once, so this
+    /// sits well under the 16384 bytes clippy's large-futures lint allows.
+    const MAX_FUTURE_BYTES: usize = 4096;
+
+    #[test]
+    fn every_public_build_returns_a_small_future() {
+        let config = Config::default();
+        let entry = ProviderEntry::anthropic_api("env://UNREAD");
+        let store: Arc<dyn SecretStore> = Arc::new(MemoryStore);
+        let opts = BuildOptions::default;
+
+        let sizes = [
+            (
+                "build_provider",
+                size_of_val(&build_provider("p", &entry, store.clone())),
+            ),
+            (
+                "build_provider_with_options",
+                size_of_val(&build_provider_with_options(
+                    "p",
+                    &entry,
+                    store.clone(),
+                    opts(),
+                )),
+            ),
+            (
+                "pool_member_refusals",
+                size_of_val(&pool_member_refusals(&config, store.clone(), opts())),
+            ),
+            (
+                "build_resolved_models",
+                size_of_val(&build_resolved_models(&config, store.clone(), opts())),
+            ),
+            (
+                "build_resolved_models_reported",
+                size_of_val(&build_resolved_models_reported(&config, store, opts())),
+            ),
+        ];
+
+        let too_large: Vec<_> = sizes
+            .into_iter()
+            .filter(|(_, bytes)| *bytes > MAX_FUTURE_BYTES)
+            .collect();
+        assert!(
+            too_large.is_empty(),
+            "futures over {MAX_FUTURE_BYTES} bytes: {too_large:?}"
+        );
     }
 }

@@ -3,7 +3,9 @@
 use std::collections::HashSet;
 use std::time::Instant;
 
-use routectl_core::capability::{EvidenceSource, FailurePhase, SignalTier};
+use routectl_core::capability::{
+    EvidenceSource, FailurePhase, MODEL_ACCESS, RECHECK_REFUSED, SignalTier,
+};
 use routectl_core::failure_class::{ClassifiedFailure, FailureClass};
 use routectl_core::{ChatRequest, Error};
 
@@ -130,13 +132,48 @@ pub struct CapabilityLearnEvent {
     /// The detection phase that attributed this negative. In-memory
     /// ride-along only -- no `capability_learn_events` column.
     pub phase: FailurePhase,
-    /// Whether the evidence came from live traffic or an out-of-band probe.
-    /// Fixed to `Live` today.
+    /// Whether the evidence came from live traffic or an out-of-band probe:
+    /// `Live` for an ordinary refusal, the resident entry's own source for a
+    /// refused re-probe.
     pub source: EvidenceSource,
     /// The value a committed field verdict applies: `Some` only for a rewrite
     /// commit, and persisted encoded in the ledger row's `upstream_token`.
     /// `None` for a drop and for every non-field event.
     pub value: Option<VerdictValue>,
+    /// The evidence class the ledger row carries: [`RECHECK_REFUSED`] when a
+    /// refused re-probe backed a resident negative off, `None` for every other
+    /// negative.
+    pub evidence_class: Option<&'static str>,
+    /// When a refused re-probe was settled, which is the time its ledger row
+    /// carries: replay backs off only for a re-probe later than the last
+    /// refusal it has seen. `None` for every other negative, whose row carries
+    /// the time it was written.
+    pub settled_at: Option<Instant>,
+}
+
+/// One rejection to settle against a held re-probe, for
+/// [`Router::settle_probe_rejection`].
+pub(super) struct ProbeRejection<'a> {
+    /// Learned-registry key of the rejecting target.
+    pub learned_key: &'a str,
+    /// Normalized capability key the rejection named.
+    pub feature_key: &'a str,
+    /// Stable provider-kind token of the rejecting target.
+    pub provider_kind: &'static str,
+    /// The request-fault status that carried the rejection.
+    pub upstream_status: u16,
+    /// The request's derived in-flight feature set.
+    pub request_features: &'a [String],
+}
+
+/// Ride `event` out on `meta` for the ledger, unless its key is kept in memory
+/// only. Every learned negative this module reports leaves through here, a
+/// first refusal and a refused re-probe alike.
+fn ride_out(event: CapabilityLearnEvent, meta: &mut DispatchMeta) {
+    if event.capability_key == MODEL_ACCESS {
+        return;
+    }
+    meta.learned_capabilities.push(event);
 }
 
 /// One learned negative ready for [`Router::mint_learned_negative`]: the
@@ -218,11 +255,9 @@ impl Router {
                     .get(provider_name)
                     .map_or("", |p| p.kind_str())
             });
-            // Through the barrier: this sweep runs on the REPLACEMENT Router
-            // during a carry-over, so its generation is the live one -- but
-            // routing it through the facade keeps the invariant that no
-            // catalog-scoped mutation bypasses a generation check, rather
-            // than relying on where this happens to be called from.
+            // Through the guarded registry door, like every keyed mutation,
+            // so the purge-lease check and the incarnation stamp apply here
+            // too rather than depending on where this is called from.
             if matches!(
                 self.learned_capabilities.expire_keyed_in_generation(
                     self.registry_generation(),
@@ -291,13 +326,7 @@ impl Router {
             if model.upstream != upstream || self.resolved_models.contains_key(nickname) {
                 continue;
             }
-            let on_lane = model.provider == entry
-                || self
-                    .config
-                    .pools
-                    .get(&model.provider)
-                    .is_some_and(|pool| pool.members.iter().any(|member| member == entry));
-            if on_lane {
+            if self.config.target_includes(&model.provider, entry) {
                 out.push((entry.to_string(), nickname.clone()));
             }
         }
@@ -435,18 +464,22 @@ impl Router {
 
     /// Record a learned negative through the generation barrier.
     ///
-    /// THE entry point for the learn path. Submits this Router's generation, so
-    /// a catalog-scoped observation arriving through a superseded Router is
-    /// refused ([`crate::learned_capability::GenerationOutcome::Stale`]) and the
-    /// caller must then emit no ledger event and bump no metric. A wire-shape
-    /// observation is accepted regardless of age -- its truth does not depend on
-    /// the catalog revision, and the shared registry means it lands in the store
-    /// the published Router reads.
+    /// THE entry point for the learn path. Submits this Router's generation as
+    /// the persistence stamp; no key is catalog-scoped, so an observation is
+    /// accepted regardless of the generation it arrives through, and the
+    /// shared registry means it lands in the store the published Router reads.
+    /// A refusal ([`crate::learned_capability::GenerationOutcome::Stale`] once
+    /// this Router's learning is closed) means the caller emits no ledger
+    /// event and bumps no metric.
     ///
     /// A key that is, or normalizes into, the envelope-field namespace is
     /// refused with [`crate::learned_capability::GenerationOutcome::FieldNamespace`]
     /// and nothing is recorded: field verdicts are written only by the
     /// field-repair guard, through its own identity.
+    ///
+    /// Also reports `Stale`, with nothing recorded, when this Router has
+    /// learning disabled or the learning lifetime it was published at has
+    /// closed.
     pub fn observe_learned_capability(
         &self,
         key: LearnKey<'_>,
@@ -454,26 +487,34 @@ impl Router {
         now: Instant,
     ) -> crate::learned_capability::GenerationOutcome<crate::learned_capability::ObserveOutcome>
     {
-        self.observe_learned_capability_in(self.registry_generation(), key, evidence, now)
+        self.learning_admission()
+            .and_then(|admission| {
+                self.observe_learned_capability_in(admission, key, evidence, now)
+                    .ok()
+            })
+            .unwrap_or(crate::learned_capability::GenerationOutcome::Stale)
     }
 
-    /// [`Self::observe_learned_capability`] submitted at a caller-held
-    /// `generation` instead of this Router's current one, for evidence whose
-    /// scope was taken earlier and may have outlived a reload.
+    /// [`Self::observe_learned_capability`] under a caller-held `admission`
+    /// instead of this Router's current one, for evidence whose scope was
+    /// taken earlier and may have outlived a reload.
     pub(super) fn observe_learned_capability_in(
         &self,
-        generation: u64,
+        admission: crate::learned_capability::LearningAdmission,
         key: LearnKey<'_>,
         evidence: NegativeEvidence<'_>,
         now: Instant,
-    ) -> crate::learned_capability::GenerationOutcome<crate::learned_capability::ObserveOutcome>
-    {
+    ) -> Result<
+        crate::learned_capability::GenerationOutcome<crate::learned_capability::ObserveOutcome>,
+        crate::learned_capability::LearningClosed,
+    > {
         self.learned_capabilities
-            .observe_in_generation(generation, key, evidence, now)
+            .observe_admitted(admission, key, evidence, now)
     }
 
     /// Record a verified positive through the generation barrier, with the same
-    /// staleness rule as [`Self::observe_learned_capability`].
+    /// staleness rule as [`Self::observe_learned_capability`], including its
+    /// `Stale` answer for a disabled or closed learning lifetime.
     pub fn observe_verified_capability(
         &self,
         state_key: &str,
@@ -489,28 +530,29 @@ impl Router {
             feature_key_raw: feature_key,
             provider_kind,
         };
-        self.observe_verified_capability_in(
-            self.registry_generation(),
-            key,
-            source,
-            evidence_class,
-            now,
-        )
+        self.learning_admission()
+            .and_then(|admission| {
+                self.observe_verified_capability_in(admission, key, source, evidence_class, now)
+                    .ok()
+            })
+            .unwrap_or(crate::learned_capability::GenerationOutcome::Stale)
     }
 
-    /// [`Self::observe_verified_capability`] submitted at a caller-held
-    /// `generation`, with the same staleness rule.
+    /// [`Self::observe_verified_capability`] under a caller-held `admission`,
+    /// with the same staleness rule.
     pub(super) fn observe_verified_capability_in(
         &self,
-        generation: u64,
+        admission: crate::learned_capability::LearningAdmission,
         key: LearnKey<'_>,
         source: EvidenceSource,
         evidence_class: Option<&str>,
         now: Instant,
-    ) -> crate::learned_capability::GenerationOutcome<crate::learned_capability::PositiveOutcome>
-    {
-        self.learned_capabilities.observe_positive_in_generation(
-            generation,
+    ) -> Result<
+        crate::learned_capability::GenerationOutcome<crate::learned_capability::PositiveOutcome>,
+        crate::learned_capability::LearningClosed,
+    > {
+        self.learned_capabilities.observe_positive_admitted(
+            admission,
             key,
             source,
             evidence_class,
@@ -520,9 +562,9 @@ impl Router {
 
     /// The act-side routing decision, through the generation barrier.
     ///
-    /// `None` means this Router's generation may not read this key -- a
-    /// superseded Router asking about catalog-scoped truth. The caller treats it
-    /// as no verdict rather than routing on state the reload replaced.
+    /// `None` means the guarded read was refused (a purge holds the key's
+    /// lease); the generation alone never refuses, since no key is
+    /// catalog-scoped. The caller treats it as no verdict.
     /// Reached only from tests today: the production read path wants the
     /// generation and the verified bit alongside the decision and calls
     /// `beta_reading_with_generation`. Kept because it is the narrowest read
@@ -547,27 +589,29 @@ impl Router {
     }
 
     /// Clear a keyed entry (the probe settlement) through the generation
-    /// barrier. A stale settlement on a catalog-scoped key is a no-op and
-    /// reports `Stale`, so no cleared event rides out to the ledger.
+    /// barrier. A clear on a Router with learning disabled, or whose
+    /// learning lifetime has closed, is a clear of learned state like any other: it reports
+    /// `Stale` with nothing removed, so no cleared event rides out to the
+    /// ledger.
     pub fn clear_learned_capability(
         &self,
         state_key: &str,
         feature_key: &str,
         provider_kind: &str,
     ) -> crate::learned_capability::GenerationOutcome<bool> {
-        self.learned_capabilities.remove_keyed_in_generation(
-            self.registry_generation(),
-            state_key,
-            feature_key,
-            provider_kind,
-        )
+        self.learning_admission()
+            .and_then(|admission| {
+                self.learned_capabilities
+                    .remove_keyed_admitted(admission, state_key, feature_key, provider_kind)
+                    .ok()
+            })
+            .unwrap_or(crate::learned_capability::GenerationOutcome::Stale)
     }
 
-    /// Whether the capability is verified-working, or `false` when this
-    /// Router's generation may not read it.
+    /// Whether the capability is verified-working, or `false` when the
+    /// guarded read is refused.
     ///
-    /// A superseded Router must not treat catalog-scoped positive truth as its
-    /// own; `false` falls through to the ordinary no-positive path. Reached
+    /// `false` falls through to the ordinary no-positive path. Reached
     /// only from tests: the feature filter takes the verified bit from its one
     /// `beta_reading_with_generation` read.
     #[cfg(test)]
@@ -913,39 +957,22 @@ impl Router {
         let Some(learned_key) = target.learned_key(&feature_key).map(str::to_string) else {
             return;
         };
-        // MASK: an operator `force_supported` override for this (target,
-        // feature) masks the learned negative. The act side already
-        // short-circuited both the routing verdict AND the probe admission
-        // for a masked cell, so it never claims a re-probe slot; here the
-        // learn is suppressed too -- a masked-cell rejection never refreshes
-        // or increments the resident entry (its `expires_at` is untouched, so
-        // wall-clock decay continues). Upstream still rejected the capability
-        // the operator forced on, so surface the contradiction exactly once
-        // per request (deduped) with a dedicated counter. Capability TOKEN and
-        // state_key only -- never a request body.
-        if self.override_forces_supported(target, &feature_key, provider_kind) {
-            if dedupe.insert(LearnDedupeKey::Capability {
-                learned_key,
-                feature_key: feature_key.clone(),
-            }) {
-                self.metrics.incr_mask_suppressed();
-                tracing::warn!(
-                    event = "suppression",
-                    state_key = %routectl_core::sanitize_for_log(&state_key),
-                    capability_key = %feature_key,
-                    "force_supported override contradicted: masked capability still rejected upstream",
-                );
-            }
+        if self.suppress_masked_learn(target, &learned_key, &feature_key, provider_kind, dedupe) {
             return;
         }
         // If this target was admitted as the single re-probe for this same
         // capability, the rejection SETTLES the probe instead of feeding the
         // observe path.
         if self.settle_probe_rejection(
-            &learned_key,
-            &feature_key,
-            provider_kind,
+            &ProbeRejection {
+                learned_key: &learned_key,
+                feature_key: &feature_key,
+                provider_kind,
+                upstream_status,
+                request_features: &request_features,
+            },
             dedupe,
+            meta,
             probe_guard,
         ) {
             return;
@@ -999,24 +1026,92 @@ impl Router {
         );
     }
 
-    /// Settle a rejection of `feature_key` against this target's held
-    /// re-probe for the same capability. Returns `true` when the rejection
-    /// was consumed by the probe (applied or stale) and the caller must not
-    /// observe or mint it.
+    /// Whether an operator `force_supported` override masks `feature_key` on
+    /// this target, so its rejection must not be learned. The act side already
+    /// short-circuits both the routing verdict and the probe admission for a
+    /// masked cell, so it never claims a re-probe slot; here the learn is
+    /// suppressed too, and the resident entry keeps decaying on its own clock.
     ///
-    /// An applied settlement refreshes the entry with capped backoff, which
-    /// owns the observation bump and expiry, and inserts the dedupe key so a
-    /// same-request retry that hits this capability again does not re-observe
-    /// the entry the probe refreshed.
-    pub(super) fn settle_probe_rejection(
+    /// The upstream still rejected what the operator forced on, so the
+    /// contradiction is surfaced once per request with its own counter.
+    /// Capability token and state key only, never a request body.
+    pub(super) fn suppress_masked_learn(
         &self,
+        target: &DispatchTarget,
         learned_key: &str,
         feature_key: &str,
         provider_kind: &'static str,
         dedupe: &mut HashSet<LearnDedupeKey>,
+    ) -> bool {
+        if !self.override_forces_supported(target, feature_key, provider_kind) {
+            return false;
+        }
+        if dedupe.insert(LearnDedupeKey::Capability {
+            learned_key: learned_key.to_string(),
+            feature_key: feature_key.to_string(),
+        }) {
+            self.metrics.incr_mask_suppressed();
+            tracing::warn!(
+                event = "suppression",
+                state_key = %routectl_core::sanitize_for_log(&target.state_key),
+                capability_key = %feature_key,
+                "force_supported override contradicted: masked capability still rejected upstream",
+            );
+        }
+        true
+    }
+
+    /// Settle a rejection of `feature_key` against this target's held
+    /// re-probe for the same capability. Returns `true` when the rejection
+    /// was consumed by the probe (applied, stale or its hold lost) and the
+    /// caller must not observe or mint it.
+    ///
+    /// An applied settlement refreshes the entry with capped backoff, which
+    /// owns the observation bump and expiry, and inserts the dedupe key so a
+    /// same-request retry that hits this capability again does not re-observe
+    /// the entry the probe refreshed. A settlement whose hold was lost leaves
+    /// the entry alone and inserts the same key. When a resident negative was really
+    /// backed off, one [`CapabilityLearnEvent`] of class [`RECHECK_REFUSED`]
+    /// rides out on `meta`, so a restart reaches the same deadline.
+    pub(super) fn settle_probe_rejection(
+        &self,
+        rejection: &ProbeRejection<'_>,
+        dedupe: &mut HashSet<LearnDedupeKey>,
+        meta: &mut DispatchMeta,
         probe_guard: &mut LearnedProbeGuard,
     ) -> bool {
-        match probe_guard.settle_same_capability(learned_key, feature_key, provider_kind) {
+        let &ProbeRejection {
+            learned_key,
+            feature_key,
+            provider_kind,
+            upstream_status,
+            request_features,
+        } = rejection;
+        let (settlement, refused) =
+            probe_guard.settle_refused(learned_key, feature_key, provider_kind);
+        if let Some(refused) = refused {
+            ride_out(
+                CapabilityLearnEvent {
+                    persistence_generation: refused.generation,
+                    incarnation: refused.incarnation,
+                    state_key: learned_key.to_string(),
+                    capability_key: feature_key.to_string(),
+                    provider_kind: provider_kind.to_string(),
+                    signal_tier: refused.value.tier,
+                    observations: refused.value.observations,
+                    upstream_status,
+                    remapped: false,
+                    request_features: request_features.to_vec(),
+                    phase: refused.value.phase,
+                    source: refused.value.source,
+                    value: None,
+                    evidence_class: Some(RECHECK_REFUSED),
+                    settled_at: Some(refused.value.settled_at),
+                },
+                meta,
+            );
+        }
+        match settlement {
             // A STALE settlement released its admission but recorded nothing, so
             // none of the consequences below may follow: no probe-failure metric
             // (no probe failure was booked), no F1Seen marker (nothing was
@@ -1025,8 +1120,14 @@ impl Router {
             // observe path would mint against a generation the daemon left.
             super::runtime_gate::SameCapabilitySettlement::Stale => true,
             super::runtime_gate::SameCapabilitySettlement::NoMatch => false,
-            super::runtime_gate::SameCapabilitySettlement::Applied => {
-                self.metrics.incr_probe_failures();
+            settled @ (super::runtime_gate::SameCapabilitySettlement::Applied
+            | super::runtime_gate::SameCapabilitySettlement::HoldLost) => {
+                // The upstream did reject the capability, so both arms leave
+                // the request-local keys below. Only a held re-probe booked a
+                // failure on the entry.
+                if settled == super::runtime_gate::SameCapabilitySettlement::Applied {
+                    self.metrics.incr_probe_failures();
+                }
                 // A re-probe that reconfirms an F1 negative is F1 evidence for this
                 // capability earlier in this attempt chain (criterion (c) reads
                 // "no F1 seen", not "no F1 freshly minted"): record F1Seen so a
@@ -1053,7 +1154,8 @@ impl Router {
     /// Record one learned negative through the generation barrier, deduped per
     /// request on `(learned key, capability)`, emit the structured learn WARN,
     /// and -- when the entry acts -- ride a [`CapabilityLearnEvent`] out on
-    /// `meta`. Every caller has already applied its own eligibility gates.
+    /// `meta`, except for [`MODEL_ACCESS`], which is kept in memory only. Every
+    /// caller has already applied its own eligibility gates.
     pub(super) fn mint_learned_negative(
         &self,
         mint: LearnedMint<'_>,
@@ -1089,28 +1191,33 @@ impl Router {
             return;
         }
 
-        // Through the generation barrier: a catalog-scoped negative arriving on
-        // a superseded Router is refused, so it neither lands in the shared
-        // registry nor rides an event out to the ledger.
-        let outcome = self
-            .learned_capabilities
-            .observe_in_generation_with_observations(
-                self.registry_generation(),
-                crate::learned_capability::LearnKey {
-                    state_key: &learned_key,
-                    feature_key_raw: &feature_key,
-                    provider_kind,
-                },
-                crate::learned_capability::NegativeEvidence {
-                    tier,
-                    phase,
-                    source: EvidenceSource::Live,
-                    // A learned `broken` negative carries no evidence class; the
-                    // positive-detection verdicts are the ones that do.
-                    evidence_class: None,
-                },
-                Instant::now(),
-            );
+        // Through this Router's learning lifetime: a negative after
+        // that lifetime closed is refused, so it neither lands
+        // in the shared registry nor rides an event out.
+        let Some(admission) = self.learning_admission() else {
+            dedupe.remove(&LearnDedupeKey::Capability {
+                learned_key,
+                feature_key,
+            });
+            return;
+        };
+        let outcome = self.learned_capabilities.observe_counted_admitted(
+            admission,
+            crate::learned_capability::LearnKey {
+                state_key: &learned_key,
+                feature_key_raw: &feature_key,
+                provider_kind,
+            },
+            crate::learned_capability::NegativeEvidence {
+                tier,
+                phase,
+                source: EvidenceSource::Live,
+                // An ordinary refusal carries no evidence class; a refused
+                // re-probe and the positive-detection verdicts do.
+                evidence_class: None,
+            },
+            Instant::now(),
+        );
         // The generation, the outcome, and the observation count all come FROM
         // the mutation under one guard. Reading the count separately (a second
         // snapshot after this guard releases) could straddle a sibling
@@ -1124,11 +1231,11 @@ impl Router {
         // generation, a beta lane with an unleased entry again); undo the
         // speculative insert above on every refusal arm.
         let (observe_outcome, observations, persistence_generation, incarnation) = match outcome {
-            crate::learned_capability::GenerationOutcome::Applied {
+            Ok(crate::learned_capability::GenerationOutcome::Applied {
                 value: (observe_outcome, observations),
                 generation,
                 incarnation,
-            } if observe_outcome != crate::learned_capability::ObserveOutcome::Refused => {
+            }) if observe_outcome != crate::learned_capability::ObserveOutcome::Refused => {
                 (observe_outcome, observations, generation, incarnation)
             }
             _ => {
@@ -1168,8 +1275,8 @@ impl Router {
                 capability_key = %feature_key,
                 provider_kind,
                 upstream_status,
-                upstream_code = upstream_code.unwrap_or(""),
-                upstream_param = %param,
+                upstream_code = &*routectl_core::upstream_label_for_log(upstream_code.unwrap_or("")),
+                upstream_param = %routectl_core::upstream_label_for_log(param),
                 signal_tier = tier.as_str(),
                 phase = phase.as_str(),
                 observations,
@@ -1183,7 +1290,7 @@ impl Router {
                 capability_key = %feature_key,
                 provider_kind,
                 upstream_status,
-                upstream_code = upstream_code.unwrap_or(""),
+                upstream_code = &*routectl_core::upstream_label_for_log(upstream_code.unwrap_or("")),
                 signal_tier = tier.as_str(),
                 phase = phase.as_str(),
                 observations,
@@ -1194,21 +1301,26 @@ impl Router {
 
         if acting {
             self.metrics.incr_learned_negatives(phase);
-            meta.learned_capabilities.push(CapabilityLearnEvent {
-                persistence_generation,
-                incarnation,
-                state_key: learned_key,
-                capability_key: feature_key,
-                provider_kind: provider_kind.to_string(),
-                signal_tier: tier,
-                observations,
-                upstream_status,
-                remapped: false,
-                request_features,
-                phase,
-                source: EvidenceSource::Live,
-                value: None,
-            });
+            ride_out(
+                CapabilityLearnEvent {
+                    persistence_generation,
+                    incarnation,
+                    state_key: learned_key,
+                    capability_key: feature_key,
+                    provider_kind: provider_kind.to_string(),
+                    signal_tier: tier,
+                    observations,
+                    upstream_status,
+                    remapped: false,
+                    request_features,
+                    phase,
+                    source: EvidenceSource::Live,
+                    value: None,
+                    evidence_class: None,
+                    settled_at: None,
+                },
+                meta,
+            );
         }
     }
 

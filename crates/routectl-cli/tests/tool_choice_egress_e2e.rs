@@ -6,8 +6,15 @@
 //! - Anthropic egress -> `{"type":"tool","name":X}`.
 //! - openai-compat egress -> `{"type":"function","function":{"name":X}}`.
 //!
-//! Both halves drive the real axum server + a wiremock upstream and
-//! assert the tool_choice shape on the body the upstream received.
+//! Also covers a Chat client's freeform tool
+//! (`{"type":"custom","custom":{"name":...}}`) sent to a Chat upstream: the
+//! declaration, the call the model makes to it, and that call and its result
+//! on the next turn.
+//!
+//! Every test drives the real axum server and a wiremock upstream. The
+//! tool_choice tests check the choice on the body the upstream received; the
+//! freeform tests check the tools and calls that reached the upstream or the
+//! client.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -207,4 +214,219 @@ async fn flat_responses_tool_choice_reaches_anthropic_egress_as_tool() {
         json!({"type": "tool", "name": "get_weather"}),
         "Anthropic egress must emit the tool shape: {upstream_body}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// openai-compat egress: a Chat client's freeform tool
+// ---------------------------------------------------------------------------
+
+async fn spawn_gateway(upstream: &MockServer) -> String {
+    let config = Arc::new(Config {
+        server: base_server(),
+        providers: BTreeMap::from([(
+            "chat-mock".to_string(),
+            ProviderEntry::openai_compat(upstream.uri(), common::file_ref("test-key")),
+        )]),
+        models: BTreeMap::from([(
+            "mockmodel".to_string(),
+            ModelEntry::new("chat-mock", "mock-model"),
+        )]),
+        aliases: BTreeMap::from([(
+            "mock-model".to_string(),
+            AliasValue::Single("mockmodel".into()),
+        )]),
+        retry: RetryPolicy::default(),
+        ..Default::default()
+    });
+    helpers::spawn(config).await
+}
+
+fn completion(message: &Value, finish_reason: &str) -> ResponseTemplate {
+    let mut body = openai_response_body();
+    body["choices"][0]["message"] = message.clone();
+    body["choices"][0]["finish_reason"] = json!(finish_reason);
+    ResponseTemplate::new(200).set_body_json(body)
+}
+
+async fn upstream_replying(reply: ResponseTemplate) -> MockServer {
+    let upstream = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(reply)
+        .mount(&upstream)
+        .await;
+    upstream
+}
+
+async fn post_chat(base: &str, body: &Value) -> (u16, String) {
+    let resp = reqwest::Client::new()
+        .post(format!("{base}/v1/chat/completions"))
+        .json(body)
+        .send()
+        .await
+        .expect("the gateway answers");
+    let status = resp.status().as_u16();
+    (status, resp.text().await.expect("a readable reply"))
+}
+
+async fn only_upstream_body(upstream: &MockServer) -> Value {
+    let received = upstream.received_requests().await.expect("recording is on");
+    assert_eq!(received.len(), 1, "one upstream request");
+    serde_json::from_slice(&received[0].body).expect("a JSON body")
+}
+
+fn function_tool(name: &str) -> Value {
+    json!({"type": "function", "function": {"name": name, "description": "d",
+           "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}}})
+}
+
+fn grammar_tool() -> Value {
+    json!({
+        "type": "custom",
+        "custom": {
+            "name": "run_query",
+            "description": "Runs a caf\u{e9} query",
+            "format": {
+                "type": "grammar",
+                "grammar": {"syntax": "lark", "definition": "start: \"select\" NAME"}
+            }
+        }
+    })
+}
+
+fn text_tool_with_unknown_members() -> Value {
+    json!({
+        "type": "custom",
+        "x_outer": {"nested": [1, null]},
+        "custom": {"name": "write_note", "format": {"type": "text"}, "x_inner": [true]}
+    })
+}
+
+fn chat_body(tools: &[Value]) -> Value {
+    json!({
+        "model": "mock-model",
+        "messages": [{"role": "user", "content": "go"}],
+        "tools": tools
+    })
+}
+
+fn custom_call() -> Value {
+    json!({"id": "call_1", "type": "custom",
+           "custom": {"name": "run_query", "input": "select caf\u{e9}"}})
+}
+
+#[tokio::test]
+async fn freeform_tools_reach_a_chat_upstream_unchanged_and_in_order_beside_other_tools() {
+    // Arrange
+    let ok = json!({"role": "assistant", "content": "ok"});
+    let upstream = upstream_replying(completion(&ok, "stop")).await;
+    let base = spawn_gateway(&upstream).await;
+    let named_custom = json!({"type": "custom", "name": "named", "description": "d",
+                              "input_schema": {"type": "object"}});
+    let client = chat_body(&[
+        function_tool("first"),
+        grammar_tool(),
+        named_custom,
+        text_tool_with_unknown_members(),
+        function_tool("last"),
+    ]);
+
+    // Act
+    let (status, reply) = post_chat(&base, &client).await;
+
+    // Assert
+    assert_eq!(status, 200, "{reply}");
+    let sent = only_upstream_body(&upstream).await;
+    assert_eq!(
+        sent["tools"],
+        json!([
+            function_tool("first"),
+            grammar_tool(),
+            {"type": "function", "function": {"name": "named", "description": "d",
+                                              "parameters": {"type": "object"}}},
+            text_tool_with_unknown_members(),
+            function_tool("last"),
+        ])
+    );
+}
+
+#[tokio::test]
+async fn a_freeform_call_reaches_the_client_and_its_result_reaches_the_upstream() {
+    // Arrange
+    let call = json!({"role": "assistant", "content": null, "tool_calls": [custom_call()]});
+    let upstream = upstream_replying(completion(&call, "tool_calls")).await;
+    let base = spawn_gateway(&upstream).await;
+    let result = json!({"role": "tool", "tool_call_id": "call_1", "content": "3 rows"});
+    let mut client = chat_body(&[grammar_tool()]);
+    client["messages"] = json!([{"role": "user", "content": "go"}, call, result]);
+
+    // Act
+    let (status, reply) = post_chat(&base, &client).await;
+
+    // Assert
+    assert_eq!(status, 200, "{reply}");
+    let reply: Value = serde_json::from_str(&reply).expect("a JSON reply");
+    assert_eq!(
+        reply["choices"][0]["message"]["tool_calls"],
+        json!([custom_call()])
+    );
+    let sent = only_upstream_body(&upstream).await;
+    assert_eq!(sent["messages"][1]["tool_calls"], json!([custom_call()]));
+    assert_eq!(sent["messages"][2], result);
+}
+
+#[tokio::test]
+async fn a_streamed_freeform_call_reaches_the_client() {
+    // Arrange
+    let chunk = |delta: Value, finish: Value| {
+        json!({"id": "chatcmpl-1", "object": "chat.completion.chunk", "created": 0,
+               "model": "mock-model",
+               "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]})
+    };
+    let events = [
+        chunk(
+            json!({"role": "assistant", "tool_calls": [{"index": 0, "id": "call_1",
+                   "type": "custom", "custom": {"name": "run_query", "input": ""}}]}),
+            Value::Null,
+        ),
+        chunk(
+            json!({"tool_calls": [{"index": 0, "custom": {"input": "select "}}]}),
+            Value::Null,
+        ),
+        chunk(
+            json!({"tool_calls": [{"index": 0, "custom": {"input": "name"}}]}),
+            Value::Null,
+        ),
+        chunk(json!({}), json!("tool_calls")),
+    ];
+    let sse: String = events
+        .iter()
+        .map(|event| format!("data: {event}\n\n"))
+        .chain(["data: [DONE]\n\n".to_string()])
+        .collect();
+    let upstream =
+        upstream_replying(ResponseTemplate::new(200).set_body_raw(sse, "text/event-stream")).await;
+    let base = spawn_gateway(&upstream).await;
+    let mut client = chat_body(&[grammar_tool()]);
+    client["stream"] = json!(true);
+
+    // Act
+    let (status, reply) = post_chat(&base, &client).await;
+
+    // Assert
+    assert_eq!(status, 200, "{reply}");
+    let calls: Vec<Value> = reply
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .filter_map(|data| serde_json::from_str::<Value>(data).ok())
+        .filter_map(|event| event.pointer("/choices/0/delta/tool_calls/0").cloned())
+        .collect();
+    assert_eq!(calls[0]["id"], "call_1", "{reply}");
+    assert_eq!(calls[0]["type"], "custom", "{reply}");
+    assert_eq!(calls[0]["custom"]["name"], "run_query", "{reply}");
+    let input: String = calls
+        .iter()
+        .filter_map(|call| call["custom"]["input"].as_str())
+        .collect();
+    assert_eq!(input, "select name", "{reply}");
 }

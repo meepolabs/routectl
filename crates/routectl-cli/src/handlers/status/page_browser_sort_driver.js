@@ -180,11 +180,17 @@
     return color;
   }
 
-  // The mark a header button draws after its label, and in which color.
+  // The style of the mark a header button draws, before or after its label.
+  function markStyle(btn) {
+    var before = getComputedStyle(btn, '::before');
+    return before.content === 'none' ? getComputedStyle(btn, '::after') : before;
+  }
+
+  // The mark a header button draws, and in which color.
   function markReport(column) {
     var btn = headerButton(column);
-    var after = getComputedStyle(btn, '::after');
-    return { content: after.content, color: after.color, label_color: getComputedStyle(btn).color };
+    var mark = markStyle(btn);
+    return { content: mark.content, color: mark.color, label_color: getComputedStyle(btn).color };
   }
 
   // The mark an unpressed header draws while it holds keyboard focus.
@@ -222,29 +228,45 @@
     });
   });
 
+  function textRange(node) {
+    var range = document.createRange();
+    range.selectNodeContents(node);
+    return range;
+  }
+
   // A header button's box, the box its focus ring is drawn around (the
   // button grown by the outline's offset and width), where its label's text
   // starts and ends, the box of the mark beside the label, from the mark's
-  // used position and size, the header cell's box, and the button's font
-  // size (the em the mark's room and gap are set in).
+  // used position, shift and size, the label's line the mark is drawn on,
+  // where the heading before it ends, the header cell's box, and the button's
+  // font size (the em the mark's room and gap are set in).
   function markGeometry(btn) {
     var b = btn.getBoundingClientRect();
     var cs = getComputedStyle(btn);
     var ring = parseFloat(cs.outlineOffset) + parseFloat(cs.outlineWidth);
-    var after = getComputedStyle(btn, '::after');
-    var left = b.left + parseFloat(after.left);
-    var label = document.createRange();
-    label.selectNodeContents(btn);
+    var mark = markStyle(btn);
+    var width = parseFloat(mark.width);
+    var left = b.left + parseFloat(mark.left) + new DOMMatrix(mark.transform).m41;
+    var middle = b.top + parseFloat(mark.top) + parseFloat(mark.height) / 2;
+    var label = textRange(btn);
     var text = label.getBoundingClientRect();
-    var cell = btn.closest('th').getBoundingClientRect();
+    var lines = Array.prototype.slice.call(label.getClientRects());
+    var own = lines.filter(function (r) { return r.top <= middle && middle <= r.bottom; })[0];
+    var th = btn.closest('th');
+    var cell = th.getBoundingClientRect();
+    var before = th.previousElementSibling;
     return {
       label_left: text.left,
       label_right: text.right,
-      content: after.content,
+      line_rights: lines.map(function (r) { return r.right; }),
+      mark_line: own ? { left: own.left, right: own.right } : null,
+      heading_before_right: before ? textRange(before).getBoundingClientRect().right : null,
+      content: mark.content,
+      name: btn.computedName,
       button: { left: b.left, right: b.right, width: b.width },
       ring: { left: b.left - ring, right: b.right + ring, style: cs.outlineStyle },
-      mark: { left: left, right: left + parseFloat(after.width), width: parseFloat(after.width) },
-      header_width: btn.closest('th').getBoundingClientRect().width,
+      mark: { left: left, right: left + width, width: width },
+      header_width: cell.width,
       cell: { left: cell.left, right: cell.right },
       font_px: parseFloat(cs.fontSize),
       focus_visible: btn.matches(':focus-visible')
@@ -273,15 +295,18 @@
     var table = th.closest('table');
     return Array.prototype.map.call(table.querySelectorAll('tbody tr.exp-row'), function (tr) {
       var range = document.createRange();
+      var figure = tr.children[col].querySelector('.cost-fig');
+      if (figure) { return figure.getBoundingClientRect().right; }
       range.selectNodeContents(tr.children[col]);
       return range.getBoundingClientRect().right;
     });
   }
 
-  // The Traffic table's right-aligned REQUESTS header beside its figures:
-  // at rest, keyboard-focused, then sorted (by a click) at rest and focused.
+  // One right-aligned header of the Traffic table, REQUESTS or the one
+  // `window.routectlSortColumn` names, beside its figures: at rest,
+  // keyboard-focused, then sorted (by a click) at rest and focused.
   d.scenario('sort-hint-box-numeric', function () {
-    var id = 'traffic-groups-sort-krequests';
+    var id = 'traffic-groups-sort-k' + (window.routectlSortColumn || 'requests');
     function btn() { return byId(id); }
     function geometry() {
       var out = markGeometry(btn());

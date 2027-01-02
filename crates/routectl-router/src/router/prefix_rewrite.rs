@@ -1,10 +1,8 @@
 //! Session-keyed prefix-epoch store for the prefix-rewrite detector.
 //!
-//! Mirrors the `ShadowStore` shape (bounded LRU map behind a
-//! `parking_lot::Mutex`) but is its OWN type with its own entry: the shadow
-//! monitor tracks one fingerprint of the TRIMMED cacheable front, this store
-//! tracks `(prefix_len, fingerprint)` of the RAW canonical prefix plus an
-//! epoch and a compaction count.
+//! A bounded LRU map behind a `parking_lot::Mutex`. Each entry holds
+//! `(prefix_len, fingerprint)` of the raw canonical prefix plus an epoch and
+//! a compaction count.
 //!
 //! Keyed by the inbound session key ALONE, not the
 //! (session, provider_kind, model) triple: the question is whether the CLIENT
@@ -14,8 +12,7 @@
 //! The observed object is the raw canonical prefix -- system + tools +
 //! `messages[0..len-1]` -- fingerprinted FNV-1a before any strip, reduction,
 //! or injection. Excluding the newest turn is mandatory: it grows on every
-//! turn by construction, so including it would report a rewrite every time
-//! (same reason `context_trim::trimmed_prefix_fingerprint` excludes the tail).
+//! turn by construction, so including it would report a rewrite every time.
 //! Cache markers (`cache_control` on tools, system blocks, content parts and
 //! the blocks inside a tool result) are left out of the fingerprint: a client
 //! moving its breakpoint between turns has not rewritten its history.
@@ -51,17 +48,17 @@ use routectl_core::{
 use serde_json::Value;
 
 use super::{DispatchMeta, Router};
-use crate::context_trim::fnv1a_hash;
+use crate::fingerprint::fnv1a_hash;
 
-/// Bound on the number of distinct sessions tracked at once. Matches the
-/// K-estimator / shadow bound so a session alive there also has an epoch
-/// entry here.
-const PREFIX_REWRITE_CAPACITY: usize = crate::k_estimator::K_SESSION_CAPACITY;
+/// Bound on the number of distinct inbound session keys holding a baseline at
+/// once. The client chooses the key, so this cap is what keeps the map from
+/// growing with every new one. Past it the least recently seen session is
+/// dropped, and its next turn is a first sight with no classification.
+const PREFIX_REWRITE_CAPACITY: usize = 4096;
 
 /// Classification of one observed turn against the stored baseline.
 ///
-/// The discriminant values are the wire contract for the usage column and
-/// mirror the `would_trim_shadow_misfire` advisory encoding.
+/// The discriminant values are the wire contract for the usage column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum EpochEvent {
     /// The prefix is unchanged, or grew by pure append with the old region
@@ -752,19 +749,25 @@ mod tests {
     }
 
     #[test]
-    fn store_evicts_the_least_recently_used_session_at_capacity() {
+    fn the_store_holds_4096_sessions_and_the_next_evicts_the_least_recently_used() {
         // Arrange
         let store = PrefixRewriteStore::new();
         let req = req_with(&["a", "b"]);
-        for i in 0..PREFIX_REWRITE_CAPACITY {
+        for i in 0..4096 {
             store.observe(&format!("sess-{i}"), &req);
         }
+        assert_eq!(store.len(), 4096, "nothing is evicted up to the capacity");
 
-        // Act: one session past capacity evicts the oldest.
+        // Act
         store.observe("sess-overflow", &req);
 
         // Assert
-        assert_eq!(store.len(), PREFIX_REWRITE_CAPACITY);
+        assert_eq!(store.len(), 4096);
+        assert_eq!(
+            store.keys_lru_first().first().map(String::as_str),
+            Some("sess-1"),
+            "only the oldest session made room"
+        );
         let evicted = store.observe("sess-0", &req);
         assert_eq!(
             evicted.event, None,

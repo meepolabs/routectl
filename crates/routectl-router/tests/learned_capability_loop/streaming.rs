@@ -167,9 +167,9 @@ async fn stream_with(router: &Router, alias: &str, features: &[&str]) -> Dispatc
         .await
 }
 
-/// Dispatch a streaming `web_search` request against `alias`.
+/// Dispatch a streaming `computer_use` request against `alias`.
 async fn stream(router: &Router, alias: &str) -> DispatchedStream {
-    stream_with(router, alias, &[WEB_SEARCH]).await
+    stream_with(router, alias, &[COMPUTER_USE]).await
 }
 
 /// Fully consume a dispatched stream so its egress runs to `[DONE]`. A no-op
@@ -207,9 +207,9 @@ fn has_unreached_stream_settlement(
 #[tokio::test]
 async fn stream_expiry_admits_single_reprobe_then_success_clears() {
     let a = sse_upstream_server(vec![
-        (400, unsupported_body_for(WEB_SEARCH)), // request 1: learn
-        (200, ok_body()),                        // request 2: admitted re-probe clears
-        (400, unsupported_body_for(WEB_SEARCH)), // request 3: fresh learn (proves the clear)
+        (400, unsupported_body_for(COMPUTER_USE)), // request 1: learn
+        (200, ok_body()),                          // request 2: admitted re-probe clears
+        (400, unsupported_body_for(COMPUTER_USE)), // request 3: fresh learn (proves the clear)
     ])
     .await;
     let router = build_router(
@@ -261,11 +261,11 @@ async fn stream_expiry_admits_single_reprobe_then_success_clears() {
 #[tokio::test]
 async fn stream_two_expired_negatives_on_one_target_both_reprobe_and_clear() {
     let a = sse_upstream_server(vec![
-        (400, unsupported_body_for(WEB_SEARCH)),   // req 1: learn F1
-        (400, unsupported_body_for(COMPUTER_USE)), // req 2: learn F2
+        (400, unsupported_body_for(COMPUTER_USE)), // req 1: learn F1
+        (400, unsupported_body_for(STRUCTURED_OUTPUT)), // req 2: learn F2
         (200, ok_body()),                          // req 3: double re-probe clears both
-        (400, unsupported_body_for(WEB_SEARCH)),   // req 4: fresh learn F1 (proves clear)
-        (400, unsupported_body_for(COMPUTER_USE)), // req 5: fresh learn F2 (proves clear)
+        (400, unsupported_body_for(COMPUTER_USE)), // req 4: fresh learn F1 (proves clear)
+        (400, unsupported_body_for(STRUCTURED_OUTPUT)), // req 5: fresh learn F2 (proves clear)
     ])
     .await;
     let router = build_router(
@@ -276,24 +276,27 @@ async fn stream_two_expired_negatives_on_one_target_both_reprobe_and_clear() {
     )
     .await;
 
-    let d1 = stream_with(&router, "solo", &[WEB_SEARCH]).await;
+    let d1 = stream_with(&router, "solo", &[COMPUTER_USE]).await;
     assert!(matches!(
         d1.result,
         Err(Error::Upstream { status: 400, .. })
     ));
     assert_eq!(d1.meta.learned_capabilities.len(), 1);
-    assert_eq!(d1.meta.learned_capabilities[0].capability_key, WEB_SEARCH);
+    assert_eq!(d1.meta.learned_capabilities[0].capability_key, COMPUTER_USE);
 
-    let d2 = stream_with(&router, "solo", &[COMPUTER_USE]).await;
+    let d2 = stream_with(&router, "solo", &[STRUCTURED_OUTPUT]).await;
     assert!(matches!(
         d2.result,
         Err(Error::Upstream { status: 400, .. })
     ));
     assert_eq!(d2.meta.learned_capabilities.len(), 1);
-    assert_eq!(d2.meta.learned_capabilities[0].capability_key, COMPUTER_USE);
+    assert_eq!(
+        d2.meta.learned_capabilities[0].capability_key,
+        STRUCTURED_OUTPUT
+    );
     assert_eq!(hits(&a).await, 2);
 
-    let d3 = stream_with(&router, "solo", &[WEB_SEARCH, COMPUTER_USE]).await;
+    let d3 = stream_with(&router, "solo", &[COMPUTER_USE, STRUCTURED_OUTPUT]).await;
     assert!(
         d3.result.is_ok(),
         "the double streaming re-probe must reach A and open a stream",
@@ -303,7 +306,7 @@ async fn stream_two_expired_negatives_on_one_target_both_reprobe_and_clear() {
     assert_eq!(hits(&a).await, 3, "one dispatch carried both probes");
     drain(d3).await;
 
-    let d4 = stream_with(&router, "solo", &[WEB_SEARCH]).await;
+    let d4 = stream_with(&router, "solo", &[COMPUTER_USE]).await;
     assert!(matches!(
         d4.result,
         Err(Error::Upstream { status: 400, .. })
@@ -313,7 +316,7 @@ async fn stream_two_expired_negatives_on_one_target_both_reprobe_and_clear() {
         "F1 must relearn from scratch -- its probe slot did not leak",
     );
 
-    let d5 = stream_with(&router, "solo", &[COMPUTER_USE]).await;
+    let d5 = stream_with(&router, "solo", &[STRUCTURED_OUTPUT]).await;
     assert!(matches!(
         d5.result,
         Err(Error::Upstream { status: 400, .. })
@@ -337,11 +340,11 @@ async fn stream_two_expired_negatives_on_one_target_both_reprobe_and_clear() {
 #[tokio::test]
 async fn stream_success_on_earlier_target_releases_unreached_admission() {
     let a = sse_upstream_server(vec![
-        (400, unsupported_body_for(WEB_SEARCH)), // req 1: learn A, fall to B
-        (200, ok_body()),                        // req 2: re-probe A opens a stream
+        (400, unsupported_body_for(COMPUTER_USE)), // req 1: learn A, fall to B
+        (200, ok_body()),                          // req 2: re-probe A opens a stream
     ])
     .await;
-    let b = sse_upstream_server(vec![(400, unsupported_body_for(WEB_SEARCH))]).await;
+    let b = sse_upstream_server(vec![(400, unsupported_body_for(COMPUTER_USE))]).await;
     let router = build_router(
         vec![
             Upstream::openai("m_a", "prov_a", &a.uri()),
@@ -369,7 +372,7 @@ async fn stream_success_on_earlier_target_releases_unreached_admission() {
     assert_eq!(hits(&b).await, 1, "B (tail) was never reached");
     drain(d2).await;
     assert!(
-        has_unreached_stream_settlement(&events, WEB_SEARCH),
+        has_unreached_stream_settlement(&events, COMPUTER_USE),
         "the unreached tail admission must settle on the stream surface: {events:?}",
     );
 }
@@ -384,7 +387,7 @@ async fn stream_terminal_error_releases_unreached_admission() {
     // reaching B.
     let retry = fast_retry();
     let a = sse_upstream_server(vec![(600, json!({}))]).await;
-    let b = sse_upstream_server(vec![(400, unsupported_body_for(WEB_SEARCH))]).await;
+    let b = sse_upstream_server(vec![(400, unsupported_body_for(COMPUTER_USE))]).await;
     let router = build_stream_router(
         vec![
             Upstream::openai("m_a", "prov_a", &a.uri()),
@@ -412,7 +415,7 @@ async fn stream_terminal_error_releases_unreached_admission() {
     );
     assert_eq!(hits(&b).await, 1, "B was never dialed after the terminal A");
     assert!(
-        has_unreached_stream_settlement(&events, WEB_SEARCH),
+        has_unreached_stream_settlement(&events, COMPUTER_USE),
         "the terminal early return must settle the unreached admission: {events:?}",
     );
 }
@@ -422,11 +425,11 @@ async fn stream_terminal_error_releases_unreached_admission() {
 #[tokio::test]
 async fn stream_disable_fallbacks_break_releases_unreached_admission() {
     let a = sse_upstream_server(vec![
-        (400, unsupported_body_for(WEB_SEARCH)), // req 1: learn A, fall to B
-        (500, health_body()),                    // req 2: fallbackable, but broken by opts
+        (400, unsupported_body_for(COMPUTER_USE)), // req 1: learn A, fall to B
+        (500, health_body()),                      // req 2: fallbackable, but broken by opts
     ])
     .await;
-    let b = sse_upstream_server(vec![(400, unsupported_body_for(WEB_SEARCH))]).await;
+    let b = sse_upstream_server(vec![(400, unsupported_body_for(COMPUTER_USE))]).await;
     let router = build_router(
         vec![
             Upstream::openai("m_a", "prov_a", &a.uri()),
@@ -448,7 +451,7 @@ async fn stream_disable_fallbacks_break_releases_unreached_admission() {
     let mut opts = RouterOptions::new();
     opts.disable_fallbacks = true;
     let (d2, events) = Box::pin(routectl_testkit::with_capture(
-        router.stream_with_options(req_with_feature("chain", WEB_SEARCH), opts),
+        router.stream_with_options(req_with_feature("chain", COMPUTER_USE), opts),
     ))
     .await;
     assert!(
@@ -461,7 +464,7 @@ async fn stream_disable_fallbacks_break_releases_unreached_admission() {
         "B was never reached under disable_fallbacks"
     );
     assert!(
-        has_unreached_stream_settlement(&events, WEB_SEARCH),
+        has_unreached_stream_settlement(&events, COMPUTER_USE),
         "a disable_fallbacks break must settle the unreached admission: {events:?}",
     );
 }
@@ -474,13 +477,13 @@ async fn stream_future_drop_releases_unreached_admission() {
     // future is still awaiting the first chunk when it is dropped ~150ms in.
     let a = sse_upstream_server_delayed(
         vec![
-            (400, unsupported_body_for(WEB_SEARCH)), // req 1: learn A, fall to B
-            (200, ok_body()),                        // req 2: slow re-probe, cancelled
+            (400, unsupported_body_for(COMPUTER_USE)), // req 1: learn A, fall to B
+            (200, ok_body()),                          // req 2: slow re-probe, cancelled
         ],
         Some(Duration::from_secs(2)),
     )
     .await;
-    let b = sse_upstream_server(vec![(400, unsupported_body_for(WEB_SEARCH))]).await;
+    let b = sse_upstream_server(vec![(400, unsupported_body_for(COMPUTER_USE))]).await;
     let router = build_router(
         vec![
             Upstream::openai("m_a", "prov_a", &a.uri()),
@@ -503,7 +506,7 @@ async fn stream_future_drop_releases_unreached_admission() {
     // so the unreached tail admission settles under the capture subscriber.
     let ((), events) = Box::pin(routectl_testkit::with_capture(async {
         let fut = router.stream_with_options(
-            req_with_feature("chain", WEB_SEARCH),
+            req_with_feature("chain", COMPUTER_USE),
             RouterOptions::default(),
         );
         let cancelled = tokio::time::timeout(Duration::from_millis(150), fut).await;
@@ -519,7 +522,7 @@ async fn stream_future_drop_releases_unreached_admission() {
         "B was never reached (A's stream never opened)"
     );
     assert!(
-        has_unreached_stream_settlement(&events, WEB_SEARCH),
+        has_unreached_stream_settlement(&events, COMPUTER_USE),
         "dropping the dispatch future must settle the unreached admission: {events:?}",
     );
 }
@@ -530,9 +533,9 @@ async fn stream_future_drop_releases_unreached_admission() {
 #[tokio::test]
 async fn stream_reached_admission_settled_by_guard_not_by_set() {
     let a = sse_upstream_server(vec![
-        (400, unsupported_body_for(WEB_SEARCH)), // req 1: learn
-        (200, ok_body()),                        // req 2: re-probe reaches A and clears
-        (400, unsupported_body_for(WEB_SEARCH)), // req 3: fresh learn (proves the clear)
+        (400, unsupported_body_for(COMPUTER_USE)), // req 1: learn
+        (200, ok_body()),                          // req 2: re-probe reaches A and clears
+        (400, unsupported_body_for(COMPUTER_USE)), // req 3: fresh learn (proves the clear)
     ])
     .await;
     let router = build_router(

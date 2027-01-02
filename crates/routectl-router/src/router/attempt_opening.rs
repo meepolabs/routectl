@@ -38,7 +38,7 @@ impl AttemptOpening {
             .map(|opening| (state.attempt, opening.clone()))
     }
 
-    /// The id of the attempt that reached content and committed, if any.
+    /// The id of the attempt that committed, if any.
     pub fn served(&self) -> Option<u32> {
         self.lock().served
     }

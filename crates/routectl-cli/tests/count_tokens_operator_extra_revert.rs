@@ -18,6 +18,7 @@ use std::process::{Child, Command, Stdio};
 use std::thread::JoinHandle;
 
 use routectl_router::CURRENT_CONFIG_VERSION as CURRENT;
+use routectl_testkit::reserve_port;
 use serde_json::{Value, json};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
@@ -84,12 +85,6 @@ fn spawn_serve(home: &Path, config: &Path) -> ServeChild {
         .unwrap_or_else(|e| panic!("spawn {BIN} serve: {e}"));
     let stderr = child.stderr.take().map(drain);
     ServeChild { child, stderr }
-}
-
-/// A loopback port that was free a moment ago; the child binds it itself.
-fn free_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
-    listener.local_addr().expect("bound address").port()
 }
 
 /// One anthropic-api provider at `upstream` whose operator payload extras
@@ -174,7 +169,7 @@ async fn count_tokens_endpoint_reverts_a_rejected_operator_extra() {
     let config_dir = home.path().join(".config").join("routectl");
     std::fs::create_dir_all(&config_dir).expect("mkdir config dir");
     let config_path = config_dir.join("config.toml");
-    let port = free_port();
+    let port = reserve_port();
     std::fs::write(&config_path, config_text(port, &upstream.uri())).expect("write config");
     let mut daemon = spawn_serve(home.path(), &config_path);
     let base = format!("http://127.0.0.1:{port}");

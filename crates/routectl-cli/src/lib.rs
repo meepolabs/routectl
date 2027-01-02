@@ -12,7 +12,6 @@ pub(crate) mod alloc_probe;
 #[cfg(test)]
 #[global_allocator]
 static ALLOC_PROBE: alloc_probe::ProbeAllocator = alloc_probe::ProbeAllocator;
-pub(crate) mod cache_ignore;
 pub mod commands;
 pub(crate) mod config_classify;
 #[doc(hidden)]
@@ -25,9 +24,13 @@ pub mod ingress;
 pub(crate) mod lane_cell;
 pub mod local_time;
 pub mod log_sink;
+pub(crate) mod nodelay;
 #[doc(hidden)]
 pub mod proxy;
 pub mod server;
+#[cfg(test)]
+#[path = "test_child_tests.rs"]
+pub(crate) mod test_child;
 #[cfg(test)]
 pub(crate) mod test_secret;
 #[cfg(test)]

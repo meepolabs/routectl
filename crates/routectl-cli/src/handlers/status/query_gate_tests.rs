@@ -249,3 +249,29 @@ async fn busy_and_timeout_answers_land_on_the_detector_for_their_mode() {
         assert_eq!(state.ledger_read.available_permits(), 1, "{name}");
     }
 }
+
+#[tokio::test]
+async fn a_client_read_that_ran_out_of_time_leaves_the_gate_free_for_the_next_grouping() {
+    // Arrange: a ledger wide enough that no read of it ends within the
+    // deadline of the first one.
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("usage.db");
+    seed_wide_ledger(&path, 4_000);
+    let state = state_with_ledger(path);
+    let by_client = r#"{"window":"all","group_by":"client"}"#;
+    let parsed = parse_body(by_client.as_bytes()).unwrap();
+    let limit = ReadLimit::from(Instant::now() + Duration::from_millis(2));
+
+    // Act
+    let timed_out = build(&state, parsed, OffsetDateTime::now_utc(), limit).await;
+    let free = state.ledger_read.available_permits();
+    let (_, by_model) = send(Arc::clone(&state), QUERY_METHOD, VALID_BODY).await;
+    let (_, again) = send(state, QUERY_METHOD, by_client).await;
+
+    // Assert
+    assert_eq!(timed_out.unavailable.as_deref(), Some(codes::QUERY_TIMEOUT));
+    assert_eq!(free, 1);
+    assert_eq!(by_model["data"]["totals"]["requests"], 4_000);
+    assert_eq!(again["data"]["groups"][0]["label"], "other");
+    assert_eq!(again["data"]["totals"], by_model["data"]["totals"]);
+}

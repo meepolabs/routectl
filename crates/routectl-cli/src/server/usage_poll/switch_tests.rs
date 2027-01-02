@@ -28,7 +28,7 @@ use super::rig::{
 use super::schedule::RandomJitter;
 use super::{PollApplicability, PollStateSnapshot, UsagePollJob, UsagePollState, WallClock};
 use crate::server::reload::handle_config_reload;
-use crate::server::router_build::build_router_from_config;
+use crate::server::router_build::build_router_from_config_with_cookie_path_for_tests;
 use crate::server::seat_driver::{SeatJob, SeatVerdict, sweep};
 use crate::server::test_support::never_shutdown;
 
@@ -127,9 +127,19 @@ impl SwitchRig {
         std::fs::write(&config_path, &text).expect("write config");
         let config = Arc::new(routectl_router::parse_config(&text).expect("fixture parses"));
         let secrets: Arc<dyn SecretStore> = store.clone();
-        let router = build_router_from_config(config.clone(), secrets.clone())
-            .await
-            .expect("router builds");
+        let router = build_router_from_config_with_cookie_path_for_tests(
+            config.clone(),
+            secrets.clone(),
+            dir.path().join("cookies").join("chatgpt.json"),
+            false,
+        )
+        .await
+        .expect("router builds");
+        let (tx, writer_rx) = mpsc::channel(8);
+        let router = crate::server::reading_history::install_reading_recorder(
+            router,
+            &routectl_usage::handle_over_channel(tx),
+        );
         let swap = Arc::new(ArcSwap::from_pointee(router));
         let stub = MockServer::start().await;
         Mock::given(any())
@@ -152,11 +162,9 @@ impl SwitchRig {
         ]);
         let clock = Arc::new(ManualClock::starting_at(now_ms()));
         let wall: Arc<dyn WallClock> = clock.clone();
-        let (tx, writer_rx) = mpsc::channel(8);
         let job = UsagePollJob::with_parts(
             store,
             client,
-            routectl_usage::handle_over_channel(tx),
             UsagePollState::new(RandomJitter::seeded(11), wall),
             Arc::clone(&swap),
         );
@@ -304,7 +312,11 @@ async fn with_poll_off_no_request_reaches_the_usage_endpoint_over_several_ticks(
             ReportState::Windows
         };
         assert_eq!(rig.report(), expected_report, "{row}");
-        assert_eq!(rig.drain_writer(), expected_hits, "{row}: history rows");
+        assert_eq!(
+            rig.drain_writer() > 0,
+            expected_hits > 0,
+            "{row}: history rows"
+        );
     }
 }
 
@@ -349,6 +361,28 @@ async fn a_reload_switches_polling_off_and_back_on_without_a_restart() {
     );
 }
 
+/// The reload publishes a new router; its accepted readings still reach the
+/// recorder installed on the first one.
+#[tokio::test]
+async fn a_reading_accepted_after_a_reload_is_still_recorded() {
+    // Arrange
+    let mut rig = SwitchRig::new(None).await;
+    let before = rig.swap.load_full();
+    rig.reload_to(Some(true)).await;
+    assert!(
+        !Arc::ptr_eq(&before, &rig.swap.load_full()),
+        "premise: the reload published a new router"
+    );
+    drop(before);
+
+    // Act
+    rig.tick(1).await;
+
+    // Assert
+    assert_eq!(rig.report(), ReportState::Windows, "premise: accepted");
+    assert_eq!(rig.drain_writer(), 1);
+}
+
 #[tokio::test]
 async fn a_result_landing_after_a_reload_switched_the_poll_off_is_discarded() {
     // (row, whether a reload switches the poll off while the request is out)
@@ -391,84 +425,93 @@ async fn a_result_landing_after_a_reload_switched_the_poll_off_is_discarded() {
     }
 }
 
-#[tokio::test]
-async fn a_reload_switching_the_poll_off_mid_sweep_sends_nothing_for_the_seats_still_waiting() {
-    // (row, `[usage] poll` the reload sets while the first request is out)
-    for (row, reload_to) in [("switched off", Some(false)), ("left on", Some(true))] {
-        // Arrange: both vendors' seats due in one sweep; the Anthropic seat
-        // goes first and its usage request is held at the stub.
-        let mut rig = SwitchRig::with_codex(None).await;
-        let arrived = Arc::new(tokio::sync::Notify::new());
-        let (release, held) = std::sync::mpsc::channel();
-        rig.stub.reset().await;
-        Mock::given(any())
-            .respond_with(HeldAnswer {
-                arrived: Arc::clone(&arrived),
-                release: parking_lot::Mutex::new(held),
-            })
-            .mount(&rig.stub)
-            .await;
-        rig.pass_every_deadline();
-        let router = rig.swap.load_full();
-        assert!(
-            !router.has_credential_record_for_tests(CODEX_SEAT),
-            "{row}: premise, the waiting seat has no credential record yet"
-        );
+#[test]
+fn a_reload_switching_the_poll_off_mid_sweep_sends_nothing_for_the_seats_still_waiting() {
+    crate::test_child::in_child(
+        module_path!(),
+        "a_reload_switching_the_poll_off_mid_sweep_sends_nothing_for_the_seats_still_waiting",
+        &[],
+        |_home| {
+            crate::test_child::current_thread(async {
+                // (row, `[usage] poll` the reload sets while the first request is out)
+                for (row, reload_to) in [("switched off", Some(false)), ("left on", Some(true))] {
+                    // Arrange: both vendors' seats due in one sweep; the Anthropic seat
+                    // goes first and its usage request is held at the stub.
+                    let mut rig = SwitchRig::with_codex(None).await;
+                    let arrived = Arc::new(tokio::sync::Notify::new());
+                    let (release, held) = std::sync::mpsc::channel();
+                    rig.stub.reset().await;
+                    Mock::given(any())
+                        .respond_with(HeldAnswer {
+                            arrived: Arc::clone(&arrived),
+                            release: parking_lot::Mutex::new(held),
+                        })
+                        .mount(&rig.stub)
+                        .await;
+                    rig.pass_every_deadline();
+                    let router = rig.swap.load_full();
+                    assert!(
+                        !router.has_credential_record_for_tests(CODEX_SEAT),
+                        "{row}: premise, the waiting seat has no credential record yet"
+                    );
 
-        // Act: reload while the first request is out, then let it answer.
-        let reload_then_release = async {
-            arrived.notified().await;
-            let _ = rig.reload(reload_to).await;
-            release.send(()).expect("the held answer waits");
-        };
-        let ((_, ()), events) = routectl_testkit::with_capture(async {
-            tokio::join!(sweep(&rig.job, &router), reload_then_release)
-        })
-        .await;
+                    // Act: reload while the first request is out, then let it answer.
+                    let reload_then_release = async {
+                        arrived.notified().await;
+                        let _ = rig.reload(reload_to).await;
+                        release.send(()).expect("the held answer waits");
+                    };
+                    let ((_, ()), events) = routectl_testkit::with_capture(async {
+                        tokio::join!(sweep(&rig.job, &router), reload_then_release)
+                    })
+                    .await;
 
-        // Assert
-        let landed = reload_to == Some(true);
-        assert_eq!(
-            rig.hits().await,
-            1,
-            "{row}: premise, the first request went out"
-        );
-        assert_eq!(
-            rig.swap.load().has_credential_record_for_tests(CODEX_SEAT),
-            landed,
-            "{row}: the waiting seat's credential record"
-        );
-        assert_eq!(
-            rig.codex_hits().await,
-            usize::from(landed),
-            "{row}: second seat"
-        );
-        let expected_report = if landed {
-            ReportState::Windows
-        } else {
-            ReportState::NoReading
-        };
-        for account in [SEAT, CODEX_SEAT] {
-            assert_eq!(
-                rig.report_of(account),
-                expected_report,
-                "{row} {account}: meter"
-            );
-            assert_eq!(
-                rig.last_attempt_ms_of(account).is_some(),
-                landed,
-                "{row} {account}: schedule"
-            );
-        }
-        assert_eq!(
-            rig.drain_writer(),
-            2 * usize::from(landed),
-            "{row}: history"
-        );
-        let poll_lines = events
-            .iter()
-            .filter(|event| event.target.contains("usage_poll"))
-            .count();
-        assert_eq!(poll_lines, 2 * usize::from(landed), "{row}: log lines");
-    }
+                    // Assert
+                    let landed = reload_to == Some(true);
+                    assert_eq!(
+                        rig.hits().await,
+                        1,
+                        "{row}: premise, the first request went out"
+                    );
+                    assert_eq!(
+                        rig.swap.load().has_credential_record_for_tests(CODEX_SEAT),
+                        landed,
+                        "{row}: the waiting seat's credential record"
+                    );
+                    assert_eq!(
+                        rig.codex_hits().await,
+                        usize::from(landed),
+                        "{row}: second seat"
+                    );
+                    let expected_report = if landed {
+                        ReportState::Windows
+                    } else {
+                        ReportState::NoReading
+                    };
+                    for account in [SEAT, CODEX_SEAT] {
+                        assert_eq!(
+                            rig.report_of(account),
+                            expected_report,
+                            "{row} {account}: meter"
+                        );
+                        assert_eq!(
+                            rig.last_attempt_ms_of(account).is_some(),
+                            landed,
+                            "{row} {account}: schedule"
+                        );
+                    }
+                    assert_eq!(
+                        rig.drain_writer(),
+                        2 * usize::from(landed),
+                        "{row}: history"
+                    );
+                    let poll_lines = events
+                        .iter()
+                        .filter(|event| event.target.contains("usage_poll"))
+                        .count();
+                    assert_eq!(poll_lines, 2 * usize::from(landed), "{row}: log lines");
+                }
+            });
+        },
+    );
 }

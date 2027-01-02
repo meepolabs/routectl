@@ -2175,6 +2175,61 @@ fn assert_lines_spell(text: &str, lines: &[&str], context: &str) {
     assert!(rest.trim().is_empty(), "`{rest}` is not drawn: {context}");
 }
 
+/// A window narrower than the account column needs for an ordinary name.
+const NARROW: Setup = Setup {
+    name: "760 px, default text",
+    width: 760,
+    font_px: 16,
+};
+
+/// An ordinary account name, with its label or ending in it, draws on one
+/// line on Accounts at 1440 px. At 760 px, where neither fits its column,
+/// each breaks after its hyphens and the label stays with the entry's last
+/// piece.
+///
+/// Mutation checks: put the account column's share back to 0.17 -> red at
+/// 1440 px (`anthropic-lab-west (plant)` on two lines); draw the name as one
+/// text in acctHead (cfgName) -> red at 760 px (`(plant)` alone on a line).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_an_ordinary_account_name_is_one_line_when_it_fits() {
+    use crate::handlers::status::ui_case_fixtures::UiCase;
+    let rows: [(&Setup, [&[&str]; 3]); 2] = [
+        (
+            &DEFAULT_TEXT,
+            [
+                &["seat-a"],
+                &["anthropic-laboratory"],
+                &["anthropic-lab-west (plant)"],
+            ],
+        ),
+        (
+            &NARROW,
+            [
+                &["seat-a"],
+                &["anthropic-", "laboratory"],
+                &["anthropic-", "lab-", "west (plant)"],
+            ],
+        ),
+    ];
+    for (setup, expected) in rows {
+        let out = accounts_template(setup, UiCase::NamedSeats);
+        assert_ran_in(setup, &out);
+        let lines: Vec<Vec<&str>> = list(&out, "tables")
+            .iter()
+            .flat_map(|t| list(t, "names"))
+            .map(|n| {
+                list(n, "lines")
+                    .iter()
+                    .map(|l| l.as_str().expect("a line").trim())
+                    .collect()
+            })
+            .collect();
+
+        assert_eq!(lines, expected, "{}: {out:#}", setup.name);
+    }
+}
+
 /// The dense case's Traffic and Config tables at 1024 px in `theme`, at the
 /// default text size: every drawn body row and every figure cell.
 fn dense_table_rows(theme: &str) -> Value {
@@ -2360,5 +2415,39 @@ fn assert_config_figure_columns(config: &Value) {
             rows * names.len(),
             "{table}: one figure per column on every row: {config:#}"
         );
+    }
+}
+
+/// Every view has one level-one heading, "routectl status", hidden from the
+/// eye and first in the page, and no heading under it skips a level, with
+/// every table row opened. Control: every view draws headings of its own.
+///
+/// Mutation check: drop the `h1` in dashboard.html -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_layout_every_view_has_one_page_heading_and_no_skipped_level() {
+    let out = run_in_setup(
+        &DEFAULT_TEXT,
+        "layout-headings",
+        "now",
+        LAYOUT_BUDGET_MS * 3,
+    );
+
+    for (view, _) in VIEWS {
+        let headings = list(&out, view);
+        assert!(headings.len() > 1, "control, {view}: {out:#}");
+        assert_eq!(
+            headings[0],
+            json!({ "level": 1, "text": "routectl status", "hidden": true }),
+            "{view}: {out:#}"
+        );
+        let levels: Vec<u64> = headings
+            .iter()
+            .map(|h| h["level"].as_u64().expect("a level"))
+            .collect();
+        assert_eq!(levels.iter().filter(|l| **l == 1).count(), 1, "{view}");
+        for (pair, heading) in levels.windows(2).zip(&headings[1..]) {
+            assert!(pair[1] <= pair[0] + 1, "{view}: {heading:#} after {pair:?}");
+        }
     }
 }

@@ -8,10 +8,9 @@
 
 use routectl_router::router::RouteTargetStatus;
 use routectl_router::{
-    CacheMarkersPanel, CapabilityMatrixPanel, Config, DoctorPanels, DoctorReport, Finding,
-    MatrixAvailability, MatrixCell, MatrixLane, MatrixNicknameAction, MatrixReplaySummary,
-    MatrixSource, MatrixWarm, Router, Status, WouldTrimPanel,
-    seed_distinct_fidelity_counters_for_tests,
+    CapabilityMatrixPanel, Config, DoctorPanels, DoctorReport, Finding, MatrixAvailability,
+    MatrixCell, MatrixLane, MatrixNicknameAction, MatrixReplaySummary, MatrixSource, MatrixWarm,
+    Router, Status, seed_distinct_fidelity_counters_for_tests,
 };
 use serde_json::Value;
 
@@ -27,9 +26,9 @@ pub fn populated_doctor() -> Value {
 }
 
 /// A report holding a finding of each severity, with and without a
-/// remediation, a would-trim panel and a capability matrix with a mixed
-/// cell, beside reachability of every token, nonzero counters and an
-/// incomplete observation block.
+/// remediation, and a capability matrix with a mixed cell, beside
+/// reachability of every token, nonzero counters and an incomplete
+/// observation block.
 pub fn populated_doctor_panel() -> Panel<DoctorPanel> {
     let router = fixture_router();
     seed_distinct_fidelity_counters_for_tests(&router);
@@ -118,23 +117,7 @@ fn report() -> DoctorReport {
             finding("version", "binary version", Status::Pass, None),
         ],
         panels: DoctorPanels {
-            would_trim: Some(WouldTrimPanel {
-                candidate_requests: 12,
-                would_trim_tokens: 48_000,
-                verdict_met: 5,
-                verdict_unmet: 4,
-                verdict_cold: 2,
-                verdict_unpriced: 1,
-            }),
             capability_matrix: Some(matrix()),
-            cache_markers: Some(CacheMarkersPanel::Evaluated {
-                window_hours: 6,
-                lanes_evaluated: 6,
-                ignoring: 3,
-                clear: 2,
-                insufficient: 1,
-                truncated: true,
-            }),
         },
     }
 }
@@ -150,14 +133,15 @@ fn finding(section: &'static str, name: &str, status: Status, fix: Option<&str>)
 }
 
 /// A resident matrix over two lanes: a learned negative with its value and
-/// timestamps, an unknown cell, and a mixed cell carrying each nickname's
-/// own resolution.
+/// timestamps, an unknown cell, and two mixed cells carrying each nickname's
+/// own resolution, one of them a learned suspicion.
 fn matrix() -> CapabilityMatrixPanel {
     let learned = MatrixCell {
         verdict: "broken",
         supported: Some(false),
         source: Some("live"),
         layer: Some("learned"),
+        evidence: Some("authoritative"),
         overrode_layer: Some("seed"),
         action: "route_away",
         age_ms: Some(5_000),
@@ -166,6 +150,8 @@ fn matrix() -> CapabilityMatrixPanel {
         last_seen_ms: Some(FIXTURE_NOW_MS - 5_000),
         expires_at_ms: Some(FIXTURE_NOW_MS + 3_600_000),
         value: Some("ceiling:32000".to_string()),
+        ceiling: Some(32_000),
+        ceiling_usable: Some(true),
         nickname_actions: Vec::new(),
     };
     let unknown = MatrixCell {
@@ -173,6 +159,7 @@ fn matrix() -> CapabilityMatrixPanel {
         supported: None,
         source: None,
         layer: None,
+        evidence: None,
         overrode_layer: None,
         action: "none",
         age_ms: None,
@@ -181,6 +168,8 @@ fn matrix() -> CapabilityMatrixPanel {
         last_seen_ms: None,
         expires_at_ms: None,
         value: None,
+        ceiling: None,
+        ceiling_usable: None,
         nickname_actions: Vec::new(),
     };
     let mixed = MatrixCell {
@@ -192,6 +181,7 @@ fn matrix() -> CapabilityMatrixPanel {
                 nickname: "seat-sonnet".to_string(),
                 verdict: "forced_supported",
                 layer: Some("override"),
+                evidence: None,
                 overrode_layer: Some("learned"),
                 action: "allow",
             },
@@ -199,11 +189,21 @@ fn matrix() -> CapabilityMatrixPanel {
                 nickname: "sonnet".to_string(),
                 verdict: "unknown",
                 layer: None,
+                evidence: None,
                 overrode_layer: None,
                 action: "none",
             },
         ],
         ..unknown.clone()
+    };
+    let mut suspected = mixed.clone();
+    suspected.nickname_actions[1] = MatrixNicknameAction {
+        nickname: "sonnet".to_string(),
+        verdict: "broken",
+        layer: Some("learned"),
+        evidence: Some("pending"),
+        overrode_layer: None,
+        action: "none",
     };
     CapabilityMatrixPanel {
         availability: MatrixAvailability::Available,
@@ -222,7 +222,7 @@ fn matrix() -> CapabilityMatrixPanel {
                 nicknames: vec!["seat-sonnet".to_string(), "sonnet".to_string()],
                 provider_kind: "",
                 routed: false,
-                cells: vec![mixed.clone(), mixed],
+                cells: vec![mixed, suspected],
             },
         ],
         replay: Some(replay_summary()),

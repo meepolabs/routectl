@@ -39,6 +39,8 @@ LANE_CONFIG="$HERE/drivers/config/anthropic-api.toml"
 INGRESS_KINDS="$HERE/drivers/lib/ingress_kinds.sh"
 VERIFY_PATTERN="$HERE/drivers/lib/verify_pattern.py"
 CELL_EVIDENCE="$HERE/drivers/lib/cell_evidence.py"
+REFUSED_REPLIES="$HERE/drivers/lib/refused_replies.py"
+KEPT_TRACE="$HERE/drivers/lib/kept_trace.py"
 
 # shellcheck source=scripts/drivers/lib/structural_shape.sh
 . "$HERE/drivers/lib/structural_shape.sh"
@@ -536,7 +538,7 @@ make_work() {
         "$work/repo/scripts/drivers/lib/pattern_applicability.tsv"
     cp "$INGRESS_KINDS" "$work/repo/scripts/drivers/lib/ingress_kinds.sh"
     cp "$HERE/drivers/lib/client_version.py" "$work/repo/scripts/drivers/lib/client_version.py"
-    cp "$CELL_EVIDENCE" "$work/repo/scripts/drivers/lib/cell_evidence.py"
+    cp "$CELL_EVIDENCE" "$REFUSED_REPLIES" "$KEPT_TRACE" "$work/repo/scripts/drivers/lib/"
     cp "$LANE_CONFIG" "$work/repo/scripts/drivers/config/anthropic-api.toml"
     cp "$HERE/drivers/config/anthropic-api.front-proxy.toml" \
         "$work/repo/scripts/drivers/config/anthropic-api.front-proxy.toml"
@@ -1534,7 +1536,13 @@ if grep -n 'usage\.db' "$RUNNER"; then
 else
     echo "PASS: the runner names no usage database"
 fi
-if grep -n 'setsid' <(code_lines "$RUNNER"); then
+# The driven client and the rig are the two children the runner does start in
+# a session of their own; they are named here so that nothing else can.
+daemon_setsid_lines() {
+    code_lines "$1" | grep 'setsid' |
+        grep -vE '^ *(exec setsid env \$\{credential_unsets|setsid bash "\$RIG" )'
+}
+if daemon_setsid_lines "$RUNNER"; then
     echo "FAIL: the runner launches under setsid; the captured pid would be the wrapper"
     fails=$((fails + 1))
 else
@@ -1553,7 +1561,8 @@ fi
 control="$(mktemp)"
 printf 'pkill routectl\ncurl 127.0.0.1:9100\nsqlite3 usage.db\nsetsid routectl serve\n' >"$control"
 control_hits=0
-for pattern in 'pkill|killall' '9100' 'usage\.db' 'setsid'; do
+daemon_setsid_lines "$control" >/dev/null && control_hits=1
+for pattern in 'pkill|killall' '9100' 'usage\.db'; do
     if grep -qE "$pattern" "$control"; then
         control_hits=$((control_hits + 1))
     fi
@@ -1610,14 +1619,18 @@ rm -f "$lit_control" "$case_control"
 
 # --- Case 11: --help renders the header, sentinel included ------------
 help_out="$(bash "$RUNNER" --help 2>&1 || true)"
-if printf '%s' "$help_out" | grep -q 'ROUTECTL_FIXTURE_CONFIG_SHA' &&
-    ! printf '%s' "$help_out" | grep -q 'END USAGE'; then
+if grep -q 'ROUTECTL_FIXTURE_CONFIG_SHA' <<<"$help_out" &&
+    ! grep -q 'END USAGE' <<<"$help_out"; then
     echo "PASS: --help renders the driver contract without leaking the sentinel"
 else
     echo "FAIL: --help output is truncated or leaks the sentinel"
     printf '%s\n' "$help_out" | tail -5
     fails=$((fails + 1))
 fi
+
+work_help="$(awk '/^#   --work /{on=1; print; next} on && /^#   --/{exit} on' <<<"$help_out")"
+check "--help says the login file can stay under --work after a SIGKILL" "yes" \
+    "$(grep -q 'login file' <<<"$work_help" && grep -q 'SIGKILL' <<<"$work_help" && echo yes || echo no)"
 
 # --- Case 11b: the ROUTECTL_DRIVER_* namespace is fully classified -----
 # The namespace is public the moment a stranger can contribute a driver,
@@ -1666,6 +1679,7 @@ DRIVER_ENV_SOURCES=(
     "$HERE/drivers/pi-responses.sh"
     "$HERE/drivers/pi-chat.sh"
     "$HERE/drivers/lib/common.sh"
+    "$HERE/drivers/lib/mcp.sh"
     "$HERE/drivers/lib/hermes.sh"
     "$HERE/drivers/lib/pi.sh"
     "$HERE/drivers/lib/pi-continue-guard.sh"
@@ -1688,11 +1702,11 @@ check "every classified name is one the scripts read" "" \
 # credential the client holds locally is the documented on-ramp, and the
 # port window exists only so a self-test can boot without a daemon.
 check "the local-client credential is STABLE" "yes" \
-    "$(printf '%s\n' "$STABLE_NAMES" | grep -qx ROUTECTL_DRIVER_CLIENT_API_KEY && echo yes || echo no)"
+    "$(grep -qx ROUTECTL_DRIVER_CLIENT_API_KEY <<<"$STABLE_NAMES" && echo yes || echo no)"
 check "the port window is INTERNAL" "yes" \
-    "$(printf '%s\n' "$INTERNAL_NAMES" | grep -qx ROUTECTL_DRIVER_PORT_MIN && echo yes || echo no)"
+    "$(grep -qx ROUTECTL_DRIVER_PORT_MIN <<<"$INTERNAL_NAMES" && echo yes || echo no)"
 check "the port window is not also STABLE" "no" \
-    "$(printf '%s\n' "$STABLE_NAMES" | grep -qx ROUTECTL_DRIVER_PORT_MIN && echo yes || echo no)"
+    "$(grep -qx ROUTECTL_DRIVER_PORT_MIN <<<"$STABLE_NAMES" && echo yes || echo no)"
 
 # The split reaches a driver author through `--help`, not only by reading
 # the file: the header is the runner's own usage output. Asserted on a name
@@ -1700,9 +1714,9 @@ check "the port window is not also STABLE" "no" \
 # the header's own introduction and would pass on a header whose lists were
 # gone.
 check "--help renders a name from the STABLE list" "yes" \
-    "$(printf '%s' "$help_out" | grep -q 'ROUTECTL_DRIVER_CLIENT_BEARER' && echo yes || echo no)"
+    "$(grep -q 'ROUTECTL_DRIVER_CLIENT_BEARER' <<<"$help_out" && echo yes || echo no)"
 check "--help renders a name from the INTERNAL list" "yes" \
-    "$(printf '%s' "$help_out" | grep -q 'ROUTECTL_DRIVER_SESSION_ID' && echo yes || echo no)"
+    "$(grep -q 'ROUTECTL_DRIVER_SESSION_ID' <<<"$help_out" && echo yes || echo no)"
 
 # The fixture pins are the THIRD stable list, and the one most likely to
 # gain a member: every new pin is another mandatory export. Same derivation
@@ -2509,6 +2523,7 @@ check "a complete cell names nothing missing" "{}" "$(result_get "$res" missing 
 check "the fixture still lands beside the evidence" "yes" \
     "$([ -f "$(default_landing_root "$work")/anthropic-api/driver-selftest-17${PROBE_LEAF_SUFFIX}/meta.json" ] && echo yes || echo no)"
 check "no temp snapshot is left behind" "" "$(find "$ev" -name '.*.tmp' 2>/dev/null)"
+check "a run that ended by itself keeps no trace" "no" "$([ -e "$ev/stopped_trace.log" ] && echo yes || echo no)"
 rm -rf "$work"
 
 # 17b: a failing driver (exit 4) still lands both snapshots and the result.
@@ -2601,15 +2616,15 @@ rm -rf "$work"
 
 # 17g-3: the skip keys on the driver the runner launched, never on the name
 # the run record carries, which the client can rewrite. The case claims
-# `mcp-tools`, which the table lists for codex on every dialect, and the
-# canned Anthropic trace offers no MCP tool. Launching scripts/drivers/
-# codex.sh skips the rig (the control); a record claiming codex from a
-# launched driver the table does not list, or from a command that is no
-# committed driver, is checked and refused.
-for launched in scripts/drivers/codex.sh scripts/drivers/probe-driver.sh bin/probe-driver; do
+# `mcp-tools`, which the table lists for external-agent-cli on every
+# dialect, and the canned Anthropic trace offers no MCP tool. Launching
+# scripts/drivers/external-agent-cli.sh skips the rig (the control); a
+# record claiming that name from a launched driver the table does not list,
+# or from a command that is no committed driver, is checked and refused.
+for launched in scripts/drivers/external-agent-cli.sh scripts/drivers/probe-driver.sh bin/probe-driver; do
     work="$(make_work)"
     write_case "$work/repo/scripts/drivers/cases" driver-selftest-17g3 mcp-tools
-    cp "$work/bin/probe-driver" "$work/repo/scripts/drivers/codex.sh"
+    cp "$work/bin/probe-driver" "$work/repo/scripts/drivers/external-agent-cli.sh"
     cp "$work/bin/probe-driver" "$work/repo/scripts/drivers/probe-driver.sh"
     write_status_bodies "$work"
     port_ev="$(free_port)"
@@ -2618,21 +2633,21 @@ for launched in scripts/drivers/codex.sh scripts/drivers/probe-driver.sh bin/pro
         scripts/*) launched_path="$work/repo/$launched" ;;
         *) launched_path="$work/$launched" ;;
     esac
-    PROBE_CLIENT_NAME=codex RUNNER_DRIVER="$launched_path" \
+    PROBE_CLIENT_NAME=external-agent-cli RUNNER_DRIVER="$launched_path" \
     STUB_HEALTH_BODY="$work/status-health.json" STUB_USAGE_BODY="$work/status-usage.json" \
     ROUTECTL_DRIVER_PORT_MIN="$port_ev" ROUTECTL_DRIVER_PORT_MAX="$port_ev" \
         runner_run "$work" --lane anthropic-api --case driver-selftest-17g3 || rc=$?
     ev="$(evidence_dir_of "$work")"
-    if [ "$launched" = scripts/drivers/codex.sh ]; then
-        check "a launched codex driver skips the mcp-tools check" "0" "$rc"
-        check "the launched codex driver's skip names it" \
-            '"pattern-not-applicable:mcp-tools/anthropic/codex"' \
+    if [ "$launched" = scripts/drivers/external-agent-cli.sh ]; then
+        check "a launched external-agent-cli driver skips the mcp-tools check" "0" "$rc"
+        check "the launched external-agent-cli driver's skip names it" \
+            '"pattern-not-applicable:mcp-tools/anthropic/external-agent-cli"' \
             "$(result_get "$ev/client_result.json" rig_skipped 2>/dev/null)"
     else
-        check "a record claiming codex from $launched is still refused" "5" "$rc"
-        check "a record claiming codex from $launched records no skip" '""' \
+        check "a record claiming external-agent-cli from $launched is still refused" "5" "$rc"
+        check "a record claiming external-agent-cli from $launched records no skip" '""' \
             "$(result_get "$ev/client_result.json" rig_skipped 2>/dev/null)"
-        check "a record claiming codex from $launched records the rig's code" "1" \
+        check "a record claiming external-agent-cli from $launched records the rig's code" "1" \
             "$(result_get "$ev/client_result.json" rig_rc 2>/dev/null)"
     fi
     rm -rf "$work"
@@ -2871,6 +2886,79 @@ for sig_pair in INT:130 TERM:143 HUP:129; do
         "$([ -n "$stub_pid" ] && kill -0 "$stub_pid" 2>/dev/null && echo yes || echo no)"
     rm -rf "$work"
 done
+
+# 17q: a signal while the client hangs and ignores SIGTERM. Bash holds a trap
+# back until a foreground command ends, so the runner must not wait for the
+# client in the foreground, and must end it itself: the client, and a child it
+# put in a session of its own. The snapshots are taken after that, while the
+# daemon still answers, so the evidence reads as complete, use included. The
+# client never ends by itself, so only the runner's stop can end this case
+# before RUNNER_BOUND does (137).
+write_hung_driver() {
+    cat >"$1" <<'HUNG'
+#!/usr/bin/env bash
+trap '' TERM INT HUP
+setsid bash -c 'trap "" TERM INT HUP; echo $$ >"$1"; while :; do sleep 0.2; done' _ "$PROBE_OUT.child" &
+echo $$ >"$PROBE_OUT.client"
+while [ ! -s "$PROBE_OUT.child" ]; do sleep 0.05; done
+kill -s "$PROBE_SIGNAL_RUNNER" "$PPID"
+while :; do sleep 0.2; done
+HUNG
+    chmod +x "$1"
+}
+alive_pid() {
+    [ -s "$1" ] && kill -0 "$(cat "$1")" 2>/dev/null && echo yes || echo no
+}
+for sig_pair in INT:130 TERM:143 HUP:129; do
+    sig="${sig_pair%%:*}"
+    want="${sig_pair#*:}"
+    work="$(make_work)"
+    write_reader_bodies "$work"
+    write_hung_driver "$work/bin/hung-driver"
+    port_ev="$(free_port)"
+    rc=0
+    PROBE_SIGNAL_RUNNER="$sig" RUNNER_BOUND=60 RUNNER_DRIVER="$work/bin/hung-driver" \
+    STUB_HEALTH_BODY="$work/status-health.json" STUB_USAGE_BODY="$work/status-usage.json" \
+    ROUTECTL_DRIVER_PORT_MIN="$port_ev" ROUTECTL_DRIVER_PORT_MAX="$port_ev" \
+        runner_run "$work" --lane anthropic-api --case driver-selftest-17f || rc=$?
+    ev="$(evidence_dir_of "$work")"
+    check "SIG$sig with a hung client exits $want" "$want" "$rc"
+    check "SIG$sig with a hung client records exit $want" "$want" \
+        "$(result_get "$ev/client_result.json" exit 2>/dev/null)"
+    check "SIG$sig with a hung client leaves whole evidence and the cell's use" "complete tokens" \
+        "$(cell_use_of "$(default_landing_root "$work")")"
+    check "SIG$sig with a hung client keeps the trace" "yes" \
+        "$(grep -q 'request finished' "$ev/stopped_trace.log" 2>/dev/null && echo yes || echo no)"
+    check "the kept trace is owner-only" "600" "$(stat -c %a "$ev/stopped_trace.log" 2>/dev/null)"
+    check "the hung client was started (control)" "yes" \
+        "$([ -s "$work/probe.txt.client" ] && [ -s "$work/probe.txt.child" ] && echo yes || echo no)"
+    check "SIG$sig ends the hung client" "no" "$(alive_pid "$work/probe.txt.client")"
+    check "SIG$sig ends the child in its own session" "no" "$(alive_pid "$work/probe.txt.child")"
+    check "SIG$sig with a hung client leaves no daemon" "no" "$(alive_pid "$work/stub.pid")"
+    check "SIG$sig with a hung client leaves no workspace" "" "$(ls -A "$work/runs" 2>/dev/null)"
+    for pid_file in probe.txt.client probe.txt.child stub.pid; do
+        [ "$(alive_pid "$work/$pid_file")" = no ] || kill -9 "$(cat "$work/$pid_file")" 2>/dev/null
+    done
+    rm -rf "$work"
+done
+
+# 17r: the kept trace is dropped, with a line that says so, when it holds the
+# credential the run holds. The daemon's trace never should; here it does.
+work="$(make_work)"
+write_hung_driver "$work/bin/hung-driver"
+printf 'leaked %s here\n' "$SELFTEST_CELL_TOKEN" >>"$work/canned-trace.log"
+port_ev="$(free_port)"
+rc=0
+PROBE_SIGNAL_RUNNER=TERM RUNNER_BOUND=60 RUNNER_DRIVER="$work/bin/hung-driver" \
+ROUTECTL_DRIVER_PORT_MIN="$port_ev" ROUTECTL_DRIVER_PORT_MAX="$port_ev" \
+    runner_run "$work" --lane anthropic-api --case driver-selftest-17f || rc=$?
+ev="$(evidence_dir_of "$work")"
+check "a stopped run whose trace holds its credential exits 143" "143" "$rc"
+check "its kept trace is one line that says why" "[trace dropped: it holds a credential of this run]" \
+    "$(cat "$ev/stopped_trace.log" 2>/dev/null)"
+check "the credential is nowhere in the evidence or the log" "0" \
+    "$(cat "$ev"/* "$work/runner.log" | grep -cF -- "$SELFTEST_CELL_TOKEN")"
+rm -rf "$work"
 
 # 17k: a second, DIFFERENT signal landing inside cleanup must not replace
 # the first one's status. Traps nest in bash, so a TERM handled while the
@@ -3168,7 +3256,7 @@ check "error excerpt: only the dirty row of a mixed batch is omitted" \
         python3 -c 'import json,sys; print("|".join(json.loads(l)["excerpt"] for l in sys.stdin))' 2>/dev/null)"
 # Fail closed: with no checker beside the writer, nothing can be verified.
 mkdir -p "$xwork/lone/scripts/drivers/lib"
-cp "$CELL_EVIDENCE" "$xwork/lone/scripts/drivers/lib/cell_evidence.py"
+cp "$CELL_EVIDENCE" "$REFUSED_REPLIES" "$xwork/lone/scripts/drivers/lib/"
 printf '%s\n' "2026-08-25T10:00:00.000000Z DEBUG $X_SPAN: $X_S upstream error body provider_kind=\"anthropic\" provider=p status=429 body=rate limited" \
     >"$xwork/trace.log"
 check "error excerpt: a body that cannot be checked is omitted" "$X_OMITTED" \
@@ -3326,7 +3414,7 @@ check "every lane config env:// ref is a held credential name" "" "$unmatched"
 # bodies behind. A stand-in checker records the directory it was handed and
 # its pid, then blocks so the writer can be SIGKILLed mid-check.
 mkdir -p "$xwork/scratchcase/scripts/drivers/lib" "$xwork/scratchcase/run" "$xwork/tmp"
-cp "$CELL_EVIDENCE" "$xwork/scratchcase/scripts/drivers/lib/cell_evidence.py"
+cp "$CELL_EVIDENCE" "$REFUSED_REPLIES" "$xwork/scratchcase/scripts/drivers/lib/"
 cat >"$xwork/scratchcase/scripts/scrub-fixture.sh" <<'CHECKER'
 printf '%s %s\n' "$$" "$2" >>"$SCRUB_SEEN"
 exec sleep 30
@@ -3358,7 +3446,7 @@ check "a writer killed mid-check leaves nothing in the temp root" "" "$(ls -A "$
 # write client_result.json, and still take the checker's verdict path to
 # the end (its streams drained) rather than abandon it at the failed kill.
 mkdir -p "$xwork/racecase/scripts/drivers/lib" "$xwork/racecase/run" "$xwork/racecase/out"
-cp "$CELL_EVIDENCE" "$xwork/racecase/scripts/drivers/lib/cell_evidence.py"
+cp "$CELL_EVIDENCE" "$REFUSED_REPLIES" "$xwork/racecase/scripts/drivers/lib/"
 printf 'exit 0\n' >"$xwork/racecase/scripts/scrub-fixture.sh"
 printf '%s\n' "2026-08-25T10:00:00.000000Z DEBUG $X_SPAN: $X_S upstream error body provider_kind=\"anthropic\" provider=p status=429 body=rate limited" \
     >"$xwork/racecase/run/trace.log"
@@ -3397,7 +3485,7 @@ check "a checker gone before its group kill fails closed" "$X_OMITTED" \
 # process's blocked-signal mask (bash's own mask is not a fair reading: it
 # blocks signals transiently around the commands it runs).
 mkdir -p "$xwork/sigcase/scripts/drivers/lib" "$xwork/sigcase/run" "$xwork/sigcase/out"
-cp "$CELL_EVIDENCE" "$xwork/sigcase/scripts/drivers/lib/cell_evidence.py"
+cp "$CELL_EVIDENCE" "$REFUSED_REPLIES" "$xwork/sigcase/scripts/drivers/lib/"
 cat >"$xwork/sigcase/scripts/scrub-fixture.sh" <<'CHECKER'
 exec sleep 30
 CHECKER
@@ -3455,7 +3543,7 @@ fi
 # pid is free for reuse then, so the handler must not kill by it. The seam
 # records group kills instead of sending them.
 mkdir -p "$xwork/reapcase/scripts/drivers/lib" "$xwork/reapcase/run" "$xwork/reapcase/out"
-cp "$CELL_EVIDENCE" "$xwork/reapcase/scripts/drivers/lib/cell_evidence.py"
+cp "$CELL_EVIDENCE" "$REFUSED_REPLIES" "$xwork/reapcase/scripts/drivers/lib/"
 printf 'exit 0\n' >"$xwork/reapcase/scripts/scrub-fixture.sh"
 printf '%s\n' "2026-08-25T10:00:00.000000Z DEBUG $X_SPAN: $X_S upstream error body provider_kind=\"anthropic\" provider=p status=429 body=rate limited" \
     >"$xwork/reapcase/run/trace.log"
@@ -3516,7 +3604,7 @@ if [ -f "$LOG_SAFE_SRC" ] && [ -f "$FIDELITY_SRC" ]; then
     check "the fidelity target names the emitting module" "yes" \
         "$(grep -qF 'FIDELITY_TARGET = "routectl_cli::handlers::status::field_verdict_log"' "$CELL_EVIDENCE" && echo yes || echo no)"
     check "the ingress body trace records its dialect as the first field" "yes" \
-        "$(grep -A3 'tracing::trace!(' "$LOG_SAFE_SRC" | grep -B1 -A1 '^        ingress,$' | grep -qF 'body = %truncated' && echo yes || echo no)"
+        "$(grep -A3 'tracing::trace!(' "$LOG_SAFE_SRC" | grep -B1 -A1 '^        ingress,$' | grep -F 'body = %truncated' >/dev/null && echo yes || echo no)"
 else
     echo "PASS: no crates tree in this checkout; the extractor weld is not asserted"
 fi
@@ -3543,11 +3631,11 @@ if [ -f "$FINISHED_SRC" ] && [ -f "$RECORD_SRC" ]; then
         "$([ -n "$message" ] && grep -qF "pub const REQUEST_FINISHED: &str = $message;" "$FINISHED_SRC" && echo yes || echo no)"
     check "the line's first two fields are request_id then operation" "yes" \
         "$(grep -A2 'tracing::info!(' "$FINISHED_SRC" | sed -n 2,3p | tr -d ' ' | tr '\n' '|' |
-            grep -qxF 'request_id=?quoted(Some(&record.request_id)),|operation=%record.operation.as_str(),|' && echo yes || echo no)"
+            grep -xF 'request_id=?quoted(Some(&record.request_id)),|operation=%record.operation.as_str(),|' >/dev/null && echo yes || echo no)"
     check "the extractor's uncounted operation is the CountTokens token" "yes" \
         "$([ -n "$uncounted" ] && grep -qF "Self::CountTokens => $uncounted," "$RECORD_SRC" && echo yes || echo no)"
     check "the usage totals leave out that operation and no other" "yes" \
-        "$(grep -A2 'macro_rules! count_tokens_operation' "$USAGE_QUERY_SRC" | grep -qxF "        $uncounted" && echo yes || echo no)"
+        "$(grep -A2 'macro_rules! count_tokens_operation' "$USAGE_QUERY_SRC" | grep -xF "        $uncounted" >/dev/null && echo yes || echo no)"
 else
     echo "PASS: no crates tree in this checkout; the request-row weld is not asserted"
 fi
@@ -3607,13 +3695,13 @@ if [ -s "$work/daemon.env" ] && [ -s "$work/driver.env" ]; then
     driver_names="$(env_names "$work/driver.env")"
     for name in "${STRIPPED_NAMES[@]}"; do
         check "the daemon env still holds $name" "yes" \
-            "$(printf '%s\n' "$daemon_names" | grep -qxF -- "$name" && echo yes || echo no)"
+            "$(grep -qxF -- "$name" <<<"$daemon_names" && echo yes || echo no)"
         check "the driven client env does not hold $name" "no" \
-            "$(printf '%s\n' "$driver_names" | grep -qxF -- "$name" && echo yes || echo no)"
+            "$(grep -qxF -- "$name" <<<"$driver_names" && echo yes || echo no)"
     done
     for name in "${KEPT_NAMES[@]}"; do
         check "the driven client env keeps $name" "yes" \
-            "$(printf '%s\n' "$driver_names" | grep -qxF -- "$name" && echo yes || echo no)"
+            "$(grep -qxF -- "$name" <<<"$driver_names" && echo yes || echo no)"
     done
     # Counted over VALUES, not names: a stripped value copied under some
     # other name would survive every per-name row above.
@@ -3645,9 +3733,9 @@ env AWS_DEFAULT_PROFILE=selftest-planted AWS_REGION=selftest-planted \
 check "a run given --aws-config exits 0" "0" "$rc"
 if [ -s "$work/daemon.env" ] && [ -s "$work/driver.env" ]; then
     check "the daemon env holds AWS_CONFIG_FILE at the given path" "yes" \
-        "$(tr '\0' '\n' <"$work/daemon.env" | grep -qxF "AWS_CONFIG_FILE=$AWS_CELL_CONFIG" && echo yes || echo no)"
+        "$(tr '\0' '\n' <"$work/daemon.env" | grep -xF "AWS_CONFIG_FILE=$AWS_CELL_CONFIG" >/dev/null && echo yes || echo no)"
     check "the daemon env points AWS_SHARED_CREDENTIALS_FILE at /dev/null" "yes" \
-        "$(tr '\0' '\n' <"$work/daemon.env" | grep -qxF "AWS_SHARED_CREDENTIALS_FILE=/dev/null" && echo yes || echo no)"
+        "$(tr '\0' '\n' <"$work/daemon.env" | grep -xF "AWS_SHARED_CREDENTIALS_FILE=/dev/null" >/dev/null && echo yes || echo no)"
     check "the driven client env holds no AWS_* name" "0" \
         "$(tr '\0' '\n' <"$work/driver.env" | grep -c '^AWS_' || true)"
     check "the driven client env does not hold the daemon's AWS config path" "0" \
@@ -3682,7 +3770,7 @@ for lane_case in "anthropic-api base-url" "anthropic-api.front-proxy front-proxy
         _ "$work" "$wc_lane" "$wc_mode" || rc=$?
     check "$wc_lane: a run exits 0" "0" "$rc"
     check "$wc_lane: the daemon env holds ROUTECTL_WIRE_CHECK_SAMPLE_ONE_IN=1 over the caller's 100" "yes" \
-        "$(tr '\0' '\n' <"$work/daemon.env" 2>/dev/null | grep -qxF 'ROUTECTL_WIRE_CHECK_SAMPLE_ONE_IN=1' && echo yes || echo no)"
+        "$(tr '\0' '\n' <"$work/daemon.env" 2>/dev/null | grep -xF 'ROUTECTL_WIRE_CHECK_SAMPLE_ONE_IN=1' >/dev/null && echo yes || echo no)"
     check "$wc_lane: the daemon env carries no other ROUTECTL_WIRE_CHECK_SAMPLE_ONE_IN" "1" \
         "$(tr '\0' '\n' <"$work/daemon.env" 2>/dev/null | grep -c '^ROUTECTL_WIRE_CHECK_SAMPLE_ONE_IN=' || true)"
     check "$wc_lane: the driven client env does not hold the daemon's rate" "0" \
@@ -3758,6 +3846,8 @@ for lane_mode in "anthropic-api base-url" "anthropic-api.front-proxy front-proxy
         "$([ -n "$kept" ] && [ -e "$kept/daemon-xdg/routectl/credentials.json" ] && echo yes || echo no)"
     check "$lane: the kept workspace still holds the copied config (control)" "yes" \
         "$([ -n "$kept" ] && [ -f "$kept/daemon-xdg/routectl/config.toml" ] && echo yes || echo no)"
+    check "$lane: no file of the kept workspace holds the token" "" \
+        "$([ -n "$kept" ] && grep -rlF -- "$SELFTEST_CELL_TOKEN" "$kept")"
     check "$lane: the token value appears nowhere in the runner's output" "0" \
         "$(grep -cF -- "$SELFTEST_CELL_TOKEN" "$work/runner.log" || true)"
     # The login file lives in the daemon's config root only: the driven
@@ -3830,6 +3920,119 @@ env -u ROUTECTL_DRIVER_ANTHROPIC_EXPIRES_AT STUB_LOGIN_REPORT="$work/login.txt" 
 check "a static-credential lane runs without an expiry" "0" "$rc"
 check "a static-credential lane boots with no login file" "no" "$(login_get "$work" present)"
 rm -rf "$work"
+
+# --- Case 22: cleanup finishes whatever fails in it ----------------------
+# The usage wait and both evidence writers fail, so cleanup has messages to
+# write before and after it stops the daemon, and its stderr takes none of
+# them: a full device, a closed descriptor, a pipe nobody reads.
+# The daemon is still stopped, the login file still goes and the exit code is
+# still the run's, after a signal, a clean run and a failed driver. stderr is
+# replaced at the start of cleanup in this case's own copy of the runner,
+# located by content, so that nothing before cleanup is changed by it.
+break_cleanup_stderr() {
+    python3 -I - "$1" "$2" <<'BREAK'
+import sys
+path, redirect = sys.argv[1:]
+text = open(path).read()
+anchor = "cleanup() {\n  local rc=$?\n"
+if text.count(anchor) != 1:
+    sys.exit("cleanup anchor not found exactly once")
+open(path, "w").write(text.replace(anchor, anchor + "  exec " + redirect + "\n  sleep 0.2\n"))
+BREAK
+}
+for stderr_case in "full:2>/dev/full" "closed:2>&-" "broken pipe:2> >(exit 0)"; do
+    for end in signal:143 clean:0 failed-driver:4; do
+        label="cleanup with stderr ${stderr_case%%:*}, ${end%%:*}"
+        work="$(make_work)"
+        rc=0
+        break_cleanup_stderr "$work/repo/scripts/capture_driver.sh" "${stderr_case#*:}" || rc=$?
+        check "$label: the anchor was found" "0" "$rc"
+        printf 'import sys\nsys.exit(sys.argv[1] in ("settle", "finalize"))\n' >"$work/repo/scripts/drivers/lib/cell_evidence.py"
+        printf 'import sys\nsys.exit(1)\n' >"$work/repo/scripts/drivers/lib/kept_trace.py"
+        case "$end" in
+            signal:*) stop_with=TERM probe_exit="" ;;
+            clean:*) stop_with="" probe_exit="" ;;
+            *) stop_with="" probe_exit=3 ;;
+        esac
+        port_c="$(free_port)"
+        rc=0
+        PROBE_SIGNAL_RUNNER="$stop_with" PROBE_EXIT="$probe_exit" STUB_LOGIN_REPORT="$work/login.txt" RUNNER_BOUND=60 \
+        ROUTECTL_DRIVER_PORT_MIN="$port_c" ROUTECTL_DRIVER_PORT_MAX="$port_c" \
+            runner_run "$work" --lane anthropic-api --case driver-selftest-18 || rc=$?
+        check "$label: the exit code is the run's" "${end#*:}" "$rc"
+        check "$label: the login file existed (control)" "yes" "$(login_get "$work" present)"
+        check "$label: the workspace and its login file are gone" "" "$(ls -A "$work/runs")"
+        check "$label: no daemon is left" "no" "$(alive_pid "$work/stub.pid")"
+        [ "$(alive_pid "$work/stub.pid")" = no ] || kill -9 "$(cat "$work/stub.pid")" 2>/dev/null
+        rm -rf "$work"
+    done
+done
+
+# --- Case 23: a run stopped while it lists its environment leaves no copy -
+# The listing holds the provider credentials. The `env` first on PATH writes
+# it, stops the runner and stays, so the runner ends with the listing on disk;
+# the workspace it is in goes with the run, and the temp dir holds nothing. A
+# workspace kept by --keep holds neither the listing nor the names read from it.
+for keep in "" --keep; do
+label="a run stopped while it lists its environment${keep:+, $keep}"
+work="$(make_work)"
+mkdir "$work/tmp" "$work/shim"
+cat >"$work/shim/env" <<'SHIM'
+#!/usr/bin/env bash
+[ "$1" = -0 ] || exec /usr/bin/env "$@"
+/usr/bin/env -0
+readlink /proc/self/fd/1 >"$LISTING_PATH_FILE"
+grep -czF "$ROUTECTL_DRIVER_ANTHROPIC_API_KEY" "$(readlink /proc/$$/fd/1)" >"$LISTING_PATH_FILE.held"
+kill -s TERM "$(ps -o ppid= -p "$PPID" | tr -d ' ')"
+sleep 2
+SHIM
+chmod +x "$work/shim/env"
+port_c="$(free_port)"
+rc=0
+PATH="$work/shim:$PATH" TMPDIR="$work/tmp" LISTING_PATH_FILE="$work/listing" RUNNER_BOUND=60 \
+ROUTECTL_DRIVER_PORT_MIN="$port_c" ROUTECTL_DRIVER_PORT_MAX="$port_c" \
+    runner_run "$work" --lane anthropic-api --case driver-selftest-18 $keep || rc=$?
+check "$label: exits 143" "143" "$rc"
+check "$label: the listing was on disk and held the token (control)" "1" "$(cat "$work/listing.held" 2>/dev/null)"
+check "$label: the temp dir holds nothing afterwards" "" "$(ls -A "$work/tmp")"
+if [ -z "$keep" ]; then
+    check "$label: the workspace is gone, the listing with it" "" "$(ls -A "$work/runs")"
+else
+    check "$label: the workspace is kept (control)" "1" "$(find "$work/runs" -name client-home | wc -l)"
+    check "$label: the listing and the names file are gone" "" "$(find "$work/runs" -name 'env-*')"
+    check "$label: no kept file holds the token" "" "$(grep -rlF -- "$SELFTEST_CELL_TOKEN" "$work/runs")"
+fi
+rm -rf "$work"
+done
+
+# --- Case 24: a login file that cannot be removed fails a clean run -------
+# The driver takes the write permission off the login file's directory. A run
+# that would exit 0 exits 1; a failed or stopped run keeps its own code.
+for end in clean:1 failed-driver:4 signal:143; do
+    label="a login file that stays, ${end%%:*}"
+    work="$(make_work)"
+    cat >"$work/bin/locking-driver" <<'LOCK'
+#!/usr/bin/env bash
+chmod 500 "$ROUTECTL_DRIVER_RUN/daemon-xdg/routectl"
+exec "$(dirname "$0")/probe-driver"
+LOCK
+    chmod +x "$work/bin/locking-driver"
+    case "$end" in
+        signal:*) stop_with=TERM probe_exit="" ;;
+        clean:*) stop_with="" probe_exit="" ;;
+        *) stop_with="" probe_exit=3 ;;
+    esac
+    port_c="$(free_port)"
+    rc=0
+    PROBE_SIGNAL_RUNNER="$stop_with" PROBE_EXIT="$probe_exit" RUNNER_DRIVER="$work/bin/locking-driver" RUNNER_BOUND=60 \
+    ROUTECTL_DRIVER_PORT_MIN="$port_c" ROUTECTL_DRIVER_PORT_MAX="$port_c" \
+        runner_run "$work" --lane anthropic-api --case driver-selftest-18 || rc=$?
+    check "$label: the file could not be removed (control)" "1" \
+        "$(find "$work/runs" -name credentials.json | wc -l)"
+    check "$label: exits ${end#*:}" "${end#*:}" "$rc"
+    chmod -R u+w "$work/runs"
+    rm -rf "$work"
+done
 
 if [ "$fails" -gt 0 ]; then
     echo "capture_driver self-test: $fails failure(s)"

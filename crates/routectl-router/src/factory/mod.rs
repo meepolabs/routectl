@@ -5,6 +5,8 @@ mod build;
 mod inert_provider;
 #[cfg(feature = "openai-responses")]
 mod installation_id;
+#[cfg(feature = "openai-responses")]
+mod login_identity;
 mod plan;
 mod validate;
 #[cfg(feature = "bedrock")]
@@ -12,6 +14,7 @@ mod validate_region;
 mod validate_state_keys;
 mod warnings;
 
+pub use beta_floor_warnings::egress_ships_withheld_flag;
 #[cfg(test)]
 pub use build::apply_model_knobs;
 pub use build::ipv4_compatible_embedded;
@@ -32,5 +35,5 @@ pub use validate::{
 pub use validate_region::validate_aws_regions;
 pub use warnings::{
     auth_reserved_header_warnings, cloudcode_host_warnings, cloudcode_model_warnings,
-    codex_identity_warnings,
+    codex_identity_warnings, payload_extras_warnings,
 };

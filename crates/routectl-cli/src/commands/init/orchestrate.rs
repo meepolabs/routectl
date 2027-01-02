@@ -23,6 +23,7 @@ use super::scaffold::{self, ScaffoldError};
 use super::write::commit_models_aliases;
 use super::{CredentialCapture, InitArgs, InitIo, Offer, OfferSource, detect, next_steps};
 use crate::commands::edit_pipeline::preflight;
+use crate::commands::parse_error_redaction::redact_parse_error;
 use crate::commands::provider_add::{self, AddIo};
 use crate::commands::provider_env::env_var_for_kind;
 use crate::commands::rerun::{RerunCommand, chosen_config_path, instruction};
@@ -393,8 +394,12 @@ fn scaffold_path(config_path: &Path) -> Result<()> {
 
     let text = read_config_text(config_path)?;
     preflight(&text)?;
-    let cfg = parse_config(&text)
-        .map_err(|e| Error::Config(format!("scaffolded config does not parse: {e}")))?;
+    let cfg = parse_config(&text).map_err(|e| {
+        Error::Config(format!(
+            "scaffolded config does not parse: {}",
+            redact_parse_error(&e)
+        ))
+    })?;
     let default_alias = cfg
         .aliases
         .get("default")
@@ -420,8 +425,9 @@ pub(super) fn load_existing(config_path: &Path) -> Result<Option<Config>> {
             preflight(&text)?;
             let config = parse_config(&text).map_err(|e| {
                 Error::Config(format!(
-                    "current config `{}` does not parse; fix it before running init: {e}",
-                    config_path.display()
+                    "current config `{}` does not parse; fix it before running init: {}",
+                    config_path.display(),
+                    redact_parse_error(&e)
                 ))
             })?;
             Ok(Some(config))
@@ -475,9 +481,9 @@ fn recovery_error(err: Error, rerun: &str) -> Error {
 /// id). Purely illustrative; any real id the provider serves is accepted.
 fn example_hint_for_kind(kind: &str) -> &'static str {
     match kind {
-        routectl_core::provider_kind::config::ANTHROPIC_API => "claude-sonnet-4-5",
-        routectl_core::provider_kind::config::OPENAI_COMPAT => "gpt-4o",
-        routectl_core::provider_kind::config::OPENAI_RESPONSES => "gpt-5",
+        routectl_core::provider_kind::config::ANTHROPIC_API => "claude-sonnet-5-6",
+        routectl_core::provider_kind::config::OPENAI_COMPAT => "gpt-6.2-sol",
+        routectl_core::provider_kind::config::OPENAI_RESPONSES => "gpt-6.2-sol",
         routectl_core::provider_kind::config::GEMINI => "gemini-2.5-pro",
         _ => "the provider's upstream model id",
     }

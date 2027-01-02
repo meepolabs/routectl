@@ -165,18 +165,20 @@ fn upstream_debug_unparseable_json_body_renders_marker() {
     assert!(!rendered.contains("SENTINEL-KEY"), "{rendered}");
 }
 
-/// With prompt redaction on, prompt text an error echoes is redacted in
-/// the excerpt too; with it off the text stays readable.
+/// With prompt redaction on, the message of an error and the text it echoes
+/// show as their length in the excerpt; with it off both stay readable.
 #[test]
 fn upstream_debug_excerpt_honors_prompt_redaction_flag() {
     let body = r#"{"error":{"message":"bad turn"},"echo":{"content":"SENTINEL-PROMPT"}}"#;
 
-    let on = super::body_debug_excerpt_with_flag(body, true);
-    let off = super::body_debug_excerpt_with_flag(body, false);
+    let on = super::body_debug_excerpt_with_flag(body, 0, true);
+    let off = super::body_debug_excerpt_with_flag(body, 0, false);
 
     assert!(!on.contains("SENTINEL-PROMPT"), "{on}");
-    assert!(on.contains("bad turn"), "{on}");
+    assert!(!on.contains("bad turn"), "{on}");
+    assert!(on.contains("<redacted len=8>"), "{on}");
     assert!(off.contains("SENTINEL-PROMPT"), "{off}");
+    assert!(off.contains("bad turn"), "{off}");
 }
 
 /// A BOM-prefixed JSON body is still parsed and redacted.
@@ -323,6 +325,29 @@ fn upstream_debug_and_display_never_render_the_parse() {
         assert!(!rendered.contains("ParsedErrorBody"), "{rendered}");
         assert!(!rendered.contains("UpstreamExtras"), "{rendered}");
     }
+}
+
+#[test]
+fn client_detail_survives_every_later_attachment_and_never_renders() {
+    let sentinel = "SENTINEL_CLIENT_DETAIL";
+    let plain = Error::upstream("prov", 400, "refused")
+        .with_upstream_request_id(Some("req-9".to_string()))
+        .with_upstream_reason(Some(UpstreamReason::CredentialExpired))
+        .with_scope_row(Some(ScopeRow::AnthropicBareRateLimit));
+
+    let err = Error::upstream("prov", 400, "refused")
+        .with_client_detail(Some(sentinel.to_string()))
+        .with_upstream_request_id(Some("req-9".to_string()))
+        .with_upstream_reason(Some(UpstreamReason::CredentialExpired))
+        .with_scope_row(Some(ScopeRow::AnthropicBareRateLimit));
+
+    assert_eq!(err.client_detail(), Some(sentinel));
+    assert_eq!(format!("{err:?}"), format!("{plain:?}"));
+    assert_eq!(err.to_string(), plain.to_string());
+    let Error::Upstream { extras, .. } = &err else {
+        panic!("expected Error::Upstream");
+    };
+    assert!(!format!("{extras:?}").contains(sentinel));
 }
 
 /// Non-`Upstream` variants keep the derived Debug shape (tuple form).
@@ -569,8 +594,9 @@ fn upstream_authored_text_renders_scrubbed_in_every_error_rendering() {
     let json_body = serde_json::json!({"error": {"message": text}}).to_string();
     let upstream_text = Error::upstream("prov", 400, text.as_str());
     let upstream_json = Error::upstream("prov", 400, json_body.as_str());
-    let streaming = Error::Streaming(text.clone());
+    let streaming = Error::streaming(text.clone());
     let auth = Error::Auth(text.clone());
+    let login = Error::StoredLogin(text.clone());
     let normalize = Error::normalize_response("prov", text.as_str());
 
     let rows = [
@@ -582,6 +608,8 @@ fn upstream_authored_text_renders_scrubbed_in_every_error_rendering() {
         ("streaming debug", format!("{streaming:?}")),
         ("auth display", auth.to_string()),
         ("auth debug", format!("{auth:?}")),
+        ("stored login display", login.to_string()),
+        ("stored login debug", format!("{login:?}")),
         ("normalize response display", normalize.to_string()),
         ("normalize response debug", format!("{normalize:?}")),
         (
@@ -625,7 +653,7 @@ fn scrubbed_renderings_leave_the_carried_text_raw() {
     let text = planted_upstream_text();
     let json_body = serde_json::json!({"error": {"message": text}}).to_string();
     let upstream = Error::upstream("prov", 400, json_body.as_str());
-    let streaming = Error::Streaming(text.clone());
+    let streaming = Error::streaming(text.clone());
 
     let _ = (upstream.to_string(), format!("{upstream:?}"));
     let _ = (streaming.to_string(), format!("{streaming:?}"));
@@ -641,5 +669,137 @@ fn scrubbed_renderings_leave_the_carried_text_raw() {
     let Error::Streaming(carried) = &streaming else {
         panic!("expected Streaming");
     };
-    assert_eq!(carried, &text);
+    assert_eq!(**carried, *text);
+}
+
+#[test]
+fn an_attempt_deadline_is_a_status_zero_upstream_error_that_keeps_its_marker() {
+    // Arrange
+    let text = "request timed out after 5ms";
+
+    // Act
+    let marked = Error::attempt_deadline("p", text)
+        .with_upstream_request_id(Some("req-1".into()))
+        .with_upstream_reason(None)
+        .with_scope_row(None);
+    let plain = Error::upstream("p", 0, text);
+
+    // Assert
+    assert_eq!(marked.to_string(), plain.to_string());
+    assert!(matches!(
+        &marked,
+        Error::Upstream { status: 0, body, upstream_type: None, upstream_code: None, .. }
+            if body == text
+    ));
+    assert!(marked.is_attempt_deadline());
+    assert!(!plain.is_attempt_deadline());
+    assert_eq!(marked.unreachable_detail(), None);
+    assert_eq!(plain.unreachable_detail(), None);
+    assert!(!Error::Streaming("x".into()).is_attempt_deadline());
+}
+
+#[test]
+fn an_unreachable_error_reads_as_a_plain_status_zero_error_and_gives_its_text() {
+    let text = "could not reach https://h.example/v1 (provider: p): timed out";
+    let marked = Error::unreachable("p", text).with_upstream_request_id(None);
+    let plain = Error::upstream("p", 0, text);
+
+    assert_eq!(marked.unreachable_detail(), Some(text));
+    assert_eq!(marked.to_string(), plain.to_string());
+    assert_eq!(format!("{marked:?}"), format!("{plain:?}"));
+    assert!(!marked.is_attempt_deadline());
+    assert_eq!(
+        crate::failure_class::classify(&marked, None).class,
+        crate::failure_class::classify(&plain, None).class
+    );
+}
+
+/// Correlation id shapes that read like a label.
+const LABEL_REQUEST_IDS: [(&str, &str); 7] = [
+    ("anthropic", "req_011CeZKQTyENTHx6HyZ3imrA"),
+    ("cloudflare ray", "a33578a12ef0ebcf-SEA"),
+    ("uuid", "01a053b0-a0a9-76b1-ad13-2d26d4fbca8e"),
+    ("prefixed hex", "req_9f8e7d6c5b4a39281706f5e4d3c2b1a0"),
+    ("aws trace", "1-67891233-abcdef012345678912345678"),
+    ("scrubbed fixture", "[REDACTED]"),
+    ("empty", ""),
+];
+
+/// Header values that read like no id: words, an address, a body, or a
+/// single word past the longest label.
+fn wordy_request_ids() -> [(&'static str, String); 4] {
+    [
+        ("words", "zq the words of a prompt".into()),
+        ("address", "https://h.example/v1?q=zqword".into()),
+        ("json", r#"{"input":"zqword"}"#.into()),
+        ("too long", "a".repeat(129)),
+    ]
+}
+
+/// Asserts both Debug renderings that print the id, the error's and its
+/// tail's, show `shown`, and the id sent on stays `id`.
+fn assert_id_shown(name: &str, id: &str, shown: &str) {
+    let err = Error::upstream("prov", 400, "x").with_upstream_request_id(Some(id.into()));
+    assert_eq!(err.upstream_request_id(), Some(id), "{name}: carried id");
+    let Error::Upstream { extras, .. } = &err else {
+        panic!("expected Error::Upstream, got {err:?}");
+    };
+    for rendered in [format!("{err:?}"), format!("{extras:?}")] {
+        let field = format!("request_id: Some({shown:?})");
+        assert!(rendered.contains(&field), "{name}: {rendered}");
+    }
+}
+
+/// Ids that hold a credential with a known prefix, assembled at runtime, and
+/// what is shown of them in both settings.
+fn credential_request_ids() -> [(&'static str, String, &'static str); 2] {
+    let key = format!("sk-proj-{}", "a1".repeat(12));
+    [
+        ("credential alone", key.clone(), "[redacted]"),
+        (
+            "credential after a prefix",
+            format!("req:{key}"),
+            "req:[redacted]",
+        ),
+    ]
+}
+
+#[test]
+fn debug_shows_a_wordy_request_id_as_its_length_with_prompt_redaction_on() {
+    routectl_testkit::child_process::in_child(
+        module_path!(),
+        "debug_shows_a_wordy_request_id_as_its_length_with_prompt_redaction_on",
+        &[("ROUTECTL_LOG_REDACT_PROMPTS", "1".to_owned())],
+        |_| {
+            for (name, id) in LABEL_REQUEST_IDS {
+                assert_id_shown(name, id, id);
+            }
+            for (name, id) in wordy_request_ids() {
+                assert_id_shown(name, &id, &format!("<redacted len={}>", id.len()));
+            }
+            for (name, id, shown) in credential_request_ids() {
+                assert_id_shown(name, &id, shown);
+            }
+        },
+    );
+}
+
+#[test]
+fn debug_shows_every_request_id_as_sent_with_prompt_redaction_off() {
+    routectl_testkit::child_process::in_child(
+        module_path!(),
+        "debug_shows_every_request_id_as_sent_with_prompt_redaction_off",
+        &[],
+        |_| {
+            for (name, id) in LABEL_REQUEST_IDS {
+                assert_id_shown(name, id, id);
+            }
+            for (name, id) in wordy_request_ids() {
+                assert_id_shown(name, &id, &id);
+            }
+            for (name, id, shown) in credential_request_ids() {
+                assert_id_shown(name, &id, shown);
+            }
+        },
+    );
 }

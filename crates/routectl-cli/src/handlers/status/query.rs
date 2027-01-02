@@ -32,7 +32,7 @@
 //! result price against different rate tables. A `seat` grouping names each
 //! group's account from that same snapshot.
 
-use std::collections::BTreeMap;
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -48,10 +48,10 @@ use crate::local_time::LocalZone;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use routectl_router::AccountIdentities;
+use routectl_router::{AccountIdentities, AccountIdentity};
 use routectl_usage::{
-    CancelFlag, GroupDim, QueryMetrics, QueryResult, QuerySeries, QuerySpec, QueryTotals,
-    ReadLimit, UNATTRIBUTED, earliest_ts_start, open_readonly_fastfail, query,
+    CLIENT_PROVIDED, CancelFlag, GroupDim, QueryMetrics, QueryResult, QuerySeries, QuerySpec,
+    QueryTotals, ReadLimit, UNATTRIBUTED, earliest_ts_start, open_readonly_fastfail, query,
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError};
 
@@ -94,14 +94,44 @@ use super::{Panel, StatusState, now_utc_rfc3339, run_blocking_panel};
 /// they held a mean, and now they are true nearest-rank medians. Every metric
 /// set carries six percentiles, `ttft_p50_ms` / `ttft_p90_ms` / `ttft_p99_ms`
 /// over streamed successes and `latency_p50_ms` / `latency_p90_ms` /
-/// `latency_p99_ms` over every request. Added alongside: per metric set
+/// `latency_p99_ms`, then over every request. Added alongside: per metric set
 /// `missing_prices` (each model and dimension behind
 /// `missing_price_dimensions`, with the `config_key` that would price it, null
 /// where no key can) and `cache_write_unknown_tokens`, the `model` request
 /// filter, and the top-level `earliest_ms`. Added within 6: on every `alias`
 /// group `steps`, `off_chain` and `not_dispatched`, its requests split over
 /// the chain its label resolves to.
-pub const SCHEMA_VERSION: u32 = 6;
+///
+/// At 7 `fallback_served` counts only requests that succeeded at a later chain
+/// position; it used to count every request recorded there, whatever its
+/// outcome. The `seat` grouping labels a request with no recorded seat from the
+/// credential evidence recorded with it, no longer from the served config, and
+/// adds `(client-provided)` for the client's own credential.
+/// `cache_hit_pct` is decided per request: its base is the prompt of
+/// the requests that reported a cache read. It used to be decided per set of
+/// requests sharing a model, provider, upstream, alias, provider kind and seat,
+/// so one report brought in the prompt of every request in the set.
+/// `cost_usd` is the estimate at API prices for requests served with a
+/// configured credential, equal to that source's `estimated_cost_usd` below.
+/// It is not real spending and does not say who paid. Managed-login,
+/// client-provided and unknown-source amounts are never in it. It and
+/// `equivalent_cost_usd` follow the credential recorded with each request; both
+/// used to follow the served config. `cost_status` describes `cost_usd` alone.
+/// Added within 7: per metric set `credential_sources`, a map from credential source
+/// to its `requests` and `estimated_cost_usd`; and the `client` grouping.
+///
+/// At 8 `errors` and `errors_by_class` leave out the requests never sent to a
+/// provider, which every metric set counts in `not_sent_total`.
+///
+/// At 9 the `steps`, `off_chain` and `not_dispatched` of an `alias` group leave
+/// those requests out too, so with the group's `not_sent_total` they sum to its
+/// `requests`.
+///
+/// At 10 `latency_avg_ms`, `latency_max_ms` and the three latency percentiles
+/// leave those requests out too: they are read over every request sent to a
+/// provider, failures included, and are null when a set has none. Added within
+/// 10: on every seat group `display_name`.
+pub const SCHEMA_VERSION: u32 = 10;
 
 /// The one method this route answers. Not expressible as an axum
 /// `MethodFilter`, hence the manual guard.
@@ -323,7 +353,7 @@ struct GroupRow {
 #[derive(Debug, Clone, Serialize)]
 struct SeatIdentity {
     /// The ledger's seat value, the key `/status/accounts` lists the account
-    /// under; null for the `(unattributed)` group.
+    /// under; null for the `(client-provided)` and `(unattributed)` groups.
     account: Option<String>,
     /// The `[providers]` entry the account is reported under; null for an
     /// account the served config no longer names.
@@ -331,6 +361,11 @@ struct SeatIdentity {
     /// The `<label>` of its `oauth://<provider>#<label>` login; null for an
     /// unlabeled login and an account the served config no longer names.
     login_label: Option<String>,
+    /// The account as every surface names it
+    /// ([`routectl_router::AccountIdentity::display_name`]); null where the
+    /// group reads as its label: an account the served config no longer names,
+    /// a group without an account, and a name [`drop_shared_names`] took away.
+    display_name: Option<String>,
 }
 
 /// `read` as the wire payload, each group of a `seat` grouping named from
@@ -346,19 +381,21 @@ fn name_groups(
         result,
         earliest_ms,
     } = read;
-    let groups = result
+    let mut groups: Vec<GroupRow> = result
         .groups
         .into_iter()
         .map(|group| GroupRow {
             seat: (group_by == GroupDim::Seat).then(|| seat_identity(&group.label, identities)),
             alias: (group_by == GroupDim::Alias).then(|| {
                 let by_model = group.requests_by_model.unwrap_or_default();
-                alias_shares(&group.label, group.metrics.requests, &by_model, pricer)
+                let sent = group.metrics.requests - group.metrics.not_sent_total;
+                alias_shares(&group.label, sent, &by_model, pricer)
             }),
             label: group.label,
             metrics: group.metrics,
         })
         .collect();
+    drop_shared_names(&mut groups);
     QueryPayload {
         groups,
         totals: result.totals,
@@ -391,11 +428,12 @@ fn name_panel_groups(
 }
 
 fn seat_identity(label: &str, identities: &AccountIdentities) -> SeatIdentity {
-    if label == UNATTRIBUTED {
+    if [CLIENT_PROVIDED, UNATTRIBUTED].contains(&label) {
         return SeatIdentity {
             account: None,
             provider_entry: None,
             login_label: None,
+            display_name: None,
         };
     }
     let identity = identities.get(label);
@@ -403,6 +441,40 @@ fn seat_identity(label: &str, identities: &AccountIdentities) -> SeatIdentity {
         account: Some(label.to_owned()),
         provider_entry: identity.map(|id| id.provider_entry.clone()),
         login_label: identity.and_then(|id| id.login_label.clone()),
+        display_name: identity.map(AccountIdentity::display_name),
+    }
+}
+
+/// Take the name from every seat group that would read like a group shown by
+/// its label, until no two groups read the same.
+///
+/// A group that loses its name is shown by its label from then on, which can
+/// be another group's name, so one round is not enough. Each round but the last
+/// takes at least one name, so it ends. At the end no two groups read the same:
+/// names differ, labels differ, and no name left equals a label shown.
+fn drop_shared_names(groups: &mut [GroupRow]) {
+    loop {
+        let shown_labels: HashSet<String> = groups
+            .iter()
+            .filter(|group| {
+                let seat = group.seat.as_ref();
+                seat.is_some_and(|seat| seat.display_name.is_none())
+            })
+            .map(|group| group.label.clone())
+            .collect();
+        let mut has_dropped = false;
+        for seat in groups.iter_mut().filter_map(|group| group.seat.as_mut()) {
+            if seat
+                .display_name
+                .take_if(|name| shown_labels.contains(name))
+                .is_some()
+            {
+                has_dropped = true;
+            }
+        }
+        if !has_dropped {
+            return;
+        }
     }
 }
 
@@ -442,7 +514,6 @@ impl ParsedQuery {
             provider_filter: self.provider_filter,
             model_filter: self.model_filter,
             bucket: None,
-            entry_accounts: BTreeMap::new(),
         };
         (spec, self.bucket)
     }
@@ -620,9 +691,6 @@ fn stall_until_stopped(limit: &ReadLimit) {
 /// on a blocking worker (SQLite is synchronous); the connection is opened and
 /// dropped within this call.
 ///
-/// The seat grouping's entry accounts are taken from `pricer`, so a row's
-/// label and its price read one config snapshot.
-///
 /// A limit that has already stopped the read (its request was dropped while
 /// this waited for a worker, or the budget ran out in the queue) answers
 /// `query_timeout` before the ledger is opened.
@@ -653,7 +721,6 @@ pub(super) fn read_panel(
     if read_stopped(limit) {
         return Panel::unavailable(SCHEMA_VERSION, codes::QUERY_TIMEOUT);
     }
-    spec.entry_accounts = pricer.entry_accounts();
     let mut db = match open_readonly_fastfail(db_path) {
         Ok(db) => db,
         Err(err) => return Panel::unavailable(SCHEMA_VERSION, open_error_code(&err)),
@@ -758,3 +825,7 @@ mod tests;
 #[cfg(test)]
 #[path = "query_cli_parity_tests.rs"]
 mod cli_parity_tests;
+
+#[cfg(test)]
+#[path = "query_payment_category_tests.rs"]
+mod payment_category_tests;

@@ -109,11 +109,12 @@ const UNSUPPORTED_MEDIA_TYPE: &str = "unsupported_media_type";
 /// Code for a purge whose durable clear did not commit.
 ///
 /// A DISTINCT code from every refusal above and from the clean no-op, because it
-/// is the one outcome where the operator must retry: the entry is unchanged and
-/// still acting, and nothing was persisted. It names the class only -- an
-/// unavailable writer, a full channel and a failed transaction are one answer on
-/// the wire, since which one it was tells a caller about the daemon's storage
-/// state rather than about its own request.
+/// is the one outcome where the operator must check the usage database and retry:
+/// nothing was persisted and the purge removed nothing. The entry still acts,
+/// unless an address change of its provider removed it meanwhile. It names the
+/// class only -- an unavailable writer, a full channel and a failed transaction
+/// are one answer on the wire, since which one it was tells a caller about the
+/// daemon's storage state rather than about its own request.
 const DURABILITY_FAILED: &str = "durability_failed";
 
 /// Code for a key another purge currently holds.
@@ -123,11 +124,12 @@ const DURABILITY_FAILED: &str = "durability_failed";
 /// because the operator would stop and the verdict might still be there.
 const PURGE_BUSY: &str = "purge_busy";
 
-/// Code for a purge whose entry changed under its lease.
+/// Code for a purge whose entry changed under its lease, or whose provider entry
+/// got another address meanwhile.
 ///
-/// Distinct from every other answer: the clear DID commit, so the ledger moved,
-/// but nothing was removed from memory because the resident entry was no longer
-/// the version the operator approved removing. Telling the operator this
+/// Distinct from every other answer: storage is fine, but this purge removed
+/// nothing from memory because the resident entry was no longer the version the
+/// operator approved removing. Telling the operator this
 /// succeeded would claim a removal that did not happen; telling them it failed to
 /// persist would be false about the ledger.
 const PURGE_SUPERSEDED: &str = "purge_superseded";
@@ -312,6 +314,9 @@ async fn purge_durably(state: &AppState, purge: &ValidPurge) -> Response {
         // would just reproduce the same staleness.
         let router = state.router.load_full();
         match router.reserve_learned_capability_purge(&purge.lane, &purge.capability_key) {
+            PurgeOutcome::Reserved(reserved) if reserved.is_memory_only() => {
+                return purge_in_memory(&router, reserved);
+            }
             PurgeOutcome::Reserved(reserved) => {
                 return settle(state, &router, reserved.into()).await;
             }
@@ -380,6 +385,36 @@ async fn purge_durably(state: &AppState, purge: &ValidPurge) -> Response {
     // an unreachable!() so a future change to STALE_RETRIES cannot turn a
     // control-flow slip into a panic on an operator surface.
     refused(StatusCode::CONFLICT, PURGE_STALE)
+}
+
+/// Finalize a reservation whose entry the ledger never held: there is nothing
+/// to make durable, so the removal is the whole purge.
+fn purge_in_memory(
+    router: &routectl_router::Router,
+    reserved: Box<routectl_router::router::ReservedPurge>,
+) -> Response {
+    let state_key = reserved.state_key.clone();
+    let capability_key = reserved.capability_key.clone();
+    let generation = reserved.generation();
+    if !router.finalize_learned_capability_purge(reserved) {
+        return refused(StatusCode::CONFLICT, PURGE_SUPERSEDED);
+    }
+    purged(&state_key, &capability_key, generation)
+}
+
+/// The answer for an entry that was removed.
+fn purged(state_key: &str, capability_key: &str, generation: u64) -> Response {
+    (
+        StatusCode::OK,
+        Json(json!({
+            "schema_version": SCHEMA_VERSION,
+            "purged": true,
+            "state_key": state_key,
+            "capability_key": capability_key,
+            "generation": generation,
+        })),
+    )
+        .into_response()
 }
 
 /// Admit the reservation's durable clear, hand the settlement to the DAEMON, and
@@ -454,17 +489,7 @@ async fn settle(
         .purge_settlements
         .settle(claim, Arc::clone(router), reserved, receipt);
     match waiter.await {
-        Ok(SettlementOutcome::Purged) => (
-            StatusCode::OK,
-            Json(json!({
-                "schema_version": SCHEMA_VERSION,
-                "purged": true,
-                "state_key": state_key,
-                "capability_key": capability_key,
-                "generation": generation,
-            })),
-        )
-            .into_response(),
+        Ok(SettlementOutcome::Purged) => purged(&state_key, &capability_key, generation),
         // `seed_lifted` is the one field a lift adds: nothing resident was
         // removed, but the seed no longer withholds the flag on this lane.
         Ok(SettlementOutcome::SeedLifted) => (
@@ -479,11 +504,13 @@ async fn settle(
             })),
         )
             .into_response(),
-        // Committed, but the resident entry no longer matched what the operator
-        // approved removing, so nothing was removed. The ledger HAS the clear, so
-        // this is not a durability failure -- and it is not a success either.
+        // The resident entry no longer matched what the operator approved
+        // removing, or left with its provider's earlier address, so this purge
+        // removed nothing. Not a durability failure, and not a success either.
         Ok(SettlementOutcome::Superseded) => {
-            tracing::warn!("capability purge superseded: the entry changed under its lease");
+            tracing::warn!(
+                "capability purge superseded: the entry or its provider's address changed meanwhile"
+            );
             refused(StatusCode::CONFLICT, PURGE_SUPERSEDED)
         }
         Ok(SettlementOutcome::Failed(failure)) => durability_refusal(failure),
@@ -499,7 +526,8 @@ async fn settle(
 fn durability_refusal(failure: BatchCommit) -> Response {
     tracing::warn!(
         outcome = commit_token(failure),
-        "capability purge could not persist its clear; the entry is unchanged",
+        "capability purge could not persist its clear and removed nothing; check the usage \
+         database, then retry if still needed",
     );
     refused(StatusCode::SERVICE_UNAVAILABLE, DURABILITY_FAILED)
 }
@@ -513,6 +541,7 @@ const fn commit_token(outcome: BatchCommit) -> &'static str {
         BatchCommit::Unavailable => "writer_unavailable",
         BatchCommit::ChannelFull => "writer_channel_full",
         BatchCommit::WriteFailed => "write_failed",
+        BatchCommit::Superseded => "superseded",
     }
 }
 

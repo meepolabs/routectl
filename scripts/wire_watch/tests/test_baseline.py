@@ -128,7 +128,7 @@ def _not_a_report_dir(base: str) -> Tuple[Kept, Optional[Current]]:
 
 def _unknown_cells_schema(base: str) -> Tuple[Kept, Optional[Current]]:
     kept = eligible(base)
-    kept.edit_header(schema="routectl-wire-watch-cells/2")
+    kept.edit_header(schema="routectl-wire-watch-cells/9")
     return kept, None
 
 
@@ -277,6 +277,46 @@ class TriagePresenceTests(BaselineCase):
         kept.write(baseline.TRIAGE_MD, b"\xff\x00 not text, not markdown {\n")
 
         self.assertIsNone(self.refused_token(kept))
+
+
+class EarlierRunJsonTests(BaselineCase):
+    """A kept dir whose run.json is testdata/run-schema2.json, or its
+    schema 1 sibling."""
+
+    def kept(self, sample: str, edit: Callable[[dict], None] = lambda doc: None) -> Kept:
+        with open(os.path.join(rc.TESTDATA, sample), encoding="ascii") as handle:
+            text = handle.read()
+        ids = [c["id"] for c in json.loads(text)["cells"]]
+        doc = json.loads(text)
+        edit(doc)
+        data = (text if doc == json.loads(text) else json.dumps(doc)).encode("ascii")
+        kept = eligible(self.base)
+        kept.run_json = data
+        kept.write(baseline.RUN_JSON, data)
+        header = Header(complete=True, partial=False, run_json_sha256=hashlib.sha256(data).hexdigest())
+        kept.write(baseline.CELLS_JSONL, cells_record.text(header, [pass_record(i) for i in ids]).encode("ascii"))
+        return kept
+
+    def test_a_schema_2_run_json_is_accepted_and_says_nothing_of_the_later_inputs(self) -> None:
+        kept = self.kept("run-schema2.json")
+
+        loaded = baseline.load(kept.dir, kept.current([r["id"] for r in json.loads(kept.run_json)["cells"]]))
+
+        self.assertEqual(loaded.ledger.schema_version, 2)
+        self.assertIsNone(loaded.ledger.inputs.only)
+
+    def test_a_schema_2_run_json_with_a_later_key_and_a_schema_1_one_are_refused(self) -> None:
+        rows = [
+            ("later key", "run-schema2.json", lambda doc: doc["inputs"].update(only=[]), "unexpected ['only']"),
+            ("schema 1", "run-schema1.json", lambda doc: None, "schema 1 records no identity"),
+        ]
+        for name, sample, edit, why in rows:
+            with self.subTest(name):
+                with self.assertRaises(BaselineRefused) as raised:
+                    baseline.load(self.kept(sample, edit).dir)
+
+                self.assertEqual(raised.exception.token, baseline.SCHEMA)
+                self.assertIn(why, raised.exception.detail)
 
 
 class EligibleTests(BaselineCase):

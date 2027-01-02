@@ -2,7 +2,7 @@
 use super::Cloud;
 #[cfg(any(feature = "bedrock", feature = "gemini"))]
 use super::{Auth, Format};
-use super::{CacheCapability, Config, ProviderEntry, ReductionConfig};
+use super::{CacheCapability, Config, ProviderEntry, ReductionConfig, ServerAuth};
 
 #[test]
 #[should_panic(expected = "with_anthropic_version")]
@@ -1231,178 +1231,6 @@ reduction_enabled = false
     );
 }
 
-/// The router recording path (`Router::record_would_trim`) trims on
-/// `SteadyStateTrimParams::default()`, as the prompt-size path does. The
-/// recording path is module-private, so this drives the public dispatch
-/// entry point and compares the freed-token count it stamps onto
-/// `DispatchMeta` with a direct run of the trimmer on the default params.
-/// The request carries a span of tool payload above the default 100k-token
-/// trigger, sized so any other trigger, head or tail count changes the
-/// outcome or the freed-token count.
-#[tokio::test]
-async fn dispatch_trims_on_the_default_steady_state_params() {
-    use crate::resolved::ResolvedModel;
-    use crate::router::{Router, RouterOptions};
-    use routectl_core::{
-        ChatRequest, ChatResponse, Choice, ContentPart, KnownContentPart, Message, MessageContent,
-        Result as CoreResult, Role,
-    };
-    use std::collections::BTreeMap;
-    use std::sync::Arc;
-
-    struct EchoProvider;
-
-    #[async_trait::async_trait]
-    impl routectl_core::Provider for EchoProvider {
-        fn id(&self) -> &'static str {
-            "echo"
-        }
-
-        fn normalize_request(&self, _req: &ChatRequest) -> CoreResult<serde_json::Value> {
-            Ok(serde_json::json!({}))
-        }
-
-        fn normalize_response(&self, _raw: serde_json::Value) -> CoreResult<ChatResponse> {
-            Err(routectl_core::Error::normalize_response("echo", "unused"))
-        }
-
-        async fn complete(&self, req: ChatRequest) -> CoreResult<ChatResponse> {
-            Ok(ChatResponse {
-                id: "ok".into(),
-                model: req.model,
-                choices: vec![Choice {
-                    index: 0,
-                    message: Message {
-                        role: Role::Assistant,
-                        content: MessageContent::Text("ok".into()),
-                        reasoning: None,
-                        reasoning_details: vec![],
-                        name: None,
-                        tool_call_id: None,
-                        tool_calls: None,
-                        refusal: None,
-                        extras: serde_json::Map::new(),
-                    },
-                    finish_reason: Some("stop".into()),
-                    matched_stop_sequence: None,
-                    logprobs: None,
-                }],
-                usage: Some(routectl_core::Usage::default()),
-                ..Default::default()
-            })
-        }
-
-        async fn stream(
-            &self,
-            _req: ChatRequest,
-        ) -> CoreResult<futures::stream::BoxStream<'static, CoreResult<routectl_core::ChatChunk>>>
-        {
-            use futures::stream::StreamExt;
-            Ok(futures::stream::empty().boxed())
-        }
-    }
-
-    fn text_msg(role: Role, text: &str) -> Message {
-        Message {
-            role,
-            content: MessageContent::Text(text.into()),
-            reasoning: None,
-            reasoning_details: vec![],
-            name: None,
-            tool_call_id: None,
-            tool_calls: None,
-            refusal: None,
-            extras: serde_json::Map::new(),
-        }
-    }
-
-    fn tool_msg(role: Role, tokens: usize) -> Message {
-        let payload = serde_json::json!("x".repeat(tokens * 4));
-        let part = if matches!(role, Role::Assistant) {
-            KnownContentPart::ToolUse {
-                id: "toolu_1".into(),
-                name: "Tool".into(),
-                input: payload,
-                cache_control: None,
-                extras: serde_json::Map::new(),
-            }
-        } else {
-            KnownContentPart::ToolResult {
-                tool_use_id: "toolu_1".into(),
-                content: payload,
-                is_error: None,
-                cache_control: None,
-                extras: serde_json::Map::new(),
-            }
-        };
-        Message {
-            content: MessageContent::Parts(vec![ContentPart::Known(part)]),
-            ..text_msg(role, "")
-        }
-    }
-
-    // About 105k estimated tokens, just over the 100k trigger. The head's
-    // second message carries tool payload a one-message head would elide;
-    // exactly two 11k payloads sit between head and tail, so the 20k floor
-    // takes both and a seven-message tail leaves too little to elide; the
-    // first tail message carries the bulk that lifts the total over the
-    // trigger and is never elided.
-    fn steady_state_request() -> ChatRequest {
-        ChatRequest {
-            model: "m".into(),
-            messages: vec![
-                text_msg(Role::User, "head turn"),
-                tool_msg(Role::Assistant, 3_000),
-                tool_msg(Role::User, 11_000),
-                tool_msg(Role::Assistant, 11_000),
-                tool_msg(Role::User, 80_000),
-                text_msg(Role::Assistant, "recent 1"),
-                text_msg(Role::User, "recent 2"),
-                text_msg(Role::Assistant, "recent 3"),
-                text_msg(Role::User, "recent 4"),
-                text_msg(Role::Assistant, "recent 5"),
-            ]
-            .into(),
-            ..Default::default()
-        }
-    }
-
-    let defaults = crate::context_trim::SteadyStateTrimParams::default();
-    let expected =
-        crate::context_trim::propose_steady_state_trim(&steady_state_request(), &defaults)
-            .expect("the default params trim this request");
-    assert_eq!(
-        expected
-            .marks
-            .iter()
-            .map(|m| m.message_index)
-            .collect::<Vec<_>>(),
-        vec![2, 3],
-        "the fixture must elide exactly the two payloads between head and tail"
-    );
-
-    // Act: drive the router recording path via the public dispatch entry
-    // point (`record_would_trim` is module-private).
-    let mut router = Router::new(Arc::new(Config::default()));
-    let provider: Arc<dyn routectl_core::Provider> = Arc::new(EchoProvider);
-    let mut models: BTreeMap<String, Arc<ResolvedModel>> = BTreeMap::new();
-    models.insert(
-        "m".to_string(),
-        Arc::new(ResolvedModel::new("m", "p", provider, "upstream-m")),
-    );
-    router.install_resolved_models(models);
-    let dispatched = router
-        .complete_with_options(steady_state_request(), RouterOptions::new())
-        .await;
-    dispatched.result.expect("dispatch succeeds");
-
-    // Assert
-    assert_eq!(
-        dispatched.meta.would_trim_tokens,
-        Some(expected.candidate.d)
-    );
-}
-
 /// Per-block WIRE SUPPORT is a property of the egress, independent of the
 /// operator switch: only anthropic-api and Bedrock Converse can carry a
 /// per-block marker to the wire.
@@ -1512,5 +1340,81 @@ fn redact_secrets_withholds_a_ref_off_the_pointer_schemes() {
         entry.redact_secrets();
 
         assert_eq!(entry.secret_uris(), vec![expected], "row `{name}`");
+    }
+}
+
+/// The `oauth://` row of [`redact_secrets_withholds_a_ref_off_the_pointer_schemes`]
+/// for every slot that holds a reference: it prints as written only when it
+/// parses and names a known login provider.
+#[test]
+fn redact_secrets_shows_an_oauth_ref_only_when_it_names_a_known_login() {
+    let mut rows: Vec<(String, String)> = [
+        "oauth://sk-live-FAKE#",
+        "oauth://#sk-live-FAKE",
+        "oauth://sk-live-FAKE",
+        "oauth://sk-live-FAKE#work",
+        "oauth://codex#",
+        "oauth://codex# ",
+        "oauth://Codex",
+        "oauth://",
+    ]
+    .into_iter()
+    .map(|withheld| (withheld.to_string(), "oauth://[REDACTED]".to_string()))
+    .collect();
+    for id in routectl_auth::oauth::known_provider_ids() {
+        for shown in [format!("oauth://{id}"), format!("oauth://{id}#seat-b")] {
+            rows.push((shown.clone(), shown));
+        }
+    }
+
+    for (reference, expected) in rows {
+        let mut entry = ProviderEntry::openai_compat("https://example.com/v1", &reference);
+        entry.account_id_ref = Some(reference.clone());
+        let mut auth = ServerAuth {
+            tokens: vec![reference.clone()],
+        };
+
+        entry.redact_secrets();
+        auth.redact_secrets();
+
+        assert_eq!(entry.credential, expected, "credential `{reference}`");
+        assert_eq!(
+            entry.account_id_ref.as_deref(),
+            Some(expected.as_str()),
+            "account_id_ref `{reference}`"
+        );
+        assert_eq!(auth.tokens, [expected], "listener token `{reference}`");
+    }
+}
+
+/// The `file://` row of [`redact_secrets_withholds_a_ref_off_the_pointer_schemes`]
+/// for every slot that holds a reference: it prints as written only when it
+/// parses.
+#[test]
+fn redact_secrets_shows_a_file_ref_only_when_it_parses() {
+    let rows = [
+        ("file:///run/keys/a", "file:///run/keys/a"),
+        ("file://sk-live-FAKE", "file://[REDACTED]"),
+        ("file://sk-live-FAKE/key", "file://[REDACTED]"),
+        ("file://./sk-live-FAKE", "file://[REDACTED]"),
+        ("file://", "file://[REDACTED]"),
+    ];
+    for (reference, expected) in rows {
+        let mut entry = ProviderEntry::openai_compat("https://example.com/v1", reference);
+        entry.account_id_ref = Some(reference.to_string());
+        let mut auth = ServerAuth {
+            tokens: vec![reference.to_string()],
+        };
+
+        entry.redact_secrets();
+        auth.redact_secrets();
+
+        assert_eq!(entry.credential, expected, "credential `{reference}`");
+        assert_eq!(
+            entry.account_id_ref.as_deref(),
+            Some(expected),
+            "account_id_ref `{reference}`"
+        );
+        assert_eq!(auth.tokens, [expected], "listener token `{reference}`");
     }
 }

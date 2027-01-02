@@ -10,7 +10,6 @@ use std::time::Instant;
 use routectl_core::capability::SignalTier;
 use routectl_core::wire_check::EgressKind;
 use routectl_core::{ChatRequest, ReasoningConfig};
-use routectl_providers::anthropic_api::egress_composes_anthropic_effort;
 use routectl_providers::effort::VALID_EFFORT_TOKENS;
 use serde_json::json;
 
@@ -36,8 +35,9 @@ fn ranked_rows() -> Vec<&'static super::FieldRepairRow> {
         .collect()
 }
 
-/// One row per member of the effort rank, in rank order, each spelled from
-/// its level and decoded against the rank itself.
+/// One row per member of the effort rank, in rank order, then the one of
+/// "none", each spelled from its level. A level's row decodes against the rank
+/// itself; the row of "none" also against the value of a setting left out.
 ///
 /// Mutation checks: delete one `effort_row!` invocation, or swap two members
 /// of `VALID_EFFORT_TOKENS` -> red.
@@ -53,21 +53,25 @@ fn the_effort_rows_follow_the_effort_rank_member_for_member() {
         })
         .collect();
 
-    assert_eq!(
-        levels, VALID_EFFORT_TOKENS,
-        "one row per level, in rank order"
-    );
+    let expected: Vec<&str> = VALID_EFFORT_TOKENS
+        .iter()
+        .copied()
+        .chain(["none"])
+        .collect();
+    assert_eq!(levels, expected, "one row per level, in rank order");
     for row in rows {
         let FieldSurface::Effort(level) = row.surface else {
             unreachable!("checked above");
         };
         assert_eq!(row.path, format!("{EFFORT_FIELD}.{level}"));
-        assert_eq!(
-            row.transform,
-            FieldTransform::RankedRewrite {
-                rank: &VALID_EFFORT_TOKENS,
-            },
-        );
+        let mut answers = VALID_EFFORT_TOKENS.to_vec();
+        if level == "none" {
+            answers.push("omit");
+        }
+        let FieldTransform::RankedRewrite { rank } = row.transform else {
+            unreachable!("ranked rows only");
+        };
+        assert_eq!(rank, answers, "{}", row.path);
         assert_eq!(row.class, TransformClass::Envelope, "{}", row.path);
         assert!(!row.count_tokens_validates, "{}", row.path);
     }
@@ -188,19 +192,23 @@ fn canonical_on(
     let mut req = base_req();
     req.reasoning = canonical_effort(effort);
     req.routectl_internal.provenance = provenance;
-    req.routectl_internal.composes_anthropic_effort = egress_composes_anthropic_effort(egress);
+    req.routectl_internal.egress = Some(egress);
+    req.model = "anthropic.claude-sonnet-4-5".into();
     req
 }
 
 /// The egresses that ship a canonical `minimal`, and the level each ships it
 /// as: `low` on every Anthropic-shape body, `minimal` on the Responses
 /// bodies, which take it.
-const MINIMAL_ON_THE_WIRE: [(EgressKind, &str); 6] = [
+const MINIMAL_ON_THE_WIRE: &[(EgressKind, &str)] = &[
     (EgressKind::AnthropicApi, "low"),
     (EgressKind::AnthropicApiMantle, "low"),
     (EgressKind::BedrockInvoke, "low"),
+    #[cfg(feature = "bedrock")]
     (EgressKind::BedrockConverse, "low"),
+    #[cfg(feature = "openai-responses")]
     (EgressKind::OpenaiResponses, "minimal"),
+    #[cfg(feature = "openai-responses")]
     (EgressKind::OpenaiResponsesMantle, "minimal"),
 ];
 
@@ -216,7 +224,7 @@ fn a_canonical_minimal_reads_as_the_level_its_egress_ships() {
         routectl_core::RequestProvenance::OpenaiIngress,
         routectl_core::RequestProvenance::ResponsesIngress,
     ];
-    for (egress, wire) in MINIMAL_ON_THE_WIRE {
+    for &(egress, wire) in MINIMAL_ON_THE_WIRE {
         for provenance in clients {
             // Arrange
             let req = canonical_on(egress, provenance, "minimal");
@@ -242,8 +250,7 @@ fn a_canonical_minimal_reads_as_the_level_its_egress_ships() {
 fn a_client_sent_minimal_reads_as_sent_on_an_anthropic_shape_egress() {
     // Arrange
     let mut req = effort_only("minimal");
-    req.routectl_internal.composes_anthropic_effort =
-        egress_composes_anthropic_effort(EgressKind::AnthropicApi);
+    req.routectl_internal.egress = Some(EgressKind::AnthropicApi);
 
     // Act
     let present = present_effort_paths(FieldRepairTable::grounded_only(), &req);
@@ -277,6 +284,44 @@ fn a_ranked_rewrite_of_low_moves_a_canonical_minimal_shipped_as_low() {
         Some("medium")
     );
     assert!(req.provider_extras.is_none(), "no output_config is created");
+}
+
+/// A Chat client's effort beside reasoning turned off is not sent until the
+/// repair turns thinking adaptive, and is then the one sent: the companion
+/// level never replaces it.
+///
+/// Mutation check: read the effort in `write_thinking_type` before the new
+/// type stands -> red (`low` goes out).
+#[test]
+fn an_adaptive_rewrite_keeps_an_effort_only_adaptive_thinking_sends() {
+    const EGRESSES: &[EgressKind] = &[
+        EgressKind::AnthropicApi,
+        #[cfg(feature = "bedrock")]
+        EgressKind::BedrockConverse,
+    ];
+    for &egress in EGRESSES {
+        // Arrange
+        let mut req = canonical_on(
+            egress,
+            routectl_core::RequestProvenance::OpenaiIngress,
+            "high",
+        );
+        req.reasoning.as_mut().expect("a reasoning").enabled = Some(false);
+        assert_eq!(super::effort::emitted_effort(&req), None, "premise");
+
+        // Act
+        let took = FieldSurface::AnthropicThinkingType("disabled")
+            .rewrite_in(&mut req, "thinking.type.adaptive");
+
+        // Assert
+        assert!(took, "{}", egress.label());
+        assert_eq!(
+            super::effort::emitted_effort(&req).as_deref(),
+            Some("high"),
+            "{}",
+            egress.label()
+        );
+    }
 }
 
 /// A rewrite moves every carrier holding the refused level and nothing else:
@@ -432,14 +477,15 @@ fn an_effort_only_request_admits_its_row_on_anthropic_api() {
     assert!(plan.is_some(), "the effort row admits a candidate");
 }
 
-/// The openai-compat view carries no effort row, so a request carrying a
-/// canonical effort there admits no effort candidate, plans no pre-flight on
-/// one and resolves no rejection to one; every other row stays in the view.
+/// The openai-compat view carries no row of an effort level, only that of
+/// "none", so a request carrying a level there admits no effort candidate, plans
+/// no pre-flight on one and resolves no rejection to one; every other row stays
+/// in the view.
 ///
 /// Mutation check: make `RowScope::of_lane` answer `All` for openai-compat ->
 /// red.
 #[test]
-fn the_openai_compat_view_carries_no_effort_row() {
+fn the_openai_compat_view_carries_no_row_of_an_effort_level() {
     let compat = FieldRepairTable::grounded_only().for_lane(
         "openai-compat",
         crate::router::field_repair::direct_egress("openai-compat"),
@@ -467,7 +513,11 @@ fn the_openai_compat_view_carries_no_effort_row() {
         "control: {anthropic_paths:?}"
     );
     let unranked = FIELD_REPAIRS.len() - ranked_rows().len();
-    assert_eq!(compat.lane_rows().count(), unranked);
+    assert_eq!(
+        compat.lane_rows().count(),
+        unranked - 1 + 1,
+        "without the one of Converse's block, and with that of `none`"
+    );
     assert_eq!(
         compat.rows().len(),
         FIELD_REPAIRS.len(),
@@ -536,16 +586,16 @@ fn an_openai_compat_lane_admits_no_effort_candidate() {
     );
 }
 
-/// The openai-responses view carries the effort rows alone: a request
-/// carrying `temperature` beside a canonical effort presents only the effort
-/// row, and a codex or Mantle Responses refusal naming `temperature` resolves
+/// The openai-responses view carries the effort rows and the output limit: a
+/// request carrying `temperature` and a limit beside a canonical effort presents
+/// only the limit and the effort row, and a codex or Mantle Responses refusal naming `temperature` resolves
 /// to no row. The parser does not localize that param either, so the view is
 /// asserted on its own through `present_rows`.
 ///
 /// Mutation check: make `RowScope::of_lane` answer `All` for openai-responses
 /// -> red on the present rows and the row count.
 #[test]
-fn the_openai_responses_view_carries_only_the_effort_rows() {
+fn the_openai_responses_view_carries_only_the_effort_rows_and_the_output_limit() {
     let responses = FieldRepairTable::grounded_only().for_lane(
         "openai-responses",
         crate::router::field_repair::direct_egress("openai-responses"),
@@ -553,11 +603,12 @@ fn the_openai_responses_view_carries_only_the_effort_rows() {
     let mut req = base_req();
     req.reasoning = canonical_effort("high");
     req.temperature = Some(0.5);
+    req.max_tokens = Some(64);
 
     let paths: Vec<&str> = present_rows(responses, &req).map(|row| row.path).collect();
 
-    assert_eq!(paths, vec!["output_config.effort.high"]);
-    assert_eq!(responses.lane_rows().count(), ranked_rows().len());
+    assert_eq!(paths, vec!["max_tokens", "output_config.effort.high"]);
+    assert_eq!(responses.lane_rows().count(), ranked_rows().len() + 1);
     assert_eq!(
         responses.rows().len(),
         FIELD_REPAIRS.len(),
@@ -777,8 +828,9 @@ fn every_pick_is_an_open_listed_level_nearest_on_its_side() {
     }
 }
 
-/// Only an adaptive or enabled thinking beside the effort, or a body with no
-/// thinking object at all, lets a ranked repair be learned.
+/// Only an adaptive or enabled thinking beside the effort, or an egress with
+/// no thinking object at all, lets a ranked repair be learned whatever the
+/// refusal said.
 ///
 /// Mutation check: make `Disabled` mintable in `ranked_step_mints` -> red.
 #[test]
@@ -812,6 +864,7 @@ fn ranked_named(level: &str, value: Option<RejectionValue>) -> NamedRejection {
             RejectionKind::UnsupportedField
         },
         value,
+        echoed_limit: None,
     }
 }
 

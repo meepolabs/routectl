@@ -233,10 +233,10 @@ expect_rc "a config model with no models.tsv row fails" 1 \
 expect_output "the failure names the unlisted model" "[models.converse-unlisted] has no models.tsv row"
 
 fresh_copy
-drop_model bedrock-mantle mantle-gpt-6-2-astra
+drop_model bedrock-mantle mantle-gpt-6-3-astra
 expect_rc "an extra row with no config model fails" 1 \
     python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cells.tsv" "$WORK/cfg" "$WORK/sources.tsv" "$WORK/paid.tsv"
-expect_output "the failure names the unconfigured nickname" "mantle-gpt-6-2-astra has no [models.mantle-gpt-6-2-astra]"
+expect_output "the failure names the unconfigured nickname" "mantle-gpt-6-3-astra has no [models.mantle-gpt-6-3-astra]"
 
 fresh_copy
 add_model bedrock-converse converse-nova-pro bedrock us.amazon.nova-pro-v1:0
@@ -297,8 +297,8 @@ expect_rc "a lane with seven extras fails" 1 \
 expect_output "the failure names the extra count" "lane bedrock-invoke: 7 extras, at most 6"
 
 fresh_copy
-set_tier converse-ministral-3-14b listed
-drop_model bedrock-converse converse-ministral-3-14b
+set_tier converse-gpt-oss-120b listed
+drop_model bedrock-converse converse-gpt-oss-120b
 set_tier converse-claude-opus-5-5 extra
 add_model bedrock-converse converse-claude-opus-5-5 bedrock us.anthropic.claude-opus-5-5
 expect_rc "a second extra in a family while another family has none fails" 1 \
@@ -320,13 +320,13 @@ expect_rc "a nickname twice on a lane fails" 1 \
 expect_output "the failure names the duplicate nickname" "duplicate nickname converse-nova-pro on lane bedrock-converse"
 
 fresh_copy
-sed 's/\tinvoke-claude-opus-5-5-global\tglobal\.anthropic\.claude-opus-5-5\t/\tinvoke-claude-opus-5-5-global\tus.anthropic.claude-opus-5-5\t/' \
+sed 's/\tinvoke-claude-opus-5-6-global\tglobal\.anthropic\.claude-opus-5-6\t/\tinvoke-claude-opus-5-6-global\tus.anthropic.claude-opus-5-6\t/' \
     "$MODELS_TSV" >"$WORK/models.tsv"
-sed 's/^upstream = "global\.anthropic\.claude-opus-5-5"$/upstream = "us.anthropic.claude-opus-5-5"/' \
+sed 's/^upstream = "global\.anthropic\.claude-opus-5-6"$/upstream = "us.anthropic.claude-opus-5-6"/' \
     "$HERE/bedrock-invoke.toml" >"$WORK/cfg/bedrock-invoke.toml"
 expect_rc "an upstream run twice on a lane fails" 1 \
     python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cells.tsv" "$WORK/cfg" "$WORK/sources.tsv" "$WORK/paid.tsv"
-expect_output "the failure names the duplicate upstream" "duplicate upstream us.anthropic.claude-opus-5-5 on lane bedrock-invoke"
+expect_output "the failure names the duplicate upstream" "duplicate upstream us.anthropic.claude-opus-5-6 on lane bedrock-invoke"
 
 fresh_copy
 sed 's/\tinvoke-claude-haiku-5-5\t\([^\t]*\)\textra\t/\tinvoke-claude-haiku-5-5\t\1\tprimary\t/' \
@@ -372,11 +372,11 @@ expect_rc "the old five-column file without family is a parse error" 2 \
 expect_output "the error names the wanted header" "header must be ['lane', 'nickname', 'upstream', 'tier', 'family', 'thinking'], got ['lane', 'nickname', 'upstream', 'tier', 'thinking']"
 
 fresh_copy
-sed 's/^default = "converse-claude-sonnet-5-5"$/default = "converse-claude-haiku-5-5"/' \
+sed 's/^default = "converse-claude-sonnet-5-5"$/default = "converse-claude-opus-5-6"/' \
     "$HERE/bedrock-converse.toml" >"$WORK/cfg/bedrock-converse.toml"
 expect_rc "a default alias not pointing at the primary fails" 1 \
     python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cells.tsv" "$WORK/cfg" "$WORK/sources.tsv" "$WORK/paid.tsv"
-expect_output "the failure names the default" "[aliases] default is 'converse-claude-haiku-5-5'"
+expect_output "the failure names the default" "[aliases] default is 'converse-claude-opus-5-6'"
 
 fresh_copy
 sed 's/^"claude-\*" = /"invoke-claude-*" = /' "$HERE/bedrock-invoke.toml" >"$WORK/cfg/bedrock-invoke.toml"
@@ -385,11 +385,11 @@ expect_rc "an alias glob that prefixes a nickname fails" 1 \
 expect_output "the failure names the shadowing glob" "alias glob 'invoke-claude-*' shadows nickname"
 
 fresh_copy
-sed 's/^upstream = "openai.gpt-6.2-astra"$/upstream = "openai.gpt-6.2-astral"/' \
+sed 's/^upstream = "openai.gpt-6.3-astra"$/upstream = "openai.gpt-6.3-astral"/' \
     "$HERE/bedrock-mantle.toml" >"$WORK/cfg/bedrock-mantle.toml"
 expect_rc "a config upstream that differs from models.tsv fails" 1 \
     python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cells.tsv" "$WORK/cfg" "$WORK/sources.tsv" "$WORK/paid.tsv"
-expect_output "the failure names the mismatched upstream" "mantle-gpt-6-2-astra upstream 'openai.gpt-6.2-astra' != config 'openai.gpt-6.2-astral'"
+expect_output "the failure names the mismatched upstream" "mantle-gpt-6-3-astra upstream 'openai.gpt-6.3-astra' != config 'openai.gpt-6.3-astral'"
 
 # --- switch aliases: both or neither, run-tier targets, two formats -----
 # set_switch FROM TARGET -- the scratch bedrock-mantle config's switch
@@ -409,7 +409,7 @@ set_switch mantle-claude-opus-5-5 mantle-gemma-4-26b-a4b
 expect_rc "switch aliases across anthropic-messages and openai-chat pass" 0 weld_scratch
 
 fresh_copy
-set_switch mantle-gpt-6-sol mantle-gpt-6-2-astra
+set_switch mantle-gpt-6-sol mantle-gpt-6-3-astra
 expect_rc "switch aliases whose targets share a format fail" 1 weld_scratch
 expect_output "the failure names the lane and the shared format" \
     "lane bedrock-mantle: aliases 'switch-from' and 'switch-target' share format 'openai-responses'"

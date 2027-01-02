@@ -378,9 +378,9 @@ fn site_rows() -> Vec<SiteRow> {
         },
         SiteRow {
             name: "effort withheld",
-            dialect: ReasoningDialect::OpenAi,
-            fires: || with_effort("o3-mini", "none"),
-            quiet: || with_effort("o3-mini", "low"),
+            dialect: ReasoningDialect::Vllm,
+            fires: || with_effort("qwen3", "none"),
+            quiet: || with_effort("qwen3", "low"),
             site: EditSite::DialectFieldStrip,
             pattern: "/reasoning_effort",
             kind: EditKind::Remove,

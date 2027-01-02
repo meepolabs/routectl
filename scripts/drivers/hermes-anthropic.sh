@@ -48,3 +48,4 @@ export DISABLE_AUTOUPDATER=1
 # A child, not an exec: an exec would drop the EXIT trap lib/hermes.sh
 # armed, and with it the stop of the gateway daemon the turns start.
 "$HERE/external-agent-cli.sh"
+hermes_check_mcp_session "$CASE_FILE"

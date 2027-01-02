@@ -5,7 +5,7 @@
 //! install on the router's own map, and on the account map a reload shares
 //! with the outgoing router only when that reload commits.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -158,6 +158,7 @@ fn local_refusal(err: Option<&Error>) -> Option<(EligibilityReason, Option<Durat
         Some(Error::LocallyUnavailable {
             reason,
             retry_after,
+            ..
         }) => Some((*reason, *retry_after)),
         _ => None,
     }
@@ -185,6 +186,10 @@ async fn an_all_placeholder_pool_refuses_every_surface_credential_unusable_witho
             Some((EligibilityReason::CredentialUnusable, None)),
             "{surface:?}: {err:?}"
         );
+        assert!(
+            err.as_ref().is_some_and(Error::is_stored_login_failure),
+            "{surface:?}: {err:?}"
+        );
         assert_eq!(meta.attempt_count, 0, "{surface:?}: nothing was attempted");
         assert_eq!(
             meta.served_provider.as_deref(),
@@ -194,6 +199,19 @@ async fn an_all_placeholder_pool_refuses_every_surface_credential_unusable_witho
         assert_eq!(meta.served_model.as_deref(), Some("pooled"), "{surface:?}");
         assert_eq!(meta.fallback_count, 1, "{surface:?}");
         assert_eq!(fx.built.calls.load(Ordering::SeqCst), 0, "{surface:?}");
+    }
+}
+
+#[test]
+fn a_placeholder_refusal_is_about_a_login_only_for_a_login_seat() {
+    for (account, expected) in [
+        (Some("anthropic#seat-a"), true),
+        (Some("#key-entry"), false),
+        (None, false),
+    ] {
+        let refusal = super::refuse_placeholder_seat("p", "m", account, "gate blocked");
+
+        assert_eq!(refusal.is_stored_login_failure(), expected, "{account:?}");
     }
 }
 
@@ -544,4 +562,49 @@ fn a_placeholder_built_as_a_direct_model_is_readmitted_at_commit() {
         after.admit_for_credential_tests("direct").is_some(),
         "the direct model admits once the reload commits"
     );
+}
+
+/// A login that goes takes its unfinished outcomes with it, also where a
+/// placeholder seat holds it; the seat keeps the cause and time of its mark.
+#[test]
+fn only_a_removed_login_voids_what_is_under_way_for_a_placeholder() {
+    let account = account_of("seat-a");
+    for is_removed in [true, false] {
+        // Arrange
+        let router = pool(&["seat-a"]).router;
+        let marked = unusable_since(&router, "seat-a");
+        let before = router.acquire_credential_generation(&account);
+        let removed = BTreeSet::from_iter(is_removed.then(|| account.clone()));
+
+        // Act
+        router.settle_login_marks(
+            &BTreeMap::from([(account.clone(), Some(UnusableCause::Unreadable))]),
+            &removed,
+        );
+
+        // Assert
+        let case = format!("removed: {is_removed}");
+        assert_eq!(unusable_since(&router, "seat-a"), marked, "{case}");
+        let has_moved = router.acquire_credential_generation(&account) != before;
+        assert_eq!(has_moved, is_removed, "{case}");
+    }
+}
+
+#[test]
+fn a_login_removed_after_the_carry_over_does_not_block_the_readmit() {
+    // Arrange
+    let account = account_of("seat-a");
+    let before = pool(&["seat-a"]);
+    let mut after = pool(&[]);
+    after.router.carry_over_runtime_state_from(&before.router);
+
+    // Act
+    before.router.settle_login_marks(
+        &BTreeMap::from([(account.clone(), Some(UnusableCause::NotLoggedIn))]),
+        &BTreeSet::from([account]),
+    );
+    after.router.commit_carried_state();
+
+    // Assert
+    assert_eq!(unusable_since(&after.router, "seat-a"), None);
 }

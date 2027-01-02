@@ -2,8 +2,8 @@ use serde_json::{Map, Value, json};
 
 use routectl_core::wire_check::IngressDialect;
 use routectl_core::{
-    ChatChunk, Error, OpaqueSseEvent, OpeningUsage, ReasoningDetail, Result, UsageDelta,
-    renders_unknowns,
+    ChatChunk, ChunkChoice, Error, OpaqueSseEvent, OpeningUsage, ReasoningDetail, Result,
+    UsageDelta, UsageInputSource, renders_unknowns,
 };
 
 use crate::ingress::{
@@ -11,7 +11,7 @@ use crate::ingress::{
 };
 
 use super::stream_carriage::{
-    MessageDeltaCarriage, complete_block_start, flush_unbound, merge_carried,
+    MessageDeltaCarriage, carries_block_stop, complete_block_start, flush_unbound, merge_carried,
     merge_thinking_delta_members, merge_top_level, merge_usage_members, take_start_members,
     withhold_start_usage,
 };
@@ -22,7 +22,7 @@ use super::stream_edits::{
 use super::stream_opaque::replay_opaque_events;
 use super::{
     AnthropicStreamState, OpenBlockKind, ToolBlockState, cache_fields_into,
-    openai_finish_to_anthropic_stop, random_msg_id,
+    openai_finish_to_anthropic_stop, random_msg_id, refused_stop_reason,
 };
 
 /// SSE `event:` field name for Anthropic's terminal error event. Per
@@ -150,6 +150,17 @@ fn render_chunk_events(
         state.carried.hold_late_start_members(members);
     }
 
+    // A tool call's input can ride the chunk of its own block's stop. The
+    // replay below flushes the block at that stop, so the input goes in first.
+    if carries_block_stop(&chunk.opaque_events)
+        && let Some(choice) = chunk.choices.first_mut()
+        && let Some(calls) = choice.delta.tool_calls.take()
+    {
+        for call in &calls {
+            apply_tool_call_delta(call, state, &mut events)?;
+        }
+    }
+
     // Replay opaque SSE events FIRST. The egress attaches them at
     // block boundaries, so the canonical text/thinking block (if any)
     // is conceptually closed before an opaque `content_block_start`
@@ -158,6 +169,13 @@ fn render_chunk_events(
     // byte-for-byte fidelity for unknown nested types).
     if !chunk.opaque_events.is_empty() {
         replay_opaque_events(&chunk.opaque_events, state, &mut events);
+    }
+
+    let reports_usage = chunk.usage.is_some();
+    if shows_usage(&chunk)
+        && let Some(usage) = chunk.usage.take()
+    {
+        hold_usage(&mut state.held_usage, usage);
     }
 
     // Walk the (single) choice's delta. Anthropic responses are
@@ -169,15 +187,13 @@ fn render_chunk_events(
             flush_tool_blocks(state, &mut events);
             close_open_block(state, &mut events);
             flush_unbound(state, &mut events);
-            if chunk.usage.is_some() {
+            if reports_usage {
                 // Inline usage: emit combined delta + stop now.
                 close_lingering_opaque_blocks(state, &mut events);
-                let carried = state.carried.take_message_delta();
-                emit_message_delta(
-                    Some(fr),
+                emit_closing_delta(
+                    state,
+                    fr,
                     choice.matched_stop_sequence.as_deref(),
-                    chunk.usage.as_ref(),
-                    carried.as_ref(),
                     &mut events,
                     edits,
                 );
@@ -208,32 +224,68 @@ fn render_chunk_events(
                 state.pending_matched_stop_sequence = choice.matched_stop_sequence.clone();
             }
         }
-    } else if let Some(usage) = chunk.usage.as_ref() {
-        if let Some(fr) = state.pending_finish_reason.take() {
-            // Finalize the buffered finish_reason now that we have usage.
-            let matched = state.pending_matched_stop_sequence.take();
-            close_lingering_opaque_blocks(state, &mut events);
-            let carried = state.carried.take_message_delta();
-            emit_message_delta(
-                Some(&fr),
-                matched.as_deref(),
-                Some(usage),
-                carried.as_ref(),
-                &mut events,
-                edits,
-            );
-            emit_message_stop(state, &mut events);
-        } else {
-            // Mid-stream usage update (rare; some hosts emit interim
-            // usage). Forward as a usage-only message_delta without
-            // terminating the stream. (The outer `state.finished`
-            // guard above handles the post-stop case; this branch only
-            // fires while the stream is still active.)
-            emit_message_delta(None, None, Some(usage), None, &mut events, edits);
-        }
+    } else if reports_usage && let Some(fr) = state.pending_finish_reason.take() {
+        // Finalize the buffered finish_reason now that we have usage.
+        let matched = state.pending_matched_stop_sequence.take();
+        close_lingering_opaque_blocks(state, &mut events);
+        emit_closing_delta(state, &fr, matched.as_deref(), &mut events, edits);
+        emit_message_stop(state, &mut events);
     }
 
     Ok(events)
+}
+
+/// Whether the client is shown the usage of `chunk`. Beside a delta that
+/// does not finish the reply it is only when marked as the upstream's own
+/// count from an unclassified endpoint, as the Chat parser marks it: a
+/// Messages or Bedrock upstream states its whole usage again as it closes.
+fn shows_usage(chunk: &ChatChunk) -> bool {
+    let finishes = |choice: &ChunkChoice| choice.finish_reason.is_some();
+    chunk.choices.first().is_none_or(finishes)
+        || chunk.upstream_meta.as_ref().is_some_and(|meta| {
+            meta.usage_input_source == Some(UsageInputSource::ExplicitFinal)
+                && meta.usage_from_vendor_endpoint.is_none()
+        })
+}
+
+/// Take `later` into the held usage as the usage row does: each count it
+/// states replaces the held one, and the cache-write total and its split are
+/// replaced together.
+fn hold_usage(held: &mut Option<UsageDelta>, later: UsageDelta) {
+    let earlier = held.take().unwrap_or_default();
+    let states_cache_writes =
+        later.cache_creation_input_tokens.is_some() || later.cache_creation.is_some();
+    let (cache_creation_input_tokens, cache_creation) = if states_cache_writes {
+        (later.cache_creation_input_tokens, later.cache_creation)
+    } else {
+        (earlier.cache_creation_input_tokens, earlier.cache_creation)
+    };
+    let mut extras = earlier.extras;
+    extras.extend(later.extras);
+    *held = Some(UsageDelta {
+        prompt_tokens: later.prompt_tokens.or(earlier.prompt_tokens),
+        completion_tokens: later.completion_tokens.or(earlier.completion_tokens),
+        total_tokens: later.total_tokens.or(earlier.total_tokens),
+        reasoning_tokens: later.reasoning_tokens.or(earlier.reasoning_tokens),
+        cache_creation_input_tokens,
+        cache_read_input_tokens: later
+            .cache_read_input_tokens
+            .or(earlier.cache_read_input_tokens),
+        cache_creation,
+        server_tool_use: later.server_tool_use.or(earlier.server_tool_use),
+        extras,
+    });
+}
+
+/// Send the held usage of a message that closes with no stop reason.
+pub(super) fn emit_held_usage(
+    state: &mut AnthropicStreamState,
+    events: &mut Vec<SseEvent>,
+    edits: &mut ResponseEdits,
+) {
+    if let Some(usage) = state.held_usage.take() {
+        emit_message_delta(None, None, Some(&usage), None, events, edits);
+    }
 }
 
 /// Remove the carried events and members of a chunk not parsed from an
@@ -322,6 +374,14 @@ fn emit_delta_events(
         push_block_delta(events, idx, json!({"type": "text_delta", "text": text}));
     }
 
+    if let Some(refusal) = delta.refusal.as_deref()
+        && !refusal.is_empty()
+    {
+        state.refused = true;
+        let idx = ensure_block(state, OpenBlockKind::Refusal, events);
+        push_block_delta(events, idx, json!({"type": "text_delta", "text": refusal}));
+    }
+
     // Reasoning details -> thinking_delta / signature_delta /
     // redacted_thinking blocks. Emits for ALL dialect formats
     // (deepseek-v1, vllm-reasoning-v1, openai-responses-v1,
@@ -344,7 +404,7 @@ fn emit_delta_events(
                 // content_block_start pair.
                 let detail_index = d.index.unwrap_or(0);
                 let idx = ensure_block(state, OpenBlockKind::Thinking { detail_index }, events);
-                let text = d.payload.get("text").and_then(|v| v.as_str());
+                let text = super::shown_text(d);
                 push_thinking_delta(state, idx, text.unwrap_or_default(), events, edits);
                 if let Some(sig) = d.payload.get("signature").and_then(|v| v.as_str()) {
                     push_block_delta(
@@ -395,7 +455,7 @@ fn emit_delta_events(
                 // non-stream renderer's Summary arm.
                 let detail_index = d.index.unwrap_or(0);
                 let idx = ensure_block(state, OpenBlockKind::Thinking { detail_index }, events);
-                let text = d.payload.get("text").and_then(|v| v.as_str());
+                let text = super::shown_text(d);
                 push_thinking_delta(state, idx, text.unwrap_or_default(), events, edits);
             }
         }
@@ -448,8 +508,8 @@ fn apply_tool_call_delta(
         .and_then(serde_json::Value::as_u64)
         .unwrap_or(0) as usize;
     if call_index > MAX_TOOL_CALL_INDEX {
-        return Err(Error::Streaming(format!(
-            "anthropic ingress: tool_call index {call_index} exceeds maximum of {MAX_TOOL_CALL_INDEX}"
+        return Err(Error::streaming(format!(
+            "anthropic ingress: tool_call index exceeds maximum of {MAX_TOOL_CALL_INDEX}"
         )));
     }
 
@@ -493,6 +553,7 @@ pub(super) fn flush_tool_blocks(state: &mut AnthropicStreamState, events: &mut V
         .filter(|b| !b.id.is_empty() || !b.name.is_empty())
     {
         close_open_block(state, events);
+        state.sent_call = true;
         let idx = state.next_index;
         state.next_index += 1;
         state.open = Some((idx, OpenBlockKind::ToolUse));
@@ -544,7 +605,9 @@ fn ensure_block(
     state.next_index += 1;
     state.open = Some((idx, kind));
     let (mut block, block_type) = match kind {
-        OpenBlockKind::Text => (json!({"type": "text", "text": ""}), "text"),
+        OpenBlockKind::Text | OpenBlockKind::Refusal => {
+            (json!({"type": "text", "text": ""}), "text")
+        }
         OpenBlockKind::Thinking { .. } => (json!({"type": "thinking", "thinking": ""}), "thinking"),
         OpenBlockKind::ToolUse => (
             json!({"type": "tool_use", "id": "", "name": "", "input": {}}),
@@ -622,6 +685,34 @@ pub(super) fn push_block_delta(events: &mut Vec<SseEvent>, idx: usize, delta: Va
         }))
         .unwrap_or_default(),
     ));
+}
+
+/// Emit the `message_delta` that closes the message, with the held usage and
+/// what the upstream carried for it. A message that showed refusal text
+/// stops as [`refused_stop_reason`] says, with no stop sequence.
+pub(super) fn emit_closing_delta(
+    state: &mut AnthropicStreamState,
+    finish_reason: &str,
+    matched_stop_sequence: Option<&str>,
+    events: &mut Vec<SseEvent>,
+    edits: &mut ResponseEdits,
+) {
+    let (finish_reason, matched_stop_sequence) = if state.refused {
+        let stop_reason = refused_stop_reason(Some(finish_reason), state.sent_call);
+        (stop_reason, None)
+    } else {
+        (finish_reason, matched_stop_sequence)
+    };
+    let carried = state.carried.take_message_delta();
+    let usage = state.held_usage.take();
+    emit_message_delta(
+        Some(finish_reason),
+        matched_stop_sequence,
+        usage.as_ref(),
+        carried.as_ref(),
+        events,
+        edits,
+    );
 }
 
 pub(super) fn emit_message_delta(
@@ -733,8 +824,8 @@ pub(super) fn emit_message_stop(state: &mut AnthropicStreamState, events: &mut V
 }
 
 /// Build the dialect-specific terminal error event for an upstream
-/// stream failure. Per Anthropic SSE spec, `event: error` is itself
-/// terminal -- no further events follow. The renderer marks
+/// stream failure, after the usage still held. Per Anthropic SSE spec,
+/// `event: error` is itself terminal -- no further events follow. The renderer marks
 /// `state.finished` so any straggler chunks are dropped by the
 /// `render_chunk_internal` post-stop guard (defensive: the spawned
 /// task returns immediately after this and the state is dropped
@@ -772,11 +863,14 @@ pub(super) fn render_error_eos_internal(
             "message": msg,
         }
     });
-    vec![SseEvent::named(
+    let mut events = Vec::new();
+    emit_held_usage(state, &mut events, &mut ResponseEdits::default());
+    events.push(SseEvent::named(
         ANTHROPIC_ERROR_EVENT,
         serde_json::to_string(&payload)
             .expect("Value serialization is infallible for BTreeMap-backed literals"),
-    )]
+    ));
+    events
 }
 
 // ---------------------------------------------------------------------------

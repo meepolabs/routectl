@@ -4,9 +4,11 @@ use std::time::Duration;
 use routectl_auth::oauth::SecretToken;
 use routectl_router::MAX_USAGE_BODY_BYTES;
 use routectl_router::config::ProviderEntry;
+use routectl_testkit::jwt::openai_access_token;
 use routectl_testkit::tls_front::TlsFront;
+use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpSocket};
 use wiremock::matchers::any;
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
@@ -62,7 +64,11 @@ impl Stubs {
     }
 
     async fn fetch_codex(&self) -> FetchResult {
-        let token = SecretToken::new(TOKEN_SENTINEL);
+        self.fetch_codex_with(TOKEN_SENTINEL).await
+    }
+
+    async fn fetch_codex_with(&self, token: &str) -> FetchResult {
+        let token = SecretToken::new(token);
         self.client
             .fetch(SeatCredential::Codex {
                 token: &token,
@@ -264,6 +270,46 @@ async fn codex_request_reaches_the_production_host_with_bearer_and_account_id() 
             .expect("recording")
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn a_codex_request_names_the_region_of_its_login_or_none() {
+    let stubs = Stubs::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200).set_body_string(BODY_MARKER))
+        .mount(&stubs.codex)
+        .await;
+    let rows = [
+        (
+            "data region",
+            openai_access_token(&json!({"chatgpt_data_residency": "eu"})),
+            Some("eu"),
+        ),
+        (
+            "compute region",
+            openai_access_token(&json!({"chatgpt_compute_residency": "jp"})),
+            Some("jp"),
+        ),
+        (
+            "control character",
+            openai_access_token(&json!({"chatgpt_data_residency": "e\nu"})),
+            None,
+        ),
+        ("no region", openai_access_token(&json!({})), None),
+        ("no JWT", TOKEN_SENTINEL.to_string(), None),
+    ];
+    for (case, token, region) in rows {
+        let result = stubs.fetch_codex_with(&token).await;
+
+        assert_eq!(result.as_str(), "ok", "{case}");
+        let requests = stubs.codex.received_requests().await.expect("recording");
+        let sent = requests.last().expect("a request");
+        assert_eq!(
+            header(sent, "x-openai-internal-codex-residency"),
+            region,
+            "{case}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -475,18 +521,48 @@ async fn a_body_that_drips_past_the_total_timeout_is_a_timeout() {
     assert_eq!(result, FetchResult::Timeout);
 }
 
+/// The refused backend is a socket bound but never listening, held for the
+/// whole fetch: a dropped reservation would free the port for a concurrent
+/// test to listen on, and the fetch would then be answered. The same socket
+/// then listens behind the same front, so the refusal is the only difference
+/// between the failure and the control.
 #[tokio::test]
 async fn an_unreachable_host_is_a_transport_failure() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let backend = listener.local_addr().expect("addr");
-    drop(listener);
+    // Arrange
+    let reserved = TcpSocket::new_v4().expect("socket");
+    reserved
+        .bind("127.0.0.1:0".parse().expect("loopback"))
+        .expect("bind");
+    let backend = reserved.local_addr().expect("addr");
+    let claim = TcpListener::bind(backend).await;
+    assert!(
+        claim.is_err(),
+        "premise: no other listener can take the reserved port {backend}"
+    );
     let front = TlsFront::start(ANTHROPIC_HOST, backend).await;
     let client = UsagePollClient::with_fronts_for_tests(&[(ANTHROPIC_HOST, &front)]);
     let token = SecretToken::new(TOKEN_SENTINEL);
 
-    let result = client.fetch(default_anthropic(&token)).await;
+    // Act
+    let refused = client.fetch(default_anthropic(&token)).await;
 
-    assert_eq!(result, FetchResult::Transport);
+    // Assert
+    assert_eq!(refused, FetchResult::Transport);
+    let listening = reserved
+        .listen(16)
+        .expect("listen")
+        .into_std()
+        .expect("std");
+    let server = MockServer::builder().listener(listening).start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200).set_body_string(BODY_MARKER))
+        .mount(&server)
+        .await;
+    assert_eq!(
+        client.fetch(default_anthropic(&token)).await,
+        FetchResult::Ok(BODY_MARKER.as_bytes().to_vec()),
+        "control: the same backend answers once it listens"
+    );
 }
 
 fn http_date_in(wait: Duration) -> String {

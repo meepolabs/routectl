@@ -4,7 +4,7 @@
 //! with exponential backoff. Per-provider runtime gates (RPM bucket,
 //! circuit breaker) skip unhealthy providers in the chain.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 // The registry tempo now flows through `LearnedCapabilityRegistry::
@@ -41,6 +41,7 @@ mod capability_purge;
 mod chain;
 mod chain_error;
 mod class_observe;
+mod config_value;
 mod count_tokens;
 mod credential_park;
 mod dispatch;
@@ -48,6 +49,7 @@ mod dispatch_loop;
 mod edit_declare;
 mod feature_filter;
 pub(crate) mod fidelity_status;
+mod field_answer;
 mod field_preflight;
 mod field_repair;
 mod field_verdict_observability;
@@ -56,6 +58,7 @@ mod learn_proposers;
 mod learn_revert;
 mod learned_lanes;
 mod local_refusal;
+mod model_access;
 mod opening_lookup;
 mod outcome_rule;
 mod overlays;
@@ -74,10 +77,12 @@ mod rejection_parser;
 mod repair_budget;
 mod replay_repair;
 mod runtime_gate;
+mod search_repair;
 mod seat_transitions;
 mod state_slots;
 mod status;
 mod sticky;
+pub(crate) mod stored_logins;
 mod stream_commit;
 mod stream_evidence;
 mod tool_change_repair;
@@ -93,8 +98,8 @@ pub use capability_cleared::CapabilityClearedEvent;
 pub use capability_health::CapabilityPersistenceHealth;
 pub use capability_learn::CapabilityLearnEvent;
 pub use capability_observe::{CapabilityObserveEvent, EvidencePolicy, EvidenceScope};
+pub use capability_owner_sweep::MovedAddresses;
 pub use capability_purge::{PurgeOutcome, ReservedPurge, ReservedSeedLift};
-use dispatch::k_query_key;
 #[cfg(test)]
 use feature_filter::FilterSource;
 pub use fidelity_status::{
@@ -106,7 +111,11 @@ pub use fidelity_status::{
     observe_field_verdict_for_tests, plant_acting_field_verdict_for_tests,
     seed_distinct_fidelity_counters_for_tests,
 };
+pub use field_answer::{
+    AnsweredCapabilities, LearnedRefusalAnswers, RefusalAnswer, RequestEdit, dispatch_carries_out,
+};
 pub(crate) use field_repair::FieldRepairTable;
+pub use field_repair::learned_ceiling_is_usable;
 pub(crate) use field_repair::negative_recovers_only_by_recheck;
 pub(crate) use field_repair::value_slot_for_capability_key as value_slot_for_capability;
 #[cfg(any(test, feature = "test-utils"))]
@@ -125,7 +134,7 @@ pub use outcome_rule::class_debits;
 pub(crate) use overlays::is_auth_reserved;
 pub use overlays::{merge_header_extras, merge_payload_extras};
 pub use placement_record::{PLACEMENT_RULE, PlacementEvent, PlacementRecord};
-pub use probe_clear_ack::ProbeClearAcknowledgement;
+pub use probe_clear_ack::{FieldRecheckRefusedEvent, ProbeClearAcknowledgement};
 pub use probe_pass::ProbePassSummary;
 use routectl_core::capability::FailurePhase;
 #[cfg(test)]
@@ -161,13 +170,13 @@ const MANAGED_HEADERS: &[&str] = &["host", "content-type", "content-length"];
 /// last-writer-wins on collision. Currently just `anthropic-beta`.
 const LIST_VALUED_HEADERS: &[&str] = &["anthropic-beta"];
 
-/// Maximum recursion depth for nested alias resolution. Belt-and-
-/// suspenders for the dispatch path: cycles are caught at startup by
-/// `factory::validate_alias_chain_targets`, but a glob-shadow edge
-/// case the static walk missed could still introduce one at runtime.
-/// Depth > 8 hops fails the request with a clear `Error::Config`
-/// rather than recurse indefinitely.
-pub const ALIAS_MAX_RECURSION_DEPTH: usize = 8;
+/// Maximum nesting depth for alias expansion: a chain may cross at most
+/// 8 alias edges. Startup validation (`factory::validate_alias_chain_targets`)
+/// refuses deeper chains and cycles, so only a config that skipped
+/// validation reaches this bound at runtime. Dispatch and `alias_steps` fail the whole chain
+/// with `Error::Config`; the activation inventory skips only the branch
+/// past the bound and keeps walking its siblings.
+pub const ALIAS_MAX_RECURSION_DEPTH: usize = crate::alias_walk::ALIAS_DEPTH_BOUND;
 
 /// The routing engine: resolves aliases, holds provider implementations
 /// and their per-model runtime gates, and drives dispatch over fallback
@@ -208,12 +217,23 @@ pub struct Router {
     /// the outgoing Router, still on that Router's breaker and RPM settings
     /// until `commit_carried_state` runs at publication.
     carried_state_keys: Vec<String>,
+    /// The models among `carried_state_keys` that run under other request
+    /// limits here than in the outgoing Router. `commit_carried_state` takes
+    /// the list and clears their request-limit counts.
+    carried_models_with_changed_limits: Mutex<Vec<String>>,
     /// The accounts the outgoing Router held as placeholder seats, with the
     /// mark each held, recorded by `carry_over_runtime_state_from`. Their
     /// build marks live on the shared account map; `commit_carried_state`
     /// takes the list and resets each account this Router builds a target
     /// on, unless it was marked again since.
     carried_placeholder_accounts: Mutex<Vec<credential_park::CarriedPlaceholder>>,
+    /// The placeholder accounts whose stored token could serve at the last
+    /// credentials reload ([`Self::note_ready_placeholders`]), so each asks
+    /// for one rebuild and not one per reload.
+    ready_placeholder_accounts: Mutex<std::collections::BTreeSet<String>>,
+    /// The members this Router was built with unprobed; `None` when its build
+    /// probed every member. See [`Self::commit_carried_state`].
+    known_pool_members: Option<Arc<crate::pool_build::KnownPoolMembers>>,
     /// Every credential account's park and generation (see
     /// `credential_park`). One map for the router rather than a field per
     /// `state` slot, so a park observed through one model refuses every model
@@ -248,38 +268,6 @@ pub struct Router {
     /// carry-over and the swap lands in the same map the incoming Router
     /// reads. See `carry_over_sticky_from`.
     sticky_pins: Arc<crate::seat_pool::StickyPins>,
-    /// Per-session K-estimator window store, sibling to `sticky_pins`.
-    /// Triple-keyed by (session, provider_kind, model) so a session that
-    /// switches provider or model does not bleed its cache-reuse history
-    /// onto the new triple. MUST survive a hot-reload for the same reason
-    /// the sticky pins do: a wipe collapses every learned estimate back to
-    /// `Cold` and silently un-arms the cost gate. See
-    /// `carry_over_k_store_from`.
-    ///
-    /// Held behind an `Arc` so the in-process [`crate::k_estimator::KEstimator`] reader
-    /// (`k_estimator` below) can share the SAME store as the dispatch path
-    /// that records samples into it -- the reader observes every sample the
-    /// writer lands, without any cross-store copy or refresh.
-    pub k_session_store: Arc<crate::k_estimator::KSessionStore>,
-    /// K-estimator reader over `k_session_store`. The constructor wires the
-    /// default [`crate::k_estimator::LedgerBackedK`] over a clone of the
-    /// `k_session_store` `Arc`, so a sample recorded into the store is
-    /// immediately visible to the next `estimate(...)` call.
-    ///
-    /// No carry-over field of its own: `carry_over_k_store_from` replaces
-    /// both `k_session_store` (with the previous Router's shared `Arc`) and
-    /// this field (with a fresh [`crate::k_estimator::LedgerBackedK`] bound
-    /// to that same shared `Arc`). The rebind is REQUIRED -- without it this
-    /// field would keep pointing at the fresh Router's own store, which the
-    /// carry-over is in the process of discarding, and every `estimate(...)`
-    /// call would read an empty map.
-    k_estimator: Arc<dyn crate::k_estimator::KEstimator>,
-    /// In-process session-keyed last-fingerprint store for the shadow misfire
-    /// monitor. Keyed by the same (session, provider_kind, model) triple as
-    /// `k_session_store`. Not carried over on a hot-reload: the monitor
-    /// treats the first turn after a reload as `FirstSeen`, which is the
-    /// safe default (no false misfire on a fresh fingerprint after a reload).
-    shadow_store: Arc<crate::k_estimator::ShadowStore>,
     /// In-process prefix-epoch store for the prefix-rewrite detector, keyed by
     /// the inbound session key ALONE (see `prefix_rewrite`): the question is
     /// whether the CLIENT rewrote its own bytes, which does not vary by
@@ -303,7 +291,7 @@ pub struct Router {
     /// decision point to correct the estimate it compares, written
     /// post-response from the ingress capture path.
     ///
-    /// Not the LRU shape `k_session_store` uses: an own-credential lane is a
+    /// Not the LRU shape `sticky_pins` uses: an own-credential lane is a
     /// configured upstream on one provider kind, so across reloads the
     /// keyspace is bounded by the upstreams ever served in this process
     /// rather than by client traffic (forwarded lanes: see the store's doc).
@@ -332,14 +320,14 @@ pub struct Router {
     /// SHARING the `Arc` and then re-declaring write admission against the new
     /// config -- see the store's own doc for the carry-over contract.
     quota_store: Arc<crate::quota::store::QuotaStore>,
-    /// In-memory learned-capability registry (the `k_session_store`
-    /// pattern): per-(target, feature) negatives the dispatch path learns
-    /// from upstream request faults. Interior-locked and mutated through
-    /// `&self`, so it is held behind an `Arc` and shared, never cloned per
-    /// request. Constructed from the `[capability]` decay / inferred-window
-    /// knobs; the kill switch is NOT read here (the act / learn sites gate
-    /// on it). Attached across every hot-reload by `carry_over_learned_from`:
-    /// the replacement Router shares this registry rather than copying it.
+    /// In-memory learned-capability registry: per-(target, feature) negatives
+    /// the dispatch path learns from upstream request faults. Interior-locked
+    /// and mutated through `&self`, so it is held behind an `Arc` and shared,
+    /// never cloned per request. Constructed from the `[capability]` decay /
+    /// inferred-window knobs; the kill switch is NOT read here (the act /
+    /// learn sites gate on it). Attached across every hot-reload by
+    /// `carry_over_learned_from`: the replacement Router shares this registry
+    /// rather than copying it.
     learned_capabilities: Arc<crate::learned_capability::LearnedCapabilityRegistry>,
     /// Reasoning-replay lifecycle over `learned_capabilities`: per-pair
     /// single-flight admission plus the two-phase learn the dispatch repair
@@ -352,15 +340,20 @@ pub struct Router {
     /// The registry is shared across Router generations, so an in-flight
     /// request can submit an operation from a Router that has already been
     /// replaced. This token is what the registry compares against its active
-    /// generation to tell a live operation from a stale one -- catalog-scoped
-    /// work from a stale Router is refused, while a catalog-independent
-    /// observation still lands in the live store.
+    /// generation. No learned key is catalog-scoped, so the token refuses
+    /// nothing by age: it is the persistence stamp an operation's events
+    /// carry, and an observation from a replaced Router still lands in the
+    /// live store.
     ///
-    /// Atomic because the reload coordinator advances it on an already-`Arc`ed
-    /// Router: between admitting the boundary batch and learning its outcome,
-    /// observations must be stamped with the PENDING generation so their events
-    /// sort after the boundary rather than being rejected as pre-boundary.
+    /// Atomic so [`Router::set_pending_registry_generation`] can move it on an
+    /// already-`Arc`ed Router; nothing in the daemon calls that today.
     registry_generation: std::sync::atomic::AtomicU64,
+    /// The learning admission lifetime this Router was published at: what every
+    /// [`LearningAdmission`](crate::learned_capability::LearningAdmission) it
+    /// mints carries. Copied from the shared registry at construction and
+    /// carry-over, and set again at publication, where publishing a Router with
+    /// learning disabled closes the lifetime before storing it.
+    learning_lifetime: std::sync::atomic::AtomicU64,
     /// Envelope-field verdict lifecycle over the SAME `learned_capabilities`
     /// registry: per-identity single-flight admission, the loopback mint
     /// suppression, and the two-phase learn the reactive field-repair arm
@@ -478,6 +471,12 @@ pub struct Router {
     /// Warn-once dedup for `routectl_edit_rejected`, keyed by lane, path
     /// pattern and attribution. Reset on a Router rebuild, which re-warns once.
     edit_rejected_warned: learn_revert::EditRejectedWarned,
+    /// Warn-once dedup for a refused `payload_extras` setting. Reset on a
+    /// Router rebuild, which re-warns once.
+    config_setting_warned: config_value::SettingWarned,
+    /// Warn-once dedup for an effort of "none" refused in unknown words. Reset
+    /// on a Router rebuild, which re-warns once.
+    unread_off_warned: learn_engine::UnreadOffWarned,
     /// Test-only: an RFC 6901 pointer every installed wire tap removes from
     /// the request body the egress deposits, simulating an egress that lost
     /// that member. `None` everywhere but the synthetic-loss tests.
@@ -506,7 +505,7 @@ pub struct Router {
     /// fixed set of high-precision kinds, so <= a dozen entries -- no eviction
     /// needed) and deliberately per-process rather than per-session: a
     /// per-session set grows with sessions and would need the bounded-store
-    /// machinery `shadow_store` carries, which is disproportionate for a
+    /// machinery `prefix_epoch_store` carries, which is disproportionate for a
     /// warn-only diagnostic. Reset on a Router rebuild (re-warns once after a
     /// hot-reload), which is benign.
     volatile_prefix_warned: Mutex<HashSet<(PrefixComponent, VolatileKind)>>,
@@ -526,6 +525,12 @@ pub struct Router {
     /// for a config with no pools, and for any caller that built the resolved
     /// table through the report-discarding entry point.
     pool_reports: Vec<crate::pool_build::PoolReport>,
+    /// What the build read of each login this Router dispatches on. See
+    /// [`stored_logins`].
+    login_readings: stored_logins::LoginReadings,
+    /// Every configured model the build left out, sorted by model. Empty for
+    /// a caller that installed only the resolved table.
+    load_failures: Vec<crate::load_failure::ModelLoadFailure>,
 }
 
 /// Lock-free router-side observability counters.
@@ -573,9 +578,9 @@ struct RouterMetrics {
     /// Bumped when a probe outcome is settled as a same-capability
     /// rejection (later act / learn wiring).
     probe_failures_total: AtomicU64,
-    /// Reloads that crossed a capability revision boundary. Stays 0 while
-    /// the ledger revision stamps are frozen; bumped by
-    /// `carry_over_learned_from`.
+    /// Reloads that crossed a capability revision boundary. The ledger
+    /// revision stamps are frozen, so no reload crosses one: nothing bumps
+    /// this, and the snapshot reports it as 0.
     invalidations_total: AtomicU64,
     /// Requests whose chain survived only via the de-prioritized learned
     /// tail (soft-drop). Bumped by the dispatch path when the tail is
@@ -688,8 +693,8 @@ struct RouterMetrics {
     /// two-phase learn's commits, admitted into the in-memory learned
     /// registry. Counts the in-memory admission, not the durable write, which
     /// can still be refused and is reported on the capability write counters.
-    /// Never exceeds the succeeded count: a suppressed (loopback) target
-    /// repairs nothing at all, so it cannot contribute a success either.
+    /// Never exceeds the succeeded count: a repair on a suppressed (loopback)
+    /// target counts as attempted and succeeded, and stages nothing.
     field_verdicts_learned_total: AtomicU64,
     /// Requests a PRE-FLIGHT rewrite modified before dispatch: one per acting
     /// pre-flight decision, counted where the rewrite is adopted.
@@ -702,6 +707,9 @@ struct RouterMetrics {
     /// never saw the field -- so one rising while the other is flat is the
     /// feature working, not a discrepancy.
     field_preflight_actions_total: AtomicU64,
+    /// The subset of `field_preflight_actions_total` whose drop took a choice
+    /// of the client's off the wire.
+    field_preflight_lossy_drops_total: AtomicU64,
     /// Upstream rejections eligible to name a field whose envelope the parser
     /// located NO field path in. A located path the lane's repair table has no
     /// row for counts in
@@ -817,10 +825,6 @@ impl RouterMetrics {
         self.probe_failures_total.fetch_add(1, Ordering::Relaxed);
     }
 
-    fn incr_invalidations(&self) {
-        self.invalidations_total.fetch_add(1, Ordering::Relaxed);
-    }
-
     fn incr_d17_tail(&self) {
         self.d17_tail_total.fetch_add(1, Ordering::Relaxed);
     }
@@ -925,6 +929,18 @@ impl RouterMetrics {
     fn incr_field_preflight_action(&self) {
         self.field_preflight_actions_total
             .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Count one pre-flight drop that lost a choice of the client's.
+    fn incr_field_preflight_lossy_drop(&self) {
+        self.field_preflight_lossy_drops_total
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Read the cumulative count of pre-flight drops that lost a choice.
+    fn field_preflight_lossy_drops_total(&self) -> u64 {
+        self.field_preflight_lossy_drops_total
+            .load(Ordering::Relaxed)
     }
 
     /// Read the cumulative pre-flight-action count.
@@ -1136,6 +1152,7 @@ impl RouterMetrics {
             rc_field_repair_lossy_total = self.field_repair_lossy_total(),
             rc_field_repair_succeeded_total = self.field_repair_succeeded_total(),
             rc_field_verdicts_learned_total = self.field_verdicts_learned_total(),
+            rc_field_preflight_lossy_drops_total = self.field_preflight_lossy_drops_total(),
             rc_window_gate_skips_total = self.window_gate_skips_total(),
             rc_context_window_overflow_total = self.context_window_overflow_total(),
             rc_quota_refused_by_admission_total = quota_refused_by_admission_total,
@@ -1189,6 +1206,7 @@ impl RouterMetrics {
             rc_field_repair_lossy_total = self.field_repair_lossy_total(),
             rc_field_repair_succeeded_total = self.field_repair_succeeded_total(),
             rc_field_verdicts_learned_total = self.field_verdicts_learned_total(),
+            rc_field_preflight_lossy_drops_total = self.field_preflight_lossy_drops_total(),
             rc_window_gate_skips_total = self.window_gate_skips_total(),
             rc_context_window_overflow_total = self.context_window_overflow_total(),
             rc_quota_refused_by_admission_total = quota_refused_by_admission_total,
@@ -1272,15 +1290,15 @@ impl RouterOptions {
 #[non_exhaustive]
 #[derive(Debug, Clone)]
 pub struct DispatchMeta {
-    /// Total upstream attempts charged across the entire chain walk:
-    /// every per-provider retry on every chain entry that was actually
-    /// dispatched. Zero only when no upstream was touched (e.g. a chain
-    /// entry with no built provider, or a pre-dispatch gate failure on
-    /// the only entry).
+    /// Provider calls sent, or tried, across the entire chain walk, each
+    /// retry included: an answer of any kind, a failed connection and an
+    /// expired attempt deadline all count. A call its provider ended before
+    /// sending does not: a request its format cannot carry, a credential it
+    /// could not read, a request it could not build or sign.
     ///
-    /// Also zero for a gate-blocked dispatch (the gate fires before any
-    /// upstream contact); `served_provider` may still be `Some` in that
-    /// case, naming the provider the gate refused.
+    /// Zero when nothing was sent, whether a gate or every provider refused;
+    /// `served_provider` may still be `Some` then, naming the last target
+    /// evaluated.
     pub attempt_count: u32,
     /// Number of fallback hops to a LATER chain entry. Zero when the
     /// first dispatched target served the request or was the terminal
@@ -1380,34 +1398,6 @@ pub struct DispatchMeta {
     /// from this raw count). Same aggregation and `Some(0)` / `None`
     /// semantics as `reduction_strings_compressed`.
     pub reduction_bytes_saved: Option<u64>,
-    /// Non-mutating steady-state would-trim advisory: the freed-token count
-    /// `d` of the trimmer's would-cut candidate for the dispatched request.
-    /// `None` when the steady-state trimmer proposed no cut (or no target was
-    /// dispatched). The live request is NEVER mutated -- this is recording
-    /// only (see `Router::record_would_trim`).
-    pub would_trim_tokens: Option<u64>,
-    /// Non-mutating steady-state would-trim advisory: the break-even reuse
-    /// count K* the cost gate priced for the would-cut candidate. `None` when
-    /// the trimmer proposed no cut, OR the target's provider kind has no
-    /// cache rules (the freed-token count is still recorded, but no K* --
-    /// nothing to price against), OR the rules yield no finite break-even.
-    /// Recording only.
-    pub would_trim_break_even_k: Option<f64>,
-    /// Non-mutating steady-state would-trim advisory: the lower confidence
-    /// bound `k_floor` of the per-session K estimate, recorded ONLY when the
-    /// K estimator returned a `Calibrated` confidence (the only bound the
-    /// cost gate may consult to authorize a future cut). `None` for a
-    /// `Cold` / `Low` estimate (insufficient history), for a provider kind
-    /// with no cache rules (no `break_even_k` to compare against), and
-    /// when no would-cut candidate was proposed. Recording only.
-    pub would_trim_k_floor: Option<f64>,
-    /// Non-mutating shadow misfire monitor: `Some(0)` when the trimmed
-    /// cacheable prefix hash matched the prior turn for this session triple
-    /// (Stable), `Some(1)` when it differed (Misfire -- the real cut would
-    /// have broken the upstream cache), `None` for a `FirstSeen` observation,
-    /// when no session key was present, or when no would-cut candidate was
-    /// proposed. Recording only -- the dispatched bytes are NEVER mutated.
-    pub would_trim_shadow_misfire: Option<i64>,
     /// Non-mutating prefix-rewrite detector classification for this client
     /// request: `Some(0)` when the client's canonical prefix was unchanged or
     /// grew by pure append (Stable), `Some(1)` when the old region's bytes
@@ -1420,44 +1410,6 @@ pub struct DispatchMeta {
     /// once per client request above the chain loop so it adds no per-target
     /// state.
     pub prefix_epoch_event: Option<i64>,
-    /// Non-mutating near-lossless attribution: freed tokens attributed to
-    /// the dedup heuristic over the near-lossless scan window. `Some(0)` is
-    /// a measured zero (the pass ran, found no exact-byte duplicates);
-    /// `None` means the pass did not run (below the estimated-token
-    /// trigger). Independent of whether the shipped size-baseline plan
-    /// (`would_trim_tokens`) proposed a cut. Recording only.
-    pub would_trim_dedup_tokens: Option<u64>,
-    /// Non-mutating near-lossless attribution: freed tokens attributed to
-    /// the supersession heuristic over the near-lossless scan window.
-    /// `Some(0)` is a measured zero; `None` means the pass did not run
-    /// (below the estimated-token trigger). See `would_trim_dedup_tokens`.
-    /// Recording only.
-    pub would_trim_supersession_tokens: Option<u64>,
-    /// Non-mutating path-extractability count-pair: the denominator (total
-    /// path units considered). Paired with `would_trim_path_extractable` so
-    /// the extractability rate is reconstructable offline via SUM/SUM
-    /// rather than pre-averaged per row. `None` when the near-lossless pass
-    /// did not run (below trigger). Recording only.
-    pub would_trim_path_units: Option<u64>,
-    /// Non-mutating path-extractability count-pair: the numerator (path
-    /// units that were extractable). See `would_trim_path_units`. `None`
-    /// when the near-lossless pass did not run (below trigger). Recording
-    /// only.
-    pub would_trim_path_extractable: Option<u64>,
-    /// Recorder-version marker: `None` on rows written before the recorder
-    /// existed and on rows where the near-lossless pass did not run (below
-    /// the estimated-token trigger); stamped with
-    /// `NEAR_LOSSLESS_RECORDER_VERSION` by the near-lossless recorder
-    /// (`Router::record_would_trim`) on every trigger-clearing row,
-    /// regardless of whether the pass found any marks. Lets reporting
-    /// filter to non-NULL rows so aggregates never mix unstamped baseline
-    /// against recorded semantics.
-    pub would_trim_recorder_version: Option<i64>,
-    /// Non-mutating context-fraction advisory: `estimate_total_tokens /
-    /// max_context_tokens` from the resolved pricing row. `None` when the
-    /// near-lossless pass did not run (below trigger) OR the resolved
-    /// row's context window is unknown (fail-closed). Recording only.
-    pub would_trim_context_fraction: Option<f64>,
     /// Token-estimate calibration evidence: routectl's own byte-heuristic
     /// token estimate of the payload actually dispatched to the served
     /// target. Stamped for EVERY dispatched attempt, unconditionally -- no
@@ -1472,6 +1424,7 @@ pub struct DispatchMeta {
     /// arm(s) for this request. Empty on the common (non-capability)
     /// path; carries one event per eligible, deduped, acting observation
     /// (self-identifying on the first, inferred on the confirming second)
+    /// and one per refused re-probe that backed a resident negative off,
     /// so the usage-capture layer can persist them without the router
     /// depending on the ledger writer.
     pub learned_capabilities: Vec<CapabilityLearnEvent>,
@@ -1552,6 +1505,8 @@ pub struct DispatchMeta {
     /// edit explains, each with what its revert came to. Content-free;
     /// nothing in it outlives the request.
     pub(crate) wire_reverts: Vec<learn_revert::WireRevert>,
+    /// The config settings whose refused value was undone, one per undo.
+    pub(crate) config_undone: Vec<config_value::ConfigSetting>,
     /// The response-direction wire check of the attempt that answered,
     /// when the sampler admitted it on a FIDELITY lane, or a trace-only
     /// one for a TRANSLATION-lane stream folded while the body trace was
@@ -1620,10 +1575,12 @@ pub struct FieldPreflight {
     /// read would attribute permission to a decision that had none. Populated
     /// from the EXACT snapshot the gates were decided against, never re-read.
     pub authorization: Option<FieldPreflightAuthorizationRecord>,
-    /// The sanitized index-free path of the carried client member a learned
-    /// drop considered, when `field_path` is the carried-member token; `None`
-    /// for a closed-table decision.
+    /// The sanitized index-free path of the client's carried member or the
+    /// `payload_extras` setting a learned drop considered, when `field_path` is
+    /// the carried-member token; `None` for a closed-table decision.
     pub member_path: Option<String>,
+    /// The config setting the change was made to, if it was one.
+    pub(crate) config: Option<config_value::ConfigSetting>,
 }
 
 /// The closed-set authorization provenance one pre-flight action rested on.
@@ -1704,10 +1661,12 @@ pub struct FieldRepair {
     /// Which way a ranked rewrite moved the level (`lower` or `higher`);
     /// `None` for every other repair.
     pub direction: Option<&'static str>,
-    /// The sanitized index-free path of the client member the generic arm
-    /// removed, when `field_path` is the carried-member token; `None` for a
-    /// closed-table repair.
+    /// The sanitized index-free path of the client's member or the
+    /// `payload_extras` setting the generic arm removed, when `field_path` is
+    /// the carried-member token; `None` for a closed-table repair.
     pub member_path: Option<String>,
+    /// The config setting the change was made to, if it was one.
+    pub(crate) config: Option<config_value::ConfigSetting>,
 }
 
 /// Closed-set facts about one reasoning-replay strip-repair that fired
@@ -1729,12 +1688,11 @@ pub struct ReplayDegradation {
     pub target_lane: ReplayScheme,
     /// Sanitized `[providers]` state key of the repaired target.
     pub state_key: String,
-    /// Distinct source schemes of the stripped non-portable artifacts,
-    /// first-seen order.
+    /// Distinct source schemes of the stripped artifacts, first-seen order.
     pub source_schemes: Vec<ReplayScheme>,
     /// Why the strip fired (closed token).
     pub reason: &'static str,
-    /// Count of non-portable reasoning artifacts stripped.
+    /// Count of reasoning artifacts stripped: details and content parts.
     pub artifact_count: usize,
     /// The strip-repair branch fired.
     pub repair_attempted: bool,
@@ -1773,17 +1731,7 @@ impl DispatchMeta {
             reduction_strings_skipped: None,
             reduction_strings_rejected: None,
             reduction_bytes_saved: None,
-            would_trim_tokens: None,
-            would_trim_break_even_k: None,
-            would_trim_k_floor: None,
-            would_trim_shadow_misfire: None,
             prefix_epoch_event: None,
-            would_trim_dedup_tokens: None,
-            would_trim_supersession_tokens: None,
-            would_trim_path_units: None,
-            would_trim_path_extractable: None,
-            would_trim_recorder_version: None,
-            would_trim_context_fraction: None,
             calib_estimated_tokens: None,
             learned_capabilities: Vec::new(),
             capability_observations: Vec::new(),
@@ -1793,6 +1741,7 @@ impl DispatchMeta {
             field_preflight: Vec::new(),
             wire_rejections: Vec::new(),
             wire_reverts: Vec::new(),
+            config_undone: Vec::new(),
             response_check: None,
             stream_evidence: None,
             placement: None,
@@ -2079,11 +2028,6 @@ impl Router {
             );
         });
 
-        let k_session_store = Arc::new(crate::k_estimator::KSessionStore::default());
-        let k_estimator: Arc<dyn crate::k_estimator::KEstimator> = Arc::new(
-            crate::k_estimator::LedgerBackedK::new(k_session_store.clone()),
-        );
-        let shadow_store = Arc::new(crate::k_estimator::ShadowStore::default());
         let prefix_epoch_store = Arc::new(prefix_rewrite::PrefixRewriteStore::new());
         let calibration_store = Arc::new(crate::calibration::CalibrationStore::default());
         let quota_store = Arc::new(crate::quota::store::QuotaStore::default());
@@ -2115,19 +2059,22 @@ impl Router {
             slot_owners,
             tuning,
             carried_state_keys: Vec::new(),
+            carried_models_with_changed_limits: Mutex::new(Vec::new()),
             carried_placeholder_accounts: Mutex::new(Vec::new()),
+            ready_placeholder_accounts: Mutex::default(),
+            known_pool_members: None,
             credential_accounts: Arc::default(),
             resolved_models: BTreeMap::new(),
             alias_glob_index,
             sticky_pins: Default::default(),
-            k_session_store,
-            k_estimator,
-            shadow_store,
             prefix_epoch_store,
             calibration_store,
             quota_store,
             registry_generation: std::sync::atomic::AtomicU64::new(
                 learned_capabilities.generation(),
+            ),
+            learning_lifetime: std::sync::atomic::AtomicU64::new(
+                learned_capabilities.learning_lifetime(),
             ),
             learned_capabilities,
             learned_replay,
@@ -2143,10 +2090,14 @@ impl Router {
             override_registry,
             beta_seed: crate::beta_seed::BEDROCK_BETA_SEED,
             pool_reports: Vec::new(),
+            login_readings: BTreeMap::new(),
+            load_failures: Vec::new(),
             metrics: Arc::new(RouterMetrics::default()),
             wire_check: Arc::default(),
             wire_check_params: crate::wire_check_state::WireCheckParams::default(),
             edit_rejected_warned: learn_revert::edit_rejected_warned(),
+            config_setting_warned: config_value::setting_warned(),
+            unread_off_warned: learn_engine::unread_off_warned(),
             #[cfg(any(test, feature = "test-utils"))]
             wire_tap_drop: None,
             #[cfg(test)]
@@ -2346,6 +2297,13 @@ impl Router {
                 self.carried_state_keys.push(key.clone());
             }
         }
+        let with_changed_limits = self
+            .carried_state_keys
+            .iter()
+            .filter(|key| self.limits_of_model(key) != previous.limits_of_model(key))
+            .cloned()
+            .collect();
+        *self.carried_models_with_changed_limits.get_mut() = with_changed_limits;
     }
 
     /// Apply this Router's carried state to the live gates and account map
@@ -2357,7 +2315,8 @@ impl Router {
     /// while its mark is still the one carried over, and mark each
     /// placeholder seat's account unusable with its build cause, logging one
     /// `seat_unusable` WARN per account that was not already unusable for
-    /// that cause.
+    /// that cause. The logins the build read from the store are settled the
+    /// same way.
     ///
     /// A mark placed between the carry-over and the commit (a refresh that
     /// found the credential revoked or expired) is newer evidence than the
@@ -2372,7 +2331,14 @@ impl Router {
     /// The retune makes a reload that changes `circuit_failures`,
     /// `circuit_cooldown_ms` or `rpm_limit` apply to the carried counters,
     /// phase and bucket at once; a request still in flight on the outgoing
-    /// Router settles under the new values too.
+    /// Router settles under the new values too. The request-limit counts of a
+    /// model start over when the limits it runs under changed.
+    ///
+    /// A Router built from known members ([`Self::known_pool_members`]) learned
+    /// nothing about them, so their marks stay as they are. It readmits a login
+    /// because its stored token became usable, which is no evidence against a
+    /// `revoked` mark or a park set since: only a login still under another
+    /// mark is reset.
     ///
     /// Separate from the carry-over because both writes reach the outgoing
     /// Router's live state: a reload that can still fail or be abandoned
@@ -2383,15 +2349,21 @@ impl Router {
     /// the marks and the tuning: a second call retunes to the same values
     /// and re-marks with the same cause, which keeps the mark's `since` and
     /// logs nothing. So is the reset: the first call takes the carried
-    /// accounts, so a second call resets nothing.
+    /// accounts, so a second call resets nothing. The request-limit counts
+    /// are cleared once in the same way.
     pub fn commit_carried_state(&self) {
         for key in &self.carried_state_keys {
             if let (Some(state), Some(tuning)) = (self.state.get(key), self.tuning.get(key)) {
                 state.lock().retune(tuning.gate());
             }
         }
+        let changed = std::mem::take(&mut *self.carried_models_with_changed_limits.lock());
+        for state in changed.iter().filter_map(|key| self.state.get(key)) {
+            state.lock().limit_counts.clear();
+        }
         self.reset_readmitted_placeholder_accounts();
         self.mark_placeholder_accounts();
+        self.settle_login_marks(&self.login_readings, &BTreeSet::new());
     }
 
     /// Carry the previous Router's `StickyLeastLoaded` session->seat pins
@@ -2407,8 +2379,7 @@ impl Router {
     /// a pin whose member left the pool re-picks once onto a survivor there,
     /// while every surviving pin is left byte-for-byte alone.
     ///
-    /// Carried by SHARING the `Arc` rather than copying entries, the same
-    /// fix `carry_over_k_store_from` applies to the K-estimator store: a
+    /// Carried by SHARING the `Arc` rather than copying entries: a
     /// snapshot-and-replay has a window between the snapshot and the new
     /// Router's publish where a pin written through the outgoing Router (a
     /// repin racing the swap) would land only in the map this
@@ -2523,49 +2494,16 @@ impl Router {
         }
     }
 
-    /// Carry the previous Router's per-session K-estimator windows into
-    /// this freshly-built Router during a hot-reload.
-    ///
-    /// Mandatory for the same reason `carry_over_sticky_from` is mandatory:
-    /// each window is a learned per-(session, provider_kind, model) cache-
-    /// reuse history. Dropping the windows on a rebuild would collapse every
-    /// estimate back to `Cold`, which the cost gate refuses to cut on, so a
-    /// hot-reload would silently un-arm advisory live-cut work and leave the
-    /// operator looking at a wall of cold defaults until traffic re-warmed
-    /// the store -- exactly the failure mode the sticky-pin carry-over was
-    /// added to prevent, applied to the same key space.
-    ///
-    /// Carried by SHARING the `Arc` rather than copying entries, the same fix
-    /// `carry_over_prefix_epochs_from` applies to the prefix-epoch store: a
-    /// snapshot-and-reimport has a window between the export and the new
-    /// Router's publish where a sample recorded through the outgoing Router
-    /// (a response completing late) would land only in the store this
-    /// carry-over is about to discard. Sharing the store means both Routers'
-    /// writes land on the same map, so a sample racing the swap is neither
-    /// lost nor written to a copy nobody reads.
-    ///
-    /// The estimator is rebound over the shared store for the same reason:
-    /// `k_estimator` was constructed against this (fresh, about-to-be-
-    /// discarded) Router's own store, so leaving it as-is would read an
-    /// empty map even after the store field itself is shared.
-    pub fn carry_over_k_store_from(&mut self, previous: &Self) {
-        self.k_session_store = Arc::clone(&previous.k_session_store);
-        self.k_estimator = Arc::new(crate::k_estimator::LedgerBackedK::new(Arc::clone(
-            &self.k_session_store,
-        )));
-    }
-
     /// Carry the previous Router's prefix-epoch detector state into this
     /// freshly-built Router during a hot-reload.
     ///
-    /// Mandatory, and the same silent-collapse shape as
-    /// `carry_over_k_store_from`: an emptied store makes every live session's
-    /// next turn first-seen, and a first-seen turn is deliberately
-    /// unclassified -- no event code, no WARN. So a dropped store does not
-    /// error and does not warn; the detector simply stops finding anything
-    /// until each session has taken two more turns, which reads exactly like
-    /// healthy traffic. A process restart accepts that window (bounded
-    /// false-negative, never a false positive); a config reload must not.
+    /// Mandatory: an emptied store makes every live session's next turn
+    /// first-seen, and a first-seen turn is deliberately unclassified -- no
+    /// event code, no WARN. So a dropped store does not error and does not
+    /// warn; the detector simply stops finding anything until each session
+    /// has taken two more turns, which reads exactly like healthy traffic. A
+    /// process restart accepts that window (bounded false-negative, never a
+    /// false positive); a config reload must not.
     ///
     /// Carried by SHARING the `Arc`s rather than copying entries -- both the
     /// store and the rewrite-line latch. Sharing rather than snapshotting is what makes
@@ -2594,9 +2532,8 @@ impl Router {
     ///
     /// Call this BEFORE `carry_over_learned_from` at every reload site: any
     /// counter that call bumps must land on the shared storage, not a value
-    /// this Router is about to discard. (`invalidations_total` stays 0 while
-    /// the ledger revision stamps are frozen; the learned registry is attached
-    /// across every reload.)
+    /// this Router is about to discard. (Nothing bumps `invalidations_total`;
+    /// the learned registry is attached across every reload.)
     ///
     /// The wire-check params ride along by value: the sampler they drive is
     /// shared here, and they were resolved once at boot, so a rebuild keeps
@@ -2722,8 +2659,10 @@ impl Router {
     /// [`crate::capability_rebuild::rebuild_capabilities_into`] over the
     /// registry this Router owns, so the registry stays encapsulated behind
     /// the Router rather than being handed out. Best-effort and idempotent
-    /// against a fresh registry, mirroring the K-store warm rebuild; the
-    /// returned tally is for boot observability.
+    /// against a fresh registry; the returned tally is for boot observability.
+    ///
+    /// Call it before this Router serves: a reader whose clock runs ahead has
+    /// every resident entry moved back onto this process's clock.
     pub fn rebuild_learned_from_ledger(
         &self,
         reader: &dyn crate::capability_rebuild::CapabilityLedgerReader,
@@ -2733,6 +2672,8 @@ impl Router {
             &self.learned_capabilities,
             &self.config.providers,
         );
+        self.learned_capabilities
+            .settle_replayed_times(reader.clock_lead());
         self.seed_field_canaries_from_ledger(&values);
         summary
     }
@@ -2788,15 +2729,15 @@ impl Router {
     /// Carry the previous Router's learned-capability registry into this
     /// freshly-built Router during a hot-reload.
     ///
-    /// The catalog version and overlay revision are frozen constants, so both
-    /// are always unchanged across a reload and the revision-changed arm below
-    /// is unreachable while they stay frozen. No key is catalog-scoped either,
-    /// so even that arm's boundary prune would remove nothing.
+    /// The catalog version and overlay revision are frozen constants, so a
+    /// reload never crosses a revision boundary: retuning, the owner sweep and
+    /// override expiry always run here.
     ///
     /// Every entry rides across at full fidelity (decay windows, backoff
     /// counters intact) so a config-only reload does not un-learn a valid
-    /// negative. The one exception is the
-    /// in-flight probe slot: a probe outstanding against the pre-swap Router
+    /// negative. What was learned about a provider entry whose address changed
+    /// goes at the commit point, in `begin_moved_addresses`, not here. The one
+    /// exception here is the in-flight probe slot: a probe outstanding against the pre-swap Router
     /// can never clear a slot copied onto the new one, so it is carried
     /// across as free and the next matching request re-admits a probe
     /// normally.
@@ -2815,20 +2756,14 @@ impl Router {
     /// reads. Named here rather than split into a second public call, which
     /// would widen the surface for a sequence no caller may vary.
     pub fn carry_over_learned_from(&mut self, previous: &Self) {
-        let catalog_changed = self.catalog_version() != previous.catalog_version();
-        let overlay_changed = self.overlay_revision() != previous.overlay_revision();
-
         // ATTACH to the outgoing registry rather than importing into this
         // Router's own. One store spans generations, so a request still in
         // flight on the pre-swap Router writes where the published Router
         // reads. An import into a fresh registry would satisfy every
         // value-equality check and silently drop those writes.
         //
-        // Nothing is copied here, and the only removal is the owner sweep,
-        // which runs here only on a config-only reload. On a revision change
-        // the boundary transition (`advance_generation` + the no-op
-        // `prune_catalog_scoped`) runs only after the boundary batch is
-        // durable.
+        // Nothing is copied here, and the only removal is the owner sweep
+        // below.
         self.learned_capabilities = Arc::clone(&previous.learned_capabilities);
         // The facade holds its own Arc; rebuilt on the shared registry, with
         // the in-flight single-flight admissions carried across so an
@@ -2861,34 +2796,11 @@ impl Router {
         self.probe_clear_ack = previous.probe_clear_acknowledgement().cloned();
         self.registry_generation =
             std::sync::atomic::AtomicU64::new(self.learned_capabilities.generation());
-        if catalog_changed || overlay_changed {
-            // Unreachable while the revision stamps are frozen.
-            //
-            // Retuning AND the owner sweep are DEFERRED to the boundary commit.
-            // A revision-changing reload may still fail or be abandoned, and the
-            // previous router stays live in that case -- applying the new tempo
-            // now would leave it running under settings from a reload that never
-            // took effect, and sweeping now would remove entries it still owns.
-            // The boundary's commit arm calls `apply_capability_tuning` and
-            // `sweep_unowned_learned_entries`; the cut leaves unowned entries out
-            // of the restatement.
-            self.metrics.incr_invalidations();
-            tracing::warn!(
-                event = "invalidation",
-                catalog_changed,
-                overlay_changed,
-                previous_catalog_version = previous.catalog_version(),
-                catalog_version = self.catalog_version(),
-                previous_overlay_revision = previous.overlay_revision(),
-                overlay_revision = self.overlay_revision(),
-                "catalog/overlay changed across reload; catalog-scoped learned capabilities \
-                 are evicted at the replay boundary",
-            );
-            return;
-        }
-        // No boundary is involved on a config-only reload (the revision did not
-        // move), so the reload IS the publication: the tuning applies and the
-        // owner sweep runs now.
+        self.learning_lifetime =
+            std::sync::atomic::AtomicU64::new(self.learned_capabilities.learning_lifetime());
+        // The revision stamps are frozen, so no boundary is involved and the
+        // reload IS the publication: the tuning applies and the owner sweep
+        // runs now.
         self.apply_capability_tuning();
         self.sweep_unowned_learned_entries();
         self.expire_learned_on_override_change(previous);
@@ -2897,11 +2809,12 @@ impl Router {
     /// Apply this Router's `[capability]` tempo and capacity to the shared
     /// registry.
     ///
-    /// Separate from the carry-over because a revision-changing reload must not
-    /// retune until its boundary commits: the previous Router stays live on
-    /// failure or shutdown abandonment, and must keep the settings it was
-    /// serving under. Called at publication in that case, and directly by the
-    /// carry-over when no boundary is involved.
+    /// Called by the carry-over on every hot reload: the revision stamps are
+    /// frozen, so a reload never crosses a boundary and the carry-over is the
+    /// publication. Kept separate so a caller settling a boundary through the
+    /// retained cut/settle protocol can retune only once that boundary has
+    /// committed, leaving a Router that stays live on failure with the
+    /// settings it was serving under.
     pub fn apply_capability_tuning(&self) {
         self.learned_capabilities.retune(
             std::time::Duration::from_hours(self.config.capability.decay_hours),
@@ -2911,29 +2824,93 @@ impl Router {
     }
 
     /// The shared registry generation this Router was published at. Submitted
-    /// with every registry operation so the barrier can tell a live call from
-    /// one arriving through a superseded Router.
+    /// with every registry operation as a persistence stamp; a generation
+    /// older than the registry's refuses nothing.
     pub fn registry_generation(&self) -> u64 {
         self.registry_generation
             .load(std::sync::atomic::Ordering::Acquire)
     }
 
+    /// The permission work admitted on this Router carries to teach the shared
+    /// registry, or `None` when this Router's learning is disabled.
+    ///
+    /// Mint it where the work is admitted and carry it to where it settles. The
+    /// lifetime is the one this Router was published at, so a successful
+    /// publication that disabled learning, or a provider address change,
+    /// refuses it from then on, including after learning is enabled again.
+    pub(crate) fn learning_admission(
+        &self,
+    ) -> Option<crate::learned_capability::LearningAdmission> {
+        self.config.capability.enabled.then(|| {
+            crate::learned_capability::LearningAdmission::at_origin(
+                self.registry_generation(),
+                self.learning_lifetime
+                    .load(std::sync::atomic::Ordering::Acquire),
+                self.learned_capabilities.incarnation_high_water(),
+            )
+        })
+    }
+
+    /// [`Self::learning_admission`] presenting `generation`, for an admission
+    /// whose generation was read under the guard that granted it.
+    pub(crate) fn learning_admission_at(
+        &self,
+        generation: u64,
+    ) -> Option<crate::learned_capability::LearningAdmission> {
+        self.learning_admission().map(|admission| {
+            crate::learned_capability::LearningAdmission::at_origin(
+                generation,
+                admission.lifetime(),
+                admission.origin(),
+            )
+        })
+    }
+
+    /// The admission a re-probe granted under `generation` settles with.
+    ///
+    /// A probe is granted only by a learned reading, which a disabled Router
+    /// never takes. Should one be granted anyway, its admission names no
+    /// lifetime that is ever current, so its settlement only releases the slot.
+    pub(super) fn probe_admission_at(
+        &self,
+        generation: u64,
+    ) -> crate::learned_capability::LearningAdmission {
+        self.learning_admission_at(generation)
+            .unwrap_or_else(|| crate::learned_capability::LearningAdmission::closed(generation))
+    }
+
+    /// Set the learning lifetime this Router mints with at publication: close
+    /// the registry's current one when this Router has learning disabled,
+    /// otherwise adopt it. Synchronous and takes only registry locks.
+    pub(super) fn stamp_learning_lifetime_for_publication(&self) {
+        let lifetime = if self.config.capability.enabled {
+            self.learned_capabilities.learning_lifetime()
+        } else {
+            self.learned_capabilities.close_learning_lifetime()
+        };
+        self.learning_lifetime
+            .store(lifetime, std::sync::atomic::Ordering::Release);
+    }
+
     /// Stamp subsequent registry operations with `generation`.
     ///
-    /// Called once by the reload coordinator between ADMITTING a boundary batch
-    /// and learning its outcome. In that window a request still dispatching on
-    /// this Router may observe a wire-shape fact; stamping it with the pending
-    /// generation puts its ledger event AFTER the boundary being committed,
-    /// instead of having the writer reject it as older than the new boundary.
+    /// A retained primitive of the boundary protocol: the daemon writes
+    /// boundaries only at boot, before any Router serves (a bare tombstone
+    /// for a missing or unusable ledger, or a restatement past an old-stamp
+    /// one), and neither path calls this. The generation is a
+    /// persistence stamp, not an admission check: a caller that admits a
+    /// boundary batch on a live Router stamps it with the pending generation
+    /// so the events it produces sort after that boundary instead of being
+    /// rejected by the writer as older than it.
     pub fn set_pending_registry_generation(&self, generation: u64) {
         self.registry_generation
             .store(generation, std::sync::atomic::Ordering::Release);
     }
 
-    /// The shared learned-capability registry. Handed to the reload
-    /// coordinator so it can establish the boundary transition (snapshot,
-    /// generation advance, catalog-scoped prune) on the same store the
-    /// published Router reads.
+    /// The shared learned-capability registry, the one store every Router
+    /// generation attached to it reads. Boot restatement replays the ledger
+    /// into it, and the retained boundary protocol (snapshot and generation
+    /// advance; no entry is removed) runs on it.
     pub const fn learned_registry(
         &self,
     ) -> &Arc<crate::learned_capability::LearnedCapabilityRegistry> {
@@ -2963,37 +2940,6 @@ impl Router {
         self
     }
 
-    /// Record one live cache-reuse observation into the per-session K
-    /// estimator store. Called best-effort from the ingress capture path
-    /// AFTER a dispatched response's `cache_read` and served target are
-    /// known.
-    ///
-    /// Keyless requests (a one-shot probe, an unauthenticated dev call)
-    /// carry no session identity and are not tracked: there is no stable
-    /// triple to accumulate against, so the call is a no-op rather than
-    /// keyed on an empty string. A keyed request builds the
-    /// (session, provider_kind, model) triple through the shared
-    /// `k_query_key` derivation -- the same one the read side projects its
-    /// query from -- and appends a sample whose `observed_reuse` is
-    /// `cache_read > 0` (the router owns the reuse definition, mirroring the
-    /// ledger rebuild). `model` is the served NICKNAME, matching the read
-    /// side's model dimension.
-    ///
-    /// This is a single mutex lock plus a small push; it must never fail,
-    /// panic, or meaningfully slow the request, so it returns nothing and
-    /// swallows the keyless case silently.
-    pub fn record_k_sample(
-        &self,
-        session_key: Option<&str>,
-        provider_kind: &str,
-        model: &str,
-        cache_read: u64,
-        ts: std::time::SystemTime,
-    ) {
-        self.live_samples()
-            .record_k_sample(session_key, provider_kind, model, cache_read, ts);
-    }
-
     /// Record one calibration sample into this Router's live store, exactly
     /// as [`LiveSampleSink::record_calibration_sample`] does. A test seam:
     /// production records through [`Router::live_samples`].
@@ -3017,14 +2963,12 @@ impl Router {
         );
     }
 
-    /// The live K and calibration stores, for a caller that records its
-    /// samples after this Router may have been replaced by a hot reload.
-    /// The reload shares both stores with the new Router, so samples
-    /// recorded through the sink reach the live stores without the sink
-    /// keeping this Router alive.
+    /// The live calibration store, for a caller that records its samples
+    /// after this Router may have been replaced by a hot reload. The reload
+    /// shares the store with the new Router, so samples recorded through the
+    /// sink reach the live store without the sink keeping this Router alive.
     pub fn live_samples(&self) -> LiveSampleSink {
         LiveSampleSink {
-            k: Arc::clone(&self.k_session_store),
             calibration: Arc::clone(&self.calibration_store),
         }
     }
@@ -3040,6 +2984,19 @@ impl Router {
             .export_entries()
             .into_iter()
             .map(|(key, _)| (key.provider_kind, key.upstream))
+            .collect()
+    }
+
+    /// How many samples each calibration lane holds, as
+    /// `(provider_kind, upstream, samples)`, so a test outside this crate can
+    /// tell one recorded sample from several.
+    #[cfg(any(test, feature = "test-utils"))]
+    #[must_use]
+    pub fn calibration_sample_counts_for_tests(&self) -> Vec<(String, String, usize)> {
+        self.calibration_store
+            .export_entries()
+            .into_iter()
+            .map(|(key, samples)| (key.provider_kind, key.upstream, samples.iter().count()))
             .collect()
     }
 
@@ -3213,7 +3170,7 @@ impl Router {
     /// rejected reload's candidate never serves. The marks that reach the
     /// live map log there: [`Self::commit_carried_state`] re-applies them to
     /// the shared map at a reload's commit point, and a first boot announces
-    /// them with [`Self::log_placeholder_seats`].
+    /// them with [`Self::log_unusable_seats`].
     pub fn install_pool_reports(&mut self, reports: Vec<crate::pool_build::PoolReport>) {
         self.pool_reports = reports;
         for (account, cause) in self.placeholder_marks() {
@@ -3231,21 +3188,36 @@ impl Router {
     }
 
     /// Mark every placeholder seat's account unusable with its build cause,
-    /// unconditionally, logging each account that was not already unusable
-    /// for that cause. Idempotent: a re-mark with the same cause keeps the
-    /// original `since` and logs nothing.
+    /// unconditionally unless the build took the seat over as known, logging
+    /// each account that was not already unusable for that cause. Idempotent:
+    /// a re-mark with the same cause keeps the original `since` and logs
+    /// nothing.
     fn mark_placeholder_accounts(&self) {
-        for (account, cause) in self.placeholder_marks() {
-            self.mark_credential_unusable(&account, cause, None);
+        for report in &self.pool_reports {
+            for placeholder in &report.placeholders {
+                let is_known = self.known_pool_members.as_deref().is_some_and(|known| {
+                    known.contains_key(&(report.pool.clone(), placeholder.member.clone()))
+                });
+                if let Some(account) = placeholder.account.as_deref()
+                    && !is_known
+                {
+                    self.mark_credential_unusable(account, placeholder.cause, None);
+                }
+            }
         }
     }
 
     /// Log one `seat_unusable` WARN per placeholder seat this Router was built
-    /// with. A first boot calls it once its router is final: the marks
-    /// [`Self::install_pool_reports`] applied did not log, because a router
-    /// that is still being built may yet be discarded.
-    pub fn log_placeholder_seats(&self) {
-        for (account, cause) in self.placeholder_marks() {
+    /// with, and per other login the build could not use. A first boot calls
+    /// it once its router is final: the marks [`Self::install_pool_reports`]
+    /// and [`Self::install_login_readings`] applied did not log, because a
+    /// router that is still being built may yet be discarded.
+    pub fn log_unusable_seats(&self) {
+        for (account, cause) in self
+            .placeholder_marks()
+            .into_iter()
+            .chain(self.login_marks())
+        {
             self.log_seat_unusable(&account, cause);
         }
     }
@@ -3258,6 +3230,51 @@ impl Router {
         &self.pool_reports
     }
 
+    /// Retain why the build left each configured model out. Like
+    /// [`Self::install_pool_reports`], retention rather than re-derivation:
+    /// the config cannot show it.
+    pub fn install_load_failures(
+        &mut self,
+        mut failures: Vec<crate::load_failure::ModelLoadFailure>,
+    ) {
+        failures.sort_by(|a, b| a.model.cmp(&b.model));
+        self.load_failures = failures;
+    }
+
+    /// Every configured model this Router was built without, and why, sorted
+    /// by model.
+    #[must_use]
+    pub fn load_failures(&self) -> &[crate::load_failure::ModelLoadFailure] {
+        &self.load_failures
+    }
+
+    /// How the request limit of each model that has one treated the requests
+    /// of the five minutes up to `now`, in model order. A pure read.
+    #[must_use]
+    pub fn request_limits(
+        &self,
+        now: std::time::Instant,
+    ) -> Vec<crate::request_limit::RequestLimitStatus> {
+        self.resolved_models
+            .values()
+            .filter_map(|model| self.request_limit_status(model, now))
+            .collect()
+    }
+
+    /// Whether a completed reload of the stored logins, which changed the
+    /// records of `changed_seats` (credential account keys such as
+    /// `provider#label`), may let a model that failed to load be built. Only
+    /// a rebuild can load it.
+    #[must_use]
+    pub fn load_failure_may_end_with(
+        &self,
+        changed_seats: &std::collections::BTreeSet<String>,
+    ) -> bool {
+        self.load_failures
+            .iter()
+            .any(|failure| failure.cause.may_end_with(changed_seats))
+    }
+
     /// Record that a sticky pin was re-picked onto a surviving member because
     /// its pinned member left the pool.
     ///
@@ -3268,12 +3285,10 @@ impl Router {
     }
 }
 
-/// Where a request's live K and calibration samples go: the two stores a
-/// Router shares with its hot-reload successors, without the Router.
-/// Records exactly as [`Router::record_k_sample`] does for K samples.
+/// Where a request's live calibration samples go: the store a Router shares
+/// with its hot-reload successors, without the Router.
 #[derive(Clone)]
 pub struct LiveSampleSink {
-    k: Arc<crate::k_estimator::KSessionStore>,
     calibration: Arc<crate::calibration::CalibrationStore>,
 }
 
@@ -3284,27 +3299,6 @@ impl std::fmt::Debug for LiveSampleSink {
 }
 
 impl LiveSampleSink {
-    /// See [`Router::record_k_sample`].
-    pub fn record_k_sample(
-        &self,
-        session_key: Option<&str>,
-        provider_kind: &str,
-        model: &str,
-        cache_read: u64,
-        ts: std::time::SystemTime,
-    ) {
-        let Some(key) = k_query_key(session_key, Some(provider_kind), model).store_key() else {
-            return;
-        };
-        self.k.record_sample(
-            key,
-            crate::k_estimator::Sample {
-                ts,
-                observed_reuse: cache_read > 0,
-            },
-        );
-    }
-
     /// Record one live token-estimate observation into the per-lane
     /// calibration store. Called best-effort from the ingress capture path
     /// AFTER the served target and the response's own prompt total are known.
@@ -3353,8 +3347,6 @@ use chain::into_one_dispatch_target;
 #[cfg(test)]
 use class_observe::DispatchSurface;
 #[cfg(test)]
-use dispatch::would_trim_k_floor_for_meta;
-#[cfg(test)]
 use futures::stream::StreamExt;
 #[cfg(test)]
 use outcome_rule::retry_cap_for;
@@ -3364,6 +3356,10 @@ use routectl_core::failure_class::classify;
 use routectl_core::{ChatRequest, Error};
 #[cfg(test)]
 use std::time::Instant;
+
+#[cfg(all(test, feature = "openai-responses"))]
+#[path = "model_access_tests.rs"]
+mod model_access_tests;
 
 #[cfg(test)]
 #[path = "credential_park_dispatch_tests.rs"]
@@ -3392,6 +3388,10 @@ mod scripted_provider_test_support;
 #[cfg(test)]
 #[path = "stream_commit_tests.rs"]
 mod stream_commit_tests;
+
+#[cfg(all(test, feature = "openai-responses"))]
+#[path = "event_stream_failure_tests.rs"]
+mod event_stream_failure_tests;
 
 #[cfg(all(
     test,
@@ -3429,6 +3429,10 @@ mod dispatch_deadline_tests;
 #[cfg(test)]
 #[path = "count_tokens_deadline_tests.rs"]
 mod count_tokens_deadline_tests;
+
+#[cfg(test)]
+#[path = "deadline_class_tests.rs"]
+mod deadline_class_tests;
 
 #[cfg(test)]
 #[path = "probe_activation_boundary_tests.rs"]
@@ -3476,6 +3480,18 @@ mod probe_attribution_parity_tests;
 #[cfg(test)]
 #[path = "generation_barrier_tests.rs"]
 mod generation_barrier_tests;
+
+#[cfg(test)]
+#[path = "learning_admission_tests.rs"]
+mod learning_admission_tests;
+
+#[cfg(test)]
+#[path = "probe_claim_lifetime_tests.rs"]
+mod probe_claim_lifetime_tests;
+
+#[cfg(test)]
+#[path = "learning_disable_producer_tests.rs"]
+mod learning_disable_producer_tests;
 
 #[cfg(test)]
 #[path = "tests.rs"]

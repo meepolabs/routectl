@@ -15,10 +15,10 @@ BaselineRefused naming its token, checked in this order:
                             dir included), or `cells.jsonl` or `run.json`
                             is absent, a symlink or unreadable
   baseline-schema           `cells.jsonl` is refused by cells_record (its
-                            schema is not cells_record.SCHEMA, or any
-                            line is not exactly what the writer emits), or
+                            schema is not one cells_record reads, or any
+                            line is not exactly what that schema holds), or
                             `run.json` is refused by ledger.from_json, is
-                            not schema 2, or records no identity, no
+                            schema 1, or records no identity, no
                             image or no cell_timeout_s (report.py renders
                             no other run.json)
   baseline-hash             the header's run_json_sha256 is not the sha256
@@ -168,7 +168,7 @@ def _ledger(raw: bytes) -> Tuple[RunLedger, str]:
         raise BaselineRefused(SCHEMA, f"{RUN_JSON}: not UTF-8") from None
     except ledger.LedgerError as exc:
         raise BaselineRefused(SCHEMA, f"{RUN_JSON}: {exc}") from None
-    if led.schema_version != 2:
+    if led.schema_version < 2:
         raise BaselineRefused(SCHEMA, f"{RUN_JSON}: schema {led.schema_version} records no identity")
     if led.identity is None:
         raise BaselineRefused(SCHEMA, f"{RUN_JSON}: identity is null")

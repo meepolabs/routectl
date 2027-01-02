@@ -55,12 +55,14 @@ fn account_keys(accounts: &Value) -> Vec<Value> {
 /// lands each panel in its own live record with the fixture's payload; an
 /// answer whose attention envelope is of another wire version is refused as
 /// incompatible on attention alone, while accounts in the same answer stays
-/// live.
+/// live. A models envelope of another version reads as the notice to reload the
+/// page, with no failure beside it and the page still polling.
 ///
 /// Mutation checks: drop `attention` from GET_SOURCES -> red (the page holds
 /// no attention record); drop `accounts` -> red (likewise); drop the
 /// `attention` entry from EXPECTED -> red (the first answer lands
-/// incompatible).
+/// incompatible); drop the version test from renderPanel -> red (the models
+/// list is drawn).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_the_aggregate_round_applies_attention_and_accounts() {
@@ -107,6 +109,22 @@ fn page_browser_the_aggregate_round_applies_attention_and_accounts() {
         "{refused:#}"
     );
     assert_eq!(refused["accounts"]["state"], "live", "{refused:#}");
+
+    let view = &result["models_view"];
+    let version = fixture_panel("models")["schema_version"]
+        .as_u64()
+        .expect("a schema version");
+    let notice = view["notice"].as_str().expect("the notice");
+    for said in [
+        format!("Incompatible: expected {version}, received {}", version + 1),
+        "Reload this page after a daemon upgrade".to_owned(),
+    ] {
+        assert!(notice.contains(&said), "`{said}`: {view:#}");
+    }
+    assert_eq!(view["failures"], 0, "{view:#}");
+    assert_eq!(view["list"], false, "{view:#}");
+    let poll = view["poll"].as_str().expect("the poll line");
+    assert!(poll.starts_with("Live"), "{view:#}");
 }
 
 /// The path of every request in `requests`, as the driver logged it.
@@ -128,7 +146,7 @@ fn request_paths(requests: &[Value]) -> Vec<String> {
 }
 
 /// A full cycle through every view in the tab bar reads only the `/status`
-/// aggregate and `/status/query`: no request goes to `/status/usage`, at any
+/// aggregate, `/status/query` and, on Doctor, `/status/problems`: no request goes to `/status/usage`, at any
 /// window. Positive control: the same log holds the aggregate rounds and the
 /// QUERY reads, so a request to another route would have been seen.
 ///
@@ -165,7 +183,9 @@ fn page_browser_a_full_cycle_through_every_view_never_reads_status_usage() {
         .collect();
     assert!(usage.is_empty(), "the page read /status/usage: {usage:?}");
     assert!(
-        paths.iter().all(|p| p == "/status" || p == "/status/query"),
+        paths
+            .iter()
+            .all(|p| ["/status", "/status/query", "/status/problems"].contains(&p.as_str())),
         "{paths:?}"
     );
 }

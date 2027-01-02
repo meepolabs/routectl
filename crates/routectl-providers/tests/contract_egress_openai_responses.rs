@@ -28,8 +28,11 @@
 
 #![cfg(feature = "openai-responses")]
 
+mod cookie_free_child;
+
 mod common;
 
+use cookie_free_child::in_cookie_free_child;
 use routectl_core::Provider;
 use routectl_providers::openai_responses::{
     AuthKind, OpenAiResponsesConfig, OpenAiResponsesProvider,
@@ -94,15 +97,17 @@ mod scenario_1_system_handling {
 
     #[test]
     fn openai_responses_egress() {
-        let req = scenarios::scenario_1_system_handling();
-        let body = openai_responses_provider()
-            .normalize_request(&req)
-            .expect("openai_responses normalize");
+        in_cookie_free_child(module_path!(), "openai_responses_egress", || {
+            let req = scenarios::scenario_1_system_handling();
+            let body = openai_responses_provider()
+                .normalize_request(&req)
+                .expect("openai_responses normalize");
 
-        // Final path:
-        //   snapshots/openai_responses/contract_egress_openai_responses__scenario_1_system_handling__request_body.snap
-        insta::with_settings!({snapshot_path => "snapshots/openai_responses"}, {
-            insta::assert_json_snapshot!("request_body", body);
+            // Final path:
+            //   snapshots/openai_responses/contract_egress_openai_responses__scenario_1_system_handling__request_body.snap
+            insta::with_settings!({snapshot_path => "snapshots/openai_responses"}, {
+                insta::assert_json_snapshot!("request_body", body);
+            });
         });
     }
 }
@@ -126,13 +131,15 @@ mod scenario_2_tool_choice_auto {
 
     #[test]
     fn openai_responses_egress() {
-        let req = scenarios::scenario_2_tool_choice_auto();
-        let body = openai_responses_provider()
-            .normalize_request(&req)
-            .expect("openai_responses normalize");
+        in_cookie_free_child(module_path!(), "openai_responses_egress", || {
+            let req = scenarios::scenario_2_tool_choice_auto();
+            let body = openai_responses_provider()
+                .normalize_request(&req)
+                .expect("openai_responses normalize");
 
-        insta::with_settings!({snapshot_path => "snapshots/openai_responses"}, {
-            insta::assert_json_snapshot!("request_body", body);
+            insta::with_settings!({snapshot_path => "snapshots/openai_responses"}, {
+                insta::assert_json_snapshot!("request_body", body);
+            });
         });
     }
 }
@@ -142,13 +149,15 @@ mod scenario_2_tool_choice_auto_anthropic_shape {
 
     #[test]
     fn openai_responses_egress() {
-        let req = scenarios::scenario_2_tool_choice_auto_anthropic_shape();
-        let body = openai_responses_provider()
-            .normalize_request(&req)
-            .expect("openai_responses normalize");
+        in_cookie_free_child(module_path!(), "openai_responses_egress", || {
+            let req = scenarios::scenario_2_tool_choice_auto_anthropic_shape();
+            let body = openai_responses_provider()
+                .normalize_request(&req)
+                .expect("openai_responses normalize");
 
-        insta::with_settings!({snapshot_path => "snapshots/openai_responses"}, {
-            insta::assert_json_snapshot!("request_body", body);
+            insta::with_settings!({snapshot_path => "snapshots/openai_responses"}, {
+                insta::assert_json_snapshot!("request_body", body);
+            });
         });
     }
 }
@@ -158,13 +167,15 @@ mod scenario_2_tool_choice_named_function {
 
     #[test]
     fn openai_responses_egress() {
-        let req = scenarios::scenario_2_tool_choice_named_function();
-        let body = openai_responses_provider()
-            .normalize_request(&req)
-            .expect("openai_responses normalize");
+        in_cookie_free_child(module_path!(), "openai_responses_egress", || {
+            let req = scenarios::scenario_2_tool_choice_named_function();
+            let body = openai_responses_provider()
+                .normalize_request(&req)
+                .expect("openai_responses normalize");
 
-        insta::with_settings!({snapshot_path => "snapshots/openai_responses"}, {
-            insta::assert_json_snapshot!("request_body", body);
+            insta::with_settings!({snapshot_path => "snapshots/openai_responses"}, {
+                insta::assert_json_snapshot!("request_body", body);
+            });
         });
     }
 }
@@ -186,13 +197,15 @@ mod scenario_3_multi_turn_with_tool_result {
 
     #[test]
     fn openai_responses_egress() {
-        let req = scenarios::scenario_3_multi_turn_with_tool_result();
-        let body = openai_responses_provider()
-            .normalize_request(&req)
-            .expect("openai_responses normalize");
+        in_cookie_free_child(module_path!(), "openai_responses_egress", || {
+            let req = scenarios::scenario_3_multi_turn_with_tool_result();
+            let body = openai_responses_provider()
+                .normalize_request(&req)
+                .expect("openai_responses normalize");
 
-        insta::with_settings!({snapshot_path => "snapshots/openai_responses"}, {
-            insta::assert_json_snapshot!("request_body", body);
+            insta::with_settings!({snapshot_path => "snapshots/openai_responses"}, {
+                insta::assert_json_snapshot!("request_body", body);
+            });
         });
     }
 }
@@ -223,24 +236,26 @@ mod scenario_5_cache_control_positions {
 
     #[test]
     fn openai_responses_egress() {
-        let req = scenarios::scenario_5_cache_control_positions();
-        let body = openai_responses_provider()
-            .normalize_request(&req)
-            .expect("openai_responses normalize");
+        in_cookie_free_child(module_path!(), "openai_responses_egress", || {
+            let req = scenarios::scenario_5_cache_control_positions();
+            let body = openai_responses_provider()
+                .normalize_request(&req)
+                .expect("openai_responses normalize");
 
-        // Paranoia: cache_control is Anthropic-only on the wire. The
-        // Responses egress must drop every position silently; any leak
-        // into the wire body is a regression. Check before snapshotting
-        // so the failure mode is a clear assertion message rather than
-        // a noisy snapshot diff.
-        let body_str = body.to_string();
-        assert!(
-            !body_str.contains("cache_control"),
-            "openai-responses egress must NOT emit `cache_control` anywhere; body: {body_str}"
-        );
+            // Paranoia: cache_control is Anthropic-only on the wire. The
+            // Responses egress must drop every position silently; any leak
+            // into the wire body is a regression. Check before snapshotting
+            // so the failure mode is a clear assertion message rather than
+            // a noisy snapshot diff.
+            let body_str = body.to_string();
+            assert!(
+                !body_str.contains("cache_control"),
+                "openai-responses egress must NOT emit `cache_control` anywhere; body: {body_str}"
+            );
 
-        insta::with_settings!({snapshot_path => "snapshots/openai_responses"}, {
-            insta::assert_json_snapshot!("request_body", body);
+            insta::with_settings!({snapshot_path => "snapshots/openai_responses"}, {
+                insta::assert_json_snapshot!("request_body", body);
+            });
         });
     }
 }
@@ -262,21 +277,23 @@ mod scenario_6_max_output_tokens_api_key_lane {
 
     #[test]
     fn openai_responses_egress() {
-        let req = scenarios::scenario_1_system_handling();
-        let body = openai_responses_provider_api_key()
-            .normalize_request(&req)
-            .expect("openai_responses normalize");
+        in_cookie_free_child(module_path!(), "openai_responses_egress", || {
+            let req = scenarios::scenario_1_system_handling();
+            let body = openai_responses_provider_api_key()
+                .normalize_request(&req)
+                .expect("openai_responses normalize");
 
-        // Pin: the caller's ceiling survives to the api-key wire body.
-        assert_eq!(
-            body.get("max_output_tokens")
-                .and_then(serde_json::Value::as_u64),
-            Some(1024),
-            "api-key lane must retain max_output_tokens; body: {body}"
-        );
+            // Pin: the caller's ceiling survives to the api-key wire body.
+            assert_eq!(
+                body.get("max_output_tokens")
+                    .and_then(serde_json::Value::as_u64),
+                Some(1024),
+                "api-key lane must retain max_output_tokens; body: {body}"
+            );
 
-        insta::with_settings!({snapshot_path => "snapshots/openai_responses"}, {
-            insta::assert_json_snapshot!("request_body", body);
+            insta::with_settings!({snapshot_path => "snapshots/openai_responses"}, {
+                insta::assert_json_snapshot!("request_body", body);
+            });
         });
     }
 }
@@ -292,123 +309,107 @@ mod scenario_6_max_output_tokens_api_key_lane {
 // forced only when the caller supplies no explicit `include`; an explicit
 // one is honored verbatim. This fixture supplies none.)
 //
-// The fixture requests `store: true` deliberately. Over a bare scenario-1
-// request nothing in this body would depend on the auth kind at all, so
-// the recording could not fail for a Mantle-specific reason. The override
-// puts both lane conditionals in play: dropping the lane from the store
-// lock flips `store` to true and drops `include`, and excluding the lane
-// from the token passthrough drops `max_output_tokens` -- each a snapshot
-// diff.
-//
-// The recorded body is byte-identical to the api-key scenario above, and
-// that is the point rather than a defect: the api-key fixture carries no
-// override, so its honored-`store` path and this lane's forced-`store`
-// path coincide. The bytes match; the reasons do not, and only this
-// recording pins the forced one.
+// The fixture requests `store: true` deliberately, so the recording fails
+// if the override reaches the wire. Excluding the lane from the token
+// passthrough drops `max_output_tokens`, also a snapshot diff.
 
 mod scenario_7_store_lock_bedrock_mantle_lane {
     use super::*;
 
     #[test]
     fn openai_responses_egress() {
-        let mut req = scenarios::scenario_1_system_handling();
-        req.provider_extras = Some(serde_json::json!({"store": true}));
+        in_cookie_free_child(module_path!(), "openai_responses_egress", || {
+            let mut req = scenarios::scenario_1_system_handling();
+            req.provider_extras = Some(serde_json::json!({"store": true}));
 
-        let body = openai_responses_provider_bedrock_mantle()
-            .normalize_request(&req)
-            .expect("openai_responses normalize");
+            let body = openai_responses_provider_bedrock_mantle()
+                .normalize_request(&req)
+                .expect("openai_responses normalize");
 
-        insta::with_settings!({snapshot_path => "snapshots/openai_responses"}, {
-            insta::assert_json_snapshot!("request_body", body);
+            insta::with_settings!({snapshot_path => "snapshots/openai_responses"}, {
+                insta::assert_json_snapshot!("request_body", body);
+            });
+
+            // Pins run AFTER the snapshot so a perturbation of the lane
+            // conditionals proves the recorded body fails, not merely a
+            // neighbouring assertion. They also still fail if a wrong
+            // snapshot is ever accepted.
+
+            // Pin: the caller's ceiling survives to the mantle wire body.
+            assert_eq!(
+                body.get("max_output_tokens")
+                    .and_then(serde_json::Value::as_u64),
+                Some(1024),
+                "mantle lane must retain max_output_tokens; body: {body}"
+            );
+
+            // Pin: the requested store override is inert on this lane.
+            assert_eq!(
+                body.get("store").and_then(serde_json::Value::as_bool),
+                Some(false),
+                "mantle lane must force store=false despite provider_extras.store=true; body: {body}"
+            );
+
+            // Pin: store=false keeps the encrypted-reasoning carrier on the wire.
+            assert!(
+                body.get("include")
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|a| a
+                        .iter()
+                        .any(|v| v.as_str() == Some("reasoning.encrypted_content"))),
+                "mantle lane must include the encrypted-reasoning carrier; body: {body}"
+            );
         });
-
-        // Pins run AFTER the snapshot so a perturbation of the lane
-        // conditionals proves the recorded body fails, not merely a
-        // neighbouring assertion. They also still fail if a wrong
-        // snapshot is ever accepted.
-
-        // Pin: the caller's ceiling survives to the mantle wire body.
-        assert_eq!(
-            body.get("max_output_tokens")
-                .and_then(serde_json::Value::as_u64),
-            Some(1024),
-            "mantle lane must retain max_output_tokens; body: {body}"
-        );
-
-        // Pin: the requested store override is inert on this lane.
-        assert_eq!(
-            body.get("store").and_then(serde_json::Value::as_bool),
-            Some(false),
-            "mantle lane must force store=false despite provider_extras.store=true; body: {body}"
-        );
-
-        // Pin: store=false keeps the encrypted-reasoning carrier on the wire.
-        assert!(
-            body.get("include")
-                .and_then(serde_json::Value::as_array)
-                .is_some_and(|a| a
-                    .iter()
-                    .any(|v| v.as_str() == Some("reasoning.encrypted_content"))),
-            "mantle lane must include the encrypted-reasoning carrier; body: {body}"
-        );
     }
 }
 
 // =====================================================================
-// Scenario 8: store_honored_api_key_lane
+// Scenario 8: store_lock_api_key_lane
 // =====================================================================
 //
-// The counterpart recording to scenario 7. The api-key lane HONORS an
-// operator- or model-supplied `store` override, and because `store` then
-// becomes true the encrypted-reasoning `include` carrier is NOT forced on
-// (a persisted response can be replayed by item id, so no blob has to
-// travel with the request).
-//
-// Scenario 6 records the same lane with no override, so its body carries
-// `store: false` plus the forced carrier -- byte-identical to the mantle
-// lane's forced-`store` recording. That coincidence is what leaves the
-// honored-versus-forced distinction unobservable at whole-body level:
-// a regression that folded this lane into the store lock would collapse
-// it onto the mantle behavior with every other snapshot still green.
-// This recording is the only one where honoring the override changes the
-// bytes, so it is the one that fails.
+// The api-key counterpart to scenario 7: a requested `store: true` is
+// ignored here too, and the encrypted-reasoning `include` carrier is still
+// forced on. Scenario 6 records the same lane with no override, so the two
+// bodies are identical.
 
-mod scenario_8_store_honored_api_key_lane {
+mod scenario_8_store_lock_api_key_lane {
     use super::*;
 
     #[test]
     fn openai_responses_egress() {
-        let mut req = scenarios::scenario_1_system_handling();
-        req.provider_extras = Some(serde_json::json!({"store": true}));
+        in_cookie_free_child(module_path!(), "openai_responses_egress", || {
+            let mut req = scenarios::scenario_1_system_handling();
+            req.provider_extras = Some(serde_json::json!({"store": true}));
 
-        let body = openai_responses_provider_api_key()
-            .normalize_request(&req)
-            .expect("openai_responses normalize");
+            let body = openai_responses_provider_api_key()
+                .normalize_request(&req)
+                .expect("openai_responses normalize");
 
-        insta::with_settings!({snapshot_path => "snapshots/openai_responses"}, {
-            insta::assert_json_snapshot!("request_body", body);
+            insta::with_settings!({snapshot_path => "snapshots/openai_responses"}, {
+                insta::assert_json_snapshot!("request_body", body);
+            });
+
+            // Pins run AFTER the snapshot so a perturbation of the lane
+            // conditionals proves the recorded body fails, not merely a
+            // neighbouring assertion.
+
+            // Pin: the requested store override is inert on this lane.
+            assert_eq!(
+                body.get("store").and_then(serde_json::Value::as_bool),
+                Some(false),
+                "api-key lane must force store=false despite provider_extras.store=true; body: {body}"
+            );
+
+            // Pin: the encrypted-reasoning carrier stays on the wire.
+            assert!(
+                body.get("include")
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|a| a
+                        .iter()
+                        .any(|v| v.as_str() == Some("reasoning.encrypted_content"))),
+                "api-key lane must include the encrypted-reasoning carrier; body: {body}"
+            );
         });
-
-        // Pins run AFTER the snapshot so a perturbation of the lane
-        // conditionals proves the recorded body fails, not merely a
-        // neighbouring assertion.
-
-        // Pin: the requested store override reaches the wire on this lane.
-        assert_eq!(
-            body.get("store").and_then(serde_json::Value::as_bool),
-            Some(true),
-            "api-key lane must honor provider_extras.store=true; body: {body}"
-        );
-
-        // Pin: store=true suppresses the encrypted-reasoning carrier.
-        assert!(
-            body.get("include")
-                .and_then(serde_json::Value::as_array)
-                .is_none_or(|a| a
-                    .iter()
-                    .all(|v| v.as_str() != Some("reasoning.encrypted_content"))),
-            "store=true must not force the encrypted-reasoning carrier; body: {body}"
-        );
     }
 }
 
@@ -423,32 +424,38 @@ mod scenario_8_store_honored_api_key_lane {
 
 #[test]
 fn codex_session_cache_key_request_bytes_stay_unchanged() {
-    let mut cfg = OpenAiResponsesConfig::new("openai-responses-test", "test-key");
-    cfg.client_identity = true;
-    cfg.installation_id = Some("00000000-0000-4000-8000-000000000001".into());
-    let provider = OpenAiResponsesProvider::new(cfg);
-    let mut req = scenarios::scenario_1_system_handling();
-    req.routectl_internal.inbound_session_key = Some("codex-session-7f3e".into());
+    in_cookie_free_child(
+        module_path!(),
+        "codex_session_cache_key_request_bytes_stay_unchanged",
+        || {
+            let mut cfg = OpenAiResponsesConfig::new("openai-responses-test", "test-key");
+            cfg.client_identity = true;
+            cfg.installation_id = Some("00000000-0000-4000-8000-000000000001".into());
+            let provider = OpenAiResponsesProvider::new(cfg);
+            let mut req = scenarios::scenario_1_system_handling();
+            req.routectl_internal.inbound_session_key = Some("codex-session-7f3e".into());
 
-    let body = provider
-        .normalize_request(&req)
-        .expect("openai_responses normalize");
-    let bytes =
-        String::from_utf8(serde_json::to_vec(&body).expect("serialize body")).expect("utf-8 body");
+            let body = provider
+                .normalize_request(&req)
+                .expect("openai_responses normalize");
+            let bytes = String::from_utf8(serde_json::to_vec(&body).expect("serialize body"))
+                .expect("utf-8 body");
 
-    // printf '%s' codex-session-7f3e | sha256sum
-    // -> ad367646d8e3c2f215ee1396873c3992be45b0a036aa495163318406205e90a2
-    const EXPECTED: &str = concat!(
-        r#"{"client_metadata":{"x-codex-installation-id":"00000000-0000-4000-8000-000000000001"},"#,
-        r#""include":["reasoning.encrypted_content"],"#,
-        r#""input":[{"content":[{"text":"Hello!","type":"input_text"}],"role":"user","type":"message"}],"#,
-        r#""instructions":"You are a helpful assistant.","#,
-        r#""model":"claude-3-opus","#,
-        r#""parallel_tool_calls":true,"#,
-        r#""prompt_cache_key":"#,
-        r#""ad367646d8e3c2f215ee1396873c3992be45b0a036aa495163318406205e90a2","#,
-        r#""store":false,"#,
-        r#""stream":false}"#,
+            // printf '%s' codex-session-7f3e | sha256sum
+            // -> ad367646d8e3c2f215ee1396873c3992be45b0a036aa495163318406205e90a2
+            const EXPECTED: &str = concat!(
+                r#"{"client_metadata":{"x-codex-installation-id":"00000000-0000-4000-8000-000000000001"},"#,
+                r#""include":["reasoning.encrypted_content"],"#,
+                r#""input":[{"content":[{"text":"Hello!","type":"input_text"}],"role":"user","type":"message"}],"#,
+                r#""instructions":"You are a helpful assistant.","#,
+                r#""model":"claude-3-opus","#,
+                r#""parallel_tool_calls":true,"#,
+                r#""prompt_cache_key":"#,
+                r#""ad367646d8e3c2f215ee1396873c3992be45b0a036aa495163318406205e90a2","#,
+                r#""store":false,"#,
+                r#""stream":false}"#,
+            );
+            assert_eq!(bytes, EXPECTED);
+        },
     );
-    assert_eq!(bytes, EXPECTED);
 }

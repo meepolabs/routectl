@@ -130,7 +130,7 @@ fn config_of(seats: &[Seat], extra: &str) -> Config {
     for (_, entry, block, uri) in seats {
         if entries.insert(*entry) {
             text.push_str(&format!(
-                "[providers.{entry}]\n{block}credential = \"{uri}\"\n"
+                "[providers.{entry:?}]\n{block}credential = \"{uri}\"\n"
             ));
         }
     }
@@ -186,7 +186,7 @@ fn anthropic_body(percent: u32) -> Vec<u8> {
     .into_bytes()
 }
 
-fn land_poll(router: &Router, account: &str, percent: u32) {
+pub(in crate::handlers::status) fn land_poll(router: &Router, account: &str, percent: u32) {
     let generation = router.acquire_credential_generation(account);
     router
         .observe_polled_usage(
@@ -206,7 +206,7 @@ pub(in crate::handlers::status) fn state_over(
     Arc::new(StatusState::from_app(&app, None, meta))
 }
 
-async fn get_json(state: &Arc<StatusState>, uri: &str) -> Value {
+pub(in crate::handlers::status) async fn get_json(state: &Arc<StatusState>, uri: &str) -> Value {
     let resp = status_router()
         .with_state(Arc::clone(state))
         .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
@@ -250,7 +250,7 @@ async fn every_configured_account_is_listed_with_three_separate_identity_keys() 
     let json = read_accounts(&state).await;
 
     // Assert
-    assert_eq!(json["schema_version"], 1);
+    assert_eq!(json["schema_version"], 2);
     let expected: [(&str, &str, Value); 5] = [
         ("#bedrock-west", "bedrock-west", Value::Null),
         ("#delta", "delta", Value::Null),
@@ -273,6 +273,12 @@ async fn every_configured_account_is_listed_with_three_separate_identity_keys() 
         assert_eq!(obj["provider_entry"], entry, "{account}");
         assert!(obj.contains_key("login_label"), "{account}");
         assert_eq!(obj["login_label"], label, "{account}");
+        let name = if entry == "seat-b" {
+            "seat-b (work)"
+        } else {
+            entry
+        };
+        assert_eq!(obj["display_name"], name, "{account}");
         assert_eq!(obj["report"], "no_reading", "{account}");
         assert_eq!(obj["windows"], Value::Array(Vec::new()), "{account}");
         assert!(obj["last_accepted"].is_null(), "{account}");
@@ -290,19 +296,19 @@ fn an_unmanaged_login_under_two_entries_reports_the_smaller_entry() {
             "m-1",
             "zz-entry",
             anthropic_block(),
-            "oauth://made-up#x".into(),
+            "oauth://test-loopback#x".into(),
         ),
         (
             "m-2",
             "aa-entry",
             anthropic_block(),
-            "oauth://made-up#x".into(),
+            "oauth://test-loopback#x".into(),
         ),
         (
             "m-3",
             "mm-entry",
             anthropic_block(),
-            "oauth://made-up#x".into(),
+            "oauth://test-loopback#x".into(),
         ),
     ];
     let router = router_of(&seats);
@@ -316,7 +322,7 @@ fn an_unmanaged_login_under_two_entries_reports_the_smaller_entry() {
     // Assert
     let accounts = json["accounts"].as_array().unwrap();
     assert_eq!(accounts.len(), 1, "{json}");
-    assert_eq!(accounts[0]["account"], "made-up#x");
+    assert_eq!(accounts[0]["account"], "test-loopback#x");
     assert_eq!(accounts[0]["provider_entry"], "aa-entry");
     assert_eq!(accounts[0]["login_label"], "x");
 }
@@ -472,6 +478,7 @@ pub(super) fn sources(
     poll: Option<PollStateSnapshot>,
 ) -> AccountSources {
     AccountSources {
+        refresh_failures: BTreeMap::new(),
         identities,
         readings,
         poll,
@@ -713,14 +720,8 @@ async fn a_running_poll_marks_its_managed_logins_polled() {
         std::fs::set_permissions(&creds, std::fs::Permissions::from_mode(0o600)).expect("chmod");
     }
     let store = Arc::new(OAuthStore::open(&creds).await.expect("open the store"));
-    let (tx, _rx) = tokio::sync::mpsc::channel(1);
     let swap = Arc::new(ArcSwap::from_pointee(router_of(&every_kind())));
-    let job = UsagePollJob::new(
-        store,
-        routectl_usage::handle_over_channel(tx),
-        Arc::clone(&swap),
-    )
-    .expect("job");
+    let job = UsagePollJob::new(store, Arc::clone(&swap)).expect("job");
     let meta = DaemonMeta::for_test();
     assert!(meta.install_usage_poll_state(job.state()).is_ok());
     let state = state_over(swap, meta);
@@ -753,13 +754,7 @@ pub(super) async fn state_with_running_poll(swap: Arc<ArcSwap<Router>>) -> Arc<S
         std::fs::set_permissions(&creds, std::fs::Permissions::from_mode(0o600)).expect("chmod");
     }
     let store = Arc::new(OAuthStore::open(&creds).await.expect("open the store"));
-    let (tx, _rx) = tokio::sync::mpsc::channel(1);
-    let job = UsagePollJob::new(
-        store,
-        routectl_usage::handle_over_channel(tx),
-        Arc::clone(&swap),
-    )
-    .expect("job");
+    let job = UsagePollJob::new(store, Arc::clone(&swap)).expect("job");
     let meta = DaemonMeta::for_test();
     assert!(meta.install_usage_poll_state(job.state()).is_ok());
     state_over(swap, meta)
@@ -870,15 +865,17 @@ fn window_tokens_equal_the_history_tokens_of_the_same_reading() {
     }
     let accepted = routectl_router::AcceptedReading {
         observed_at: at_ms(1_000),
+        source: ReadingSource::Poll,
         windows: windows.clone(),
     };
 
     // Act
-    let history = crate::server::usage_poll::history_rows_for_tests("anthropic#a", &accepted);
-    let empty = crate::server::usage_poll::history_rows_for_tests(
+    let history = crate::server::reading_history::rows("anthropic#a", &accepted);
+    let empty = crate::server::reading_history::rows(
         "anthropic#a",
         &routectl_router::AcceptedReading {
             observed_at: at_ms(1_000),
+            source: ReadingSource::Poll,
             windows: Vec::new(),
         },
     );

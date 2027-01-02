@@ -45,7 +45,7 @@ impl BetaVerdict {
     const fn from_wire(wire: Wire) -> Self {
         match wire {
             Wire::Send => Self::Send,
-            Wire::Withhold | Wire::Strip => Self::Withhold,
+            Wire::Withhold | Wire::Strip | Wire::Adjust => Self::Withhold,
         }
     }
 }
@@ -211,14 +211,16 @@ impl Router {
         let learned_key = target.learned_key(key)?;
         let (reading, generation) =
             self.beta_reading_with_generation(learned_key, key, provider_kind, claim, now);
-        if let BetaLaneReading::ProbeAdmitted { .. } = reading {
+        if let BetaLaneReading::ProbeAdmitted { claim, .. } = reading {
+            let admission = self.probe_admission_at(generation);
             self.metrics.incr_probe_attempts();
             admissions.push(ProbeAdmission {
                 state_key: target.state_key.clone(),
                 learned_key: learned_key.to_string(),
                 feature: normalize_capability_key(key, provider_kind),
                 provider_kind,
-                generation,
+                admission,
+                claim,
             });
         }
         LearnedInput::from_reading(reading)

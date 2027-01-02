@@ -37,10 +37,10 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use parking_lot::Mutex;
+use parking_lot::{Mutex, MutexGuard};
 
 use crate::config::CANARY_INTERVAL;
-use crate::field_verdict::FieldVerdictKey;
+use crate::field_verdict::{FieldVerdictKey, Lifecycle};
 
 /// The result of one settled canary probe for an identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,6 +137,20 @@ struct CanaryState {
 }
 
 impl CanaryState {
+    const fn snapshot(&self) -> CanaryStateSnapshot {
+        CanaryStateSnapshot {
+            incarnation: self.incarnation,
+            confirmations: self.confirmations,
+            cadence: self.cadence,
+            due: self.due,
+            outstanding: self.outstanding,
+            modified_since_confirmation: self.modified_since_confirmation,
+            canary_claimed: self.canary_claimed,
+            preflight_suspended: self.preflight_suspended,
+            last_outcome: self.last_outcome,
+        }
+    }
+
     /// The CONFIRMED state transition, shared by both settlement paths so the
     /// two cannot drift: restart the full interval and VOUCH for every request
     /// repaired since the previous confirmation, so a later disproof cannot
@@ -194,6 +208,21 @@ pub struct CanaryStateSnapshot {
     pub last_outcome: Option<CanaryOutcome>,
 }
 
+impl CanaryStateSnapshot {
+    /// The acknowledged confirmations behind the verdict's `incarnation`, or
+    /// `None` when this state belongs to another lifecycle or holds too few for
+    /// any class.
+    pub(crate) const fn confirmations_backing(&self, incarnation: u64) -> Option<u32> {
+        if self.incarnation == incarnation
+            && self.confirmations >= crate::field_verdict::MINIMUM_CONFIRMATIONS
+        {
+            Some(self.confirmations)
+        } else {
+            None
+        }
+    }
+}
+
 /// Shared, per-[`FieldVerdictKey`] canary and confirmation-quorum state.
 ///
 /// Every mutating operation takes the identity's slot under one lock for
@@ -214,6 +243,9 @@ pub struct FieldCanaryRegistry {
     /// counts REQUESTS AFFECTED, never canary attempts -- one disproof of a
     /// verdict that repaired forty requests charges forty.
     disproved_requests_total: AtomicU64,
+    /// How many times a snapshot read took the state lock.
+    #[cfg(test)]
+    state_reads: std::sync::atomic::AtomicUsize,
 }
 
 /// How a caller's incarnation relates to the one resident for its identity.
@@ -249,7 +281,22 @@ impl FieldCanaryRegistry {
         Self {
             states: Mutex::new(HashMap::new()),
             disproved_requests_total: AtomicU64::new(0),
+            #[cfg(test)]
+            state_reads: std::sync::atomic::AtomicUsize::new(0),
         }
+    }
+
+    /// The states for a snapshot read, counted while testing.
+    fn read_states(&self) -> MutexGuard<'_, HashMap<FieldVerdictKey, CanaryState>> {
+        #[cfg(test)]
+        self.state_reads.fetch_add(1, Ordering::SeqCst);
+        self.states.lock()
+    }
+
+    /// How many snapshot reads have taken the state lock.
+    #[cfg(test)]
+    pub(crate) fn state_reads(&self) -> usize {
+        self.state_reads.load(Ordering::SeqCst)
     }
 
     /// Reconcile `entry` against a caller arriving at `incarnation`, reseeding
@@ -681,17 +728,28 @@ impl FieldCanaryRegistry {
     /// nothing is resident for it.
     #[must_use]
     pub fn snapshot(&self, key: &FieldVerdictKey) -> Option<CanaryStateSnapshot> {
-        self.states.lock().get(key).map(|s| CanaryStateSnapshot {
-            incarnation: s.incarnation,
-            confirmations: s.confirmations,
-            cadence: s.cadence,
-            due: s.due,
-            outstanding: s.outstanding,
-            modified_since_confirmation: s.modified_since_confirmation,
-            canary_claimed: s.canary_claimed,
-            preflight_suspended: s.preflight_suspended,
-            last_outcome: s.last_outcome,
-        })
+        self.read_states().get(key).map(CanaryState::snapshot)
+    }
+
+    /// [`Self::snapshot`] of each lifecycle, in order, under ONE acquisition of
+    /// the state lock. `None` where the resident state belongs to another
+    /// lifecycle of the key.
+    #[must_use]
+    pub fn snapshots_at(
+        &self,
+        lifecycles: &[Option<Lifecycle>],
+    ) -> Vec<Option<CanaryStateSnapshot>> {
+        let states = self.read_states();
+        lifecycles
+            .iter()
+            .map(|lifecycle| {
+                let (key, incarnation) = lifecycle.as_ref()?;
+                states
+                    .get(key)
+                    .filter(|state| state.incarnation == *incarnation)
+                    .map(CanaryState::snapshot)
+            })
+            .collect()
     }
 
     /// The CURRENT outstanding unconfirmed-pre-flight exposure: requests

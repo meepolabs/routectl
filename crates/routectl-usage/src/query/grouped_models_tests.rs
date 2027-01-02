@@ -55,6 +55,96 @@ fn alias_groups_split_their_dispatched_requests_by_served_model() {
     assert_eq!(bl.requests_by_model, Some(models(&[("m1", 1)])));
 }
 
+/// A request that was never sent is in no model's count, whether or not it
+/// names the model it was held back for: beside sent requests of that model it
+/// is left out, and a model with nothing else has no entry.
+#[test]
+fn never_sent_requests_are_in_no_models_count() {
+    // Arrange
+    let (_dir, mut db) = open_db();
+    let rows: [(
+        &'static str,
+        &'static str,
+        Option<&'static str>,
+        &'static str,
+    ); 8] = [
+        ("a", "mixed", Some("m1"), "ok"),
+        ("b", "mixed", Some("m1"), "gate_blocked"),
+        ("c", "mixed", Some("m1"), "upstream_error"),
+        ("d", "mixed", Some("m2"), "gate_blocked"),
+        ("e", "mixed", None, "gate_blocked"),
+        ("f", "mixed", None, "client_disconnect"),
+        ("g", "held", Some("m1"), "gate_blocked"),
+        ("h", "held", None, "gate_blocked"),
+    ];
+    for (request_id, alias, model, outcome) in rows {
+        insert(
+            &db,
+            &Fixture {
+                request_id,
+                alias,
+                model,
+                provider: model.map(|_| "pa"),
+                upstream: model.map(|_| "u1"),
+                outcome,
+                ..Fixture::default()
+            },
+        );
+    }
+
+    // Act
+    let result = query(&mut db, &spec(GroupDim::Alias), unpriced, no_deadline()).expect("query");
+
+    // Assert
+    for (label, requests, not_sent, by_model) in [
+        ("mixed", 6, 3, models(&[("m1", 2)])),
+        ("held", 2, 2, models(&[])),
+    ] {
+        let g = group(&result, label);
+        assert_eq!(g.metrics.requests, requests, "{label}");
+        assert_eq!(g.metrics.not_sent_total, not_sent, "{label}");
+        assert_eq!(g.requests_by_model, Some(by_model), "{label}");
+    }
+}
+
+/// The dense ledger holds, per lane and slice, seven requests of which one was
+/// never sent: read whole, in slices, and under a grid the slices cut, every
+/// model counts the other six of each slice.
+#[test]
+fn a_sliced_read_counts_the_sent_requests_per_model_as_a_whole_one_does() {
+    // Arrange
+    let (_dir, mut db) = open_db();
+    seed_dense(&db, "dense");
+    let grid = BucketSpec {
+        width_ms: 3_000,
+        count: 14,
+    };
+
+    for (case, slices, bucket) in [
+        ("whole", 1, None),
+        ("four slices", 4, None),
+        ("four slices and a grid", 4, Some(grid)),
+    ] {
+        // Act
+        let spec = QuerySpec {
+            bucket,
+            ..sliced_spec(GroupDim::Alias)
+        };
+        let result = read(&mut db, &spec, &forced(slices));
+
+        // Assert
+        for (label, by_model) in [
+            ("al", models(&[("m1", 24), ("m3", 24)])),
+            ("bl", models(&[("m1", 24), ("m2", 24)])),
+        ] {
+            let g = group(&result, label);
+            assert_eq!(g.metrics.requests, 56, "{case}: {label}");
+            assert_eq!(g.metrics.not_sent_total, 8, "{case}: {label}");
+            assert_eq!(g.requests_by_model, Some(by_model), "{case}: {label}");
+        }
+    }
+}
+
 #[test]
 fn only_the_alias_grouping_carries_requests_by_model() {
     // Arrange

@@ -96,6 +96,10 @@ const OPENAI_RESPONSES_KIND: &str = routectl_core::provider_kind::config::OPENAI
 /// set closed.
 const OPENAI_PARAM_TRANSLATIONS: &[(&str, &str)] = &[("response_format", STRUCTURED_OUTPUT)];
 
+/// The openai `error.code` tokens that refuse a parameter named elsewhere in
+/// the envelope, so name no capability themselves.
+const OPENAI_REFUSED_PARAM_CODES: [&str; 2] = ["unsupported_parameter", "unsupported_value"];
+
 /// openai-compat `error.code` tokens whose rejection carries no
 /// `/error/param` yet still names a correct route-away: a geo/region block
 /// applies to the whole account, not a single request field. For these the
@@ -125,7 +129,7 @@ type FeatureKey = String;
 /// learn: learn-side output is not yet a subset of the act-side vocabulary.
 /// The table and matcher stay wired so the day an act-side derivation lands,
 /// the loop closes with no matcher change.
-const PREFILL: &str = "prefill";
+pub const PREFILL: &str = "prefill";
 
 /// One inferred-rejection phrase: a free-text `error.message` that names
 /// `capability`. Comparison is case-insensitive over the trimmed message.
@@ -286,6 +290,13 @@ fn resolve_self_identifying(
 ) -> Option<(FeatureKey, SignalTier, FailurePhase)> {
     if provider_kind == OPENAI_COMPAT_KIND {
         return resolve_openai_param(err, upstream_token);
+    }
+    // The class token here is an `error.code` too, one that says a parameter or
+    // its value is refused and not which.
+    if provider_kind == OPENAI_RESPONSES_KIND
+        && OPENAI_REFUSED_PARAM_CODES.contains(&upstream_token)
+    {
+        return None;
     }
     Some((
         normalize_capability_key(upstream_token, provider_kind),
@@ -1030,6 +1041,28 @@ mod tests {
         );
     }
 
+    /// On openai-responses the two codes that refuse some parameter name no
+    /// capability, whatever parameter they come with; the region code does.
+    #[test]
+    fn an_openai_responses_code_is_a_capability_only_when_it_names_one() {
+        let region = "unsupported_country_region_territory";
+        for (code, named) in [
+            ("unsupported_parameter", None),
+            ("unsupported_value", None),
+            (region, Some(region.to_string())),
+        ] {
+            for body in ["{}", r#"{"error":{"param":"tools"}}"#] {
+                let err = upstream(400, body, Some("invalid_request_error"), Some(code));
+                let classified = classify(&err, Some(super::OPENAI_RESPONSES_KIND));
+
+                let got =
+                    resolve_requested_capability(super::OPENAI_RESPONSES_KIND, &err, &classified);
+
+                assert_eq!(got.map(|(key, _, _)| key), named, "{code} {body}");
+            }
+        }
+    }
+
     #[test]
     fn feature_unsupported_capability_is_normalized_for_bedrock() {
         // Non-openai providers carry a field path in the class token; the
@@ -1435,6 +1468,7 @@ mod tests {
             FailureClass::NetworkError,
             FailureClass::Overloaded,
             FailureClass::Timeout,
+            FailureClass::RefusedReply,
             FailureClass::Unknown,
         ] {
             let got = resolve_requested_capability(

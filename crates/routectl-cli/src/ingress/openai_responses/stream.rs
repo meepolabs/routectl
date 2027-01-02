@@ -17,9 +17,11 @@
 //!             -> response.output_text.delta*
 //!        -> response.output_text.done
 //!        -> response.content_part.done
+//!        (a refusal part: the same bracket around response.refusal.delta*
+//!         and response.refusal.done)
 //!   -> response.output_item.done
 //!   ... (reasoning / function_call items) ...
-//! response.completed
+//! response.completed (response.incomplete, response.failed)
 //! ```
 //!
 //! So this state machine SYNTHESIZES the item/part brackets: it opens an
@@ -34,8 +36,9 @@
 //!   the whole stream (Responses protocol requirement).
 //! - `output_index` is a dense per-item counter (message / reasoning /
 //!   each function_call gets the next value).
-//! - message text uses `content_index` 0 for its single `output_text`
-//!   part.
+//! - `content_index` counts the content parts of a message item. Text
+//!   joins one `output_text` part until a refusal part or another upstream
+//!   part supersedes it.
 //!
 //! Completed-body parity: the renderer accumulates streamed text, Responses
 //! reasoning details, and tool calls, then builds their item shapes through the
@@ -43,13 +46,15 @@
 //! and carried items are inserted at the output indices where they streamed,
 //! so the terminal body matches the item lifecycles the client observed.
 
+use std::collections::BTreeMap;
+
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use routectl_core::{
-    ChatChunk, ChatResponse, ChunkDelta, Message, MessageContent, MessageItemKey, OpaqueSseEvent,
-    ReasoningDetail, ReasoningDetailKind, ResponsesEnvelope, ResponsesItemMembers, Result, Role,
-    UpstreamMeta, Usage, UsageDelta, is_responses_family, renders_unknowns, schema::Choice,
+    ChatChunk, ChatResponse, ChunkDelta, Message, MessageContent, OpaqueSseEvent, ReasoningDetail,
+    ReasoningDetailKind, ResponsesEnvelope, ResponsesItemMembers, Result, Role, UpstreamMeta,
+    Usage, UsageDelta, renders_reasoning_format, renders_unknowns, schema::Choice,
 };
 
 use routectl_core::wire_check::{EditKind, EditSite, IngressDialect};
@@ -57,18 +62,20 @@ use routectl_core::wire_check::{EditKind, EditSite, IngressDialect};
 use crate::ingress::{IngressStreamState, ResponseEdits, SseEvent, StreamErrorClass};
 
 use super::render::{
-    ReasoningItemBuilder, ReasoningPartKey, accumulate_reasoning_detail, declare_error_omission,
-    declare_message_item_status, declare_status_rebuild, function_call_item, message_item,
-    output_text_block, reasoning_item, render_responses_response_declared, stamp_namespace,
-    status_from_finish_reason, with_function_call_members, with_message_members, with_part_members,
-    with_reasoning_members, with_response_members,
+    ANNOTATIONS, ReasoningItemBuilder, ReasoningPartKey, accumulate_reasoning_detail, citation_at,
+    declare_error_omission, declare_message_item_status, declare_status_rebuild,
+    function_call_item, message_item, output_text_block, reasoning_item,
+    render_responses_response_declared, reply_ending, shown_text, stamp_namespace,
+    with_function_call_members, with_message_members, with_part_members, with_reasoning_members,
+    with_response_members,
 };
 use super::stream_carriage::{
-    merge_held_members, note_opened, replay_carried, replay_held, withhold_unplaced,
+    ItemKey, merge_held_members, note_opened, note_part_opened, replay_carried, replay_held,
+    withhold_unplaced,
 };
 use super::{
-    MessageSource, MessageText, OpenOutputItem, OpenReasoningPart, ResponsesStreamState,
-    ToolCallBuffer, claude_reasoning,
+    MessageSource, MessageText, OpenOutputItem, OpenReasoningPart, PartKind, ResponsesStreamState,
+    StreamedPart, ToolCallBuffer, claude_reasoning,
 };
 
 /// Per-stream cap on the number of buffered function-call indices. A
@@ -110,7 +117,7 @@ pub(super) fn render_chunk_declared(
     let mut events: Vec<SseEvent> = Vec::new();
 
     // Post-completion straggler guard: once the terminal event fired,
-    // any further chunk would land after `response.completed` (a
+    // any further chunk would land after it (a
     // protocol violation). Drop with a WARN so the misbehaving upstream
     // is visible without breaking the wire.
     if state.finished {
@@ -139,8 +146,14 @@ pub(super) fn render_chunk_declared(
     }
     ensure_created(state, &mut events);
 
-    for opaque in others {
-        emit_opaque_event(opaque, state, &mut events, edits);
+    let is_from_messages =
+        renders_unknowns(IngressDialect::Anthropic, chunk.upstream_meta.as_ref());
+    if is_from_messages {
+        emit_converted_events(&chunk, state, &mut events, edits);
+    } else {
+        for opaque in others {
+            emit_opaque_event(opaque, state, &mut events, edits);
+        }
     }
     let usage = renderable_usage(&chunk);
     if let Some(choice) = chunk.choices.first() {
@@ -219,12 +232,16 @@ fn capture_message_source(meta: &UpstreamMeta, state: &mut ResponsesStreamState)
                 state.message_source = MessageSource {
                     id,
                     key: Some(key.clone()),
+                    after_searches: 0,
                 };
             }
             state.message_part = Some(*index);
         }
         None if id.is_some() => {
-            state.message_source = MessageSource { id, key: None };
+            state.message_source = MessageSource {
+                id,
+                ..MessageSource::default()
+            };
             state.message_part = None;
         }
         None => {}
@@ -294,7 +311,14 @@ fn emit_delta_events(
         && !text.is_empty()
     {
         release_claude_items(state, events);
-        emit_text_delta(text, state, events, edits);
+        emit_part_delta(PartKind::Text, text, state, events, edits);
+    }
+
+    if let Some(refusal) = delta.refusal.as_deref()
+        && !refusal.is_empty()
+    {
+        release_claude_items(state, events);
+        emit_part_delta(PartKind::Refusal, refusal, state, events, edits);
     }
 
     for d in &delta.reasoning_details {
@@ -327,83 +351,320 @@ fn declare_buffered_namespace_stamps(state: &ResponsesStreamState, edits: &mut R
 }
 
 // ---------------------------------------------------------------------------
-// Text item lifecycle
+// Message item lifecycle
 // ---------------------------------------------------------------------------
 
-fn emit_text_delta(
+/// Stream `text` into the message item it belongs to, opening the item and
+/// the part of `kind` it extends when they are not open.
+fn emit_part_delta(
+    kind: PartKind,
     text: &str,
     state: &mut ResponsesStreamState,
     events: &mut Vec<SseEvent>,
     edits: &mut ResponseEdits,
 ) {
-    let output_index = ensure_text_item(state, events, edits);
-    accumulate_message_text(state, text);
-    state.current_text.push_str(text);
-    let part = state.message_part;
-    note_part(&mut state.current_parts, part);
+    let output_index = ensure_message_item(state, events, edits);
+    accumulate_message_part(state, kind, text);
+    let open_parts = state.current_parts.len();
+    append_part(&mut state.current_parts, kind, state.message_part, text);
+    let content_index = state.current_parts.len() - 1;
     let item_id = state.message_source.id.clone();
+    if content_index == open_parts {
+        if let Some(superseded) = content_index.checked_sub(1) {
+            let source = state.message_source.clone();
+            close_message_part(output_index, &source, superseded, state, events);
+        }
+        push_event(
+            state,
+            events,
+            "response.content_part.added",
+            with_item_id(
+                item_id.as_deref(),
+                json!({
+                    "output_index": output_index,
+                    "content_index": content_index,
+                    "part": part_block(kind, ""),
+                }),
+            ),
+        );
+        let key = message_key(&state.message_source);
+        let place = (output_index, content_index);
+        note_part_opened(&key, state.message_part, place, &mut state.carried);
+        replay_held(&key, state, events, edits);
+    }
+    let event_name = match kind {
+        PartKind::Text => "response.output_text.delta",
+        PartKind::Refusal => "response.refusal.delta",
+    };
     push_event(
         state,
         events,
-        "response.output_text.delta",
+        event_name,
         with_item_id(
             item_id.as_deref(),
             json!({
                 "output_index": output_index,
-                "content_index": 0,
+                "content_index": content_index,
                 "delta": text,
             }),
         ),
     );
 }
 
+fn message_key(source: &MessageSource) -> ItemKey {
+    ItemKey::of_message(source.key.as_ref(), source.id.as_deref())
+}
+
+/// Emit what the blocks of a Claude reply that ended with `chunk` became, in
+/// their order: the citations of a text block stand on the open part, which
+/// the item of a search closes.
+fn emit_converted_events(
+    chunk: &ChatChunk,
+    state: &mut ResponsesStreamState,
+    events: &mut Vec<SseEvent>,
+    edits: &mut ResponseEdits,
+) {
+    for event in &chunk.opaque_events {
+        match event {
+            OpaqueSseEvent::OutputItem { .. } => {
+                // A Claude reply names no message items: the thinking before
+                // a search goes out first, and the text after it starts
+                // another item.
+                release_claude_items(state, events);
+                emit_opaque_event(event, state, events, edits);
+                state.message_source.after_searches += 1;
+            }
+            OpaqueSseEvent::KnownEventExtras { members, .. } => {
+                if let Some(citations) = members.get(ANNOTATIONS).and_then(Value::as_array) {
+                    emit_annotations(citations, state, events);
+                }
+            }
+            OpaqueSseEvent::UnknownEvent { .. } => {}
+            _ => emit_opaque_event(event, state, events, edits),
+        }
+    }
+}
+
+/// Emit the converted `citations` of a Claude text block that ended, and keep
+/// them for the closing events. The block's text is the end of the open part,
+/// so each span moves from the block to the part.
+fn emit_annotations(
+    citations: &[Value],
+    state: &mut ResponsesStreamState,
+    events: &mut Vec<SseEvent>,
+) {
+    let Some(OpenOutputItem::Text {
+        output_index,
+        source,
+    }) = state.open.clone()
+    else {
+        return;
+    };
+    let Some(content_index) = state.current_parts.len().checked_sub(1) else {
+        return;
+    };
+    let mut entries = state.message_texts.iter_mut().rev();
+    let entry = entries.find(|e| e.source == source);
+    if let Some(part) = entry.and_then(|entry| entry.parts.last_mut()) {
+        part.annotate(citations);
+    }
+    let part = &mut state.current_parts[content_index];
+    let first = part.annotations.len();
+    part.annotate(citations);
+    let added = part.annotations[first..].to_vec();
+    for (at, annotation) in added.into_iter().enumerate() {
+        push_event(
+            state,
+            events,
+            "response.output_text.annotation.added",
+            with_item_id(
+                source.id.as_deref(),
+                json!({
+                    "output_index": output_index,
+                    "content_index": content_index,
+                    "annotation_index": first + at,
+                    "annotation": annotation,
+                }),
+            ),
+        );
+    }
+}
+
+impl StreamedPart {
+    /// Add `citations`, each spanning the whole block that ends this part's
+    /// text and counted from that block's start.
+    fn annotate(&mut self, citations: &[Value]) {
+        let block = citations.first().and_then(|c| c["end_index"].as_u64());
+        let block = usize::try_from(block.unwrap_or_default()).unwrap_or(usize::MAX);
+        let offset = self.chars.saturating_sub(block);
+        let placed = citations.iter().map(|c| citation_at(c, offset));
+        self.annotations.extend(placed);
+    }
+
+    /// The content block this part is, whole.
+    fn block(&self) -> Value {
+        match self.kind {
+            PartKind::Text => output_text_block(&self.text, self.annotations.clone()),
+            PartKind::Refusal => part_block(self.kind, &self.text),
+        }
+    }
+}
+
 /// Append `text` to the completed-body accumulator of the upstream
 /// message item it belongs to, opening an entry the first time an item
 /// is seen.
-fn accumulate_message_text(state: &mut ResponsesStreamState, text: &str) {
+fn accumulate_message_part(state: &mut ResponsesStreamState, kind: PartKind, text: &str) {
     let part = state.message_part;
     let source = &state.message_source;
     let entry = match state
         .message_texts
-        .iter_mut()
-        .position(|entry| entry.source == *source)
+        .iter()
+        .rposition(|entry| entry.source == *source)
     {
         Some(at) => &mut state.message_texts[at],
         None => {
             state.message_texts.push(MessageText {
                 source: source.clone(),
-                text: String::new(),
                 parts: Vec::new(),
+                positions: BTreeMap::new(),
             });
             state.message_texts.last_mut().expect("just pushed")
         }
     };
-    entry.text.push_str(text);
-    note_part(&mut entry.parts, part);
-}
-
-/// Whether `text` is all the text the upstream item `source` streamed: an
-/// item the render reopened after another one closes with only part of it.
-fn whole_item_text(state: &ResponsesStreamState, source: &MessageSource, text: &str) -> bool {
-    state
-        .message_texts
-        .iter()
-        .any(|entry| entry.source == *source && entry.text == text)
-}
-
-/// Record that text came from the upstream part at `part`, once.
-fn note_part(parts: &mut Vec<u32>, part: Option<u32>) {
-    if let Some(part) = part
-        && !parts.contains(&part)
-    {
-        parts.push(part);
+    let is_new = append_part(&mut entry.parts, kind, part, text);
+    if let Some(position) = part.filter(|_| is_new) {
+        let came_back = entry.positions.contains_key(&position);
+        entry.positions.insert(position, came_back);
     }
 }
 
-/// Open a `message` item (+ its `output_text` content part) unless one for
-/// the current upstream message item is already open, closing any
-/// superseded item first. Returns the message item's `output_index`.
-fn ensure_text_item(
+/// Append `text` from the upstream part at `upstream` to the last of `parts`
+/// when it continues that part, else as a new one. Whether it is a new one.
+fn append_part(
+    parts: &mut Vec<StreamedPart>,
+    kind: PartKind,
+    upstream: Option<u32>,
+    text: &str,
+) -> bool {
+    let continues = parts
+        .last()
+        .is_some_and(|last| last.kind == kind && last.upstream == upstream);
+    if !continues {
+        parts.push(StreamedPart {
+            kind,
+            text: String::new(),
+            chars: 0,
+            upstream,
+            annotations: Vec::new(),
+        });
+    }
+    let last = parts.last_mut().expect("a part to append to");
+    last.text.push_str(text);
+    last.chars += text.chars().count();
+    !continues
+}
+
+/// The block of `part`, one of `entry`, with the members carried for the
+/// upstream part it is.
+fn finished_block(state: &ResponsesStreamState, entry: &MessageText, part: &StreamedPart) -> Value {
+    let whole = part.upstream.filter(|position| {
+        part.kind == PartKind::Text && entry.positions.get(position) == Some(&false)
+    });
+    let members = entry.source.key.clone().zip(whole).and_then(|part| {
+        // Only a finished part or item brings part members.
+        state.done_item_members.message_parts.get(&part)
+    });
+    with_part_members(part.block(), members)
+}
+
+/// The block the open message item's part at `content_index` closes with. An
+/// item the render reopened after another one may hold only the end of its
+/// first part, which takes no members.
+fn closing_block(
+    state: &ResponsesStreamState,
+    source: &MessageSource,
+    content_index: usize,
+) -> Value {
+    let part = &state.current_parts[content_index];
+    let mut entries = state.message_texts.iter().rev();
+    let whole = entries
+        .find(|entry| entry.source == *source)
+        .and_then(|entry| {
+            let earlier = entry.parts.len().checked_sub(state.current_parts.len())?;
+            let streamed = entry.parts.get(earlier + content_index)?;
+            (streamed == part).then_some(entry)
+        });
+    whole.map_or_else(|| part.block(), |entry| finished_block(state, entry, part))
+}
+
+/// The members of the finished message item `source`, as
+/// [`finished_item_members`] settles them.
+fn finished_message_members<'a>(
+    state: &'a ResponsesStreamState,
+    source: &MessageSource,
+) -> Option<&'a Map<String, Value>> {
+    let of = |members: &'a ResponsesItemMembers| {
+        members.message_members(source.key.as_ref(), source.id.as_deref())
+    };
+    of(&state.done_item_members).or_else(|| of(&state.added_item_members))
+}
+
+/// The content block of a `kind` part holding `text`.
+fn part_block(kind: PartKind, text: &str) -> Value {
+    match kind {
+        PartKind::Text => output_text_block(text, Vec::new()),
+        PartKind::Refusal => json!({"type": "refusal", "refusal": text}),
+    }
+}
+
+/// Close the open message item's part at `content_index`: its whole text,
+/// then the part itself.
+fn close_message_part(
+    output_index: u64,
+    source: &MessageSource,
+    content_index: usize,
+    state: &mut ResponsesStreamState,
+    events: &mut Vec<SseEvent>,
+) {
+    let part = state.current_parts[content_index].clone();
+    let done_part = closing_block(state, source, content_index);
+    let (event_name, member) = match part.kind {
+        PartKind::Text => ("response.output_text.done", "text"),
+        PartKind::Refusal => ("response.refusal.done", "refusal"),
+    };
+    push_event(
+        state,
+        events,
+        event_name,
+        with_item_id(
+            source.id.as_deref(),
+            json!({
+                "output_index": output_index,
+                "content_index": content_index,
+                member: part.text,
+            }),
+        ),
+    );
+    push_event(
+        state,
+        events,
+        "response.content_part.done",
+        with_item_id(
+            source.id.as_deref(),
+            json!({
+                "output_index": output_index,
+                "content_index": content_index,
+                "part": done_part,
+            }),
+        ),
+    );
+}
+
+/// Open a `message` item unless one for the current upstream message item
+/// is already open, closing any superseded item first. Returns its
+/// `output_index`. The caller replays the events held for an item this call
+/// opened once its first part is open.
+fn ensure_message_item(
     state: &mut ResponsesStreamState,
     events: &mut Vec<SseEvent>,
     edits: &mut ResponseEdits,
@@ -424,16 +685,20 @@ fn ensure_text_item(
     let source = state.message_source.clone();
     let added = with_message_members(
         message_item(source.id.as_deref(), "in_progress", Vec::new()),
-        &state.added_item_members,
-        None,
+        state
+            .added_item_members
+            .message_members(source.key.as_ref(), source.id.as_deref()),
     );
-    note_opened(&added, output_index, &mut state.carried);
-    let opened = added.clone();
+    note_opened(
+        message_key(&source),
+        &added,
+        output_index,
+        &mut state.carried,
+    );
     state.open = Some(OpenOutputItem::Text {
         output_index,
         source,
     });
-    state.current_text.clear();
     state.current_parts.clear();
     push_event(
         state,
@@ -444,21 +709,6 @@ fn ensure_text_item(
             "item": added,
         }),
     );
-    let item_id = source_id(&opened);
-    push_event(
-        state,
-        events,
-        "response.content_part.added",
-        with_item_id(
-            item_id.as_deref(),
-            json!({
-                "output_index": output_index,
-                "content_index": 0,
-                "part": output_text_block(""),
-            }),
-        ),
-    );
-    replay_held(&opened, state, events, edits);
     output_index
 }
 
@@ -480,14 +730,13 @@ fn emit_reasoning_detail(
     // Every detail rides into the completed body via the accumulator
     // (the non-stream renderer filters to the Responses format when
     // building it).
-    state.reasoning_accumulator.push(d.clone());
+    accumulate_reasoning(&mut state.reasoning_accumulator, d);
 
-    // Only Responses-family reasoning participates in the streamed
-    // lifecycle. A foreign-format detail (normal when the turn went to a
-    // non-Responses upstream) must NOT open an item or emit a delta:
-    // gating only the delta would still leak an `output_index` gap via
+    // Only reasoning this render has a place for participates in the streamed
+    // lifecycle. A detail of any other format must NOT open an item or
+    // emit a delta: gating only the delta would still leak an `output_index` gap via
     // `ensure_reasoning_item` and absent it from the completed body.
-    if !is_responses_family(d.format.as_deref()) {
+    if !renders_reasoning_format(IngressDialect::Responses, d.format.as_deref()) {
         return;
     }
 
@@ -504,7 +753,7 @@ fn emit_reasoning_detail(
         // either, same reasoning as Encrypted.
         ReasoningDetailKind::Other(_) => return,
     };
-    let Some(text) = d.payload.get("text").and_then(Value::as_str) else {
+    let Some(text) = shown_text(d) else {
         return;
     };
     // Advance the per-item part counter only for a detail that actually
@@ -523,6 +772,27 @@ fn emit_reasoning_detail(
         ("delta", json!(text)),
     );
     push_event(state, events, event_name, data);
+}
+
+/// Add `d` to the accumulated `details`. Text this render shows that
+/// continues the last part of its item joins that part's detail, as the item
+/// render joins them, so an item's id is kept once per part and not once per
+/// delta. Any other detail renders no item here and may have an id of its
+/// own per delta, so none is searched for.
+fn accumulate_reasoning(details: &mut Vec<ReasoningDetail>, d: &ReasoningDetail) {
+    let part = ReasoningPartKey::of(d);
+    if renders_reasoning_format(IngressDialect::Responses, d.format.as_deref())
+        && part.is_some()
+        && let Some(text) = d.payload.get("text").and_then(Value::as_str)
+        && let Some(last) = details.iter_mut().rev().find(|last| last.id == d.id)
+        && ReasoningPartKey::of(last) == part
+        && last.format == d.format
+        && let Some(Value::String(held)) = last.payload.get_mut("text")
+    {
+        held.push_str(text);
+        return;
+    }
+    details.push(d.clone());
 }
 
 /// Route a Claude reasoning detail: hold or stream the item a signed
@@ -836,7 +1106,7 @@ fn ensure_reasoning_item(
     }
     item.insert("summary".into(), Value::Array(Vec::new()));
     let item = with_reasoning_members(Value::Object(item), &state.added_item_members);
-    note_opened(&item, output_index, &mut state.carried);
+    note_opened(ItemKey::of(&item), &item, output_index, &mut state.carried);
     push_event(
         state,
         events,
@@ -846,7 +1116,7 @@ fn ensure_reasoning_item(
             "item": item.clone(),
         }),
     );
-    replay_held(&item, state, events, edits);
+    replay_held(&ItemKey::of(&item), state, events, edits);
     output_index
 }
 
@@ -909,14 +1179,14 @@ fn flush_tool_calls(
             ),
             &state.added_item_members,
         );
-        note_opened(&item, output_index, &mut state.carried);
+        note_opened(ItemKey::of(&item), &item, output_index, &mut state.carried);
         push_event(
             state,
             events,
             "response.output_item.added",
             json!({"output_index": output_index, "item": item.clone()}),
         );
-        replay_held(&item, state, events, edits);
+        replay_held(&ItemKey::of(&item), state, events, edits);
         let item_id = source_id(&item);
         if !buf.arguments.is_empty() {
             push_event(
@@ -995,14 +1265,14 @@ fn emit_carried_item(
 ) {
     close_open_item(state, events);
     let output_index = alloc_output_index(state);
-    note_opened(item, output_index, &mut state.carried);
+    note_opened(ItemKey::of(item), item, output_index, &mut state.carried);
     push_event(
         state,
         events,
         "response.output_item.added",
         json!({"output_index": output_index, "item": item}),
     );
-    replay_held(item, state, events, edits);
+    replay_held(&ItemKey::of(item), state, events, edits);
     push_event(
         state,
         events,
@@ -1033,53 +1303,16 @@ fn close_open_item_as(
             output_index,
             source,
         }) => {
-            let text = std::mem::take(&mut state.current_text);
-            let parts = std::mem::take(&mut state.current_parts);
-            let sole_part = whole_item_text(state, &source, &text)
-                .then(|| source.sole_part(&parts))
-                .flatten();
-            let item_members = finished_item_members(state);
+            if let Some(last) = state.current_parts.len().checked_sub(1) {
+                close_message_part(output_index, &source, last, state, events);
+            }
+            let content = (0..state.current_parts.len())
+                .map(|index| closing_block(state, &source, index))
+                .collect();
+            state.current_parts.clear();
             let done_item = with_message_members(
-                message_item(
-                    source.id.as_deref(),
-                    "completed",
-                    vec![output_text_block(&text)],
-                ),
-                &item_members,
-                sole_part.as_ref(),
-            );
-            let done_part = with_part_members(
-                output_text_block(&text),
-                0,
-                &item_members,
-                sole_part.as_ref(),
-            );
-            let item_id = source_id(&done_item);
-            push_event(
-                state,
-                events,
-                "response.output_text.done",
-                with_item_id(
-                    item_id.as_deref(),
-                    json!({
-                        "output_index": output_index,
-                        "content_index": 0,
-                        "text": text,
-                    }),
-                ),
-            );
-            push_event(
-                state,
-                events,
-                "response.content_part.done",
-                with_item_id(
-                    item_id.as_deref(),
-                    json!({
-                        "output_index": output_index,
-                        "content_index": 0,
-                        "part": done_part,
-                    }),
-                ),
+                message_item(source.id.as_deref(), "completed", content),
+                finished_message_members(state, &source),
             );
             push_event(
                 state,
@@ -1130,7 +1363,8 @@ fn reasoning_done_item(detail_id: Option<String>, details: &[ReasoningDetail]) -
     let mut group = ReasoningItemBuilder::default();
     for d in details
         .iter()
-        .filter(|d| d.id == detail_id && is_responses_family(d.format.as_deref()))
+        .filter(|d| d.id == detail_id)
+        .filter(|d| renders_reasoning_format(IngressDialect::Responses, d.format.as_deref()))
     {
         accumulate_reasoning_detail(&mut group, d);
     }
@@ -1138,7 +1372,7 @@ fn reasoning_done_item(detail_id: Option<String>, details: &[ReasoningDetail]) -
 }
 
 /// Buffer the terminal `finish_reason` (and any inline usage) for the
-/// `response.completed` body emitted at EOS. First-wins on a duplicate
+/// terminal event emitted at EOS. First-wins on a duplicate
 /// finish_reason, matching the anthropic ingress.
 fn stash_finish(fr: &str, usage: Option<UsageDelta>, state: &mut ResponsesStreamState) {
     if state.pending_finish_reason.is_none() {
@@ -1156,7 +1390,7 @@ fn stash_finish(fr: &str, usage: Option<UsageDelta>, state: &mut ResponsesStream
 }
 
 // ---------------------------------------------------------------------------
-// render_eos -- terminal response.completed
+// render_eos -- the terminal event
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
@@ -1183,25 +1417,19 @@ pub(super) fn render_eos_declared(
     let finished_output = completed_output(state);
     flush_tool_calls(state, &mut events, edits);
 
-    let finish_reason = state.pending_finish_reason.clone();
-    let (status, incomplete_details) = status_from_finish_reason(finish_reason.as_deref());
-    declare_error_omission(&status, edits);
-    let mut body = response_skeleton(state, &status, finished_output, state.pending_usage.clone());
-    if let (Some(obj), Some(details)) = (body.as_object_mut(), incomplete_details) {
+    let ending = reply_ending(state.pending_finish_reason.as_deref());
+    declare_error_omission(ending.status, edits);
+    let mut body = response_skeleton(
+        state,
+        ending.status,
+        finished_output,
+        state.pending_usage.clone(),
+    );
+    if let (Some(obj), Some(details)) = (body.as_object_mut(), ending.incomplete_details()) {
         obj.insert("incomplete_details".into(), details);
     }
     let body = with_response_members(body, &state.response_members);
-    // A "failed" status is delivered via the distinct `response.failed`
-    // event -- real Responses SDKs and the egress reader key off the event
-    // NAME, so `response.completed(status=failed)` is non-conformant. The
-    // accumulated usage and partial output already sit in `body`; only the
-    // event name diverges (branch around the shared skeleton, not inside).
-    let event_name = if status == "failed" {
-        "response.failed"
-    } else {
-        "response.completed"
-    };
-    push_response_event(state, &mut events, event_name, body);
+    push_response_event(state, &mut events, ending.event, body);
     withhold_unplaced(&mut state.carried, edits);
     state.finished = true;
     events
@@ -1209,9 +1437,9 @@ pub(super) fn render_eos_declared(
 
 /// Build the `output[]` for the completed body from the accumulated
 /// canonical message, via the non-stream renderer so the body
-/// matches the non-stream render byte-for-byte. Text that belonged to a
-/// second or later upstream message item follows as one message item
-/// each, in first-seen order, after the first item.
+/// matches the non-stream render byte-for-byte. The message items follow
+/// the reasoning items, one for each upstream message item, in first-seen
+/// order.
 fn completed_output(state: &ResponsesStreamState) -> Vec<Value> {
     let resp = accumulated_response(state);
     let rendered = render_responses_response_declared(
@@ -1225,23 +1453,19 @@ fn completed_output(state: &ResponsesStreamState) -> Vec<Value> {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let item_members = finished_item_members(state);
-    let later_items = state.message_texts.iter().skip(1).map(|entry| {
+    let messages = state.message_texts.iter().map(|entry| {
+        let parts = entry.parts.iter();
+        let content = parts.map(|part| finished_block(state, entry, part));
         with_message_members(
-            message_item(
-                entry.source.id.as_deref(),
-                "completed",
-                vec![output_text_block(&entry.text)],
-            ),
-            &item_members,
-            entry.source.sole_part(&entry.parts).as_ref(),
+            message_item(entry.source.id.as_deref(), "completed", content.collect()),
+            finished_message_members(state, &entry.source),
         )
     });
-    let after_first_message = output
+    let after_reasoning = output
         .iter()
-        .position(|item| item.get("type").and_then(Value::as_str) == Some("message"))
-        .map_or(output.len(), |index| index + 1);
-    output.splice(after_first_message..after_first_message, later_items);
+        .take_while(|item| item["type"] == "reasoning")
+        .count();
+    output.splice(after_reasoning..after_reasoning, messages);
     insert_streamed_items(
         &mut output,
         state
@@ -1253,30 +1477,29 @@ fn completed_output(state: &ResponsesStreamState) -> Vec<Value> {
     output
 }
 
-/// Place separately streamed items at their output indices. Their indices
-/// ascend across both sources, so each insertion accounts for earlier ones.
+/// Place separately streamed items at their output indices, or at the end of
+/// a list too short to reach one. Their indices ascend across both sources.
 fn insert_streamed_items<'a>(
     output: &mut Vec<Value>,
     items: impl Iterator<Item = &'a (u64, Value)>,
 ) {
     let mut items: Vec<_> = items.collect();
     items.sort_by_key(|(output_index, _)| *output_index);
+    let mut rest = std::mem::take(output).into_iter();
     for (output_index, item) in items {
-        let at = usize::try_from(*output_index).map_or(output.len(), |i| i.min(output.len()));
-        output.insert(at, item.clone());
+        let at = usize::try_from(*output_index).unwrap_or(usize::MAX);
+        let before = at.saturating_sub(output.len());
+        output.extend(rest.by_ref().take(before));
+        output.push(item.clone());
     }
+    output.extend(rest);
 }
 
 /// Reconstruct a canonical `ChatResponse` from the accumulated stream so
-/// the non-stream renderer produces the completed body. Tool calls become
-/// `message.tool_calls`; text becomes the message content; reasoning
-/// details ride on the message.
+/// the non-stream renderer produces the completed body, all but its message
+/// items. Tool calls become `message.tool_calls`; reasoning details ride on
+/// the message.
 fn accumulated_response(state: &ResponsesStreamState) -> ChatResponse {
-    let first_message = state.message_texts.first();
-    let content = match first_message {
-        Some(entry) if !entry.text.is_empty() => MessageContent::Text(entry.text.clone()),
-        _ => MessageContent::Null,
-    };
     let tool_calls: Vec<Value> = state
         .tool_buffers
         .iter()
@@ -1286,7 +1509,7 @@ fn accumulated_response(state: &ResponsesStreamState) -> ChatResponse {
     let message = Message {
         refusal: None,
         role: Role::Assistant,
-        content,
+        content: MessageContent::Null,
         reasoning: None,
         reasoning_details: state
             .reasoning_accumulator
@@ -1313,31 +1536,18 @@ fn accumulated_response(state: &ResponsesStreamState) -> ChatResponse {
         usage: None,
         routectl_provider: None,
         extras: Default::default(),
-        upstream_meta: accumulated_meta(
-            first_message.and_then(|entry| entry.source.id.clone()),
-            first_message.and_then(|entry| entry.source.sole_part(&entry.parts)),
-            finished_item_members(state),
-        ),
+        upstream_meta: accumulated_meta(finished_item_members(state)),
     }
 }
 
-/// The carrier of the accumulated response: the first message item's id
-/// and the one upstream part its text is, if one, and the item members
-/// this stream carried from a Responses upstream, stamped so the render
-/// emits them.
-fn accumulated_meta(
-    message_item_id: Option<String>,
-    message_part: Option<(MessageItemKey, u32)>,
-    item_members: ResponsesItemMembers,
-) -> Option<UpstreamMeta> {
+/// The carrier of the accumulated response: the item members this stream
+/// carried from a Responses upstream, if any, stamped so the render emits
+/// them.
+fn accumulated_meta(item_members: ResponsesItemMembers) -> Option<UpstreamMeta> {
     if item_members.is_empty() {
-        return message_item_id.map(|id| {
-            UpstreamMeta::from_responses_envelope(ResponsesEnvelope::of_message_item_id(id))
-        });
+        return None;
     }
     let mut envelope = ResponsesEnvelope::default();
-    envelope.message_item_id = message_item_id;
-    envelope.message_part = message_part;
     envelope.item_members = item_members;
     Some(
         UpstreamMeta::from_responses_envelope(envelope)

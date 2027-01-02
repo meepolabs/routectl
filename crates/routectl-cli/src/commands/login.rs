@@ -23,7 +23,7 @@ use routectl_router::seat_naming::SeatNamingError;
 use crate::commands::login_provider_block::provider_block;
 use crate::commands::login_surface;
 use crate::commands::rerun::{RerunCommand, chosen_config_path, instruction};
-use crate::commands::seat::{shell_word, validate_label};
+use crate::commands::seat::{shell_word, validate_label, with_retry_hint};
 
 /// Whether a login offers to write the config change its new seat implies.
 ///
@@ -194,7 +194,7 @@ pub(crate) fn login_error(
     };
     match rerun {
         Some(rerun) => Error::Auth(format!("{err}; {rerun}")),
-        None => Error::Auth(err.to_string()),
+        None => Error::Auth(with_retry_hint(&err)),
     }
 }
 
@@ -506,6 +506,20 @@ mod tests {
         assert_eq!(
             msg,
             "auth: token endpoint returned an error: invalid_grant: bad code"
+        );
+    }
+
+    #[test]
+    fn a_sign_in_lost_to_a_locked_file_says_so_and_to_try_again() {
+        let path = Path::new("/srv/routectl/config.toml");
+        let failure = OAuthError::LoginNotSaved(Box::new(OAuthError::Locked));
+
+        let msg = message(failure, &invocation(Some("work")), path);
+
+        assert_eq!(
+            msg,
+            "auth: the login was not saved: the credentials file is locked by another routectl \
+             process; try again"
         );
     }
 

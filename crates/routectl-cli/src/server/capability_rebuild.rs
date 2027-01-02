@@ -4,10 +4,10 @@
 //! empty, so every capability the router previously learned as unsupported
 //! (or confirmed working, or probe-settled) would have to be re-learned from
 //! live traffic. This module runs a one-shot rebuild at the serve bootstrap,
-//! mirroring the K-estimator warm in [`super::k_rebuild`]. The read-only
-//! ledger bridge itself (the [`routectl_router::CapabilityLedgerReader`]
-//! adapter, the clock
-//! map, and the boundary classification) lives in [`super::ledger_reader`],
+//! mirroring the calibration warm in [`super::calibration_rebuild`]. The
+//! read-only ledger bridge itself (the
+//! [`routectl_router::CapabilityLedgerReader`] adapter, the clock map, and the
+//! boundary classification) lives in [`super::ledger_reader`],
 //! shared with the offline doctor gather; this module owns the serve-side
 //! reaction to that classification -- replay-or-enqueue -- and nothing else.
 //!
@@ -30,11 +30,19 @@
 //! events sit after a valid boundary:
 //!   * no ledger yet (`Cold`), or an unreadable / version-too-new ledger;
 //!   * a ledger with no tombstone at all.
+//!
+//! # Addresses
+//!
+//! The warm also tells the usage writer which address each provider entry has.
+//! The reader skips every row learned at another one, whether or not the writer
+//! has stored that yet or can.
 
 use std::path::Path;
+use std::time::Instant;
 
 use routectl_router::{
-    CapabilityRebuildSummary, ReplayTombstone, Router, rebuild_capabilities_with_values,
+    CapabilityLedgerReader, CapabilityRebuildSummary, ReplayTombstone, Router, address_digests,
+    rebuild_capabilities_with_values,
 };
 use routectl_usage::{BatchCommit, CapabilityEvent, UsageHandle};
 
@@ -123,17 +131,13 @@ impl WarmReport {
 /// fail-closed case). Never fails bootstrap; the returned [`WarmReport`]
 /// records which of those paths ran.
 ///
-/// Unlike its sibling warms this one does NOT run its own migrating open:
-/// doing so would open a second read-write connection against the SAME file
-/// the writer this warm's caller starts just ahead of it may still be
-/// migrating on its own spawned thread, racing that open rather than
-/// avoiding it -- and that risk is not worth taking for a case the
-/// classification split below already makes diagnosable without it. A
-/// too-old-schema read here therefore stays on the ordinary fail-closed path
-/// below; [`super::ledger_reader::open_error_class`] gives that case its own
+/// The start's one writable open, which upgrades the schema, has ended before
+/// this runs. A too-old schema here therefore means that open failed; it stays
+/// on the ordinary fail-closed path below, and
+/// [`super::ledger_reader::open_error_class`] gives it its own
 /// `version_too_old` token so it renders distinctly from a cold ledger
 /// wherever this classification is surfaced (the doctor gather, which never
-/// migrates either).
+/// upgrades either).
 pub(crate) fn warm_capability_registry_from_ledger(
     db_path: &Path,
     router: &Router,
@@ -147,9 +151,14 @@ pub(crate) fn warm_capability_registry_from_ledger(
         WarmReport::without_replay(warm)
     };
 
+    // Before anything else is written: the first capability row of this process
+    // must not land before the address it belongs to.
+    let providers = &router.config.providers;
+    usage.confirm_addresses(address_digests(providers));
+
     match classify_boundary(db_path, catalog_version, overlay_revision) {
         BoundaryOutcome::Replay(tombstone) => {
-            let reader = LedgerCapabilityReader::new(db_path.to_path_buf(), tombstone);
+            let reader = LedgerCapabilityReader::new(db_path.to_path_buf(), tombstone, providers);
             let summary = router.rebuild_learned_from_ledger(&reader);
             let loaded_rows = reader.loaded_rows();
             emit_rebuild_log(&summary, loaded_rows);
@@ -246,7 +255,8 @@ fn restate_survivors_past_new_boundary(
     let catalog_version = router.catalog_version();
     let overlay_revision = router.overlay_revision();
     let boundary = ReplayTombstone::new(stale_rowid, catalog_version, overlay_revision);
-    let reader = LedgerCapabilityReader::new(db_path.to_path_buf(), boundary);
+    let reader =
+        LedgerCapabilityReader::new(db_path.to_path_buf(), boundary, &router.config.providers);
     let rows = match reader.try_read_events() {
         Ok(rows) => rows,
         Err(failure) => {
@@ -263,7 +273,7 @@ fn restate_survivors_past_new_boundary(
     };
     // Read once and served to both replays, so the scratch replay that decides
     // the restatement and the live replay after it consume identical rows.
-    let slice = SliceReader::new(boundary, rows);
+    let slice = SliceReader::new(&reader, rows);
 
     let live = router.learned_registry();
     let scratch = live.empty_rebuild_scratch();
@@ -278,10 +288,12 @@ fn restate_survivors_past_new_boundary(
     // replay below honors them now and the next boot, starting past the fresh
     // tombstone, has nothing to replay them from.
     let seed_clears = scratch.seed_clear_snapshot();
+    let now_ms = epoch_ms_now();
+    let now = Instant::now() + slice.clock_lead();
     let batch = boundary_batch(
         &survivors,
         &seed_clears,
-        epoch_ms_now(),
+        (now, now_ms),
         catalog_version,
         overlay_revision,
     );

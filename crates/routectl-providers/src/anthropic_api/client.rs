@@ -429,6 +429,12 @@ impl AnthropicApiProvider {
             .expect("reqwest client build failed for the test resolution")
     }
 
+    /// The base URL as configured; `None` on the mantle lane, whose address
+    /// routectl derives from the region.
+    pub(super) fn configured_base(&self) -> Option<&str> {
+        (!self.is_mantle()).then_some(self.cfg.base_url.as_str())
+    }
+
     pub(super) fn messages_url(&self) -> String {
         format!("{}/v1/messages", self.cfg.base_url.trim_end_matches('/'))
     }
@@ -991,33 +997,33 @@ impl AnthropicApiProvider {
         }
     }
 
-    /// Single source of truth for the beta-decision 4xx log lane gate,
+    /// Single source of truth for the beta-decision log gate,
     /// shared by `complete()`, `stream()`, and `count_tokens()` so the
     /// three call sites can never drift into logging on different lanes.
     /// True only on an own-token (never forwarded) OauthBearer request to
-    /// api.anthropic.com that failed with a 4xx (never 5xx, since a
-    /// beta-gating decision cannot cause one).
-    pub(super) fn should_log_beta_4xx(&self, status: u16, forwarded_leg: bool) -> bool {
-        (400..500).contains(&status)
+    /// api.anthropic.com that failed with a 400, the one status a rejected
+    /// beta flag draws.
+    pub(super) fn should_log_beta_400(&self, status: u16, forwarded_leg: bool) -> bool {
+        status == 400
             && self.cfg.auth_kind == AuthKind::OauthBearer
             && is_anthropic_api_host(&self.cfg.base_url)
             && !forwarded_leg
     }
 
-    /// Anthropic-only structured WARN emitted on a 4xx from the own-token
+    /// Anthropic-only structured WARN emitted on a 400 from the own-token
     /// OauthBearer + api.anthropic.com lane, adjacent to (never replacing)
     /// the shared `upstream_log::warn_upstream_failure` call. Carries just
-    /// the beta-decision context plus the upstream message, passed raw and
-    /// rendered here through `upstream_text_for_log` (scrubbed, then
-    /// filtered and capped) -- no tokens, credentials, or request/response
-    /// content -- so a
-    /// beta-caused 400 recurrence is diagnosable without enabling header
+    /// the beta-decision context plus what the shared log rule shows of the
+    /// upstream error: its message, or with prompt redaction on its labels
+    /// and lengths. `upstream_text_for_log` renders it here: scrubbed of the
+    /// credential shapes it knows, then filtered and capped. A beta-caused
+    /// 400 recurrence is diagnosable without enabling header
     /// tracing. Every beta field is a BOUNDED boolean: the composed beta
     /// strings themselves are caller-influenced and are never logged.
     /// Callers gate this to the own-token OAuth-anthropic lane
     /// before calling; the message literal is stable so subscribers can
     /// filter on it independent of `context`.
-    pub(super) fn log_beta_decision_on_4xx(&self, status: u16, dec: &BetaDecision, excerpt: &str) {
+    pub(super) fn log_beta_decision_on_400(&self, status: u16, dec: &BetaDecision, excerpt: &str) {
         tracing::warn!(
             provider = %self.cfg.id,
             status,
@@ -1051,11 +1057,12 @@ impl AnthropicApiProvider {
             })
     }
 
-    /// Structured WARN emitted on a 4xx whose outgoing body carried
-    /// mid-conversation `role: "system"` turns. Gated on the status and the
+    /// Structured WARN emitted on a 4xx other than 429 whose outgoing body
+    /// carried mid-conversation `role: "system"` turns. A 429 says nothing
+    /// about the body. Gated on the status and the
     /// count ONLY -- never on the auth kind or the host -- because the shape
     /// is model-gated and position-gated upstream on every lane, api-key
-    /// included, and `log_beta_decision_on_4xx` covers the OAuth lane alone.
+    /// included, and `log_beta_decision_on_400` covers the OAuth lane alone.
     /// Deliberately separate from the shared `warn_upstream_failure`, which
     /// spans every egress and must not grow an Anthropic-shape field.
     /// Carries only the provider id, the status, a bounded count, and the
@@ -1068,7 +1075,7 @@ impl AnthropicApiProvider {
         system_role_turn_count: usize,
         has_mid_conversation_system_beta: bool,
     ) {
-        if !(400..500).contains(&status) || system_role_turn_count == 0 {
+        if !(400..500).contains(&status) || status == 429 || system_role_turn_count == 0 {
             return;
         }
         tracing::warn!(
@@ -1135,7 +1142,8 @@ impl AnthropicApiProvider {
     /// inbound request did NOT carry an `x-claude-code-session-id` capture
     /// (a genuine Claude Code client always does), so a non-CC client
     /// gets the identity block + minted metadata while a genuine CC client
-    /// only has its billing block stripped.
+    /// has its billing block stripped and gets the identity line only when
+    /// its first `system` block is not exactly one.
     ///
     /// `origins` is as on [`cloak::cloak_oauth_egress`]: the assembly's map
     /// from each message of `body` to the client message it started from.
@@ -1167,10 +1175,9 @@ impl AnthropicApiProvider {
             return Ok(None);
         };
         // Trust boundary: the session-id header is client-supplied, so this
-        // non-CC signal is advisory, not authoritative. The fail-safe is that
-        // a misclassification cannot cause a silent billing leak -- a wrong
-        // call yields an upstream rejection, not a paid overage applied
-        // quietly.
+        // non-CC signal is advisory, not authoritative. It picks one of two
+        // arms, which both send an identity line, and grants no credential
+        // or lane. An entry into overage is logged (`log_overage_flip`).
         let is_non_cc = self.is_non_cc(req);
         // The classification SPLIT, counted on both arms so the ratio between
         // them is derivable from the emitted metrics.

@@ -807,30 +807,36 @@ mod tests {
         );
     }
 
+    /// Occupies the pointer's staging name with a folder, which neither the
+    /// unlink nor the symlink creation of a swap can replace, whoever runs
+    /// it.
+    #[cfg(unix)]
+    fn block_pointer_swap(cert_dir: &Path) {
+        fs::create_dir(cert_dir.join(CURRENT_TMP_LINK)).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn failed_to_stage_pointer<T>(result: &Result<T, CaError>, cert_dir: &Path) -> bool {
+        matches!(result, Err(CaError::Write { path, .. }) if *path == cert_dir.join(CURRENT_TMP_LINK))
+    }
+
     #[cfg(unix)]
     #[test]
-    fn expired_cert_with_unwritable_dir_is_a_loud_error() {
-        use std::os::unix::fs::PermissionsExt;
-
+    fn expired_cert_with_a_blocked_pointer_swap_is_a_loud_error() {
         let dir = tempfile::tempdir().unwrap();
         let _first = load_or_create(dir.path(), HOST).unwrap();
         expire_stored_meta(dir.path());
 
-        // The generation subdirectory itself remains writable (only
-        // cert_dir's own entries -- the `current`/`current.tmp`
-        // symlinks -- are blocked), so the regen attempt succeeds all
+        // Only the pointer swap is blocked, so the regen attempt succeeds all
         // the way through minting a fresh generation and only fails
         // when it tries to flip the pointer. That failure must still
         // surface loudly rather than silently keep serving the
         // expired leaf.
-        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o500)).unwrap();
+        block_pointer_swap(dir.path());
         let result = load_or_create(dir.path(), HOST);
-        // Always restore write permission before the tempdir's Drop
-        // tries to clean up, regardless of the assertion outcome.
-        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
 
         assert!(
-            result.is_err(),
+            failed_to_stage_pointer(&result, dir.path()),
             "regeneration blocked from publishing its result must fail loudly, not silently reuse an expired cert"
         );
     }
@@ -838,8 +844,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn interrupted_remint_preserves_previous_generation() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = tempfile::tempdir().unwrap();
         let _first = load_or_create(dir.path(), HOST).unwrap();
         let leaf_before = fs::read_to_string(leaf_cert_path(dir.path())).unwrap();
@@ -847,12 +851,11 @@ mod tests {
 
         expire_stored_meta(dir.path());
 
-        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o500)).unwrap();
+        block_pointer_swap(dir.path());
         let result = load_or_create(dir.path(), HOST);
-        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
 
         assert!(
-            result.is_err(),
+            failed_to_stage_pointer(&result, dir.path()),
             "a remint that cannot flip the pointer must fail, not silently serve a half-written generation"
         );
 

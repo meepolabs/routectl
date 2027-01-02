@@ -168,10 +168,9 @@ fn should_replay_carries_every_key_class_across_a_revision_difference() {
     }
 }
 
-/// The rowid boundary is unconditional: it applies to a wire-shape key
-/// exactly as it does to a catalog-scoped one, because it guards against
-/// double-replaying an event this boot has already accounted for -- a
-/// guarantee the field namespace needs and the revision guard is not.
+/// The rowid boundary applies to a wire-shape key like any other, because it
+/// guards against double-replaying an event this boot has already accounted
+/// for -- a guarantee the field namespace needs.
 #[test]
 fn should_replay_applies_the_rowid_boundary_to_field_keys() {
     let base = Instant::now();
@@ -397,6 +396,63 @@ fn suspect_row_with_f3_phase_replays_as_a_negative() {
 
     assert_eq!(summary.replayed_negative, 1);
     assert_eq!(summary.skipped_unknown, 0);
+}
+
+/// A ledger may hold suspicions recorded after a refusal. Replaying them
+/// yields the entry the refusal alone yields, deadline included, so a restart
+/// does not depend on whether those rows were written.
+#[test]
+fn suspect_rows_after_a_refusal_replay_to_the_refusal_alone() {
+    let refused_at = Instant::now();
+    let capability = "structured_output";
+    let refusals: [(&str, CapabilityEventRow); 2] = [
+        ("explicit", broken(1, refused_at, capability)),
+        (
+            "probe-confirmed",
+            row(
+                1,
+                refused_at,
+                "broken",
+                Some("f3"),
+                "probe",
+                Some("self-identifying"),
+                Some("schema_mismatch"),
+                capability,
+            ),
+        ),
+    ];
+    for (name, refusal) in refusals {
+        let replay = |suspicions: i64| {
+            let mut rows = vec![refusal.clone()];
+            rows.extend((0..suspicions).map(|n| {
+                row(
+                    2 + n,
+                    refused_at + Duration::from_mins(59),
+                    "suspect",
+                    Some("f3"),
+                    "live",
+                    Some("inferred"),
+                    Some("schema_mismatch"),
+                    capability,
+                )
+            }));
+            let reader = FakeReader {
+                tombstone: Some(ReplayTombstone::new(0, CV, OV)),
+                rows,
+            };
+            let reg = registry();
+            let summary = rebuild_capabilities_into(&reader, &reg, &providers());
+            assert_eq!(summary.skipped_unknown, 0, "premise: every row replayed");
+            reg.snapshot()
+        };
+
+        let alone = replay(0);
+
+        assert_eq!(alone.len(), 1, "{name}: premise: the refusal resides");
+        assert_eq!(alone[0].expires_at, refused_at + registry().decay());
+        assert_eq!(replay(1), alone, "{name}: one suspicion");
+        assert_eq!(replay(3), alone, "{name}: three suspicions");
+    }
 }
 
 #[test]
@@ -1106,6 +1162,14 @@ fn skip_reason_cases() -> Vec<(&'static str, CapabilityEventRow, CapabilityRebui
             },
         ),
         (
+            "memory_only_key",
+            broken(1, base, routectl_core::capability::MODEL_ACCESS),
+            CapabilityRebuildSummary {
+                skipped_namespace: 1,
+                ..CapabilityRebuildSummary::default()
+            },
+        ),
+        (
             "unknown_source",
             row(
                 1,
@@ -1206,6 +1270,7 @@ fn each_skip_reason_logs_one_debug_event_and_bumps_its_counter() {
 
         // Assert
         assert_eq!(summary, expected, "{reason}: tally");
+        assert!(reg.snapshot().is_empty(), "{reason}: nothing resident");
         let skips: Vec<_> = events
             .iter()
             .filter(|e| e.field("event") == Some("rebuild_skip"))
@@ -1424,4 +1489,191 @@ fn a_verified_field_row_is_refused_and_not_counted() {
             "{name}: resident {resident:?}",
         );
     }
+}
+
+/// A refused re-probe's row backs off only an acting negative with routing
+/// authority. Over anything else it is the ordinary refusal it would be without
+/// its class, and the entry it leaves keeps no class to restate.
+#[test]
+fn a_refused_recheck_row_backs_off_only_an_acting_restriction() {
+    const KEY: &str = "structured_output";
+    let decay = Duration::from_hours(1);
+    let base = Instant::now();
+    let later = base + Duration::from_mins(61);
+    let suspect = |rowid| {
+        row(
+            rowid,
+            base,
+            "suspect",
+            Some("f3"),
+            "live",
+            Some("inferred"),
+            Some("schema_mismatch"),
+            KEY,
+        )
+    };
+    let verified = row(
+        2,
+        base,
+        "verified",
+        Some("f3"),
+        "live",
+        Some("self-identifying"),
+        Some("schema_parse"),
+        KEY,
+    );
+    let mut inferred = broken(2, base, KEY);
+    inferred.tier = Some("inferred".to_string());
+    // (name, rows before, whether the refused row backs off)
+    let cases = [
+        ("acting restriction", vec![broken(2, base, KEY)], true),
+        ("nothing resident", vec![], false),
+        ("pending refusal", vec![inferred], false),
+        ("pending suspicion", vec![suspect(2)], false),
+        ("advisory suspicion", vec![suspect(2), suspect(3)], false),
+        ("verified", vec![verified], false),
+    ];
+    for (name, before, backs_off) in cases {
+        let replay = |class: Option<&str>| {
+            let mut last = broken(9, later, KEY);
+            last.evidence_class = class.map(str::to_string);
+            let reg = registry();
+            let summary = rebuild_capabilities_into(
+                &FakeReader {
+                    tombstone: Some(ReplayTombstone::new(1, CV, OV)),
+                    rows: before.iter().cloned().chain([last]).collect(),
+                },
+                &reg,
+                &providers(),
+            );
+            (summary, reg.snapshot().pop().expect("resident"))
+        };
+
+        // Act
+        let (tally, refused) = replay(Some(RECHECK_REFUSED));
+        let (plain_tally, plain) = replay(None);
+
+        // Assert
+        assert_eq!(tally, plain_tally, "{name}: counted as a refusal");
+        assert_eq!(refused.observations, plain.observations, "{name}");
+        assert_eq!(refused.evidence_class, None, "{name}: no class kept");
+        assert_eq!(plain.expires_at, later + decay, "{name}: premise");
+        if backs_off {
+            assert!(refused.expires_at > later + decay * 3 / 2, "{name}");
+        } else {
+            assert_eq!(refused, plain, "{name}: an ordinary refusal");
+        }
+    }
+}
+
+/// A refused re-probe's row backs a restriction off only when it is newer than
+/// everything the restriction already saw. At the same instant, or older, it
+/// was settled before an ordinary refusal that has since replaced its backoff:
+/// it adds its observation and leaves the deadline, the last refusal and the
+/// failure count alone. An ordinary row takes effect whatever its time.
+#[test]
+fn a_refused_recheck_row_backs_off_only_when_newer_than_the_last_refusal() {
+    const KEY: &str = "structured_output";
+    let decay = Duration::from_hours(1);
+    let minute = Duration::from_mins(1);
+    let base = Instant::now();
+    let earlier = base + Duration::from_mins(119);
+    let last = base + decay * 2;
+    let refused = |rowid, at| {
+        let mut row = broken(rowid, at, KEY);
+        row.evidence_class = Some(RECHECK_REFUSED.to_string());
+        row
+    };
+    let replay = |rows: Vec<CapabilityEventRow>| {
+        let reg = registry();
+        rebuild_capabilities_into(
+            &FakeReader {
+                tombstone: Some(ReplayTombstone::new(1, CV, OV)),
+                rows,
+            },
+            &reg,
+            &providers(),
+        );
+        reg.snapshot().pop().expect("resident")
+    };
+    let before = || vec![broken(2, base, KEY), broken(3, last, KEY)];
+    let then = |row: CapabilityEventRow| [before(), vec![row]].concat();
+    let next = last + decay * 3;
+
+    for (name, at, backs_off) in [
+        ("older", earlier, false),
+        ("the same instant", last, false),
+        ("newer", last + minute, true),
+    ] {
+        // Act
+        let settled = replay(then(refused(4, at)));
+        let rechecked_again = replay([then(refused(4, at)), vec![refused(5, next)]].concat());
+
+        // Assert
+        assert_eq!(settled.observations, 3, "{name}: the observation counts");
+        if backs_off {
+            assert!(settled.expires_at > at + decay * 3 / 2, "{name}: backoff");
+            assert!(
+                rechecked_again.expires_at > next + decay * 3,
+                "{name}: a second refusal in a row backs off further",
+            );
+        } else {
+            let unmoved = replay(before());
+            assert_eq!(settled.expires_at, unmoved.expires_at, "{name}: deadline");
+            assert_eq!(settled.last_seen, last, "{name}: last refusal");
+            assert_eq!(
+                rechecked_again.expires_at,
+                replay(then(refused(5, next))).expires_at,
+                "{name}: no failure was counted",
+            );
+        }
+    }
+
+    let ordinary = replay(then(broken(4, earlier, KEY)));
+    assert_eq!(
+        ordinary.expires_at,
+        earlier + decay,
+        "an older ordinary refusal still sets the deadline",
+    );
+}
+
+/// Two refused re-probes whose rows were written in the other order count both
+/// observations and back off once, from the later one: an earlier re-probe than
+/// the two steps of backoff they give in order.
+#[test]
+fn refused_recheck_rows_in_the_wrong_order_only_bring_the_next_recheck_forward() {
+    const KEY: &str = "structured_output";
+    let base = Instant::now();
+    let (first, second) = (
+        base + Duration::from_hours(2),
+        base + Duration::from_hours(6),
+    );
+    let replay = |times: &[Instant]| {
+        let mut rows = vec![broken(2, base, KEY)];
+        rows.extend((3..).zip(times).map(|(rowid, &at)| {
+            let mut row = broken(rowid, at, KEY);
+            row.evidence_class = Some(RECHECK_REFUSED.to_string());
+            row
+        }));
+        let reg = registry();
+        rebuild_capabilities_into(
+            &FakeReader {
+                tombstone: Some(ReplayTombstone::new(1, CV, OV)),
+                rows,
+            },
+            &reg,
+            &providers(),
+        );
+        reg.snapshot().pop().expect("resident")
+    };
+
+    // Act
+    let in_order = replay(&[first, second]);
+    let swapped = replay(&[second, first]);
+
+    // Assert
+    assert_eq!((in_order.observations, swapped.observations), (3, 3));
+    assert_eq!(swapped.last_seen, second);
+    assert_eq!(swapped.expires_at, replay(&[second]).expires_at);
+    assert!(swapped.expires_at < in_order.expires_at);
 }

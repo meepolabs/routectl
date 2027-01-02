@@ -1,8 +1,8 @@
 // Terminal-safety tests for the ledger text `routectl usage` prints: group
-// labels, quota fields, reduction tokens and the K-suppression finder.
+// labels, quota fields and reduction tokens.
 // `include!`d into the `usage_tests.rs` module after the render fragments, so
-// their helpers (`report_all`, `insert_seat_quota_row`, `reduction_row`,
-// `decision_triple_row`, ...) are in scope. Do not add `use` lines here.
+// their helpers (`report_all`, `insert_seat_quota_row`, `reduction_row`, ...)
+// are in scope. Do not add `use` lines here.
 
 /// Client-reachable text carrying a CSI color, an OSC title sequence, a BEL,
 /// a C1 CSI and a C1 NEL.
@@ -133,40 +133,6 @@ fn ledger_text_reaches_the_terminal_without_control_sequences() {
         HostileCase {
             name: "reduction decision token",
             seed: |db| reduction_row(db, "d1", Some(HOSTILE_LEDGER_TEXT), 0, 0, 0, 0),
-            by: Some(GroupDim::Model),
-            detail: true,
-        },
-        HostileCase {
-            name: "suppressed-session model",
-            seed: |db| {
-                decision_triple_row(
-                    db,
-                    "k1",
-                    1000,
-                    "s",
-                    "anthropic-api",
-                    HOSTILE_LEDGER_TEXT,
-                    Some(K_SUPPRESSION_TOKEN),
-                    None,
-                );
-            },
-            by: Some(GroupDim::Provider),
-            detail: true,
-        },
-        HostileCase {
-            name: "suppressed-session provider kind",
-            seed: |db| {
-                decision_triple_row(
-                    db,
-                    "k1",
-                    1000,
-                    "s",
-                    HOSTILE_LEDGER_TEXT,
-                    "m",
-                    Some(K_SUPPRESSION_TOKEN),
-                    None,
-                );
-            },
             by: Some(GroupDim::Model),
             detail: true,
         },

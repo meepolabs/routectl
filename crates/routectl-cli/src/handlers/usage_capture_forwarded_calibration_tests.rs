@@ -8,13 +8,15 @@
 //! forwarded fact is the one dispatch stamps rather than a hand-set flag.
 
 use super::*;
+use crate::server::test_support::drain_usage_writer_strict;
 use routectl_core::{
     ChatChunk, ChatResponse, Choice, ForwardedBearer, Message, MessageContent, Provider, Role,
     Usage,
 };
 use routectl_router::config::Auth;
 use routectl_router::{AliasValue, Config, ProviderEntry, ResolvedModel, Router};
-use routectl_usage::{CHANNEL_CAPACITY, UsageWriter};
+use routectl_usage::CHANNEL_CAPACITY;
+use routectl_usage::test_support::start_writer;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -141,7 +143,7 @@ async fn serve(
         .await;
     let resp = dispatched.result.expect("the stub upstream answers");
     let db_path = crate::test_usage_dir::usage_dir().join("usage.db");
-    let (handle, writer) = UsageWriter::start(db_path, CHANNEL_CAPACITY, 0);
+    let (handle, writer) = start_writer(db_path, CHANNEL_CAPACITY, 0);
     let draft = build_usage_draft(
         "anthropic",
         &req,
@@ -164,7 +166,7 @@ async fn serve(
     );
     cap.finalize(Outcome::Ok);
     drop(cap);
-    writer.shutdown();
+    drain_usage_writer_strict(writer).await;
     (dispatched.meta.served_forwarded_credential, pair)
 }
 

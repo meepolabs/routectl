@@ -15,12 +15,14 @@ use routectl_core::{
     ChatChunk, ChatRequest, ChatResponse, Error, Provider, RefusalReason, Result, TokenCount,
 };
 use routectl_router::{AliasValue, ProviderEntry, ResolvedModel, RetryPolicy};
-use routectl_usage::{CHANNEL_CAPACITY, UsageWriter};
+use routectl_usage::CHANNEL_CAPACITY;
+use routectl_usage::test_support::start_writer;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
 use crate::server::AppState;
+use crate::server::test_support::drain_usage_writer_strict;
 
 const COUNT_BODY: &str = r#"{"model":"a","messages":[{"role":"user","content":"hi"}]}"#;
 const WINDOW_FROM: i64 = 0;
@@ -37,7 +39,6 @@ fn priced_groups(db: &mut routectl_usage::UsageDb) -> usize {
         provider_filter: None,
         model_filter: None,
         bucket: None,
-        entry_accounts: Default::default(),
     };
     let deadline = std::time::Instant::now() + std::time::Duration::from_mins(1);
     routectl_usage::query(
@@ -142,7 +143,7 @@ struct Posted {
 async fn post_count(double: CountDouble, body: &'static str) -> Posted {
     let dir = tempfile::tempdir().expect("usage tempdir");
     let db_path = dir.path().join("usage.db");
-    let (usage, writer) = UsageWriter::start(db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(db_path.clone(), CHANNEL_CAPACITY, 0);
     let state = AppState::for_test_with_usage(
         Arc::new(arc_swap::ArcSwap::from_pointee(router_with(double))),
         usage,
@@ -171,9 +172,7 @@ async fn post_count(double: CountDouble, body: &'static str) -> Posted {
     to_bytes(resp.into_body(), usize::MAX)
         .await
         .expect("response body drains");
-    tokio::task::spawn_blocking(move || writer.shutdown())
-        .await
-        .expect("usage writer shutdown");
+    drain_usage_writer_strict(writer).await;
     Posted {
         status,
         response_request_id,
@@ -250,7 +249,7 @@ async fn a_successful_count_writes_one_count_tokens_row_with_null_tokens() {
 }
 
 #[tokio::test]
-async fn a_failed_count_writes_one_row_with_the_dispatch_error_outcome_and_target() {
+async fn a_refused_count_writes_one_gate_blocked_row_naming_its_target() {
     let posted = post_count(CountDouble::refusing(), COUNT_BODY).await;
 
     assert_ne!(posted.status, StatusCode::OK);
@@ -261,7 +260,7 @@ async fn a_failed_count_writes_one_row_with_the_dispatch_error_outcome_and_targe
     assert_eq!(operation.as_deref(), Some("count_tokens"));
     assert_eq!(provider.as_deref(), Some("p"));
     assert_eq!(model.as_deref(), Some("m"));
-    assert_eq!(outcome, "upstream_error");
+    assert_eq!(outcome, "gate_blocked", "nothing was sent");
     assert_eq!(request_id, &posted.response_request_id);
 }
 
@@ -331,7 +330,7 @@ async fn a_count_row_keeps_no_session_id_while_an_inference_row_keeps_it() {
     const SESSION: &str = "count-row-session-5d1e";
     let dir = tempfile::tempdir().expect("usage tempdir");
     let db_path = dir.path().join("usage.db");
-    let (usage, writer) = UsageWriter::start(db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(db_path.clone(), CHANNEL_CAPACITY, 0);
     let state = AppState::for_test_with_usage(
         Arc::new(arc_swap::ArcSwap::from_pointee(router_with(
             CountDouble::counting(),
@@ -372,9 +371,8 @@ async fn a_count_row_keeps_no_session_id_while_an_inference_row_keeps_it() {
             .await
             .expect("response body drains");
     }
-    tokio::task::spawn_blocking(move || writer.shutdown())
-        .await
-        .expect("usage writer shutdown");
+    drop(app);
+    drain_usage_writer_strict(writer).await;
 
     // Assert
     let conn = rusqlite::Connection::open(&db_path).expect("read open");
@@ -428,7 +426,7 @@ async fn a_count_aborted_mid_dispatch_writes_one_cancelled_row_at_its_last_targe
     };
     let dir = tempfile::tempdir().expect("usage tempdir");
     let db_path = dir.path().join("usage.db");
-    let (usage, writer) = UsageWriter::start(db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(db_path.clone(), CHANNEL_CAPACITY, 0);
     let state = AppState::for_test_with_usage(
         Arc::new(arc_swap::ArcSwap::from_pointee(router_with(double))),
         usage,
@@ -452,9 +450,7 @@ async fn a_count_aborted_mid_dispatch_writes_one_cancelled_row_at_its_last_targe
     let joined = tokio::time::timeout(wait, handler)
         .await
         .expect("the aborted handler finishes");
-    tokio::task::spawn_blocking(move || writer.shutdown())
-        .await
-        .expect("usage writer shutdown");
+    drain_usage_writer_strict(writer).await;
 
     // Assert
     assert!(joined.is_err_and(|e| e.is_cancelled()));

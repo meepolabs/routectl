@@ -945,11 +945,9 @@ fn a_boundary_cut_is_refused_while_a_purge_lease_is_open() {
 #[test]
 fn a_purge_is_refused_as_busy_while_a_boundary_is_admitted() {
     let reg = registry();
-    // A CATALOG-INDEPENDENT key (`field:`), because the control below commits the
-    // boundary: a catalog-scoped entry is evicted by that commit, so the retry
-    // would find nothing and report absent for a reason unrelated to the lease.
-    // The exclusion under test is about the in-flight boundary, not about which
-    // keys survive one.
+    // The control below commits the boundary, which keeps every entry, so the
+    // retry finds the entry again. The exclusion under test is about the
+    // in-flight boundary, not about which keys survive one.
     // MINTED through the namespace owner, not spelled out: the prefix is
     // permanent and has exactly one compiled spelling, which a lexer-backed scan
     // enforces across every source file -- a literal here would be the second

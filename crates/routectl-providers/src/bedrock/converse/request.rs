@@ -43,21 +43,26 @@
 use serde_json::Value;
 
 use routectl_core::cache_control;
-use routectl_core::wire_check::{EditKind, EditSite};
+use routectl_core::wire_check::{EditKind, EditSite, EgressKind};
 use routectl_core::{ChatRequest, Result};
 
+use crate::allowed_tools::{ListConversion, convert_list};
 use crate::anthropic_api::request::clamp_sampling_for_thinking;
 use crate::anthropic_api::resolve_max_tokens;
 
 use super::super::BedrockConfig;
 use super::extras::build_additional_fields;
-use super::messages::{SystemTurnPlacement, build_messages_counted};
+use super::messages::{SystemTurnPlacement, build_messages_counted, count_refused_request};
 use super::system::{
     build_system, count_dropped_marker_members, count_dropped_system_parts,
     count_lifted_turn_markers, declare_moved_system_turns,
 };
-use super::tools::{bag_carries_builtins, build_tool_config};
-use super::types::{ConverseRequest, InferenceConfig};
+use super::tools::{
+    BAG_TOOLS_KEY, HISTORY_COMPAT_TOOL_NAME, bag_carries_builtins, build_tool_config,
+};
+use super::types::{
+    ConverseRequest, ConverseToolChoice, ConverseToolDef, InferenceConfig, ToolConfig,
+};
 
 /// JSON Pointer paths lifted out of the model-specific response bag
 /// onto `additionalModelResponseFields`. AWS silently ignores absent
@@ -98,7 +103,15 @@ pub(super) fn flush_fingerprint_tally(fingerprint: &ClientFingerprintStripTally)
 // ---------------------------------------------------------------------------
 
 pub fn translate(cfg: &BedrockConfig, req: &ChatRequest) -> Result<ConverseRequest> {
+    let req = &*crate::history_refusal::refusals_as_text(req);
     let _observation = crate::translation_drop_metrics::ObservationScope::enter(req);
+    crate::tool_calls::refuse_past_freeform_calls(&cfg.id, &req.messages)
+        .inspect_err(|_| count_refused_request(&cfg.id))?;
+    let listed = convert_list(EgressKind::BedrockConverse, &cfg.model_id, req);
+    if let Some(listed) = &listed {
+        count_allowed_list(&cfg.id, listed);
+    }
+    let req = listed.as_ref().map_or(req, |listed| &listed.request);
     let mut fingerprint = ClientFingerprintStripTally::default();
     let translated = translate_tallied(cfg, req, &mut fingerprint);
     // Flushed on BOTH arms and outside every fallible step of the translation:
@@ -123,8 +136,15 @@ fn translate_tallied(
     count_dropped_system_parts(req);
     count_dropped_marker_members(req);
     count_plaintext_reasoning(&cfg.id, req);
+    count_own_search_blocks(&cfg.id, req);
     let mut placement = SystemTurnPlacement::default();
-    let messages = build_messages_counted(&cfg.id, &req.messages, &mut placement, fingerprint);
+    let messages = build_messages_counted(
+        &cfg.id,
+        &req.messages,
+        req.routectl_internal.search_results_as_json,
+        &mut placement,
+        fingerprint,
+    );
     // Built before the message result is unwrapped, so a request whose
     // messages fail to translate still records the system strips it made.
     let system = build_system(req, &placement.lifted, fingerprint);
@@ -142,6 +162,12 @@ fn translate_tallied(
         build_additional_fields(cfg, req, tool_choice, fingerprint);
     repair_output_schema(cfg, additional_model_request_fields.as_mut())?;
     count_reasoning_remainder(&cfg.id, req, additional_model_request_fields.as_ref());
+    count_one_call_loss(
+        &cfg.id,
+        req,
+        tool_config.as_ref(),
+        additional_model_request_fields.as_ref(),
+    );
 
     // The sampling clamp reads the thinking type the final bag carries:
     // build_additional_fields strips active thinking when toolChoice forces
@@ -154,6 +180,7 @@ fn translate_tallied(
     let inference_config = build_inference_config(req, thinking_type);
 
     validate_breakpoints(req)?;
+    report_withheld_controls(req, additional_model_request_fields.as_ref(), tool_choice);
 
     Ok(ConverseRequest {
         messages,
@@ -168,6 +195,46 @@ fn translate_tallied(
                 .collect(),
         ),
     })
+}
+
+/// Declare the client's list of allowed tools rewritten or removed, and count
+/// it once when the choice sent in its place says less.
+/// TRANSLATION-DROP: lane=bedrock-converse class=tool_choice_shape_unrepresentable test=a_list_that_demands_nothing_or_allows_nothing_that_is_sent_is_counted_once
+fn count_allowed_list(provider_id: &str, listed: &ListConversion) {
+    let is_lossy = listed.account(EditSite::DialectFieldStrip);
+    if is_lossy {
+        crate::translation_drop_metrics::record_translation_drop(
+            super::LANE,
+            "tool_choice_shape_unrepresentable",
+        );
+        tracing::debug!(
+            provider = %provider_id,
+            "bedrock-converse egress: dropping a list of allowed tools; this format has none",
+        );
+    }
+}
+
+/// Report the controls this body went out without. Converse carries thinking
+/// and structured output only in the field bag: its `toolSpec` has no `strict`
+/// member, so a strict tool alone asks for nothing this body carries. It
+/// carries a forced choice only in `toolConfig`.
+fn report_withheld_controls(
+    req: &ChatRequest,
+    bag: Option<&Value>,
+    tool_choice: Option<&ConverseToolChoice>,
+) {
+    let in_bag = bag.map_or_else(
+        crate::withheld_capability::ShippedControls::default,
+        crate::withheld_capability::ShippedControls::anthropic_shape,
+    );
+    let shipped = crate::withheld_capability::ShippedControls {
+        forced_choice: matches!(
+            tool_choice,
+            Some(ConverseToolChoice::Any { .. } | ConverseToolChoice::Tool { .. })
+        ),
+        ..in_bag
+    };
+    crate::withheld_capability::report_withheld(req, shipped);
 }
 
 /// Declare a Responses client's reasoning remainder removed from the
@@ -191,6 +258,40 @@ fn count_reasoning_remainder(provider_id: &str, req: &ChatRequest, bag: Option<&
     }
 }
 
+/// Declare the client's parallel-calls choice removed, which routectl does
+/// not carry to Converse, and count it once when the client asked for one
+/// tool call at a time and the model may call one of its tools. The request
+/// goes out as it would without the choice.
+/// TRANSLATION-DROP: lane=bedrock-converse class=one_tool_call_not_carried test=a_one_call_request_goes_out_unchanged_and_counts_once_where_it_is_not_carried
+fn count_one_call_loss(
+    provider_id: &str,
+    req: &ChatRequest,
+    tool_config: Option<&ToolConfig>,
+    bag: Option<&Value>,
+) {
+    let callable = tool_config.is_some_and(offers_client_tool)
+        || bag.is_some_and(|bag| bag.get(BAG_TOOLS_KEY).is_some());
+    if crate::parallel_tools::account_uncarried_choice(req, bag, callable) {
+        crate::translation_drop_metrics::record_translation_drop(
+            super::LANE,
+            "one_tool_call_not_carried",
+        );
+        tracing::debug!(
+            provider = %provider_id,
+            "bedrock-converse egress: the client's one-tool-call-at-a-time setting was not \
+             sent; the reply may hold several calls",
+        );
+    }
+}
+
+/// Whether `config` offers a tool other than the reserved history one.
+fn offers_client_tool(config: &ToolConfig) -> bool {
+    config.tools.iter().any(|tool| match tool {
+        ConverseToolDef::Spec { tool_spec } => tool_spec.name != HISTORY_COMPAT_TOOL_NAME,
+        ConverseToolDef::CachePoint { .. } => false,
+    })
+}
+
 /// Remove this request's plain-text prior-turn reasoning, which Converse
 /// replays only as signed `reasoningContent` blocks, and count the loss once
 /// on the Converse lane.
@@ -207,6 +308,24 @@ fn count_plaintext_reasoning(provider_id: &str, req: &ChatRequest) {
             provider = %provider_id,
             "bedrock-converse egress: plain-text history reasoning dropped; Converse replays \
              only signed reasoningContent blocks",
+        );
+    }
+}
+
+/// Declare the search blocks an earlier OpenAI reply was converted to left out
+/// of the body and count the request once on the Converse lane when it holds
+/// one: Claude refuses a search result without its own encrypted copy.
+/// TRANSLATION-DROP: lane=bedrock-converse class=foreign_search_result test=converted_search_blocks_are_declared_and_counted_once_on_every_claude_lane
+fn count_own_search_blocks(provider_id: &str, req: &ChatRequest) {
+    if crate::hosted_search::declare_own_blocks_left_out(req) {
+        crate::translation_drop_metrics::record_translation_drop(
+            super::LANE,
+            "foreign_search_result",
+        );
+        tracing::debug!(
+            provider = %provider_id,
+            "bedrock-converse egress: dropping search blocks converted from another provider's \
+             reply",
         );
     }
 }

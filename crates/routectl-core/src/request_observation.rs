@@ -10,7 +10,8 @@
 //!
 //! Content-free by contract: no method accepts a request body, header,
 //! credential or session value. Counts are integers, translation lanes and
-//! drop classes are `&'static str` tokens named at the call site, and the
+//! drop classes are `&'static str` tokens named at the call site, a wire
+//! change names masked places only, and the
 //! served identity holds routing names (alias, model nickname, upstream id,
 //! provider name, provider kind, seat). On a forwarded-credential or
 //! default-alias route the alias and upstream id are the client's requested
@@ -23,6 +24,31 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::EligibilityReason;
+use crate::wire_check::{EgressKind, Finding, Lane, Leg, WireChange, merge_findings};
+
+/// The model a request was handed to providers for, over all its provider
+/// calls. A target that was only skipped does not count. The id can be the
+/// client's requested model id, like [`ServedIdentity::upstream`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum TriedModel {
+    /// No provider was called.
+    #[default]
+    None,
+    /// Every call was for this upstream model id.
+    One(Arc<str>),
+    /// Two calls were for different upstream model ids.
+    Several,
+}
+
+impl TriedModel {
+    fn try_next(&mut self, upstream: &str) {
+        match self {
+            Self::None => *self = Self::One(upstream.into()),
+            Self::One(before) if **before != *upstream => *self = Self::Several,
+            Self::One(_) | Self::Several => {}
+        }
+    }
+}
 
 /// The target a request was last dispatched to, by its routing names. The
 /// alias and upstream id can be the client's requested model id on a
@@ -156,8 +182,16 @@ impl WalkCounts {
 pub struct ObservationSnapshot {
     /// Wire-check findings where the egress lost something the client sent.
     pub wire_losses: u64,
+    /// What those findings are: one entry per lane, leg and class.
+    pub wire_changes: Vec<WireChange>,
     /// Distinct `(lane, drop_class)` translation drops seen on this request.
     pub translation_drops: u64,
+    /// The pairs [`translation_drops`](Self::translation_drops) counts.
+    pub translation_drop_kinds: BTreeSet<(&'static str, &'static str)>,
+    /// Distinct `(lane, kind)` upstream events that contradicted their own
+    /// stream without a loss routectl can show. Never in
+    /// [`translation_drops`](Self::translation_drops).
+    pub odd_event_kinds: BTreeSet<(&'static str, &'static str)>,
     /// Requests routectl refused locally without contacting an upstream.
     pub local_refusals: u64,
     /// Field repairs applied to the dispatch, as last stamped.
@@ -170,6 +204,14 @@ pub struct ObservationSnapshot {
     pub walk: WalkCounts,
     /// The last target dispatched to, if any.
     pub last_target: Option<ServedIdentity>,
+    /// The model the request's provider calls were for.
+    pub tried_model: TriedModel,
+    /// The wire surface of the last provider call, if one was made and its
+    /// surface is known.
+    pub last_egress: Option<EgressKind>,
+    /// How many replies routectl could not accept, by the wire surface that
+    /// sent them, over all provider calls of the request.
+    pub unreadable_replies: Vec<(Option<EgressKind>, u64)>,
     /// Whether the request is routectl's own probe traffic.
     pub probe: bool,
 }
@@ -177,14 +219,19 @@ pub struct ObservationSnapshot {
 #[derive(Debug, Default)]
 struct State {
     wire_losses: u64,
+    wire_changes: Vec<WireChange>,
     local_refusals: u64,
     field_repairs: u64,
     missing_terminals: u64,
     translation_drops: BTreeSet<(&'static str, &'static str)>,
+    odd_events: BTreeSet<(&'static str, &'static str)>,
     lanes_seen: BTreeSet<&'static str>,
     skips: SkipCounts,
     walk: WalkCounts,
     last_target: Option<ServedIdentity>,
+    tried_model: TriedModel,
+    last_egress: Option<EgressKind>,
+    unreadable_replies: Vec<(Option<EgressKind>, u64)>,
     probe: bool,
 }
 
@@ -213,6 +260,49 @@ impl RequestObservation {
         self.with_state(|s| s.wire_losses = s.wire_losses.saturating_add(n));
     }
 
+    /// Note what the findings of one comparison are: `leg` of `lane`.
+    pub fn note_wire_changes(&self, lane: Lane, leg: Leg, findings: &[Finding]) {
+        if !findings.is_empty() {
+            self.with_state(|s| merge_findings(&mut s.wire_changes, lane, leg, findings));
+        }
+    }
+
+    /// Note that the request is about to be handed to a provider, over
+    /// `egress` and for the model id `upstream`. Keeps everything the call
+    /// before it lost.
+    pub fn begin_attempt(&self, egress: Option<EgressKind>, upstream: &str) {
+        self.with_state(|s| {
+            s.tried_model.try_next(upstream);
+            s.last_egress = egress;
+        });
+    }
+
+    /// Count one reply of the current attempt that is an
+    /// [`Error::is_unreadable_reply`](crate::Error::is_unreadable_reply), for
+    /// the wire surface [`Self::begin_attempt`] named.
+    pub fn note_unreadable_reply(&self) {
+        self.with_state(|s| {
+            let egress = s.last_egress;
+            let counted = s.unreadable_replies.iter_mut().find(|(e, _)| *e == egress);
+            match counted {
+                Some((_, count)) => *count = count.saturating_add(1),
+                None => s.unreadable_replies.push((egress, 1)),
+            }
+        });
+    }
+
+    /// Whether the request lost content, was changed without a declared edit
+    /// or got a reply routectl could not accept so far. Copies nothing, unlike
+    /// [`Self::snapshot`].
+    #[must_use]
+    pub fn has_findings(&self) -> bool {
+        self.with_state(|s| {
+            !s.translation_drops.is_empty()
+                || !s.wire_changes.is_empty()
+                || !s.unreadable_replies.is_empty()
+        })
+    }
+
     /// Count one local refusal.
     pub fn add_local_refusal(&self) {
         self.with_state(|s| s.local_refusals = s.local_refusals.saturating_add(1));
@@ -233,6 +323,12 @@ impl RequestObservation {
     /// global counter once per request rather than once per attempt.
     pub fn note_translation_drop(&self, lane: &'static str, class: &'static str) -> bool {
         self.with_state(|s| s.translation_drops.insert((lane, class)))
+    }
+
+    /// Note an upstream event of `kind` on `lane` that contradicted its own
+    /// stream without a loss routectl can show.
+    pub fn note_odd_event(&self, lane: &'static str, kind: &'static str) {
+        self.with_state(|s| s.odd_events.insert((lane, kind)));
     }
 
     /// Note that `lane` processed this request. Returns `true` only the first
@@ -266,13 +362,19 @@ impl RequestObservation {
     pub fn snapshot(&self) -> ObservationSnapshot {
         self.with_state(|s| ObservationSnapshot {
             wire_losses: s.wire_losses,
+            wire_changes: s.wire_changes.clone(),
             translation_drops: u64::try_from(s.translation_drops.len()).unwrap_or(u64::MAX),
+            translation_drop_kinds: s.translation_drops.clone(),
+            odd_event_kinds: s.odd_events.clone(),
             local_refusals: s.local_refusals,
             field_repairs: s.field_repairs,
             missing_terminals: s.missing_terminals,
             skips: s.skips,
             walk: s.walk,
             last_target: s.last_target.clone(),
+            tried_model: s.tried_model.clone(),
+            last_egress: s.last_egress,
+            unreadable_replies: s.unreadable_replies.clone(),
             probe: s.probe,
         })
     }

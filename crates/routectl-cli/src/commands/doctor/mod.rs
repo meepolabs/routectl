@@ -1,9 +1,8 @@
 //! Doctor command entry + report assembly.
 //!
-//! `routectl doctor` -- a read-only health report. A doctor run changes
-//! nothing on disk: config, credentials, and usage DB are all byte-identical
-//! afterward. It loads config through the unvalidated,
-//! never-migrating loader, reads the raw config bytes for a schema-version
+//! `routectl doctor` -- a read-only health report. Config, credentials, and
+//! usage DB are all byte-identical after a run. It loads config through the
+//! unvalidated, never-migrating loader, reads the raw config bytes for a schema-version
 //! preflight that never stamps the file, and probes the OAuth store with
 //! read-only calls only. Alongside the gather it sends one
 //! `GET /status/attention` to the running daemon (see [`daemon_attention`]);
@@ -16,8 +15,8 @@
 //! section is added with a one-line edit (producer + render title).
 
 pub mod attention;
-mod cache_section;
 pub mod daemon_attention;
+mod daemon_model_access;
 #[cfg(test)]
 pub(crate) mod fixture;
 mod gather;
@@ -56,6 +55,10 @@ mod legacy_folder_tests;
 mod value_matrix_tests;
 
 #[cfg(test)]
+#[path = "evidence_matrix_tests.rs"]
+mod evidence_matrix_tests;
+
+#[cfg(test)]
 #[path = "tuning_section_tests.rs"]
 mod tuning_section_tests;
 
@@ -87,8 +90,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use routectl_auth::LocalProbe;
+use routectl_auth::UnreadableLogins;
 
-use crate::cache_ignore::CacheIgnoreReport;
 use crate::commands::pricing::CacheWriteSpellingConflict;
 use crate::config_folder::LegacyConfigDir;
 use crate::server::reload_failure::ReloadFailureSnapshot;
@@ -96,12 +99,11 @@ use routectl_auth::oauth::types::TokenRecord;
 use routectl_core::ProbeOutcome;
 use routectl_router::prices::{PriceSource, PriceSources};
 use routectl_router::{
-    BetaSeedScope, Config, DoctorPanels, DoctorReport, FillCeiling, Finding, LearnedRegistryEntry,
-    MatrixReplaySummary, MatrixWarm, PriceDimension, PriceTableDates, PricingConfig,
-    SeedClearMarker, Status, TuningRow, WouldTrimPanel, overall_exit,
+    BetaSeedScope, Config, DoctorPanels, DoctorReport, FillCeiling, Finding, LearnedRefusalAnswers,
+    LearnedRegistryEntry, MatrixReplaySummary, MatrixWarm, PriceDimension, PriceTableDates,
+    PricingConfig, SeedClearMarker, Status, TuningRow, overall_exit,
 };
 
-use self::cache_section::section_cache;
 use self::daemon_attention::{DaemonAttention, Reason, Unavailable};
 use self::gather::{SecretCheck, gather_context};
 #[cfg(test)]
@@ -116,8 +118,8 @@ use self::sections::{
 pub(crate) use self::gather::gather_context_no_network;
 pub(crate) use self::matrix::capability_columns;
 pub(crate) use self::served::{
-    GatherSources, ParkedSeat, ResidentLearned, SeatFix, ServedInputs, ServedPrices, UnusableSeat,
-    unknown_provider_sentence, unusable_seat_fix,
+    CREDENTIAL, GatherSources, ParkedSeat, ResidentLearned, SeatFix, ServedInputs, ServedPrices,
+    UnreadableFile, UnusableSeat, unknown_provider_sentence,
 };
 
 /// UNSTABLE report schema version. An added field, section or token does not
@@ -324,7 +326,20 @@ pub(crate) use self::served::{
 /// `[models.X.pricing]` block, never `the matching [registry] row`.
 ///
 /// v32, no bump: `panels.cache_markers` (the `cache markers` counts) joined.
-pub(crate) const SCHEMA_VERSION: u32 = 32;
+///
+/// v33, no bump: the CLI's `--json` gains the top-level `model_access` member.
+///
+/// v32 -> v33: `panels.would_trim` leaves the report, and its block leaves the
+/// human output. Doctor no longer reads the ledger's advisory trim columns.
+///
+/// v33 -> v34: a matrix cell's `action` gains `adjust`: a learned refusal of a
+/// request field that routectl removes or changes while the target keeps its
+/// place. `route_away` no longer covers it, and is left for a refusal that still
+/// moves the target. `none` on a refused field means it is sent as asked.
+///
+/// v34 -> v35: the `cache` section and `panels.cache_markers` leave the
+/// report. Doctor no longer reads the ledger for cache activity.
+pub(crate) const SCHEMA_VERSION: u32 = 35;
 
 /// A section-producer: pure mapping of the read-only [`DoctorContext`] to a
 /// section's findings.
@@ -348,13 +363,12 @@ const SECTIONS: &[(&str, SectionFn)] = &[
     ("pricing", section_pricing),
     ("knobs", section_knobs),
     ("tuning", section_tuning),
-    ("cache", section_cache),
 ];
 
 /// The no-network subset of [`SECTIONS`]: [`SECTIONS`] MINUS the `probe`
 /// entry. Every producer here is pure over [`DoctorContext`] and dials
 /// nothing -- inventory, version, config, auth (`probe_local`, no refresh),
-/// secrets, capability, and the ledger-derived cache section. A report built from these needs no
+/// secrets and capability. A report built from these needs no
 /// `gather_probe_results` pass, so a status surface can produce a full
 /// doctor report offline and derive reachability from an already-observed
 /// circuit phase rather than an upstream dial.
@@ -372,7 +386,6 @@ const NO_NETWORK_SECTIONS: &[(&str, SectionFn)] = &[
     ("pricing", section_pricing),
     ("knobs", section_knobs),
     ("tuning", section_tuning),
-    ("cache", section_cache),
 ];
 
 /// The read-only inputs every section producer draws from, gathered once
@@ -399,7 +412,7 @@ pub(crate) struct DoctorContext {
     /// Set when the credential store failed to open (schema mismatch,
     /// corrupted file). Distinct from an absent store: the auth section
     /// surfaces this as a Fail rather than the generic "no seats" message.
-    auth_store_error: Option<String>,
+    auth_store_error: Option<gather::StoreOpenError>,
     /// Per-reference presence classification for every provider secret ref,
     /// resolved read-only in the single gather pass so the config section
     /// stays a pure mapping. No entry ever carries a secret value or a full
@@ -420,13 +433,6 @@ pub(crate) struct DoctorContext {
     /// maps each via the shared `probe_finding` seam so it never drifts from
     /// the standalone `provider probe` classification.
     probe_results: Vec<(String, ProbeOutcome)>,
-    /// The steady-state would-trim opportunity panel, computed read-only from
-    /// the usage DB. `None` when there is no DB / no migrated schema to read.
-    would_trim: Option<WouldTrimPanel>,
-    /// The cache-ignore report over the ledger's last window, read on its own
-    /// connection under the source's read budget. Unavailable, never absent,
-    /// when the ledger could not answer.
-    cache_ignore: CacheIgnoreReport,
     now_unix: u64,
     /// The config file a `routectl login` hint names with `--config`, `None`
     /// when a bare `routectl` resolves the same file
@@ -484,6 +490,11 @@ impl DoctorContext {
     /// store could not be opened.
     fn seat_snapshot(&self) -> Option<&[(String, TokenRecord)]> {
         gather::seat_snapshot(&self.seats, self.auth_store_error.as_ref())
+    }
+
+    /// Why the file with the stored logins cannot be read, if it cannot.
+    fn unreadable_logins(&self) -> Option<UnreadableLogins> {
+        self.auth_store_error.as_ref().map(|error| error.cause)
     }
 }
 
@@ -620,6 +631,9 @@ enum CapabilityMatrixSource {
     /// skew-free basis.
     Available {
         entries: Vec<LearnedRegistryEntry>,
+        /// What each resident refusal does to later requests: the
+        /// daemon's live answer, or what a start on the replayed ledger would do.
+        refusal_answers: LearnedRefusalAnswers,
         now: Instant,
         /// The wall-clock anchor paired with `now`: a cell's epoch-ms
         /// timestamps are `now_ms` offset by the instant's distance from
@@ -649,6 +663,9 @@ enum CapabilityMatrixSource {
 
 /// The daemon's needs-attention list, or why none could be read.
 type AttentionRead = Result<DaemonAttention, Unavailable>;
+
+/// The daemon's model restrictions, or why they could not be read.
+type ModelAccessRead = Result<daemon_model_access::DaemonModelAccess, Unavailable>;
 
 /// What one doctor run writes to stdout and the exit code it returns.
 struct RunOutput {
@@ -681,17 +698,20 @@ async fn run_within(
     json: bool,
     timeout: Duration,
 ) -> serde_json::Result<RunOutput> {
-    let zone = crate::local_time::LocalZone::load();
-    let (ctx, attention) = tokio::join!(
-        gather_context(config_path, legacy_dirs, &zone),
-        read_daemon_attention(config_path, timeout),
+    let (ctx, (attention, model_access)) = tokio::join!(
+        gather_context(config_path, legacy_dirs),
+        read_daemon(config_path, timeout),
     );
     let report = build_report(&ctx);
 
     let mut stdout = if json {
-        report_json::to_ascii_json(&report, &attention)?
+        report_json::to_ascii_json(&report, &attention, &model_access)?
     } else {
-        render_human_with_attention(&report, &attention).join("\n")
+        let logins_file = ctx
+            .auth_store_error
+            .as_ref()
+            .and_then(|e| e.file.as_deref());
+        render_human_with_attention(&report, &attention, &model_access, logins_file).join("\n")
     };
     stdout.push('\n');
     Ok(RunOutput {
@@ -700,14 +720,19 @@ async fn run_within(
     })
 }
 
-/// Read the running daemon's list at the address `config_path` names. A
-/// config that does not load names no address, so it reads
-/// `config_unreadable`; its own Fail finding comes from the gather.
-async fn read_daemon_attention(config_path: &Path, timeout: Duration) -> AttentionRead {
-    match crate::server::parse_config_only(config_path) {
-        Ok(config) => daemon_attention::fetch_within(&config, timeout).await,
-        Err(_) => Err(Unavailable::new(Reason::ConfigUnreadable, None)),
-    }
+/// Read the running daemon's two lists at the address `config_path` names,
+/// side by side, so an unreachable daemon costs one timeout. A config that
+/// does not load names no address, so both read `config_unreadable`; its own
+/// Fail finding comes from the gather.
+async fn read_daemon(config_path: &Path, timeout: Duration) -> (AttentionRead, ModelAccessRead) {
+    let Ok(config) = crate::server::parse_config_only(config_path) else {
+        let unreadable = || Unavailable::new(Reason::ConfigUnreadable, None);
+        return (Err(unreadable()), Err(unreadable()));
+    };
+    tokio::join!(
+        daemon_attention::fetch_within(&config, timeout),
+        daemon_model_access::fetch_within(&config, timeout),
+    )
 }
 
 fn build_report(ctx: &DoctorContext) -> DoctorReport {
@@ -743,21 +768,22 @@ fn build_report_over(ctx: &DoctorContext, sections: &[(&str, SectionFn)]) -> Doc
         schema_version: SCHEMA_VERSION,
         findings,
         panels: DoctorPanels {
-            would_trim: ctx.would_trim,
             capability_matrix: Some(matrix::build_capability_matrix_panel(ctx)),
-            cache_markers: Some(cache_section::cache_markers_panel(&ctx.cache_ignore)),
         },
     }
 }
 
+/// The Prices and Output limits findings `config` yields with `prices` in the
+/// shipped table's place, in report order: the real sentences a page test can
+/// show.
 #[cfg(test)]
-pub(crate) use self::cache_section::{markers_finding_and_panel, sample_report};
-
-/// The Prices and Output limits findings `config` yields against the shipped
-/// price table, in report order: the real sentences a page test can show.
-#[cfg(test)]
-pub(crate) fn pricing_and_knob_findings(config: Config) -> Vec<Finding> {
-    let ctx = tests::ctx(config, None, Vec::new(), Vec::new());
+pub(crate) fn pricing_and_knob_findings(
+    config: Config,
+    prices: &routectl_router::prices::PriceTable,
+) -> Vec<Finding> {
+    let view = routectl_router::derive_effective_view(&config, None, Some(prices));
+    let mut ctx = tests::ctx(config, None, Vec::new(), Vec::new());
+    ctx.pricing = gather::derive_pricing_rows(&ctx.config, &view);
     let mut findings = section_pricing(&ctx);
     findings.extend(section_knobs(&ctx));
     findings.sort_by(|a, b| a.section.cmp(b.section).then_with(|| a.name.cmp(&b.name)));

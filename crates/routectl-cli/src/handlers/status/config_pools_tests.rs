@@ -59,8 +59,11 @@ fn the_populated_panel_lists_the_fixture_pool_with_members_in_configured_order()
         sorted, FIXTURE_POOL_MEMBERS,
         "premise: configured order differs from key order"
     );
-    assert_eq!(panel["schema_version"], 6, "pools is additive: no bump");
-    assert_eq!(SCHEMA_VERSION, 6);
+    assert_eq!(
+        panel["schema_version"], 7,
+        "pools was additive within 6: no bump of its own"
+    );
+    assert_eq!(SCHEMA_VERSION, 7);
 }
 
 fn one_pool_config(selection: &str) -> Config {
@@ -282,8 +285,10 @@ async fn the_served_panel_lists_a_member_whose_provider_did_not_build() {
             "pool": "p",
             "seat_selection": "sticky-least-loaded",
             "members": [
-                { "entry": UNBUILT_MEMBER, "account": "anthropic#z", "login_label": "z" },
-                { "entry": "seat-a", "account": LOGGED_IN, "login_label": "a" },
+                { "entry": UNBUILT_MEMBER, "account": "anthropic#z", "login_label": "z",
+                  "display_name": UNBUILT_MEMBER },
+                { "entry": "seat-a", "account": LOGGED_IN, "login_label": "a",
+                  "display_name": "seat-a" },
             ],
         }]),
         "{json}"

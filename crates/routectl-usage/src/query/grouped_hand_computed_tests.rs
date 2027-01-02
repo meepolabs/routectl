@@ -112,9 +112,9 @@ fn hand_computed_fixture_matches_every_derived_metric() {
     // reported nothing. (1000 + 3000 + 2600) / 3 = 2200; peak = 3000.
     assert_eq!(m.ctx_avg, Some(2200));
     assert_eq!(m.ctx_peak, Some(3000));
-    // cache-hit: only u2's fine row (r3, r4) reports a cache read. Its prompt
-    // total = 2000 input + 500 read + 100 write = 2600, so the share is
-    // 500/2600; u1's fine row reports none and stays out of both sides.
+    // cache-hit: only r3 reports a cache read. Its prompt = 2000 input + 500
+    // read + 100 write = 2600, so the share is 500/2600; the other requests
+    // report none and stay out of both sides.
     assert_close(m.cache_hit_pct, 500.0 / 2600.0 * 100.0);
     // cost: u1's fine row summed 4000 input tokens -> $4.00; u2 is unpriced, so
     // the group is partial and reports the priced subtotal only.
@@ -164,10 +164,10 @@ fn coarse_grouping_maxes_across_fine_rows_without_averaging_averages() {
 }
 
 #[test]
-fn fallback_served_counts_rows_that_needed_a_fallback_and_sums_to_totals() {
-    // Arrange: two models over three upstreams. Two rows needed a fallback --
-    // one of them three attempts deep, which must still count as ONE served
-    // request -- and two were served first try.
+fn fallback_served_counts_rows_not_positions_and_sums_to_totals() {
+    // Arrange: two models over three upstreams. Two rows were served at a
+    // later chain position -- one of them the fourth, which must still count
+    // as ONE request -- and two at the first.
     let (_dir, mut db) = open_db();
     for (id, model, upstream, fallback_count) in [
         ("a", "m1", "u1", 1),
@@ -190,7 +190,7 @@ fn fallback_served_counts_rows_that_needed_a_fallback_and_sums_to_totals() {
     // Act
     let result = query(&mut db, &spec(GroupDim::Model), unpriced, no_deadline()).expect("query");
 
-    // Assert: a count of rows, not a sum of fallback attempts, folded per group
+    // Assert: a count of rows, not a sum of positions, folded per group
     // and reconciling at totals.
     assert_eq!(group(&result, "m1").metrics.fallback_served, 2);
     assert_eq!(group(&result, "m2").metrics.fallback_served, 0);
@@ -206,8 +206,8 @@ fn fallback_served_counts_rows_that_needed_a_fallback_and_sums_to_totals() {
 }
 
 /// Seed one model over two providers with every terminal outcome class the
-/// readers distinguish: pa carries ok, ok, upstream_error, cancelled; pb carries
-/// ok, client_disconnect, cancelled. Each provider is its own fine row, so the
+/// readers distinguish: pa carries ok, ok, upstream_error, cancelled,
+/// gate_blocked; pb carries ok, client_disconnect, cancelled, gate_blocked. Each provider is its own fine row, so the
 /// coarse model group is folded from two of them.
 fn seed_outcome_mix(db: &UsageDb) {
     let rows = [
@@ -218,6 +218,8 @@ fn seed_outcome_mix(db: &UsageDb) {
         ("o5", "pb", "ok"),
         ("o6", "pb", "client_disconnect"),
         ("o7", "pb", "cancelled"),
+        ("o8", "pa", "gate_blocked"),
+        ("o9", "pb", "gate_blocked"),
     ];
     for (request_id, provider, outcome) in rows {
         insert(
@@ -232,19 +234,34 @@ fn seed_outcome_mix(db: &UsageDb) {
     }
 }
 
-/// `(requests, ok, errors, client_disconnect_total, cancelled_total)`.
-fn outcome_counts(m: &QueryMetrics) -> (i64, i64, i64, i64, i64) {
+/// `(requests, ok, errors, client_disconnect_total, cancelled_total,
+/// not_sent_total)`.
+type OutcomeCounts = (i64, i64, i64, i64, i64, i64);
+
+fn outcome_counts(m: &QueryMetrics) -> OutcomeCounts {
     (
         m.requests,
         m.ok,
         m.errors,
         m.client_disconnect_total,
         m.cancelled_total,
+        m.not_sent_total,
     )
 }
 
+/// Every request of `m` ended one way, and its error classes are its errors.
+fn assert_outcomes_add_up(at: &str, m: &QueryMetrics) {
+    let (requests, ok, errors, disconnected, cancelled, not_sent) = outcome_counts(m);
+    assert_eq!(
+        requests,
+        ok + errors + disconnected + cancelled + not_sent,
+        "{at}: {m:?}"
+    );
+    assert_eq!(m.errors_by_class.values().sum::<i64>(), errors, "{at}");
+}
+
 #[test]
-fn cancelled_rows_are_excluded_from_errors_and_reconcile_per_group_and_totals() {
+fn every_outcome_but_a_failure_is_out_of_errors_and_reconciles_per_group_and_totals() {
     // Arrange
     let (_dir, mut db) = open_db();
     seed_outcome_mix(&db);
@@ -254,22 +271,23 @@ fn cancelled_rows_are_excluded_from_errors_and_reconcile_per_group_and_totals() 
     let by_provider =
         query(&mut db, &spec(GroupDim::Provider), unpriced, no_deadline()).expect("query");
 
-    // Assert: 7 = 3 ok + 1 upstream_error + 1 client_disconnect + 2 cancelled,
-    // and only the upstream_error counts as an error.
+    // Assert: 9 = 3 ok + 1 upstream_error + 1 client_disconnect + 2 cancelled
+    // + 2 gate_blocked, and only the upstream_error counts as an error.
     let m = &group(&by_model, "m1").metrics;
-    assert_eq!(outcome_counts(m), (7, 3, 1, 1, 2), "group m1");
-    assert_eq!(outcome_counts(&by_model.totals), (7, 3, 1, 1, 2), "totals");
-    // pa = 2 ok + 1 upstream_error + 1 cancelled; pb = 1 ok + 1
-    // client_disconnect + 1 cancelled.
+    assert_eq!(outcome_counts(m), (9, 3, 1, 1, 2, 2), "group m1");
+    assert_eq!(
+        outcome_counts(&by_model.totals),
+        (9, 3, 1, 1, 2, 2),
+        "totals"
+    );
+    // pa = 2 ok + 1 upstream_error + 1 cancelled + 1 gate_blocked; pb = 1 ok
+    // + 1 client_disconnect + 1 cancelled + 1 gate_blocked.
     let pa = &group(&by_provider, "pa").metrics;
     let pb = &group(&by_provider, "pb").metrics;
-    assert_eq!(outcome_counts(pa), (4, 2, 1, 0, 1), "group pa");
-    assert_eq!(outcome_counts(pb), (3, 1, 0, 1, 1), "group pb");
+    assert_eq!(outcome_counts(pa), (5, 2, 1, 0, 1, 1), "group pa");
+    assert_eq!(outcome_counts(pb), (4, 1, 0, 1, 1, 1), "group pb");
     for metrics in [m, &by_model.totals, pa, pb] {
-        assert_eq!(
-            metrics.requests,
-            metrics.ok + metrics.errors + metrics.client_disconnect_total + metrics.cancelled_total
-        );
+        assert_outcomes_add_up("outcome mix", metrics);
     }
 }
 

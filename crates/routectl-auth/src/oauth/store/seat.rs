@@ -2,25 +2,29 @@
 
 use async_trait::async_trait;
 
-use routectl_core::{Error, Result};
+use routectl_core::{AuthRecovery, Error, Result};
 
-use crate::oauth::types::{seat_key, unix_now};
-use crate::oauth::{OAuthError, providers};
-use crate::{CredentialProbeFailure, SecretRef, SecretStore};
+use crate::oauth::token_scope::SeenToken;
+use crate::oauth::types::{TokenRecord, seat_key, unix_now};
+use crate::oauth::{OAuthError, providers, token_scope};
+use crate::{CredentialProbeFailure, SecretRef, SecretStore, StoredLogin, UnreadableLogins};
 
-use super::{OAuthStore, REFRESH_LEAD_SECS};
+use super::refresh::RefreshFailure;
+use super::renewal_failure::RenewalFailureReason;
+use super::{Login, OAuthStore};
 
-#[async_trait]
-impl SecretStore for OAuthStore {
-    async fn get(&self, secret_ref: &SecretRef) -> Result<String> {
-        let (provider, label) = match secret_ref {
-            SecretRef::OAuth { provider, label } => (provider, label),
-            other => {
-                return Err(Error::Auth(format!(
-                    "OAuthStore only handles oauth:// refs, got {other}",
-                )));
-            }
-        };
+impl OAuthStore {
+    /// The stored record `secret_ref` names, refreshed first when its access
+    /// token is due for renewal, or was rejected and the one that replaces it
+    /// waits to be saved. When that fails for a reason that may pass,
+    /// the record the seat holds then is used while its token can still be
+    /// sent. Token and identity are read from this one record: the cache
+    /// read, the refresh's re-read under its seat lock, the record a refresh
+    /// commits (or finds superseded) and the one held after a failure each
+    /// hand back a whole record, never fields read at different times. The
+    /// calling request's record notes which token it was given.
+    async fn current_record(&self, secret_ref: &SecretRef) -> Result<TokenRecord> {
+        let (provider, label) = login_ref(secret_ref)?;
         // Validate provider is known. The lookup also gives operators
         // the authoritative "unknown oauth provider" message rather
         // than a silent miss. Validation keys on the provider id (the
@@ -30,32 +34,97 @@ impl SecretStore for OAuthStore {
         // Resolve the credentials-map record by SEAT KEY: a bare ref
         // (label None) keys as the unlabeled provider record exactly as
         // before; a labeled ref keys this seat's record.
-        let seat = seat_key(provider, label.as_deref());
-        let rec = self
-            .read_record(&seat)
+        let seat = seat_key(provider, label);
+        let (mut record, mut token) = self
+            .read_login(&seat)
             .await
             .map_err(|err| resolve_error(err, provider, label.is_none()))?;
 
-        if rec.near_expiry(REFRESH_LEAD_SECS, unix_now()) {
+        let is_due = record.is_due(unix_now());
+        if is_due
+            || self
+                .refresh_of(&seat)
+                .is_successor_of_rejected_waiting(&token)
+        {
+            // A failed renewal is about this token.
+            token_scope::note_given(&seat, &token);
             tracing::debug!(
                 provider = %provider,
                 seat = %seat,
-                expires_at_unix = rec.expires_at_unix,
-                "oauth access token near expiry; entering refresh single-flight"
+                expires_at_unix = record.expiry(),
+                is_due,
+                "oauth access token due or rejected; entering refresh single-flight"
             );
-            let refreshed = self
-                .refresh_under_lock(provider, &seat, &rec, false, false)
-                .await?;
-            return Ok(refreshed.access_token.expose().to_string());
+            (record, token) = match self
+                .renew_due(provider, &seat, &SeenToken::now(&token))
+                .await
+            {
+                Ok(login) => login,
+                Err(failure) => self
+                    .usable_after(&failure, &seat)
+                    .await
+                    .ok_or_else(|| failure.into_request_error(provider, &seat))?,
+            };
         }
-        Ok(rec.access_token.expose().to_string())
+        token_scope::note_given(&seat, &token);
+        self.start_save(&seat);
+        Ok(record)
+    }
+
+    /// The login `seat` holds now that its renewal ended in `failure`, if that
+    /// may pass and a request can still go out with its token.
+    async fn usable_after(&self, failure: &RefreshFailure, seat: &str) -> Option<Login> {
+        if failure.relogin_cause().is_some() {
+            return None;
+        }
+        let held = self.read_login(seat).await.ok()?;
+        held.0.outlives_a_send(unix_now()).then_some(held)
+    }
+
+    /// Answer an upstream's rejection of the token `secret_ref` resolved to.
+    /// `is_named` says whether the rejection names the credential as its
+    /// cause.
+    async fn recover(&self, secret_ref: &SecretRef, is_named: bool) -> Result<AuthRecovery> {
+        let (provider, label) = login_ref(secret_ref)?;
+        let seat = seat_key(provider, label);
+        self.recover_rejected(provider, &seat, is_named)
+            .await
+            .map_err(|failure| failure.into_request_error(provider, &seat))
+    }
+
+    #[cfg(not(any(test, feature = "test-utils")))]
+    #[inline]
+    const fn assert_request_record(&self) {}
+}
+
+#[async_trait]
+impl SecretStore for OAuthStore {
+    async fn get(&self, secret_ref: &SecretRef) -> Result<String> {
+        self.assert_request_record();
+        self.current_record(secret_ref)
+            .await
+            .map(|rec| rec.access_token.expose().to_string())
+    }
+
+    async fn credential(&self, secret_ref: &SecretRef) -> Result<routectl_core::Credential> {
+        self.assert_request_record();
+        let rec = self.current_record(secret_ref).await?;
+        Ok(routectl_core::Credential {
+            token: rec.access_token.expose().to_string(),
+            identity: Some(routectl_core::CredentialIdentity {
+                account_id: rec.account.account_id,
+                session_id: rec.session_id,
+            }),
+        })
     }
 
     async fn probe_credential(
         &self,
         secret_ref: &SecretRef,
     ) -> std::result::Result<(), CredentialProbeFailure> {
-        if self.get(secret_ref).await.is_ok() {
+        let resolved = self.current_record(secret_ref).await;
+        let is_stopping = self.is_stopping();
+        if resolved.is_ok() && !is_stopping {
             return Ok(());
         }
         let SecretRef::OAuth { provider, label } = secret_ref else {
@@ -64,12 +133,44 @@ impl SecretStore for OAuthStore {
         if providers::lookup(provider).is_err() {
             return Err(CredentialProbeFailure::Unreadable);
         }
+        let seat = seat_key(provider, label.as_deref());
+        // A renewal that is held back is no news about the login: a final
+        // refusal noted before stands, and without a failure the login may
+        // still be renewed. This look makes no token call, but it can wait for
+        // a request's renewal, so what is stored and noted is read after it.
+        if is_stopping {
+            let is_sendable = self.current_record(secret_ref).await.is_ok();
+            let failure = self.renewal_failures().get(&seat).map(|f| f.reason);
+            let stored = self.read_record(&seat).await;
+            let is_refused = failure == Some(RenewalFailureReason::Refused)
+                && stored.as_ref().is_ok_and(|login| login.is_due(unix_now()));
+            let is_renewable = stored.is_ok_and(|login| login.has_refresh_token());
+            if !is_refused && (is_sendable || failure.is_none() && is_renewable) {
+                return Ok(());
+            }
+        }
+        match self.read_record(&seat).await {
+            Err(OAuthError::NotLoggedIn(_)) => Err(CredentialProbeFailure::NotLoggedIn),
+            _ => Err(CredentialProbeFailure::Unreadable),
+        }
+    }
+
+    async fn stored_login(&self, secret_ref: &SecretRef) -> Result<StoredLogin> {
+        let SecretRef::OAuth { provider, label } = secret_ref else {
+            return Err(Error::Auth(format!(
+                "OAuthStore only handles oauth:// refs, got {secret_ref}",
+            )));
+        };
         match self
             .read_record(&seat_key(provider, label.as_deref()))
             .await
         {
-            Err(OAuthError::NotLoggedIn(_)) => Err(CredentialProbeFailure::NotLoggedIn),
-            _ => Err(CredentialProbeFailure::Unreadable),
+            Ok(_) => Ok(StoredLogin::Present),
+            Err(OAuthError::NotLoggedIn(_)) => Ok(StoredLogin::Missing),
+            Err(_) => Ok(StoredLogin::Unreadable(
+                self.unreadable_logins()
+                    .unwrap_or(UnreadableLogins::Damaged),
+            )),
         }
     }
 
@@ -103,26 +204,14 @@ impl SecretStore for OAuthStore {
             .map_err(Error::from)
     }
 
-    async fn on_auth_failure(&self, secret_ref: &SecretRef) -> Result<()> {
-        // The router calls this after an upstream 401 against a
-        // credential resolved from this store. Force a refresh -- the
-        // upstream said the access token is dead regardless of what
-        // `expires_at_unix` claims (clock skew, server-side rotation,
-        // revocation). The single-flight gate inside `force_refresh_seat`
-        // collapses a 401 storm into one POST. Targets only the named
-        // seat: a 401 on a labeled seat force-refreshes that seat's
-        // record and leaves sibling seats untouched.
-        let (provider, label) = match secret_ref {
-            SecretRef::OAuth { provider, label } => (provider, label),
-            other => {
-                return Err(Error::Auth(format!(
-                    "OAuthStore only handles oauth:// refs, got {other}",
-                )));
-            }
-        };
-        self.force_refresh_seat(provider, &seat_key(provider, label.as_deref()), false)
-            .await
-            .map(|_| ())
+    async fn on_auth_failure(&self, secret_ref: &SecretRef) -> Result<AuthRecovery> {
+        self.assert_request_record();
+        self.recover(secret_ref, false).await
+    }
+
+    async fn on_credential_rejected(&self, secret_ref: &SecretRef) -> Result<AuthRecovery> {
+        self.assert_request_record();
+        self.recover(secret_ref, true).await
     }
 
     async fn account_id(&self, secret_ref: &SecretRef) -> Result<Option<String>> {
@@ -169,7 +258,10 @@ impl SecretStore for OAuthStore {
         };
         Self::set_cloud_project_id(self, &seat_key(provider, label.as_deref()), project_id)
             .await
-            .map_err(|err| resolve_error(err, provider, label.is_none()))
+            .map_err(|err| {
+                let err = err.for_request(OAuthError::ProjectIdNotUpdated);
+                resolve_error(err, provider, label.is_none())
+            })
     }
 
     async fn clear_cloud_project_id_if_matches(
@@ -187,7 +279,7 @@ impl SecretStore for OAuthStore {
             expected,
         )
         .await
-        .map_err(Error::from)
+        .map_err(|err| Error::from(err.for_request(OAuthError::ProjectIdNotUpdated)))
     }
 
     async fn list_seats(&self, secret_ref: &SecretRef) -> Result<Vec<SecretRef>> {
@@ -227,6 +319,16 @@ impl SecretStore for OAuthStore {
     }
 }
 
+/// The provider and label of a stored login's reference.
+fn login_ref(secret_ref: &SecretRef) -> Result<(&str, Option<&str>)> {
+    match secret_ref {
+        SecretRef::OAuth { provider, label } => Ok((provider, label.as_deref())),
+        other => Err(Error::Auth(format!(
+            "OAuthStore only handles oauth:// refs, got {other}",
+        ))),
+    }
+}
+
 /// Reconstruct a `SecretRef::OAuth` from a credentials-map seat key.
 /// The unlabeled/default seat keys as the bare provider (label None);
 /// a labeled seat keys as `provider#label` (the text after the first
@@ -250,7 +352,7 @@ fn seat_ref_from_key(provider: &str, seat_key: &str) -> SecretRef {
 fn resolve_error(err: OAuthError, provider: &str, is_default_seat: bool) -> Error {
     match err {
         OAuthError::NotLoggedIn(_) if is_default_seat => {
-            Error::Auth(format!("{err}; run `routectl login {provider}` first"))
+            Error::StoredLogin(format!("{err}; run `routectl login {provider}` first"))
         }
         err => Error::from(err),
     }

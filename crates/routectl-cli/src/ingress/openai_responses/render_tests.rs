@@ -8,15 +8,19 @@
 
 use serde_json::{Value, json};
 
-use routectl_core::wire_check::IngressDialect;
+use routectl_core::wire_check::{EditKind, IngressDialect};
 use routectl_core::{
     BEDROCK_MANTLE, CODEX_OAUTH, ChatResponse, ContentPart, KnownContentPart, Message,
     MessageContent, MessageItemKey, OPENAI_APIKEY, OPENAI_RESPONSES_V1, ReasoningDetail,
-    ReasoningDetailKind, ResponsesEnvelope, ResponsesItemMembers, Role, UpstreamMeta, Usage,
-    schema::Choice,
+    ReasoningDetailKind, ResponsesEnvelope, ResponsesItemMembers, ResponsesMessageItem,
+    ResponsesMessagePart, Role, UpstreamMeta, Usage, schema::Choice,
 };
 
-use super::{RESERVED_OUTPUT_TEXT_PART, output_text_block, render_responses_response};
+use super::{
+    RESERVED_OUTPUT_TEXT_PART, citation_at, declare_status_rebuild, output_text_block,
+    render_responses_response, with_part_members,
+};
+use crate::ingress::ResponseEdits;
 
 // ---------------------------------------------------------------------------
 // Builders
@@ -267,6 +271,43 @@ fn missing_finish_reason_defaults_to_completed() {
 
     // Assert
     assert_eq!(v["status"], "completed");
+}
+
+/// Each edit is declared only for a finish reason whose rebuild can differ
+/// from what a Responses upstream sent.
+#[test]
+fn the_status_rebuild_declares_only_what_it_changes() {
+    let status = ("/status", EditKind::Rewrite);
+    let details = ("/incomplete_details", EditKind::Remove);
+    let reason = ("/incomplete_details/reason", EditKind::Rewrite);
+    let rows = [
+        (Some("stop"), vec![details]),
+        (Some("tool_calls"), vec![details]),
+        (Some("error"), vec![details]),
+        (Some("length"), vec![]),
+        (Some("content_filter"), vec![]),
+        (Some("pause_turn"), vec![]),
+        (Some("refusal"), vec![]),
+        (Some("model_context_window_exceeded"), vec![reason]),
+        (Some("guardrail_intervened"), vec![reason]),
+        (Some("content_filtered"), vec![reason]),
+        (Some("some_future_reason"), vec![status, details]),
+        (None, vec![status, details]),
+    ];
+    for (finish_reason, expected) in rows {
+        let mut edits = ResponseEdits::recording();
+
+        // Act
+        declare_status_rebuild(finish_reason, &mut edits);
+
+        // Assert
+        let declared: Vec<_> = edits
+            .as_slice()
+            .iter()
+            .map(|edit| (edit.path(), edit.kind()))
+            .collect();
+        assert_eq!(declared, expected, "{finish_reason:?}");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1465,23 +1506,52 @@ fn a_complete_render_declares_the_error_it_omits_unless_the_response_failed() {
     }
 }
 
+/// A status the finish reason names is the upstream's own, so only one the
+/// render makes up is declared.
+#[test]
+fn a_complete_render_declares_a_status_only_when_it_makes_one_up() {
+    let rows = [
+        ("stop", false),
+        ("length", false),
+        ("pause_turn", false),
+        ("a reason of the future", true),
+    ];
+    for (finish_reason, is_declared) in rows {
+        let mut edits = crate::ingress::ResponseEdits::recording();
+        super::render_responses_response_declared(
+            response_with(
+                assistant_message(MessageContent::Text("ok".into())),
+                Some(finish_reason),
+            ),
+            &std::collections::BTreeMap::new(),
+            &mut edits,
+        )
+        .expect("renders");
+
+        let declared = edits.as_slice().iter().any(|edit| edit.path() == "/status");
+
+        assert_eq!(declared, is_declared, "{finish_reason}");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // output_text part members
 // ---------------------------------------------------------------------------
 
-/// The upstream part the answer of [`response_with_part_members`] is:
-/// position 0 of message item `msg_1`.
-fn first_part() -> Option<(MessageItemKey, u32)> {
-    Some((MessageItemKey::Id("msg_1".into()), 0))
+/// The message item `msg_1` holding the text parts of `lens`, by position.
+fn first_item(lens: &[(u32, usize)]) -> Vec<ResponsesMessageItem> {
+    let mut item = ResponsesMessageItem::new(MessageItemKey::Id("msg_1".into()), "msg_1");
+    let part = |(index, len): &(u32, usize)| (*index, ResponsesMessagePart::Text { len: *len });
+    item.parts = lens.iter().map(part).collect();
+    vec![item]
 }
 
-/// A text answer from message item `msg_1` whose text is the upstream part
-/// `source` (`None`: joined from several), its carrier stamped with
+/// The text answer `x` of the message `items`, its carrier stamped with
 /// `dialect` and holding `parts` as part members, each under its item key
 /// and part position.
 fn response_with_part_members(
     dialect: Option<IngressDialect>,
-    source: Option<(MessageItemKey, u32)>,
+    items: Vec<ResponsesMessageItem>,
     parts: Vec<(MessageItemKey, u32, Value)>,
 ) -> ChatResponse {
     let mut resp = response_with(
@@ -1490,7 +1560,7 @@ fn response_with_part_members(
     );
     let mut envelope = ResponsesEnvelope::default();
     envelope.message_item_id = Some("msg_1".into());
-    envelope.message_part = source;
+    envelope.message_items = items;
     for (key, index, members) in parts {
         envelope
             .item_members
@@ -1514,7 +1584,7 @@ fn a_responses_upstream_gets_its_output_text_logprobs_back() {
     // Arrange
     let resp = response_with_part_members(
         Some(IngressDialect::Responses),
-        first_part(),
+        first_item(&[(0, 1)]),
         vec![(MessageItemKey::Id("msg_1".into()), 0, logprobs(-1))],
     );
 
@@ -1529,44 +1599,38 @@ fn a_responses_upstream_gets_its_output_text_logprobs_back() {
     );
 }
 
-/// The render emits one message item with one output_text part. It takes
-/// the members of the one upstream part its text is, and of no other: not
-/// of a second message item or a later part, and none at all when its text
-/// joins several upstream parts (no source) or its source sat at another
-/// position of its item.
+/// A part takes the members of the upstream part it is, and of no other. When
+/// the named items do not account for exactly the answer's text, the answer is
+/// one item whose part takes none.
 #[test]
 fn a_part_takes_only_the_members_of_the_one_upstream_part_it_is() {
-    let first_item = MessageItemKey::Id("msg_1".into());
+    let first = || MessageItemKey::Id("msg_1".into());
     let rows = [
         (
-            "second message item",
-            first_part(),
-            vec![(MessageItemKey::Ordinal(1), 0, logprobs(-2))],
+            "a second item",
+            first_item(&[(0, 1)]),
+            MessageItemKey::Ordinal(1),
+            0,
+        ),
+        ("another position", first_item(&[(0, 1)]), first(), 1),
+        ("no item named", Vec::new(), first(), 0),
+        (
+            "more text than the answer",
+            first_item(&[(0, 2)]),
+            first(),
+            0,
         ),
         (
-            "second message item with its own id",
-            first_part(),
-            vec![(MessageItemKey::Id("msg_2".into()), 0, logprobs(-2))],
-        ),
-        (
-            "second part of the item",
-            first_part(),
-            vec![(first_item.clone(), 1, logprobs(-2))],
-        ),
-        (
-            "text joined from several parts",
-            None,
-            vec![(first_item.clone(), 0, logprobs(-1))],
-        ),
-        (
-            "source at another position",
-            Some((first_item.clone(), 1)),
-            vec![(first_item.clone(), 1, logprobs(-2))],
+            "less text than the answer",
+            first_item(&[(0, 0)]),
+            first(),
+            0,
         ),
     ];
-    for (row, source, parts) in rows {
+    for (row, items, key, index) in rows {
         // Arrange
-        let resp = response_with_part_members(Some(IngressDialect::Responses), source, parts);
+        let parts = vec![(key, index, logprobs(-2))];
+        let resp = response_with_part_members(Some(IngressDialect::Responses), items, parts);
 
         // Act
         let v = render_responses_response(resp).unwrap();
@@ -1587,7 +1651,7 @@ fn a_refusal_part_takes_no_part_members() {
     // Arrange
     let mut resp = response_with_part_members(
         Some(IngressDialect::Responses),
-        first_part(),
+        first_item(&[(0, 1)]),
         vec![(MessageItemKey::Id("msg_1".into()), 0, logprobs(-1))],
     );
     resp.choices[0].message.content = MessageContent::Null;
@@ -1604,11 +1668,11 @@ fn a_refusal_part_takes_no_part_members() {
 }
 
 #[test]
-fn a_carried_part_member_never_replaces_the_render_text_type_or_annotations() {
+fn a_carried_part_member_replaces_no_text_or_type_and_fills_an_empty_annotations_list() {
     // Arrange
     let resp = response_with_part_members(
         Some(IngressDialect::Responses),
-        first_part(),
+        first_item(&[(0, 1)]),
         vec![(
             MessageItemKey::Id("msg_1".into()),
             0,
@@ -1623,13 +1687,46 @@ fn a_carried_part_member_never_replaces_the_render_text_type_or_annotations() {
     // Assert
     assert_eq!(
         output(&v)[0]["content"],
-        json!([{"type": "output_text", "text": "x", "annotations": [], "logprobs": []}])
+        json!([{"type": "output_text", "text": "x", "annotations": ["carried"],
+                "logprobs": []}])
     );
+}
+
+/// A client sends the entry back, so it holds OpenAI's own members alone.
+#[test]
+fn a_placed_citation_holds_the_members_of_openais_entry_and_no_other() {
+    let citation = json!({"type": "url_citation", "url": "https://example.com/a", "title": "t",
+        "start_index": 0, "end_index": 2, "cited_text": "c", "encrypted_index": "e"});
+
+    let placed = citation_at(&citation, 3);
+
+    assert_eq!(
+        placed,
+        json!({"type": "url_citation", "url": "https://example.com/a", "title": "t",
+               "start_index": 3, "end_index": 5})
+    );
+}
+
+/// Converted citations win over a carried list, and a carried value that is no
+/// list is left out.
+#[test]
+fn a_carried_list_fills_only_an_empty_annotations_list() {
+    let rows = [
+        (json!(["own"]), json!(["carried"]), json!(["own"])),
+        (json!([]), json!(["carried"]), json!(["carried"])),
+        (json!([]), json!("carried"), json!([])),
+    ];
+    for (own, carried, expected) in rows {
+        let part = output_text_block("x", own.as_array().expect("a list").clone());
+        let members = object(json!({"annotations": carried}));
+        let part = with_part_members(part, Some(&members));
+        assert_eq!(part["annotations"], expected, "{own} {carried}");
+    }
 }
 
 #[test]
 fn the_reserved_part_names_are_what_the_render_writes() {
-    let mut written: Vec<String> = output_text_block("x")
+    let mut written: Vec<String> = output_text_block("x", Vec::new())
         .as_object()
         .expect("part object")
         .keys()
@@ -1655,7 +1752,7 @@ fn part_members_carried_from_another_dialect_or_unstamped_are_not_rendered() {
         // Arrange
         let resp = response_with_part_members(
             dialect,
-            first_part(),
+            first_item(&[(0, 1)]),
             vec![(MessageItemKey::Id("msg_1".into()), 0, logprobs(-1))],
         );
 

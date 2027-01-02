@@ -13,8 +13,8 @@ use futures::stream::BoxStream;
 use parking_lot::Mutex;
 use routectl_core::schema::ForwardedBearer;
 use routectl_core::{
-    ChatChunk, ChatRequest, ChatResponse, EligibilityReason, Error, Provider, TokenCount,
-    UpstreamReason,
+    AuthRecovery, ChatChunk, ChatRequest, ChatResponse, EligibilityReason, Error, Provider,
+    TokenCount, UpstreamReason,
 };
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
@@ -31,7 +31,7 @@ pub(super) enum Step {
 }
 
 /// The reason an auth refresh fails with: `Some` is a terminal refresh
-/// (`Error::Credential`), `None` any other refresh failure (`Error::Auth`).
+/// (`Error::Credential`), `None` any other refresh failure (`Error::StoredLogin`).
 pub(super) type RefreshErr = Option<UpstreamReason>;
 
 #[derive(Clone, Copy, Debug)]
@@ -49,6 +49,7 @@ pub(super) struct ScriptedProvider {
     id: String,
     script: Mutex<VecDeque<Step>>,
     refresh_err: Option<RefreshErr>,
+    renewable: bool,
     pub(super) calls: AtomicUsize,
     pub(super) refreshes: AtomicUsize,
     hold: Option<Arc<Hold>>,
@@ -86,6 +87,7 @@ impl ScriptedProvider {
             id: id.into(),
             script: Mutex::new(script.iter().copied().collect()),
             refresh_err,
+            renewable: true,
             calls: AtomicUsize::new(0),
             refreshes: AtomicUsize::new(0),
             hold: None,
@@ -101,6 +103,16 @@ impl ScriptedProvider {
         let mut provider = Arc::into_inner(Self::with_refresh(id, script, refresh_err))
             .expect("freshly built provider is unshared");
         provider.hold = Some(hold);
+        Arc::new(provider)
+    }
+
+    /// A provider whose stored login holds no refresh token: told its
+    /// credential is invalid, it renews nothing.
+    pub(super) fn not_renewable(id: &str, script: &[Step], hold: Option<Arc<Hold>>) -> Arc<Self> {
+        let mut provider = Arc::into_inner(Self::with_refresh(id, script, Some(None)))
+            .expect("freshly built provider is unshared");
+        provider.renewable = false;
+        provider.hold = hold;
         Arc::new(provider)
     }
 
@@ -175,7 +187,7 @@ impl Provider for ScriptedProvider {
             extras: Default::default(),
         })
     }
-    async fn on_auth_failure(&self) -> Result<()> {
+    async fn on_auth_failure(&self) -> Result<AuthRecovery> {
         self.refreshes.fetch_add(1, Ordering::SeqCst);
         match self.refresh_err {
             Some(Some(reason)) => Err(Error::Credential {
@@ -183,8 +195,18 @@ impl Provider for ScriptedProvider {
                 reason,
                 parked_until_ms: None,
             }),
-            Some(None) => Err(Error::Auth(format!("oauth refresh failed for {}", self.id))),
-            None => Ok(()),
+            Some(None) => Err(Error::StoredLogin(format!(
+                "oauth refresh failed for {}",
+                self.id
+            ))),
+            None => Ok(AuthRecovery::Renewed),
+        }
+    }
+    async fn on_credential_rejected(&self) -> Result<AuthRecovery> {
+        if self.renewable {
+            self.on_auth_failure().await
+        } else {
+            Ok(AuthRecovery::NotRenewable)
         }
     }
 }
@@ -676,6 +698,7 @@ async fn every_seat_parked_fails_fast_as_account_parked_with_the_earliest_wait()
             let Some(Error::LocallyUnavailable {
                 reason: EligibilityReason::AccountParked,
                 retry_after: Some(wait),
+                ..
             }) = err
             else {
                 panic!("{label}: expected an all-parked local refusal, got {err:?}");
@@ -819,6 +842,7 @@ async fn local_gate_refusals_fold_to_the_top_reason_and_earliest_known_wait() {
             let Some(Error::LocallyUnavailable {
                 reason,
                 retry_after,
+                ..
             }) = err
             else {
                 panic!("{label}: expected a local refusal, got {err:?}");
@@ -847,7 +871,8 @@ fn a_held_credential_error_without_a_park_deadline_outranks_a_parked_seat() {
     };
     let mut last_err = Some(dialed);
     let now = Instant::now();
-    let parked = super::credential_park::parked_seat_error(now + CREDENTIAL_PARK_BACKSTOP, now);
+    let parked =
+        super::credential_park::parked_seat_error(None, now + CREDENTIAL_PARK_BACKSTOP, now);
 
     // Act
     super::credential_park::merge_gate_refusal(&mut last_err, parked);
@@ -868,7 +893,7 @@ fn a_held_credential_error_without_a_park_deadline_outranks_a_parked_seat() {
 
 /// Alias `alias` -> `[pooled, m-b]`: `pooled` is a two-seat pool on its own
 /// provider pair, `m-b` a single seat on another provider.
-fn pool_then_sibling_router(
+pub(super) fn pool_then_sibling_router(
     seats: [Arc<ScriptedProvider>; 2],
     sibling: Arc<ScriptedProvider>,
 ) -> Router {

@@ -39,7 +39,7 @@ probe() {
 
 value_leaked() {
     local desc="$1" out="$2"
-    if printf '%s' "$out" | grep -qF "$CANARY"; then
+    if grep -qF "$CANARY" <<<"$out"; then
         echo "FAIL: output carries a variable value -- $desc"
         printf '%s\n' "$out"
         fails=$((fails + 1))
@@ -51,7 +51,7 @@ value_leaked() {
 assert_pass() {
     local desc="$1" out
     shift
-    if out="$(probe "$@")" && printf '%s' "$out" | grep -q 'aws-lc-env: PASS'; then
+    if out="$(probe "$@")" && grep -q 'aws-lc-env: PASS' <<<"$out"; then
         value_leaked "$desc" "$out" || echo "PASS: accepted -- $desc"
     else
         echo "FAIL: expected PASS -- $desc"
@@ -67,7 +67,7 @@ assert_reject() {
         echo "FAIL: expected rejection but passed -- $desc"
         printf '%s\n' "$out"
         fails=$((fails + 1))
-    elif ! printf '%s' "$out" | grep -qF "aws-lc-env: FAIL: $expect:"; then
+    elif ! grep -qF "aws-lc-env: FAIL: $expect:" <<<"$out"; then
         echo "FAIL: rejected for the WRONG reason (no '$expect') -- $desc"
         printf '%s\n' "$out"
         fails=$((fails + 1))
@@ -150,8 +150,8 @@ $CANARY"
 assert_embedded_entry_not_split() {
     local desc="value carrying a forged AWS-LC entry on its second line" out
     if out="$(probe "${PINS[@]}" UNRELATED_SETTING="$CANARY
-AWS_LC_SYS_USE_SYSTEM_x=1")" && printf '%s' "$out" | grep -q 'aws-lc-env: PASS'; then
-        if printf '%s' "$out" | grep -q 'AWS_LC_SYS_USE_SYSTEM_x'; then
+AWS_LC_SYS_USE_SYSTEM_x=1")" && grep -q 'aws-lc-env: PASS' <<<"$out"; then
+        if grep -q 'AWS_LC_SYS_USE_SYSTEM_x' <<<"$out"; then
             echo "FAIL: forged entry reported or echoed -- $desc"
             printf '%s\n' "$out"
             fails=$((fails + 1))

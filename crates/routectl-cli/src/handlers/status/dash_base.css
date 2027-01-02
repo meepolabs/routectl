@@ -115,19 +115,19 @@
      worked out from it), the least width of a window column, so a bar
      never narrows below a readable length, and the requests and cost
      columns. */
-  --col-acct-seat-share: 0.17;
+  --col-acct-seat-share: 0.2;
   /* The account column's least width, whatever the table's: a short seat
      name and its label stay on one line, and a long one breaks after its
      separators (acctSeatName) with room for its last piece and label. */
   --col-acct-seat-min: 8rem;
   --col-window: 9rem;
   --col-acct-req: 4.5rem;
-  --col-acct-cost: 5.5rem;
+  --col-acct-cost: 6.5rem;
   /* The key column of every detail panel: wide enough for the longest
      short key on one line, so values share one left edge. */
   --col-detail-key: 9rem;
-  /* A chain step's label ("Step 3", "not dispatched") inside its block. */
-  --col-chain-step: 6.5rem;
+  /* A chain step's label ("Step 3", "no provider recorded") inside its block. */
+  --col-chain-step: 8.5rem;
   /* The list column beside a detail pane. */
   --col-list: minmax(18.75rem, 23.75rem);
   /* The least height of a list row at the default text size (44px). */
@@ -145,6 +145,10 @@
   --fg: #eef1f4;
   --muted: #b4bdc6;
   --faint: #8895a1;
+  /* The text and border of a blocked control on --surface. Colors, not an
+     opacity: one would fade the focus ring the control can still hold. */
+  --blocked-fg: color-mix(in srgb, var(--muted) 45%, var(--surface));
+  --blocked-border: color-mix(in srgb, var(--border) 45%, var(--surface));
 
   /* One accent (blue) plus ONE non-semantic second data hue (violet) for
      two-series charts. Nothing else earns a hue unless it is a state. */
@@ -192,6 +196,8 @@
      a_dimmed_stale_meter_fill_keeps_three_to_one; 0.84 passes). Text of an
      old reading is never dimmed by opacity; it takes --muted instead. */
   --stale-mark-opacity: 0.65;
+  /* A whole section whose source stopped answering. */
+  --stale-section-opacity: 0.45;
 
   /* Value-domain pill palette, derived from the state tokens above so a
      pill can never drift out of contrast with its own theme. The palette
@@ -220,6 +226,8 @@
     /* At least 4.5:1 on --bg, --surface and --surface-2, and on
        --accent-soft over each (a selected provider card). */
     --faint: #5f6974;
+    --blocked-fg: color-mix(in srgb, var(--muted) 45%, var(--surface));
+    --blocked-border: color-mix(in srgb, var(--border) 45%, var(--surface));
 
     --accent: oklch(0.55 0.14 248);
     --accent-soft: rgba(40, 100, 200, 0.07);
@@ -331,6 +339,7 @@ body {
 .verdict-text {
   letter-spacing: -0.005em;
   color: var(--fg);
+  overflow-wrap: anywhere;
 }
 /* A last known verdict, shown while no current one is: dimmed, with the
    note saying when it was current and why it is not now. Its sentence is
@@ -497,7 +506,13 @@ body {
 }
 .refresh:hover { background: var(--hover); color: var(--fg); }
 .refresh:focus-visible { outline: 2px solid var(--accent); outline-offset: calc(-1 * var(--sp-half)); }
-.refresh:disabled { opacity: 0.45; cursor: default; }
+/* After the hover rule and as specific, so a pointer changes nothing. */
+.refresh[aria-disabled="true"] {
+  border-color: var(--blocked-border);
+  background: var(--surface);
+  color: var(--blocked-fg);
+  cursor: default;
+}
 
 /* ---- the tabs row: six tabs, then the view controls ----
    One line at every width: the tabs on the left, the controls at the right
@@ -647,9 +662,9 @@ main { display: block; }
   font-size: var(--fs-small);
   color: var(--faint);
 }
-/* Per-pane line for a source that is NOT current (loading / stale / no current
-   data / invalid payload). A live source says nothing here -- the verdict strip
-   carries the as_of age. */
+/* Per-pane line for a source other than a usage query that is NOT current
+   (stale / no current data / invalid payload). A live source says nothing
+   here -- the verdict strip carries the as_of age. */
 .section-status {
   font-family: var(--font-ui);
   font-size: var(--fs-small);
@@ -719,9 +734,11 @@ main { display: block; }
   padding: var(--sp-3) var(--sp-4);
   font-size: var(--fs-base);
 }
-/* A schema mismatch is a build/cache fault, not a broken daemon: it reads
-   as a neutral notice with a reload hint, never as a red failure. */
-.incompatible-msg {
+/* Neither is a broken daemon, so neither reads as a red failure: a schema
+   mismatch is a build/cache fault with a reload hint, and a busy usage
+   database is a wait. */
+.incompatible-msg,
+.busy-msg {
   color: var(--pill-warn-fg);
   background: var(--pill-warn-bg);
   border: 1px solid var(--pill-warn-fg);
@@ -735,7 +752,14 @@ main { display: block; }
   font-size: var(--fs-small);
 }
 /* Retained values after a failed refresh: still readable, visibly not current. */
-.section--stale { opacity: 0.45; }
+.section--stale { opacity: var(--stale-section-opacity); }
+/* The words that say so in the section's own head, and the message under it,
+   are themselves current, so only what stands around them is dimmed. */
+.section--stale:has(.stale-note, .busy-msg) { opacity: 1; }
+.section--stale:has(.stale-note, .busy-msg) .ovsection:not(:has(.stale-note, .busy-msg)),
+.section--stale .ovsection:has(.stale-note, .busy-msg) > :not(.card-head, .busy-msg),
+.section--stale .ovsection:has(.busy-msg) > .card-head:not(:has(.stale-note)),
+.section--stale .card-head:has(.stale-note) > :not(.stale-note) { opacity: var(--stale-section-opacity); }
 /* Waiting on the answer for a selection the operator just changed. */
 .pane--pending { cursor: progress; }
 .section--pending { opacity: 0.55; }

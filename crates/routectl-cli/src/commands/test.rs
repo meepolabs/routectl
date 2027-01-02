@@ -1,22 +1,34 @@
 //! `routectl test <target> [--prompt ...]` -- one-shot completion against
 //! a configured alias or `[models.X]` nickname.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use routectl_core::{ChatRequest, Error, Message, Result, Role, schema::MessageContent};
 use routectl_router::{
-    BuildOptions, Config, Router, build_resolved_models, collect_config_validation,
+    BuildOptions, Config, Router, alias_steps, build_resolved_models, collect_config_validation,
+    resolve_alias_value,
 };
 
 use crate::server::CompositeStore;
 
 pub async fn run(config: Config, target: &str, prompt: &str) -> Result<()> {
-    let config = Arc::new(config);
     // Same composite resolver as `serve`: oauth:// goes to OAuthStore,
     // env/file/literal to MemoryStore. Lets `routectl test` exercise
     // the same secret-resolution path the server uses.
-    let secrets: Arc<dyn routectl_auth::SecretStore> =
-        Arc::new(CompositeStore::open_default().await?);
+    run_with(
+        config,
+        CompositeStore::open_default().await?,
+        target,
+        prompt,
+    )
+    .await
+}
+
+/// [`run`] over an already-open store.
+async fn run_with(config: Config, store: CompositeStore, target: &str, prompt: &str) -> Result<()> {
+    let config = Arc::new(config);
+    let secrets: Arc<dyn routectl_auth::SecretStore> = Arc::new(store.clone());
     let mut router = Router::new(config.clone());
 
     // Run the shared startup-validation suite before building providers,
@@ -34,35 +46,11 @@ pub async fn run(config: Config, target: &str, prompt: &str) -> Result<()> {
     // exercises exactly the production translation contract.
     let opts = BuildOptions::new().with_normalize_tools(config.cache.normalize_tools);
 
-    // v0.6.0: build per-model resolved providers from the `[models]`
-    // table once. Failures only become fatal when the requested
-    // `target` references a model whose provider couldn't build.
+    // Failures only become fatal when no model of the target's chain
+    // could be built.
     let (resolved_models, failed) = build_resolved_models(&config, secrets, opts).await?;
     router.install_resolved_models(resolved_models);
-
-    // Mirror serve's "fail loudly when a referenced model can't
-    // build" guard so `routectl test heavy` against a broken
-    // `[aliases.heavy]` chain produces a precise startup error
-    // instead of an `UnknownAlias` at dispatch.
-    if !failed.is_empty() {
-        let failed_models: std::collections::HashSet<&str> =
-            failed.iter().map(|(n, _)| n.as_str()).collect();
-        let referenced = if let Some(alias) = config.aliases.get(target) {
-            alias.nicknames().any(|nick| failed_models.contains(nick))
-        } else {
-            failed_models.contains(target)
-        };
-        if referenced {
-            let detail = failed
-                .iter()
-                .map(|(n, e)| format!("  - {n}: {e}"))
-                .collect::<Vec<_>>()
-                .join("\n");
-            return Err(Error::Config(format!(
-                "target `{target}` references model(s) that failed to build:\n{detail}"
-            )));
-        }
-    }
+    report_unbuilt_chain_models(&config, target, &failed)?;
 
     let req = ChatRequest {
         model: target.to_string(),
@@ -83,8 +71,49 @@ pub async fn run(config: Config, target: &str, prompt: &str) -> Result<()> {
         ..Default::default()
     };
 
-    let resp = router.complete(req).await?;
+    let answer = router.complete(req).await;
+    let saved = store.finish_renewals().await;
+    let mut resp = answer?;
+    crate::ingress::join_text_kept_apart(&mut resp);
     print_response(&resp);
+    saved
+}
+
+/// Name on stderr the models of `target`'s chain that could not be built, so
+/// that stdout holds the answer alone. Runs before the request, so the names
+/// show even when no other model answers.
+///
+/// # Errors
+/// `Error::Config` naming them when the chain has no other model. Dispatch
+/// would fall through to a nickname or `default` there, and the answer would
+/// hide that the target itself is broken.
+fn report_unbuilt_chain_models(
+    config: &Config,
+    target: &str,
+    failed: &[(String, String)],
+) -> Result<()> {
+    let Some(value) = resolve_alias_value(config, target) else {
+        return Ok(());
+    };
+    let chain: HashSet<String> = alias_steps(config, &value)?
+        .into_iter()
+        .flat_map(|step| step.models)
+        .collect();
+    let unbuilt: Vec<String> = failed
+        .iter()
+        .filter(|(model, _)| chain.contains(model))
+        .map(|(model, reason)| format!("  - {model}: {reason}"))
+        .collect();
+    if unbuilt.is_empty() {
+        return Ok(());
+    }
+    let detail = unbuilt.join("\n");
+    if unbuilt.len() == chain.len() {
+        return Err(Error::Config(format!(
+            "target `{target}` references model(s) that failed to build:\n{detail}"
+        )));
+    }
+    eprintln!("note: target `{target}` skips model(s) that failed to build:\n{detail}");
     Ok(())
 }
 
@@ -116,8 +145,27 @@ fn print_response(resp: &routectl_core::ChatResponse) {
         println!("--- reasoning ---\n{reasoning}\n--- response ---");
     }
 
-    match &choice.message.content {
+    print_answer(&choice.message);
+
+    if let Some(usage) = &resp.usage {
+        let reasoning_part = usage
+            .reasoning_tokens
+            .map(|n| format!(", reasoning: {n}"))
+            .unwrap_or_default();
+        println!(
+            "\n[tokens: prompt {} + completion {} = total {}{reasoning_part}]",
+            usage.prompt_tokens, usage.completion_tokens, usage.total_tokens
+        );
+    }
+}
+
+/// Print the message's content, then its refusal on a marked line of its own
+/// so that it does not read as an ordinary answer.
+fn print_answer(message: &Message) {
+    let refusal = message.refusal.as_deref().filter(|text| !text.is_empty());
+    match &message.content {
         MessageContent::Text(t) => println!("{t}"),
+        MessageContent::Null if refusal.is_some() => {}
         MessageContent::Null => println!("(no content)"),
         MessageContent::Parts(p) => {
             for part in p {
@@ -131,15 +179,11 @@ fn print_response(resp: &routectl_core::ChatResponse) {
             }
         }
     }
-
-    if let Some(usage) = &resp.usage {
-        let reasoning_part = usage
-            .reasoning_tokens
-            .map(|n| format!(", reasoning: {n}"))
-            .unwrap_or_default();
-        println!(
-            "\n[tokens: prompt {} + completion {} = total {}{reasoning_part}]",
-            usage.prompt_tokens, usage.completion_tokens, usage.total_tokens
-        );
+    if let Some(refusal) = refusal {
+        println!("[refusal] {refusal}");
     }
 }
+
+#[cfg(test)]
+#[path = "test_unsaved_login_tests.rs"]
+mod unsaved_login_tests;

@@ -1,7 +1,6 @@
 //! The token-counting surface of the shared dispatch walk
-//! ([`Router::run_walk`]): no reducer, no cache, independent of the
-//! would-trim seam. [`CountAdapter`] supplies what a count does differently
-//! at the walk's seams.
+//! ([`Router::run_walk`]): no reducer, no cache. [`CountAdapter`] supplies
+//! what a count does differently at the walk's seams.
 //!
 //! # Learning on this walk
 //!
@@ -169,11 +168,10 @@ impl SurfaceAdapter for CountAdapter {
     }
 
     fn exhausted(&self, exhaustion: Exhaustion<'_>) -> Error {
-        // The walk holds only a timed-out attempt's error or a parked or
-        // unusable seat's refusal (a timeout is kept over either refusal,
-        // either way round), and any of them outranks both 501 shapes below.
-        if let Some(parked) = exhaustion.chosen {
-            return parked;
+        // A dialed seat's error or a parked or unusable seat's refusal
+        // outranks both 501 shapes below.
+        if let Some(chosen) = exhaustion.chosen {
+            return chosen;
         }
         // Two distinct terminal shapes, both mapping to a 501 at the
         // handler: no capable seat existed at all, versus capable seats
@@ -204,21 +202,20 @@ impl SurfaceAdapter for CountAdapter {
         let now = Instant::now();
         for admission in admissions {
             if matches!(
-                router
-                    .learned_capabilities
-                    .record_probe_outcome_in_generation(
-                        // The generation the FILTER granted this admission
-                        // under. Sampling here instead would read after
-                        // `dispatch_chain_for_request`, which a boundary can
-                        // span.
-                        admission.generation,
-                        &admission.learned_key,
-                        &admission.feature,
-                        admission.provider_kind,
-                        crate::learned_capability::ProbeOutcome::OtherError,
-                        now,
-                    ),
-                crate::learned_capability::GenerationOutcome::Stale
+                router.learned_capabilities.record_probe_outcome_admitted(
+                    // The admission the FILTER granted. Sampling here
+                    // instead would read after
+                    // `dispatch_chain_for_request`, which a boundary can
+                    // span.
+                    admission.admission,
+                    admission.claim,
+                    &admission.learned_key,
+                    &admission.feature,
+                    admission.provider_kind,
+                    crate::learned_capability::ProbeOutcome::OtherError,
+                    now,
+                ),
+                Ok(crate::learned_capability::GenerationOutcome::Stale)
             ) {
                 tracing::debug!(
                     event = "probe_settlement_stale",
@@ -302,8 +299,8 @@ impl SurfaceAdapter for CountAdapter {
             state_key = %sanitize_for_log(&failure.target.state_key),
             provider = %sanitize_for_log(&failure.target.provider_name),
             status = facts.status.unwrap_or(0),
-            upstream_type = facts.upstream_type.unwrap_or(""),
-            upstream_code = facts.upstream_code.unwrap_or(""),
+            upstream_type = &*routectl_core::upstream_label_for_log(facts.upstream_type.unwrap_or("")),
+            upstream_code = &*routectl_core::upstream_label_for_log(facts.upstream_code.unwrap_or("")),
             effective_class = class_label(&failure.cf.class),
             matched_by = matched_by_label(failure.cf.matched_by),
             debit = failure.debit,
@@ -342,30 +339,35 @@ impl Router {
     ///   already-resolved chain. This is the incident fix: a
     ///   count_tokens-only capability signal must never be recorded as
     ///   health on the per-seat breaker that completions gate on.
-    /// - A 401 -> single-flight `on_auth_failure` refresh + one retry of
-    ///   the SAME seat.
+    /// - A 401 -> single-flight `on_auth_failure` recovery + a retry of the
+    ///   SAME seat, and one more if a stored login's token was replaced while
+    ///   the count was out.
     /// - An attempt that outlives the resolved `request_timeout_ms` -> the
     ///   status-0 timeout error a completion gives, debited like a 5xx, then
     ///   advance to the NEXT capable seat. The walk keys on its own deadline
-    ///   expiring, never on the status-0 class a refused connection shares.
+    ///   expiring, never on status 0, which a refused connection also carries.
+    /// - A reply routectl refused -> advance to the NEXT capable seat, with
+    ///   no debit. A cut reply is a health error, below.
     /// - Any OTHER fallbackable HEALTH error (429 / 5xx / status-0) ->
     ///   debit-or-park and propagate (NO walk -- health fallback stays
     ///   reserved for the messages path).
     /// - A non-fallbackable 4xx -> release the probe slot and propagate.
     ///
-    /// The walk is bounded and single-visit: each seat is dispatched to at
-    /// most once, plus at most one 401 auth-retry of that same seat, plus
-    /// the learning engine's repair re-dispatches of that same seat. The
-    /// auth retry is per SEAT, while every repair draws a per-REQUEST ceiling
-    /// shared with the two messages walks, so total upstream calls never exceed
-    /// `2 * chain.len() + REPAIRS_PER_REQUEST` -- the repair term is added
-    /// once for the whole walk, not once per seat. When no capable seat
-    /// serves a count, the last timed-out attempt's error is returned, else a
-    /// parked seat's refusal; failing both (none capable, or every capable
-    /// seat returned a capability error), this returns
-    /// `Error::NotImplemented` naming the alias -- the handler maps that to
-    /// a stable 501, and the last upstream's raw 501 body is never leaked
-    /// to the client.
+    /// The walk is bounded and single-visit: each chain entry is dispatched to
+    /// at most once, plus at most two 401 auth-retries of that entry, plus the
+    /// learning engine's repair re-dispatches of it. The auth retries are per
+    /// chain ENTRY, and all entries on one login share its one token call per
+    /// request; every repair draws a per-REQUEST ceiling shared with the two
+    /// messages walks, so total upstream calls never exceed
+    /// `3 * chain.len() + REPAIRS_PER_REQUEST` -- the repair term is added
+    /// once for the whole walk, not once per entry. When no capable seat
+    /// serves a count, the error of a dialed seat is returned (a timeout, a
+    /// refused reply, a 401 or 400 the walk recovered from whose second
+    /// attempt was refused before dialing, or a wire 501 a refusal followed),
+    /// else the refusal;
+    /// failing both (none capable, or every capable seat returned a
+    /// capability error), this returns `Error::NotImplemented` naming the
+    /// alias -- the handler maps that to a stable 501.
     ///
     /// count_tokens calls consume the same RPM bucket and honor the same
     /// circuit breaker as messages calls: the gate runs on EACH seat
@@ -427,7 +429,7 @@ impl Router {
         let mut repair_budget = RepairBudget::per_request();
         let mut walk = RequestWalk::new();
         let observation = req.routectl_internal.observation.clone();
-        let result = Box::pin(self.run_walk(
+        let result = Box::pin(self.walk_request(
             CountAdapter { mode },
             req,
             RouterOptions::default(),

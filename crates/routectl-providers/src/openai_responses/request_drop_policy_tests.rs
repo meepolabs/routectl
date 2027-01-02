@@ -114,6 +114,39 @@ fn wire_reasoning_signatures(wire: &Value) -> Vec<String> {
 // stamps `openai-responses-v1` on every detail it builds.
 // ---------------------------------------------------------------------------
 
+/// Reasoning lifted from a Chat provider is shown to a Responses client, and
+/// still becomes no reasoning item of a Responses request.
+#[test]
+fn lifted_chat_reasoning_becomes_no_reasoning_item() {
+    // (format, how many reasoning items the request holds)
+    let rows = [
+        ("deepseek-v1", 0),
+        ("vllm-reasoning-v1", 0),
+        (CODEX_OAUTH, 1),
+    ];
+    for (format, items) in rows {
+        for (kind, payload) in [
+            (ReasoningDetailKind::Summary, json!({"text": "why"})),
+            (
+                ReasoningDetailKind::Encrypted,
+                json!({"encrypted_content": "SIG"}),
+            ),
+        ] {
+            // Arrange
+            let detail = responses_detail(kind.clone(), format, payload);
+            let req = req_with(turn_with_reasoning_details(vec![detail]));
+
+            // Act
+            let (wire, _) = translate_capturing(&cfg(), &req);
+
+            // Assert
+            let input = wire["input"].as_array().expect("input");
+            let sent = input.iter().filter(|item| item["type"] == "reasoning");
+            assert_eq!(sent.count(), items, "{format} {kind:?}: {wire}");
+        }
+    }
+}
+
 #[test]
 fn foreign_format_detail_drops_from_the_wire_and_counts() {
     // Arrange: a foreign-tagged detail carrying a signature, beside a

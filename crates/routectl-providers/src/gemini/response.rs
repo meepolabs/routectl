@@ -273,11 +273,7 @@ fn translate_usage(meta: &UsageMetadata) -> Usage {
             None
         },
         cache_creation_input_tokens: None,
-        cache_read_input_tokens: if meta.cached_content_token_count > 0 {
-            Some(meta.cached_content_token_count)
-        } else {
-            None
-        },
+        cache_read_input_tokens: meta.cached_content_token_count,
         cache_creation: None,
         server_tool_use: None,
         extras: Default::default(),
@@ -591,7 +587,7 @@ mod tests {
             prompt_token_count: 100,
             candidates_token_count: 50,
             total_token_count: 150,
-            cached_content_token_count: 20,
+            cached_content_token_count: Some(20),
             thoughts_token_count: 30,
             tool_use_prompt_token_count: 0,
         };
@@ -611,7 +607,7 @@ mod tests {
             prompt_token_count: 100,
             candidates_token_count: 50,
             total_token_count: 0,
-            cached_content_token_count: 0,
+            cached_content_token_count: None,
             thoughts_token_count: 0,
             tool_use_prompt_token_count: 0,
         };
@@ -620,17 +616,17 @@ mod tests {
     }
 
     #[test]
-    fn zero_cached_tokens_omitted() {
+    fn zero_cached_tokens_are_reported_and_zero_thought_tokens_are_not() {
         let meta = UsageMetadata {
             prompt_token_count: 10,
             candidates_token_count: 5,
             total_token_count: 15,
-            cached_content_token_count: 0,
+            cached_content_token_count: Some(0),
             thoughts_token_count: 0,
             tool_use_prompt_token_count: 0,
         };
         let usage = translate_usage(&meta);
-        assert!(usage.cache_read_input_tokens.is_none());
+        assert_eq!(usage.cache_read_input_tokens, Some(0));
         assert!(usage.reasoning_tokens.is_none());
     }
 

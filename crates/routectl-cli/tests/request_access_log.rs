@@ -1,11 +1,14 @@
 //! Access-line level of the per-request span, driven through the
-//! production sink: read-only polling paths close their span at DEBUG,
-//! inference paths at INFO, and every rejection WARN carries its
-//! `request_id` exactly once, whether or not the request span is enabled.
+//! production sink: no close line unless some target may log at DEBUG, then
+//! one per request (DEBUG for the read-only polling paths, INFO for inference
+//! paths). The spans keep their level, so events inside a request keep their
+//! span fields, and every rejection WARN carries its `request_id` exactly
+//! once, whether or not the request span is enabled.
 //!
 //! Its own integration binary so the request-span callsites are first
 //! registered under the subscribers these cases install.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -22,9 +25,15 @@ use routectl_cli::server::request_id;
 use routectl_cli::server::status_gate::{
     HostAllowlist, STATUS_MAX_INFLIGHT, apply_overload_layers, host_guard,
 };
+use routectl_router::{AliasValue, Config, ModelEntry, ProviderEntry};
+use serde_json::json;
 use tokio::sync::Semaphore;
 use tower::ServiceExt;
 use tracing_subscriber::EnvFilter;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+mod common;
 
 #[derive(Clone, Default)]
 struct Buffer(Arc<Mutex<Vec<u8>>>);
@@ -102,7 +111,7 @@ fn access_log(directive: &str, method: &str, path: &str) -> String {
         .uri(path)
         .body(Body::empty())
         .expect("request");
-    tracing::subscriber::with_default(subscriber, || {
+    routectl_testkit::with_subscriber(subscriber, || {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
             .expect("runtime");
@@ -126,34 +135,191 @@ fn span_close_lines<'a>(out: &'a str, path: &str) -> Vec<&'a str> {
 }
 
 #[test]
-fn status_poll_writes_no_access_line_at_info() {
+fn no_access_line_is_written_when_no_target_logs_at_debug() {
+    for directive in [log_sink::DEFAULT_DIRECTIVE, "info", "warn", "error"] {
+        for (method, path) in [("POST", "/v1/messages"), ("GET", "/status")] {
+            // Arrange / Act
+            let out = access_log(directive, method, path);
+
+            // Assert
+            assert_eq!(out, "", "{directive}: {method} {path}");
+        }
+    }
+}
+
+/// The span keeps its level, so the line's own level still tells an inference
+/// request from a poll.
+#[test]
+fn one_access_line_per_request_is_written_under_a_debug_directive() {
+    let documented_recipe = format!(
+        "{},routectl_cli::server::request_id=debug",
+        log_sink::DEFAULT_DIRECTIVE
+    );
+    for directive in ["debug", "trace", documented_recipe.as_str()] {
+        for (method, path, level) in [
+            ("POST", "/v1/messages", " INFO "),
+            ("GET", "/status", "DEBUG "),
+        ] {
+            // Arrange / Act
+            let out = access_log(directive, method, path);
+
+            // Assert
+            let lines = span_close_lines(&out, path);
+            assert_eq!(lines.len(), 1, "{directive}: {out:?}");
+            assert!(lines[0].starts_with(level), "{directive}: {lines:?}");
+        }
+    }
+}
+
+/// The recipe names one target, yet close lines are one switch for the whole
+/// sink: any debug directive brings them back for every enabled span.
+#[test]
+fn a_debug_directive_for_another_target_restores_the_inference_access_line() {
     // Arrange / Act
-    let out = access_log("info", "GET", "/status");
+    let out = access_log("info,routectl_router=debug", "POST", "/v1/messages");
 
     // Assert
-    assert!(span_close_lines(&out, "/status").is_empty(), "{out:?}");
+    assert_eq!(span_close_lines(&out, "/v1/messages").len(), 1, "{out:?}");
+}
+
+const UPSTREAM_MODEL: &str = "claude-sonnet-4-5";
+const OVERAGE_WARN: &str = "anthropic subscription billing flipped to overage";
+const OVERAGE_INFO: &str = "anthropic subscription billing recovered from overage";
+
+/// Answer the next request with a quota header naming `claim`. Going into and
+/// out of the overage claim is what makes the provider log a WARN, then an
+/// INFO, from inside its own span.
+async fn mount_claim(upstream: &MockServer, claim: &str) {
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("anthropic-ratelimit-unified-representative-claim", claim)
+                .set_body_json(json!({
+                    "id": "msg_01",
+                    "type": "message",
+                    "role": "assistant",
+                    "model": UPSTREAM_MODEL,
+                    "content": [{"type": "text", "text": "ok"}],
+                    "stop_reason": "end_turn",
+                    "usage": {"input_tokens": 5, "output_tokens": 3}
+                })),
+        )
+        .up_to_n_times(1)
+        .mount(upstream)
+        .await;
+}
+
+fn config_for(upstream: &MockServer) -> Arc<Config> {
+    let provider =
+        ProviderEntry::anthropic_api(common::file_ref("k")).with_base_url(upstream.uri());
+    let model = ModelEntry::new("p", UPSTREAM_MODEL);
+    common::isolate_usage_db(Arc::new(Config {
+        providers: BTreeMap::from([("p".to_owned(), provider)]),
+        models: BTreeMap::from([("m".to_owned(), model)]),
+        aliases: BTreeMap::from([("sonnet".to_owned(), AliasValue::Single("m".into()))]),
+        ..Default::default()
+    }))
+}
+
+/// Serve two inference requests, `flip-warn` then `flip-info`, from a real
+/// server under the production subscriber at `directive`; return its log.
+fn served_log(directive: &str) -> String {
+    let buffer = Buffer::default();
+    let subscriber = production_subscriber(directive, &buffer);
+    routectl_testkit::with_subscriber(subscriber, || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime")
+            .block_on(async {
+                let upstream = MockServer::start().await;
+                mount_claim(&upstream, "overage").await;
+                mount_claim(&upstream, "five_hour").await;
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                    .await
+                    .expect("bind");
+                let base = format!("http://{}", listener.local_addr().expect("local addr"));
+                let config = config_for(&upstream);
+                tokio::spawn(async move {
+                    routectl_cli::server::serve_on_listener(config, listener, None)
+                        .await
+                        .expect("server failed");
+                });
+                common::readiness::await_health(&base).await;
+                for request_id in ["flip-warn", "flip-info"] {
+                    let response = reqwest::Client::new()
+                        .post(format!("{base}/v1/messages"))
+                        .header("x-request-id", request_id)
+                        .json(&json!({
+                            "model": "sonnet",
+                            "max_tokens": 16,
+                            "messages": [{"role": "user", "content": "hi"}]
+                        }))
+                        .send()
+                        .await
+                        .expect("request sent");
+                    assert_eq!(response.status(), 200);
+                    let _ = response.bytes().await.expect("body");
+                }
+            });
+    });
+    buffer.text()
+}
+
+/// Everything before the target on the one line containing `message`.
+fn spans_before_target<'a>(out: &'a str, message: &str) -> Option<&'a str> {
+    let mut lines = out.lines().filter(|line| line.contains(message));
+    let line = lines.next()?;
+    assert!(lines.next().is_none(), "more than one {message:?}:\n{out}");
+    Some(
+        line.split_once("routectl_providers::anthropic_api")
+            .unwrap_or_else(|| panic!("no provider target: {line:?}"))
+            .0,
+    )
 }
 
 #[test]
-fn inference_request_writes_one_access_line_at_info() {
+fn events_inside_a_request_keep_every_span_field_at_the_default_directive() {
     // Arrange / Act
-    let out = access_log("info", "POST", "/v1/messages");
+    let out = served_log(log_sink::DEFAULT_DIRECTIVE);
 
     // Assert
-    let lines = span_close_lines(&out, "/v1/messages");
-    assert_eq!(lines.len(), 1, "{out:?}");
-    assert!(lines[0].contains(" INFO "), "{lines:?}");
+    let spans = |request_id: &str| {
+        format!(
+            "request{{method=POST path=/v1/messages request_id={request_id}}}:\
+             messages{{ingress=\"anthropic\"}}:complete_with_options{{alias=sonnet}}:\
+             complete{{provider=anthropic-api:p model={UPSTREAM_MODEL}}}: "
+        )
+    };
+    assert_eq!(
+        spans_before_target(&out, OVERAGE_WARN),
+        Some(format!(" WARN {}", spans("flip-warn")).as_str()),
+        "{out}"
+    );
+    assert_eq!(
+        spans_before_target(&out, OVERAGE_INFO),
+        Some(format!(" INFO {}", spans("flip-info")).as_str()),
+        "{out}"
+    );
+    assert_eq!(out.matches("request finished ").count(), 2, "{out}");
+    assert!(!out.lines().any(|l| l.ends_with(": close")), "{out}");
 }
 
+/// Every request span is INFO, so a filter without INFO turns the spans off
+/// and a WARN carries none of their fields.
 #[test]
-fn status_poll_access_line_appears_at_debug() {
+fn a_warn_inside_a_request_carries_no_span_fields_at_the_warn_directive() {
     // Arrange / Act
-    let out = access_log("debug", "GET", "/status");
+    let out = served_log("warn");
 
     // Assert
-    let lines = span_close_lines(&out, "/status");
-    assert_eq!(lines.len(), 1, "{out:?}");
-    assert!(lines[0].contains("DEBUG "), "{lines:?}");
+    assert_eq!(
+        spans_before_target(&out, OVERAGE_WARN),
+        Some(" WARN "),
+        "{out}"
+    );
+    assert_eq!(spans_before_target(&out, OVERAGE_INFO), None, "{out}");
 }
 
 /// Drive one request through `app` on a current-thread runtime under the
@@ -161,7 +327,7 @@ fn status_poll_access_line_appears_at_debug() {
 fn drive_at_info(app: Router, request: Request<Body>) -> (Response<Body>, String) {
     let buffer = Buffer::default();
     let subscriber = production_subscriber("info", &buffer);
-    let response = tracing::subscriber::with_default(subscriber, || {
+    let response = routectl_testkit::with_subscriber(subscriber, || {
         tokio::runtime::Builder::new_current_thread()
             .build()
             .expect("runtime")
@@ -278,7 +444,7 @@ fn overload_shed_names_the_request_id_once_at_info() {
     let subscriber = production_subscriber("info", &buffer);
 
     // Act
-    let response = tracing::subscriber::with_default(subscriber, || {
+    let response = routectl_testkit::with_subscriber(subscriber, || {
         tokio::runtime::Builder::new_current_thread()
             .build()
             .expect("runtime")

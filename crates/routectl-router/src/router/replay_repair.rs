@@ -14,12 +14,22 @@
 //!   persisted negative or a peer probe forces; the target then dispatches
 //!   the stripped variant with no carried attempt.
 //!
+//! Reasoning the lane accepts is carried with no claim, and the plan only
+//! keeps the repair below at hand.
+//!
 //! The dispatch arm drives the second phase as a FIXED correctness branch:
 //! when the carried variant draws the proven replay rejection it switches to
 //! the pre-stripped variant and re-dispatches the SAME target exactly once,
 //! then settles the plan -- [`ReplayCarryPlan::commit`] on a successful
 //! stripped repair, release (explicit or by drop) on a repeat rejection or
 //! any unrelated failure.
+//!
+//! The rejection decides what the stripped variant leaves out
+//! ([`ReplayCarryPlan::strip`]). When the lane does not read an artifact, the
+//! non-portable ones go and the outcome is learned. When another account made
+//! it, all reasoning the lane is sent goes and nothing is learned: the lane
+//! accepts the same scheme from its own account, so the next request carries
+//! its reasoning again.
 //!
 //! The strip and carry decisions read the deterministic scheme ladder
 //! ([`is_replayable`] over [`scheme_of`]), never any client-supplied claim,
@@ -35,14 +45,15 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use routectl_core::capability::REASONING_REPLAY;
-use routectl_core::failure_class::{FailureClass, ReplayAttempt};
+use routectl_core::failure_class::{FailureClass, ReplayAttempt, ReplayRejection};
 use routectl_core::{
-    ChatRequest, Error, ReasoningDetail, ReplayScheme, Replayability, is_replayable,
-    sanitize_for_log, scheme_of,
+    ChatRequest, Error, ReasoningDetail, RemovedReasoning, ReplayScheme, Replayability,
+    is_replayable, is_replayed_format, remove_replayed_reasoning, sanitize_for_log, scheme_of,
+    sends_encrypted_reasoning,
 };
 
-use crate::context_trim::estimate_total_tokens;
 use crate::learned_replay::{ReplayLearnKey, ReplayProbeGuard};
+use crate::token_estimate::estimate_total_tokens;
 
 use super::class_observe::upstream_facts;
 use super::edit_declare::{declare_replay_strip, replay_strip_ids};
@@ -63,38 +74,99 @@ pub(super) const REPLAY_REASON_UPSTREAM_REJECTION: &str = "upstream_replay_rejec
 
 /// The carried-artifact admission for one dispatch target: the single-flight
 /// guards held while the optimistically-carried variant is in flight, the
-/// target lane the repair strips against, and the count of carried
-/// non-portable artifacts the classifier gates its replay-rejection lift on.
+/// target lane the repair strips against, and what the attempt carried, which
+/// the classifier gates its replay-rejection lift on.
 pub(super) struct ReplayCarryPlan<'a> {
     lane: ReplayScheme,
     gray_count: usize,
     schemes: Vec<ReplayScheme>,
+    sends_encrypted: bool,
     guards: Vec<ReplayProbeGuard<'a>>,
 }
 
 impl ReplayCarryPlan<'_> {
-    /// The target lane the stripped repair removes rejected artifacts against.
-    pub(super) const fn lane(&self) -> ReplayScheme {
-        self.lane
+    /// What `req` carries that `lane` could refuse, read in one walk over the
+    /// history. Holds no guard yet.
+    fn of(req: &ChatRequest, lane: ReplayScheme) -> Self {
+        let mut plan = Self {
+            lane,
+            gray_count: 0,
+            schemes: Vec::new(),
+            sends_encrypted: false,
+            guards: Vec::new(),
+        };
+        for message in req.messages.iter() {
+            for detail in &message.reasoning_details {
+                let scheme = scheme_of(detail.format.as_deref());
+                if is_replayable(scheme, lane) == Replayability::Carry {
+                    continue;
+                }
+                plan.gray_count += 1;
+                if !plan.schemes.contains(&scheme) {
+                    plan.schemes.push(scheme);
+                }
+            }
+            plan.sends_encrypted = plan.sends_encrypted || sends_encrypted_reasoning(message, lane);
+        }
+        plan
     }
 
-    /// The distinct source schemes of the carried non-portable artifacts,
-    /// first-seen order -- closed-set tokens for the degradation WARN.
-    pub(super) fn source_schemes(&self) -> &[ReplayScheme] {
-        &self.schemes
+    /// Leave the non-portable artifacts out of the plan while they stay on the
+    /// request: only the refusal of another account's reasoning is then
+    /// answered.
+    fn disown_nonportable(&mut self) {
+        self.gray_count = 0;
+        self.schemes.clear();
+        self.guards.clear();
     }
 
-    /// The count of carried non-portable reasoning artifacts -- the
-    /// degradation WARN's artifact count.
-    pub(super) const fn artifact_count(&self) -> usize {
-        self.gray_count
-    }
-
-    /// The replay signal to hand the classifier: the count of non-portable
-    /// artifacts this attempt carried, so a proven replay rejection lifts to
-    /// [`FailureClass::FeatureUnsupported`] instead of a plain bad request.
+    /// The replay signal to hand the classifier: what this attempt carried, so
+    /// a proven replay rejection lifts to [`FailureClass::FeatureUnsupported`]
+    /// instead of a plain bad request.
     pub(super) const fn attempt(&self) -> ReplayAttempt {
         ReplayAttempt::with_gray_artifacts(self.gray_count)
+            .sending_encrypted_reasoning(self.sends_encrypted)
+    }
+
+    /// Take the reasoning `rejection` refused out of `attempt_req`, re-stamp
+    /// the calibration estimate, and return the record of it.
+    ///
+    /// A refusal of the content removes the artifacts the lane is not proven
+    /// to read, and keeps the guards for the success to commit. A refusal of
+    /// another account's reasoning names no artifact, so every one on the wire
+    /// goes; it says nothing about any scheme, so the guards are released here
+    /// and neither outcome of the retry teaches anything.
+    pub(super) fn strip(
+        &mut self,
+        rejection: ReplayRejection,
+        state_key: &str,
+        attempt_req: &mut ChatRequest,
+        meta: &mut DispatchMeta,
+    ) -> ReplayDegradation {
+        let removed = match rejection {
+            ReplayRejection::UnrecognizedContent => {
+                strip_replay_artifacts_recalibrating(attempt_req, self.lane, meta);
+                RemovedReasoning {
+                    artifacts: self.gray_count,
+                    schemes: self.schemes.clone(),
+                }
+            }
+            ReplayRejection::OtherAccount => {
+                self.guards.clear();
+                strip_sent_reasoning_recalibrating(attempt_req, self.lane, meta)
+            }
+        };
+        ReplayDegradation {
+            action: REPLAY_ACTION_STRIP_REPAIR,
+            target_lane: self.lane,
+            state_key: sanitize_for_log(state_key),
+            source_schemes: removed.schemes,
+            reason: REPLAY_REASON_UPSTREAM_REJECTION,
+            artifact_count: removed.artifacts,
+            repair_attempted: true,
+            repair_succeeded: false,
+            learned: false,
+        }
     }
 
     /// Phase two after a successful stripped repair: persist the negative for
@@ -167,20 +239,20 @@ fn join_schemes(schemes: &[ReplayScheme]) -> String {
         .join(",")
 }
 
-/// Bring `meta.calib_estimated_tokens` back in line with `attempt_req` after
-/// a dispatch-path mutation shrank the payload.
+/// Set `meta.calib_estimated_tokens` to the estimate of `attempt_req` as it
+/// stands now.
 ///
-/// `record_would_trim` stamps the estimate ONCE, before the retry loop, from
-/// the request as it stood then. A reactive repair -- dropping a rejected
-/// envelope field, stripping a rejected artifact -- makes the dispatched
-/// payload smaller than that stamp describes, while the provider's reported
-/// prompt total reflects the smaller payload. Left uncorrected the evidence
-/// ratio comes out too low, and a low correction factor shrinks a corrected
-/// estimate until the window gate admits requests the static estimate had
-/// correctly judged too large.
+/// Message shaping calls this once per target, above the retry loop. A
+/// reactive repair -- dropping a rejected envelope field, stripping a rejected
+/// artifact -- then makes the dispatched payload smaller than that stamp
+/// describes, while the provider's reported prompt total reflects the smaller
+/// payload. Left uncorrected the evidence ratio comes out too low, and a low
+/// correction factor shrinks a corrected estimate until the window gate admits
+/// requests the static estimate had correctly judged too large.
 ///
-/// THE single re-stamp entry point for every such mutation, so a new repair
-/// class cannot land on this path without going through it.
+/// The shared stamp entry point, for the first stamp and for the repairs that
+/// re-stamp. Nothing enforces the re-stamp: a payload change after the first
+/// stamp that does not call this leaves the estimate describing the older body.
 pub(super) fn restamp_calibration_estimate(attempt_req: &ChatRequest, meta: &mut DispatchMeta) {
     meta.calib_estimated_tokens = Some(estimate_total_tokens(attempt_req));
 }
@@ -214,6 +286,26 @@ pub(super) fn strip_replay_artifacts_recalibrating(
     declare_replay_strip(attempt_req, &removed_ids);
     restamp_calibration_estimate(attempt_req, meta);
     true
+}
+
+/// Take every piece of reasoning the lane is sent off a per-attempt request,
+/// on the terms of [`strip_replay_artifacts_recalibrating`]. Returns what was
+/// removed.
+pub(super) fn strip_sent_reasoning_recalibrating(
+    attempt_req: &mut ChatRequest,
+    lane: ReplayScheme,
+    meta: &mut DispatchMeta,
+) -> RemovedReasoning {
+    let removed_ids = replay_strip_ids(attempt_req, |detail| {
+        is_replayed_format(detail.format.as_deref(), lane)
+    });
+    let mut removed = RemovedReasoning::default();
+    for message in Arc::make_mut(&mut attempt_req.messages) {
+        remove_replayed_reasoning(message, lane, &mut removed);
+    }
+    declare_replay_strip(attempt_req, &removed_ids);
+    restamp_calibration_estimate(attempt_req, meta);
+    removed
 }
 
 /// Remove the replayed reasoning artifacts the target lane's replay validator
@@ -281,12 +373,15 @@ impl Router {
 
     /// Claim the carry slot for every non-portable artifact scheme the
     /// request carries toward `target`'s lane. See the module docs for the
-    /// admit / proactive-strip split. Returns `None` (leaving `attempt_req`
-    /// carried as-is) when the lane is unestablished, the target has no
-    /// learned lane, or no non-portable artifact is present, and `None`
-    /// (after stripping `attempt_req` in place, and re-stamping the
-    /// calibration estimate to match the stripped payload) when any pair is
-    /// acting-negative or already under a peer probe.
+    /// admit / proactive-strip split. When any pair is acting-negative or
+    /// already under a peer probe, `attempt_req` is stripped of them in place
+    /// and the calibration estimate re-stamped to match.
+    ///
+    /// Reasoning the lane accepts claims nothing, and neither does any with
+    /// capability learning off: the plan then holds no guard, the carry goes
+    /// out as sent, the immediate strip repair stays available, and settlement
+    /// neither commits nor clears. `None` when the lane is unestablished or
+    /// the request carries nothing it could refuse.
     pub(super) fn plan_replay_carry<'a>(
         &'a self,
         target: &DispatchTarget,
@@ -298,52 +393,66 @@ impl Router {
         if lane == ReplayScheme::Gray {
             return None;
         }
-        let learned_lane = target.learned_lane.as_ref()?;
-        let schemes = nonportable_schemes(attempt_req, lane);
-        if schemes.is_empty() {
-            return None;
-        }
+        let mut plan = ReplayCarryPlan::of(attempt_req, lane);
+        self.claim_replay_pairs(&mut plan, target, attempt_req, meta, now);
+        (plan.gray_count > 0 || plan.sends_encrypted).then_some(plan)
+    }
+
+    /// Claim the guard of every non-portable scheme in `plan`. When they may
+    /// not ride, `attempt_req` is stripped of them and `plan` read again from
+    /// what is left; a target with no learned lane and a superseded Router
+    /// claim nothing and leave the request alone.
+    fn claim_replay_pairs<'a>(
+        &'a self,
+        plan: &mut ReplayCarryPlan<'a>,
+        target: &DispatchTarget,
+        attempt_req: &mut ChatRequest,
+        meta: &mut DispatchMeta,
+        now: Instant,
+    ) {
+        let Some(learned_lane) = target.learned_lane.as_ref() else {
+            plan.disown_nonportable();
+            return;
+        };
+        let Some(admission) = self.learning_admission() else {
+            // Learning off: learned state is neither read nor claimed, so no
+            // proactive strip and no guard to commit or clear.
+            return;
+        };
         let provider_kind = target.provider_kind.unwrap_or("");
-        let mut guards: Vec<ReplayProbeGuard<'a>> = Vec::with_capacity(schemes.len());
-        for &scheme in &schemes {
+        for &scheme in &plan.schemes {
             let key = ReplayLearnKey::new(learned_lane, provider_kind, scheme);
             match self
                 .learned_replay()
-                .admit_provisional(&key, self.registry_generation(), now)
+                .admit_provisional_as(&key, admission, now)
             {
-                crate::learned_replay::ReplayAdmission::Admitted(guard) => guards.push(guard),
+                crate::learned_replay::ReplayAdmission::Admitted(guard) => plan.guards.push(guard),
                 crate::learned_replay::ReplayAdmission::Acting
                 | crate::learned_replay::ReplayAdmission::Carried => {
                     // Acting negative or peer probe: carry nothing. Dropping
                     // the guards already taken releases their slots without
                     // learning, then strip proactively before dispatch.
-                    drop(guards);
-                    strip_replay_artifacts_recalibrating(attempt_req, lane, meta);
-                    return None;
+                    plan.guards.clear();
+                    strip_replay_artifacts_recalibrating(attempt_req, plan.lane, meta);
+                    *plan = ReplayCarryPlan::of(attempt_req, plan.lane);
+                    return;
                 }
                 crate::learned_replay::ReplayAdmission::Stale => {
                     // This Router has been superseded. Its read tells us nothing
                     // about the live lane, so it must NOT strip on the
                     // replacement generation's state -- carry nothing and leave
                     // the request as the client sent it.
-                    drop(guards);
+                    plan.disown_nonportable();
                     tracing::debug!(
                         event = "replay_admission_stale",
                         state_key = %learned_lane.for_log(),
                         "reasoning-replay admission refused: this router predates the \
                          live capability generation"
                     );
-                    return None;
+                    return;
                 }
             }
         }
-        let gray_count = nonportable_count(attempt_req, lane);
-        Some(ReplayCarryPlan {
-            lane,
-            gray_count,
-            schemes,
-            guards,
-        })
     }
 }
 
@@ -378,36 +487,6 @@ pub(super) fn settle_replay_repair(
     }
 }
 
-/// Count the carried reasoning artifacts the lane's validator does not prove
-/// portable (proven-incompatible or unestablished) -- the classifier's
-/// gray-artifact signal.
-fn nonportable_count(req: &ChatRequest, lane: ReplayScheme) -> usize {
-    req.messages
-        .iter()
-        .flat_map(|message| message.reasoning_details.iter())
-        .filter(|detail| !is_portable(detail.format.as_deref(), lane))
-        .count()
-}
-
-/// The distinct schemes of the carried non-portable artifacts, in
-/// first-seen order -- one learned pair per scheme.
-fn nonportable_schemes(req: &ChatRequest, lane: ReplayScheme) -> Vec<ReplayScheme> {
-    let mut out: Vec<ReplayScheme> = Vec::new();
-    for message in req.messages.iter() {
-        for detail in &message.reasoning_details {
-            let scheme = scheme_of(detail.format.as_deref());
-            if !is_portable(detail.format.as_deref(), lane) && !out.contains(&scheme) {
-                out.push(scheme);
-            }
-        }
-    }
-    out
-}
-
-fn is_portable(format: Option<&str>, lane: ReplayScheme) -> bool {
-    matches!(is_replayable(scheme_of(format), lane), Replayability::Carry)
-}
-
 /// A body-free rebuild of a classified reasoning-replay rejection, or
 /// `None` when the class is anything else (leaving the original error
 /// untouched -- no clone on the common path). The upstream body of a
@@ -416,7 +495,7 @@ fn is_portable(format: Option<&str>, lane: ReplayScheme) -> bool {
 /// debug-render the `Error`. The rebuilt `Upstream` keeps the status, the
 /// already-structured classifier tokens, the upstream request id, the typed
 /// reason and the scope row every downstream consumer reads, dropping ONLY
-/// the body and its parse.
+/// the body, its parse and any client detail.
 pub(super) fn replay_rejection_body_free(
     err: &Error,
     class: &FailureClass,
@@ -454,3 +533,8 @@ mod replay_strip_tests;
 #[cfg(feature = "openai-responses")]
 #[path = "replay_strip_calibration_tests.rs"]
 mod replay_strip_calibration_tests;
+
+#[cfg(test)]
+#[cfg(feature = "openai-responses")]
+#[path = "replay_learning_switch_tests.rs"]
+mod replay_learning_switch_tests;

@@ -156,6 +156,16 @@ const TIER_ONE: &[TierOneRow] = &[
         ),
     },
     TierOneRow {
+        item: "add_missing_identity_line",
+        file: "anthropic_api/cloak/identity.rs",
+        role: Role::Transform,
+        gate: Gate::CloakPathGenuineCc,
+        reason: "puts the interactive identity line ahead of a Claude Code client's `system` \
+                 unless its first block is exactly a recognized line; every client block follows \
+                 unchanged and the added block carries no cache marker",
+        known_loss: None,
+    },
+    TierOneRow {
         item: "mint_metadata_user_id",
         file: "anthropic_api/cloak/identity.rs",
         role: Role::Transform,
@@ -173,8 +183,9 @@ const TIER_ONE: &[TierOneRow] = &[
         role: Role::Transform,
         gate: Gate::CloakPathAlways,
         reason: "prefixes every non-`mcp__` custom tool name so the request is not read as \
-                 first-party tool use; the returned reverse map restores the client's names on \
-                 the response",
+                 first-party tool use, cutting a form over the length limit and numbering one \
+                 that is taken; the returned reverse map restores the client's names on the \
+                 response",
         known_loss: None,
     },
     TierOneRow {
@@ -196,7 +207,7 @@ const TIER_ONE: &[TierOneRow] = &[
         file: CLOAK_ROOT,
         role: Role::Support,
         gate: Gate::CloakPathAlways,
-        reason: "the orchestrator itself: calls the five transforms in their load-bearing order \
+        reason: "the orchestrator itself: calls the six transforms in their load-bearing order \
                  and flushes the per-request policy tally once, writing no wire mutation of its \
                  own",
         known_loss: None,
@@ -294,6 +305,8 @@ enum Gate {
     CloakPathAlways,
     /// The cloaked path AND the non-CC classification arm.
     CloakPathNonCc,
+    /// The cloaked path AND the genuine Claude Code classification arm.
+    CloakPathGenuineCc,
     /// The cloaked path AND the non-CC arm AND the operator's tool-canonicalization
     /// switch left on.
     CloakPathNonCcNormalizeTools,
@@ -341,6 +354,7 @@ impl Gate {
     const ALL: &'static [Self] = &[
         Self::CloakPathAlways,
         Self::CloakPathNonCc,
+        Self::CloakPathGenuineCc,
         Self::CloakPathNonCcNormalizeTools,
         Self::ProviderConstruction,
         Self::CloakLane,
@@ -870,7 +884,7 @@ fn injected_error(source: &str) -> String {
 #[test]
 fn every_visibility_that_reaches_the_orchestrator_is_eligible_whatever_its_spelling() {
     // Eligibility is a question about module depth, not about the `pub(super)`
-    // spelling the five live transforms happen to share. A weld keyed on that
+    // spelling the six live transforms happen to share. A weld keyed on that
     // spelling passes a `pub(crate) fn` added to a leaf file and wired into the
     // orchestrator, which is the same defect wearing a different qualifier.
     let items = injected_items(

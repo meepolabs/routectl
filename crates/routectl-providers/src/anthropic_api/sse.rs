@@ -22,7 +22,6 @@ use super::sse_carriage::{
 };
 use super::sse_opaque::{MAX_OPAQUE_BYTES_PER_BLOCK, MAX_OPAQUE_DELTAS_PER_BLOCK, OpaqueCapture};
 use super::types::{SseDeltaUsage, SseEvent};
-use super::types_sse::is_known_event_type;
 
 /// Which kind of content block is currently open. Every variant
 /// carries the upstream `index` from its `content_block_start` so the
@@ -74,6 +73,10 @@ pub enum OpenBlockKind {
         name: String,
         /// Index in the tool_calls array being built.
         call_index: u32,
+        /// Input the block start carried, serialized. Held until the block's
+        /// stop, and cleared by the first `input_json_delta` with content:
+        /// the deltas are then the whole input.
+        start_input: Option<String>,
     },
     /// Forward-compat: a `content_block.type` value that is not in the
     /// known typed set (e.g. `server_tool_use`,
@@ -103,9 +106,15 @@ impl OpenBlockKind {
     }
 }
 
+/// The tag of an open search block that is converted rather than captured.
+const SEARCH_BLOCK_TAG: &str = "web_search";
+
 /// Decode one raw SSE data line (the JSON string after "data: ").
 pub(crate) fn decode_event(data: &str) -> Result<SseEvent> {
-    serde_json::from_str(data).map_err(|e| Error::Streaming(format!("bad sse json: {e}")))
+    serde_json::from_str(data).map_err(|e| {
+        let defect = routectl_core::ReplyDefect::in_json::<SseEvent>(data.as_bytes(), &e);
+        Error::stream_rejected(format!("bad sse json: {e}"), defect)
+    })
 }
 
 /// Terminal predicate for the Messages wire: only `message_stop` closes a
@@ -113,6 +122,30 @@ pub(crate) fn decode_event(data: &str) -> Result<SseEvent> {
 /// so a body that ends after it was still cut.
 pub(crate) const fn is_terminal_event(event: &SseEvent) -> bool {
     matches!(event, SseEvent::MessageStop)
+}
+
+/// The input a `tool_use` block start carried, as the JSON it is. None when
+/// it holds nothing: absent, null, or empty. A non-empty value that is not an
+/// object is kept, as a whole reply keeps it.
+fn start_input(input: &Value) -> Option<String> {
+    let is_empty = match input {
+        Value::Null => true,
+        Value::Object(members) => members.is_empty(),
+        Value::Array(items) => items.is_empty(),
+        Value::String(text) => text.is_empty(),
+        Value::Bool(_) | Value::Number(_) => false,
+    };
+    (!is_empty).then(|| input.to_string())
+}
+
+/// The cache count a closing usage reports: the `picked` one, else the one
+/// `stated` by either event unless it is `superseded`.
+///
+/// Only a zero can be left unpicked. It is reported, but the prompt total and
+/// the input source read the picked count: a zero is no evidence of a prompt,
+/// nor of a copied opening.
+fn reported_count(picked: Option<u32>, stated: Option<u32>, superseded: bool) -> Option<u32> {
+    picked.or_else(|| stated.filter(|_| !superseded))
 }
 
 /// Persistent state across SSE events for one streaming response.
@@ -136,6 +169,17 @@ pub struct SseState {
     /// (sum of input + cache_creation + cache_read), matching what
     /// OpenAI clients expect on the closing usage frame.
     pub captured_input_usage: Option<CapturedInputUsage>,
+    /// Whether a closing usage already reported a positive cache read. A
+    /// consumer keeps the last count it sees, so a later unpicked zero must
+    /// not follow it.
+    positive_cache_read_reported: bool,
+    /// As `positive_cache_read_reported`, for a cache write stated as a total
+    /// or as a lifetime split.
+    positive_cache_write_reported: bool,
+    /// Whether a closing usage already reported a lifetime split. A consumer
+    /// replaces the write total and its split together, so an unpicked zero
+    /// total without a split must not follow it.
+    cache_write_split_reported: bool,
     /// Buffer of opaque events captured while an `OpenBlockKind::Unknown`
     /// block was open. Drained into `ChatChunk.opaque_events` on the
     /// next emitted canonical chunk; flushed onto a synthetic empty
@@ -217,6 +261,10 @@ pub struct SseState {
     /// The open thinking block's `thinking_delta` members, folded until the
     /// block's stop carries them.
     pub(super) thinking_delta_members: ThinkingDeltaMembers,
+    /// The reply's web searches and citations, for a client that gets them in
+    /// a form of its own; `None` for any other client.
+    searches: Option<crate::hosted_search::ClaudeSearches>,
+    tolerated: crate::reply_read::ToleratedDefects,
 }
 
 /// Input-side usage captured once from `message_start`, carried forward
@@ -286,6 +334,91 @@ impl SseState {
         self
     }
 
+    /// Send each web search and citation in the client's form, made by
+    /// `searches`; `None` for a client that has none.
+    #[must_use]
+    pub(super) fn with_searches(
+        mut self,
+        searches: Option<crate::hosted_search::ClaudeSearches>,
+    ) -> Self {
+        self.searches = searches;
+        self
+    }
+
+    /// The searches of a client that gets thinking that starts now, after a
+    /// search, as text alone.
+    fn unsigned_after_search(&mut self) -> Option<&mut crate::hosted_search::ClaudeSearches> {
+        self.searches.as_mut().filter(|s| s.unsigns_thinking())
+    }
+
+    /// Keep `detail` for the thinking cache, which puts it back into the
+    /// client's next request, unless it stands after a search that request
+    /// will not hold.
+    fn keep_for_cache(&mut self, detail: &ReasoningDetail) {
+        let searches = self.searches.as_ref();
+        if !searches.is_some_and(crate::hosted_search::ClaudeSearches::has_searched) {
+            self.completed_thinking.push(detail.clone());
+        }
+    }
+
+    /// Whether the client was not sent thinking of this reply.
+    pub(super) fn lost_thinking(&self) -> bool {
+        self.searches
+            .as_ref()
+            .is_some_and(crate::hosted_search::ClaudeSearches::lost_thinking)
+    }
+
+    /// Whether the searches and citations are put in the Chat form.
+    fn converts_for_chat(&self) -> bool {
+        self.searches
+            .as_ref()
+            .is_some_and(crate::hosted_search::ClaudeSearches::is_for_chat)
+    }
+
+    /// The types of what a reply that searched held and the client was not
+    /// sent, known once the reply is over; empty otherwise.
+    pub(super) fn take_unsent_blocks(&mut self) -> Vec<String> {
+        self.searches
+            .as_mut()
+            .map(crate::hosted_search::ClaudeSearches::take_unsent)
+            .unwrap_or_default()
+    }
+
+    /// Whether the reply held a citation the client was not sent.
+    pub(super) fn lost_citation(&self) -> bool {
+        self.searches
+            .as_ref()
+            .is_some_and(crate::hosted_search::ClaudeSearches::lost_citation)
+    }
+
+    /// Close the open search or text block, for a client that gets searches and
+    /// citations in its own form, and carry what it became. A block is over
+    /// at its stop, and without one when the next starts or the reply ends.
+    fn finish_converted_block(&mut self) {
+        let Some(searches) = &mut self.searches else {
+            return;
+        };
+        let finished = match self.open_block {
+            Some(OpenBlockKind::Text { upstream_index }) => {
+                let cited = searches.close_text();
+                (!cited.is_empty()).then(|| OpaqueSseEvent::KnownEventExtras {
+                    event_type: "content_block_stop".to_owned(),
+                    upstream_index: Some(upstream_index),
+                    members: serde_json::Map::from_iter([(
+                        super::ANNOTATIONS.to_owned(),
+                        Value::Array(cited),
+                    )]),
+                })
+            }
+            Some(OpenBlockKind::Unknown { .. }) if searches.is_open() => searches
+                .close_block()
+                .map(|item| OpaqueSseEvent::OutputItem { item }),
+            _ => return,
+        };
+        self.open_block = None;
+        self.event_carriage.extend(finished);
+    }
+
     const fn opening_input_source(&self) -> UsageInputSource {
         if self.vendor_opening {
             UsageInputSource::VendorOpening
@@ -312,6 +445,9 @@ impl SseState {
         provider_id: &str,
         event: SseEvent,
     ) -> Result<Option<ChatChunk>> {
+        if let Some((event_type, defect)) = event.defect() {
+            self.tolerated.warn(provider_id, event_type, defect);
+        }
         self.event_carriage.clear();
         let emitted = self.dispatch_event(provider_id, event)?;
         let carried = std::mem::take(&mut self.event_carriage);
@@ -328,6 +464,10 @@ impl SseState {
             }
             if !carried.is_empty() {
                 chunk.upstream_meta = carried_meta(chunk.upstream_meta.take());
+                if self.converts_for_chat() {
+                    let meta = chunk.upstream_meta.take().unwrap_or_default();
+                    chunk.upstream_meta = Some(meta.with_converted_search());
+                }
             }
             chunk.opaque_events.extend(carried);
             chunk
@@ -378,12 +518,20 @@ impl SseState {
                 content_block,
             } => {
                 use super::types::SseContentBlockStart;
+                self.finish_converted_block();
                 match content_block {
-                    SseContentBlockStart::Text { extras, .. } => {
+                    SseContentBlockStart::Text { text, extras } => {
+                        if let Some(searches) = &mut self.searches {
+                            searches.open_text(extras.get("citations"));
+                            searches.push_text(&text);
+                        }
                         self.carry_block_start_members(provider_id, index, "text", extras)?;
                         self.open_block = Some(OpenBlockKind::Text {
                             upstream_index: index,
                         });
+                        if !text.is_empty() {
+                            return Ok(Some(self.make_text_chunk(text)));
+                        }
                     }
                     SseContentBlockStart::Thinking { extras, .. } => {
                         self.carry_block_start_members(provider_id, index, "thinking", extras)?;
@@ -398,7 +546,12 @@ impl SseState {
                             detail_index: di,
                         });
                     }
-                    SseContentBlockStart::ToolUse { id, name, extras } => {
+                    SseContentBlockStart::ToolUse {
+                        id,
+                        name,
+                        input,
+                        extras,
+                    } => {
                         self.carry_block_start_members(provider_id, index, "tool_use", extras)?;
                         let ci = self.next_call_index;
                         self.next_call_index += 1;
@@ -425,6 +578,7 @@ impl SseState {
                             id,
                             name,
                             call_index: ci,
+                            start_input: start_input(&input),
                         });
                         // Emit the call at block open: an upstream may close
                         // a zero-argument tool_use with no input_json_delta
@@ -439,6 +593,10 @@ impl SseState {
                             "redacted_thinking",
                             extras,
                         )?;
+                        if let Some(searches) = self.unsigned_after_search() {
+                            searches.lose_thinking();
+                            return Ok(None);
+                        }
                         // No per-token deltas follow a redacted_thinking
                         // block. Emit it immediately as a synthesized
                         // reasoning_details entry; the open_block stays
@@ -455,7 +613,7 @@ impl SseState {
                         // it. The shared helper above is the structural
                         // enforcement that the streaming detail shape matches
                         // the non-streaming `extract_tool_thinking` output.
-                        self.completed_thinking.push(detail.clone());
+                        self.keep_for_cache(&detail);
                         return Ok(Some(ChatChunk {
                             id: self.id.clone(),
                             model: self.model.clone(),
@@ -473,11 +631,21 @@ impl SseState {
                             upstream_meta: None,
                         }));
                     }
-                    SseContentBlockStart::Other(value) => {
+                    SseContentBlockStart::Other(value)
+                    | SseContentBlockStart::Malformed { raw: value, .. } => {
                         // Open an Unknown block and seed opaque capture
                         // with the start payload. The matching Anthropic
                         // ingress reconstructs the block from
                         // `chunk.opaque_events`.
+                        if let Some(searches) = &mut self.searches
+                            && searches.open_block(&value)
+                        {
+                            self.open_block = Some(OpenBlockKind::Unknown {
+                                upstream_index: index,
+                                type_tag: SEARCH_BLOCK_TAG.to_owned(),
+                            });
+                            return Ok(None);
+                        }
                         self.open_unknown_block(index, &value, provider_id);
                     }
                 }
@@ -488,13 +656,26 @@ impl SseState {
                 if !self.index_matches(index, "delta", provider_id) {
                     return Ok(None);
                 }
-                if matches!(self.open_block, Some(OpenBlockKind::Unknown { .. })) {
+                use super::types::SseDelta;
+                let is_unmodeled = matches!(self.open_block, Some(OpenBlockKind::Unknown { .. }));
+                let searches = self.searches.as_mut().filter(|s| s.is_open());
+                if let Some(searches) = searches.filter(|_| is_unmodeled) {
+                    if let SseDelta::InputJsonDelta { partial_json } = &delta {
+                        searches.push_input(partial_json);
+                    }
+                    return Ok(None);
+                }
+                if is_unmodeled {
                     self.capture_unknown_delta(&delta, provider_id);
                     return Ok(None);
                 }
-                use super::types::SseDelta;
                 match delta {
-                    SseDelta::TextDelta { text } => Ok(Some(self.make_text_chunk(text))),
+                    SseDelta::TextDelta { text } => {
+                        if let Some(searches) = &mut self.searches {
+                            searches.push_text(&text);
+                        }
+                        Ok(Some(self.make_text_chunk(text)))
+                    }
                     SseDelta::ThinkingDelta { thinking, members } => {
                         // Strategy A: accumulate text on the open block;
                         // emit a chunk carrying the live `reasoning`
@@ -521,9 +702,27 @@ impl SseState {
                         Ok(None)
                     }
                     SseDelta::InputJsonDelta { partial_json } => {
+                        if !partial_json.is_empty()
+                            && let Some(OpenBlockKind::ToolUse { start_input, .. }) =
+                                &mut self.open_block
+                        {
+                            *start_input = None;
+                        }
                         Ok(Some(self.make_tool_delta_chunk(partial_json)))
                     }
-                    SseDelta::Other(delta) => self.carry_unknown_delta(provider_id, index, delta),
+                    SseDelta::Other(delta) | SseDelta::Malformed { raw: delta, .. } => {
+                        if let Some(searches) = &mut self.searches
+                            && let Some(citation) = delta.get("citation")
+                        {
+                            if matches!(self.open_block, Some(OpenBlockKind::Text { .. })) {
+                                searches.cite(citation);
+                            } else {
+                                searches.lose_citation();
+                            }
+                            return Ok(None);
+                        }
+                        self.carry_unknown_delta(provider_id, index, delta)
+                    }
                 }
             }
 
@@ -536,6 +735,16 @@ impl SseState {
                 }
                 if !matches!(self.open_block, Some(OpenBlockKind::Unknown { .. })) {
                     self.carry_block_stop(provider_id, index)?;
+                }
+                self.finish_converted_block();
+                let held_input = match &mut self.open_block {
+                    Some(OpenBlockKind::ToolUse { start_input, .. }) => start_input.take(),
+                    _ => None,
+                };
+                if let Some(input) = held_input {
+                    let chunk = self.make_tool_delta_chunk(input);
+                    self.open_block = None;
+                    return Ok(Some(chunk));
                 }
                 // Strategy A terminal: emit ONE aggregated structured
                 // detail per thinking block carrying both text and
@@ -555,6 +764,11 @@ impl SseState {
                         // Anthropic would 400 on.
                         if accumulated.is_empty() && signature.is_none() {
                             None
+                        } else if let Some(searches) = self.unsigned_after_search() {
+                            if accumulated.is_empty() {
+                                searches.lose_thinking();
+                            }
+                            None
                         } else {
                             // Build the aggregated detail via the shared
                             // helper so the streaming terminal shape stays
@@ -568,7 +782,7 @@ impl SseState {
                                 accumulated,
                                 signature.unwrap_or_default(),
                             );
-                            self.completed_thinking.push(detail.clone());
+                            self.keep_for_cache(&detail);
                             Some(ChatChunk {
                                 id: self.id.clone(),
                                 model: self.model.clone(),
@@ -608,6 +822,10 @@ impl SseState {
             } => {
                 let members = message_delta_members(extras, std::mem::take(&mut delta.members));
                 self.carry_event_members(provider_id, "message_delta", None, members, &[])?;
+                // A Chat client takes the finish for the end of the message.
+                if self.converts_for_chat() {
+                    self.finish_converted_block();
+                }
                 let finish_reason = map_stop_reason(delta.stop_reason.as_deref());
                 // Lift the matched stop sequence so the Anthropic ingress
                 // can render `stop_reason:"stop_sequence"` +
@@ -659,14 +877,21 @@ impl SseState {
                             pick_placeholder(delta, cap_v)
                         }
                     };
-                    let cache_creation_input_tokens = pick_input(
-                        usage.as_ref().and_then(|u| u.cache_creation_input_tokens),
-                        cap.and_then(|c| c.cache_creation_input_tokens),
+                    let delta_cache_write =
+                        usage.as_ref().and_then(|u| u.cache_creation_input_tokens);
+                    let cap_cache_write = cap.and_then(|c| c.cache_creation_input_tokens);
+                    let cache_creation_input_tokens =
+                        pick_input(delta_cache_write, cap_cache_write);
+                    let delta_cache_read = usage.as_ref().and_then(|u| u.cache_read_input_tokens);
+                    let cap_cache_read = cap.and_then(|c| c.cache_read_input_tokens);
+                    let cache_read_input_tokens = pick_input(delta_cache_read, cap_cache_read);
+                    let reported_cache_read = reported_count(
+                        cache_read_input_tokens,
+                        delta_cache_read.or(cap_cache_read),
+                        self.positive_cache_read_reported,
                     );
-                    let cache_read_input_tokens = pick_input(
-                        usage.as_ref().and_then(|u| u.cache_read_input_tokens),
-                        cap.and_then(|c| c.cache_read_input_tokens),
-                    );
+                    self.positive_cache_read_reported |=
+                        cache_read_input_tokens.is_some_and(|n| n > 0);
                     // prompt_tokens = raw input + cache fields. Anthropic
                     // spec: input_tokens carries the raw input only; cache
                     // fields are separate. Sum them at the OpenAI seam.
@@ -680,14 +905,8 @@ impl SseState {
                     );
                     let copied_from_opening = [
                         (usage.as_ref().and_then(|u| u.input_tokens), raw_input),
-                        (
-                            usage.as_ref().and_then(|u| u.cache_creation_input_tokens),
-                            cache_creation_input_tokens,
-                        ),
-                        (
-                            usage.as_ref().and_then(|u| u.cache_read_input_tokens),
-                            cache_read_input_tokens,
-                        ),
+                        (delta_cache_write, cache_creation_input_tokens),
+                        (delta_cache_read, cache_read_input_tokens),
                     ]
                     .iter()
                     .any(|(reported, picked)| {
@@ -729,10 +948,7 @@ impl SseState {
                     let cap_cc = cap
                         .and_then(|c| c.cache_creation.as_ref())
                         .filter(|c| !c.is_empty());
-                    let delta_states_cache_writes = reports_input
-                        && usage
-                            .as_ref()
-                            .is_some_and(|u| u.cache_creation_input_tokens.is_some());
+                    let delta_states_cache_writes = reports_input && delta_cache_write.is_some();
                     let cache_creation = if delta_states_cache_writes {
                         delta_cc
                             .or_else(|| {
@@ -758,6 +974,16 @@ impl SseState {
                             }))
                         })
                     };
+                    self.positive_cache_write_reported |= cache_creation_input_tokens
+                        .is_some_and(|n| n > 0)
+                        || cache_creation.as_ref().is_some_and(|c| c.total() > 0);
+                    let reported_cache_write = reported_count(
+                        cache_creation_input_tokens,
+                        delta_cache_write.or(cap_cache_write),
+                        self.positive_cache_write_reported
+                            || (self.cache_write_split_reported && cache_creation.is_none()),
+                    );
+                    self.cache_write_split_reported |= cache_creation.is_some();
                     // Explicit only when the delta states the uncached input
                     // itself and nothing positive came from the opener; an
                     // absent cache field reads as zero on this wire.
@@ -775,8 +1001,8 @@ impl SseState {
                         prompt_tokens,
                         completion_tokens,
                         total_tokens,
-                        cache_creation_input_tokens,
-                        cache_read_input_tokens,
+                        cache_creation_input_tokens: reported_cache_write,
+                        cache_read_input_tokens: reported_cache_read,
                         cache_creation,
                         // Server-tool counts arrive on message_delta only
                         // (not message_start), so there is nothing
@@ -825,6 +1051,12 @@ impl SseState {
                 // stream() caller after the SSE pipeline finishes so the
                 // post-stream cache-write tail can consume it.
                 self.completed_thinking.clear();
+                self.finish_converted_block();
+                // Only the end shows that a search got no result.
+                let unanswered = self.searches.as_mut().map(|s| s.unanswered());
+                let items = unanswered.into_iter().flatten();
+                self.event_carriage
+                    .extend(items.map(|item| OpaqueSseEvent::OutputItem { item }));
                 // Safety-net flush: if `pending_opaque` was never drained
                 // (no canonical chunk emitted between the unknown block
                 // closing and end-of-stream), emit a synthetic empty
@@ -862,15 +1094,14 @@ impl SseState {
                     None,
                     Some(err_type.to_string()),
                     None,
-                ))
+                )
+                .with_own_words(crate::anthropic_error::leading_type_bytes(err_type)))
             }
             // An event of a type this parser does not model rides whole
-            // on its own chunk for a client of this dialect. A modeled type
-            // that failed its typed parse is malformed, not new, and is
-            // sink-drained like any event no client could take.
+            // on its own chunk for a client of this dialect.
             SseEvent::Other(v) => {
                 let event_type = v.get("type").and_then(|t| t.as_str()).unwrap_or("?");
-                if self.carries_unmodeled && !is_known_event_type(event_type) {
+                if self.carries_unmodeled {
                     let event_type = event_type.to_owned();
                     self.carry_unknown_event(provider_id, event_type, v)?;
                     return Ok(None);
@@ -882,6 +1113,9 @@ impl SseState {
                 );
                 Ok(None)
             }
+            // A modeled type that does not read is malformed, not new: no
+            // client could take it.
+            SseEvent::Malformed { .. } => Ok(None),
         }
     }
 
@@ -1069,6 +1303,11 @@ mod sse_event_tests;
 #[cfg(test)]
 #[path = "sse_usage_tests.rs"]
 mod sse_usage_tests;
+
+// Absent, zero and positive cache-write counts on the closing usage.
+#[cfg(test)]
+#[path = "sse_cache_write_presence_tests.rs"]
+mod sse_cache_write_presence_tests;
 
 // Context-management SSE accumulator tests. Drives SseState
 // through thinking + tool_use sequences and asserts pending_cache_writes

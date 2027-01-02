@@ -10,7 +10,8 @@
 //!     another entry's value applies),
 //!   - model facts (context window, output fill and each price field, tagged
 //!     with a fixed source token and, for a table price, the table date),
-//!   - retry class policy (baked class default vs a `[retry.classes]` count),
+//!   - retry class policy (baked class default vs a `[retry.classes]` count,
+//!     which for `timeout` includes an inherited `network-error` count),
 //!   - resolved tuning (breaker, RPM and timeout cells, each tagged with the
 //!     model, provider, pool, global or default tier that supplied it), and
 //!   - capability cells (the config-derived override layer, tagged with the
@@ -152,14 +153,18 @@ fn price_cell(
 fn render_class_cells(cells: &[ClassPolicyCell]) {
     println!("\nretry class policy (baked defaults + [retry.classes] counts):");
     for cell in cells {
-        println!(
-            "  {class:<19} retry={retry:<3} fallback={fallback:<5} source={source}",
-            class = class_name(cell.class),
-            retry = cell.retry_cap,
-            fallback = cell.fallback,
-            source = class_source_tag(cell.source),
-        );
+        println!("{}", class_line(cell));
     }
+}
+
+fn class_line(cell: &ClassPolicyCell) -> String {
+    format!(
+        "  {class:<19} retry={retry:<3} fallback={fallback:<5} source={source}",
+        class = class_name(cell.class),
+        retry = cell.retry_cap,
+        fallback = cell.fallback,
+        source = class_source_tag(cell.source),
+    )
 }
 
 /// Render one line per resolved-tuning row: each provider entry, then each
@@ -334,6 +339,47 @@ const fn class_name(class: routectl_router::class_policy::ConfigFailureClass) ->
 mod tests {
     use super::*;
     use routectl_router::{Config, PricingConfig};
+
+    #[test]
+    fn the_timeout_line_reports_an_inherited_network_error_cap_as_config() {
+        let rows: [(&str, &str, &str); 3] = [
+            (
+                "no count",
+                "",
+                "retry=3   fallback=true  source=baked-default",
+            ),
+            (
+                "inherited count",
+                "network-error = 0\n",
+                "retry=0   fallback=true  source=config",
+            ),
+            (
+                "inherited default value",
+                "network-error = 3\n",
+                "retry=3   fallback=true  source=config",
+            ),
+        ];
+        for (name, classes, expected) in rows {
+            let config: Config = toml::from_str(&format!(
+                "[retry]\nmax_attempts = 3\n[retry.classes]\n{classes}"
+            ))
+            .expect("valid config");
+
+            let view = derive_effective_view(&config, None, None);
+
+            let line = view
+                .classes
+                .iter()
+                .map(class_line)
+                .find(|l| l.trim_start().starts_with("timeout "))
+                .expect("a timeout line");
+            assert_eq!(
+                line.split_once("timeout").map(|(_, r)| r.trim()),
+                Some(expected),
+                "{name}"
+            );
+        }
+    }
 
     #[test]
     fn the_settings_block_describes_the_buffer_the_config_was_loaded_from() {

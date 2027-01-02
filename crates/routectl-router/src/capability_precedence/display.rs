@@ -9,13 +9,16 @@
 use routectl_core::capability::{EvidenceSource, FailurePhase, Verdict};
 
 use super::{
-    CellContext, Layer, LearnedInput, PRECEDENCE, Resolution, SeedCell, no_opinion, opinion,
+    CellContext, Layer, LearnedInput, PRECEDENCE, Resolution, SeedCell, is_advisory, no_opinion,
+    opinion,
 };
 use crate::capability_display::{
+    EVIDENCE_ADVISORY, EVIDENCE_AUTHORITATIVE, EVIDENCE_PENDING, EVIDENCE_VERIFIED,
     FORCED_SUPPORTED, FORCED_UNSUPPORTED, SOURCE_LIVE, SOURCE_OVERRIDE, SOURCE_PIN, SOURCE_PROBE,
     SOURCE_REPRESENTABILITY, SOURCE_SEED, VERDICT_UNREPRESENTABLE,
 };
 use crate::override_registry::OverrideVerdict;
+use crate::router::RefusalAnswer;
 
 /// Every tier's inputs for one cell, for the display mode
 /// ([`resolve_display`]).
@@ -29,6 +32,11 @@ pub struct DisplayInputs {
     /// The learned registry's snapshot view of the cell
     /// ([`LearnedInput::from_entry`]).
     pub learned: Option<LearnedInput>,
+    /// What the cell's learned refusal normally does, or that it is due
+    /// ([`LearnedRefusalAnswers::get`](crate::LearnedRefusalAnswers::get)). It
+    /// decides the action for a request field only; for every other capability
+    /// it confirms the resolved one.
+    pub refusal_answer: Option<RefusalAnswer>,
     /// The shipped beta seed's state on the cell.
     pub seed: Option<SeedCell>,
     /// The cell's context ([`CellContext::new`] or [`CellContext::for_lane`]).
@@ -43,6 +51,7 @@ pub(super) struct Shown {
     pub(super) verdict: &'static str,
     pub(super) supported: bool,
     pub(super) source: &'static str,
+    pub(super) evidence: Option<&'static str>,
 }
 
 /// Resolve a cell from snapshot reads and name the next tier below the
@@ -136,6 +145,19 @@ impl Resolution {
             None => None,
         }
     }
+
+    /// The evidence strength of [`Self::display_layer`]'s signal when it is
+    /// learned: `pending` for an uncorroborated negative, `advisory` for an
+    /// advisory one, `authoritative` for a negative with routing authority
+    /// (acting or lapsed) and `verified` for a positive. Reported whether or
+    /// not the signal acts, the kill switch included. `None` when another
+    /// tier's signal is shown or there is none.
+    pub const fn display_evidence(&self) -> Option<&'static str> {
+        match self.shown {
+            Some(shown) => shown.evidence,
+            None => None,
+        }
+    }
 }
 
 /// The signal `layer` holds on the cell, whether or not it acts: a resident
@@ -191,14 +213,22 @@ const fn shown_learned(learned: LearnedInput) -> Shown {
         EvidenceSource::Live => SOURCE_LIVE,
         EvidenceSource::Probe => SOURCE_PROBE,
     };
+    let (verdict, supported) = match learned {
+        LearnedInput::Verified { .. } => (Verdict::VerifiedWorking.as_str(), true),
+        _ => (BROKEN, false),
+    };
+    Shown {
+        evidence: Some(learned_evidence(learned)),
+        ..shown(Layer::Learned, verdict, supported, source)
+    }
+}
+
+const fn learned_evidence(learned: LearnedInput) -> &'static str {
     match learned {
-        LearnedInput::Verified { .. } => shown(
-            Layer::Learned,
-            Verdict::VerifiedWorking.as_str(),
-            true,
-            source,
-        ),
-        _ => shown(Layer::Learned, BROKEN, false, source),
+        LearnedInput::Uncorroborated { .. } => EVIDENCE_PENDING,
+        LearnedInput::Verified { .. } => EVIDENCE_VERIFIED,
+        _ if is_advisory(learned) => EVIDENCE_ADVISORY,
+        LearnedInput::Acting { .. } | LearnedInput::Lapsed { .. } => EVIDENCE_AUTHORITATIVE,
     }
 }
 
@@ -216,5 +246,6 @@ const fn shown(
         verdict,
         supported,
         source,
+        evidence: None,
     }
 }

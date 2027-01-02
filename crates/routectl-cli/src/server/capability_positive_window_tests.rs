@@ -8,19 +8,20 @@
 //! otherwise steady verified traffic on one key pushes an older negative out
 //! of the window and a restart silently forgets it.
 
-use crate::server::test_support::drain_usage_writer_strict;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::server::test_support::drain_usage_writer_strict;
 use futures::stream::BoxStream;
 use routectl_core::capability::{FailurePhase, STRUCTURED_OUTPUT, SignalTier, Verdict, WEB_SEARCH};
 use routectl_core::{
     ChatChunk, ChatRequest, ChatResponse, Choice, Error, Provider, Result, test_utils,
 };
 use routectl_router::{Config, ResolvedModel, Router, RouterOptions};
+use routectl_usage::test_support::start_writer;
 use routectl_usage::{
-    CHANNEL_CAPACITY, CapabilityEvent, UsageHandle, UsageWriter, open, read_capability_events_after,
+    CHANNEL_CAPACITY, CapabilityEvent, UsageHandle, open, read_capability_events_after,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -194,7 +195,7 @@ async fn one_day_of_verified_traffic(router: &Router, handle: &UsageHandle) {
 
 /// Run the blocking startup warm off the runtime thread against `ledger`.
 async fn warm(ledger: &Path, router: &Router, scratch: &Path) {
-    let (handle, writer) = UsageWriter::start(scratch.to_path_buf(), CHANNEL_CAPACITY, 0);
+    let (handle, writer) = start_writer(scratch.to_path_buf(), CHANNEL_CAPACITY, 0);
     std::thread::scope(|scope| {
         scope
             .spawn(|| warm_capability_registry_from_ledger(ledger, router, &handle))
@@ -220,7 +221,7 @@ async fn a_month_of_positive_traffic_writes_one_row_and_keeps_older_negatives() 
     let live = router();
     let (cat, overlay) = revision_of(&live);
     let ledger = tmp.path().join("usage.db");
-    let (handle, writer) = UsageWriter::start(ledger.clone(), CHANNEL_CAPACITY, 0);
+    let (handle, writer) = start_writer(ledger.clone(), CHANNEL_CAPACITY, 0);
     let ts = now_ms();
     handle.try_send_capability_event_in_generation(CapabilityEvent::tombstone(ts, cat, overlay), 1);
     handle.try_send_capability_event_in_generation(broken(ts, WEB_SEARCH, cat, overlay), 1);

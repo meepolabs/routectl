@@ -431,22 +431,291 @@ fn stream_interleaved_tool_call_chunks_flush_in_valid_order_at_finish() {
     );
 }
 
-#[test]
-fn usage_only_chunk_emits_null_stop_reason() {
-    use routectl_core::UsageDelta;
-    let mut s = fresh_state();
-    let _ = render_chunk_internal(text_chunk("hello", None), &mut s).unwrap();
-    let usage_only = ChatChunk {
-        id: "msg_01".into(),
-        model: "claude-opus-4-7".into(),
-        choices: vec![],
-        usage: Some(UsageDelta::default()),
-        opaque_events: Vec::new(),
-        upstream_meta: None,
+/// How a stream ends after its last chunk.
+#[derive(Clone, Copy, Debug)]
+enum End {
+    Clean,
+    Error,
+}
+
+fn usage_of(prompt: Option<u32>, completion: Option<u32>) -> routectl_core::UsageDelta {
+    routectl_core::UsageDelta {
+        prompt_tokens: prompt,
+        completion_tokens: completion,
+        ..Default::default()
+    }
+}
+
+/// `chunk` with `usage` on it, marked as the Chat parser marks it.
+fn reporting(mut chunk: ChatChunk, usage: routectl_core::UsageDelta) -> ChatChunk {
+    chunk.upstream_meta = usage.prompt_tokens.map(|_| {
+        routectl_core::UpstreamMeta::from_usage_input_source(
+            routectl_core::UsageInputSource::ExplicitFinal,
+        )
+    });
+    chunk.usage = Some(usage);
+    chunk
+}
+
+/// A chunk with usage and no choice.
+fn usage_alone(usage: routectl_core::UsageDelta) -> ChatChunk {
+    let mut chunk = reporting(text_chunk("", None), usage);
+    chunk.choices.clear();
+    chunk
+}
+
+/// Every event of a stream of `chunks`, and the events of each chunk alone.
+fn events_of(chunks: Vec<ChatChunk>, end: End) -> (Vec<Value>, Vec<Vec<Value>>) {
+    let parse = |events: Vec<SseEvent>| -> Vec<Value> {
+        events
+            .iter()
+            .map(|event| {
+                let data: Value = serde_json::from_str(&event.data).expect("event data");
+                assert_eq!(event.event.as_deref(), data["type"].as_str());
+                data
+            })
+            .collect()
     };
-    let events = render_chunk_internal(usage_only, &mut s).unwrap();
-    let payload: Value = serde_json::from_str(&events[0].data).unwrap();
-    assert!(payload["delta"]["stop_reason"].is_null());
+    let mut state = fresh_state();
+    let by_chunk: Vec<Vec<Value>> = chunks
+        .into_iter()
+        .map(|chunk| parse(render_chunk_internal(chunk, &mut state).expect("render")))
+        .collect();
+    let ending = parse(match end {
+        End::Clean => ingress().render_eos(&mut state),
+        End::Error => {
+            let class = StreamErrorClass::from_error(&Error::Streaming("cut".into()));
+            render_error_eos_internal(&mut state, &"cut", &class)
+        }
+    });
+    let all = by_chunk.iter().flatten().cloned().chain(ending).collect();
+    (all, by_chunk)
+}
+
+fn closing_delta(stop_reason: Value, usage: Value) -> Value {
+    json!({"type": "message_delta", "usage": usage,
+           "delta": {"stop_reason": stop_reason, "stop_sequence": null}})
+}
+
+/// The events that show the text "hello" and leave its block open.
+fn hello_events() -> Vec<Value> {
+    vec![
+        json!({"type": "message_start", "message": {"id": "msg_01", "type": "message",
+               "role": "assistant", "content": [], "model": "claude-opus-4-7",
+               "stop_reason": null, "stop_sequence": null,
+               "usage": {"input_tokens": 0, "output_tokens": 0}}}),
+        json!({"type": "content_block_start", "index": 0,
+               "content_block": {"type": "text", "text": ""}}),
+        json!({"type": "content_block_delta", "index": 0,
+               "delta": {"type": "text_delta", "text": "hello"}}),
+    ]
+}
+
+/// Usage that arrives before the finish reason is sent once, on the
+/// `message_delta` with the stop reason. Later usage replaces the members it
+/// states and keeps the others.
+#[test]
+fn usage_before_the_finish_reason_goes_out_with_the_stop_reason() {
+    let hello = || text_chunk("hello", None);
+    let finish = || text_chunk("", Some("stop"));
+    let cached = |read, written| routectl_core::UsageDelta {
+        cache_read_input_tokens: read,
+        cache_creation_input_tokens: written,
+        ..usage_of(Some(20), Some(1))
+    };
+    let split = routectl_core::schema::CacheCreation::from_lifetimes([(300, 3)]);
+    // (row, chunks, usage on the closing event)
+    let rows = [
+        (
+            "alone, then the finish",
+            vec![hello(), usage_alone(usage_of(Some(7), Some(2))), finish()],
+            json!({"input_tokens": 7, "output_tokens": 2}),
+        ),
+        (
+            "beside an empty delta",
+            vec![
+                hello(),
+                reporting(text_chunk("", None), usage_of(Some(7), Some(2))),
+                finish(),
+            ],
+            json!({"input_tokens": 7, "output_tokens": 2}),
+        ),
+        (
+            "beside the text",
+            vec![reporting(hello(), usage_of(Some(7), Some(2))), finish()],
+            json!({"input_tokens": 7, "output_tokens": 2}),
+        ),
+        (
+            "several times, each whole",
+            vec![
+                hello(),
+                usage_alone(usage_of(Some(7), Some(1))),
+                usage_alone(usage_of(Some(7), Some(2))),
+                finish(),
+            ],
+            json!({"input_tokens": 7, "output_tokens": 2}),
+        ),
+        (
+            "in parts, before and with the finish",
+            vec![
+                hello(),
+                usage_alone(usage_of(Some(7), None)),
+                reporting(finish(), usage_of(None, Some(2))),
+            ],
+            json!({"input_tokens": 7, "output_tokens": 2}),
+        ),
+        (
+            "before and after the finish",
+            vec![
+                hello(),
+                usage_alone(usage_of(Some(7), Some(1))),
+                finish(),
+                usage_alone(usage_of(Some(8), Some(2))),
+            ],
+            json!({"input_tokens": 8, "output_tokens": 2}),
+        ),
+        (
+            "cache counts stated once",
+            vec![
+                hello(),
+                usage_alone(cached(Some(5), Some(3))),
+                usage_alone(usage_of(None, Some(2))),
+                finish(),
+            ],
+            json!({"input_tokens": 12, "output_tokens": 2,
+                   "cache_read_input_tokens": 5, "cache_creation_input_tokens": 3}),
+        ),
+        (
+            "a later cache write total without its split",
+            vec![
+                hello(),
+                usage_alone(routectl_core::UsageDelta {
+                    cache_creation: Some(split),
+                    ..cached(Some(5), Some(3))
+                }),
+                usage_alone(cached(None, Some(4))),
+                finish(),
+            ],
+            json!({"input_tokens": 11, "output_tokens": 1,
+                   "cache_read_input_tokens": 5, "cache_creation_input_tokens": 4}),
+        ),
+    ];
+    for (row, chunks, usage) in rows {
+        // Act
+        let (events, _) = events_of(chunks, End::Clean);
+
+        // Assert
+        let mut expected = hello_events();
+        expected.extend([
+            json!({"type": "content_block_stop", "index": 0}),
+            closing_delta(json!("end_turn"), usage),
+            json!({"type": "message_stop"}),
+        ]);
+        assert_eq!(events, expected, "{row}");
+    }
+}
+
+/// Usage of a reply that ends with no finish reason goes out on a
+/// `message_delta` with a null stop reason, ahead of the ending.
+#[test]
+fn usage_of_a_reply_without_a_finish_reason_goes_out_before_the_ending() {
+    let usage = || usage_of(Some(7), Some(2));
+    let rows = [
+        (
+            "alone",
+            vec![text_chunk("hello", None), usage_alone(usage())],
+        ),
+        (
+            "beside the text",
+            vec![reporting(text_chunk("hello", None), usage())],
+        ),
+    ];
+    for (row, chunks) in rows {
+        for end in [End::Clean, End::Error] {
+            // Act
+            let (events, _) = events_of(chunks.clone(), end);
+
+            // Assert
+            let reported =
+                closing_delta(Value::Null, json!({"input_tokens": 7, "output_tokens": 2}));
+            let mut expected = hello_events();
+            expected.extend(match end {
+                End::Clean => vec![
+                    json!({"type": "content_block_stop", "index": 0}),
+                    reported,
+                    json!({"type": "message_stop"}),
+                ],
+                End::Error => vec![
+                    reported,
+                    json!({"type": "error", "error": {"type": "api_error", "message": "cut"}}),
+                ],
+            });
+            assert_eq!(events, expected, "{row}, {end:?}");
+        }
+    }
+}
+
+/// An upstream whose own format puts usage on its closing event keeps the
+/// events it had: usage it reports earlier is not added to them.
+#[test]
+fn interim_usage_of_a_closing_event_upstream_is_not_added() {
+    // Arrange
+    let of_the_vendor = |usage: routectl_core::UsageDelta| {
+        let has_input = usage.prompt_tokens.is_some();
+        let mut chunk = reporting(text_chunk("", None), usage);
+        chunk.upstream_meta = has_input.then(|| {
+            routectl_core::UpstreamMeta::from_usage_input_source(
+                routectl_core::UsageInputSource::ExplicitFinal,
+            )
+            .with_usage_from_vendor_endpoint(false)
+        });
+        chunk
+    };
+    for input in [Some(7), None] {
+        let interim = routectl_core::UsageDelta {
+            server_tool_use: Some(json!({"web_search_requests": 1})),
+            ..usage_of(input, Some(1))
+        };
+        let mut closing = of_the_vendor(usage_of(Some(7), Some(2)));
+        closing.choices[0].finish_reason = Some("stop".into());
+
+        // Act
+        let (events, _) = events_of(
+            vec![text_chunk("hello", None), of_the_vendor(interim), closing],
+            End::Clean,
+        );
+
+        // Assert
+        let deltas: Vec<&Value> = events
+            .iter()
+            .filter(|event| event["type"] == "message_delta")
+            .collect();
+        assert_eq!(
+            deltas,
+            [&closing_delta(
+                json!("end_turn"),
+                json!({"input_tokens": 7, "output_tokens": 2})
+            )],
+            "interim input {input:?}"
+        );
+    }
+}
+
+#[test]
+fn usage_only_chunk_waits_for_the_stop_reason() {
+    // Act
+    let (events, by_chunk) = events_of(
+        vec![
+            text_chunk("hello", None),
+            usage_alone(routectl_core::UsageDelta::default()),
+        ],
+        End::Clean,
+    );
+
+    // Assert
+    assert_eq!(by_chunk[1], Vec::<Value>::new());
+    let reported = events.iter().find(|event| event["type"] == "message_delta");
+    assert!(reported.expect("usage")["delta"]["stop_reason"].is_null());
 }
 
 #[test]
@@ -494,7 +763,7 @@ fn stream_content_filter_finish_emits_refusal_stop_reason() {
 fn message_delta_renders_raw_input_tokens_per_anthropic_spec() {
     use routectl_core::{UsageDelta, schema::CacheCreation};
     let mut s = fresh_state();
-    let _ = render_chunk_internal(text_chunk("hi", None), &mut s).unwrap();
+    let _ = render_chunk_internal(text_chunk("hi", Some("stop")), &mut s).unwrap();
     let closing = ChatChunk {
         id: "msg_01".into(),
         model: "claude-opus-4-7".into(),
@@ -1480,7 +1749,7 @@ fn render_error_eos_filters_control_chars_via_sanitize_for_log() {
 fn message_delta_missing_prompt_tokens_still_emits_input_tokens_zero() {
     use routectl_core::UsageDelta;
     let mut s = fresh_state();
-    let _ = render_chunk_internal(text_chunk("hi", None), &mut s).unwrap();
+    let _ = render_chunk_internal(text_chunk("hi", Some("stop")), &mut s).unwrap();
     // UsageDelta with completion_tokens but NO prompt_tokens.
     let closing = ChatChunk {
         id: "msg_01".into(),
@@ -1521,7 +1790,7 @@ fn message_delta_missing_prompt_tokens_still_emits_input_tokens_zero() {
 fn message_delta_all_none_usage_emits_input_tokens_not_empty_object() {
     use routectl_core::UsageDelta;
     let mut s = fresh_state();
-    let _ = render_chunk_internal(text_chunk("hi", None), &mut s).unwrap();
+    let _ = render_chunk_internal(text_chunk("hi", Some("stop")), &mut s).unwrap();
     let chunk = ChatChunk {
         id: "msg_01".into(),
         model: "claude-opus-4-7".into(),
@@ -1788,7 +2057,7 @@ fn render_error_eos_after_normal_finish_emits_nothing() {
 fn message_delta_missing_completion_tokens_still_emits_output_tokens_zero() {
     use routectl_core::UsageDelta;
     let mut s = fresh_state();
-    let _ = render_chunk_internal(text_chunk("hi", None), &mut s).unwrap();
+    let _ = render_chunk_internal(text_chunk("hi", Some("stop")), &mut s).unwrap();
     // UsageDelta with prompt_tokens but NO completion_tokens.
     let closing = ChatChunk {
         id: "msg_01".into(),

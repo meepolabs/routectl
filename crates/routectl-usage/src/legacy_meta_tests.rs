@@ -6,6 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::test_support::{WRITER_HANG_LIMIT, drain_writer};
 use crate::{UsageRecord, UsageWriter, earliest_ts_start, open, open_readonly};
 
 /// `(key, value)` rows an older build could have left in `meta`. The second is
@@ -48,7 +49,7 @@ fn planted_values() -> Vec<Option<String>> {
 }
 
 fn wait_persisted(counters: &Arc<crate::UsageCounters>, want: u64) -> bool {
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + WRITER_HANG_LIMIT;
     while counters.persisted() < want {
         if std::time::Instant::now() > deadline {
             return false;
@@ -76,7 +77,8 @@ fn a_legacy_meta_row_does_not_block_open_write_or_read() {
     });
     let persisted = wait_persisted(writer.counters(), 1);
     let counters = Arc::clone(writer.counters());
-    writer.shutdown();
+    drop(handle);
+    drain_writer(writer);
 
     // Assert: the row was written and reads back, and the legacy rows are
     // untouched.

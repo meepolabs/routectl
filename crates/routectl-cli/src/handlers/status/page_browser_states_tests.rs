@@ -71,7 +71,7 @@ fn page_browser_a_failure_on_the_first_round_shows_the_error_card() {
 
     assert_eq!(
         result["card"], "Not answering; retryingtransport failure",
-        "the plain lead, then the faint code line: {result:#}"
+        "the plain lead, then the code line: {result:#}"
     );
     assert_eq!(result["error_cards"], 1, "{result:#}");
     assert_eq!(result["status"], "", "no status line: {result:#}");
@@ -565,12 +565,13 @@ fn page_browser_a_selection_changed_on_another_view_resets_its_query() {
 }
 
 /// A query payload missing a required metric, with a malformed series
-/// bucket, without `earliest_ms`, or with a missing-price entry that names no
-/// model, puts an error card in the section that reads it; the populated
+/// bucket, without `earliest_ms`, with a credential source that carries no
+/// amount, or with a missing-price entry that names no model, puts an error card in the section that reads it; the populated
 /// payload before it rendered figures and no error card.
 ///
 /// Mutation check: make isMetricsShape return true for any object -> red
-/// (every row renders zeros instead of the card).
+/// (every row renders zeros instead of the card); make isSourceMap return true
+/// -> red (the source row).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_a_malformed_query_payload_is_an_error_never_a_zero() {
@@ -579,6 +580,7 @@ fn page_browser_a_malformed_query_payload_is_an_error_never_a_zero() {
         ("states-query-group-missing-a-metric", "traffic"),
         ("states-query-malformed-series-bucket", "now"),
         ("states-query-missing-earliest-ms", "traffic"),
+        ("states-query-source-without-an-amount", "traffic"),
         ("states-query-missing-price-without-model", "traffic"),
     ];
     for (name, hash) in rows {
@@ -599,15 +601,15 @@ fn page_browser_a_malformed_query_payload_is_an_error_never_a_zero() {
 }
 
 /// A QUERY that keeps failing while the aggregate rounds keep landing reports
-/// its own last success: the stale time on the status line does not advance
+/// its own last success: the stale time in its section's head does not advance
 /// with the aggregate.
 ///
-/// Mutation check: read the aggregate's lastSuccess in renderSectionStatus
+/// Mutation check: read the aggregate's lastSuccess in sayStale
 /// -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_a_stale_query_reports_its_own_last_success() {
-    let result = states_scenario("states-query-stale-time", "traffic", 60_000);
+    let result = states_scenario("states-query-stale-time", "traffic", 120_000);
     let first = text(&result["first"], "the first stale line");
 
     assert!(first.starts_with("Stale: last success at "), "{result:#}");
@@ -626,7 +628,7 @@ fn page_browser_a_stale_query_reports_its_own_last_success() {
 
 /// After a good round with Now and Traffic populated, the daemon goes
 /// unreachable for both the aggregate and the QUERY: the Traffic section
-/// keeps its figure node, marked stale with its own status line, the
+/// keeps its figure node, marked stale with the words in its head, the
 /// verdict keeps its last sentence and nothing reads 0; once the daemon answers again
 /// the query is refetched and the stale mark clears.
 ///
@@ -655,7 +657,7 @@ fn page_browser_an_unreachable_daemon_marks_the_query_section_stale() {
     );
     assert_eq!(down["banner"], Value::Null, "{down:#}");
     assert!(
-        text(&down["status"], "the status line").starts_with("Stale: last success at "),
+        text(&down["hint"], "the section's hint").starts_with("Stale: last success at "),
         "{down:#}"
     );
 
@@ -717,39 +719,27 @@ fn page_browser_an_outage_while_a_query_is_held_leaves_it_to_its_answer() {
     );
 }
 
-/// A Traffic QUERY is held, the operator goes to Config and back, and the
-/// ledger answers the round sent on return with `db_busy`. That round
-/// superseded nothing (the held read was abandoned by a switch to a view that
-/// sends no QUERY), so the busy answer is the ledger's own: it is shown and
-/// backed off on the ladder, and no short superseded-busy retry is sent.
+/// A busy answer is waited out the same way whether the page left a read of
+/// its own (Month picked over a held Week read) or not (away to Config and
+/// back): the section stays pending in its loading form past the short
+/// retries, with no card, and fills once the ledger answers.
 ///
-/// Mutation check: record the abort in queryInputChanged's no-body arm at the
-/// revision the return will carry (or drop the revision check in
-/// retrySupersededBusy) -> red (three short retries follow within 1.05 s).
+/// Mutation check: hand a busy answer to applyQueryOutcome once the short
+/// retries are spent -> red (the card shows).
 #[test]
 #[ignore = "drives a system headless Chrome"]
-fn page_browser_a_busy_ledger_after_switching_away_backs_off() {
-    let result = states_scenario("states-busy-after-switch-away", "traffic", 60_000);
+fn page_browser_a_busy_ledger_is_waited_out_whoever_holds_it() {
+    for name in [
+        "states-busy-after-switch-away",
+        "states-busy-after-superseding",
+    ] {
+        let result = states_scenario(name, "traffic", 300_000);
+        let (waiting, answered) = (&result["waiting"], &result["answered"]);
 
-    assert_eq!(
-        result["queries_after"], 0,
-        "a genuine busy answer takes the backoff ladder: {result:#}"
-    );
-    let card = text(&result["card"], "the Traffic unavailable card");
-    assert!(!card.is_empty(), "{result:#}");
-    assert_eq!(result["traffic"]["busy"], Value::Null, "{result:#}");
-}
-
-/// The control for the case above: Month supersedes the held Week QUERY, so a
-/// busy answer to Month is the page's own abandoned read still holding the
-/// ledger, and it is retried on the short schedule.
-#[test]
-#[ignore = "drives a system headless Chrome"]
-fn page_browser_a_busy_ledger_after_superseding_retries_briefly() {
-    let result = states_scenario("states-busy-after-superseding", "traffic", 60_000);
-
-    assert_eq!(
-        result["queries_after"], 3,
-        "the short superseded-busy schedule runs out: {result:#}"
-    );
+        assert_eq!(waiting["error_cards"], 0, "{name}: {result:#}");
+        assert_eq!(waiting["figures"], Value::Null, "{name}: {result:#}");
+        assert_eq!(waiting["busy"], "true", "{name}: {result:#}");
+        assert!(answered["figures"].is_string(), "{name}: {result:#}");
+        assert_eq!(answered["busy"], Value::Null, "{name}: {result:#}");
+    }
 }

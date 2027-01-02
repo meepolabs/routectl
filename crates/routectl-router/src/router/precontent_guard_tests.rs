@@ -50,8 +50,8 @@ impl Provider for FixedStream {
     async fn stream(&self, _: ChatRequest) -> Result<BoxStream<'static, Result<ChatChunk>>> {
         Ok(self.stream.lock().take().expect("stream() called once"))
     }
-    async fn on_auth_failure(&self) -> Result<()> {
-        Ok(())
+    async fn on_auth_failure(&self) -> Result<routectl_core::AuthRecovery> {
+        Ok(routectl_core::AuthRecovery::Renewed)
     }
 }
 
@@ -168,6 +168,7 @@ fn is_bare_empty_reasoning(chunk: &ChatChunk) -> bool {
             ChunkDelta {
                 role: None,
                 content: None,
+                refusal: None,
                 reasoning: Some(r),
                 reasoning_details,
                 tool_calls: None,
@@ -201,7 +202,7 @@ async fn guard_error(chunks: Vec<ChatChunk>) -> String {
     )
     .await
     {
-        Err(Error::Streaming(msg)) => msg,
+        Err(Error::Streaming(msg)) => msg.to_string(),
         Err(other) => panic!("expected a streaming error, got {other:?}"),
         Ok(_) => panic!("expected the guard to fail, but it committed"),
     }
@@ -283,7 +284,7 @@ async fn closed_before_content_error_summarizes_buffered_kinds() {
 
     assert_eq!(
         msg,
-        "p1 stream closed before any content arrived \
+        "p1 stream closed before any content arrived, finish reason: other \
          (buffered: role, empty_reasoning, finish)",
     );
 }

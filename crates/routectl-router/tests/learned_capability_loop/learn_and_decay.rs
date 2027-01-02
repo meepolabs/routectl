@@ -11,7 +11,7 @@ use super::*;
 
 #[tokio::test]
 async fn learn_then_deprioritizes_matching_target() {
-    let a = upstream_server(vec![(400, unsupported_body_for(WEB_SEARCH))]).await;
+    let a = upstream_server(vec![(400, unsupported_body_for(COMPUTER_USE))]).await;
     let b = upstream_server(vec![(200, ok_body())]).await;
     let router = build_router(
         vec![
@@ -29,9 +29,9 @@ async fn learn_then_deprioritizes_matching_target() {
     assert_eq!(d1.meta.served_provider.as_deref(), Some("prov_b"));
     assert_eq!(d1.meta.learned_capabilities.len(), 1);
     let ev = &d1.meta.learned_capabilities[0];
-    assert_eq!(ev.capability_key, WEB_SEARCH);
+    assert_eq!(ev.capability_key, COMPUTER_USE);
     assert_eq!(ev.signal_tier, SignalTier::SelfIdentifying);
-    assert!(ev.request_features.iter().any(|f| f == WEB_SEARCH));
+    assert!(ev.request_features.iter().any(|f| f == COMPUTER_USE));
     assert_eq!(hits(&a).await, 1);
 
     let d2 = complete(&router, "chain").await;
@@ -49,9 +49,9 @@ async fn learn_then_deprioritizes_matching_target() {
 #[tokio::test]
 async fn expiry_admits_single_reprobe_then_success_clears() {
     let a = upstream_server(vec![
-        (400, unsupported_body_for(WEB_SEARCH)), // request 1: learn
-        (200, ok_body()),                        // request 2: admitted re-probe clears
-        (400, unsupported_body_for(WEB_SEARCH)), // request 3: fresh learn (proves the clear)
+        (400, unsupported_body_for(COMPUTER_USE)), // request 1: learn
+        (200, ok_body()),                          // request 2: admitted re-probe clears
+        (400, unsupported_body_for(COMPUTER_USE)), // request 3: fresh learn (proves the clear)
     ])
     .await;
     let router = build_router(
@@ -103,11 +103,11 @@ async fn same_capability_probe_backs_off_on_repeat_rejection() {
     // decay 0 lapses the negative into a re-probe on each request; every
     // re-probe hits the SAME capability rejection again. Each admission settles
     // via the capped-backoff path -- the probe owns its own observation bump,
-    // so it emits NO fresh learn event and keeps the entry acting (never
-    // cleared). A cleared-then-relearned entry would instead emit a fresh learn
-    // event at observations = 1; the sustained ABSENCE of learn events across
-    // repeated re-probes is the proof the entry stayed on the backoff path.
-    let a = upstream_server(vec![(400, unsupported_body_for(WEB_SEARCH))]).await;
+    // so its one event is classed a refused re-probe and the entry keeps acting
+    // (never cleared). A cleared-then-relearned entry would instead emit an
+    // unclassed learn event at observations = 1; the class and the climbing
+    // count are the proof the entry stayed on the backoff path.
+    let a = upstream_server(vec![(400, unsupported_body_for(COMPUTER_USE))]).await;
     let b = upstream_server(vec![(200, ok_body())]).await;
     let router = build_router(
         vec![
@@ -129,17 +129,27 @@ async fn same_capability_probe_backs_off_on_repeat_rejection() {
 
     // Requests 2 and 3: the negative lapses (decay 0) and A is admitted for a
     // single re-probe each time. A re-rejects the same capability, so each
-    // admission settles as a same-capability backoff refresh -- NO fresh learn
-    // event. If the entry had been cleared, this would relearn from scratch and
-    // emit an event. The reached same-capability settle also emits one
+    // admission settles as a same-capability backoff refresh, reported as one
+    // refused re-probe. If the entry had been cleared, this would relearn from
+    // scratch at one observation. The reached same-capability settle also emits one
     // probe-settlement event tagged same_capability (reached_target=true).
     for req in 2..=3 {
         let (d, events) =
             Box::pin(routectl_testkit::with_capture(complete(&router, "chain"))).await;
         assert!(d.result.is_ok(), "re-probe {req} rejected, falls back to B");
-        assert!(
-            d.meta.learned_capabilities.is_empty(),
-            "re-probe {req}: a same-capability settle emits no learn event",
+        let learned: Vec<_> = d
+            .meta
+            .learned_capabilities
+            .iter()
+            .map(|e| (e.evidence_class, u64::from(e.observations)))
+            .collect();
+        assert_eq!(
+            learned,
+            [(
+                Some(routectl_core::capability::RECHECK_REFUSED),
+                u64::try_from(req).expect("fits")
+            )],
+            "re-probe {req}: one refused re-probe on the same entry",
         );
         assert_eq!(hits(&a).await, req, "re-probe {req} dialed A exactly once");
         let ev = events
@@ -153,6 +163,6 @@ async fn same_capability_probe_backs_off_on_repeat_rejection() {
             });
         assert_eq!(ev.field("reached_target"), Some("true"));
         assert_eq!(ev.field("reason"), Some("same_capability"));
-        assert_eq!(ev.field("capability_key"), Some(WEB_SEARCH));
+        assert_eq!(ev.field("capability_key"), Some(COMPUTER_USE));
     }
 }

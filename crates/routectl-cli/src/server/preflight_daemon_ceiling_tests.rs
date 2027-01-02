@@ -35,18 +35,6 @@ mod ceiling {
         ResponseTemplate::new(status).set_body_raw(body, "application/json")
     }
 
-    fn messages_success() -> ResponseTemplate {
-        ResponseTemplate::new(200).set_body_json(json!({
-            "id": "msg_ceiling",
-            "type": "message",
-            "role": "assistant",
-            "model": "claude-sonnet-4-5",
-            "content": [{"type": "text", "text": "ok"}],
-            "stop_reason": "end_turn",
-            "usage": {"input_tokens": 3, "output_tokens": 1}
-        }))
-    }
-
     /// A mock upstream that refuses the body the capture was refused for and
     /// serves everything else.
     async fn capped_upstream() -> MockServer {
@@ -60,7 +48,7 @@ mod ceiling {
             .await;
         Mock::given(method("POST"))
             .and(path("/v1/messages"))
-            .respond_with(messages_success())
+            .respond_with(messages_reply)
             .mount(&server)
             .await;
         server
@@ -107,28 +95,12 @@ mod ceiling {
     }
 
     /// A client turn asking for the limit the capture was refused for.
-    fn oversized_body() -> Value {
-        json!({
+    fn oversized_body(streamed: bool) -> Value {
+        with_conversation(json!({
             "model": ALIAS,
             "max_tokens": SENT,
-            "stream": false,
-            "messages": [{"role": "user", "content": "hello"}],
-        })
-    }
-
-    /// The `max_tokens` of every body the upstream received, in order.
-    async fn wire_limits(upstream: &MockServer) -> Vec<Value> {
-        upstream
-            .received_requests()
-            .await
-            .expect("request recording is on")
-            .iter()
-            .map(|request| {
-                let body: Value =
-                    serde_json::from_slice(&request.body).expect("request body is JSON");
-                body["max_tokens"].clone()
-            })
-            .collect()
+            "stream": streamed,
+        }))
     }
 
     /// How many ledger rows the daemon wrote for the ceiling verdict.
@@ -151,7 +123,7 @@ mod ceiling {
     /// confirmation advancement has finished, so the next request reads the
     /// acknowledged state rather than racing it.
     async fn await_acknowledged_verdict(daemon: &Daemon, db_path: &std::path::Path) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + routectl_usage::test_support::WRITER_HANG_LIMIT;
         while ceiling_ledger_rows(db_path) == 0 || daemon.confirmations().in_flight() > 0 {
             assert!(
                 std::time::Instant::now() < deadline,
@@ -163,54 +135,60 @@ mod ceiling {
 
     /// A client limit the model refuses is retried at the limit the refusal
     /// names, the retry's success commits that ceiling, and the NEXT request
-    /// over HTTP leaves already at the ceiling.
+    /// over HTTP leaves already at the ceiling. Every body after the first is
+    /// the first with only its limit lowered.
     ///
-    /// Mutation check: drop the Messages ceiling arm from the rejection parser
-    /// -> red (the captured 400 names no ceiling, so it reaches the client).
+    /// Mutation checks: drop the Messages ceiling arm from the rejection parser
+    /// -> red (the captured 400 names no ceiling, so it reaches the client);
+    /// empty the messages in the ceiling arm of the pre-flight transform -> red
+    /// (the second turn's body).
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_refused_client_limit_is_clamped_and_the_next_turn_preflights_the_ceiling() {
-        // Arrange
-        let upstream = capped_upstream().await;
-        let (config, dir) = daemon_config();
-        let db_path = config.usage.db_path.clone();
-        let router = router_over_upstream(&config, &upstream);
-        let daemon = spawn_daemon(config, dir, router).await;
+        for streamed in [false, true] {
+            // Arrange
+            let upstream = capped_upstream().await;
+            let (config, dir) = daemon_config();
+            let db_path = config.usage.db_path.clone();
+            let router = router_over_upstream(&config, &upstream);
+            let daemon = spawn_daemon(config, dir, router).await;
+            let body = oversized_body(streamed);
 
-        // Act: the first turn draws the rejection and the clamped retry.
-        let first = post_inference(&daemon, &oversized_body()).await;
+            // Act: the first turn draws the rejection and the clamped retry.
+            let first = post_inference(&daemon, &body).await;
 
-        // Assert
-        assert_eq!(first, reqwest::StatusCode::OK, "the clamped retry served");
-        assert_eq!(
-            wire_limits(&upstream).await,
-            vec![json!(SENT), json!(NAMED_LIMIT)],
-            "one refused attempt as sent, one retry at the named limit",
-        );
-        await_acknowledged_verdict(&daemon, &db_path).await;
+            // Assert
+            assert_eq!(first, reqwest::StatusCode::OK, "the clamped retry served");
+            let bodies = wire_bodies(&upstream).await;
+            let refused = bodies[0].clone();
+            assert_eq!(refused["max_tokens"], json!(SENT), "sent as asked");
+            assert_eq!(refused["messages"], conversation_turns(), "premise");
+            let mut clamped = refused.clone();
+            clamped["max_tokens"] = json!(NAMED_LIMIT);
+            assert_eq!(
+                bodies,
+                [refused.clone(), clamped.clone()],
+                "streamed={streamed}: one refused attempt, one retry at the named limit",
+            );
+            await_acknowledged_verdict(&daemon, &db_path).await;
 
-        // Act: the second turn, same body.
-        let second = post_inference(&daemon, &oversized_body()).await;
+            // Act: the second turn, same body.
+            let second = post_inference(&daemon, &body).await;
 
-        // Assert
-        assert_eq!(second, reqwest::StatusCode::OK);
-        let limits = wire_limits(&upstream).await;
-        assert_eq!(
-            limits.len(),
-            3,
-            "the second turn went out once, drawing no rejection: {limits:?}",
-        );
-        assert_eq!(
-            limits[2],
-            json!(NAMED_LIMIT),
-            "the second turn left already at the ceiling",
-        );
-        let counters = daemon.live_router().field_repair_counters();
-        assert_eq!(counters.repair_succeeded, 1, "only the first turn repaired");
-        assert_eq!(counters.preflight_actions, 1, "the second turn preflighted");
-        assert_eq!(
-            counters.repair_lossy, 1,
-            "lowering a client's own limit is lossy",
-        );
-        daemon.shutdown().await;
+            // Assert
+            assert_eq!(second, reqwest::StatusCode::OK);
+            assert_eq!(
+                wire_bodies(&upstream).await,
+                [refused, clamped.clone(), clamped],
+                "streamed={streamed}: the second turn went out once, already at the ceiling",
+            );
+            let counters = daemon.live_router().field_repair_counters();
+            assert_eq!(counters.repair_succeeded, 1, "only the first turn repaired");
+            assert_eq!(counters.preflight_actions, 1, "the second turn preflighted");
+            assert_eq!(
+                counters.repair_lossy, 1,
+                "lowering a client's own limit is lossy",
+            );
+            daemon.shutdown().await;
+        }
     }
 }

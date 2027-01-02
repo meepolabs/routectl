@@ -21,14 +21,14 @@ use routectl_testkit::{CapturedEvent, with_capture};
 /// exactly the kinds of bytes that must never reach a log field: a filesystem
 /// path, an account id, and operator guidance naming the credential.
 struct RefusingStore {
-    dead_provider: String,
+    dead_account: String,
 }
 
 #[async_trait::async_trait]
 impl SecretStore for RefusingStore {
     async fn get(&self, secret_ref: &SecretRef) -> routectl_core::Result<String> {
-        if let SecretRef::OAuth { provider, .. } = secret_ref
-            && *provider == self.dead_provider
+        if let SecretRef::OAuth { provider, label } = secret_ref
+            && label.as_deref() == Some(&*self.dead_account)
         {
             return Err(routectl_core::Error::Auth(format!(
                 "no credentials at /home/operator/.config/routectl/credentials.json \
@@ -45,8 +45,8 @@ impl SecretStore for RefusingStore {
     }
 }
 
-fn oauth_member(provider: &str) -> ProviderEntry {
-    ProviderEntry::anthropic_api(format!("oauth://{provider}"))
+fn oauth_member(account: &str) -> ProviderEntry {
+    ProviderEntry::anthropic_api(format!("oauth://test-loopback#{account}"))
         .with_auth_kind(routectl_providers::anthropic_api::AuthKind::OauthBearer)
 }
 
@@ -96,7 +96,7 @@ fn warnings(events: &[CapturedEvent]) -> Vec<&CapturedEvent> {
 async fn a_member_with_no_credential_ref_refuses_the_build_and_warns_nothing() {
     // Arrange: two members, one of them with no credential reference.
     let store: Arc<dyn SecretStore> = Arc::new(RefusingStore {
-        dead_provider: "nobody".into(),
+        dead_account: "nobody".into(),
     });
     let cfg = pooled_config_without_ref(&["anthropic-a", "anthropic-b"], "anthropic-b");
 
@@ -124,7 +124,7 @@ async fn a_store_refusal_keeps_the_member_and_emits_no_store_error_text() {
     // provider it belongs to. The member is kept as a placeholder seat, and
     // none of the refusal's text reaches any event.
     let store: Arc<dyn SecretStore> = Arc::new(RefusingStore {
-        dead_provider: "anthropic-b".into(),
+        dead_account: "anthropic-b".into(),
     });
     let cfg = pooled_config(&["anthropic-a", "anthropic-b"]);
 
@@ -145,7 +145,7 @@ async fn a_store_refusal_keeps_the_member_and_emits_no_store_error_text() {
         "acct_9f3b21c8",
         "routectl login",
         "no credentials",
-        "oauth://anthropic",
+        "oauth://test-loopback",
     ] {
         assert!(
             !rendered.contains(banned),
@@ -167,7 +167,7 @@ async fn one_refusal_names_every_refused_member_with_its_own_rule() {
     // Two distinct refusal shapes across one build: a member with no
     // credential reference at all, and a member whose reference does not parse.
     let store: Arc<dyn SecretStore> = Arc::new(RefusingStore {
-        dead_provider: "nobody".into(),
+        dead_account: "nobody".into(),
     });
     let mut cfg = pooled_config_without_ref(
         &["anthropic-a", "anthropic-b", "anthropic-c"],
@@ -211,7 +211,7 @@ async fn a_fully_built_pool_emits_no_warning() {
     // A build with nothing wrong is silent: warnings are exception reports,
     // not a per-build heartbeat.
     let store: Arc<dyn SecretStore> = Arc::new(RefusingStore {
-        dead_provider: "nobody".into(),
+        dead_account: "nobody".into(),
     });
     let cfg = pooled_config(&["anthropic-a", "anthropic-b"]);
 
@@ -240,7 +240,7 @@ async fn the_debug_diagnostic_for_a_placeholder_member_carries_no_store_error_te
     // store error must stay out of it at every verbosity.
     // Captures at TRACE so the debug line is in scope.
     let store: Arc<dyn SecretStore> = Arc::new(RefusingStore {
-        dead_provider: "anthropic-b".into(),
+        dead_account: "anthropic-b".into(),
     });
     let cfg = pooled_config(&["anthropic-a", "anthropic-b"]);
 

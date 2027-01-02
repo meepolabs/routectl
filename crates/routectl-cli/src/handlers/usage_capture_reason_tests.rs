@@ -5,11 +5,12 @@
 
 use super::*;
 use routectl_core::{ChatRequest, UpstreamReason};
+use routectl_usage::test_support::{drain_writer, start_writer};
 use routectl_usage::{CHANNEL_CAPACITY, UsageWriter};
 
 fn capture() -> (UsageCapture, UsageWriter) {
     let db_path = crate::test_usage_dir::usage_dir().join("usage.db");
-    let (handle, writer) = UsageWriter::start(db_path, CHANNEL_CAPACITY, 0);
+    let (handle, writer) = start_writer(db_path, CHANNEL_CAPACITY, 0);
     let req = ChatRequest {
         model: "m".to_string(),
         ..Default::default()
@@ -102,7 +103,7 @@ fn the_reason_stamp_keeps_the_existing_extra_keys() {
 #[test]
 fn a_capability_refusal_persists_gate_blocked_with_its_class_and_lanes() {
     let db_path = crate::test_usage_dir::usage_dir().join("usage.db");
-    let (handle, writer) = UsageWriter::start(db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (handle, writer) = start_writer(db_path.clone(), CHANNEL_CAPACITY, 0);
     let req = ChatRequest {
         model: "m".to_string(),
         ..Default::default()
@@ -128,12 +129,12 @@ fn a_capability_refusal_persists_gate_blocked_with_its_class_and_lanes() {
     cap.observe_error(&err);
     cap.finalize(outcome_for_dispatch_err(&meta));
     drop(cap);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + routectl_usage::test_support::WRITER_HANG_LIMIT;
     while handle.counters().persisted() < 1 && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     drop(handle);
-    writer.shutdown();
+    drain_writer(writer);
 
     assert_ne!(
         error_class_of(&err),
@@ -159,4 +160,19 @@ fn a_capability_refusal_persists_gate_blocked_with_its_class_and_lanes() {
             "unsupported_lanes": ["bedrock-a#us-east-1", "bedrock-b#eu?[31m"],
         })
     );
+}
+
+#[test]
+fn a_client_detail_never_enters_the_usage_row() {
+    let sentinel = "SENTINEL_CLIENT_DETAIL";
+    let err = Error::upstream("p", 400, "refused").with_client_detail(Some(sentinel.to_string()));
+    assert_eq!(err.client_detail(), Some(sentinel));
+    let (mut cap, _writer) = capture();
+    cap.record.provider_kind = Some("openai-compat".to_string());
+
+    cap.observe_error(&err);
+
+    assert_eq!(cap.record.http_status, Some(400), "the error was observed");
+    let row = format!("{:?}", cap.record);
+    assert!(!row.contains(sentinel), "{row}");
 }

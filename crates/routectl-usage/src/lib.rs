@@ -12,10 +12,12 @@
 mod account_reading;
 mod cache_writes;
 mod capability_ack;
+mod capability_address;
 mod capability_batch;
 mod capability_event;
 mod cost;
 mod db;
+mod free_room;
 mod handle;
 mod ledger_gap;
 #[cfg(test)]
@@ -23,10 +25,18 @@ mod legacy_meta_tests;
 mod migrate;
 #[cfg(test)]
 mod production_inventory_tests;
+// Before `query`, whose statements use its macro.
+#[macro_use]
+mod schema;
 mod query;
 mod record;
 mod retention;
-mod schema;
+mod speculative_clear;
+/// Test-only helpers this crate's and its consumers' tests share.
+#[cfg(any(test, feature = "test-utils"))]
+#[doc(hidden)]
+pub mod test_support;
+mod upgrade;
 mod writer;
 
 // The acknowledged single capability-event write. `CapabilityEventReceipt` is
@@ -41,6 +51,7 @@ pub use account_reading::{
 };
 pub use cache_writes::{CacheWriteColumns, cache_write_columns};
 pub use capability_ack::CapabilityEventReceipt;
+pub use capability_address::{AddressRecord, read_address_records};
 pub use capability_batch::{
     BatchCommit, BatchReceipt, CapabilityBatch, handle_over_channel, handle_over_channel_with,
     handle_with_closed_channel,
@@ -54,26 +65,19 @@ pub use capability_event::{
 };
 pub use cost::{CostBreakdown, Rates, estimate_cost, estimate_cost_tokens};
 pub use db::{OpenError, UsageDb, open, open_readonly, open_readonly_fastfail};
-pub use handle::{UsageCounters, UsageHandle};
+pub use handle::{RefusedAccountReadings, UsageCounters, UsageHandle};
 pub use migrate::MigrateError;
 pub use query::{
     AggRow, BucketSpec, CacheDecisionSummary, CacheWriteLifetimes, CalibrationSampleRow,
-    CancelFlag, CapabilityEventRow, CostStatus, DeadlineGuard, EquivalentStatus, GroupDim,
-    GroupKey, KCalibration, MissingPrice, NearLosslessAttributionSummary, QueryError, QueryGroup,
-    QueryMetrics, QueryResult, QuerySeries, QuerySpec, QueryTotals, QuotaSnapshot, ReadLimit,
-    ReductionSummary, ReuseSampleRow, RowCost, SUPPRESSED_SESSION_CAP, SeriesBucket,
-    ShadowMisfireSummary, StreamExtraRow, SuppressedSessionRow, SuppressedSessions, TombstoneRow,
-    UNATTRIBUTED, WouldTrimSummary, aggregate, aggregate_with_cache_lifetimes,
-    cache_decision_summary, earliest_ts_start, errors_by_class, for_each_stream_extra,
-    k_calibration_summary, latest_quota_by_seat, latest_tombstone,
-    near_lossless_attribution_summary, query, read_calibration_samples_since,
-    read_capability_events_after, read_reuse_samples_since, reduction_summary,
-    shadow_misfire_summary, suppressed_sessions, would_trim_summary,
+    CancelFlag, CapabilityEventRow, CostStatus, CredentialSource, DeadlineGuard, EquivalentStatus,
+    GroupDim, GroupKey, MissingPrice, QueryError, QueryGroup, QueryMetrics, QueryResult,
+    QuerySeries, QuerySpec, QueryTotals, QuotaSnapshot, ReadLimit, ReductionSummary, RowCost,
+    SeriesBucket, SourceUsage, StreamExtraRow, TombstoneRow, UNATTRIBUTED, aggregate,
+    aggregate_with_cache_lifetimes, cache_decision_summary, earliest_ts_start, errors_by_class,
+    for_each_stream_extra, latest_quota_by_seat, latest_tombstone, query,
+    read_calibration_samples_since, read_capability_events_after, reduction_summary,
 };
-pub use query::{
-    CACHE_IGNORE_LANE_CAP, CacheIgnoreLane, CacheIgnoreLanes, CacheIgnoreRule, ObservationTotals,
-    cache_ignore_lanes, observation_totals,
-};
+pub use query::{CLIENT_PROVIDED, ObservationTotals, observation_totals};
 pub use record::{
     Harness, Operation, Outcome, PREFIX_EPOCH_RESEEDED, PREFIX_EPOCH_REWRITTEN,
     PREFIX_EPOCH_STABLE, ParseHarnessError, ParseOperationError, ParseOutcomeError, UsageRecord,

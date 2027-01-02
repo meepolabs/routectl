@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use super::declare_response_lifts;
 use crate::openai_compat::ReasoningDialect;
+use crate::openai_compat::dialects::StreamedReasoning;
 
 fn declared(tap: &WireTap) -> Vec<(EditSite, String, EditKind)> {
     tap.take_response()
@@ -51,7 +52,14 @@ fn each_response_lift_is_declared_only_when_it_fires() {
     let cache = "/usage/cache_read_input_tokens";
     let write = "/usage/cache_creation_input_tokens";
     let reasoning_count = "/usage/reasoning_tokens";
-    let rows: [LiftRow; 15] = [
+    let rows: [LiftRow; 16] = [
+        (
+            "default dialect, whose lifted replies are never compared",
+            body(reasoning.clone(), no_usage.clone()),
+            ReasoningDialect::OpenAi,
+            false,
+            vec![],
+        ),
         (
             "lifting dialect, complete body",
             body(reasoning.clone(), no_usage.clone()),
@@ -106,7 +114,7 @@ fn each_response_lift_is_declared_only_when_it_fires() {
         (
             "non-lifting dialect renames only",
             body(reasoning.clone(), no_usage.clone()),
-            ReasoningDialect::OpenAi,
+            ReasoningDialect::Passthrough,
             false,
             vec![
                 (ReasoningContentLift, rc, Remove),
@@ -119,7 +127,7 @@ fn each_response_lift_is_declared_only_when_it_fires() {
                 json!({"role": "assistant", "reasoning": "a", "reasoning_content": "b"}),
                 no_usage.clone(),
             ),
-            ReasoningDialect::OpenAi,
+            ReasoningDialect::Passthrough,
             false,
             vec![],
         ),
@@ -434,7 +442,7 @@ fn stream_findings(deltas: &[Value], dialect: ReasoningDialect) -> (Vec<String>,
 
     let tap = WireTap::checking_response(IngressDialect::Chat);
     let mut client = StreamAssembler::new(IngressDialect::Chat);
-    let mut reasoning_index = 0;
+    let mut reasoning = StreamedReasoning::default();
     let last = deltas.len().saturating_sub(1);
     for (position, delta) in deltas.iter().enumerate() {
         let finish = if position == last {
@@ -447,10 +455,15 @@ fn stream_findings(deltas: &[Value], dialect: ReasoningDialect) -> (Vec<String>,
         let data = frame.to_string();
         crate::wire_declare::push_frame(Some(&tap), "", &data);
         declare_response_lifts(Some(&tap), &frame, dialect, true);
-        let rendered =
-            crate::openai_compat::sse::parse_event("t", &data, dialect, &mut reasoning_index)
-                .expect("chunk parse")
-                .expect("chunk present");
+        let rendered = crate::openai_compat::sse::parse_event_capturing(
+            "t",
+            &data,
+            dialect,
+            &mut reasoning,
+            true,
+        )
+        .expect("chunk parse")
+        .expect("chunk present");
         let rendered = serde_json::to_string(&rendered).expect("chunk serializes");
         client.push(SseFrame::new(None, &rendered));
     }
@@ -537,7 +550,7 @@ fn the_wire_check_explains_a_streamed_reasoning_lift_and_only_it() {
 /// beside a non-null `reasoning`, on any choice, stays a finding.
 #[test]
 fn the_wire_check_explains_each_reasoning_key_a_complete_body_loses() {
-    use ReasoningDialect::{DeepSeek, OpenAi};
+    use ReasoningDialect::{DeepSeek, Passthrough};
 
     const R: &str = "/choices/0/message/reasoning";
     const RC: &str = "/choices/0/message/reasoning_content";
@@ -567,14 +580,14 @@ fn the_wire_check_explains_each_reasoning_key_a_complete_body_loses() {
         (
             "null reasoning, non-lifting",
             json!({"reasoning": null}),
-            OpenAi,
+            Passthrough,
             &[],
             &[R],
         ),
         (
             "empty reasoning, non-lifting",
             json!({"reasoning": ""}),
-            OpenAi,
+            Passthrough,
             &[],
             &[],
         ),
@@ -588,14 +601,14 @@ fn the_wire_check_explains_each_reasoning_key_a_complete_body_loses() {
         (
             "null reasoning filled from reasoning_content, non-lifting",
             json!({"reasoning": null, "reasoning_content": "why"}),
-            OpenAi,
+            Passthrough,
             &[],
             &[R, RC],
         ),
         (
             "null reasoning_content",
             json!({"reasoning_content": null}),
-            OpenAi,
+            Passthrough,
             &[],
             &[RC],
         ),
@@ -609,42 +622,42 @@ fn the_wire_check_explains_each_reasoning_key_a_complete_body_loses() {
         (
             "reasoning_content beside reasoning",
             json!({"reasoning": "a", "reasoning_content": "b"}),
-            OpenAi,
+            Passthrough,
             &[RC],
             &[RC],
         ),
         (
             "empty reasoning_content beside reasoning",
             json!({"reasoning": "a", "reasoning_content": ""}),
-            OpenAi,
+            Passthrough,
             &[],
             &[RC],
         ),
         (
             "object reasoning_content beside reasoning",
             json!({"reasoning": "a", "reasoning_content": {"text": "b"}}),
-            OpenAi,
+            Passthrough,
             &[RC],
             &[RC],
         ),
         (
             "array reasoning_content beside reasoning",
             json!({"reasoning": "a", "reasoning_content": ["b"]}),
-            OpenAi,
+            Passthrough,
             &[RC],
             &[RC],
         ),
         (
             "number reasoning_content beside reasoning",
             json!({"reasoning": "a", "reasoning_content": 42}),
-            OpenAi,
+            Passthrough,
             &[RC],
             &[RC],
         ),
         (
             "boolean reasoning_content beside empty reasoning",
             json!({"reasoning": "", "reasoning_content": false}),
-            OpenAi,
+            Passthrough,
             &[RC],
             &[RC],
         ),
@@ -718,7 +731,7 @@ fn reasoning_content_discarded_on_one_choice_stays_a_finding_beside_a_null_drop(
         ]});
 
         // Act
-        let (declared, _) = complete_body_findings(&upstream, ReasoningDialect::OpenAi);
+        let (declared, _) = complete_body_findings(&upstream, ReasoningDialect::Passthrough);
 
         // Assert
         assert_eq!(declared, want, "{name}");

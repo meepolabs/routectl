@@ -303,6 +303,9 @@ impl Rig {
     }
 
     async fn stop(self) {
+        // The daemon's router holds a usage handle, which would keep the
+        // writer waiting for more.
+        drop(self.router);
         let _ = self.stop.send(());
         tokio::time::timeout(WAIT, self.handle)
             .await

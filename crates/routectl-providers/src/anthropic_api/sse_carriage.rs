@@ -324,7 +324,7 @@ impl SseState {
             carried_events_total = self.carried_events_total,
             "anthropic SSE: carried event over the opaque-capture caps; ending the stream",
         );
-        Error::Streaming(format!(
+        Error::streaming(format!(
             "anthropic upstream sent a {} event over the carriage cap",
             sanitize_for_log(event_kind)
         ))

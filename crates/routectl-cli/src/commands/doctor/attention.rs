@@ -15,11 +15,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use routectl_core::failure_class::LastOutcome;
 use routectl_core::{EligibilityReason, UpstreamReason};
 use routectl_router::runtime_state::UnusableCause;
-use routectl_router::{Billing, Finding, Status};
+use routectl_router::{Billing, Finding, RequestLimitStatus, Status};
 use serde::{Serialize, Serializer};
 
 use super::sections::POOLS_SECTION;
-pub use crate::server::seat_driver::RefreshFailure;
+
+mod model_load;
+mod refresh;
+mod request_limit;
+pub use model_load::LoadFailureSnapshot;
+pub use refresh::{RefreshFailure, Remedy, failure_behind, remedy_sentence};
 
 #[cfg(test)]
 #[path = "attention_tests.rs"]
@@ -33,6 +38,10 @@ pub const RECORDS_DROPPED_HOLD_MS: i64 = 5 * MS_PER_MIN;
 
 /// A non-stale window used past this fraction puts its account on the list.
 pub const NEAR_LIMIT_USED: f64 = 0.90;
+
+/// A request limit is listed once it held requests back in this many of the
+/// last five minutes.
+const HELD_BACK_IN_MINUTES: u32 = 3;
 
 /// The longest scope tag shown in plain words.
 const MAX_PLAIN_SCOPE_LEN: usize = 16;
@@ -62,6 +71,10 @@ pub struct AttentionInputs {
     pub pools: Vec<PoolSnapshot>,
     /// Every dispatch target's circuit state.
     pub routes: Vec<RouteSnapshot>,
+    /// Every configured model that could not load.
+    pub load_failures: Vec<LoadFailureSnapshot>,
+    /// What the request limit of every model that has one did lately.
+    pub request_limits: Vec<RequestLimitStatus>,
     /// Every configured credential account.
     pub accounts: Vec<AccountSnapshot>,
     /// Whether each background seat driver is running.
@@ -125,7 +138,7 @@ pub struct AccountSnapshot {
     /// What readmits the account's credential in plain words, when no bare
     /// command does.
     pub remediation: Option<String>,
-    /// The refresh driver's current failure run for the account.
+    /// The login's current run of failed token refreshes.
     pub refresh_failure: Option<RefreshFailure>,
     /// The usage poll's current failure run for the account.
     pub poll_failure: Option<PollFailure>,
@@ -214,6 +227,12 @@ pub enum AttentionKind {
     ProviderFailing,
     /// A route whose circuit is open.
     RouteCircuitOpen,
+    /// A model whose request limit keeps holding back requests no other model
+    /// picks up.
+    RequestLimitReached,
+    /// Configured models on one provider entry that could not load, for one
+    /// cause.
+    ModelNotLoaded,
     /// An account whose credential is unusable.
     AccountUnusable,
     /// An account whose credential is parked.
@@ -237,10 +256,12 @@ pub enum AttentionKind {
 impl AttentionKind {
     /// Every kind, in list order: broken kinds before degraded ones, so
     /// list order is worst first.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 14] = [
         Self::PoolEmpty,
         Self::ProviderFailing,
         Self::RouteCircuitOpen,
+        Self::RequestLimitReached,
+        Self::ModelNotLoaded,
         Self::AccountUnusable,
         Self::AccountParked,
         Self::AccountRefreshFailing,
@@ -258,6 +279,8 @@ impl AttentionKind {
             Self::PoolEmpty => "pool_empty",
             Self::ProviderFailing => "provider_failing",
             Self::RouteCircuitOpen => "route_circuit_open",
+            Self::RequestLimitReached => "request_limit_reached",
+            Self::ModelNotLoaded => "model_not_loaded",
             Self::AccountUnusable => "account_unusable",
             Self::AccountParked => "account_parked",
             Self::AccountRefreshFailing => "account_refresh_failing",
@@ -288,9 +311,10 @@ impl AttentionKind {
     pub const fn target(self) -> ViewTarget {
         match self {
             Self::ProviderFailing | Self::RouteCircuitOpen => ViewTarget::Models,
-            Self::RecordsDropped => ViewTarget::Traffic,
+            Self::RequestLimitReached | Self::RecordsDropped => ViewTarget::Traffic,
             Self::DoctorFailure => ViewTarget::Doctor,
             Self::PoolEmpty
+            | Self::ModelNotLoaded
             | Self::AccountUnusable
             | Self::AccountParked
             | Self::AccountRefreshFailing
@@ -441,11 +465,14 @@ pub struct AttentionItem {
     pub fix: Option<String>,
     /// What fixes it in plain words, when no bare command does.
     pub remediation: Option<String>,
-    /// The view that shows its detail.
+    /// The view that shows its detail, when one does.
     pub target: Option<ViewTarget>,
-    /// The state keys of the routes the item names, sorted, when it names
-    /// several.
+    /// The state keys of the routes a `provider_failing` item names, or the
+    /// models a `model_not_loaded` item names, sorted.
     pub targets: Option<Vec<String>>,
+    /// The cause as the verdict words it, when that differs from `cause`.
+    #[serde(skip)]
+    pub verdict_cause: Option<String>,
 }
 
 impl AttentionItem {
@@ -477,8 +504,8 @@ pub struct Verdict {
     pub severity: VerdictSeverity,
     /// One sentence.
     pub text: String,
-    /// The view the worst routing or account item points at; `None` when
-    /// no such item is active.
+    /// The view the worst routing or account item points at; `None` when it
+    /// points at none or no such item is active.
     pub target: Option<ViewTarget>,
 }
 
@@ -556,7 +583,11 @@ fn verdict_of(items: &[AttentionItem]) -> Verdict {
                     Severity::Broken => VerdictSeverity::Broken,
                     Severity::Degraded => VerdictSeverity::Degraded,
                 },
-                text: format!("{}: {}{more}{others}", worst.subject, worst.cause),
+                text: format!(
+                    "{}: {}{more}{others}",
+                    worst.subject,
+                    worst.verdict_cause.as_ref().unwrap_or(&worst.cause)
+                ),
                 target: worst.target,
             }
         }
@@ -589,7 +620,8 @@ pub struct ActiveItems {
     pub items: Vec<AttentionItem>,
     /// The keys of conditions that hold but are named by another item in
     /// `items`: a refresh failing on an account whose credential item is
-    /// listed, an open route whose account is unusable or parked, an open
+    /// listed or whose login kept every model on it from loading, an open
+    /// route whose account is unusable or parked, an open
     /// route a `provider_failing` item names, and a pools-section doctor Fail
     /// for a pool a listed `pool_empty` names. None of them has cleared.
     pub subsumed: BTreeSet<String>,
@@ -613,8 +645,15 @@ pub fn active_items_with_subsumed(inputs: &AttentionInputs) -> ActiveItems {
     };
     let pool_empty_keys: BTreeSet<String> = out.items.iter().map(|item| item.key.clone()).collect();
     route_items(inputs, &mut out);
+    out.items.extend(
+        inputs
+            .request_limits
+            .iter()
+            .filter_map(request_limit::request_limit_item),
+    );
+    model_load::model_items(inputs, &mut out);
     for account in &inputs.accounts {
-        account_items(account, now, &mut out);
+        account_items(inputs, account, &mut out);
     }
     out.items.extend(driver_items(inputs));
     out.items.extend(records_item(&inputs.record_loss, now));
@@ -622,7 +661,7 @@ pub fn active_items_with_subsumed(inputs: &AttentionInputs) -> ActiveItems {
         let Some(item) = doctor_item(finding) else {
             continue;
         };
-        if pool_empty_names_it(&pool_empty_keys, finding) {
+        if pool_empty_key_naming(&item).is_some_and(|key| pool_empty_keys.contains(&key)) {
             out.subsumed.insert(item.key);
         } else {
             out.items.push(item);
@@ -631,11 +670,13 @@ pub fn active_items_with_subsumed(inputs: &AttentionInputs) -> ActiveItems {
     out
 }
 
-/// Whether `finding` is a pools-section finding about a pool that one of
-/// `pool_empty_keys`, the `pool_empty` items this read lists, names.
-fn pool_empty_names_it(pool_empty_keys: &BTreeSet<String>, finding: &Finding) -> bool {
-    finding.section == POOLS_SECTION
-        && pool_empty_keys.contains(&item_key(AttentionKind::PoolEmpty, &finding.name))
+/// The key of the `pool_empty` item that names `item` when both would be
+/// listed: a pools-section doctor failure's pool. `None` for every other
+/// item, none of which another family's item names.
+pub fn pool_empty_key_naming(item: &AttentionItem) -> Option<String> {
+    let prefix = format!("{}:{POOLS_SECTION}/", AttentionKind::DoctorFailure.as_str());
+    let pool = item.key.strip_prefix(&prefix)?;
+    (item.kind == AttentionKind::DoctorFailure).then(|| item_key(AttentionKind::PoolEmpty, pool))
 }
 
 /// An item's stable identity: its kind plus its subject's key.
@@ -749,21 +790,36 @@ fn route_items(inputs: &AttentionInputs, out: &mut ActiveItems) {
 }
 
 /// The plain-words cause of a credential state with its age, or `None` for
-/// a usable credential.
-pub fn credential_cause(state: &CredentialState, now_ms: i64) -> Option<String> {
+/// a usable credential. `failure` is the failing refresh of the account's
+/// login, if it fails: where it is behind the state, it is named, and in
+/// place of a credential that "cannot be read".
+pub fn credential_cause(
+    state: &CredentialState,
+    failure: Option<&RefreshFailure>,
+    now_ms: i64,
+) -> Option<String> {
     match *state {
         CredentialState::Usable => None,
-        CredentialState::Unusable { cause, since_ms } => Some(format!(
-            "{}, for {}",
-            unusable_words(cause),
-            span(now_ms - since_ms)
-        )),
+        CredentialState::Unusable { cause, since_ms } => {
+            let failure = failure_behind(state, failure);
+            let words = match cause {
+                UnusableCause::Unreadable if failure.is_some() => REFRESH_FAILING,
+                cause => unusable_words(cause),
+            };
+            Some(format!(
+                "{words}, for {}{}",
+                span(now_ms - since_ms),
+                failure.map_or_else(String::new, refresh::in_brackets)
+            ))
+        }
         CredentialState::Parked { until_ms, .. } => Some(format!(
             "Credential refused by the provider, retried in {}",
             span(until_ms - now_ms)
         )),
     }
 }
+
+const REFRESH_FAILING: &str = "Token refresh failing";
 
 const fn unusable_words(cause: UnusableCause) -> &'static str {
     match cause {
@@ -775,7 +831,7 @@ const fn unusable_words(cause: UnusableCause) -> &'static str {
 }
 
 /// A coarse length of time: under a minute, whole minutes, hours or days.
-fn span(ms: i64) -> String {
+pub fn span(ms: i64) -> String {
     match ms {
         ..MS_PER_MIN => "under 1 min".to_string(),
         MS_PER_MIN..MS_PER_HOUR => format!("{} min", ms / MS_PER_MIN),
@@ -818,6 +874,7 @@ impl Draft {
             remediation: self.remediation,
             target: Some(self.kind.target()),
             targets: self.targets,
+            verdict_cause: None,
         }
     }
 
@@ -957,15 +1014,17 @@ fn provider_item(entry: &str, token: &str, routes: &[&RouteSnapshot], now: i64) 
     .finish()
 }
 
-fn account_items(account: &AccountSnapshot, now: i64, out: &mut ActiveItems) {
+fn account_items(inputs: &AttentionInputs, account: &AccountSnapshot, out: &mut ActiveItems) {
+    let now = inputs.now_ms;
     let credential = credential_item(account, now);
-    let refresh = refresh_item(account, now);
-    let refresh = match (&credential, refresh) {
-        (Some(_), Some(hidden)) => {
+    let is_refresh_named =
+        credential.is_some() || model_load::names_unloaded_login(inputs, &account.account);
+    let refresh = match refresh_item(account, now) {
+        Some(hidden) if is_refresh_named => {
             out.subsumed.insert(hidden.key);
             None
         }
-        (_, refresh) => refresh,
+        refresh => refresh,
     };
     out.items.extend(
         [
@@ -981,7 +1040,7 @@ fn account_items(account: &AccountSnapshot, now: i64, out: &mut ActiveItems) {
 }
 
 fn credential_item(account: &AccountSnapshot, now: i64) -> Option<AttentionItem> {
-    let cause = credential_cause(&account.credential, now)?;
+    let cause = credential_cause(&account.credential, account.refresh_failure.as_ref(), now)?;
     let draft = match account.credential {
         CredentialState::Usable => return None,
         CredentialState::Unusable {
@@ -1024,7 +1083,7 @@ fn credential_item(account: &AccountSnapshot, now: i64) -> Option<AttentionItem>
 }
 
 /// A credential item's machine form. A failing refresh on an account whose
-/// credential is already listed is the same cause seen from the driver, so it
+/// credential is already listed is the same cause seen from the login, so it
 /// is named here rather than listed again.
 fn with_refresh(mark: String, refresh: Option<&RefreshFailure>) -> String {
     match refresh {
@@ -1034,7 +1093,7 @@ fn with_refresh(mark: String, refresh: Option<&RefreshFailure>) -> String {
 }
 
 fn refresh_token(failure: &RefreshFailure) -> String {
-    format!("refresh_failing ({})", failure.token)
+    format!("refresh_failing ({})", failure.reason.as_str())
 }
 
 fn refresh_item(account: &AccountSnapshot, now: i64) -> Option<AttentionItem> {
@@ -1042,11 +1101,12 @@ fn refresh_item(account: &AccountSnapshot, now: i64) -> Option<AttentionItem> {
     Some(
         Draft {
             cause: format!(
-                "Token refresh failing, for {}",
-                span(now - failure.first_failure_ms)
+                "{REFRESH_FAILING}, for {}{}",
+                span(now - failure.since_ms),
+                refresh::in_brackets(failure)
             ),
             raw_token: refresh_token(failure),
-            since_ms: Some(failure.first_failure_ms),
+            since_ms: Some(failure.since_ms),
             fix: account.fix.clone(),
             remediation: account.remediation.clone(),
             ..Draft::for_account(AttentionKind::AccountRefreshFailing, account)

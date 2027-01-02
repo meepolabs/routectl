@@ -212,6 +212,12 @@ pub fn seat_identity(secret_ref: Option<&SecretRef>) -> Option<String> {
     }
 }
 
+/// Whether the ChatGPT account id sent with `bearer` is that login's own,
+/// given the credential the entry's `account_id_ref` names, if any.
+pub fn account_id_is_bearers_own(bearer: &SecretRef, named: Option<&SecretRef>) -> bool {
+    named.is_none_or(|named| named == bearer)
+}
+
 /// The credential account a dispatch target's credential park is scoped to:
 /// every model on one account is refused while that account's credential is
 /// parked.
@@ -243,6 +249,12 @@ pub fn credential_account(
 /// [`SEAT_KEY_SEPARATOR`].
 pub fn is_entry_account(account: &str) -> bool {
     account.starts_with(SEAT_KEY_SEPARATOR)
+}
+
+/// Whether `account`, a [`credential_account`] result, is a stored login. A
+/// target with no account forwards the client's credential.
+pub fn is_login_account(account: Option<&str>) -> bool {
+    account.is_some_and(|account| !is_entry_account(account))
 }
 
 /// Pinned-seat record for one inbound conversation: which pool MEMBER

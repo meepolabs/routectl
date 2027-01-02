@@ -1309,6 +1309,37 @@ async fn reset_triggers_clear_cooldown() {
 }
 
 #[tokio::test]
+async fn a_reload_that_keeps_pauses_ends_only_that_of_a_login_with_another_token() {
+    // Arrange
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("creds.json");
+    let other = OAuthStore::open(&path).await.unwrap();
+    for seat in ["anthropic#kept", "anthropic#new", "anthropic#gone"] {
+        let record = rec_at(unix_now() + 3600);
+        other.write_record(seat, record).await.unwrap();
+    }
+    let store = OAuthStore::open(&path).await.unwrap();
+    store.set_cooldown_clock_for_tests(1_000);
+    for seat in ["anthropic#kept", "anthropic#new", "anthropic#gone"] {
+        store.record_transient_failure("anthropic", seat, &OAuthError::Network("x".into()));
+    }
+    let replaced = rec_named("another-token", unix_now() + 3600);
+    other.write_record("anthropic#new", replaced).await.unwrap();
+    other.remove_provider("anthropic#gone").await.unwrap();
+
+    // Act
+    let changed = store.reload_from_disk_keeping_pauses().await.unwrap();
+
+    // Assert
+    let changed: Vec<_> = changed.records.iter().map(String::as_str).collect();
+    assert_eq!(changed, ["anthropic#gone", "anthropic#new"]);
+    let is_paused = |seat| store.cooldown_snapshot(seat).is_some();
+    assert!(is_paused("anthropic#kept"));
+    assert!(!is_paused("anthropic#new"));
+    assert!(!is_paused("anthropic#gone"));
+}
+
+#[tokio::test]
 async fn cli_force_refresh_bypasses_active_cooldown() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("creds.json");
@@ -1345,38 +1376,42 @@ async fn cli_force_refresh_bypasses_active_cooldown() {
 }
 
 #[test]
-fn transient_classifier_matches_decision_taxonomy() {
-    // Network -> transient.
-    assert!(is_transient_refresh_error(&OAuthError::Network(
-        "reset".into()
-    )));
-    // TokenEndpoint 429 / 5xx -> transient.
-    assert!(is_transient_refresh_error(&OAuthError::TokenEndpoint(
-        "429 https://idp.example/token".into()
-    )));
-    assert!(is_transient_refresh_error(&OAuthError::TokenEndpoint(
-        "503 https://idp.example/token".into()
-    )));
-    // TokenEndpoint 4xx (bad request / dead grant) -> terminal.
-    for code in ["400", "401", "403"] {
-        assert!(
-            !is_transient_refresh_error(&OAuthError::TokenEndpoint(format!(
-                "{code} https://idp.example/token"
-            ))),
-            "{code} must be terminal"
+fn only_a_final_refusal_and_a_missing_login_are_no_passing_failure() {
+    let endpoint = |text: &str| OAuthError::TokenEndpoint(text.into());
+    let passing = [
+        OAuthError::Network("reset".into()),
+        endpoint("429 https://idp.example/token"),
+        endpoint("503 https://idp.example/token"),
+        endpoint("400 https://idp.example/token"),
+        endpoint("401 https://idp.example/token"),
+        endpoint("403 https://idp.example/token"),
+        endpoint("token response is not valid UTF-8"),
+        OAuthError::Io("open: No space left on device".into()),
+    ];
+    let access_expired = false;
+    for err in passing {
+        assert_eq!(
+            classify_refresh_failure(&err, access_expired),
+            RefreshOutcome::Transient { access_expired },
+            "{err:?}"
         );
     }
-    // Unparseable TokenEndpoint body -> transient (outage-like).
-    assert!(is_transient_refresh_error(&OAuthError::TokenEndpoint(
-        "token response is not valid UTF-8".into()
-    )));
-    // RefreshExpired and other variants -> terminal.
-    assert!(!is_transient_refresh_error(&OAuthError::RefreshExpired(
-        "anthropic".into()
-    )));
-    assert!(!is_transient_refresh_error(&OAuthError::NotLoggedIn(
-        "anthropic".into()
-    )));
+    for (err, cause) in [
+        (
+            OAuthError::RefreshExpired("anthropic".into()),
+            DefinitiveCause::Revoked,
+        ),
+        (
+            OAuthError::NotLoggedIn("anthropic".into()),
+            DefinitiveCause::NotLoggedIn,
+        ),
+    ] {
+        assert_eq!(
+            classify_refresh_failure(&err, access_expired),
+            RefreshOutcome::Definitive(cause),
+            "{err:?}"
+        );
+    }
 }
 
 #[test]
@@ -1402,6 +1437,26 @@ fn cooldown_reason_is_class_only_and_drops_urls() {
         )),
         "network"
     );
+}
+
+#[test]
+fn a_failure_of_the_credentials_file_is_named_without_its_path() {
+    const PATH: &str = "/home/someone/credentials.json";
+    let rows = [
+        OAuthError::Io(format!("open {PATH}: No space left on device")),
+        OAuthError::CorruptedFile {
+            path: PATH.into(),
+            detail: "syntax error at line 1 column 1".into(),
+        },
+        OAuthError::SchemaMismatch {
+            found: 9,
+            expected: 1,
+            path: PATH.into(),
+        },
+    ];
+    for err in rows {
+        assert_eq!(cooldown_reason(&err), "credentials_file", "{err:?}");
+    }
 }
 
 #[tokio::test]

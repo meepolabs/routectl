@@ -19,8 +19,9 @@ fn grounded() -> LocalizedPath<'static> {
         kind: RejectionKind::UnsupportedField,
         presupposes_presence: true,
         replacements: Vec::new(),
-        ceiling: None,
+        limit: None,
         echoed: None,
+        is_effort: false,
         levels: 0,
         extra_member: true,
     }
@@ -105,19 +106,147 @@ fn every_mantle_responses_unsupported_parameter_capture_names_its_member() {
     for (case, param) in MANTLE_RESPONSES_REFUSALS {
         let (status, body) = responses_fixture(case);
 
-        let member = super::refused_member(OPENAI_RESPONSES, status, body.parsed());
-        let located = super::rejected_wire_path(OPENAI_RESPONSES, status, body.parsed());
+        let member = super::refused_member(
+            OPENAI_RESPONSES,
+            crate::router::field_repair::direct_egress(OPENAI_RESPONSES),
+            status,
+            body.parsed(),
+        );
+        let located = super::rejected_wire_path(
+            OPENAI_RESPONSES,
+            crate::router::field_repair::direct_egress(OPENAI_RESPONSES),
+            status,
+            body.parsed(),
+        );
 
         assert_eq!(member.as_ref().map(segments), Some(vec![param]), "{case}");
         let located = located.unwrap_or_else(|| panic!("{case}: the path is located"));
         assert!(located.presupposes_presence, "{case}");
         assert_eq!(
-            super::refused_member(OPENAI_COMPAT, status, body.parsed())
-                .as_ref()
-                .map(segments),
+            super::refused_member(
+                OPENAI_COMPAT,
+                crate::router::field_repair::direct_egress(OPENAI_COMPAT),
+                status,
+                body.parsed()
+            )
+            .as_ref()
+            .map(segments),
             Some(vec![param]),
             "{case}: the openai-compat reading of the same body",
         );
+    }
+}
+
+/// `Unknown parameter: '<path>'.` refuses the member at `path`, indices left out,
+/// on both OpenAI formats when `error.param` names the same path, and on Chat
+/// without a `param` too. Any other text, or another `param`, refuses none.
+///
+/// Mutation check: drop the unknown-parameter template from
+/// `unsupported_parameter` -> red.
+#[test]
+fn the_unknown_parameter_template_names_its_member() {
+    const PATH: &str = "input[1].content[0].zz_note";
+    let exact = format!("Unknown parameter: '{PATH}'.");
+    let member = Some(vec!["input", "content", "zz_note"]);
+    let rows = [
+        ("same param", exact.clone(), Some(PATH), [&member, &member]),
+        ("no param", exact.clone(), None, [&member, &None]),
+        (
+            "another param",
+            exact.clone(),
+            Some("input[1].zz_note"),
+            [&None, &None],
+        ),
+        (
+            "no closing period",
+            format!("Unknown parameter: '{PATH}'"),
+            Some(PATH),
+            [&None, &None],
+        ),
+        (
+            "more after it",
+            format!("{exact} Try again."),
+            Some(PATH),
+            [&None, &None],
+        ),
+        (
+            "text before it",
+            format!("Error. {exact}"),
+            Some(PATH),
+            [&None, &None],
+        ),
+    ];
+    for (name, message, param, expected) in rows {
+        let mut error = serde_json::json!({"code": "unknown_parameter", "message": message,
+            "type": "invalid_request_error"});
+        if let Some(param) = param {
+            error["param"] = param.into();
+        }
+        let body =
+            routectl_core::UpstreamBody::new(serde_json::json!({"error": error}).to_string());
+        for (kind, expected) in [OPENAI_COMPAT, OPENAI_RESPONSES].into_iter().zip(expected) {
+            let egress = crate::router::field_repair::direct_egress(kind);
+
+            let refused = super::refused_member(kind, egress, 400, body.parsed());
+
+            assert_eq!(
+                refused.as_ref().map(segments),
+                *expected,
+                "{name} on {kind}"
+            );
+        }
+    }
+}
+
+/// The three wordings that refuse a parameter name the same member on each
+/// OpenAI format: the client's own, or the effort. Where `error.param` names
+/// another member than the message, none is refused.
+///
+/// Mutation check: drop any one template from `unsupported_parameter` -> red.
+#[test]
+fn every_wording_of_a_refused_parameter_names_the_same_member() {
+    let wordings: [fn(&str) -> String; 3] = [
+        |name| format!("Unsupported parameter: '{name}' is not supported with this model."),
+        |name| format!("Unknown parameter: '{name}'."),
+        |name| format!("Unrecognized request argument supplied: {name}"),
+    ];
+    let own = |name: &'static str| (name, name, Some(vec![name]));
+    // (format, what the message names, `error.param`, the refused member)
+    let rows = [
+        (OPENAI_COMPAT, own("zz_own")),
+        (OPENAI_RESPONSES, own("zz_own")),
+        (OPENAI_COMPAT, own("reasoning_effort")),
+        (
+            OPENAI_RESPONSES,
+            (
+                "reasoning.effort",
+                "reasoning.effort",
+                Some(vec!["output_config", "effort"]),
+            ),
+        ),
+        (OPENAI_COMPAT, ("zz_own", "zz_other", None)),
+        (OPENAI_RESPONSES, ("zz_own", "zz_other", None)),
+        (OPENAI_COMPAT, ("reasoning_effort", "zz_other", None)),
+        (OPENAI_RESPONSES, ("reasoning.effort", "zz_other", None)),
+    ];
+    for (kind, (named, param, expected)) in rows {
+        for wording in wordings {
+            let message = wording(named);
+            let body = routectl_core::UpstreamBody::new(
+                serde_json::json!({"error": {"message": message, "param": param,
+                    "type": "invalid_request_error", "code": null}})
+                .to_string(),
+            );
+            let egress = crate::router::field_repair::direct_egress(kind);
+
+            let refused = super::refused_member(kind, egress, 400, body.parsed());
+
+            assert_eq!(
+                refused.as_ref().map(segments),
+                expected,
+                "{message} param {param} on {kind}"
+            );
+        }
     }
 }
 
@@ -146,9 +275,14 @@ fn a_responses_member_localizes_only_by_the_template_naming_its_param() {
         |name: &str| format!("Unsupported parameter: '{name}' is not supported with this model.");
     let control = body(&template("top_p"), Some("top_p"));
     assert_eq!(
-        super::refused_member(OPENAI_RESPONSES, 400, control.parsed())
-            .as_ref()
-            .map(segments),
+        super::refused_member(
+            OPENAI_RESPONSES,
+            crate::router::field_repair::direct_egress(OPENAI_RESPONSES),
+            400,
+            control.parsed()
+        )
+        .as_ref()
+        .map(segments),
         Some(vec!["top_p"]),
         "control: the template naming its own param localizes",
     );
@@ -172,7 +306,12 @@ fn a_responses_member_localizes_only_by_the_template_naming_its_param() {
     ];
     for (name, body) in rows {
         assert_eq!(
-            super::rejected_wire_path(OPENAI_RESPONSES, 400, body.parsed()),
+            super::rejected_wire_path(
+                OPENAI_RESPONSES,
+                crate::router::field_repair::direct_egress(OPENAI_RESPONSES),
+                400,
+                body.parsed()
+            ),
             None,
             "{name}",
         );
@@ -202,8 +341,13 @@ fn only_the_effort_field_of_a_responses_refusal_may_name_a_routectl_edit() {
         ("compat member", OPENAI_COMPAT, status, &member, true),
     ];
     for (name, kind, status, body, may) in rows {
-        let located = super::rejected_wire_path(kind, status, body.parsed())
-            .unwrap_or_else(|| panic!("{name}: premise, the path is located"));
+        let located = super::rejected_wire_path(
+            kind,
+            crate::router::field_repair::direct_egress(kind),
+            status,
+            body.parsed(),
+        )
+        .unwrap_or_else(|| panic!("{name}: premise, the path is located"));
 
         assert_eq!(located.may_name_an_edit, may, "{name}");
     }

@@ -5,13 +5,16 @@ use std::time::{Duration, Instant};
 use rusqlite::Connection;
 use tokio::sync::mpsc;
 
-use super::{GapTracker, QUEUE_FULL_CAUSE};
+use super::{GapTracker, QUEUE_FULL_CAUSE, WRITE_ERROR_CAUSE};
 use crate::handle::{UsageCounters, UsageHandle};
 use crate::record::UsageRecord;
 use crate::schema::CREATE_LEDGER_GAPS_TABLE;
+use crate::test_support::{
+    Losses, WRITER_HANG_LIMIT, drain_writer, drain_writer_with_losses, start_writer,
+};
 use crate::writer::{UsageWriter, WriterMessage};
 
-/// Bound on any send loop or wait below: a regression that blocks fails here
+/// Bound on any send loop below: a regression that blocks fails here
 /// instead of hanging the suite.
 const BOUND: Duration = Duration::from_secs(5);
 
@@ -27,17 +30,23 @@ fn handle_over(tx: mpsc::Sender<WriterMessage>, counters: &Arc<UsageCounters>) -
 }
 
 /// Send `n` records from another thread and fail if the loop does not finish
-/// within `BOUND`, so a blocking `try_send` is a failure, not a hang.
+/// within `BOUND` of the thread running, so a blocking `try_send` is a
+/// failure, not a hang.
 fn send_within_bound(handle: &UsageHandle, prefix: &str, n: usize) {
+    let (running_tx, running_rx) = std::sync::mpsc::channel();
     let (done_tx, done_rx) = std::sync::mpsc::channel();
     let handle = handle.clone();
     let prefix = prefix.to_string();
     std::thread::spawn(move || {
+        let _ = running_tx.send(());
         for i in 0..n {
             handle.try_send(record(&format!("{prefix}-{i}")));
         }
         let _ = done_tx.send(());
     });
+    running_rx
+        .recv_timeout(WRITER_HANG_LIMIT)
+        .expect("the sending thread never ran");
     done_rx
         .recv_timeout(BOUND)
         .expect("try_send blocked: the send loop did not finish within the bound");
@@ -54,8 +63,15 @@ fn gap_rows(path: &Path) -> Vec<(String, i64)> {
         .expect("rows")
 }
 
+fn queue_full(records: usize) -> Losses {
+    Losses {
+        requests_queue_full: records as u64,
+        ..Losses::default()
+    }
+}
+
 fn wait_until(mut done: impl FnMut() -> bool) -> bool {
-    let deadline = Instant::now() + BOUND;
+    let deadline = Instant::now() + WRITER_HANG_LIMIT;
     while !done() {
         if Instant::now() > deadline {
             return false;
@@ -151,7 +167,7 @@ fn next_drain_writes_one_gap_row_and_a_drain_without_new_drops_writes_none() {
     assert!(wait_until(|| counters.persisted() == capacity as u64 + 1));
     let rows_before_shutdown = gap_rows(&path);
     drop(handle);
-    writer.shutdown();
+    assert_eq!(drain_writer_with_losses(writer), queue_full(overflow));
 
     // Assert 2: neither the later drain nor shutdown added a row.
     assert_eq!(rows_before_shutdown, expected);
@@ -169,7 +185,7 @@ fn drops_followed_by_shutdown_with_no_further_message_still_write_the_gap_row() 
 
     // Act
     let writer = UsageWriter::start_over_channel(path.clone(), 0, rx, Arc::clone(&counters));
-    writer.shutdown();
+    assert_eq!(drain_writer_with_losses(writer), queue_full(overflow));
 
     // Assert
     assert_eq!(
@@ -185,7 +201,13 @@ fn gap_row_survives_a_writer_restart_on_the_same_file() {
     let path = dir.path().join("usage.db");
     let overflow = 3;
     let (rx, counters) = overflowed_then_drained(2, overflow);
-    UsageWriter::start_over_channel(path.clone(), 0, rx, counters).shutdown();
+    let losses = drain_writer_with_losses(UsageWriter::start_over_channel(
+        path.clone(),
+        0,
+        rx,
+        counters,
+    ));
+    assert_eq!(losses, queue_full(overflow));
     let expected = vec![(QUEUE_FULL_CAUSE.to_string(), overflow as i64)];
     assert_eq!(
         gap_rows(&path),
@@ -194,34 +216,127 @@ fn gap_row_survives_a_writer_restart_on_the_same_file() {
     );
 
     // Act: a second writer opens the same file, writes a row, stops.
-    let (handle, writer) = UsageWriter::start(path.clone(), 4, 0);
+    let (handle, writer) = start_writer(path.clone(), 4, 0);
     handle.try_send(record("after-restart"));
     assert!(wait_until(|| writer.counters().persisted() == 1));
     drop(handle);
-    writer.shutdown();
+    drain_writer(writer);
 
     // Assert
     assert_eq!(gap_rows(&path), expected);
 }
 
-#[test]
-fn failed_gap_insert_keeps_the_drops_pending_for_the_next_check() {
-    // Arrange: no ledger_gaps table yet, so the first insert fails.
+type GapRow = (i64, String, i64);
+
+fn conn_with_table() -> Connection {
     let conn = Connection::open_in_memory().expect("in-memory db");
-    let mut tracker = GapTracker::default();
-    assert!(tracker.persist_new_drops(&conn, 4, 1).is_err());
     conn.execute_batch(CREATE_LEDGER_GAPS_TABLE)
         .expect("create table");
+    conn
+}
+
+fn stamped_rows(conn: &Connection) -> Vec<GapRow> {
+    conn.prepare("SELECT ts_ms, cause, dropped FROM ledger_gaps ORDER BY rowid")
+        .expect("prepare")
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .expect("query")
+        .collect::<Result<_, _>>()
+        .expect("rows")
+}
+
+fn lost(ts_ms: i64, dropped: i64) -> GapRow {
+    (ts_ms, WRITE_ERROR_CAUSE.to_string(), dropped)
+}
+
+fn full(ts_ms: i64, dropped: i64) -> GapRow {
+    (ts_ms, QUEUE_FULL_CAUSE.to_string(), dropped)
+}
+
+#[test]
+fn each_distinct_start_of_the_failed_inserts_gets_one_row_with_its_count() {
+    let cases: [(&str, Vec<i64>, Vec<GapRow>); 3] = [
+        (
+            "two starts one millisecond apart",
+            vec![1_000, 1_001],
+            vec![lost(1_000, 1), lost(1_001, 1)],
+        ),
+        ("equal starts", vec![1_000, 1_000], vec![lost(1_000, 2)]),
+        (
+            "lost out of start order",
+            vec![1_007, 1_900, 1_100, 1_007],
+            vec![lost(1_007, 2), lost(1_100, 1), lost(1_900, 1)],
+        ),
+    ];
+    for (name, starts, want) in cases {
+        // Arrange
+        let conn = conn_with_table();
+        let mut tracker = GapTracker::default();
+        for ts_start in &starts {
+            tracker.record_lost_write(*ts_start);
+        }
+
+        // Act: recorded a day later.
+        let recorded = tracker
+            .persist_new_losses(&conn, 0, 86_400_000, true)
+            .expect("insert");
+
+        // Assert
+        assert_eq!(recorded, Some(starts.len() as u64), "{name}");
+        assert_eq!(stamped_rows(&conn), want, "{name}");
+    }
+}
+
+#[test]
+fn a_failed_gap_write_keeps_every_loss_pending_and_counts_none_twice() {
+    // Arrange: the table refuses the last of the three rows, so the two
+    // before it are inserted and have to be rolled back.
+    let conn = conn_with_table();
+    conn.execute_batch(
+        "CREATE TRIGGER refuse BEFORE INSERT ON ledger_gaps WHEN NEW.dropped = 1
+         BEGIN SELECT RAISE(ABORT, 'refused'); END",
+    )
+    .expect("trigger");
+    let mut tracker = GapTracker::default();
+    tracker.record_lost_write(10);
+    tracker.record_lost_write(10);
+    tracker.record_lost_write(11);
 
     // Act
-    let recorded = tracker.persist_new_drops(&conn, 6, 2).expect("insert");
-    let repeat = tracker.persist_new_drops(&conn, 6, 3).expect("no-op");
+    let refused = tracker.persist_new_losses(&conn, 4, 1, true);
+    let after_refusal = stamped_rows(&conn);
+    conn.execute_batch("DROP TRIGGER refuse").expect("drop");
+    let recorded = tracker
+        .persist_new_losses(&conn, 6, 2, true)
+        .expect("insert");
+    let repeat = tracker
+        .persist_new_losses(&conn, 6, 3, true)
+        .expect("no-op");
 
-    // Assert: the retry carries every drop, the failed attempt included.
-    assert_eq!(recorded, Some(6));
+    // Assert: the retry carries every loss, the refused attempt included.
+    assert!(refused.is_err());
+    assert_eq!(after_refusal, []);
+    assert_eq!(recorded, Some(9));
     assert_eq!(repeat, None);
-    let dropped: i64 = conn
-        .query_row("SELECT SUM(dropped) FROM ledger_gaps", [], |r| r.get(0))
-        .expect("sum");
-    assert_eq!(dropped, 6);
+    assert_eq!(stamped_rows(&conn), [full(2, 6), lost(10, 2), lost(11, 1)]);
+}
+
+#[test]
+fn failed_inserts_alone_wait_until_writing_works() {
+    // Arrange
+    let conn = conn_with_table();
+    let mut tracker = GapTracker::default();
+    tracker.record_lost_write(10);
+
+    // Act
+    let waiting = tracker
+        .persist_new_losses(&conn, 0, 20, false)
+        .expect("no-op");
+    let with_new_drops = tracker
+        .persist_new_losses(&conn, 3, 30, false)
+        .expect("insert");
+
+    // Assert: new queue-full drops are attempted anyway, and carry them along.
+    assert_eq!(waiting, None);
+    assert_eq!(with_new_drops, Some(4));
+    assert_eq!(stamped_rows(&conn), [full(30, 3), lost(10, 1)]);
 }

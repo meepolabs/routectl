@@ -285,6 +285,11 @@ async fn advisor_strip_removes_tool_from_real_wire_body_and_succeeds() {
         !wire_tool_types(&sent).iter().any(|t| t == "advisor"),
         "the advisor tool must be removed from the outbound wire body; body = {sent}",
     );
+    assert_eq!(
+        router.shown_refusal_for_tests("prov_a#upstream-model", "advisor"),
+        ("strip", Some("removed")),
+        "a status surface says what the request met",
+    );
 
     // The strip decision fired with the applied outcome -- not a
     // probe-bypass or a no-op.
@@ -389,6 +394,117 @@ async fn pinned_beta_capability_routes_away_instead_of_stripping() {
         }),
         "a pinned capability must not be stripped",
     );
+}
+
+/// The `anthropic-beta` flags of the last request `server` received.
+async fn last_request_betas(server: &MockServer) -> Vec<String> {
+    let reqs = server.received_requests().await.expect("received requests");
+    let last = reqs.last().expect("at least one request received");
+    last.headers
+        .get("anthropic-beta")
+        .map(|value| value.to_str().expect("an ASCII header"))
+        .unwrap_or_default()
+        .split(',')
+        .map(|flag| flag.trim().to_string())
+        .filter(|flag| !flag.is_empty())
+        .collect()
+}
+
+/// A refused beta flag shows `removed` exactly where the header the upstream
+/// received lacks it. The router withholds both flags; the structured-outputs
+/// one is written back for a body that carries an output format, so nothing is
+/// said of it.
+///
+/// Mutation check: drop the `egress_ships_withheld_flag` test from
+/// `resolution_holds` -> red on the structured-outputs row.
+#[tokio::test]
+async fn a_withheld_flag_shows_removed_only_where_the_sent_header_lacks_it() {
+    use routectl_core::identity::anthropic::STRUCTURED_OUTPUTS_BETA;
+    for (flag, effect) in [
+        ("some-flag-2026-01-01", Some("removed")),
+        (STRUCTURED_OUTPUTS_BETA, None),
+    ] {
+        // Arrange
+        let a = upstream(200, anthropic_ok()).await;
+        let router = build_wire_router(
+            &[WireUpstream::plain("m_a", "prov_a", &a.uri())],
+            "solo",
+            &["m_a"],
+        )
+        .await;
+        let key = crate::beta_capability::beta_capability_key(flag).expect("a well-formed flag");
+        router
+            .learned_capabilities
+            .import_entries(vec![acting_negative("prov_a#upstream-model", &key)]);
+        let req = ChatRequest {
+            model: "solo".into(),
+            messages: vec![user_msg("hi")].into(),
+            max_tokens: Some(2048),
+            anthropic_beta: vec![flag.to_string(), "kept-flag-2026-01-01".to_string()],
+            provider_extras: Some(json!({"output_config": {"format": {
+                "type": "json_schema", "schema": {"type": "object"}
+            }}})),
+            ..Default::default()
+        };
+
+        // Act
+        let shown = router.shown_refusal_for_tests("prov_a#upstream-model", &key);
+        let served = router
+            .complete_with_options(req, RouterOptions::default())
+            .await;
+
+        // Assert
+        assert!(served.result.is_ok(), "{flag}: {:?}", served.result.err());
+        let sent = last_request_betas(&a).await;
+        assert!(
+            sent.iter().any(|f| f == "kept-flag-2026-01-01"),
+            "positive control: {flag}: {sent:?}"
+        );
+        assert_eq!(shown, ("withhold", effect), "{flag}");
+        assert_eq!(
+            sent.iter().any(|f| f == flag),
+            effect.is_none(),
+            "{flag}: {sent:?}"
+        );
+    }
+}
+
+/// A pinned context-management refusal resolves to `route_away`, but only a
+/// tool of that type moves a request, never the beta flag and body member that
+/// are the capability. Nothing is said of what happens to it.
+#[tokio::test]
+async fn a_refusal_no_request_looks_up_says_nothing_of_its_effect() {
+    let a = upstream(200, anthropic_ok()).await;
+    let b = upstream(200, anthropic_ok()).await;
+    let router = build_wire_router(
+        &[
+            WireUpstream::pinned("m_a", "prov_a", &a.uri(), CONTEXT_MANAGEMENT_BETA),
+            WireUpstream::plain("m_b", "prov_b", &b.uri()),
+        ],
+        "chain",
+        &["m_a", "m_b"],
+    )
+    .await;
+    router
+        .learned_capabilities
+        .import_entries(vec![acting_negative(
+            "prov_a#upstream-model",
+            "context_management",
+        )]);
+    let req = ChatRequest {
+        tools: None,
+        provider_extras: Some(json!({"context_management": {"edits": []}})),
+        ..context_management_req("chain")
+    };
+
+    let shown = router.shown_refusal_for_tests("prov_a#upstream-model", "context_management");
+    let served = router
+        .complete_with_options(req, RouterOptions::default())
+        .await;
+
+    assert!(served.result.is_ok(), "{:?}", served.result.err());
+    assert_eq!((hits(&a).await, hits(&b).await), (1, 0), "nothing moved");
+    assert_eq!(shown, ("route_away", None));
 }
 
 #[tokio::test]

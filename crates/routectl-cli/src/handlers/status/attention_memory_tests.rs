@@ -5,37 +5,39 @@
 use std::sync::{Arc, Barrier};
 use std::thread;
 
+use routectl_auth::RenewalFailureReason;
 use routectl_core::failure_class::LastOutcome;
-use routectl_router::{Finding, Status};
+use routectl_router::{Finding, LoadFailureCause, ModelLoadFailure, Status};
 
 use super::*;
 use routectl_router::Billing;
 use routectl_router::runtime_state::UnusableCause;
 
+use crate::commands::doctor::SeatFix;
 use crate::commands::doctor::attention::{
-    AccountSnapshot, AttentionItem, CredentialState, ItemState, PoolSnapshot,
-    RECORDS_DROPPED_HOLD_MS, RefreshFailure, RouteSnapshot,
+    AccountSnapshot, AttentionItem, CredentialState, ItemState, LoadFailureSnapshot, PoolSnapshot,
+    RECORDS_DROPPED_HOLD_MS, RefreshFailure, RouteSnapshot, ViewTarget,
 };
 
-const START: i64 = 1_800_000_000_000;
-const SEC: i64 = 1_000;
-const MIN: i64 = 60 * SEC;
+pub(super) const START: i64 = 1_800_000_000_000;
+pub(super) const SEC: i64 = 1_000;
+pub(super) const MIN: i64 = 60 * SEC;
 const READ_EVERY: i64 = 5 * SEC;
 
-const POOL: &str = "claude-pool";
-const POOL_KEY: &str = "pool_empty:claude-pool";
-const ROUTE_KEY: &str = "route_circuit_open:claude-a";
-const RECORDS_KEY: &str = "records_dropped:ledger";
-const DOCTOR_KEY: &str = "doctor_failure:config/served-config";
+pub(super) const POOL: &str = "claude-pool";
+pub(super) const POOL_KEY: &str = "pool_empty:claude-pool";
+pub(super) const ROUTE_KEY: &str = "route_circuit_open:claude-a";
+pub(super) const RECORDS_KEY: &str = "records_dropped:ledger";
+pub(super) const DOCTOR_KEY: &str = "doctor_failure:config/served-config";
 
-fn at(now_ms: i64) -> AttentionInputs {
+pub(super) fn at(now_ms: i64) -> AttentionInputs {
     AttentionInputs {
         now_ms,
         ..AttentionInputs::default()
     }
 }
 
-fn empty_pool(name: &str, configured: usize) -> PoolSnapshot {
+pub(super) fn empty_pool(name: &str, configured: usize) -> PoolSnapshot {
     PoolSnapshot {
         pool: name.to_string(),
         configured,
@@ -43,14 +45,14 @@ fn empty_pool(name: &str, configured: usize) -> PoolSnapshot {
     }
 }
 
-fn with_empty_pool(now_ms: i64) -> AttentionInputs {
+pub(super) fn with_empty_pool(now_ms: i64) -> AttentionInputs {
     AttentionInputs {
         pools: vec![empty_pool(POOL, 2)],
         ..at(now_ms)
     }
 }
 
-fn with_open_route(now_ms: i64, open_since_ms: i64) -> AttentionInputs {
+pub(super) fn with_open_route(now_ms: i64, open_since_ms: i64) -> AttentionInputs {
     AttentionInputs {
         routes: vec![RouteSnapshot {
             state_key: "claude-a".to_string(),
@@ -65,7 +67,7 @@ fn with_open_route(now_ms: i64, open_since_ms: i64) -> AttentionInputs {
     }
 }
 
-fn with_loss(
+pub(super) fn with_loss(
     now_ms: i64,
     dropped_full: u64,
     dropped_closed: u64,
@@ -82,7 +84,7 @@ fn with_loss(
     }
 }
 
-fn with_doctor_failure(now_ms: i64) -> AttentionInputs {
+pub(super) fn with_doctor_failure(now_ms: i64) -> AttentionInputs {
     AttentionInputs {
         doctor_findings: vec![Finding {
             section: "config",
@@ -95,15 +97,15 @@ fn with_doctor_failure(now_ms: i64) -> AttentionInputs {
     }
 }
 
-fn read(memory: &AttentionMemory, inputs: AttentionInputs) -> Vec<AttentionItem> {
+pub(super) fn read(memory: &AttentionMemory, inputs: AttentionInputs) -> Vec<AttentionItem> {
     memory.build(inputs, DoctorCoverage::Current).items
 }
 
-fn find<'a>(items: &'a [AttentionItem], key: &str) -> Option<&'a AttentionItem> {
+pub(super) fn find<'a>(items: &'a [AttentionItem], key: &str) -> Option<&'a AttentionItem> {
     items.iter().find(|item| item.key == key)
 }
 
-fn expect_item<'a>(items: &'a [AttentionItem], key: &str) -> &'a AttentionItem {
+pub(super) fn expect_item<'a>(items: &'a [AttentionItem], key: &str) -> &'a AttentionItem {
     find(items, key).unwrap_or_else(|| panic!("{key} is on the list: {items:#?}"))
 }
 
@@ -298,9 +300,9 @@ fn a_lower_total_from_an_older_read_is_not_a_rise() {
     assert_eq!(expect_item(&items, RECORDS_KEY).state, ItemState::Recovered);
 }
 
-const ACCOUNT: &str = "anthropic#a";
+pub(super) const ACCOUNT: &str = "anthropic#a";
 
-fn seat(credential: CredentialState, refresh_failing: bool) -> AccountSnapshot {
+pub(super) fn seat(credential: CredentialState, refresh_failing: bool) -> AccountSnapshot {
     AccountSnapshot {
         account: ACCOUNT.to_string(),
         display: "claude-a (a)".to_string(),
@@ -308,8 +310,9 @@ fn seat(credential: CredentialState, refresh_failing: bool) -> AccountSnapshot {
         fix: Some("routectl login anthropic --label a".to_string()),
         remediation: None,
         refresh_failure: refresh_failing.then_some(RefreshFailure {
-            first_failure_ms: START - 10 * MIN,
-            token: "transient",
+            since_ms: START - 10 * MIN,
+            reason: RenewalFailureReason::Network,
+            is_retried: true,
         }),
         poll_failure: None,
         windows: Vec::new(),
@@ -318,21 +321,25 @@ fn seat(credential: CredentialState, refresh_failing: bool) -> AccountSnapshot {
     }
 }
 
-const fn expired(since_ms: i64) -> CredentialState {
+pub(super) const fn expired(since_ms: i64) -> CredentialState {
     CredentialState::Unusable {
         cause: UnusableCause::Expired,
         since_ms,
     }
 }
 
-const fn parked() -> CredentialState {
+pub(super) const fn parked() -> CredentialState {
     CredentialState::Parked {
         reason: routectl_core::UpstreamReason::CredentialInvalid,
         until_ms: START + 30 * MIN,
     }
 }
 
-fn with_seat(now_ms: i64, account: AccountSnapshot, route_open: bool) -> AttentionInputs {
+pub(super) fn with_seat(
+    now_ms: i64,
+    account: AccountSnapshot,
+    route_open: bool,
+) -> AttentionInputs {
     AttentionInputs {
         accounts: vec![account],
         routes: vec![RouteSnapshot {
@@ -348,7 +355,66 @@ fn with_seat(now_ms: i64, account: AccountSnapshot, route_open: bool) -> Attenti
     }
 }
 
-fn with_pool_failure(now_ms: i64, pool_counted: bool) -> AttentionInputs {
+/// The seat with no built route: a usable credential, its refresh failing or
+/// not, and the one model on it loaded or not.
+fn with_unrouted_seat(
+    now_ms: i64,
+    refresh_failing: bool,
+    is_model_unloaded: bool,
+) -> AttentionInputs {
+    let login = ("anthropic".to_string(), Some("a".to_string()));
+    let failure = LoadFailureSnapshot {
+        failure: ModelLoadFailure {
+            model: "sonnet".to_string(),
+            provider_entry: "claude-a".to_string(),
+            cause: LoadFailureCause::LoginNotStored {
+                provider: login.0.clone(),
+                label: login.1.clone(),
+            },
+        },
+        account: Some(ACCOUNT.to_string()),
+        entry_fix: SeatFix::Login {
+            provider: login.0,
+            label: login.1,
+        },
+        unreadable_file: None,
+    };
+    AttentionInputs {
+        accounts: vec![seat(CredentialState::Usable, refresh_failing)],
+        load_failures: is_model_unloaded.then_some(failure).into_iter().collect(),
+        ..at(now_ms)
+    }
+}
+
+/// A model that loads after a reload leaves its item recovered, with the
+/// cause it was listed with, and the verdict clears with it.
+#[test]
+fn a_model_that_loads_again_is_listed_as_recovered() {
+    let memory = AttentionMemory::new();
+    let key = "model_not_loaded:claude-a/login_not_stored";
+    let listed = memory.build(
+        with_unrouted_seat(START, false, true),
+        DoctorCoverage::Current,
+    );
+
+    let after = memory.build(
+        with_unrouted_seat(START + READ_EVERY, false, false),
+        DoctorCoverage::Current,
+    );
+
+    let before = expect_item(&listed.items, key);
+    assert_eq!(before.state, ItemState::Active);
+    assert_eq!(before.since_ms, Some(START));
+    let item = expect_item(&after.items, key);
+    assert_eq!(item.state, ItemState::Recovered);
+    assert_eq!(item.recovered_at_ms, Some(START + READ_EVERY));
+    assert_eq!(item.cause, before.cause);
+    assert_eq!(before.target, Some(ViewTarget::Accounts));
+    assert_eq!(item.target, before.target);
+    assert_eq!(after.verdict.text, "All routes healthy");
+}
+
+pub(super) fn with_pool_failure(now_ms: i64, pool_counted: bool) -> AttentionInputs {
     AttentionInputs {
         pools: if pool_counted {
             vec![empty_pool(POOL, 2)]
@@ -411,6 +477,13 @@ fn an_item_folded_into_a_worse_one_is_never_stamped_recovered() {
             |t| with_seat(t, seat(CredentialState::Usable, false), true),
             |t| with_seat(t, seat(parked(), false), true),
             |t| with_seat(t, seat(CredentialState::Usable, false), false),
+        ),
+        (
+            "refresh under a login whose model did not load",
+            format!("account_refresh_failing:{ACCOUNT}"),
+            |t| with_unrouted_seat(t, true, false),
+            |t| with_unrouted_seat(t, true, true),
+            |t| with_unrouted_seat(t, false, false),
         ),
         (
             "pools Fail under pool_empty",
@@ -647,9 +720,90 @@ fn the_fold_counts_recovered_items_apart_from_active_ones() {
     assert_eq!(attention.counts.broken, 0);
 }
 
-/// Two requests reconciling at once must agree on one first-seen time and one
-/// rise: a reconcile that let go of the store between its read and its write
-/// would let the second request stamp its own time over the first.
+/// The pool empty and a loss counter risen, as one read at `now_ms` sees it.
+fn pool_and_rise(now_ms: i64) -> AttentionInputs {
+    AttentionInputs {
+        pools: vec![empty_pool(POOL, 2)],
+        ..with_loss(now_ms, 1, 0, 0)
+    }
+}
+
+/// What a reply at `now` shows for a date the memory stores at `stored`: the
+/// stored date, or none when the reply's sample is older than the memory's
+/// and the date is after its own instant.
+fn shown_date(stored: i64, now: i64, sample_fresh: bool) -> Option<i64> {
+    (sample_fresh || stored <= now).then_some(stored)
+}
+
+/// Two reads seeing the same pool and the same rise, at equal wall times or
+/// with the later-sampled read's clock behind or ahead, reaching the memory
+/// in ticket order or against it. The memory stores one first-seen time and
+/// one rise, from whichever read reached it first. Each reply shows that
+/// stored date, except a reply whose sample is older than the memory's,
+/// which never shows a date after its own instant.
+#[test]
+fn two_reads_store_one_first_seen_and_one_rise_in_any_order() {
+    let instants: [(&str, i64, i64); 3] = [
+        ("equal wall times", START, START),
+        ("later sample, clock behind", START + SEC, START),
+        ("later sample, clock ahead", START, START + SEC),
+    ];
+    for (name, earlier_now, later_now) in instants {
+        for later_arrives_first in [false, true] {
+            // Arrange
+            let case = format!("{name}, later sample arrives first: {later_arrives_first}");
+            let memory = AttentionMemory::new();
+            let earlier = (sample_ticket(&memory), earlier_now);
+            let later = (sample_ticket(&memory), later_now);
+            let [first, second] = if later_arrives_first {
+                [later, earlier]
+            } else {
+                [earlier, later]
+            };
+
+            // Act
+            let replies = [first, second].map(|(ticket, now)| {
+                let doctor = DoctorRead::Current(memory.gathered_now());
+                (
+                    now,
+                    memory
+                        .build_sampled(ticket, pool_and_rise(now), doctor)
+                        .items,
+                )
+            });
+
+            // Assert
+            let stored = first.1;
+            for key in [POOL_KEY, RECORDS_KEY] {
+                assert_eq!(memory.stored_first_seen(key), Some(stored), "{case}: {key}");
+            }
+            assert_eq!(memory.stored_last_rise(), Some(stored), "{case}");
+            let fresh = [true, !later_arrives_first];
+            for ((now, items), sample_fresh) in replies.iter().zip(fresh) {
+                for key in [POOL_KEY, RECORDS_KEY] {
+                    assert_eq!(
+                        expect_item(items, key).since_ms,
+                        shown_date(stored, *now, sample_fresh),
+                        "{case}: {key} in the reply at {now}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A ticket for a read sampling now.
+fn sample_ticket(memory: &AttentionMemory) -> SampleTicket {
+    memory.sample_with(|| ()).0
+}
+
+/// Two requests reconciling at once, each sampling inside the ticket lock as
+/// production does, at two wall times. The whole reconcile holds the store
+/// lock, so the memory stores one first-seen time and one rise, from the
+/// read that reached it first, and every reply shows that stored date or,
+/// where it is after the reply's own instant, none. A reconcile that let go
+/// of the store between its read and its write would let the second request
+/// store its own time and list it, which no stored date matches.
 #[test]
 fn concurrent_reads_agree_on_one_first_seen_and_one_rise() {
     for round in 0..200 {
@@ -660,27 +814,44 @@ fn concurrent_reads_agree_on_one_first_seen_and_one_rise() {
                 let memory = Arc::clone(&memory);
                 let start = Arc::clone(&start);
                 thread::spawn(move || {
-                    let inputs = AttentionInputs {
-                        pools: vec![empty_pool(POOL, 2)],
-                        ..with_loss(START + n * SEC, 1, 0, 0)
-                    };
+                    let now = START + n * SEC;
                     start.wait();
-                    memory.build(inputs, DoctorCoverage::Current).items
+                    (
+                        now,
+                        memory
+                            .build(pool_and_rise(now), DoctorCoverage::Current)
+                            .items,
+                    )
                 })
             })
             .collect();
 
-        let results: Vec<Vec<AttentionItem>> = workers
+        let replies: Vec<(i64, Vec<AttentionItem>)> = workers
             .into_iter()
             .map(|worker| worker.join().expect("worker"))
             .collect();
 
-        for key in [POOL_KEY, RECORDS_KEY] {
-            let since: Vec<_> = results
-                .iter()
-                .map(|items| expect_item(items, key).since_ms)
-                .collect();
-            assert_eq!(since[0], since[1], "round {round}: {key}");
+        let stored = memory
+            .stored_first_seen(POOL_KEY)
+            .unwrap_or_else(|| panic!("round {round}: the pool is stored"));
+        assert!(
+            [START, START + SEC].contains(&stored),
+            "round {round}: {stored}"
+        );
+        assert_eq!(
+            memory.stored_first_seen(RECORDS_KEY),
+            Some(stored),
+            "round {round}: {RECORDS_KEY}"
+        );
+        assert_eq!(memory.stored_last_rise(), Some(stored), "round {round}");
+        for (now, items) in &replies {
+            for key in [POOL_KEY, RECORDS_KEY] {
+                let since = expect_item(items, key).since_ms;
+                assert!(
+                    since == Some(stored) || (since.is_none() && stored > *now),
+                    "round {round}: {key} in the reply at {now} shows {since:?}, stored {stored}"
+                );
+            }
         }
     }
 }

@@ -62,6 +62,11 @@ import time
 from collections.abc import Iterable, Iterator
 from typing import NamedTuple
 
+# `python3 -I` leaves the script's own directory off the path.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import refused_replies  # noqa: E402
+
 SCHEMA = "routectl-cell-evidence/1"
 
 # Replicas of emitter spellings: the rig's runtime trees carry scripts/ and
@@ -149,6 +154,59 @@ def _held_credentials() -> list[str]:
         if HELD_CREDENTIAL_NAME.match(name) and len(value) >= HELD_CREDENTIAL_MIN_CHARS
     ]
 
+
+PERCENT_RUN = re.compile(r"(?:%[0-9a-fA-F]{2})+")
+JSON_ESCAPE = re.compile(r'\\(?:u([0-9a-fA-F]{4})|(["\\/bfnrt]))')
+JSON_CONTROLS = {"b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
+# Rounds of undoing one percent and one JSON layer. A body that still changes
+# after this many counts as one that could not be checked.
+UNESCAPE_MAX_ROUNDS = 8
+
+
+def _percent_unescaped(text: str) -> str:
+    """`text` with one layer of percent escapes undone; a `%` without two hex
+    digits stays, and bytes that are not UTF-8 become U+FFFD."""
+    return PERCENT_RUN.sub(lambda m: bytes.fromhex(m.group().replace("%", "")).decode("utf-8", "replace"), text)
+
+
+def _json_unescaped(text: str) -> str:
+    """`text` with one layer of JSON string escapes undone, wherever they are:
+    an error body need not be JSON."""
+    return JSON_ESCAPE.sub(
+        lambda m: chr(int(m.group(1), 16)) if m.group(1) else JSON_CONTROLS.get(m.group(2), m.group(2)), text
+    )
+
+
+def _unescaped_forms(text: str) -> list[str] | None:
+    """`text`, then every form undoing its percent and JSON escapes layer by
+    layer goes through, the last with none left; None past the round limit."""
+    forms = [text]
+    for _ in range(UNESCAPE_MAX_ROUNDS):
+        percent = _percent_unescaped(forms[-1])
+        plain = _json_unescaped(percent)
+        if plain == percent == forms[-1]:
+            return forms
+        forms += [percent, plain]
+    return None
+
+
+def _holds_credential(body: str, held: list[str]) -> bool:
+    """True when `body` holds one of `held` in any mix of raw, percent- and
+    JSON-escaped characters, or has too many layers of escapes to say. The
+    last forms are compared too: a value that itself holds an escape is
+    unescaped further than its raw form when only its other characters were
+    escaped."""
+    if not held:
+        return False
+    forms = _unescaped_forms(body)
+    if forms is None:
+        return True
+    return any(
+        any(value in form for form in forms) or (_unescaped_forms(value) or [value])[-1] in forms[-1]
+        for value in held
+    )
+
+
 TRACE_ARTIFACTS = ("fidelity.log", "ingress_kinds.txt", "upstream_errors.jsonl")
 SNAPSHOT_ARTIFACTS = ("health.json", "usage.json")
 
@@ -192,6 +250,15 @@ def ingress_token(line: str) -> str | None:
         return None
     m = INGRESS_FIELD.match(rest)
     return m.group(1) if m else None
+
+
+def ingress_body_text(line: str) -> str | None:
+    """What follows `body=` on an ingress request body line, else None."""
+    rest = _after_target(line, LOG_SAFE_TARGET, INGRESS_MESSAGE)
+    m = INGRESS_FIELD.match(rest) if rest is not None else None
+    if m is None or not rest.startswith("body=", m.end()):
+        return None
+    return rest[m.end() + len("body="):]
 
 
 def counts_as_request_row(line: str) -> bool:
@@ -362,9 +429,10 @@ def _flagged_rows(bodies: list[ErrorBody], scratch_parent: str) -> set[int] | No
 def scrub_excerpts(found: list[tuple[dict, ErrorBody]], scratch_parent: str) -> list[dict]:
     """The rows with every excerpt whose body is credential-shaped, carries a
     credential value this run holds, or could not be checked, replaced by
-    EXCERPT_OMITTED. Held values are looked for in the original body in
-    their raw form only: an echo the upstream percent- or JSON-escaped is
-    not matched. Credential shapes are checked on both forms of the body."""
+    EXCERPT_OMITTED. Held values are looked for in the original body as
+    traced and with its percent and JSON escapes undone; another encoding,
+    such as base64, is not matched. Credential shapes are checked on both
+    forms of the body."""
     if not found:
         return []
     try:
@@ -374,12 +442,35 @@ def scrub_excerpts(found: list[tuple[dict, ErrorBody]], scratch_parent: str) -> 
     held = _held_credentials()
 
     def omitted(i: int, body: ErrorBody) -> bool:
-        return flagged is None or i in flagged or any(value in body.original for value in held)
+        return flagged is None or i in flagged or _holds_credential(body.original, held)
 
     return [
         {**row, "excerpt": EXCERPT_OMITTED} if omitted(i, body) else row
         for i, (row, body) in enumerate(found)
     ]
+
+
+def scrub_upstream_text(read: "Scan", scratch_parent: str) -> tuple[list[dict], list[dict[str, object]]]:
+    """(error rows, refusal rows) as they may be written. A refusal's reason
+    can hold a member name the upstream chose, so it takes the same checks
+    as an excerpt, in the one batch."""
+    reasons = [str(row["reason"]) for row in read.refused if row["reason"] is not None]
+    found = read.rows + [({"excerpt": reason}, ErrorBody(reason, reason)) for reason in reasons]
+    checked = scrub_excerpts(found, scratch_parent)
+    shown = iter(checked[len(read.rows):])
+    refused = [row if row["reason"] is None else {**row, "reason": next(shown)["excerpt"]} for row in read.refused]
+    return checked[: len(read.rows)], refused
+
+
+class Scan(NamedTuple):
+    fidelity: list[str]
+    tokens: list[str]
+    # Error rows with their bodies, not yet scrubbed.
+    rows: list[tuple[dict, ErrorBody]]
+    truncated: list[str]
+    # Request rows the ledger should hold.
+    requests: int
+    refused: list[dict[str, object]]
 
 
 def _trace_dir(trace: str) -> str:
@@ -392,14 +483,20 @@ def _trace_lines(path: str) -> Iterator[str]:
             yield raw.rstrip("\r\n")
 
 
-def scan(path: str) -> tuple[list[str], list[str], list[tuple[dict, ErrorBody]], list[str], int]:
-    """Read the trace once; return (fidelity lines, ingress tokens, unscrubbed
-    error rows with their bodies, names of truncated artifacts, request rows
-    the ledger should hold)."""
+def _read_refusal(line: str, refused: refused_replies.RefusedReplies) -> None:
+    m = STYLED_TARGET.search(line)
+    if m is not None:
+        refused.read(ANSI.sub("", line[: m.start()]), m.group(1), line[m.end():])
+
+
+def scan(path: str) -> Scan:
+    """Read the trace once."""
     fidelity, fidelity_bytes = [], 0
     tokens, rows, truncated = set(), [], set()
     requests = 0
+    refused = refused_replies.RefusedReplies()
     for line in _trace_lines(path):
+        _read_refusal(line, refused)
         if counts_as_request_row(line):
             requests += 1
             continue
@@ -425,7 +522,7 @@ def scan(path: str) -> tuple[list[str], list[str], list[tuple[dict, ErrorBody]],
                 rows.append(row)
             else:
                 truncated.add("upstream_errors.jsonl")
-    return fidelity, sorted(tokens), rows, sorted(truncated), requests
+    return Scan(fidelity, sorted(tokens), rows, sorted(truncated), requests, refused.rows())
 
 
 def _write_atomic(directory: str, name: str, text: str) -> None:
@@ -439,22 +536,23 @@ def _lines(items: Iterable[str]) -> str:
     return "".join(item + "\n" for item in items)
 
 
-def write_trace_artifacts(directory: str, trace: str) -> tuple[dict[str, str], list[str], int | None]:
-    """Write the three trace-derived files; return (missing, truncated,
-    request rows traced, None when the trace could not be read)."""
+def write_trace_artifacts(directory: str, trace: str) -> tuple[dict[str, str], Scan | None]:
+    """Write the three trace-derived files; return (missing, what the trace
+    says, None when it could not be read)."""
     try:
-        fidelity, tokens, rows, truncated, requests = scan(trace)
+        read = scan(trace)
     except OSError as exc:
         reason = "trace unreadable: " + exc.__class__.__name__
-        return {name: reason for name in TRACE_ARTIFACTS}, [], None
-    _write_atomic(directory, "fidelity.log", _lines(fidelity))
-    _write_atomic(directory, "ingress_kinds.txt", _lines(tokens))
+        return {name: reason for name in TRACE_ARTIFACTS}, None
+    errors, refused = scrub_upstream_text(read, _trace_dir(trace))
+    _write_atomic(directory, "fidelity.log", _lines(read.fidelity))
+    _write_atomic(directory, "ingress_kinds.txt", _lines(read.tokens))
     _write_atomic(
         directory,
         "upstream_errors.jsonl",
-        _lines(json.dumps(row, sort_keys=True) for row in scrub_excerpts(rows, _trace_dir(trace))),
+        _lines(json.dumps(row, sort_keys=True) for row in errors),
     )
-    return {}, truncated, requests
+    return {}, read._replace(refused=refused)
 
 
 # Matches the runner's snapshot cap, so a usage.json it kept is never too
@@ -574,13 +672,16 @@ def _parse_finalize(argv: list[str]) -> tuple[dict[str, str], dict[str, str]]:
     return opts, snapshots
 
 
-def _result_text(opts: dict[str, str], missing: dict[str, str], truncated: list[str]) -> str:
+def _result_text(
+    opts: dict[str, str], missing: dict[str, str], truncated: list[str], refused: list[dict[str, object]] | None
+) -> str:
     result = {
         "schema": SCHEMA,
         **{key: opts.get(key, "") for key in RESULT_STR_FIELDS},
         **{key: _int_or_none(opts.get(key)) for key in RESULT_INT_FIELDS},
         "missing": dict(sorted(missing.items())),
         "truncated": truncated,
+        "refused_replies": refused,
     }
     return json.dumps(result, indent=2, sort_keys=True) + "\n"
 
@@ -588,13 +689,16 @@ def _result_text(opts: dict[str, str], missing: dict[str, str], truncated: list[
 def _max_result_bytes() -> int:
     """The size of the largest client_result.json finalize can write: every
     field at its cap, every artifact named missing with a reason at the
-    status cap, every trace artifact truncated."""
+    status cap, every trace artifact truncated, every refusal row at its cap."""
     longest_int = "-" + "9" * (INT_MAX_CHARS - 1)
     opts = {key: "x" * (FIELD_MAX_JSON_BYTES - 2) for key in RESULT_STR_FIELDS}
     opts.update({key: longest_int for key in RESULT_INT_FIELDS})
     reason = "x" * (STATUS_MAX_JSON_BYTES - 2)
     missing = {name: reason for name in TRACE_ARTIFACTS + SNAPSHOT_ARTIFACTS}
-    return len(_result_text(opts, missing, list(TRACE_ARTIFACTS)).encode("ascii"))
+    refused: list[dict[str, object]] = [
+        {"reason": "x" * (refused_replies.REASON_MAX_JSON_BYTES - 2), "count": 10**INT_MAX_CHARS - 1}
+    ] * refused_replies.MAX_ROWS
+    return len(_result_text(opts, missing, list(TRACE_ARTIFACTS), refused).encode("ascii"))
 
 
 RESULT_MAX_BYTES = _max_result_bytes()
@@ -622,11 +726,12 @@ def usage_untrusted(opts: dict[str, str], traced: int | None, truncated: list[st
 def finalize(argv: list[str]) -> None:
     opts, statuses = _parse_finalize(argv)
     directory = opts["dir"]
-    traced = None
     if opts.get("trace_live"):
-        missing, truncated = {name: "daemon still running" for name in TRACE_ARTIFACTS}, []
+        missing, read = {name: "daemon still running" for name in TRACE_ARTIFACTS}, None
     else:
-        missing, truncated, traced = write_trace_artifacts(directory, opts["trace"])
+        missing, read = write_trace_artifacts(directory, opts["trace"])
+    traced, truncated = (None, []) if read is None else (read.requests, read.truncated)
+    refused = None if read is None else read.refused
     for name in ("health", "usage"):
         status = statuses.get(name, "not fetched")
         if status != "ok" or not os.path.isfile(os.path.join(directory, name + ".json")):
@@ -637,7 +742,7 @@ def finalize(argv: list[str]) -> None:
             reason = usage_verdict(os.path.join(directory, "usage.json"), traced)
         if reason is not None:
             missing["usage.json"] = reason
-    _write_atomic(directory, "client_result.json", _result_text(opts, missing, truncated))
+    _write_atomic(directory, "client_result.json", _result_text(opts, missing, truncated, refused))
 
 
 SETTLE_POLL_SECONDS = 0.05
@@ -777,16 +882,16 @@ def settle(argv: list[str]) -> int:
 
 
 def extract_lines(kind: str, trace: str) -> None:
-    fidelity, tokens, rows, _, requests = scan(trace)
+    read = scan(trace)
     if kind == "requests":
-        sys.stdout.write(f"{requests}\n")
+        sys.stdout.write(f"{read.requests}\n")
         return
     if kind == "fidelity":
-        out = fidelity
+        out = read.fidelity
     elif kind == "ingress":
-        out = tokens
+        out = read.tokens
     elif kind == "errors":
-        out = [json.dumps(row, sort_keys=True) for row in scrub_excerpts(rows, _trace_dir(trace))]
+        out = [json.dumps(row, sort_keys=True) for row in scrub_excerpts(read.rows, _trace_dir(trace))]
     else:
         raise ValueError("unknown extractor " + kind)
     sys.stdout.write(_lines(out))

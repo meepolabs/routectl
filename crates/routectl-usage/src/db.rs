@@ -8,12 +8,13 @@
 //! gracefully rather than panicking.
 
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 
 use crate::migrate::{MigrateError, migrate_to_current};
 use crate::schema::SCHEMA_VERSION;
+use crate::upgrade::{Attempt, Stage, open_with};
 
 /// Owns an open usage-DB connection. The later writer task takes
 /// ownership of this wrapper.
@@ -27,6 +28,10 @@ pub struct UsageDb {
 }
 
 impl UsageDb {
+    pub(crate) const fn new(conn: Connection, path: PathBuf) -> Self {
+        Self { conn, path }
+    }
+
     /// Borrow the underlying connection.
     pub const fn conn(&self) -> &Connection {
         &self.conn
@@ -89,7 +94,9 @@ pub enum OpenError {
     },
 
     /// The migrate-on-open ladder failed.
-    #[error("usage db migration failed: {0}")]
+    #[error(
+        "usage db migration failed: {0}; usage is not being recorded; fix the cause and restart"
+    )]
     Migrate(#[from] MigrateError),
 
     /// The read-only viewer found no usage data yet: either the file is
@@ -143,33 +150,101 @@ pub enum OpenError {
         found: String,
     },
 
-    /// Copying the ledger aside before a schema step failed, so no step ran
-    /// and the ledger is exactly as it was. Each later open retries the copy.
+    /// Copying the ledger aside before a schema step failed for a reason
+    /// other than a full disk, so no step ran and the ledger is exactly as it
+    /// was. Each later open retries the copy.
     #[error("{}", copy_aside_message(.dir, .source))]
     CopyAside {
         /// Directory the copy was being written to: the ledger's own, or the
         /// link target's when the ledger path is a symbolic link.
         dir: String,
-        /// The underlying cause; `StorageFull` when the disk had no room.
+        /// The underlying cause.
         #[source]
         source: std::io::Error,
     },
+
+    /// A schema step is due and another process kept the ledger open for the
+    /// whole wait. Nothing was copied or changed.
+    #[error(
+        "usage db not upgraded: another process still had {path} open after {} s; usage is not \
+         being recorded; stop the other routectl, then restart this one",
+        .waited.as_secs()
+    )]
+    InUse {
+        /// Path of the ledger.
+        path: String,
+        /// How long the open waited.
+        waited: Duration,
+    },
+
+    /// There is no room for the copy a schema step needs first. No step ran
+    /// and the ledger is exactly as it was.
+    #[error(
+        "usage db not upgraded: no room to copy it aside in {dir}; {}",
+        room_advice(*.needed, *.available)
+    )]
+    NoRoomForCopy {
+        /// Directory the copy goes to.
+        dir: String,
+        /// Bytes an upgrade needs, copy and steps together.
+        needed: u64,
+        /// Bytes free there, when known.
+        available: Option<u64>,
+    },
+
+    /// The disk filled up while a schema step ran. That step was undone and
+    /// the copy made before it was kept.
+    #[error(
+        "usage db upgrade not finished: no room to build it in {dir} or in the system's \
+         temporary folder; {}",
+        room_advice(*.needed, *.available)
+    )]
+    NoRoomForBuild {
+        /// Directory of the ledger and its copy.
+        dir: String,
+        /// Bytes the next attempt needs, a new copy and the steps together.
+        needed: u64,
+        /// Bytes free there after the failure, when known.
+        available: Option<u64>,
+    },
+}
+
+/// What to do about a full disk, with the amount.
+fn room_advice(needed: u64, available: Option<u64>) -> String {
+    let missing = available.map_or(0, |available| needed.saturating_sub(available));
+    let action = if missing == 0 {
+        format!("make sure about {} is free", shown_size(needed))
+    } else {
+        format!(
+            "free about {} (the upgrade needs about {})",
+            shown_size(missing),
+            shown_size(needed)
+        )
+    };
+    format!(
+        "usage is not being recorded; {action}, then restart; older {COPY_INFIX}<N> copies can \
+         be moved to another disk"
+    )
+}
+
+/// `bytes` rounded up, in MB below 1 GB and in tenths of a GB from there.
+fn shown_size(bytes: u64) -> String {
+    const MB: u64 = 1_000_000;
+    if bytes < 1000 * MB {
+        format!("{} MB", bytes.div_ceil(MB))
+    } else {
+        let tenths = bytes.div_ceil(100 * MB);
+        format!("{}.{} GB", tenths / 10, tenths % 10)
+    }
 }
 
 /// The `CopyAside` message: names the directory, says the ledger was not
-/// upgraded, and gives the remedy for the cause.
+/// upgraded, and gives the remedy.
 fn copy_aside_message(dir: &str, source: &std::io::Error) -> String {
-    if source.kind() == std::io::ErrorKind::StorageFull {
-        format!(
-            "usage db not upgraded: no room to copy it aside in {dir} ({source}); \
-             free disk space and restart"
-        )
-    } else {
-        format!(
-            "usage db not upgraded: copying it aside in {dir} failed: {source}; \
-             fix the cause and restart"
-        )
-    }
+    format!(
+        "usage db not upgraded: copying it aside in {dir} failed: {source}; usage is not being \
+         recorded; fix the cause and restart"
+    )
 }
 
 /// Current wall-clock time as epoch milliseconds. Saturates to 0 if the
@@ -181,7 +256,7 @@ fn now_epoch_ms() -> i64 {
 }
 
 /// Create the parent directory of `path` if it does not yet exist.
-fn ensure_parent_dir(path: &Path) -> Result<(), OpenError> {
+pub fn ensure_parent_dir(path: &Path) -> Result<(), OpenError> {
     let Some(parent) = path.parent() else {
         return Ok(());
     };
@@ -201,7 +276,7 @@ fn ensure_parent_dir(path: &Path) -> Result<(), OpenError> {
 /// that mode at creation. No-op if the file already exists. No-op on
 /// non-Unix platforms.
 #[cfg(unix)]
-fn precreate_restricted(path: &Path) -> Result<(), OpenError> {
+pub fn precreate_restricted(path: &Path) -> Result<(), OpenError> {
     use std::os::unix::fs::OpenOptionsExt;
 
     let result = std::fs::OpenOptions::new()
@@ -220,12 +295,13 @@ fn precreate_restricted(path: &Path) -> Result<(), OpenError> {
 }
 
 #[cfg(not(unix))]
-const fn precreate_restricted(_path: &Path) -> Result<(), OpenError> {
+pub const fn precreate_restricted(_path: &Path) -> Result<(), OpenError> {
     Ok(())
 }
 
 /// Append `suffix` to the file name of `path` (e.g. ".db" -> ".db-wal").
 /// Unlike `with_extension`, this preserves the existing extension.
+#[cfg(any(unix, test))]
 fn sidecar_path(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
     name.push(suffix);
@@ -238,7 +314,7 @@ fn sidecar_path(path: &Path, suffix: &str) -> PathBuf {
 /// pre-create step; the sidecar chmod is belt-and-suspenders. No-op on
 /// non-Unix platforms.
 #[cfg(unix)]
-fn restrict_permissions(path: &Path) -> Result<(), OpenError> {
+pub fn restrict_permissions(path: &Path) -> Result<(), OpenError> {
     use std::os::unix::fs::PermissionsExt;
 
     let chmod_0600 = |target: &Path| -> Result<(), OpenError> {
@@ -260,70 +336,23 @@ fn restrict_permissions(path: &Path) -> Result<(), OpenError> {
 }
 
 #[cfg(not(unix))]
-const fn restrict_permissions(_path: &Path) -> Result<(), OpenError> {
+pub const fn restrict_permissions(_path: &Path) -> Result<(), OpenError> {
     Ok(())
 }
 
 /// Open (or create) the usage DB at `path` and bring it to the current
 /// schema. Steps: ensure the parent dir, pre-create the file 0600 on
 /// Unix, open the file, enable + verify WAL, set a busy timeout, restrict
-/// perms (upgrade path + sidecars), copy an existing ledger aside when a
-/// schema step is due (failure is [`OpenError::CopyAside`] and no step
-/// runs), then run the migration ladder.
+/// perms (upgrade path + sidecars), then run the migration ladder.
+///
+/// When a schema step is due on an existing ledger, the copy and every step
+/// run under SQLite's exclusive lock. While another process has the ledger
+/// open this waits up to a minute, then fails with
+/// [`OpenError::InUse`]. It copies the ledger aside first; without a complete
+/// copy no step runs.
 pub fn open(path: impl AsRef<Path>) -> Result<UsageDb, OpenError> {
-    open_at(path, SystemTime::now(), |_| Ok(()))
+    open_with(path.as_ref(), &Attempt::default())
 }
-
-/// `open` with the copy's clock and a hook run on the copy's connection
-/// before the backup starts, so tests can pin names and force a failure.
-fn open_at(
-    path: impl AsRef<Path>,
-    now: SystemTime,
-    prepare_copy: PrepareCopy,
-) -> Result<UsageDb, OpenError> {
-    let path = path.as_ref().to_path_buf();
-    ensure_parent_dir(&path)?;
-    precreate_restricted(&path)?;
-
-    let mut conn = Connection::open(&path).map_err(|source| OpenError::Open {
-        path: path.display().to_string(),
-        source,
-    })?;
-
-    enable_wal(&conn)?;
-
-    conn.busy_timeout(std::time::Duration::from_millis(BUSY_TIMEOUT_MS))
-        .map_err(OpenError::Pragma)?;
-
-    restrict_permissions(&path)?;
-
-    let found: i64 = conn
-        .query_row("PRAGMA user_version", [], |row| row.get(0))
-        .map_err(OpenError::Pragma)?;
-    if (1..SCHEMA_VERSION).contains(&found) {
-        copy_aside(&conn, &resolved_ledger(&path), found, now, prepare_copy)?;
-    }
-
-    let version = migrate_holding_the_write_lock(&mut conn).map_err(|err| match err {
-        MigrateError::VersionTooNew { found, supported } => OpenError::VersionTooNew {
-            path: resolved_ledger(&path).display().to_string(),
-            found,
-            supported,
-        },
-        other => OpenError::Migrate(other),
-    })?;
-    tracing::info!(
-        target: "routectl_usage::db",
-        path = %path.display(),
-        schema_version = version,
-        "opened usage db"
-    );
-
-    Ok(UsageDb { conn, path })
-}
-
-/// Hook run on the copy's connection before the backup starts.
-type PrepareCopy = fn(&Connection) -> rusqlite::Result<()>;
 
 /// A copy is `<ledger file name>` + `COPY_INFIX` + `<from version>-<stamp>` +
 /// `COPY_SUFFIX`, e.g. `usage.db.pre-v22-20261208T101500Z.bak`. The shape is
@@ -334,7 +363,7 @@ const COPY_SUFFIX: &str = ".bak";
 /// place only once verified.
 const PARTIAL_SUFFIX: &str = ".partial";
 /// How many copies of one ledger are kept, the one just published included;
-/// older ones are removed after a new copy is published.
+/// older ones are removed once an upgrade has finished.
 const COPIES_KEPT: usize = 2;
 /// Width of the UTC stamp `YYYYMMDDTHHMMSSZ`. Fixed width makes name order
 /// chronological.
@@ -383,7 +412,7 @@ pub fn restore_steps(ledger: Option<&Path>, found: i64, supported: i64) -> Strin
 /// is a symbolic link, because SQLite resolves the link and keeps the
 /// `-wal` and `-shm` files beside the target. Falls back to `ledger` as
 /// given when the link cannot be resolved.
-fn resolved_ledger(ledger: &Path) -> PathBuf {
+pub fn resolved_ledger(ledger: &Path) -> PathBuf {
     let is_link = std::fs::symlink_metadata(ledger).is_ok_and(|m| m.file_type().is_symlink());
     if is_link {
         std::fs::canonicalize(ledger).unwrap_or_else(|_| ledger.to_path_buf())
@@ -454,7 +483,7 @@ fn is_partial_copy(name: &str, ledger: &str) -> bool {
     unfinished.is_some_and(|copy| copy_stamp_of(copy, ledger).is_some())
 }
 
-/// Map a SQLite failure to the `CopyAside` cause; `SQLITE_FULL` becomes
+/// Map a SQLite failure to an I/O one; `SQLITE_FULL` becomes
 /// `StorageFull`, the same kind a full disk gives a plain file write.
 fn copy_io_error(err: rusqlite::Error) -> std::io::Error {
     let kind = if err.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) {
@@ -465,43 +494,73 @@ fn copy_io_error(err: rusqlite::Error) -> std::io::Error {
     std::io::Error::new(kind, err)
 }
 
-/// Copy the ledger open on `src` aside before a schema step, as described
-/// on [`OpenError::CopyAside`]: back up into `<copy>.partial`, verify it,
-/// rename it into place, log it, then prune to `COPIES_KEPT` copies, the new
-/// one always among them. Any failure removes the partial copy and prunes
-/// nothing.
-fn copy_aside(
-    src: &Connection,
-    path: &Path,
-    from_version: i64,
-    now: SystemTime,
-    prepare: PrepareCopy,
-) -> Result<(), OpenError> {
-    let dir = match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
-        _ => PathBuf::from("."),
-    };
-    let ledger = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let copy_name = format!(
-        "{ledger}{COPY_INFIX}{from_version}-{}{COPY_SUFFIX}",
-        copy_stamp(now)
-    );
-    let copy = dir.join(&copy_name);
-    let partial = sidecar_path(&copy, PARTIAL_SUFFIX);
+/// Where the copies of one ledger go: its directory and its file name.
+pub struct CopyPlace {
+    pub dir: PathBuf,
+    ledger: String,
+}
 
-    remove_partial_copies(&dir, &ledger);
-    let written = write_verified_copy(src, &partial, from_version, prepare)
-        .and_then(|()| std::fs::rename(&partial, &copy));
-    if let Err(source) = written {
-        remove_partial_copies(&dir, &ledger);
-        return Err(OpenError::CopyAside {
-            dir: dir.display().to_string(),
-            source,
-        });
+impl CopyPlace {
+    pub fn beside(ledger: &Path) -> Self {
+        let dir = match ledger.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+            _ => PathBuf::from("."),
+        };
+        let ledger = ledger
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        Self { dir, ledger }
     }
+
+    /// The first name from `now` on, second by second, that nothing has. Only
+    /// the process holding the ledger exclusively makes copies, so the name
+    /// stays free until it is used. A name that cannot be looked up is an
+    /// error, not a free one.
+    fn free_name(&self, from_version: i64, now: SystemTime) -> std::io::Result<String> {
+        let mut stamp = now;
+        loop {
+            let name = format!(
+                "{}{COPY_INFIX}{from_version}-{}{COPY_SUFFIX}",
+                self.ledger,
+                copy_stamp(stamp)
+            );
+            match std::fs::symlink_metadata(self.dir.join(&name)) {
+                Ok(_) => stamp += Duration::from_secs(1),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(name),
+                Err(error) => return Err(error),
+            }
+        }
+    }
+}
+
+/// Copy the ledger open on `src` aside before a schema step: back up into
+/// `<copy>.partial`, verify it, rename it into place, log it. Returns the
+/// copy's file name. A failure after the partial copy was created tries to
+/// remove this ledger's unfinished copies and never a finished one; something
+/// already at the partial copy's path is a failure and stays.
+pub fn copy_aside(
+    src: &Connection,
+    place: &CopyPlace,
+    from_version: i64,
+    attempt: &Attempt<'_>,
+) -> std::io::Result<String> {
+    let unfinished = place.free_name(from_version, attempt.now)? + PARTIAL_SUFFIX;
+    let partial = place.dir.join(&unfinished);
+    create_restricted_empty(&partial).map_err(|error| {
+        std::io::Error::new(
+            error.kind(),
+            format!("could not create {unfinished}: {error}"),
+        )
+    })?;
+
+    let published = write_verified_copy(src, &partial, from_version, attempt).and_then(|()| {
+        let name = place.free_name(from_version, attempt.now)?;
+        std::fs::rename(&partial, place.dir.join(&name))?;
+        Ok(name)
+    });
+    let name = published.inspect_err(|_| remove_partial_copies(place))?;
+    let copy = place.dir.join(&name);
 
     tracing::info!(
         target: "routectl_usage::db",
@@ -510,21 +569,19 @@ fn copy_aside(
         to_version = SCHEMA_VERSION,
         "copied usage db aside before upgrading it"
     );
-    prune_copies(&dir, &ledger, &copy_name);
-    Ok(())
+    Ok(name)
 }
 
-/// Back up `src` into a new 0600 file at `partial` in one pass, then check
+/// Back up `src` into the empty file at `partial` in one pass, then check
 /// the result opens, passes `quick_check` and carries `from_version`.
 fn write_verified_copy(
     src: &Connection,
     partial: &Path,
     from_version: i64,
-    prepare: PrepareCopy,
+    attempt: &Attempt<'_>,
 ) -> std::io::Result<()> {
-    create_restricted_empty(partial)?;
     let mut dst = Connection::open(partial).map_err(copy_io_error)?;
-    prepare(&dst).map_err(copy_io_error)?;
+    (attempt.reached)(Stage::CopyOpened, &mut dst).map_err(copy_io_error)?;
     {
         let backup = rusqlite::backup::Backup::new(src, &mut dst).map_err(copy_io_error)?;
         let step = backup.step(-1).map_err(copy_io_error)?;
@@ -548,11 +605,11 @@ fn write_verified_copy(
     dst.close().map_err(|(_, err)| copy_io_error(err))
 }
 
-/// Create `path` empty with mode 0600 on Unix (replacing a leftover file of
-/// the same name), so the copy is never readable by others while written.
+/// Create `path` empty with mode 0600 on Unix, so the copy is never readable
+/// by others while written. Fails when anything is there, a link included.
 fn create_restricted_empty(path: &Path) -> std::io::Result<()> {
     let mut options = std::fs::OpenOptions::new();
-    options.create(true).truncate(true).write(true);
+    options.create_new(true).write(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -587,8 +644,10 @@ fn remove_logged(dir: &Path, name: &str) {
     }
 }
 
-/// Remove every unfinished copy of `ledger` in `dir`.
-fn remove_partial_copies(dir: &Path, ledger: &str) {
+/// Remove every unfinished copy at `place`. Only for the process that holds
+/// the ledger exclusively: anyone else's copy could still be in the making.
+pub fn remove_partial_copies(place: &CopyPlace) {
+    let CopyPlace { dir, ledger } = place;
     match regular_file_names(dir) {
         Ok(names) => names
             .iter()
@@ -599,11 +658,12 @@ fn remove_partial_copies(dir: &Path, ledger: &str) {
 }
 
 /// Keep `published` and the newest `COPIES_KEPT - 1` other copies of
-/// `ledger` in `dir`, ordered by the stamp in the name (never by mtime), and
+/// the ledger at `place`, ordered by the stamp in the name (never by mtime), and
 /// remove the rest. `published` is kept whatever its stamp: a clock set back
-/// gives it the oldest one, and it is the only copy of the state about to be
+/// gives it the oldest one, and it is the only copy of the state just
 /// upgraded.
-fn prune_copies(dir: &Path, ledger: &str, published: &str) {
+pub fn prune_copies(place: &CopyPlace, published: &str) {
+    let CopyPlace { dir, ledger } = place;
     let names = match regular_file_names(dir) {
         Ok(names) => names,
         Err(error) => return warn_unlisted(dir, &error),
@@ -637,7 +697,7 @@ fn warn_unlisted(dir: &Path, error: &std::io::Error) {
 /// IMMEDIATE begin takes the write lock first and so waits out the busy
 /// timeout. The connection returns to DEFERRED afterwards so later
 /// transactions on it (read snapshots included) do not take the write lock.
-fn migrate_holding_the_write_lock(conn: &mut Connection) -> Result<i64, MigrateError> {
+pub fn migrate_holding_the_write_lock(conn: &mut Connection) -> Result<i64, MigrateError> {
     conn.set_transaction_behavior(TransactionBehavior::Immediate);
     let migrated = migrate_to_current(conn, now_epoch_ms());
     conn.set_transaction_behavior(TransactionBehavior::Deferred);
@@ -710,7 +770,7 @@ fn open_readonly_with_timeout(
             }
         })?;
 
-    conn.busy_timeout(std::time::Duration::from_millis(busy_timeout_ms))
+    conn.busy_timeout(Duration::from_millis(busy_timeout_ms))
         .map_err(OpenError::Pragma)?;
 
     verify_readable_version(&conn, &path)?;
@@ -786,13 +846,14 @@ fn verify_wal_readonly(conn: &Connection) -> Result<(), OpenError> {
 
 /// SQLite busy timeout for this open path, in milliseconds. The
 /// one-writer/N-reader contract must not rely on a crate default.
-const BUSY_TIMEOUT_MS: u64 = 5000;
+pub const BUSY_TIMEOUT_MS: u64 = 5000;
 
-/// SQLite busy timeout for the fast-fail read-only open path, in
-/// milliseconds. The status surface polls under load and must shed to a
-/// busy error quickly rather than hold a request open for seconds, so this
-/// is far smaller than `BUSY_TIMEOUT_MS`.
-const FASTFAIL_BUSY_TIMEOUT_MS: u64 = 50;
+/// SQLite busy timeout, in milliseconds, for work that must give up quickly
+/// rather than wait for a lock. The fast-fail read-only open path uses it
+/// because the status surface polls under load and must not hold a request open
+/// for seconds; the one-time clear uses it for each lock it waits for. Far
+/// smaller than `BUSY_TIMEOUT_MS`.
+pub const FASTFAIL_BUSY_TIMEOUT_MS: u64 = 50;
 
 const _: () = assert!(FASTFAIL_BUSY_TIMEOUT_MS < BUSY_TIMEOUT_MS);
 
@@ -800,7 +861,7 @@ const _: () = assert!(FASTFAIL_BUSY_TIMEOUT_MS < BUSY_TIMEOUT_MS);
 /// some filesystems the pragma is silently ignored and the journal stays
 /// e.g. "delete"; the daemon-writer + direct-CLI-reader concurrency
 /// contract depends on WAL, so a non-WAL result is a hard error.
-fn enable_wal(conn: &Connection) -> Result<(), OpenError> {
+pub fn enable_wal(conn: &Connection) -> Result<(), OpenError> {
     let mode: String = conn
         .pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))
         .map_err(OpenError::Pragma)?;

@@ -31,6 +31,9 @@ VALIDATE_CASE="$DRIVERS_DIR/lib/validate_case.py"
 # asserts the two spellings agree).
 DRIVER_CLIENT_RECORD="client.txt"
 
+# shellcheck source=scripts/drivers/lib/mcp.sh
+. "$DRIVERS_DIR/lib/mcp.sh"
+
 driver_die() {
   echo "driver: $1" >&2
   exit "${2:-1}"
@@ -48,7 +51,7 @@ driver_processes_matching() {
   for dir in /proc/[0-9]*; do
     pid="${dir#/proc/}"
     [ -r "$dir/cmdline" ] || continue
-    if tr '\0' ' ' <"$dir/cmdline" 2>/dev/null | grep -qF -- "$needle"; then
+    if tr '\0' ' ' <"$dir/cmdline" 2>/dev/null | grep -F -- "$needle" >/dev/null; then
       printf '%s\n' "$pid"
     fi
   done

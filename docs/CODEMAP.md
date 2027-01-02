@@ -36,7 +36,9 @@ license.
 - `src/schema.rs` -- canonical wire types: `ChatRequest`, `ChatResponse`,
   `ChatChunk`, `Message`, `leading_system_turn_count` (length of the leading
   `Role::System` run), `MessageContent` (`has_non_text_part`),
-  `ReasoningDetail`, `ReasoningConfig` (`is_off`, `is_off_effort`), `Usage`,
+  `ReasoningDetail`, `ReasoningConfig` (`OFF_EFFORT`, `is_off`,
+  `is_off_effort`, `requests_reasoning`: the one "asks for reasoning" predicate
+  the detectors and the egress withheld-control report share), `Usage`,
   `CacheCreation` (per-lifetime cache-write map: lifetime seconds -> tokens,
   capped at `MAX_CACHE_LIFETIME_ENTRIES`; wire serde in `cache_lifetime.rs`),
   `RequestProvenance`, the Anthropic-ingress native `thinking` carrier
@@ -55,7 +57,9 @@ license.
   `responses_namespaces` (`ResponsesNamespaces`: the flattened Responses
   namespace members, containers and collisions), `responses_item_members`
   (`ResponsesInputItemMembers`: unmodeled `function_call` / `reasoning` input
-  item members by `call_id` / `id`) and `responses_developer_turns`
+  item members by `call_id` / `id`), `responses_item_order`
+  (`ResponsesTurnItems`: which client `input[]` items each message holds, in
+  the client's order) and `responses_developer_turns`
 - `src/beta_assembly_report.rs` -- `BetaAssemblyReport`: clone-shared
   per-attempt slot where an anthropic-vocabulary egress records the
   `BetaAssembly` it computed at header / bag assembly (the beta floor it never
@@ -70,10 +74,20 @@ license.
   slot where an egress records a tool it withheld or could not translate, as a
   closed `TranslationReason` (`HostedToolWithheld`, `TranslationRejected`)
   carrying only the date-stripped `TranslationKey`, never a label, URL or
-  header; deduped, first-seen order; skipped for background probes
+  header; deduped, first-seen order; skipped for background probes. A second
+  slot (`record_withheld_capability` / `take_withheld_capabilities`, keyed by
+  `TranslationKey::from_capability_key`) carries the request controls a
+  finished body went out without
 - `src/request_observation.rs` -- `RequestObservation`, the content-free
-  per-request observation slot shared across fallback hops: `ServedIdentity`,
-  `SkipCounts` (`add_skip`), `WalkCounts` (`set_walk_counts`), `snapshot`
+  per-request observation slot shared across fallback hops: `begin_attempt`
+  (called by the dispatch walk before each provider call: keeps that call's wire
+  surface, adds its model to `TriedModel`), `TriedModel` (none, one or several
+  models were called; a skipped target does not count), `note_unreadable_reply`
+  (counts a reply under the wire surface of the call that got it),
+  `note_wire_changes`, `ServedIdentity`,
+  `SkipCounts` (`add_skip`), `WalkCounts` (`set_walk_counts`), the lost content
+  kinds, `note_odd_event` (an upstream event that contradicted its stream with
+  no loss to show), `snapshot`
 - `src/config_dir.rs` -- the shared routectl config-folder rule: pure
   `config_dir_from` (absolute `XDG_CONFIG_HOME`, else absolute home +
   `.config`, joined with `routectl`; empty or relative counts as unset; on
@@ -82,8 +96,11 @@ license.
   fallback). The cli, router, auth and the providers cookie jar resolve
   through it
 - `src/config_dir_census_tests.rs` -- the config-folder census: fails when a
-  production source other than `config_dir.rs` and the cli's
-  `config_folder.rs` names `XDG_CONFIG_HOME`, `APPDATA`, `USERPROFILE`, a
+  source other than the two owners `routectl-core/src/config_dir.rs` and
+  `routectl-cli/src/config_folder.rs` and the one test fixture
+  `routectl-testkit/src/child_process.rs` (each matched by exact path under
+  `crates/`, so a nested lookalike is still scanned) names
+  `XDG_CONFIG_HOME`, `APPDATA`, `USERPROFILE`, a
   `.config` literal (followed by `"`, `/` or `\\`) or `dirs::`, skipping test
   files and inline test modules. A small lexer finds each module's closing
   line, ignoring braces in comments (nested too) and string, raw-string and
@@ -93,7 +110,9 @@ license.
   `ends_every_span`: credential redaction of upstream-authored text; one
   blank class every rule skips (`blank_run_len` / `blank_len` /
   `escaped_blank_len` / `is_blank_char`: whitespace, every
-  `is_hidden_or_control` character, and their JSON escapes)
+  `is_hidden_or_control` character, and their JSON escapes, surrogate pairs
+  included); the user part of an address may run past a `?` or `#`
+  (`AddressRun`, one shared scan per run of address characters)
 - `src/warn_dedup.rs` -- `CappedWarnSet<K>::admit`: the bounded warn-once
   dedup decision shared by the cli's `proxy::metrics::WarnOnce` and
   `server::cc_pin_drift` and the router's wire-check WARN. Decides only --
@@ -104,12 +123,18 @@ license.
 - `src/wire_check/path.rs` -- `WirePath`: sanitized RFC 6901 pointer
   (non-token segment -> `*`, depth 8, 256 bytes, coarsened on overflow;
   remembers index / masked-key segments for wildcard matching; `pattern`
-  renders them as `*`)
+  renders them as `*`; `KeyScope` holds the rule which keys a client, its
+  user or a tool chose, also for `outline`; `keyword_scope`, the scope of a
+  schema keyword's value, also for `log_safe`)
 - `src/wire_check/edits.rs` -- `DeclaredEdit` (site, pointer pattern,
   `EditKind`) with the blanket-container refusal, RFC 6901 segment
   validation and one-segment `*` matching (index or masked key only, never
   a coarsened path); `DeclaredEdit::scalar_rewrite` (a Rewrite that explains
-  only a changed scalar, so it may name a container); closed `EditSite`
+  only a changed scalar, so it may name a container) and
+  `DeclaredEdit::text_to_user_message` (one that explains only a text sent as a
+  Responses list of one user message holding it);
+  `DeclaredEdit::relocate_element` (a Relocate that names the index its array
+  element is sent at); closed `EditSite`
   (request- and response-side sites, incl. `ResponsesNamespaceStamp`),
   `PathClass`,
   `RejectionProvenance` label sets
@@ -122,10 +147,33 @@ license.
 - `src/wire_check/diff.rs` -- `diff`: total structural compare of two
   `serde_json::Value` bodies into content-free `Finding`s (`WirePath` +
   `PathClass`); FIDELITY order-aware array alignment with declared-edit
-  suppression (scalar-only rewrites matched against changed scalars only)
-  and Relocate pairing, TRANSLATION top-level unconsumed
+  suppression (scalar-only rewrites matched against changed scalars only, and
+  one that names a form only when the value was sent in it; an
+  array sent where the client sent nothing is walked element by element when
+  an Add names one of its elements by index; an array whose Relocates name
+  destinations that together reorder it is put in that order first, tests in
+  `diff_moves_tests.rs`) and Relocate pairing, TRANSLATION top-level unconsumed
   extras (a key carried in the Converse field bag, `CONVERSE_FIELD_BAG`,
   counts as consumed); depth 64 / 200k-node budget sets `DiffOutcome.truncated`
+  and keeps the differences already found
+- `src/wire_check/outline.rs` -- `outline`: a client body and its
+  `IngressDialect` to an opaque `RequestOutline` (versioned text of at most
+  4 KB) or a closed `OutlineError`; size, depth and node limits checked before
+  the parse, depth and nodes again on the parsed value. The text holds listed words, counts, size ranges and top-level
+  setting names that pass the `path.rs` key rule. Called by the cli's
+  `handlers/problem_report.rs`. `outline_bodies_tests.rs`,
+  `outline_planting_tests.rs` and `outline_reader_tests.rs` are the helpers
+  (sample bodies, planted markers, a request written from an outline) other
+  crates' tests share under `test-utils`
+- `src/wire_check/outline/words.rs` -- the fixed word lists (roles, kinds,
+  members) an outline may show; any other word is `other` or counted
+- `src/wire_check/outline/shape.rs` -- one message, tool or setting as kinds,
+  known members and size ranges, with `KeyScope` deciding which keys are open
+- `src/wire_check/outline/layout.rs` -- sections, numbered shapes and their
+  compressed order; cuts whole lines to the limit (order, tools, the rest)
+- `src/wire_check/change.rs` -- `WireChange`: the undeclared differences of one
+  lane, leg and class, with up to eight masked `WirePattern`s, kept per request
+  beside the wire-loss count
 - `src/wire_check/carriage.rs` -- `IngressWire`, clone-shared per-attempt
   `WireTap` with per-direction slots (request `deposit` / `declare` drained by
   `take_request`; response `deposit_response` / `push_response_frame` /
@@ -153,7 +201,7 @@ license.
   failed, cancelled and error fail the stream
 - `src/schema_opaque.rs` -- transport-internal `OpaqueSseEvent` carrier for
   upstream stream events the canonical chunk does not model: Anthropic-API
-  `ContentBlock*` raw bytes, and whole Responses `OutputItem` JSON values;
+  `ContentBlock*` raw bytes and whole Responses `OutputItem` JSON values;
   carriage variants `UnknownEvent`, `UnknownBlockDelta` and `KnownEventExtras`
   for same-dialect stream events and members
 - `src/upstream_meta.rs` -- transport-internal `UpstreamMeta` carrier
@@ -165,14 +213,21 @@ license.
   `OpenAiChatEnvelope` (`openai_chat`: fingerprint plus unmodeled chunk and
   per-choice members), `ResponsesEnvelope`
   (`openai_responses`: the upstream `message` item id and `created_at` a
-  Responses ingress echoes, the `message_part` a text belongs to (read via
-  `responses_message_part`), its unmodeled top-level `extras` and
-  `ResponsesItemMembers` by item id / call_id plus `output_text` part members,
-  field-wise `merge`), `MessageItemKey` / `MessageItemKeys` (the parser's
-  per-response message item identity),
+  Responses ingress echoes, the `message_part` a streamed text or refusal
+  belongs to (read via
+  `responses_message_part`), a whole reply's `message_items`
+  (`ResponsesMessageItem`, `ResponsesMessagePart`), its unmodeled top-level
+  `extras` and `ResponsesItemMembers` by item id / call_id, or
+  `message_by_ordinal` for a message item not keyed by its id
+  (`insert_message`, `message_members`), plus `output_text` part members,
+  field-wise `merge`), the mark that the parser put a reply's searches and
+  citations in the client dialect's form (`converted_search`),
+  `MessageItemKey` / `MessageItemKeys` (the parser's per-response message item
+  identity),
   `wire_dialect` (the dialect a parser read the body in) with
   `renders_unknowns` (may a render emit response members so stamped: the
-  response-leg same-dialect decision), plus
+  response-leg same-dialect decision), the upstream refusal mark
+  (`refusal`, `refused`, `without_refusal`), plus
   `OpeningUsage` (an Anthropic-shape stream's first-event input + disjoint
   cache fields, exact, with `OpeningUsageOrigin` wire label, `observed_at` and
   `from_vendor_endpoint` (first-party host or InvokeModel vs any compatible
@@ -207,10 +262,23 @@ license.
   `Error::LocallyUnavailable`; `ALL`, frozen client-facing tokens via `as_str` /
   `from_token`, `is_request_only` (the last two), and an explicit `priority`
   (credential unusable highest, context window lowest)
+- `src/finish_reason.rs` -- `nearest_openai_finish_reason`: the OpenAI finish
+  reason nearest to a Claude or Bedrock stop reason the parsers pass through,
+  shared by the Chat and Responses renders;
+  `finish_reason_word`, its fixed word for a log line, and `is_refused_or_cut`,
+  whether it ends a reply that needs no content
 - `src/refusal_reason.rs` -- `#[non_exhaustive] RefusalReason`: the closed
   register of local-refusal reasons, with `as_str` / `from_token` tokens,
   `ALL` (a fixed-size array of every variant), and the per-reason
   `failure_class`; each variant's doc names the sites that raise it, by symbol
+- `src/reply_defect.rs` -- why a reply could not be read, holding no value of
+  it: `ReplyDefect` (member path plus missing or found / expected type, or the
+  place JSON text broke), found by a second read through a deserializer whose
+  error type is the defect; `read_reply`; `ReplyFault`, the text of
+  `Error::Streaming` / `NormalizeResponse` with its known cause, whose Debug
+  shows the defect in place of the text; `StreamFailureKind`, the `kind` of the
+  stream-error log line. Read through `Error::reply_defect`,
+  `Error::is_refused_reply` and `Error::stream_failure_kind`
 - `src/source_walk_tests.rs` -- (test-only) the shared production source
   walk: `production_files` (every file a non-test build of a shipped crate
   compiles, from its roots and kept `mod` declarations) and `is_test_only`
@@ -225,7 +293,8 @@ license.
 - `src/content_part.rs` -- typed `ContentPart` enum
   (text/image/image_url/file/document/tool_use/tool_result/thinking/redacted_thinking
   (plus the `Other` catchall)) for `MessageContent::Parts`;
-  `is_known_part_tag` names the typed shapes' wire tags
+  `is_known_part_tag` names the typed shapes' wire tags; `image_file_id` reads
+  the id of an image named by an uploaded file
 - `src/carrier_projection.rs` -- extras-inclusive identity of canonical nodes
   (`projection_bytes`, `write_projection`, `RequestPrefix`): canonical JSON
   with each node's carried members merged, typed and managed names reserved
@@ -247,7 +316,25 @@ license.
   `ToolDef::Other(Value)`; the `ToolDef` deserializer lifts an OpenAI Chat
   function into `Custom`, keeping its unmodeled members (`ChatFunctionForm`,
   `chat_function_value`); `from_responses_function` lifts a flat Responses
-  function, and `responses_namespace_members` reads a namespace container
+  function, and `responses_namespace_members` reads a namespace container;
+  `is_chat_freeform_tool` recognizes a Chat freeform tool (kept in `Other`)
+  and `holds_freeform_tool` one in either form, or a namespace container
+  holding one; `FreeformLoss` says what an egress without a form for them
+  leaves out of a request (tools, a choice, past items), and
+  `choice_names_left_out_freeform` / `demands_a_call_without_tools` whether a
+  `tool_choice` goes with them; `left_out_selection` is the non-function tool a
+  choice selects and the body leaves out; `is_hosted_search_type` /
+  `is_hosted_search_tool` recognize a provider-run web search tool;
+  `offer_chat_search` / `chat_search_option` / `offered_chat_search` are the one
+  a Chat request's `web_search_options` offers; `choice_names_search` /
+  `choice_leaves_only_search` say whether a `tool_choice` or its allowed-tools
+  list demands that search, for routing and for every body; `AllowedTools` reads
+  that list in either client shape (its mode, the declared tools it allows, the
+  entries that allow one), `choice_selects` says whether a choice means a given
+  declared tool of its own format, and `choice_without_entries` takes entries
+  out of a list
+- `src/tool_def_search_choice_tests.rs` -- what each shape of `tool_choice` says
+  of the hosted web search, and which tools a list allows
 - `src/tool_pairing.rs` -- `validate_tool_pairing`: pure, read-only check
   that every tool call has exactly one result (keyed on correlation id across
   `tool_calls`, typed / passthrough tool parts, and `tool_call_id`;
@@ -306,12 +393,21 @@ license.
   CLIENT-CONTROLLED and is a HINT, never an authorization -- carry-vs-strip
   policy lives in the callers. `SEPARATOR_ABSENT_FROM_PROBED_BLOBS` pins the
   observed blob prefixes the `.` separator choice rests on
+- `src/replayed_reasoning.rs` -- which reasoning of a message a Responses lane
+  is sent (`is_replayed_format`, `replayed_envelope`, `sent_signature`,
+  `sends_encrypted_reasoning`) and its removal (`remove_replayed_reasoning`),
+  read by the Responses egress and by the router's replay repair
 - `src/reasoning_format.rs` -- forever `ReasoningDetail.format` tag vocabulary
   (`OPENAI_RESPONSES_V1` recognized-but-never-emitted, plus lane-faithful
   `CODEX_OAUTH`/`OPENAI_APIKEY`/`BEDROCK_MANTLE`) + the pure predicates every
   consumer shares: `is_responses_family` (family test, never `==`),
   `scheme_of` -> `ReplayScheme` (Codex/Mantle/Gray validator family), and
-  `is_replayable(detail, lane)` -> `Replayability` (Carry/Strip/Gray)
+  `is_replayable(detail, lane)` -> `Replayability` (Carry/Strip/Gray). Also
+  `ANTHROPIC_CLAUDE_V1`, `DEEPSEEK_V1`, `VLLM_REASONING_V1` and which text
+  of a detail a client is shown, one answer for the renders and the Chat lifts:
+  `shown_reasoning_text`, over
+  `renders_reasoning_format`, `signed_claude_thinking` and
+  `is_redacted_claude_thinking`
 - `src/reasoning_ingest.rs` -- `normalize_reasoning_detail_payloads`, the
   inbound reasoning-vocabulary normalization BOTH ingresses run after
   deserialization. `ReasoningDetailKind` serde-aliases the Anthropic block
@@ -326,7 +422,8 @@ license.
   extras-merge from clobbering `ChatRequest` fields
 - `src/capability.rs` -- shared capability-key vocabulary (`WEB_SEARCH`,
   `COMPUTER_USE`, `STRUCTURED_OUTPUT`, `PROMPT_CACHING`, `THINKING`,
-  `REASONING_REPLAY`, `FORCED_TOOL_CHOICE`, `WELL_KNOWN_CAPABILITY_KEYS`) so the router's `feature_keys.rs` pre-filter
+  `REASONING_REPLAY`, `FORCED_TOOL_CHOICE`, `WELL_KNOWN_CAPABILITY_KEYS`, and
+  `MODEL_ACCESS`, which only the router adds) so the router's `feature_keys.rs` pre-filter
   and the learned-capability registry key off identical strings; open-ended,
   documents only the well-known subset. Also the versioned, internal
   evidence-class tokens
@@ -336,7 +433,8 @@ license.
   `BETA_ACCEPTED`),
   collected in `EVIDENCE_CLASSES` with the `is_known_evidence_class`
   membership predicate the warm rebuild uses to fail closed on an unrecognized
-  class. Also `normalize_capability_key` (the learned-capability storage
+  class, and outside that set `RECHECK_REFUSED`, the class of a `broken` row
+  for a refused re-probe. Also `normalize_capability_key` (the learned-capability storage
   canonicalizer: strips the bedrock bag prefix then takes the first segment,
   else passes the key through unchanged, raw string as the final fallback) and
   `SignalTier` (`as_str` -> `"self-identifying"` / `"inferred"`, `parse` ->
@@ -355,15 +453,20 @@ license.
   prior)` which reads the sibling columns -- unknown token or a data-carrying
   token missing its sibling column yields `Unknown`, never a fabricated
   phase/prior). The bool and phase carried by the data variants live in
-  sibling ledger fields, not in the verdict token
+  sibling ledger fields, not in the verdict token. Also
+  `requests_structured_output(tools, provider_extras, response_format)`, the
+  one constrained-decoding predicate the router's feature keys and every
+  egress's withheld-control report read
 - `src/cache_lifetime.rs` -- the cache-write lifetime grammar
   (`parse_cache_lifetime`, `parse_cache_lifetime_member`,
   `format_cache_lifetime`) and `CacheCreation`'s wire serde
 - `src/cache_decision.rs` -- the frozen cache-injection decision vocabulary:
-  the ten tokens the `cache_auto_decision` log emits and the usage ledger's
-  `cache_front_decision` / `cache_terminal_decision` columns persist
+  the ten tokens the usage ledger's `cache_front_decision` /
+  `cache_terminal_decision` columns hold
   (`AUTO_EMITTED`, `CALLER_SUPPLIED`, `VOLATILE_VETOED` and the seven
-  `AUTO_SKIPPED_*` decline reasons). Production code names the individual
+  `AUTO_SKIPPED_*` decline reasons). The `cache_auto_decision` log emits all but
+  `AUTO_SKIPPED_K_BELOW_BREAK_EVEN`, which is only in rows older versions wrote.
+  Production code names the individual
   consts (the router's emitter, the cli capture's thrash signal); the
   exhaustive `CACHE_DECISION_TOKENS` list compiles only under `test` or the
   `test-utils` feature, for tests that check another surface covers every
@@ -377,9 +480,11 @@ license.
   rather than importing this crate; agreement is pinned behaviorally in
   routectl-cli
 - `src/provider.rs` -- `Provider` trait every backend implements
-  (normalize_request/response/chunk + complete + stream + on_auth_failure hook
-  for 401 recovery); `async fn probe(&self) -> ProbeOutcome` is the free
-  reachability check the diagnostics surfaces call (defaults to
+  (normalize_request/response/chunk + complete + stream + the 401 recovery
+  hooks `on_auth_failure` and `on_credential_rejected`, the latter for a
+  credential the upstream named invalid);
+  `async fn probe(&self) -> ProbeOutcome` is the free reachability check the
+  diagnostics surfaces call (defaults to
   `UnsupportedFreeProbe`, so a backend opts in by overriding it).
   `ProbeOutcome` (`#[non_exhaustive]`: `Reachable` / `AuthFailed(String)` /
   `Unreachable(String)` / `UnsupportedFreeProbe` / `Skipped(String)`) is the
@@ -388,7 +493,10 @@ license.
   and re-exported from there
 - `src/token_source.rs` -- `TokenSource` async trait (`Arc<dyn TokenSource>`
   per-provider) + `StaticToken` default impl; lets OAuth refresh rotate
-  without daemon restart
+  without daemon restart. `credential` returns a `Credential` (token plus an
+  optional `CredentialIdentity`: the stored login's account and session ids);
+  `on_credential_rejected` answers an `AuthRecovery` (`Renewed` /
+  `NotRenewable`)
 - `src/cloud_project.rs` -- `CloudProjectCache` async trait (`Arc<dyn
   CloudProjectCache>` held by a provider so the Cloud Code project id resolves
   lazily instead of being baked in at construction): `get` / `put` /
@@ -403,7 +511,8 @@ license.
 - `src/safe_token.rs` -- `is_safe_token`: shape gate for one token lifted
   from an upstream error message
 - `src/log_safe.rs` -- `sanitize_for_log`, the `trace_*` body helpers,
-  `redact_error_body_text`, `sanitize_upstream_body*`, `upstream_excerpt_for_log`
+  `redact_error_body_text`, `redact_parsed_error_body` (the same for a body
+  already parsed), `sanitize_upstream_body*`, `upstream_excerpt_for_log`
   and the env-only log knob resolvers and boot status lines: log-safe
   rendering of untrusted text; also `render_operator_name` /
   `render_operator_text` (terminal-safe operator-written names, every
@@ -413,8 +522,19 @@ license.
   `MAX_ERROR_BODY_BYTES` cut stepped back so no scrub span is split) and
   `MAX_PROVIDER_NAME_BYTES`; `redact_prompts_in` is the prompt-redaction
   walker, which also redacts tool-call payloads and text on typed items
-  (Responses, Chat, Anthropic and Gemini item kinds) and a bare-string
-  top-level Responses `input`
+  (Responses, Chat, Anthropic and Gemini item kinds), the pages a web search
+  found or a fetch opened, the place and options a client gives a search, cited
+  text and its index, and a bare-string top-level Responses `input`; `Place`
+  tells where a body holds a JSON schema, whose property names stay readable.
+  A block is known by its `type` or by the member that holds it; file names are
+  hidden by block kind and in `file_search_call` results. The encoded request
+  of a Bedrock token count shows its length alone, whatever the setting.
+  `redact_error_body_text` and `redact_parsed_error_body` are the form of an
+  error body that is carried and sent to a client, and never read the setting;
+  `hidden_error_text` is the log form under it, `ErrorPart` says where an
+  error's labels stay readable, and `upstream_words_for_log`,
+  `upstream_label_for_log` and `failed_read_for_log` apply it to one text, one
+  label and one failed typed read
 - `src/parsed_error_body.rs` -- `ParsedErrorBody`: the single capped parse
   of an upstream error body carried on `Error::Upstream` (read via
   `Error::parsed_body`), plus its envelope / `error.*` accessors and
@@ -434,11 +554,14 @@ license.
   `is_exact_https_host_in(base_url, hosts)`, the https / no-userinfo /
   no-explicit-port / exact-host test the provider descriptor's vendor host
   rows read
+- `src/jwt.rs` -- `decode_payload`: unverified JWT payload decode, hints only
 - `src/identity/codex.rs` -- shared codex CLI HTTP fingerprint (UA,
-  originator, residency) + `default_identity_headers()`
-  (originator/residency/version trio); consumed by both the openai-responses
-  egress client and the routectl-auth OAuth refresh client so token-endpoint
-  round-trips do not drift from real codex traffic. The version is threaded
+  originator) + `default_identity_headers()` (originator and version);
+  consumed by the openai-responses egress client, the routectl-auth OAuth
+  refresh client and the usage poll, so their requests do not drift from real
+  codex traffic. `login_residency` is the region header's one value: the region
+  the login's access token names, or none, and then the header is not sent. The
+  version is threaded
   through one typed `CodexIdentity` (`version` + derived `user_agent()` +
   `identity_headers()`; `Default` = `PINNED_CODEX_VERSION`), resolved
   PROCESS-GLOBALLY once by the factory (`set_resolved` / `resolved_identity`,
@@ -493,8 +616,10 @@ license.
   `ide_version`/`ide_name` metadata) and seeded into
   `GeminiConfig.user_agent` by `new_cloud_code`
 - `src/error.rs` -- `Error` enum
-  (Upstream/NormalizeRequest/Validation/LocalRefusal/Streaming/Auth/Credential/LocallyUnavailable/Config/NotImplemented/CapabilityUnsupportedEverywhere/...)
-  and `Result` alias; `Error::Credential{detail, reason, parked_until_ms}` is a local
+  (Upstream/NormalizeRequest/Validation/LocalRefusal/Streaming/UnknownAlias/ModelNotLoaded/Auth/Credential/LocallyUnavailable/Config/NotImplemented/CapabilityUnsupportedEverywhere/...)
+  and `Result` alias; `Error::ModelNotLoaded` (the requested name only) is a
+  configured model whose provider could not be built;
+  `Error::Credential{detail, reason, parked_until_ms}` is a local
   credential-unusable error (a terminal OAuth refresh);
   `Error::LocallyUnavailable{reason, retry_after}` is the local no-eligible-target
   refusal carrying an `EligibilityReason`; `Error::LocalRefusal{provider, detail, reason}`,
@@ -506,22 +631,30 @@ license.
   `upstream_type`/`upstream_code`/`upstream_request_id` diagnostic fields
   (all `Option<Box<str>>` -- kept small so a `const _` assert holds
   `size_of::<Error>() <= 128`, the `Result` success-slot size) and the
-  `upstream_with_retry_after` / `with_upstream_request_id` ctors, plus
+  `upstream_with_retry_after` / `with_upstream_request_id` ctors and
+  `attempt_deadline` (the status-0 error the router records when its own
+  per-attempt deadline fires, marked so only the classifier tells it apart), plus
   `with_upstream_reason` / `upstream_reason()` for the typed
   `UpstreamReason` and `with_scope_row` / `scope_row()` for the recognized
-  `ScopeRow` (the request id, parse, reason and scope row share the boxed
-  `UpstreamExtras`, unallocated when all four are absent, and each
-  `with_*` rebuild keeps the other three); `Debug` is
+  `ScopeRow`, and `with_client_detail` / `client_detail()` for a lane-recognized
+  rejection text, raw and for the client message only (the request id, parse,
+  reason, scope row, client detail and deadline marker
+  share the boxed `UpstreamExtras`, unallocated when all are absent, and each
+  `with_*` rebuild keeps the others); `Debug` is
   hand-written (not derived)
   so `Error::Upstream`'s `body` renders as a bounded `body_excerpt` (capped at
   `MAX_LOG_BODY_EXCERPT` chars) + `body_len` marker -- every `?e` log sink is
   bounded from one place even where the request-fault body runs to
   `MAX_ERROR_BODY_BYTES`; the upstream-authored text of `Upstream`,
   `Streaming`, `Auth` and `NormalizeResponse` renders through the upstream
-  scrub in Display and Debug (the fields stay raw)
+  scrub in Display and Debug (the fields stay raw), and Debug shows a carried
+  `ReplyDefect` in place of the text; `upstream_cut` /
+  `upstream_cut_after_refusal` / `upstream_rejected` / `stream_cut` / `stream_rejected` build an error that knows its cause;
+  `is_unreadable_reply` says whether the provider sent something routectl could
+  not accept, a stream cut after a refused last frame included
 - `src/failure_class.rs` -- coarse, stable failure-classification leaf:
   `#[non_exhaustive] FailureClass`
-  (RateLimited/Auth/BadRequest/ContentPolicy/ContextWindow/ServerError/Timeout/NetworkError/Overloaded/`FeatureUnsupported{capability}`/Unknown)
+  (RateLimited/Auth/BadRequest/ContentPolicy/ContextWindow/ServerError/Timeout/NetworkError/Overloaded/RefusedReply/`FeatureUnsupported{capability}`/Unknown)
   + `ClassifiedFailure{class, matched_by}` (`MatchedBy`
   Variant/Status/UpstreamType); total `classify(&Error, provider_kind:
   Option<&str>)` is status-driven -- the numeric upstream status picks the
@@ -531,24 +664,28 @@ license.
   / `openai-compat` / `bedrock` + a `UNION` fallback for an absent or
   unrecognized kind) keyed by the config family token; reads only the
   structured `Error::Upstream` fields, zero config / router / provider
-  coupling; never returns `Timeout`. Non-`Upstream` variants classify by
-  variant alone (`Streaming` -> `NetworkError`, `Auth` / `Credential` -> `Auth`), a
+  coupling; returns `Timeout` only for a status-0 error built by
+  `Error::attempt_deadline` (by variant) and `RefusedReply` only for
+  `Error::is_refused_reply`, every other status 0 being
+  `NetworkError`. Other non-`Upstream` variants classify by
+  variant alone (`Streaming` / `NormalizeResponse` -> `NetworkError`, `Auth` / `Credential` -> `Auth`), a
   reason-bearing error by `RefusalReason::failure_class`, anything else ->
   `Unknown`. `FailureClass::class_token(&self) -> Option<&'static
   str>` is THE single kebab-token vocabulary source
-  (`rate-limited`/`auth`/`bad-request`/`content-policy`/`context-window`/`server-error`/`timeout`/`network-error`/`overloaded`/`feature-unsupported`;
+  (`rate-limited`/`auth`/`bad-request`/`content-policy`/`context-window`/`server-error`/`timeout`/`network-error`/`overloaded`/`refused-reply`/`feature-unsupported`;
   `Unknown` -> `None` = "unclassified") shared by the ledger `resolved_class`
   column, the `/status` `errors_by_class` JSON keys, and the `[retry.classes]`
   config tokens -- the config handler (`handlers/status/config.rs`) delegates
   to it, and a tripwire test in `class_policy.rs`
-  pins it to `ConfigFailureClass`'s serde kebab output. `LastOutcome` (serde
+  pins it to `ConfigFailureClass`'s serde kebab output (`refused-reply` has no
+  config key). `LastOutcome` (serde
   snake_case
   `ok`/`rate_limited`/`timeout`/`transport_error`/`http_4xx`/`http_5xx`/`circuit_open`)
   is the thin derived per-target outcome wrapper co-located to prevent a
   second drifting taxonomy, and `wire_token` is the one `const fn` spelling
   of those tokens for hand-built wire fields: `from_failure_class(&FailureClass)` collapses the
   taxonomy into HTTP families (client-error classes -> `Http4xx`,
-  `ServerError`/`Overloaded`/`Unknown` -> `Http5xx`,
+  `ServerError`/`Overloaded`/`RefusedReply`/`Unknown` -> `Http5xx`,
   `RateLimited`/`Timeout`/`NetworkError` direct), never producing `Ok`
   (success) or `CircuitOpen` (both DTO-derived at the health panel).
   `classify_with_attempt(&Error, provider_kind, ReplayAttempt)` is the
@@ -558,14 +695,16 @@ license.
   proven reasoning-replay rejection to `FeatureUnsupported{capability:
   "reasoning_replay"}` -- no new variant, `class_token()` vocabulary
   unchanged. Four conjunctive gates: status 400/422, the caller-supplied
-  `ReplayAttempt` reports >= 1 carried gray artifact (the dispatcher's own
-  record of what went on the wire -- unrecoverable from the rejection
-  itself), the provider `kind` is one the matcher has a captured envelope
-  for, and the type/code tokens plus an anchored prefix of the normalized
+  `ReplayAttempt` reports reasoning that could have drawn the rejection (the
+  dispatcher's own record of what went on the wire -- unrecoverable from the
+  rejection itself), the provider `kind` is one the matcher has a captured
+  envelope for, and the type/code tokens plus an anchored prefix of the
+  normalized
   `/error/message` match a proven signature (`PROVEN_REJECTIONS`: a blob
   missing a recognized prefix, and one minted for a different account or
-  provider). The tokens are taken from the
-  canonical `upstream_type`/`upstream_code` when set, falling back to the
+  provider; `replay_rejection_of` -> `ReplayRejection` tells which). The
+  tokens are taken from the canonical `upstream_type`/`upstream_code` when set,
+  falling back to the
   body envelope's own `error.type`/`error.code` -- a provider that
   recognizes a first-party `{"error":{...}}` body carries it RAW and leaves
   the canonical fields empty, so a canonical-only match would be inert on
@@ -587,6 +726,9 @@ license.
 - `tests/body_trace_redacts_credentials.rs` -- emit-path coverage that the
   ingress / outgoing body traces drop a connector credential while keeping the
   body structure; isolated binary so prompt redaction stays pinned OFF
+- `tests/body_trace_redacts_search_members.rs` -- emit-path coverage that the
+  four body traces hide a search's place, cited text and encrypted index in each
+  client format; isolated binary so prompt redaction stays pinned ON
 - `tests/header_trace_emit_disabled.rs` -- emit-path coverage for the four
   header-trace emitters with tracing OFF; isolated test binary so
   `header_trace_enabled()` freezes to false in its own process
@@ -618,7 +760,12 @@ license.
   `aws_error`; re-exports
   `system_filter::is_billing_attribution_block` for the ingress system lift,
   `aws_error::is_client_safe_token` for the cli error-envelope sinks,
-  `http_client::is_valid_user_agent` for config validation, and
+  `http_client::is_valid_user_agent` for config validation,
+  `withheld_capability::egress_carries_tool` for the router's per-target tool
+  check, `beta_withhold::THINKING_DISPLAY_UPDATES_BETA` for the router's
+  withheld-flag check,
+  `search_results::converse_can_send_search_results_as_json` for the router's
+  repair of a refused search result block (always false without `bedrock`), and
   `retry_after::parse_retry_after` for callers that read a vendor's rate-limit
   reply themselves
 - `src/alloc_probe.rs` -- test-only thread-local allocation counter for
@@ -690,18 +837,29 @@ license.
   request-build or body-serialize failure at its call sites (every egress
   except Bedrock complete/stream, which map body serialization to
   `Error::Internal` directly) to `Error::Internal` (classifies `Unknown`: no retry, no fallback, no breaker
-  debit; the URL is dropped from the detail)
+  debit; the URL is dropped from the detail); `send_error` maps a request that
+  could not be sent to `Error::unreachable`, and public `unreachable_text` /
+  `loggable_url` render the one address rule for log lines (scheme, host, port,
+  path, entry, fixed reason; the configured base path masked; no user info or
+  query), used by every egress and by `routectl-cli`'s proxy
 - `src/effort.rs` -- shared effort helpers: `VALID_EFFORT_TOKENS`,
-  `wire_effort` (the one `none` = omit decision for the translating
-  egresses), the one effort/budget table (`budget_from_level`,
-  `level_from_budget`) and (cfg `anthropic-api`) public
-  `anthropic_effort_level`, a canonical level in Anthropic's effort range
+  `openai_effort` (the effort a Responses body, or a Chat body on the default
+  dialect, states: `none` for a client that turned reasoning off),
+  `wire_effort` (`none` = omit, for the other bodies that translate the
+  effort), the one effort/budget table (`budget_from_level`,
+  `level_from_budget`), (cfg `anthropic-api`) public
+  `anthropic_effort_level`, a canonical level in Anthropic's effort range, and
+  public `egress_effort`: the effort an egress's body carries, answered before
+  the body exists by the code that writes it there
 - `src/later_turn_placement.rs` -- `LaterTurnPlacement` over a lane's
   `TurnShape`: places a later system turn in the adjacent user message
   (Bedrock Converse, gemini), else leaves it for the lane to lift
 - `src/managed_keys.rs` -- `is_managed_key`, `client_extras_for` /
   `ClientExtras` (keyed by `MatchingIngress`: `Http(provenance)`, or
   `LibraryOnly` for the gemini egress), `readable_extra`,
+  `forwardable_extra` (one entry of the same answer),
+  `retained_operator_value` (an operator value cut to what a request still
+  carries),
   `ForeignDialectExtraTally`: which extras keys an egress merge may forward,
   by egress and ingress dialect; `carried_members` /
   `withhold_carried_members` (a translation egress declares and counts once
@@ -726,23 +884,66 @@ license.
   `bedrock`; arguments parsed to a `Value`, `{"_arguments": ...}` fallback)
   for the bedrock-converse egress, and `string_arguments_tool_calls` (cfg
   `openai-responses`; arguments kept as a string) for the openai-responses
-  egress (the anthropic-api egress keeps its own inline parse)
-- `src/operator_extras.rs` -- `operator_value` / `retained_operator_value`
-  (the operator's own `payload_extras` value of a top-level key, cut to what
+  egress (the anthropic-api egress keeps its own inline parse);
+  `refuse_past_freeform_calls` refuses, for every egress but openai-compat, a
+  request whose history holds a freeform call
+- `src/operator_extras.rs` -- `operator_value`
+  (the operator's own `payload_extras` value of a top-level key, cut by
+  `managed_keys::retained_operator_value` to what
   the merged extras still carry), `client_value_differs` and
   `declare_client_value_strip`: the client-identity withhold the Bedrock
   `metadata` seams and the Bedrock Mantle Responses `client_metadata`
   share
+- `src/parallel_tools.rs` -- `operator_value`: the `payload_extras` value still
+  standing, sent as written; `parallel_calls_allowed`: the client's choice
+  about parallel tool calls, read from `parallel_tool_calls` or the Anthropic
+  `tool_choice` member, for the Chat and Responses egresses; `carried_choice`
+  reads the first form alone, for the Anthropic body and for the router's
+  `config_value::asks_one_call`; `account_uncarried_choice`
+  declares the choice removed and reports the loss Bedrock Converse and gemini
+  count as `one_tool_call_not_carried`. For the direct Chat body, one rule the
+  egress writes by and the router repairs by: `chat_states_one_call`,
+  `chat_carries_parallel_choice` (the operator's `payload_extras` value
+  included) and `take_parallel_choice` (clears both forms), re-exported from
+  `openai_compat` with `carried_choice` and `PARALLEL_TOOL_CALLS_KEY`
 - `src/plaintext_reasoning.rs` -- `strip_plaintext_reasoning`: declares the
   plain-text prior-turn reasoning (`Message.reasoning`) removed at each client
   key and index, and reports the loss that anthropic-api, Bedrock Invoke,
   Bedrock Converse, openai-responses and gemini count as
   `reasoning_plaintext_unsupported`
+- `src/history_refusal.rs` -- the refusals of past assistant turns as text, for
+  an egress whose wire has no place for them. `refusals_as_text`: a
+  `Message.refusal` after the turn's text and before its first tool call, and a
+  Responses client's `refusal` part with text in its place; a request from the Messages
+  ingress is left as it came. `refusal_parts_as_text` (openai-compat): the parts
+  only. `refusals_as_text_for_responses`: a Responses client's parts stay as
+  written on a native provider, and their conversion on Bedrock Mantle is
+  declared
 - `src/responses_reasoning.rs` -- `account_reasoning_remainder`: declares a
   Responses client's `provider_extras["reasoning"]` remainder removed from the
   anthropic-api, Bedrock Invoke and Bedrock Converse bodies and reports the
   loss they count as `reasoning_controls_unrepresentable` (a summary shipped
   as `thinking.display = "summarized"` is not a loss)
+- `src/allowed_tools.rs` -- a `tool_choice` that limits a turn to some of its
+  tools, per egress format: `convert_list` puts an ordinary choice in place of
+  the list where the format has none, and OpenAI's flat list for a client of
+  another format on openai-responses, with whether that is a loss the lane
+  counts; `without_allowed_list` is the same request for a caller that must know
+  before a body exists. Gemini reads the list itself
+- `src/allowed_tools_tests.rs` -- the body, count and report of such a list on
+  every egress, against the ordinary choice it stands for
+- `src/withheld_capability.rs` -- `report_withheld` / `ShippedControls`:
+  each egress records on the attempt's translation report the thinking,
+  structured-output and forced-choice controls the request asked for that its
+  finished body went out without, so the router reads no evidence about them
+  from the reply;
+  `egress_carries_tool` answers, before a body exists, whether an egress's
+  body carries a given tool, by that egress's own `carries_tool`, and
+  `egress_withholds_choice` whether it leaves out the `tool_choice`, by its
+  own `withholds_choice`; `egress_can_forbid_calls` whether its format can say
+  that no tool may be called; `egress_states_one_call` whether it asks for one tool
+  call per reply with a tool to call; `warn_freeform_loss` is the one content-free WARN
+  for a lost freeform tool
 - `src/system_filter.rs` -- predicate + strip helpers for the Claude Code
   billing/attribution system block, shared by every egress
   (`is_billing_attribution_block`, `is_billing_attribution_part`,
@@ -769,20 +970,41 @@ license.
   prefix, any form over the ceiling folds to a digest) -- injective on the
   escape path, collision-resistant on the digest fold -- and deterministic, so
   a `tool_use` id still equals its `tool_result` correlator on every lane
+- `src/search_results.rs` -- `SearchResultForm`: which of a client's
+  `search_result` blocks go to Converse as `searchResult`, decided block by block
+  in request order; `converse_can_send_search_results_as_json`, the router's
+  question over the same decision
 - `src/tool_result_blocks.rs` -- readings of Anthropic-shape tool result
   blocks shared by the egresses that rebuild them: `carries_inline_media`
   (base64 sources, `data:` URIs, `inlineData`, at any depth), the
-  `tool_reference` text form, and the placeholder a lane leaves where it
-  drops tool-result media its wire cannot carry
+  `tool_reference` text form, the placeholder a lane leaves where it
+  drops tool-result media its wire cannot carry, and the `Error: ` mark
+  (`FAILED_RESULT_MARK`) of a failed result; `refuse_images_by_file_id`
+  refuses an image named by an uploaded file's id, in a message or a tool
+  result, on an egress that cannot use the id
 - `src/upstream_log.rs` -- `warn_upstream_failure`: the shared upstream-failure
-  WARN emitter; its `pub` `#[cfg(test)]` `tests` module holds the
+  WARN emitter (DEBUG for a 429 whose caller logs it, tested per lane in
+  `rate_limit_line_tests.rs`); its `pub` `#[cfg(test)]` `tests` module holds the
   planted-credential fixtures and checks other lanes' tests share
+- `src/error_text_log_tests.rs` -- what a refusal leaves in the log on every
+  lane with prompt redaction on and off
 - `src/stream_completion.rs` -- `StreamCompletion`: shared end-of-stream
   verdict for lanes whose wire closes each turn with a terminal event
   (anthropic-api, openai-responses, bedrock invoke and converse, gemini); each
   lane injects its own predicate, and a stream that ends before it yields a
   status-0 `Upstream` error instead of a clean close; `missing_terminal`
   builds that error, also used directly by the openai-compat stream
+- `src/event_stream.rs` -- `events`: the one reader of text event streams, for
+  the anthropic-api, openai-compat, openai-responses and gemini lanes; the only
+  file that names the `sse-stream` library. Gives each event that carried data,
+  and a `ReadError` when the bytes stopped (an end inside a character
+  included) or are not UTF-8. Tests: `event_stream_tests.rs`
+- `src/reply_read.rs` -- `event_stream_error`: the error a reply ends in when
+  its text event stream breaks, a cut for bytes that stopped and a refused reply
+  for bytes that are not UTF-8. Also `ToleratedDefects`: the WARN for a wrong member the reply goes on without,
+  once per event type and defect of a reply, at most 16; held by the
+  anthropic-api (Bedrock Invoke too) and openai-responses stream states. Tests:
+  `reply_read_failure_tests.rs`, `reply_read_tests.rs`
 - `src/stream_terminal_metrics.rs` -- process-wide missing-stream-terminal
   total (`missing_terminal_total`, read by the router metrics snapshot as
   `rc_missing_terminal_total`) and the crate-internal
@@ -793,7 +1015,7 @@ license.
   (anthropic-api, openai-responses, bedrock invoke and converse,
   openai-compat, gemini); a
   terminated stream, a consumer drop before the end, and an openai-compat
-  mid-tool-call cut count nothing
+  mid-tool-call cut, with or without `[DONE]`, count nothing
 - `src/carried_excerpt_scrub_tests.rs` -- cross-lane upstream-error excerpt
   rendering regression tests
 - `src/upstream_error.rs` -- `UpstreamErrorRead` (+ `CarriedBody`): the one
@@ -803,7 +1025,9 @@ license.
   `recognize_upstream_reason` (the credential `UpstreamReason` table), and
   `lift_nested_error_tokens` / `lift_nested_status_tokens` for the in-band
   and SSE error readers; `from_parts` parses a raw body, `from_body` takes an
-  `UpstreamBody` that already carries its parse; `upstream_log_text` /
+  `UpstreamBody` that already carries its parse; `flat_rejection_message`
+  reads the message of a flat `{"code","message","type"}` rejection for the
+  openai-compat lane; `upstream_log_text` /
   `non_envelope_log_text` are the uncut text the upstream-failure WARN renders
 - `src/upstream_scope.rs` -- the closed `ScopeRow` table read by
   `UpstreamErrorRead::into_error_with_tokens`: `ScopeLane` (set by the
@@ -828,7 +1052,8 @@ license.
 - `src/cache_marker_members.rs` -- `MemberStrip`, `marker_members`,
   `strip_and_record`, `CacheMarkerMemberTally`: the unmodeled members of
   cache markers, which the Anthropic-shaped and Converse egresses remove,
-  declare and count
+  declare (a tool's at the client's index, `anthropic_api::client_places`) and
+  count
 - `src/aws_error.rs` -- shared redaction + token lift for AWS/Bedrock upstream
   error envelopes: single `classify_bedrock_error` source drives both
   `classify_client_error_message` (client-facing) and `sanitized_debug_body`
@@ -897,11 +1122,52 @@ license.
   Invoke body while Anthropic's dated web search tool still ships unchanged,
   each withhold is declared, counted once per client request and reported,
   and a fidelity-lane withhold leaves no undeclared tools difference
+- `src/hosted_search.rs` -- a provider-run web search between Claude's format
+  and OpenAI Responses, as pure functions. `convert_request`: a Messages
+  client's `web_search_<date>` tools and the choice that names one, in OpenAI's
+  form, with what has no match reported. `ConvertedReply`: a `web_search_call`
+  item as a `server_tool_use` and a `web_search_tool_result` block with own ids
+  (`srvtoolu_routectl_`), inside the capture limits. `counts_as_search`: which
+  item is one search in usage. `is_own_block` / `declare_own_blocks_left_out`:
+  the blocks made here, which no Claude-format body carries.
+  `convert_chat_option`: the search a Chat client's `web_search_options` offers,
+  in OpenAI's form; `convert_for_claude` sends it to Claude. `ChatSources`: the
+  `url_citation` entries of an OpenAI reply in the Chat form, placed in the one
+  text of that format; `ClaudeSearches::for_chat` does it for Claude, and
+  `take_unsigned_thinking` / `unsigns_thinking` take the signature off its thinking
+  after a search. `take_thinking_after_search` (whole) and `has_searched`
+  (stream) say which thinking that is, also for what the thinking cache is not
+  given for a converted client. The other way,
+  for a Responses client on Claude's own API: `convert_for_claude` /
+  `sends_claude_search`: its hosted search and the choice that forces it, in
+  Claude's form. `ClaudeSearches`: the two blocks of each search of a reply as
+  one `web_search_call` item (`ws_routectl_`), and the pages its text cites as
+  `url_citation` entries, whole or event by event. `thinking_places`: where the
+  thinking of a whole reply stood.
+  `converted_search_ran`: whether the search behind such an item ran
+- `src/hosted_search_claude_tests.rs` -- that direction's settings, choice, name
+  clash, losses, ids, citations, limits and logs, and the clients and surfaces
+  it leaves alone
+- `src/hosted_search_tests.rs` -- its settings, choice, losses, ids, limits and
+  logs, and which clients, surfaces and history blocks it leaves alone
+- `src/carried_tool_egress_tests.rs` -- cross-lane guard:
+  `egress_carries_tool` agrees with the tools in the real body of every egress
+  kind, and which tool types count as hosted web search
+- `src/foreign_tool_kind_egress_tests.rs` -- tools that are no functions on the
+  Anthropic-format bodies: which clients' are sent, how the loss is counted,
+  reported and declared, and what becomes of a choice that needs one
+- `src/effort_egress_tests.rs` -- cross-lane guard: `egress_effort` equals the
+  effort in the real body of every egress but gemini, and thinking turned off
+  is `none` in a Responses body and in a Chat body on the default dialect
 - `src/chat_function_tool_egress_tests.rs` -- cross-lane guard: a Chat
   client's function tool reaches every egress in that egress's own function
   shape, its unmodeled members reach only the openai-compat wire (declared
   and counted once elsewhere, any provenance), and the chat->compat lane
-  leaves no undeclared tools difference
+  leaves no undeclared tools difference; a freeform tool in either form, and a
+  choice naming it, reach no translating body
+- `src/anthropic_reply_order_tests.rs` -- a Messages reply's thinking blocks and
+  tool calls keep their order, whole and streamed, on anthropic-api and Bedrock
+  Invoke; a streamed stop sequence is reported only when it ended the turn
 - `src/aws_region.rs` -- crate-private canonical AWS region parser behind
   every region-derived endpoint builder and signer; exports only
   `validate_aws_region` / `InvalidAwsRegion` for the router's config-load check
@@ -935,9 +1201,11 @@ license.
   `count_tokens`, `on_auth_failure`, `probe`; `stream` captures unmodeled
   reply members by `captures_stream_unknowns`), the public
   `DEFAULT_MAX_OUTPUT_TOKENS`, `resolve_max_tokens`, `egress_fills_max_tokens`,
-  `egress_composes_anthropic_effort`, `emitted_thinking_type`,
+  `emitted_thinking_type`,
   `is_active_thinking_type` and `legacy_thinking_budget` re-exports from
-  `extras.rs`, the `anthropic_effort_level` re-export from `effort.rs`, plus
+  `extras.rs`, the `is_hosted_search_type`, `place_of_sent_tool` and
+  `SentToolPlace` re-exports from `tools.rs`, the
+  `anthropic_effort_level` re-export from `effort.rs`, plus
   `read_anthropic_error` / `anthropic_error_from_read` (the error mapper all
   three HTTP paths share, built from an `upstream_error::UpstreamErrorRead`,
   mantle 403 scrubbed through `aws_error`) and `build_count_tokens_body` (the
@@ -1031,24 +1299,32 @@ license.
   `translate_system` and `lift_legacy_system_stripped` are
   re-exported `pub(crate)` via `request.rs` for Bedrock reuse
 - `src/anthropic_api/tools.rs` -- tool + tool_choice translation:
-  `translate_tools` (`ToolDef` -> `AnthropicTool`, a `ToolDef::Other` passed
-  through as a builtin; withholds the OpenAI
-  Responses hosted MCP and hosted web search tools into
-  `HostedToolWithholdTally`) +
-  `translate_tool_choice` (OpenAI/Anthropic shape mapping; the
-  `_withholding_hosted_tools` wrapper turns a choice naming a withheld
-  hosted tool into `auto`) +
+  `translate_tools` (`ToolDef` -> `AnthropicTool`; a `ToolDef::Other` passes as
+  a builtin only for an Anthropic client or a library caller
+  (`speaks_builtins`), or as the search routectl converted; withholds the others,
+  the OpenAI Responses hosted MCP and hosted web search tools and any freeform
+  tool into `ToolWithholdTally`) +
+  `translate_tool_choice` (OpenAI/Anthropic shape mapping;
+  `translate_tool_choice_withholding_tools` turns a choice that needs a withheld
+  tool into `auto`, or leaves it out when no tool is sent) +
+  `client_places` (the client's index of each tool of the request),
+  `client_places_of_sent` (that of each tool the body carries) and
+  `place_of_sent_tool` -> `SentToolPlace` (the request's and the client's index
+  of the tool at one index of the body) +
   `forced_tool_choice_type` (the forcing type, `any` or `tool`, of the
-  shipped choice)
+  shipped choice); `is_hosted_search_type` (re-exported from
+  `routectl_core::tool_def`), `carries_tool` and `withholds_choice` (whether an Anthropic-shaped
+  body carries a tool, and leaves out the choice)
 - `src/anthropic_api/messages.rs` -- per-role content-block translation:
   `translate_messages`, `build_assistant_content`, `emit_reasoning_blocks`,
   `build_tool_message`, `normalize_replay_invariants` (strips unsigned
   thinking and omits foreign reasoning envelopes, dropping a turn left
-  empty); owns `SystemTurnPolicy` / `LaterSystemTurns` (which `Role::System`
-  turns the lift consumed and where each later turn, and a leading turn kept
-  beside a canonical system, goes: in place as sent, or position-checked and
-  carried into the adjacent user turn, or left in place for the
-  non-Claude-Code cloak; resolved by `request.rs`), the
+  empty, and an assistant turn that held only reasoning this wire does not
+  send; exceptions in its doc); owns `SystemTurnPolicy` / `LaterSystemTurns`
+  (which `Role::System` turns the lift consumed and where each later turn, and a
+  leading turn kept beside a canonical system, goes: in place as sent, or
+  position-checked and carried into the adjacent user turn, or left in place for
+  the non-Claude-Code cloak; resolved by `request.rs`), the
   billing/attribution and empty-turn screen on the forwarded path (also
   applied to a `developer` turn via `emit_other_role_turn`), and the
   accounted-identity ledger that turns an unaccounted message drop into a
@@ -1065,8 +1341,8 @@ license.
   `clamp_budget_to_legacy_window` (`build_thinking` is a `cfg(test)` wrapper);
   public `legacy_thinking_budget`
   (the `budget_tokens` the legacy shape composes, read by the router's
-  `thinking.type` repair); public `egress_composes_anthropic_effort(EgressKind)`
-  (the router stamps it into `routectl_internal.composes_anthropic_effort`);
+  `thinking.type` and output limit repairs); `emitted_effort`, the Messages
+  arm of `effort::egress_effort`;
   owns the `max_tokens` fill rule: public
   `egress_fills_max_tokens(EgressKind)` (true for `AnthropicApi`,
   `AnthropicApiMantle`, `BedrockInvoke`; the router stamps it into
@@ -1110,7 +1386,10 @@ license.
   chunk rather than replacing it. The closing delta's cache-write split: a delta
   stating its own write total keeps its non-empty split, else the opener's when
   it sums to at most that total (the uncovered rest stays unknown lifetime),
-  else none; a delta stating no total falls back per lifetime to the opener's. `is_terminal_event` (`message_stop` only) is
+  else none; a delta stating no total falls back per lifetime to the opener's.
+  Text in a `content_block_start` goes out at once; a tool input there
+  (`start_input`) is held until the block's stop and dropped at the first
+  `input_json_delta` with content. `is_terminal_event` (`message_stop` only) is
   the lane's `StreamCompletion` predicate
 - `src/anthropic_api/sse_carriage.rs` -- on a capturing stream, carries
   unmodeled `message_start` (incl. its `usage`) / `message_delta.delta` /
@@ -1123,16 +1402,18 @@ license.
   unknown content block (per-block caps: 256 KB / 10000 deltas; per-stream
   ceiling: 4 MB / 40000 events), each degrading to sink-drain on overflow with
   one WARN; records bytes for the matching ingress to re-emit verbatim
-- `src/anthropic_api/sse_unknown.rs` -- forward-compat handling for unknown
-  SSE content blocks plus the per-block-index invariant; opens
-  `OpenBlockKind::Unknown`, drops misattributed deltas; once the per-stream
-  opaque cap trips, open/delta capture short-circuits to sink-drain (post-trip
-  blocks emit neither start nor stop; pre-trip starts still get their paired
-  stop)
+- `src/anthropic_api/sse_unknown.rs` -- forward-compat handling for SSE
+  content blocks that are unknown, or known and do not read, plus the
+  per-block-index invariant; opens `OpenBlockKind::Unknown`, drops misattributed
+  deltas; once the per-stream opaque cap trips, open/delta capture
+  short-circuits to sink-drain (post-trip blocks emit neither start nor stop;
+  pre-trip starts still get their paired stop)
 - `src/anthropic_api/types_sse.rs` -- forward-compat catchalls (`Other(Value)`
-  arms) on the three strict-tagged Anthropic SSE enums (`SseEvent`,
+  arms) on the three type-tagged Anthropic SSE enums (`SseEvent`,
   `SseContentBlockStart`, `SseDelta`, whose `ThinkingDelta` keeps its other
-  members); extracted from `types.rs` for the 800-LOC ceiling
+  members), and their `Malformed` arms for a known type that does not read,
+  whose `ReplyDefect` `SseEvent::defect` hands to the stream state; extracted
+  from `types.rs` for the 800-LOC ceiling
 - `src/anthropic_api/parts.rs` -- image-source translation (data-URI ->
   base64) and trailing-Text-after-tool_use stripping; also OpenAI file-part ->
   Anthropic document-source translation (`parse_file_document_source`; PDF
@@ -1154,6 +1435,9 @@ license.
   refusals, carried image/document blocks, breakpoint cap/ordering
 - `src/anthropic_api/mod_cloak_refusal_tests.rs` -- a relocation refusal halts
   complete, stream, and count_tokens before token resolution
+- `src/anthropic_api/mod_identity_line_tests.rs` -- the identity line in
+  `system` on the login lane: the bytes complete, stream and count_tokens send
+  with and without one, and what the wire check reports beside it
 - `src/anthropic_api/mod_scope_lane_tests.rs` -- the scope lane reaches the
   recognizer only from the provider's own OAuth bearer: the recorded bare 429
   (`tests/fixtures/anthropic_api/bare_429_capture.json`) is recognized on
@@ -1167,57 +1451,71 @@ license.
   system turn into the user turn beside it; identity-only system, minted
   `metadata.user_id` (`relocate_client_system` -> `Relocated` (the
   `RelocationOutcome` plus each `Landed` message) / `RelocationRefusal`,
-  `mint_metadata_user_id`)
+  `mint_metadata_user_id`); also the recognized identity lines and the line put
+  ahead of a Claude Code client's `system` unless its first block, or the whole
+  string, is exactly one (`add_missing_identity_line`)
 - `src/anthropic_api/cloak/tool_rename.rs` -- tool-name `mcp__` normalization
   over every tool-name path, recording the per-request reverse map
-  (`normalize_tool_names_to_mcp`)
+  (`normalize_tool_names_to_mcp`); `NamePlan` decides each name once, numbers
+  a taken form and cuts one over the length limit
 - `src/anthropic_api/cloak/tool_sort.rs` -- all-or-nothing stable sort of
   `tools[]` by name on the non-CC egress, gated on
   `is_non_cc && CloakConfig::normalize_tools` (`sort_custom_tools_by_name` -> `ToolSortOutcome`)
 - `src/anthropic_api/wire_edits.rs` -- content-free declarations of the
   request-body edits the anthropic-api and Bedrock Invoke egresses make,
   onto the attempt's `WireTap` (`declare`, `declare_scalar_rewrite` for the
-  `/system` rewrites of the system-turn lift and the cloak, the cloak
+  `/system` rewrites of the system-turn lift and the cloak,
+  `declare_cloak_tool_sort` for each tool the sort moved and the index it is
+  sent at, the cloak
   `CloakView` / `ToolNames` snapshots taken only when a tap is present)
 
 ### openai_compat
 
 - `src/openai_compat/mod.rs` -- `OpenAiCompatProvider` impl; reads the
   first-party bearer from `OpenAiCompatConfig::auth` (a `TokenSource`) once per
-  upstream request and forwards `on_auth_failure` to it (`new` wraps a static
+  upstream request and forwards `on_auth_failure` and
+  `on_credential_rejected` to it (`new` wraps a static
   key in a `StaticToken`, `new_with_auth` takes any source); owns
   `ThinkTagAccumulator` for cross-chunk `<think>` state (`take_think_flush`
   emits held bytes before `[DONE]`, EOF, a transport error or an unusable
-  event); stream tail via `classify_stream_tail` and `missing_terminal`;
-  the 2xx inline-error check (`detect_inline_error_2xx`) reuses the
-  success body's parse through `UpstreamBody::from_parse` instead of
-  parsing again; `map_openai_compat_upstream_error` builds the client
-  error from an `upstream_error::UpstreamErrorRead` (tokens, gated
-  `Retry-After`, request id) and routes a non-envelope (flat AWS mantle) 403 through the
-  `aws_error` scrub; the optional `OpenAiCompatConfig::mantle` selects the
-  Bedrock mantle lane (SigV4/bearer-signed body bytes via `mantle::sign`, no
-  first-party Bearer, no-redirect client, `mantle::probe` credential check;
-  cfg `bedrock` `refuse_unforwardable_mantle_media` walks the finished
-  `messages`); resolves its `conversation_identity` row once in `new` and
-  places the id as a header (`insert_conversation_header`, before
-  `header_extras`) or a body field (`add_conversation_body_field`);
-  `with_host_resolved_to_and_root_ca_for_tests` (behind `test-utils`) pins the
-  host to a stub trusting an extra PEM root; `stream` captures unmodeled
-  chunk, choice and usage members by `captures_stream_unknowns`; re-exports
-  the Chat owned-key lists (`CHAT_CHUNK_KEYS`, `CHAT_CHUNK_MANAGED_KEYS`,
-  `CHUNK_CHOICE_KEYS`, `COMPLETE_CHOICE_KEYS`) the Chat render reserves
+  event) and each stream's `StreamedReasoning` for the other dialects' lifts;
+  `reply_dialect_for` picks the dialect a reply is read with; stream tail via
+  `classify_stream_tail` and `missing_terminal`, and `ChoiceTail::has_cut_call`,
+  which ends `[DONE]` in an error while an unfinished choice holds call
+  arguments that are not whole JSON; the 2xx inline-error check
+  (`detect_inline_error_2xx`) reuses the success body's parse through
+  `UpstreamBody::from_parse` instead of parsing again;
+  `map_openai_compat_upstream_error` builds the client error from an
+  `upstream_error::UpstreamErrorRead` (tokens, gated `Retry-After`, request id)
+  and routes a non-envelope (flat AWS mantle) 403 through the `aws_error` scrub;
+  the optional `OpenAiCompatConfig::mantle` selects the Bedrock mantle lane
+  (SigV4/bearer-signed body bytes via `mantle::sign`, no first-party Bearer,
+  no-redirect client, `mantle::probe` credential check; cfg `bedrock`
+  `refuse_unforwardable_mantle_media` walks the finished `messages`); resolves
+  its `conversation_identity` row once in `new` and places the id as a header
+  (`insert_conversation_header`, before `header_extras`) or a body field
+  (`add_conversation_body_field`); `with_host_resolved_to_and_root_ca_for_tests`
+  (behind `test-utils`) pins the host to a stub trusting an extra PEM root;
+  `stream` captures unmodeled chunk, choice and usage members by
+  `captures_stream_unknowns`; re-exports the Chat owned-key lists
+  (`CHAT_CHUNK_KEYS`, `CHAT_CHUNK_MANAGED_KEYS`, `CHUNK_CHOICE_KEYS`,
+  `COMPLETE_CHOICE_KEYS`) the Chat render reserves
 - `src/openai_compat/carriers.rs` -- merges message and content-part
   carriers back onto the serialized `messages` when the request speaks the
   Chat dialect (`forwards_unknowns`); typed, managed and dialect-written
-  names reserved
+  names reserved; `withhold_unsent_tool_members` counts and declares the tool
+  members the Chat function shape has no slot for
 - `src/openai_compat/dialect.rs` -- public `ReasoningDialect` enum +
-  format-tag accessors
+  format-tag accessors; `for_reply` (the default dialect lifts reasoning for a
+  Messages or Responses client alone) and `keeps_back_plain_reasoning` (whether
+  such a client's plain reasoning stays out of the next request)
 - `src/openai_compat/request.rs` -- `normalize`, `select_client_extras`,
   `force_stream_include_usage`: `ChatRequest` -> OpenAI-compat wire body;
   `normalize_for_upstream` takes an `Upstream` (`Aws` on the mantle lane,
   else `OutsideAws`), and `withholds_client_user` drops an Anthropic-ingress
   client's `user` for an AWS upstream (declared and counted as a fingerprint
-  withhold)
+  withhold); `emitted_effort`, the Chat arm of `effort::egress_effort`; runs
+  the history-reasoning step after the wire lifts
 - `src/openai_compat/mantle_identity_tests.rs` -- (cfg `bedrock`) pins that
   the mantle lane withholds an Anthropic-ingress `user` (declared at `/user`,
   counted once) while a first-party upstream or a Chat client's own `user`
@@ -1227,21 +1525,31 @@ license.
 - `src/openai_compat/request_drop_level_tests.rs` -- `include!`d into
   `request.rs`'s `tests` module: log-level pin for the Anthropic-only
   field drops (cache_control, anthropic_beta, metadata)
-- `src/openai_compat/response.rs` -- response normalization; lifts
-  `reasoning_content` into `reasoning_details`, lifts usage detail counts
+- `src/openai_compat/reply_fidelity_tests.rs` -- a Chat upstream's parallel calls
+  and reasoning arrive in order, whole and streamed; streamed usage and finish
+  reason arrive once each, and an in-band error ends the stream
+- `src/openai_compat/flat_rejection_tests.rs` -- `#[path]` sidecar of `mod.rs`:
+  which flat rejection bodies yield a client detail, and that a credential in
+  it reaches no log event or error rendering
+- `src/openai_compat/response.rs` -- response normalization
+  (`normalize_for_client`); lifts plain reasoning into `reasoning_details` as
+  the dialect does for that client, lifts usage detail counts
   (`lift_usage_extras`, the detail objects stay on `Usage.extras`), strips
   OpenAI envelope keys after moving a non-empty upstream `system_fingerprint`
   onto `upstream_meta` (`carry_system_fingerprint`) for an OpenAI-shape
   ingress to echo, and carries unmodeled choice members on the Chat envelope
   (`COMPLETE_CHOICE_KEYS` reserved)
-- `src/openai_compat/sse.rs` -- stateless per-chunk parsing
+- `src/openai_compat/sse.rs` -- per-chunk parsing
   (`parse_event_capturing` keeps unmodeled chunk / choice / usage members on
   the Chat envelope; `CHAT_CHUNK_KEYS`, `CHAT_CHUNK_MANAGED_KEYS`,
   `CHUNK_CHOICE_KEYS` name what is never carried) +
   `ThinkTagAccumulator` for the `<think>` cross-chunk path +
   `StreamedToolCallIds` (per-stream synthesis of missing tool-call ids) +
   `StreamedFingerprint` (per-stream dedup of the upstream
-  `system_fingerprint` carried on chunk `upstream_meta`);
+  `system_fingerprint` carried on chunk `upstream_meta`) +
+  `take_leading_reasoning` (reasoning that shares a chunk with a part of the
+  answer goes out in a chunk before it, on the dialects that lift
+  `reasoning_content`, for a Messages or Responses client);
   `mark_reported_usage` stamps `usage_input_source = ExplicitFinal` on any
   chunk whose usage carries a prompt count, and lifts
   `prompt_tokens_details.cache_write_tokens` into `cache_creation_input_tokens`
@@ -1249,19 +1557,21 @@ license.
   path); `detect_error_envelope` maps an
   in-band `error` object to `Error::Upstream` with its status clamped via
   `http_client::in_band_error_status`
-- `src/openai_compat/util.rs` -- shared `build_reasoning_detail` helper for
-  request/response/SSE normalizers
+- `src/openai_compat/util.rs` -- shared `build_reasoning_detail` /
+  `reasoning_detail_with_id` helpers for request/response/SSE normalizers
 
 ### openai_compat/dialects
 
-- `src/openai_compat/dialects/mod.rs` -- `Dialect` trait +
-  `ReasoningDialect::as_dyn` dispatch table; `HistoryReplay`, the
+- `src/openai_compat/dialects/mod.rs` -- `Dialect` trait (`emitted_effort`: the
+  `reasoning_effort` a dialect writes) + `ReasoningDialect::as_dyn` dispatch
+  table; `HistoryReplay`, the
   history-reasoning step's context (`client_key`: the Chat client's
   reasoning key per message, edit declarations by client message index,
-  whether reasoning was stripped)
-- `src/openai_compat/dialects/openai.rs` -- vanilla OpenAI:
-  `reasoning_effort` param, drops sampling params for ids
-  `uses_modern_chat_shape` matches
+  whether reasoning was stripped, which turns' reasoning moved to a later one)
+- `src/openai_compat/dialects/openai.rs` -- the default dialect:
+  `reasoning_effort` param (`none` for a client that turned reasoning off),
+  lifts `reasoning_content` / `reasoning` for a Messages or Responses client,
+  drops sampling params for ids `uses_modern_chat_shape` matches
 - `src/openai_compat/dialects/deepseek.rs` -- DeepSeek: lift
   `reasoning_content`, strip echo-back; in preserve mode, empty
   `reasoning_content` on reasoning-less tool-call turns; effort from budget
@@ -1273,14 +1583,24 @@ license.
   of `<think>...</think>` blocks
 - `src/openai_compat/dialects/passthrough.rs` -- no-op dialect for unknown
   OpenAI-compat hosts
+- `src/openai_compat/dialects/streamed_reasoning.rs` -- `StreamedReasoning`:
+  the per-choice state the reasoning lifts of one stream share: for a Messages
+  or Responses client, the open run its deltas join, what was shown already and
+  which Claude entries are withheld; `unshown_plain` leaves the same repeats
+  out of a whole message
 - `src/openai_compat/dialects/util.rs` -- helpers shared between dialect impls
-  (lift, strip, preserve, `replay_under_client_keys` (each turn's prior-turn
-  reasoning under the key the Chat client wrote on it; a turn that carried
+  (strip, preserve, `join_split_reasoning` (reasoning a Responses client sent
+  back as a turn of its own goes onto the answer after it),
+  `replay_under_client_keys` (each turn's prior-turn reasoning under the key
+  the Chat client wrote on it; a turn that carried
   both goes out under `reasoning_content` alone), drop_sampling_params,
-  think-tag regex,
+  think-tag regex, `lift_unshown_reasoning` / `lift_reasoning_runs` (the
+  whole and streamed lift of the openai, deepseek and vllm dialects),
+  `strip_plain_history_reasoning`
+  (assistant turns whose `reasoning_details` are all unsigned text),
   `reasoning_enabled_for_wire` reasoning-signal predicate,
-  `insert_reasoning_effort` `wire_effort`-result emitter shared by the openai,
-  deepseek and vllm dialects)
+  `insert_reasoning_effort`, the `reasoning_effort` emitter shared by the
+  openai, deepseek and vllm dialects)
 
 ### openai_compat/wire_lift
 
@@ -1298,7 +1618,10 @@ license.
   base64 source and url source shapes -> `image_url`), drops documents,
   unrepresentable image sources and unmodeled blocks from other-dialect
   requests (counted via `ContentDropTally`), removes a system turn left
-  empty, and strips Anthropic-only per-block `cache_control`; on a
+  empty (`assistant_turns` / `remove_emptied_turns` do the same, after the
+  reasoning step, for an assistant turn from another dialect with nothing
+  left to read), and strips Anthropic-only per-block `cache_control` and, from
+  another dialect's text parts, `citations` (`strip_citations`, counted); on a
   `role: "tool"` turn a block holding inline media outside a media slot
   becomes the shared media placeholder text (`omit_tool_turn_media`, counted)
 - `src/openai_compat/wire_lift/thinking.rs` -- assistant
@@ -1306,8 +1629,11 @@ license.
   `reasoning_details`
 - `src/openai_compat/wire_lift/tools.rs` -- canonical `ToolDef::Custom` ->
   `{type:"function",function:{...}}` wire shape (a Chat client's own tool
-  value sent back when its carried members may ride); `ToolDef::Other`
-  dropped and counted
+  value sent back when its carried members may ride); a Chat freeform tool
+  sent as written for a Chat or library request; any other `ToolDef::Other`
+  dropped and counted, a freeform one as `freeform_tool_unrepresentable`;
+  `carries_tool` is that rule as a predicate and `withholds_choice` the one
+  for `tool_choice`
 - `src/openai_compat/wire_lift/tool_use.rs` -- assistant `tool_use` content
   blocks -> top-level `tool_calls` array
 - `src/openai_compat/wire_lift/tool_result.rs` -- user-message `tool_result`
@@ -1346,7 +1672,8 @@ license.
   config's `client_identity` instead.
   `gate_unmodeled_output_items` drops unmodeled output items from a complete
   response unless the client speaks Responses
-  (`client_carries_unmodeled_items`)
+  (`client_carries_unmodeled_items`); `move_refusal_text` moves refusal parts
+  into `Message.refusal` on the same test
 - `src/openai_responses/mantle_guard.rs` -- what the Bedrock Mantle lane
   lets through of unmodeled request members: `MANTLE_PASSTHROUGH_KINDS` (the
   reviewed passthrough item kinds and their member shapes),
@@ -1376,7 +1703,9 @@ license.
   `crate::mantle::sign`, and `record_mantle_span_fields` stamps
   `lane`/`auth_mode`/`region` on the request span;
   `with_host_resolved_to_and_root_ca_for_tests` (behind `test-utils`) pins the
-  host to a stub trusting an extra PEM root
+  host to a stub trusting an extra PEM root;
+  `new_with_cookie_path_for_tests` (behind `cfg(test)` or `test-utils`) loads
+  the jar from a given path instead of `default_cookie_path`
 - `src/openai_responses/types.rs` -- request wire types: `ResponsesRequest`,
   `ResponseInput` wrapper (`Item(ResponseInputItem)` | untagged
   `Passthrough(Value)` re-emitting preserved unknown input kinds),
@@ -1387,7 +1716,7 @@ license.
 - `src/openai_responses/response_types.rs` -- response + SSE event wire types
   (`ResponsesResponse`, output-item union, stream events) and
   `OUTPUT_TEXT_PART_KEYS` (the `output_text` part members the render writes;
-  every other part member is carried)
+  every other part member and non-empty `annotations` are carried)
 - `src/openai_responses/auth.rs` -- `apply` injects only the auth pair per
   `AuthKind` (ChatgptOauth Bearer + `ChatGPT-Account-Id`, ApiKey Bearer,
   legacy BedrockMantle Bearer); the codex identity/fingerprint headers live in
@@ -1400,10 +1729,14 @@ license.
   (allowlist-pinned to non-secret cookie names); `default_cookie_path` is
   `ROUTECTL_COOKIE_FILE`, else `cookies/chatgpt.json` under the shared
   `routectl_core::config_dir` folder
+- `src/openai_responses/scratch_jar_test_support.rs` -- test-only
+  `provider_with_scratch_jar` / `provider_with_jar_in`: a cookie-backed
+  provider whose jar loads from private scratch and is never saved back
 - `src/openai_responses/breakpoint_blocks.rs` -- `breakpoint_blocks`: the
   `input_text` blocks this egress emits from canonical messages, in order;
   the one ordinal rule the Responses ingress records a
-  `prompt_cache_breakpoint` against and the egress re-attaches it by
+  `prompt_cache_breakpoint` against and the egress re-attaches it by; reads
+  `SystemTurns` (`system.rs`)
 - `src/openai_responses/request.rs` -- orchestrator: `translate_with_row` builds
   `ResponsesRequest` from `ChatRequest` via system/messages/tools/extras
   submodules, passing the provider's `conversation_identity` row on; owns this
@@ -1419,8 +1752,15 @@ license.
   client's `function_call` and `reasoning` input items back on the items
   emitted under the same `call_id` / `id`; withholds, declares and counts
   (`unknown_member_withheld`) any entry with no emitted item to land on
-- `src/openai_responses/system.rs` -- canonical `system` and the leading
-  `Role::System` run -> Responses `instructions` string (`translate_system`);
+- `src/openai_responses/item_order.rs` -- emits each assistant turn's items in
+  the Responses client's order from `RoutectlInternal::responses_item_order`,
+  matched by id; `Placement` maps each emitted item to its client `input[]`
+  index for the passthrough splice and the item members, and is empty when the
+  record no longer fits the messages
+- `src/openai_responses/system.rs` -- canonical `system` and the system
+  turns that join it -> Responses `instructions` string (`translate_system`);
+  `SystemTurns` decides which turns join (none of a Responses client's), for
+  `messages.rs` and `breakpoint_blocks.rs` too;
   `record_in_place_turn_withhold` records the fingerprint withheld from
   system-authority turns riding `input[]` in place
 - `src/openai_responses/request_system_role_tests.rs` -- `include!`d into
@@ -1433,7 +1773,7 @@ license.
   typed `input_image` item, and no base64 payload rides in a text field
 - `src/openai_responses/messages.rs` -- canonical `messages[]` -> Responses
   `input[]` (Message/Reasoning/FunctionCall/FunctionCallOutput items); gates
-  reasoning replay per target lane (family recognition + carry/strip/gray);
+  reasoning replay per target lane through core's `replayed_reasoning.rs`;
   restores a reasoning artifact's id and scheme from a self-describing
   envelope on a `redacted_thinking` blob, re-gating the client-controlled
   claim through the same replay ladder; enforces the empty-item floor
@@ -1478,9 +1818,13 @@ license.
   request drop, each counted once per request
 - `src/openai_responses/tools.rs` -- canonical tools -> flat Responses tool
   shape (`translate_tools`, which omits flattened namespace members and
-  splices their top-level containers back) and `tool_choice` mapping
+  splices their top-level containers back), `carries_tool` (whether the body
+  carries a tool, per lane), and `body_tool_choice`: a Responses client's choice
+  of its own format as written, left out with a tool that was taken off the
+  request, every other choice mapped
 - `src/openai_responses/extras.rs` -- reasoning translation + 8-key
-  provider_extras allowlist; ChatgptOauth + BedrockMantle `store=false` lock.
+  provider_extras allowlist; ignores a merged `store` value on every auth
+  surface (`store: false` is always sent).
   `PromptCacheField::admission` is the exhaustive per-auth-surface table
   (`Admission::{Verbatim, Validated, Withheld}`) for the prompt-cache fields
   (`prompt_cache_options`, `prompt_cache_retention`, per-block breakpoints,
@@ -1498,7 +1842,10 @@ license.
   to `"auto"` only when the caller set none, and overlays the Responses-dialect
   remainder (`summary`/`context`/`mode`/future) carried in
   `provider_extras["reasoning"]`; summary/context/mode are independently
-  emission-worthy, an explicit `enabled:false` (no effort) still omits.
+  emission-worthy. A client that turned reasoning off gets an effort of `none`
+  with nothing beside it, or what a repair put in its place
+  (`routectl_internal.reasoning_off_repaired`); `emitted_effort` is the
+  Responses arm of `effort::egress_effort`.
   `apply_installation_id` stamps the resolved installation id into the body's
   `client_metadata` under `x-codex-installation-id` only when the config's
   `client_identity` is set (the resolved id wins over any request-carried `client_metadata` value,
@@ -1513,19 +1860,25 @@ license.
   per-lifetime split, shared with the streaming path); stamps
   `lane_format_tag` (keyed on the `AuthKind`) on every emitted reasoning detail; carries the
   first non-empty `message` item id on `upstream_meta` as a
-  `ResponsesEnvelope`, with each message item's `output_text` part members
-  keyed by `MessageItemKey` and the `message_part` of a sole text part;
+  `ResponsesEnvelope`, with every message item and its parts in `message_items`
+  and each `output_text` part's members, non-empty `annotations` included,
+  keyed by `MessageItemKey` and position;
   `translate_for_request` runs the codex-lane
   `EmptyOptionalFilter` against the request's tools; a `failed` /
   `cancelled` status is an error built by `upstream_error_from_failed`
-  (shared with `mod.rs` and `sse.rs`): the envelope's `error.type` /
+  (shared with `mod.rs` and `sse.rs`; `upstream_error_from_object` takes the
+  bare error object): the envelope's `error.type` /
   `error.code` ride as status 0, except a context-window refusal (code
   `context_length_exceeded`, or no code and Bedrock Mantle's context-window
   wording) rebuilt as a 400 with that code so it classifies `ContextWindow`
 - `src/openai_responses/failed_event_tests.rs` -- `#[path]` sidecar of
   `mod.rs`: a `response.failed` / `response.cancelled` event becomes an
   upstream error on the stream state machine, the draining `complete()` and
-  `stream()`; the context-window case is the 400, every other stays status 0
+  `stream()`; the context-window case is the 400, every other stays status 0.
+  A bare `error` event with a code ends the same way
+- `src/openai_responses/whole_reply_tests.rs` -- `complete()` keeps the text and
+  the call order on every auth lane, whether the terminal body or only the item
+  done events carry the items
 - `src/openai_responses/sse.rs` -- Responses SSE state machine keyed on
   `output_index` (Text/Reasoning/ToolUse blocks); carries the lane on
   `ResponsesStreamState::new` so streamed reasoning details bear the same
@@ -1536,19 +1889,36 @@ license.
   and, on the first text chunk of each `output_text` part, the item's
   non-empty id and the part's `message_part` (item key from
   `MessageItemKeys`, tracked by `last_text_part`, so interleaved items and
-  parts keep their own identity); a finished message item's part members ride
-  their own chunk; an unmodeled item rides one
+  parts keep their own identity); refusal events go to `sse_carriage.rs` on
+  every stream, and `report_refusal_cap` logs and counts parts past the
+  cap; the members of a finished `output_text` part
+  ride their own chunk, from `content_part.done` (`handle_part_done`) and from
+  the item's done event; an unmodeled item rides one
   `OpaqueSseEvent::OutputItem` chunk (`Passthrough` block), and the codex
-  lane holds back a filterable call for the `EmptyOptionalFilter`.
+  lane holds back a filterable call for the `EmptyOptionalFilter`;
+  `call_chunks` names each open lower call to a Chat client before a later
+  call's first chunk. `HeldErrorEvent` keeps a coded `error` event until the
+  stream ends and is its error only when no terminal event came.
+  `report_stream_end`, which every ending of the upstream's stream passes,
+  compares the finished items with the opened ones (`ItemTally`); that, an
+  unplaced text delta and a done event naming another call each log one WARN
+  per reply (`warn_once`). `read_terminal_body` reads a terminal event's
+  `response` and logs a wrong member of it through
+  `reply_read::ToleratedDefects`.
   `is_terminal_event`
   (completed / incomplete / failed / cancelled) is the lane's
   `StreamCompletion` predicate for both `complete()` and `stream()`
+- `src/openai_responses/sse_odd_stream_tests.rs` -- which streams log such a
+  WARN and note its kind once, at every ending, and which stay silent
 - `src/openai_responses/sse_carriage.rs` -- on a capturing stream
   (`captures_stream_unknowns`), carries an unmodeled stream event whole
   (`OpaqueSseEvent::UnknownEvent`)
   and the unmodeled members of a modeled event (`KnownEventExtras`, managed
   keys stripped) on that event's own chunk; every `output_item.added`
-  carries its item identity so the ingress can map upstream indexes
+  carries its item identity so the ingress can map upstream indexes. Also
+  puts refusal text on `ChunkDelta.refusal` on every stream, read from the
+  refusal events, the finished item or the terminal body (`Refusals` tracks
+  what each part already emitted)
 - `src/openai_responses/quota_headers.rs` -- tolerant parser for the
   `x-codex-*` quota response-header family (`parse_codex_quota` ->
   `CodexQuota`; None when absent, non-UTF8 values skipped, only
@@ -1636,6 +2006,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `provider_body` (full-body assembly incl. extras selection through
   `client_extras_for` with `MatchingIngress::LibraryOnly`), system,
   contents, tools, thinking, and response-format builders, `merge_payload_extras`;
+  `carries_tool` (whether the body declares a tool);
   `withhold_developer_billing_block` screens a `developer` turn;
   `SystemTurnPlacement` (the gemini `LaterTurnPlacement`) puts a later system
   turn's text in the adjacent user content, leaving what it cannot place to
@@ -1700,10 +2071,11 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `src/bedrock/frame.rs` -- shared AWS-eventstream framing driver for both
   Bedrock egresses; owns the byte loop, the 12-byte prelude/length/CRC
   invariants, the `MAX_FRAME_BYTES` 8 MB DoS cap, fail-closed decode errors,
-  the WARN/TRACE log-hygiene split (prelude-only at WARN, full payload hex at
-  TRACE) and the fallible `FrameHandler::on_eof`; both the InvokeModel-stream
-  and ConverseStream decoders delegate to `decode_frames`, which drives a
-  `FrameBuffer` (buffered bytes + staged-prelude tracking, one `DecodeStep`
+  the WARN/TRACE log-hygiene split (prelude-only at WARN; at TRACE the hex of at
+  most 256 bytes, or their count alone with prompt redaction on), the fallible
+  `FrameHandler::on_eof`; both the InvokeModel-stream and ConverseStream decoders delegate to
+  `decode_frames`, which drives a `FrameBuffer` (buffered bytes + staged-prelude
+  tracking, one `DecodeStep`
   per attempt) and `end_of_input_items` for the close. Also owns `frame_type` (protocol frame classification from
   `:message-type` / `:event-type` / `:exception-type`) and `exception_error`
   (builds the in-stream error, status from
@@ -1736,11 +2108,13 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 ### bedrock/converse
 
 - `src/bedrock/converse/mod.rs` -- groups Converse adapter (vendor-neutral
-  envelope)
+  envelope); `normalize_reply`: a whole reply for the client that sent the
+  request, its lost citations counted
 - `src/bedrock/converse/types.rs` -- request wire types (`ConverseRequest`,
   AWS-shape content blocks, `ToolConfig`, `InferenceConfig`,
   `ConverseDocument` with its optional `citations` /
-  `ConverseCitationsConfig`)
+  `ConverseCitationsConfig`, `ConverseSearchResult`, the `searchResult` block of
+  a message or a tool result)
 - `src/bedrock/converse/response_types.rs` -- response + ConverseStream event
   wire types
 - `src/bedrock/converse/request.rs` -- canonical -> Converse request body
@@ -1774,8 +2148,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   takes the array element's typed dispatch, an `image_url` data URI becomes
   the toolResult `Image` variant via `image_url_to_tool_result`, and the JSON
   fallback `tool_result_json` drops a value holding inline media for a
-  placeholder, counted as `tool_result_media_unrepresentable`); a tool-role
-  turn's part markers collapse into one sibling `cachePoint` after its
+  placeholder, counted as `tool_result_media_unrepresentable`), the search
+  results `SearchResultForm` lets through as `searchResult`
+  (`converse_search_result`; tests in `messages_search_result_tests.rs`); a
+  tool-role turn's part markers collapse into one sibling `cachePoint` after its
   `toolResult`. Three per-request drop tallies flush unconditionally from
   `build_messages_counted` (so the
   Err arm counts too); `ReasoningSkipTally::flush` also owns this lane's single
@@ -1784,19 +2160,27 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `toolConfig` ({auto/any/tool} union); backfills a reserved dummy `toolSpec`
   when the translated transcript carries a `toolResult` but no tools survive;
   `bag_carries_builtins` / `insert_builtin_tools`: Anthropic-defined tools ride
-  the `additionalModelRequestFields` bag, else drop with a counted verdict
+  the `additionalModelRequestFields` bag, else drop with a counted verdict;
+  `carries_tool` (whether `toolConfig` or the bag carries a tool)
 - `src/bedrock/converse/extras.rs` -- `build_additional_fields`
   (`insert_thinking`, `insert_anthropic_beta`, `insert_client_output_format`):
   assembles the Converse `additionalModelRequestFields` bag; the client
   `metadata` is replaced by the operator's own value;
   `project_bag_for_non_claude` cuts the bag of a provably non-Claude model to
   the operator's members (counted as `anthropic_format_unrepresentable`)
+- `src/bedrock/converse/citations.rs` -- Converse citations -> the citations of
+  a Claude text block, whole (`read_block`) and streamed (`StreamedText`);
+  `LOCATION_KINDS` is the table of location kinds; `count_lost` counts a reply
+  that lost some
 - `src/bedrock/converse/response.rs` -- Converse response body -> canonical
-  (content walk, stopReason map, cacheDetails -> cache_creation, each `ttl`
+  (content walk; `translate_for` the client, which decides whether citations
+  are kept and text blocks stay apart; stopReason map, cacheDetails ->
+  cache_creation, each `ttl`
   parsed by the core duration grammar; an unparseable one stays unknown
   lifetime inside the write total)
 - `src/bedrock/converse/eventstream.rs` -- ConverseStream binary-frame
-  decoder; per-block-index state map; terminal frame `messageStop`; the
+  decoder; per-block-index state map; a Messages client's text block bounds and
+  citations as opaque events; terminal frame `messageStop`; the
   `metadata` usage chunk stamps `usage_input_source = ExplicitFinal` and
   `usage_from_vendor_endpoint`
 
@@ -1805,6 +2189,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `tests/common/mod.rs` -- thin re-export shim of `routectl_core::test_utils`
   (the single source of truth for the canonical scenario builders); enabled
   via the `test-utils` dev-dependency feature on core
+- `tests/cookie_free_child/mod.rs` -- `in_cookie_free_child`: runs an
+  openai-responses test body in a child process whose environment names
+  only its own scratch config folder, passing on the snapshot knobs
 - `tests/anthropic_api.rs` -- coordinator for the Anthropic Messages API
   egress test binary: gates the whole binary on `anthropic-api`, holds the
   shared fixtures/helpers, and declares the per-scenario submodules under
@@ -1876,7 +2263,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `tests/contract_egress_bedrock_invoke.rs` -- canonical -> Bedrock-Invoke
   (Anthropic-shape) body snapshots
 - `tests/contract_egress_bedrock_converse.rs` -- canonical -> Bedrock-Converse
-  vendor-neutral body snapshots
+  vendor-neutral body snapshots, plus the order and values of tool results,
+  cache points, reasoning and calls in requests and whole replies
 - `tests/mid_conversation_tool_changes.rs` -- one request (top-level system
   plus a `tool_addition` system turn) through the anthropic-api, Bedrock
   Invoke, openai-compat, Responses and Gemini egresses, pinning
@@ -1885,9 +2273,15 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   anthropic-api, Bedrock Mantle and Bedrock Invoke egresses: where the leading
   run and each later turn land (in place, carried into a user turn, or lifted
   after the run) and the wire `system` bytes a later turn leaves unchanged
+- `tests/anthropic_lanes/mod.rs` -- `LANES`: the anthropic-api, Bedrock Mantle
+  and Bedrock Invoke providers, each normalizing a request to its final body
+- `tests/anthropic_request_content.rs` -- tool results, cache markers, replayed
+  reasoning, citations and document titles in the final body of every lane in
+  `LANES`
 - `tests/contract_egress_openai_responses.rs` -- canonical -> OpenAI Responses
   body snapshots; pins flat tool/tool_choice shapes, the api-key
-  `max_output_tokens` passthrough, and the bedrock-mantle store lock
+  `max_output_tokens` passthrough, and the store lock on the bedrock-mantle
+  and api-key lanes
 - `tests/contract_response_egress.rs` -- canned upstream body -> canonical
   `ChatResponse` (Anthropic + openai-compat)
 - `tests/contract_stream_egress.rs` -- canned SSE bodies through `stream()`
@@ -1957,7 +2351,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `compute_activation`, `diff` as `diff_activation`,
   `provider_kind_for_oauth_id`), the pool build / eligibility types
   (`PoolPlaceholder`, `PoolReport`, `PoolEligibility`), and the `doctor` report
-  types (`Status`, `Finding`, `WouldTrimPanel`, `DoctorPanels`,
+  types (`Status`, `Finding`, `DoctorPanels`,
   `DoctorReport`, `ProbeOutcome`, `overall_exit`); also the typed learn-write
   inputs `LearnKey` / `NegativeEvidence` with the lapse rule
   `negative_lapsed`, the provider-or-pool resolver `resolve_model_provider` /
@@ -1965,11 +2359,11 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `ConfigCreateError`; plus the account-reading read surface (`ObservationStamp`,
   the `quota::view` types and `STALE_AFTER`, `ReportState`, `LengthClass`,
   `ReadingSource`, `Started`, `RejectionReason`, `RejectionTotals`,
-  `UsageVendor`, `BodyError`, `MAX_USAGE_BODY_BYTES`) and `AccountIdentities` /
-  `AccountIdentity` / `PolledUsageRejection`
-- `src/activation.rs` -- PURE auto-activation inventory (leaf module; imports
-  ONLY `config` types, `config::is_config_provider_kind`, and
-  `routectl_auth::LocalProbe` -- no `router`/`factory` dep, so activation
+  `UsageVendor`, `BodyError`, `MAX_USAGE_BODY_BYTES`), the `ReadingRecorder`
+  contract, and `AccountIdentities` / `AccountIdentity` / `PolledUsageRejection`
+- `src/activation.rs` -- PURE auto-activation inventory (imports
+  only `config`, `alias_walk::walk_value` and `routectl_auth::LocalProbe` --
+  no `router`/`factory` dep, so activation
   state is "never traffic" by construction). `compute_activation(probes:
   &[(&str, LocalProbe)], config) -> ActivationState` is pure + infallible: the
   candidate universe is the caller-supplied probe slice (each
@@ -1988,9 +2382,12 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `referenced_by_aliases` is true iff a configured provider's `credential`
   (read through `api_key_ref()`) names `oauth://<id>` (bare or
   `#seat-label`) AND that provider is reachable
-  through the alias->nickname->model->provider walk
-  (`reachable_model_nicknames` follows every alias value recursively,
-  alias-key-wins-over-model shadowing, glob-key values included). `diff(prev,
+  through the alias->nickname->model->provider walk, directly or as a member of
+  the pool the model names (`alias_reached_provider_entries`, shared with
+  `unresolved_alias_referenced_entries`;
+  `reachable_model_nicknames` unions `reach_into` over every alias value,
+  glob keys included; `reach_into` adapts `alias_walk` and skips only a
+  branch past the shared depth bound). `diff(prev,
   next) -> ActivationDelta` is pure and emits NO tracing (the server maps
   deltas to events): newly-activated + newly-deactivated (with the new reason)
   only, nothing for unchanged or reason-only-among-unresolved changes.
@@ -2003,30 +2400,29 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   crate-public `oauth_id_from_api_key_ref` (named for the `api_key_ref()`
   reader it parses), shared with
   `router/chain.rs`'s discovery-time `context_window_for`
-- `src/alloc_probe.rs` -- TEST-ONLY (`#[cfg(test)]`) `#[global_allocator]`
-  installed by `lib.rs`: `ProbeAllocator` forwards to `System` and tallies
-  allocations in THREAD-LOCAL cells, so `count_allocs(f) -> (T, u64)` can
-  assert a hot-path predicate's short-circuit allocates nothing without a
-  parallel test's allocations landing in the tally. Deliberately not the
-  process-global-atomic shape `routectl-testkit::bench_alloc` uses for benches
+- `src/alias_walk.rs` -- the bounded walk over `[aliases]` chains, pure and
+  crate-private (imports only `config::AliasValue`; no `router`/`factory`
+  dep). `walk_value`/`walk_entry` visit entries in written order, a literal
+  alias key first (descending one level), else a caller-supplied leaf
+  callback (`WalkedEntry::{Alias, Leaf, Unknown}`); one bound,
+  `ALIAS_DEPTH_BOUND` (8, the value of the public
+  `ALIAS_MAX_RECURSION_DEPTH`). The caller's `on_overflow` sets the policy:
+  `router/alias_match.rs` fails the whole chain with `Error::Config`;
+  `activation.rs` returns `Ok`, which skips only the overflowing branch
 - `src/doctor.rs` -- serialize-safe `routectl doctor` report data types
   (orchestration + rendering stay CLI-side): `Status` (fixed
   `Pass`/`Warn`/`Fail` triad), `Finding`
   (`section`/`name`/`status`/`detail`/`remediation` -- messages are
-  operator-facing, never a token/path/env value), `WouldTrimPanel` +
-  `DoctorPanels` (extensible `Option`-field panel bag; router-local mirror of
-  the usage crate's would-trim summary since router does not depend on usage),
-  `CacheMarkersPanel` (the cache section's `cache markers` lane counts,
-  tagged `state`: `Evaluated { window_hours, lanes_evaluated, ignoring,
-  clear, insufficient, truncated }` or `Unavailable { code }`, carried as
-  `DoctorPanels.cache_markers`), and the capability truth-matrix panel types
+  operator-facing, never a token/path/env value), `DoctorPanels` (extensible
+  `Option`-field panel bag), and the capability truth-matrix panel types
   `CapabilityMatrixPanel`/`MatrixLane`/`MatrixCell`/`MatrixAvailability`/
   `MatrixReplaySummary` (rows = learned lanes `provider_entry#upstream` with
   their mapped nicknames and provider kind; cells = verdict + source + layer +
-  routing action + age + the resident learned entry's epoch-ms first-seen /
-  last-seen / expiry and encoded `value`, plus `overrode_layer`, resolved
+  learned `evidence` grade + routing action + age + the resident learned
+  entry's epoch-ms first-seen / last-seen / expiry and encoded `value`, its
+  output `ceiling` with `ceiling_usable`, plus `overrode_layer`, resolved
   through the precedence seam's display mode, with
-  `MatrixNicknameAction` (nickname, verdict, layer, action) listed whenever the
+  `MatrixNicknameAction` (nickname, verdict, layer, evidence, action) listed whenever the
   lane's nicknames disagree on the verdict or the action; availability
   tri-state available/empty/unavailable so a read failure can never render as
   an empty registry; the replay tally of rows read / replayed / skipped by
@@ -2070,12 +2466,14 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `provider_kind_for_target(name)` -- the ONE provider-or-pool-aware
   resolution of a `[models.X] provider` value to its `[providers]` entry (or a
   pool's first resolvable member) and its kind, read by the price-table and
-  model-facts paths
+  model-facts paths -- and `Config::target_includes(name, entry)`, whether that
+  value can dispatch to a given provider entry
 - `src/config/pool_key.rs` -- `PoolKey`, what every member of one pool must
   share (format, normalized destination, auth, OAuth vendor, effective
   `cloak_mode` / `cloak_strict_mode`), its `differing_fields` comparison read
   by `validate_pools`, and `ProviderEntry::effective_cloak`, the one
-  resolution of an entry's cloak settings that the build path also reads
+  resolution of an entry's cloak settings that the build path also reads.
+  `normalized_base_url` is the form two spellings of one base URL share
 - `src/config/provider_descriptor.rs` -- the provider descriptor: the public
   `Format` enum and two const tables. `FORMAT_ROWS` gives per format the stored
   family token and, per carrier (base URL or AWS), the `EgressKind` and accepted
@@ -2123,7 +2521,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   hot-reloading `poll` switch for the background usage poll), `ProviderRuntimePolicy`, `SeatSelection`,
   `ReasoningDialect` / `HistoryReasoning`, and `RetryPolicy` (`classes:
   BTreeMap<ConfigFailureClass, u32>`, the `[retry.classes] <class> = <n>`
-  same-target retry counts; `hard_retry_cap`, `max_honored_retry_after`);
+  same-target retry counts; `hard_retry_cap`, `max_honored_retry_after`;
+  `deny_unknown_fields`);
   `redact_secrets` / `secret_uris` for display (an `env://` ref through
   `routectl_auth::secret_uri_for_display`). The whole `Config` tree
   derives `schemars::JsonSchema` so `schema_gen.rs` can render the committed
@@ -2160,7 +2559,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `RetiredKeysError` whose `Display` is one line per key sorted by path,
   `` `<path>` is retired: <replacement>; delete it ``, never a value.
   `retired_key_message(dotted_path)` gives `config set` the same line for a
-  retired key or any path beneath one (value-only rows never match). The
+  retired key or any path beneath one (value-only rows never match).
+  `shown_key_path` renders a key path for a refusal, a segment that is no bare
+  key as `QUOTED_NAME_PLACEHOLDER`; `config_error.rs` shares it. The
   sidecar builds its per-row and dense fixtures from the docs/CONFIGURATION.md
   "Retired config keys" table and asserts it lists exactly the rows, so a new
   row plus its doc line is covered by the table-driven, dense, prefix,
@@ -2169,13 +2570,20 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `parse_config(text) -> Result<Config, String>` (re-exported from the crate
   root; consumed by `serve`/hot-reload load and every CLI config load) plus
   its did-you-mean enhancer: on a serde `unknown field`/`unknown variant`
-  failure it reads the offending token + the candidate list back out of the
-  rendered `toml` error `Display`, scores each candidate with
+  failure it reads the offending token + the candidate list out of serde's own
+  message (`split_unknown_name`, also for the CLI), scores each candidate with
   `strsim::jaro_winkler`, and appends a `did you mean `Y`?` line for the
   closest match at/above `SUGGESTION_THRESHOLD` (0.7); no second field-name
-  registry (the candidate list is serde's own, so it cannot drift), and a
-  non-matching or low-confidence message passes through unchanged -- never a
-  new error class
+  registry (the candidate list is serde's own, so it cannot drift). Before that
+  line, `unknown_key_line` names a refused key and its table, never a value;
+  `is_showable_key` (lower-case letters and `_`, at most 40, or exactly a field
+  of the schema or a failure class) decides whether the key's name is shown or
+  `WITHHELD_KEY` stands for it. A value of the wrong type (`is_rejected_value`)
+  gets a line with the fixed part of its table (`REJECTED_VALUE_TABLE`). All are
+  re-exported for the CLI's `parse_error_redaction`, which holds the wording. A
+  message neither line applies to passes
+  through unchanged -- never a new error class. Tests of the key line:
+  `config_error_unknown_key_tests.rs`
 - `src/config_locate.rs` -- `locate_dotted_path(raw_text, dotted) ->
   Option<usize>`: the 1-based source line of a dotted TOML key path, via
   `toml_edit`'s span-retaining immutable `Document` parse. Lets `config check`
@@ -2228,7 +2636,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `prices::effective_pricing`; `PriceTableDates` dates the two tables the
   view was derived against; `ClassPolicyCell` tags each
   failure class `ClassPolicySource::{Config, BakedDefault}` via
-  `resolved_class`; `AliasChain` flattens each `[aliases]` entry into its
+  `resolved_class` (`Config` when `configured_cap` finds a count, an
+  inherited `network-error` one for `timeout` included); `AliasChain` flattens each `[aliases]` entry into its
   ORDERED fallback chain via `AliasValue::nicknames` (Single -> one element,
   Chain verbatim -- the order IS the sequence dispatch walks) and
   `providers` lists the `[providers.X]` rows (`ProviderCell`: kind,
@@ -2236,7 +2645,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `CredentialRef::scheme_label`, `auth`) and `pools` lists the `[pools.X]`
   blocks walked from config (`PoolCell`: seat selection, and every configured
   member in order as a `PoolMemberCell` with its account and OAuth login label
-  named by the `AccountIdentities` rule, a member whose provider failed to
+  named by the `AccountIdentities` rule and its `display_name`, a member whose provider failed to
   build included), so a read surface counts
   aliases/providers off the same view it renders; `tuning` holds one
   `TuningRow` (`TuningTargetKind`) per provider plus one per model
@@ -2271,20 +2680,26 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `FailureClass`, and `RetryPolicy::resolved_class(&FailureClass) ->
   (retry_cap, fallback)`: the baked class default with the retry cap replaced
   by a `[retry.classes]` count when one is set (fallback is never
-  configurable)
+  configurable); `configured_cap` picks that count, an unset `timeout`
+  inheriting the `network-error` count
 - `src/factory/mod.rs` -- provider-factory module root; declares the private
   `beta_floor_warnings`/`build`/`inert_provider`/`plan`/`validate`/
   `validate_state_keys`/`warnings` submodules (plus cfg(`openai-responses`)
-  `installation_id` and cfg(`bedrock`) `validate_region`) and re-exports the
+  `installation_id` and `login_identity`, and cfg(`bedrock`) `validate_region`) and re-exports the
   crate-facing surface (`build_provider`, `build_provider_with_options`,
   `build_resolved_models`, `build_resolved_models_reported`,
   `pool_member_refusals`, `ResolvedModelBuild`, `BuildOptions`
   (`normalize_tools`, `mint_installation_id`, `persist_cookie_jar`; `config
-  check` builds with minting and cookie-jar persistence off), the
+  check` builds with minting and cookie-jar persistence off; with
+  `openai-responses` and `test-utils`, `with_cookie_path_for_tests` points
+  every openai-responses build at one jar path and
+  `with_host_resolved_to_and_root_ca_for_tests` supplies a test dial address
+  and trust root without changing the base URL), the
   `validate_*` family, `resolve_model_provider`,
   `resolved_codex_version` / `configured_codex_version`,
   `collect_config_validation`, `ConfigValidation`, `MAX_POOL_MEMBERS`,
-  `validate_aws_regions`, and the advisory `codex_identity_warnings`,
+  `validate_aws_regions`, `egress_ships_withheld_flag`, and the advisory
+  `codex_identity_warnings`,
   `cloudcode_host_warnings`, `cloudcode_model_warnings`,
   `auth_reserved_header_warnings`)
 - `src/factory/build.rs` -- secret resolution +
@@ -2303,17 +2718,22 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   a logged-out member is an unusable placeholder seat; a member the plan
   refuses refuses the build, naming pool, member and rule), computed once per
   pool and shared by Arc; `build_resolved_models_reported` returns the
-  sanitized `PoolReport` set and `pool_member_refusals` runs the member walk
-  alone for `config check`. A bare `oauth://<vendor>` resolves to that
+  sanitized `PoolReport` set and one `ModelLoadFailure` per model left out
+  (`load_failures`; the cause is set where the build fails,
+  `no_account_id_failure` choosing it for a login without an account id), and
+  `pool_member_refusals` runs the member
+  walk alone for `config check`. A bare `oauth://<vendor>` resolves to that
   account's default seat only. Installs the resolved codex identity and the
   client-identity verdict from the plan
+- `src/factory/login_identity.rs` -- resolves the managed Responses token and session together and applies account reference precedence
 - `src/factory/inert_provider.rs` -- the provider a pool-backed model
   projects when none of its seats built (every member a placeholder); never
   dialed, every method refuses a local `credential_unusable`
 - `src/factory/plan.rs` -- `plan_provider(name, entry) -> ProviderPlan`
   (parsed `CredentialRef`, `Destination::{BaseUrl, Aws}`, `EgressKind`,
   `client_identity`): the one decision about an entry taken before any
-  credential read (credential parse, carrier, descriptor route, sigv4
+  credential read (credential parse, a known login provider in each `oauth://`
+  reference, carrier, descriptor route, sigv4
   pairing, forwarded pin, Cloud Code login, managed-login containment, entry
   shape, `user_agent` header-value syntax), run by every build path and, via
   `plan_coherent_entry`, by config validation
@@ -2327,7 +2747,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   through by `config check`, `test`, `prompt-size`, and the `serve` pre-parse
   gate; `errors` holds one entry per finding (a multi-finding validator's
   joined message is split per line), and per provider it reports every
-  `shape_refusals` message plus the plan's refusal. Also public `resolve_model_provider` ->
+  `shape_refusals` message plus the plan's refusal, and per
+  `[server.auth].tokens` entry an unknown login provider. Also public `resolve_model_provider` ->
   `Option<ModelProviderTarget{Pool, Provider}>` (the shared `[pools]` /
   `[providers]` namespace lookup); `validate_class_policy` (rejects a
   `[retry.classes] feature-unsupported` count);
@@ -2337,6 +2758,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `validate_user_agent_syntax` (an entry `user_agent` the HTTP client cannot
   install, via `routectl_providers::is_valid_user_agent`; units in
   `validate_user_agent_tests.rs`);
+  `validate_alias_chain_targets` (unknown targets, cycles, and nesting over
+  `alias_walk::ALIAS_DEPTH_BOUND`, the bound dispatch uses; depth units in
+  `validate_alias_depth_tests.rs`);
   cfg(`bedrock`) `validate_bedrock_invoke_model_family` (a non-Anthropic
   `upstream` on a `bedrock-invoke` provider); `validate_pools` (one collecting
   pass: unknown member, a member repeated inside one pool, members differing
@@ -2353,7 +2777,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   the production host, exact parsed-host match); `cloudcode_model_warnings`
   (a `gemini-cloud-code` model `upstream` with a deprecated alias);
   `auth_reserved_header_warnings` (an auth-reserved key in `[models.X]
-  header_extras`). Units in the `#[path]`-included `warnings_tests.rs`
+  header_extras`); `payload_extras_warnings` (a `parallel_tool_calls` in a
+  provider's or model's `payload_extras` that is not a boolean). Units in the `#[path]`-included `warnings_tests.rs`
 - `src/factory/beta_floor_warnings.rs` -- `beta_floor_override_warnings`,
   the `config check` advisory for an `unsupported` `beta:<flag>` override on
   an anthropic-api provider naming a flag the egress re-adds after the
@@ -2369,7 +2794,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   beta is never reported under `context_management = true`; the redaction
   beta's reason names the `thinking.display` exception). The enumerated site
   list with conditions and line refs is the module doc of the
-  `#[path]`-included `warnings_beta_floor_tests.rs`, one table row per site
+  `#[path]`-included `warnings_beta_floor_tests.rs`, one table row per site.
+  Also `egress_ships_withheld_flag`: whether a provider's egress can still ship
+  a flag the router withheld
 - `src/factory/installation_id.rs` -- (cfg `openai-responses`) read-or-create
   the persistent per-installation UUIDv4 at `<config-dir>/installation_id`
   (`None`, header omitted, when no config folder resolves);
@@ -2422,7 +2849,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   every format); the first-party fallback by kind, plus `FIRST_PARTY_HOSTS`
   (openai-compat on exactly `https://api.openai.com` -> `openai`)
 - `src/prices/shipped.rs` -- `shipped_table()`: the release table embedded with
-  `include_str!`, parsed once. Tests in `shipped_tests.rs`
+  `include_str!`, parsed once; `shipped_model_id()`: the table's own copy of an
+  exactly listed model id, found without a parse. Tests in `shipped_tests.rs`
 - `src/prices_shipped.json` -- the shipped price table, output of
   `routectl prices refresh` at release time (docs/DEVELOPMENT.md
   "Releasing"); its models.dev MIT notice is `src/prices_shipped.NOTICE`
@@ -2430,22 +2858,19 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   (`[models.X.pricing]`, refreshed, shipped, derived
   Anthropic-family 1h write, derived only for a row from the `anthropic`
   table provider or an Anthropic upstream's `amazon-bedrock` row) with a
-  `PriceSource` per field; `PriceSources`
+  `PriceSource` per field; `PriceSubject::persisted_kind` keeps a usage row
+  off the current entry's table row once the entry's kind differs; `PriceSources`
   holds the write sources as a lifetime-seconds map. Tests in
   `effective_tests.rs`
 - `src/prices/prices_test_support.rs` -- shared table builders for the price-table
   tests
-- `src/cost_gate.rs` -- PURE break-even cost gate over per-provider-kind
-  `CacheRules` (`cache_rules(kind)`, `None` = unpriced, `UNPRICED_TTL_SECONDS`):
-  `break_even_k` / `evaluate` -> `GateDecision` for a
-  `PrefixReductionCandidate`, and the emission-side `emission_break_even_k`;
-  advisory only, the arithmetic and branches in its `//!` doc
-- `src/context_trim.rs` -- advisory steady-state trimmer
-  (`propose_steady_state_trim`, near-lossless marks) plus the whole-request
-  token estimates: `estimate_total_tokens` (persisted floor) and
+- `src/token_estimate.rs` -- the whole-request token estimates, bytes / 4
+  (`BYTES_PER_TOKEN_ESTIMATE`): `estimate_total_tokens` (persisted floor),
   `estimate_meter_tokens` (client display wrapper over the same bytes), and
   `estimate_request` -> `RequestEstimate { total, meter }`, both from one
-  serialization
+  serialization. Goldens in `token_estimate_tests.rs`
+- `src/fingerprint.rs` -- `fnv1a_hash`, the unsalted FNV-1a 64-bit hash behind
+  the prefix-epoch fingerprint; never for log correlation (`src/log_hash.rs`)
 - `src/calibration/mod.rs` -- learned per-lane correction of the router's token
   estimate; re-exports `Factor` + `CalibrationStore` / `LaneKey` / `cohort_of`
   and the warm-rebuild seam (`CalibrationLedgerReader` /
@@ -2456,8 +2881,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   nickname, pool seat and entry of one kind sending one upstream shares a
   lane and a renamed nickname keeps its evidence; the keyspace is bounded by
   the upstreams ever served, unlike the client-driven session keyspace
-  `k_estimator` guards; a forwarded-credential dispatch reads its lane but
-  never writes one). `record` converts one
+  `seat_pool::StickyPins` guards; a forwarded-credential dispatch reads its lane
+  but never writes one). `record` converts one
   estimate/actual pair to an integer permille ratio and pushes it onto the
   lane's bounded ring (`SAMPLES_PER_LANE`), dropping a pair with a zero on
   either side and REPORTING whether it stored (the warm rebuild tallies its
@@ -2498,52 +2923,11 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   carry-over) and keeps the store encapsulated. `CalibrationRebuildSummary` is
   `#[non_exhaustive]` with a `new` constructor, so a further tally field is not
   a breaking change
-- `src/k_estimator/mod.rs` -- per-session cache-reuse tracker feeding the cost
-  gate's advisory output. Ships the contract: the `KEstimator` trait
-  (`estimate(&KQuery) -> KEstimate`), the borrowed `KQuery` (session_key,
-  provider_kind, model, ttl, now), the bracketed `KEstimate`
-  (k_floor/k_point/k_ceiling/samples/confidence/source), and the
-  `Confidence` (Cold/Low/Calibrated) and `EstimateSource`
-  (LiveLedger/RebuildOnly/ColdDefault) enums. Only `k_floor` may gate a live
-  cut; point and ceiling are advisory-only
-- `src/k_estimator/default_impl.rs` -- `LedgerBackedK`, the default
-  `KEstimator` over a shared `KSessionStore`. Per-turn Bernoulli-hazard model
-  (not the earlier TTL-gap-run percentile one): `p_hat = successes / n`
-  drives the geometric horizon `E[K] = p / (1 - p)`; the floor comes from the
-  Wilson one-sided LOWER bound on `p`, the ceiling from the Wilson UPPER
-  bound, both via the isolated pure `wilson_bound` core. Bounds evidence by
-  age (`now - ttl`) without splitting on TTL gaps, and forces the floor to 0
-  below `CALIBRATED_MIN_TRIALS` (a thin sample must never authorize a cut)
-- `src/k_estimator/store.rs` -- `KSessionStore`, the session-keyed in-memory
-  cache of `KSessionWindow` samples, sibling to `seat_pool::StickyPins` (same
-  bounded `parking_lot::Mutex<lru::LruCache>` shape). Keyed by
-  `KSessionKey` (session_key, provider_kind, model) so K never bleeds across
-  providers or models inside one session; `KSessionWindow` is a bounded ring
-  of `Sample { ts, observed_reuse }` capped at `SAMPLES_PER_WINDOW`.
-  `export_entries` / `import_entries` back the boot warm-rebuild path and
-  tests; `Router::carry_over_k_store_from` shares the store `Arc` directly
-  (not these) so a sample recorded through the outgoing Router during the
-  swap window is never lost
-- `src/k_estimator/rebuild.rs` -- boot warm rebuild of `KSessionStore` from
-  the usage ledger so a fresh process does not start every estimate at
-  `Cold`. Owns the `LedgerReader` dependency-inversion seam (the usage crate
-  is a leaf this crate does not depend on; a concrete reader is injected by
-  the binary that owns both) plus `LedgerSampleRow`. `rebuild_into` groups
-  ledger rows by triple, sorts each group oldest-first, and derives the
-  reuse boolean as `cache_read > 0` -- the router owns that definition, not
-  the reader
-- `src/k_estimator/shadow.rs` -- `ShadowStore`, the session-keyed shadow
-  misfire monitor, a store separate from `KSessionStore` but keyed off the
-  identical triple via the shared `k_query_key` derivation, so the monitor and
-  the estimator always describe ONE population.
-  Recording only, never mutates a dispatched request: `record_and_compare`
-  compares a turn's trimmed-prefix fingerprint against the last stored one
-  for the triple and returns `FirstSeen` / `Stable` / `Misfire`, where a
-  `Misfire` is the canary that a real cut would break the upstream cache
 - `src/quota/mod.rs` -- provider-agnostic normalized subscription-quota
   vocabulary, `pub(crate)`; the crate root re-exports only the account-reading
   read surface (`view` types, reading token enums, `UsageVendor` /
-  `BodyError`). No facade re-export here: consumers name the submodule
+  `BodyError`) and the `ReadingRecorder` contract. No facade re-export here:
+  consumers name the submodule
 - `src/quota/window.rs` -- the per-window value. `QuotaWindow` is an algebraic
   `Unknown | Known { utilization, reset_at }`, so unknown is UNREPRESENTABLE as
   a number and a reported `0.0` stays structurally distinct from no reading.
@@ -2645,7 +3029,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   behind one mutex (the merge rule lives in `meter.rs`), bounded by
   `admit_seats` (which also prunes) and shared across hot reload by `Arc`.
   Writes: `observe` (Anthropic header snapshot), `observe_account` /
-  `observe_account_uncounted` (a validated observation), `forget`; reads:
+  `observe_account_uncounted` (a validated observation), `forget`;
+  `install_recorder` / `record_accepted` (the reading history); reads:
   `readings` (the `view`, plus the confirmed-correction count), `account`,
   `report_for`; per-reason `record_rejection` / `RejectionTotals`,
   `record_body_refusal` (a refused usage body's `body_*` WARN fields),
@@ -2653,6 +3038,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `MAX_LOGGED_SKIPPED_NAMES`), `ObserveRefusal` and
   `refused_by_admission_total`; a refused observation
   stores only its advanced correction streaks; see its module doc
+- `src/quota/recorder.rs` -- `ReadingRecorder`: the crate-boundary contract
+  for the reading history. `QuotaStore` reports every accepted reading, of
+  either source, to the one installed implementation with no lock held
 - `src/quota/feed.rs` -- the post-response feed, wired on BOTH completion paths.
   `feed_response` reads `ChatResponse::upstream_meta` at the terminal
   non-streaming success arm; `FirstChunkFeed` is armed with the served seat's key
@@ -2728,11 +3116,13 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   runtime gates, the router-level `credential_accounts` park map (one record
   per credential account, shared whole by `carry_over_runtime_state_from`, so
   a park or unusable mark outlives any one model slot), the build's
-  `pool_reports` (read by `pool_reports()`; `log_placeholder_seats` logs one
-  `seat_unusable` per placeholder once a boot router is final), resolved-model
-  map, learned-capability
-  + override + k-sample registries) and the `RouterOptions` / `DispatchMeta` / `Dispatched` /
-  `DispatchedStream` / `RouterMetrics` / `DispatchTarget` types with their
+  `pool_reports` (read by `pool_reports()`; `log_unusable_seats` logs one
+  `seat_unusable` per placeholder once a boot router is final) and
+  `load_failures` (the configured models it left out, read by
+  `load_failures()`; `load_failure_may_end_with` says whether a reload of
+  the stored logins may let one load), resolved-model map, learned-capability
+  + override registries) and the `RouterOptions` / `DispatchMeta` / `Dispatched`
+  / `DispatchedStream` / `RouterMetrics` / `DispatchTarget` types with their
   non-dispatch impls (the metric counters,
   `DispatchMeta::for_alias`/`mark_target`; `DispatchMeta` carries the additive
   capability ride-alongs `learned_capabilities` / `capability_observations` /
@@ -2750,7 +3140,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   token; and `placement`, the first pace-rule `PlacementRecord` a marked
   target carried, kept when a later target serves). Construction + hot-reload lifecycle: `new`,
   `install_resolved_models`, the `carry_over_runtime_state_from` /
-  `carry_over_sticky_from` / `carry_over_k_store_from` /
+  `carry_over_sticky_from` /
   `carry_over_prefix_epochs_from` /
   `carry_over_calibration_from` / `carry_over_quota_from` /
   `carry_over_pool_state_from` (the sticky-pin membership reconcile: re-picks
@@ -2759,30 +3149,25 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   registry `Arc` rather than copying entries -- one store spans generations, so a
   request still in flight on the pre-swap Router writes where the published
   Router reads; also rebuilds the learned-replay facade on that same Arc
-  carrying its in-flight admissions, and adopts the shared generation. Retuning
-  the shared registry from the reloaded `[capability]` knobs -- the only path by
-  which changed tuning can take effect, since the registry outlives the Router
-  that built it -- happens HERE only for a config-only reload, where the reload
-  IS the publication. A revision-changing reload defers it to
-  `apply_capability_tuning` at publication, after the boundary has committed,
-  because a failed or abandoned boundary leaves the previous Router live and it
-  must keep the settings it was serving under. Evicts nothing either way;
-  the boundary transition's catalog-scoped prune is a no-op. The one removal is the owner sweep
-  (`capability_owner_sweep.rs`), which runs here only on a config-only
-  reload; a revision-changing reload defers it to the boundary commit. The
-  invalidation WARN + counter still fire),
-  `registry_generation` / `set_pending_registry_generation` (the generation token
-  submitted with every registry operation; the reload coordinator stamps the
-  PENDING generation between admitting a boundary batch and learning its
-  outcome, so an observation in that window sorts after the boundary rather than
-  being rejected as pre-boundary), the barrier entry points
+  carrying its in-flight admissions, and adopts the shared generation; then
+  runs `apply_capability_tuning`, the owner sweep
+  (`capability_owner_sweep.rs`) and the override-change expiry on every
+  reload; `rc_invalidations_total` is still snapshotted, always 0),
+  `learning_admission` / `learning_admission_at` / `probe_admission_at` (mint
+  the `LearningAdmission` work carries to settlement, from the per-Router
+  `learning_lifetime` set by `stamp_learning_lifetime_for_publication`, which
+  closes the registry's lifetime when this Router has learning disabled),
+  `registry_generation` / `set_pending_registry_generation` (the generation
+  submitted with every registry operation, a persistence stamp that refuses
+  nothing by age; the setter is a retained boundary-protocol primitive with no
+  daemon caller), the barrier entry points
   `observe_learned_capability` / `observe_verified_capability` /
   `beta_reading_with_generation` (THE one guarded act-side read for both beta
   flags and request feature keys: acting negative with its phase / probe
   admitted / verified positive / none, plus the effective generation, under one
-  guard) / `clear_learned_capability` (catalog-scoped work from a superseded
-  Router would be refused as `Stale`; no key is catalog-scoped, so every
-  observation is accepted into the live store);
+  guard) / `clear_learned_capability` (`Stale` means this
+  Router's learning is disabled or its lifetime closed, never an older
+  generation);
   `acting_negative_with_generation` and `is_verified_working_or_false` are
   test-only (`cfg(test)`),
   per-event `persistence_generation` on `CapabilityLearnEvent` /
@@ -2795,8 +3180,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   itself refuses any ride-along EVENT stamped generation 0: loud via
   `debug_assert`, fail-closed in release, because per-event silent discards are
   the loss the barrier exists to prevent),
-  `apply_capability_tuning` and `commit_carried_state` (both called at
-  publication; the latter retunes the runtime-state slots
+  `apply_capability_tuning` (called by `carry_over_learned_from`) and
+  `commit_carried_state` (called at publication; retunes the runtime-state slots
   `carry_over_runtime_state_from` recorded as carried, resets each account
   the outgoing router held as a placeholder and this one builds a target on
   (a pool seat or a direct model), fenced on the mark carried at carry-over,
@@ -2811,7 +3196,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `capability_rebuild` stamps) and
   `rebuild_learned_from_ledger` (the boot warm-rebuild seam: delegates to
   `capability_rebuild::rebuild_capabilities_into` over the PRIVATE learned
-  registry so it stays encapsulated, then calls the private
+  registry so it stays encapsulated, moves the entries onto this process's
+  clock (`settle_replayed_times`), then calls the private
   `seed_field_canaries_from_ledger`, which reads
   `LearnedCapabilityRegistry::field_seed_snapshot` for every resident
   `field:` entry the replay just produced, resolves each one's provider kind
@@ -2822,8 +3208,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   of starting every field verdict at a fresh cadence),
   `rebuild_calibration_from_ledger` (the same shape for the PRIVATE
   calibration store, supplying the lane predicate that drops a remapped or
-  removed upstream), `register`, `record_k_sample`, `live_samples` (a
-  `LiveSampleSink`: the two live sample stores, shared with hot-reload
+  removed upstream), `register`, `live_samples` (a
+  `LiveSampleSink`: the live calibration store, shared with hot-reload
   successors, without the Router; its `record_calibration_sample` is the live
   per-lane token-estimate evidence write, which requires BOTH a served
   provider kind and the served wire upstream (`DispatchMeta::served_upstream`)
@@ -2840,7 +3226,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `resolve_nickname`, `has_forwarded_provider`, `override_registry`. Also owns
   the header-compose constants
   (`AUTH_HEADERS`/`MANAGED_HEADERS`/`LIST_VALUED_HEADERS`, consumed by
-  `overlays`) and `ALIAS_MAX_RECURSION_DEPTH` (consumed by `chain`), and
+  `overlays`) and `ALIAS_MAX_RECURSION_DEPTH` (public alias of
+  `alias_walk::ALIAS_DEPTH_BOUND`), and
   declares the per-concern submodules: `dispatch`, `class_observe`, `chain`,
   `overlays`, `feature_filter`, `capability_learn`, `capability_observe`,
   `capability_cleared`, `cache_plan`, `prefix_rewrite`, `runtime_gate`,
@@ -2854,34 +3241,47 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `observe_failure`; implemented by `dispatch::CompleteAdapter`,
   `dispatch::StreamAdapter` and `count_tokens::CountAdapter`) owns
   chain resolution and probe admissions, per-target guards and request
-  shaping, the gate, the attempt loop, auth refresh (a 401 the upstream typed
-  `CredentialInvalid` skips the refresh-and-retry and falls through to the
-  terminal park), the skip tally (`tally_gate_skip`: a gate refusal on a
-  target not yet attempted, and every placeholder seat, count one skip under
-  its `EligibilityReason`), the learner repair
+  shaping, the gate, the attempt loop, auth recovery (`recover_auth`, whose
+  wait has a deadline of its own as long as an attempt's; `AuthRetries`: one
+  recovery for the current token and one for a token that was replaced before
+  its rejection arrived; a 401
+  typed `CredentialInvalid` on a static key, or on a stored login its source
+  answers `NotRenewable`, gets no retry and falls through to the terminal
+  park, unless that login was replaced mid-attempt; a renewal that fails with
+  `Error::StoredLogin` takes the 401's place and the walk moves on), the skip
+  tally
+  (`tally_gate_skip`: a gate refusal on a target not yet attempted, and every
+  placeholder seat, count one skip under
+  its `EligibilityReason`), what each model's request limit did with the
+  request (let through at its first admission, held in `finish_dispatch` when
+  nothing was sent), the learner repair
   branch, classify, the one `outcome_rule::decide` call (its
   `Disposition` settles the breaker, then `after_breaker` and `record_on` the
   request's `walk_state::RequestWalk`), credential park, the per-target
   `RequestWalk::admits` check (an excluded target is passed over before it is
   marked or gated), fallback, the walk's `chain_error::ChainError` holder
-  (every failure, local refusal and gate refusal is recorded there) and
+  (it ranks the error an exhausted walk returns) and
   `DispatchMeta` advancement, and stamps the walk's `WalkCounts` on the request observation. The per-attempt deadline is `tokio::time::timeout` around
   `invoke`; expiry is the typed `DeadlineFired`, rendered by the adapter's
-  `Deadline` as a status-0 upstream error. `CommitCtx` carries what a
+  `Deadline` as `Error::attempt_deadline` (status 0, the `timeout` class). `CommitCtx` carries what a
   committed attempt hands the adapter, `Exhaustion` what a walk that
-  committed nothing hands it (`chosen`: the error `ChainError` ranked
-  highest, else its folded gate refusal), `FailureObservation` what a settled failure
+  committed nothing hands it (`chosen`: the error `ChainError` returns),
+  `was_sent` whether a call that failed counts in `DispatchMeta::attempt_count`,
+  `FailureObservation` what a settled failure
   hands `observe_failure`. Boolean surface differences are
   `const fn` rows on `class_observe::DispatchSurface`
   (`unknown_provider_walks`, `health_error_walks`,
   `sleeps_between_attempts`, `records_success_on_commit`, `shapes_message`,
-  `holds_recovered_errors`,
+  `records_strip_refusals`,
   `gate_refusal_walks`, plus the `gate_blocked_message` text).
+  `walk_request` runs the walk inside `token_scope::per_request`, so that each
+  login's token and token call are counted per client request.
   `Router::finish_dispatch` is the single finish point every
   public entry point calls once after `run_walk` returns on any exit: it
   logs the walk summary, records repairs-per-request and emits the replay
   degradations, field
-  repairs, wire rejections and field pre-flight decisions held on the meta (a
+  repairs, wire rejections, field pre-flight decisions and refused
+  `payload_extras` settings held on the meta (a
   stream's request itself ends later, in the cli's stream drive). Also owns the
   walk's shared shaping and retry helpers: `apply_context_reduction` (+
   `reduction_strategy_token`), the forwarded-credential guards
@@ -2889,7 +3289,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `log_forwarded_auth_terminal`), `add_jitter`/`mul_duration`, and the
   walk-on WARN (`log_walk_on`, which names whether `walk_reaches_beyond`
   finds a later entry the surface admits and no held exclusion covers, and
-  when none is left, the error the request returns);
+  when none is left, the error the request returns and the last refusal met;
+  `log_refused_walk_on` is its form for a refusal raised before dialing, and
+  `end_on_refusal` picks the error of a walk such a refusal ends);
   `dispatch` and `count_tokens` import them from
   here, and the loop imports nothing from `dispatch`
 - `src/router/dispatch.rs` -- the two message surfaces of the dispatch walk
@@ -2904,9 +3306,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   commit. `StreamAdapter`: the first-content timeout
   (`stream_first_content_timed_out`) per attempt, `invoke` through
   `stream_commit::try_stream_with_first_content` with the
-  `RouterOptions::attempt_opening` slot the adapter carries (first CONTENT, not
-  stream-open, is the fallback boundary), and a commit that relabels and wraps
-  the stream in `stream_commit::wrap_with_breaker_accounting`. The walk
+  `RouterOptions::attempt_opening` slot the adapter carries (first CONTENT, or a
+  refused or cut end without any, is the fallback boundary, not stream-open),
+  and a commit that relabels and wraps the stream in `stream_commit::wrap_with_breaker_accounting`. The walk
   itself (chain resolution via `chain::dispatch_chain_for_request`, the
   `transcript_defect::record_transcript_defect` pairing record, same-target
   retries bounded request-wide per `RetryPolicy` with
@@ -2928,35 +3330,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   / `upstream_facts`, safe structured dimensions only) plus a
   `routectl::feature_unsupported` INFO via `emit_feature_unsupported` on a
   lift, and bumps the `RouterMetrics` counters; the walk calls it through
-  each adapter's default `observe_failure`. Would-trim recording lives
-  here: `record_would_trim` + `would_trim_k_floor_for_meta` +
-  `record_near_lossless_marks` (`NEAR_LOSSLESS_RECORDER_VERSION`). The K
-  triple itself is derived in ONE place: `k_query_key(session_key,
-  provider_kind, served_model) -> KQueryKey`, projected to the read side via
-  `KQueryKey::query(ttl, now)` (a `k_estimator::KQuery`) and to the write side
-  via `KQueryKey::store_key()` (a `k_estimator::KSessionKey`, `None` when
-  keyless) -- so `record_would_trim`'s consult, its shadow-misfire recording,
-  and `Router::record_k_sample`'s write cannot drift apart, and the model
-  dimension is the served nickname on all three. `record_would_trim` therefore
-  never takes the upstream wire id at all: its economics are the served provider
-  kind's `cost_gate::cache_rules`. `may_suppress(estimate)` is the shared `Confidence::Calibrated` gate
-  (a `Low` estimate has its `k_floor` clamped to 0.0, so no caller may compare
-  the number without it). `Router::k_emission_suppressed(plan, target,
-  session_key)` is the K-gated emission consult built on the same two helpers:
-  called once per chain entry above the attempt loop, it short-circuits
-  (`[cache] k_gated_emission` off -> caller breakpoints -> global auto-emit off
-  -> keyless -> no nickname) before allocating anything, then compares the
-  Calibrated `k_floor` against `cost_gate::emission_break_even_k` over the
-  target's provider-kind `CacheRules` and returns a `k_suppressed: bool` that
-  `apply_auto_cache_placement` checks immediately after `shared_skip_reason`,
-  withholding BOTH markers as `auto_skipped:k_below_break_even`. No new store:
-  suppression is sticky because a suppressed session observes no reuse.
-  `record_would_trim` additionally stamps
-  `DispatchMeta.calib_estimated_tokens` -- the token-estimate calibration
-  numerator -- BEFORE its `trigger_tokens` early return, reusing the estimate
-  it already computes, so the evidence lands on every dispatched attempt
-  rather than only on trim-triggering ones (last-writer-wins across a chain
-  walk leaves the served attempt's estimate). The
+  each adapter's default `observe_failure`. The
   dispatch-path context reducer (`dispatch_loop::apply_context_reduction`, the single helper
   the walk calls on both message surfaces: `apply_json_minify` +
   `reduction_strategy_token` -> `DispatchMeta.reduction_strategy`, plus
@@ -2976,9 +3350,13 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `DispatchMeta.cache_strategy` / `cache_front_decision` /
   `cache_terminal_decision`; both run in the walk's per-attempt message
   shaping (`DispatchSurface::shapes_message`, so on `complete`/`stream` only,
-  never `count_tokens`), which calls back into `k_emission_suppressed` and
-  `record_would_trim` here. The walk's above-the-loop position also hosts the
-  once-per-client-request `prefix_rewrite::Router::observe_prefix_epoch` call on
+  never `count_tokens`; `dispatch_loop::shape_message_attempt`), which ends by
+  stamping `DispatchMeta.calib_estimated_tokens` -- the token-estimate
+  calibration numerator -- through
+  `replay_repair::restamp_calibration_estimate`,
+  on every target whatever the request size (last-writer-wins across a chain
+  walk leaves the served attempt's estimate). The walk's above-the-loop position
+  also hosts the once-per-client-request `prefix_rewrite::Router::observe_prefix_epoch` call on
   both message surfaces. Forwarded-credential handling (all in the walk):
   `dispatch_loop::missing_forwarded_bearer_error` refuses a `use_forwarded_credential` target
   with no client bearer BEFORE egress and ends the request (the one terminal
@@ -3019,45 +3397,46 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `context` / `mode` that a non-Responses egress drops -- target-accurate,
   deduped by a stack-local `reasoning_drop_warned` flag above the walk's
   chain loop
-- `src/router/replay_repair.rs` -- the router-side reasoning-replay carry
-  admission + strip-repair settlement the dispatch arm drives:
-  `ReplayCarryPlan` / `plan_replay_carry` decide carry-once vs proactive
-  strip against the `learned_replay` registry, and the plan settles the
-  two-phase learn (`commit` on stripped-repair success, `settle_success` ->
-  clear-on-carried-success returning the `CapabilityClearedEvent` rows for
-  `DispatchMeta.cleared_capabilities`, unsettled `Drop` on an unrelated error)
-  and records each repair in `DispatchMeta.replay_degradations` through
-  `record_replay_repair` -> `ReplayRepairHandle`, settled by
-  `settle_replay_repair`, and reported by `emit_replay_degradation` (one WARN
-  per recorded repair, called from `dispatch_loop::finish_dispatch`); owns
-  `replay_rejection_body_free` (the body-free
-  rebuild of a classified replay rejection, shared by the walks and the
-  learner) and
-  `strip_replay_artifacts_recalibrating`, THE dispatch-path strip entry point,
-  which re-stamps `DispatchMeta.calib_estimated_tokens` whenever a strip
-  actually shrank the payload. The raw lane-directional strip it wraps is
-  PRIVATE to this module: it drops the assistant-turn `reasoning_details`
-  whose `is_replayable(scheme_of(detail.format), lane)` is `Strip` or `Gray`
-  (the repair variant carries no unproven artifact) while keeping
-  proven-portable `Carry` details and the legacy plaintext `reasoning` text,
-  mutating through the `Arc::make_mut` copy-on-write seam behind a read-only
-  pre-scan so a no-op never clones and the rest of the request stays
-  byte-identical (prompt-cache affinity). Private so no dispatch call site can
-  strip without the re-stamp; its direct behavior coverage lives in
-  `src/router/replay_strip_tests.rs`
+- `src/router/replay_repair.rs` -- the reasoning-replay carry admission and
+  strip repair the dispatch arm drives: `plan_replay_carry` reads the history
+  in one walk into a `ReplayCarryPlan` (carry, or strip ahead when
+  `learned_replay` does not admit the carry); `ReplayCarryPlan::strip` takes out what a
+  `ReplayRejection` refused: the artifacts the lane does not read, or, when
+  another account made it, all reasoning the lane is sent, which teaches
+  nothing; `commit` / `settle_success` settle the guards. Also the
+  `DispatchMeta.replay_degradations` records (`record_replay_repair`,
+  `settle_replay_repair`, `emit_replay_degradation`),
+  `replay_rejection_body_free` (the rejection without its upstream body) and
+  `restamp_calibration_estimate`, which both strips
+  (`strip_replay_artifacts_recalibrating`,
+  `strip_sent_reasoning_recalibrating`) run; the raw strip is private, its
+  tests in `src/router/replay_strip_tests.rs`
 - `src/router/field_repair.rs` -- the reactive L0 envelope-field repair the
   dispatch walk drives on all three surfaces, and the counterpart of `replay_repair` for the
-  field kind. Owns `FIELD_REPAIRS`, the CLOSED path-to-surface table (fifteen
+  field kind. Owns `FIELD_REPAIRS`, the CLOSED path-to-surface table (eighteen
   grounded rows today, all `Envelope`: one `output_config.effort.<level>`
-  `RankedRewrite` over `FieldSurface::Effort` per effort level, its carriers
+  `RankedRewrite` over `FieldSurface::Effort` per effort level and one for
+  `none`, which OpenAI-format lanes alone carry and which is left out of the
+  request's feature keys, their carriers
   and ranked repair in `field_repair_effort.rs`; the `thinking.enabled.display` Drop; the
   `thinking.type.enabled` / `thinking.type.disabled` Rewrites and the
   `thinking.type.adaptive` Rewrite (accepted: `enabled`) over
   `FieldSurface::AnthropicThinkingType`; the `temperature`, `top_p`,
   `presence_penalty` and `frequency_penalty` Drops over
-  `FieldSurface::SamplingParam` (one canonical request field each); and the
-  `max_tokens` Ceiling over `FieldSurface::MaxTokens` (never written below
-  `MIN_LEARNED_OUTPUT_CEILING`), present when the client
+  `FieldSurface::SamplingParam` (one canonical request field each); the
+  `parallel_tool_calls` Drop over `FieldSurface::ParallelToolCalls`, on the
+  direct Chat egress alone, repaired only on a refused FIELD
+  (`is_repaired_on`) and left out of the request's feature keys, so a verdict
+  on it never changes the chain order; the `searchResult` Drop over
+  `FieldSurface::SearchResultBlock`, on the Converse egress alone and left out
+  of those keys too, which has the egress send the search results in tool
+  results as JSON data (`routectl_internal.search_results_as_json`); and the
+  `max_tokens` Ceiling over `FieldSurface::MaxTokens` (never learned below
+  `MIN_LEARNED_OUTPUT_CEILING`; `learned_ceiling_is_usable(ceiling)` is the
+  one floor predicate, re-exported for the read-only surfaces;
+  `ceiling_fit` -> `CeilingFit::{Invalid,
+  Within, Above}` is the chain filter's limit-vs-ceiling rule,
+  `max_tokens_path` the row's path), present when the client
   sent a limit or the egress fills one (`routectl_internal.fills_max_tokens`,
   emitting the value `anthropic_api::resolve_max_tokens` resolves);
   `FieldRepairRow { path, surface, transform, class,
@@ -3065,11 +3444,19 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   rejection named, the private `FieldSurface` enum naming the request-side
   carriers that produce that wire field, the `FieldTransform` (`Drop`,
   `Rewrite { accepted }` over a closed accepted set, `RankedRewrite { rank }`
-  over the closed effort rank, or `Ceiling`, which only
-  ever lowers a limit; the value slot is `ValueSlot::Shape` / `ValueSlot::Ceiling`
+  over the closed effort rank (for `none`, that rank plus `omit`), `Ceiling`,
+  which lowers a limit to a named maximum or raises it to a named minimum, or
+  `Raise`; the value slot is `ValueSlot::Shape` / `ValueSlot::Ceiling`
   via `value_slot_for_capability_key`), the `TransformClass` deciding which
   pre-flight gates an application of that row must clear, and whether a free
-  token count can re-check it). The taxonomy is TRANSFORM-KEYED: a row
+  token count can re-check it). `RAISED_FIELDS` is the separate list of rows
+  that are only raised and hold no verdict: `thinking.enabled.budget_tokens`,
+  a `Raise` over `FieldSurface::ThinkingBudget`. A budget the
+  `thinking.type` rewrite composed
+  (`routectl_internal.thinking_budget_composed`)
+  is composed anew when `FieldSurface::clamp_to` lowers the output limit; a
+  client's own stays as sent. The taxonomy is
+  TRANSFORM-KEYED: a row
   STATES its class (`Envelope` / `PrefixImpacting`, plus `required_quorum` and
   `requires_target_opt_in`), so nothing infers a cost from a path string and a
   new row declares its own. Both quorum constants live in `config::schema`
@@ -3109,14 +3496,16 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `apply_sole_candidate_for_tests` -> `apply_candidate` instead. The grounded
   table's SIZE and each row's class both stay asserted, so a permanent row remains
   a deliberate edit.
-  `FieldRepairTable` is THE single row source: a value held by the learned
+  `FieldRepairTable` is THE single source of rows a verdict can hold: a value
+  held by the learned
   registry every Router generation shares (`Router::field_repair_table`), passed
   into every scan, resolver, and payload builder. Outside a unit-test build its
   default is `FIELD_REPAIRS` alone whatever features are enabled; the synthetic
   rewrite and re-check rows (`TEST_REWRITE_*` / `TEST_RECHECK_*`) reach a
   Router only through `Router::with_synthetic_field_rows_for_tests`
   (test-utils), pinned by `tests/synthetic_field_rows.rs`. A repair only ever
-  holds the table's own `&'static` row, so no upstream bytes reach any
+  holds a `&'static` row of the table or of `RAISED_FIELDS`, so no upstream
+  bytes reach any
   downstream consumer or the operator WARN, and a path with no row mutates
   nothing. `present_rows(table, req)` is the scan both arms share -- every
   closed-table row the request carries, in table order.
@@ -3126,12 +3515,15 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   into a re-probe only `RECHECK_BACKSTOP` past its decay deadline
   (`learned_capability::negative_lapsed`).
   `Router::plan_field_carry` admits BEFORE dispatch and without
-  touching the request, in this order: kill switch -> an admitted kind
+  touching the request (with the learned-capability switch off it plans the
+  walk `NonSettling` whatever the caller can settle: the rejection is still
+  repaired, nothing is read, claimed or settled), in this order: an admitted kind
   (`anthropic-api`, `bedrock`, `openai-compat`, `openai-responses`; the
   per-lane row view is `FieldRepairTable::for_lane`) -> NOT a forwarded-credential
-  target -> `field_repair::attributable_field_lane` (entry present, admitted
-  kind, a `ProviderEntry::classifiable_egress_base_url`, NOT
-  `field_verdict::loopback_target_suppresses_minting` over it), yielding
+  target -> `repairable_field_lane` (entry present, admitted kind, a
+  `ProviderEntry::classifiable_egress_base_url`; `attributable_field_lane`, the
+  read of every stage that uses a verdict, is this and NOT
+  `field_verdict::loopback_target_suppresses_minting`), yielding
   `AttributableLane { provider_kind, egress, base_url }` -> the entry's
   kind and egress agree with the target's (`AttributableLane::matches_target`)
   -> then, PER PRESENT ROW, settlement
@@ -3140,25 +3532,24 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   Every present row is admitted rather than only the first, because the
   REJECTION decides which row is repaired and the upstream can name any carried
   field: an admission holding one row would leave a rejection naming a later row
-  unrepairable on that lane forever. Suppression sits
-  ABOVE the settlement-mode branch deliberately: the guard's own admission also
-  refuses a local target, but only a SETTLING walk reaches that admission, so
-  checking it there alone let a result-only walk mutate the body, spend the
-  shared allowance, and re-dispatch a target this stage cannot attribute a
-  rejection to. The forwarded exclusion is its own refusal for the same class of
-  reason: that target authenticates with the CLIENT's bearer, so one client's
+  unrepairable on that lane forever. A LOCAL target is planned `NonSettling`
+  before any admission is asked for: its rejection is repaired for the request
+  at hand, and the plan (`on_local_target`) reads no verdict, claims no slot and
+  learns nothing. The forwarded exclusion is a refusal to repair at all:
+  that target authenticates with the CLIENT's bearer, so one client's
   rejection must not mint a permanent verdict steering every other client
-  through the same entry. Suppression stays keyed on loopback `base_url` ONLY --
+  through the same entry. Local stays keyed on loopback `base_url` ONLY --
   deliberately not widened to private / link-local ranges, since an arbitrary
   private address can be a real upstream; pre-dispatch admission is what keeps BOTH
   settlements reachable, since a request whose field is accepted clears a
   resident verdict while a rejected one commits. It is NOT a pre-flight
-  rewrite: an acting verdict (`FieldAdmission::Acting`) claims no slot. Its
-  row is dropped when its key is in `preflighted`
-  (`FieldPreflightPlan::handled_keys`, the rows pre-flight rewrote or restored
-  as its canary, threaded through `learn_engine`); otherwise pre-flight stood
-  down and the row is admitted guardless, like `Contended`, so a rejection
-  naming it repairs this attempt and settles nothing. `rejected_field` (through the learning engine's
+  rewrite: an acting verdict (`FieldAdmission::Acting`) claims no slot here.
+  `FieldPreflightPlan::handled_rows` hands over the rows pre-flight handled as
+  `PreflightedRow`, threaded through `learn_engine`: a `Retested` row (its
+  canary) is dropped; a `Changed` row, like one whose acting verdict pre-flight
+  stood down for, is admitted with its key and no guard, claimed if at all by
+  the step that repairs it. A `Contended` row is admitted with neither, so its
+  repair settles nothing. `rejected_field` (through the learning engine's
   `FieldRowProposer`, on all three walks) is
   the arm's repair condition and reads the classifier's failure class.
   `Router::rejection_names_field_surface` is its surface-filtered form, kept
@@ -3169,11 +3560,16 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   the guard claim before the mutation and the step's installation after it in
   `field_repair_step_apply.rs`, and the `FieldEdit` plus a step's settlement in
   `field_repair_step_edit.rs`. A `mintable` step's commit teaches only a repair
-  that wrote a value (rewrite or ceiling, carried as the verdict's value) or
-  dropped an unsupported field. The WARN action token is closed:
-  `field_drop_repair`, `field_lossy_drop_repair` (a value-refused drop),
-  `field_rewrite_repair`, `field_rewrite_higher_repair` (a ranked effort
-  rewrite to a level above the refused one, `ranked_pick`; every ranked
+  that wrote a value its row can store (`can_learn`: rewrite or ceiling,
+  carried as the verdict's value), left out a refused `none` (carried as the
+  value `omit`) or dropped an unsupported field; a raise and
+  a moved temperature teach nothing. The WARN action token is closed:
+  `field_drop_repair`, `field_lossy_drop_repair` (a value-refused
+  drop, or a drop that loses a client's choice, `drop_loses_choice`),
+  `field_rewrite_repair` (also a temperature moved into the named range),
+  `field_rewrite_higher_repair` (a raised output limit or thinking budget, or a
+  ranked effort rewrite to a level above the refused one, `ranked_pick`; every
+  ranked
   rewrite's record also carries `refused_level` / `chosen_level` /
   `direction`), `field_ceiling_repair` (a client limit lowered)
   and `field_ceiling_fill_repair` (a limit routectl filled for a client
@@ -3181,14 +3577,16 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `FieldRepair` edit because the egress already declares that field as its
   required default); `repair_action_is_lossy` is the one lossy predicate
   over those tokens.
-  `note_field_repair` and the canary's refused-value repair both record
+  `note_field_repair` and every canary repair both record
   through `note_field_repair_at` (the one `DispatchMeta.field_repairs`
   recorder, bumping the attempted and per-lane lossy counters);
   `note_field_repair_succeeded` bumps succeeded / learned, and
-  `emit_field_repair` fires one content-free WARN per repair. `rejected_field` reads the class first
+  `emit_field_repair` fires one content-free line per repair, a WARN, or a
+  DEBUG for a value the config alone set (`is_config_alone`). `rejected_field` reads the class first
   (`class_can_name_a_field`: `BadRequest`, the lifted openai
-  `unsupported_parameter` on `openai-compat`, or the lifted
-  `unsupported_value` on `openai-responses`) and then
+  `unsupported_parameter` on `openai-compat` and `openai-responses`, or the
+  lifted `unsupported_value` on `openai-responses`; `refuses_a_chat_value`: that
+  one on `openai-compat`, for an effort row alone) and then
   `rejection_parser::parse_rejection` over the error's carried parse. Under
   `cfg(test)` the `provisional` module's thread-local injection replaces the
   parser, which is how `field_repair_tests.rs` covers every arm downstream of
@@ -3201,39 +3599,58 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   call sites (chain resolution, dispatch x2, count_tokens, and both
   learn/observe sites) that must treat a catalog capability and a field
   verdict alike, so each can feed an acting field verdict through the
-  existing `filter_chain_by_features` stable partition without a second
+  existing `filter_chain_for_request` stable partition without a second
   detector. The diagnostic-only feature-naming-drift path
   (`observe_feature_naming_drift` in `capability_learn.rs`) is deliberately
   NOT one of those call sites: it stays on the bare `derive_feature_keys`
   catalog vocabulary alone, since a field verdict is never a
   feature-naming-template candidate
 - `src/router/field_repair_step.rs` -- `FieldRepairPlan`, `RepairStep`: `apply_named`
-  (a ranked effort row the admission did not carry is admitted on demand and
-  claimed for its own key), `commit_pending` (each pending step on the effort
-  field commits the level the last of them wrote), `moved_on_by`,
-  `settle_success`; `rerepairs_same_field` (the ranked effort rows)
+  (a row whose value was written after the admission is admitted on demand),
+  `next_edit` / `is_unsent` over the one `PastValue` history per field (a field
+  is repaired again only with a value the target was not sent, or by removing a
+  moved temperature; a removed one stays removed), `names_a_new_value`,
+  `note_undone`, `commit_pending` (the steps on a field commit the value the last of them wrote), `moved_on_by`,
+  `moved_temperature_path`, `settle_success`; `repaired_local_target` (a repair
+  was applied on a local target); `release_untested` (frees the claim on the
+  row of a surface the attempt no longer carries)
 - `src/router/field_repair_step_edit.rs` -- `FieldEdit` (`for_rejection`
   resolves a row's transform against the rejection that named it, `apply_to`,
-  `declared_kind`) and `RepairStep`'s settlement half: `repair_action` (the
+  `declared_kind`; `Raise` and `MoveTemperature` have no `verdict_value`,
+  `LeaveOut`, a refused `none` taken off, has `omit`) and
+  `RepairStep`'s settlement half: `repair_action` (the
   WARN action token), `repair_teaches`, `commit`
 - `src/router/field_repair_step_apply.rs` -- `FieldRepairPlan::claim` (guard
-  choice before a repair's mutation) and `install_step` (step installation after it)
+  choice before a repair's mutation), `install_step` (step installation after it)
+  and `release_unteaching` (frees the guards on a field that would commit nothing)
 - `src/router/field_repair_step_member.rs` -- the generic carried-member arm:
-  `FieldRepairPlan::apply_member` removes a refused client member from every
+  `FieldRepairPlan::apply_member` removes a refused `payload_extras` setting
+  at any depth, or a refused client member from every
   node carrier (or client top-level extras) at exactly the named index-free
-  path, declares the Remove, and holds a `MemberStep` that commits
-  `field:<path>` only on a repaired success; `carries_unmodeled_members`
+  path, whose position depends on the format sent (`Carrier::position`;
+  `MemberOwner` says whose it is), declares the Remove on a fidelity
+  lane, and holds a `MemberStep` that commits
+  `field:<path>` on a repaired success or once a different carried field is
+  refused; `carries_member`, `carries_unmodeled_members`; `is_chosen_region`:
+  an `inference_geo` other than `global`, which no repair, pre-flight or undo
+  removes;
+  `states_client_choice` / `member_drop_loses_choice` tell whether a drop loses
+  the client's request for one tool call at a time, for the repair and pre-flight
 - `src/router/field_repair_effort.rs` -- child module of `field_repair`: the
   `FieldSurface::Effort(level)` carrier reads (`emitted_effort`,
   `effort_present`) and the
-  carrier-preserving rewrite (`write_effort`), both reading the canonical
-  effort at the level the attempt's egress ships (`wire_level`, keyed on
-  `routectl_internal.composes_anthropic_effort`), plus `RowScope`, the per-lane
-  view `FieldRepairTable::for_lane` applies (ranked effort rows off
-  openai-compat, ranked rows alone on openai-responses, each Bedrock Mantle
-  egress exactly its own allowlist const, each row grounded by a refusal
-  captured on that sub-lane, and no row for an unknown or local egress) to
-  `present_rows`, pre-flight and rejection resolution
+  carrier-preserving rewrite (`write_effort`), the row of `OFF` (`none`), which
+  `leave_out_off` takes off the request and whose verdict then stores
+  `LEFT_OUT` (`omit`); the reads ask the providers'
+  `egress_effort` for the attempt's `routectl_internal.egress`, plus `RowScope`, the per-lane
+  view `FieldRepairTable::for_lane` applies (the rows of the effort levels off
+  openai-compat, the `parallel_tool_calls` row on its direct egress alone, the
+  `searchResult` row on the Converse egress alone (`RowScope::Converse`),
+  ranked rows and the output limit row on openai-responses, each Bedrock Mantle
+  egress its own allowlist const, each of its rows grounded by a refusal
+  captured on that sub-lane, the `none` row on every OpenAI-format egress,
+  Mantle included, and on no other, and no row for an unknown or local egress)
+  to `present_rows`, pre-flight and rejection resolution
   (tests: `src/router/field_repair_effort_tests.rs`, the rank weld included;
   `src/router/field_lane_scope_tests.rs`, the literal per-egress row sets and
   Mantle parse scoping; `src/router/field_lane_weld_tests.rs`, each Mantle
@@ -3242,8 +3659,11 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   nearest higher, never a sent one), `ranked_pick` (the refused level,
   written level and `PickDirection` a ranked rewrite's record names),
   `ranked_edit_value` (the level
-  `FieldEdit::for_rejection` writes for a ranked row) and `ranked_step_mints`
-  (the thinking shapes a ranked step may be learned beside); router rows in
+  `FieldEdit::for_rejection` writes for a ranked row; for `none` the lowest one
+  listed), `ranked_step_mints`
+  (the thinking shapes a ranked step may be learned beside whatever the refusal
+  said) and `ranked_refusal_mints` (those, plus an omitted thinking when the
+  refusal states the row's own level is unsupported); router rows in
   `src/router/field_repair_chain_effort_tests.rs`, an `include!`d fragment of
   `field_repair_chain_tests.rs`, and in
   `src/router/field_repair_chain_effort_claim_tests.rs` (a replacement level a
@@ -3251,15 +3671,64 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   effort injection and the repair, an accepted level clearing its own verdict across requests on the complete and stream walks, after an unrepaired success, once per key, and on a moved-on commit, and a token count clearing none), another fragment of it, and in
   `src/router/field_repair_chain_effort_pick_tests.rs` (each step's record and
   WARN naming refused level, chosen level and direction; a higher pick's own
-  action token and lane lossy count), a third; openai-responses admits only the ranked rows
-  (`RowScope::RankedOnly`), its router rows (codex `minimal` -> `low` on both
+  action token and lane lossy count), a third; openai-responses admits the ranked rows and
+  the output limit row (`RowScope::RankedAndOutputLimit`), its router rows
+  (codex `minimal` -> `low` on both
   auth lanes, the pre-content stream 400, the inert status-0 text) in
   `src/router/field_repair_chain_responses_tests.rs`, an `include!`d fragment
-  of `field_repair_chain_tests.rs`
+  of `field_repair_chain_tests.rs`; an operator effort the body leaves out in
+  `src/router/field_repair_operator_effort_tests.rs`
+- `src/router/field_repair_chain_off_tests.rs` -- `include!`d fragment of
+  `field_repair_chain_tests.rs`: a refused `none` on each OpenAI-format lane,
+  replaced by the lowest listed level or left out, what is learned and sent to
+  the next request, and a refusal in unknown words
+- `src/router/field_repair_retest_tests.rs` -- how a refusal's re-test is
+  recorded and settled, by cadence and after a lapse, whole and streamed
+- `src/router/field_repair_again_tests.rs` -- `include!`d fragment of
+  `field_repair_chain_tests.rs`: a field refused again after pre-flight, a step
+  or a commit wrote it, and when the new value replaces the learned one
+- `src/router/field_repair_low_limit_tests.rs` -- `include!`d fragment of
+  `field_repair_chain_tests.rs`: an output limit raised to the named minimum on
+  Chat, Responses and Converse, under any of its names; the raise is not learned
+- `src/router/field_repair_echoed_limit_tests.rs` -- `include!`d fragment of
+  `field_repair_chain_tests.rs`: the limit a refusal repeats, compared with the
+  one Converse fills beside legacy thinking (bedrock feature only)
+- `src/router/field_repair_low_budget_tests.rs` -- `include!`d fragment of
+  `field_repair_chain_tests.rs`: a thinking budget raised to the named minimum
+  on Messages, Invoke and Converse, only below the output limit
+- `src/router/field_repair_written_budget_tests.rs` -- `include!`d fragment of
+  `field_repair_low_budget_tests.rs`: the budget a rewrite to enabled thinking
+  writes stays below an output limit lowered beside it
+- `src/router/field_repair_temperature_range_tests.rs` -- `include!`d fragment
+  of `field_repair_chain_tests.rs`: a temperature moved to the nearest allowed
+  value on the direct Chat lane; the move is not learned
+- `src/router/field_repair_beside_search_tests.rs` -- `include!`d fragment of
+  `field_repair_chain_tests.rs`: a refused output limit and a refused web search
+  in one request on Messages and Invoke, what each teaches, the shared
+  allowance and the wire findings
+- `src/router/field_repair_one_call_member_tests.rs` -- a dropped one-call
+  choice counts as a loss on openai-responses and Bedrock Mantle
+- `src/router/field_answer.rs` -- what a learned refusal normally does
+  to later requests, or that it is due for a re-test no request holds, for the
+  read-only surfaces: `RefusalAnswer` (`Due` among them),
+  `RequestEdit`, `LearnedRefusalAnswers::at_start` (a ledger replay),
+  `Router::answered_capability_snapshot` (the live entries and their answers
+  from one read each of the held re-tests, the registry, the canary states and
+  the stored values), and
+  `blocked_reason`, the lane-level pre-flight gates, and `stored_class`, the
+  transform class a stored key stands for, both shared with the fidelity status;
+  also the public `dispatch_carries_out`, whether dispatch acts on a lane as an
+  override, representability or seed `Resolution` decides
+- `src/router/field_answer_read_tests.rs` -- `#[path]` sidecar of
+  `field_answer.rs`: what that one read locks, that a row never takes a
+  value or canary state of another lifecycle, and when a refusal reads as due
+- `src/router/field_answer_catalog_tests.rs` -- `#[path]` sidecar of
+  `field_answer.rs`: `feature_keys::request_can_yield` against the keys a
+  request that uses each capability really derives
 - `src/router/field_preflight.rs` -- the canonical PRE-DISPATCH envelope-field
   planner the dispatch walk runs on all three surfaces, and the proactive counterpart of
   `field_repair`'s reactive arm. `Router::plan_field_preflight(original_req,
-  target, surface)` takes the request by shared reference and returns
+  client, target, surface)` takes the request by shared reference and returns
   an owned `(ChatRequest, Vec<FieldPreflight>, FieldPreflightPlan)` triple --
   ONE decision record per CONSIDERED closed-table row -- so
   mutating the caller's
@@ -3319,7 +3788,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `FieldVerdictKey`), and `preflight_authorization_for` (mask, eligibility,
   quorum, opt-in) -- each returning the closed-set token its refusal reports.
   `preflight_identity` and `unchanged_record` are free functions rather than
-  methods because they read nothing from the router.
+  methods because they read nothing from the router. `decide_row` runs one
+  row's gates and picks its edit, reading only; the planner and
+  `Router::preview_field_preflight` (the request as pre-flight would send it,
+  with nothing claimed or counted, for the chain filter) both call it.
   Past those gates the CADENCE decides between two outcomes for that row. Only
   `DispatchSurface::Complete` ticks `FieldCanaryRegistry::tick_cadence`, and the
   exclusion sits upstream of both the tick and the claim rather than filtering a
@@ -3406,7 +3878,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   the chain loops), so a walk leaving by any exit still reports: every retained
   per-row decision emits at DEBUG (a fail-open is the routine case, so a
   WARN each would bury the reportable one), plus exactly ONE request-level WARN
-  and only when at least one decision acted. Its counts are `decisions_acted` /
+  and only when at least one decision acted on more than a value the config alone
+  set. Its counts are `decisions_acted` /
   `decisions_planned`, not targets: one target contributes one decision per row
   it considered, so a target-named count would overstate a chain whenever a
   request carries two classes. The line NAMES one acting decision, chosen by
@@ -3431,9 +3904,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   under this file's size ceiling; the types and imports they render stay
   in `field_preflight.rs`. The effort chain lives in
   `src/router/field_preflight_effort_chain.rs`, also an `include!`d fragment:
-  after a ranked effort row rewrites the level, `follow_effort_chain` decides
-  the row of the level now emitted through the same `plan_one_row`, and keeps
-  going while each hop acts, never writing a level the request already
+  `walk_rows` offers each present row to the planner's or the preview's step
+  and, after a ranked effort row rewrites the level, the row of the level now
+  emitted, going on while each hop acts, never writing a level the request already
   emitted (a `value_already_sent` refusal) and taking at most one hop per
   rank member. Each adopted hop is its own record, accounting guard and
   `rc_field_preflight_actions_total` count; the effort pointer is declared
@@ -3448,7 +3921,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   rather than an aggregate, since the four values describe ONE identity's evidence.
   Field-by-field reference in `docs/LOGGING.md` "Envelope-field pre-flight
   decision DEBUG + WARN". `action` (`field_preflight_drop`,
-  `field_preflight_rewrite` or `field_preflight_ceiling`, the acting decision's
+  `field_preflight_lossy_drop` (a client's one-call choice left out, also counted
+  in `rc_field_preflight_lossy_drops_total`), `field_preflight_rewrite` or `field_preflight_ceiling`, the acting decision's
   own token, from the private `PreflightEdit` it applied) is
   attached only to a record that ACTED -- labelling a fail-open with it would
   name an action the walk did not take.
@@ -3500,23 +3974,51 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   on a terminal non-retryable fixture (a retryable class re-dispatches the same
   body, which is correct but makes attempts and requests differ)
 - `src/router/chain_error.rs` -- `ChainError`, the error an exhausted
-  fallback walk returns: every recorded failure is ranked by
-  `rank_failure(&FailureClass) -> u8` (context window, then bad request /
-  content policy, then every other class), a higher tier wins and an equal
-  tier keeps the later error; a pre-dispatch refusal ranks lowest, a gate
-  refusal (`merge_gate_refusal`) is returned only when nothing else was
-  recorded, and an error held across a same-target recovery is replaced by
-  the recovery's own failure. `returned_after` names the chosen error for
-  the exhausted-chain WARN.
+  fallback walk returns, ranked by tier: `rank_failure(&FailureClass) -> u8`
+  for a dialed target's error, a tier of its own below those for a model
+  refused for the account that asked (`Verdict`), the lowest tier for a
+  refusal raised before dialing (`refusal_name`, `record_local`), gate
+  refusals folded apart
+  (`merge_refusal`; `merge_dialed_login` for a dialed login whose refresh was
+  refused; `end_on_gate_refusal` for a token count a gate ends).
+  `note_incapable` keeps a count's wire 501 until a refusal follows it. `returned_after` predicts the returned error for the
+  exhausted-chain WARN; the tier rules are in its `//!` doc. Also carries
+  `HeldRateLimits`, the walk's 429s waiting for their log line: one INFO per
+  target when a later one serves, else one WARN per attempt, on drop too.
+  Tests: `rate_limit_walk_log_tests.rs`
 - `src/router/chain_error_tests.rs` -- `#[path]` sidecar of
-  `chain_error.rs`: the tier ranking, tie order, local and gate refusals,
+  `chain_error.rs`: the tier ranking, tie order, pre-dial and gate refusals,
   and held recovery errors, unit level, plus a source census that
   `rank_failure` names every declared `FailureClass` variant
 - `src/router/chain_error_walk_tests.rs` -- `#[path]` sidecar of
   `chain_error.rs`: which error a real exhausted walk returns (context
   window over a later bad request, bad request over a later outage, the last
-  error within one tier) and the exhausted-chain WARN, including when a
-  same-upstream exclusion covers every later entry
+  error within one tier, a dialed error over a pre-dial refusal on real
+  providers) and the exhausted-chain WARN, including when a same-upstream
+  exclusion covers every later entry
+- `src/router/chain_error_exit_tests.rs` -- `#[path]` sidecar of
+  `chain_error.rs`: a dialed error is returned over a refusal raised before
+  dialing through each exit of the walk, held recovery errors included, and
+  the WARN names the refusal
+- `src/router/chain_error_count_tests.rs` -- `#[path]` sidecar of
+  `chain_error.rs`: a token count returns the dialed error over a later refusal,
+  ends at the same target and dials no later one
+- `src/router/chain_error_login_tests.rs` -- `#[path]` sidecar of
+  `chain_error.rs`: where a dialed login whose refresh token was refused
+  ranks among pre-dial refusals, gate refusals and other dialed errors
+- `src/router/attempt_count_tests.rs` -- `#[path]` sidecar of
+  `dispatch_loop.rs`: which provider calls `DispatchMeta::attempt_count` counts,
+  by the error a call returned
+- `src/router/config_value.rs` -- the one reading of "the operator's
+  `payload_extras` put this there", for every client format and every egress
+  format but `bedrock-converse` (unknown fields) and `gemini`:
+  `refused_setting` (the one place a rejection names in the finished body, by
+  its keys or by an entry of its list, else through an object's `type`, or that
+  it names several), `sets` / `dotted_paths` (what a request still holds),
+  `is_setting_of` (whether a stored name is configured for every model of a
+  provider entry and upstream), `asks_one_call` / `is_one_call_the_clients`;
+  and `ConfigSetting` with `warn_config_settings`, the capped line naming a
+  refused setting
 - `src/router/class_observe.rs` -- pure classification/observability leaf
   shared across the dispatch surfaces: `DispatchSurface` (+ `as_str` and the
   `const fn` per-surface rows the walk branches on, e.g. `health_error_walks`,
@@ -3534,8 +4036,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   chain expansion, pure over the `[aliases]` table: `ROUTE_PRECEDENCE`
   (alias key, nickname, `default`), `route_match` (exact key, else the
   longest prefix glob of `glob_index`), and `expand_value`/`expand_entry`
-  (alias key wins over a nickname, unknown entries dropped, `Error::Config`
-  past `ALIAS_MAX_RECURSION_DEPTH`). The caller supplies the nickname
+  (adapters over `alias_walk` whose overflow policy fails the whole chain
+  with `Error::Config` past `ALIAS_MAX_RECURSION_DEPTH`). The caller supplies the nickname
   lookup: the installed model table in `chain.rs`, `[models]` in
   `alias_resolve.rs`
 - `src/router/attempt_opening.rs` -- `AttemptOpening` (public, re-exported
@@ -3553,19 +4055,23 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   from the crate root: `resolve_alias_value` (exact key, longest prefix
   glob, direct nickname, `default`) and `alias_steps` (each top-level chain
   entry as an `AliasStep {name, kind: Model|Alias, models}`, expanded by
-  `alias_match.rs`'s `expand_entry` rules and depth bound, an `Error::Config` past
-  `ALIAS_MAX_RECURSION_DEPTH`). Reads no installed model table and has no
+  `alias_match.rs`'s `expand_entry`, so by `alias_walk` under the same
+  fail-the-chain policy). Reads no installed model table and has no
   dispatch side effects; welded to `dispatch_chain` by its tests
 - `src/router/chain.rs` -- alias/chain resolution and expansion into dispatch
   targets:
   `resolve_route(wire, include_default)` (each `alias_match::ROUTE_PRECEDENCE`
   step through `route_match` + `expand_value` over the INSTALLED model table,
   the first non-empty chain winning; `resolve_v6_alias` is its `cfg(test)`
-  alias-key step alone), `dispatch_chain`/`dispatch_chain_for_request`,
+  alias-key step alone), `dispatch_chain`/`dispatch_chain_for_request` (no
+  chain is `Error::ModelNotLoaded` for a model in `load_failures`, else
+  `Error::UnknownAlias`),
   `expand_chain_to_targets` (+ its only-when-None post-loop provider_kind
   fill) and `push_seat_targets`, plus the
   `into_one_dispatch_target`/`dispatch_target_for_seat`
-  (provider_kind-at-construction) target builders. Also owns
+  (provider_kind-at-construction) target builders; the capability pass reads
+  the request once (`feature_filter::RequestFacts::of`) and hands it to
+  `filter_chain_for_request`. Also owns
   `context_window_for` -- the public discovery read backing `/v1/models`
   `context_length`: `resolve_route` without `default`, FIRST chain entry,
   `ResolvedModel::context_window_tokens`, no `default` fallback and never
@@ -3579,6 +4085,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `src/router/learn_engine.rs` -- per-target learner state for one chain
   iteration of `dispatch_loop::run_walk` on any surface (a token-count seat
   included): `AttemptLearning` owns the
+  `LearningAdmission` minted when the target's work began (`None` with
+  learning off; the response `EvidenceScope` is taken under it, its detectors
+  reading the `sent` request the attempt succeeded with), the
   replay and envelope-field carry plans, the held `FieldPreflightPlan` (canary
   repair + settlement only on the `Complete` surface), the learned re-probe
   settle guard and each repair branch's repaired-state flags; the learn dedupe
@@ -3589,39 +4098,59 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   (error, effective and native class, target, client request) carrying the
   `RejectionSite` `settle_failed_attempt` returned (`provenance`, `in_egress: Option<bool>`,
   `matched_edit`, the unmasked `locator`, the `sent` slot, the `pending`
-  rejection index, and the `SentEffort` / `ThinkingShape` the egress body
-  sent), plus `transcript_rejection`; a rejection laid to a
+  rejection index, the refused `payload_extras` setting as `config`, and the
+  `SentEffort` / `ThinkingShape` the egress body
+  sent, and `is_second_limit`), plus `transcript_rejection`; a rejection laid
+  to a
   defective transcript returns `Proceed` before any proposer and
   `observe_generic` hands it to `Router::observe_transcript_rejection`. A site
-  whose `matched_edit` is not `None` short-circuits
+  with a `config` setting is read by the path-keyed slots first and undone last;
+  any other whose `matched_edit` is not `None` short-circuits
   to `learn_revert::answer_declared_edit` (undo or `Proceed`; no proposer
-  reads it, with two exceptions: a `MatchedEdit::One` at
+  reads it, with four exceptions: a `MatchedEdit::One` at
   `EditSite::RequiredFieldDefault` that was not undone falls through to the
   proposers, `RejectionSite::unreverted_reaches_proposers`, since the upstream
   may refuse routectl's own value and a learned repair can supply another;
-  and `ranks_declared_effort`, every matched edit made at an
+  `names_a_value_for_declared_edits`, every matched edit made at one of
+  `REPLACEABLE_VALUE_SITES` with the rejection naming a value not yet sent;
+  `refuses_a_moved_temperature`, the field refused outright after a repair
+  moved it into a range; and `ranks_declared_effort`, every matched edit made
+  at an
   `EffortInjection` / `Preflight` / `FieldRepair` site
   (`MatchedEdit::made_only_at`) with the rejection naming a ranked effort row);
   otherwise it builds a read-only
-  `RejectionInput` and runs `arbitrate`: the ONE precedence, the static
+  `RejectionInput` (`carries_refused_member` and `sends_search_results` among its
+  facts) and runs
+  `arbitrate`: the ONE precedence, the static
   `ARBITRATION_ORDER` of `Proposer`s (no trait objects) over the closed
-  `Proposal` enum (`ReplayStrip` / `FieldRow` / `Beta` / `Capability`) --
+  `Proposal` enum (`ReplayStrip` / `FieldRow` / `CarriedMember` / `Beta` /
+  `LeaveOut` / `Capability`) --
   replay strip -> field repair -> canary retry (on the field-row proposal) ->
-  named beta withhold -> generic capability, repairs applied in place on
+  carried member -> named beta withhold -> tool changes or an optional web search
+  the rejection names left out -> generic capability -> after a rejection nothing
+  recognizes, search results in tool results sent as JSON data, else an effort of
+  `none` left out, else an optional web search,
+  repairs applied in place on
   `attempt_req` through the `RepairSink` effects. A site with `in_egress == Some(false)` skips every
   path-keyed slot (the field-row slot, and with it the canary), so the
-  rejection proceeds unrepaired; the generic capability slot still runs. On
+  rejection proceeds unrepaired; the generic capability slot still runs.
+  `RejectionSite::admits` also drops a field row that raises a value or moves a
+  temperature the body is not known to carry, or that names a second limit. On
   `Proceed` the capability proposal is held and
   `observe_generic` (still after the class observability) applies only it via
-  `observe_for_learning`; `on_success` settles the repaired betas (none on
-  the `CountTokens` surface), a pending revert, replay, field and canary, and
-  returns the attempt's `Option<EvidenceScope>` (`None` on the count surface) (the
-  carry settlements live in `learn_settle.rs`, the beta sink in
-  `learn_beta_repair.rs`); `settle_failure` settles a pending revert on a
-  failed attempt auth recovery did not retry. `admit_carries` takes the caller's
-  `FieldSettlementMode`. On the `CountTokens` surface (derived once in `new`)
-  `observe_generic` never mints: it only feeds
-  `observe_unlocalized_field_rejection` (or the transcript counter).
+  `observe_for_learning`; `on_success` settles the parts left out
+  (a negative under its key for each one the rejection named) and the repaired
+  betas (neither on the `CountTokens` surface), a pending revert, replay, field
+  and canary, and returns the attempt's `Option<EvidenceScope>` (`None` on the
+  count surface) (the carry settlements live in `learn_settle.rs`, the beta and
+  leave-out sinks in `learn_beta_repair.rs`); `settle_failure` settles a pending
+  revert on a failed attempt auth recovery did not retry. `admit_carries` takes
+  the caller's `FieldSettlementMode`. On the `CountTokens` surface (derived once
+  in `new`) `observe_generic` never mints: it only feeds
+  `observe_unlocalized_field_rejection` (or the transcript counter). After a
+  repair on a local target (`repaired_locally`) nothing the request ends in
+  teaches: `on_success` releases the held re-probes and returns no scope, and
+  `observe_generic` only counts a named capability.
   Arbitration precedence is pinned in
   `src/router/learn_engine_tests.rs`, the count-surface inputs against a
   complete control in its child module
@@ -3631,13 +4160,17 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `src/router/learn_engine_presence_tests.rs`), and the dispatch behavior on
   both surfaces (absent-path skip, repair when carried) in its child module
   `src/router/learn_engine_dispatch_tests.rs`
+- `src/router/learn_engine_reading_tests.rs` -- `#[path]` sidecar of
+  `learn_engine_tests.rs`: the rejections each proposer says it knows without a
+  repair, none of which costs an optional web search
 - `src/router/learn_settle.rs` -- child module of `learn_engine.rs`: how
   `AttemptLearning` settles each carry on success. Replay: a stripped repair
-  commits the negative and reports `learned` only when the commit stored a
-  row, an outright carried success clears it; on the
+  commits the negative of each pair the plan still holds and reports `learned`
+  only when the commit stored a row, an outright carried success clears it; on
+  the
   `CountTokens` surface the plan is dropped (slots released, nothing
   committed or cleared) and the degradation reports `repair_succeeded`
-  without `learned`. Field: a repaired success commits, an unrepaired one
+  without `learned`, as after a repair on a local target. Field: a repaired success commits, an unrepaired one
   clears (plus `settle_field_moved_on`); after either, and after a moved-on
   settlement that proves a pending effort step was read past, the effort
   level the accepted body carried clears its own verdict
@@ -3646,31 +4179,59 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   slot-less form of `FieldRepairGuard::clear`), skipping a key the
   unrepaired success's own guard already removed (`SuccessClears::keys`)
   and never on the `CountTokens` surface. Canary: an unrepaired
-  success disproves the verdict, one after its repaired retry re-confirms it
+  success disproves the verdict when the routed request still held the field (not
+  read from the egress body), one after its repaired retry re-confirms it
 - `src/router/learn_rejection.rs` -- child module of `learn_engine.rs`:
-  `AttemptLearning::on_rejection`, the per-rejection entry point
+  `AttemptLearning::on_rejection`, the per-rejection entry point, which also
+  reports a refusal in new words that leaving a part out answers; a refused
+  `payload_extras` setting goes to the field learners first and is undone last;
+  `answer_declared` and `REPLACEABLE_VALUE_SITES`, the edit sites whose value a
+  refusal naming another may replace
 - `src/router/learn_beta_repair.rs` -- child module of `learn_engine.rs`:
   `EngineSink`, the `RepairSink` the arbitration applies every repair
-  through, and the beta repair, `try_beta_repair`: once per target, draws
+  through, `try_leave_out` (a `LeftOut` part the turn runs without: tool
+  changes, a hosted web search or an effort of `none`; or one it sends in
+  another form, Converse's search result block; each once per target),
+  `Router::warn_unread_off_refusal` (the WARN for a `none` refused in unknown
+  words, once per provider entry, model and setting), and the beta repair,
+  `try_beta_repair`: once per target, draws
   the shared `RepairBudget` last, appends the named flags to the attempt's
   `withheld_betas` and keeps them for settlement; eligibility table,
   operator pin and count-surface rows in
   `src/router/learn_beta_repair_tests.rs`
 - `src/router/learn_proposers.rs` -- the thin `Proposer`s the engine
-  arbitrates: `ReplayProposer`, `FieldRowProposer`, `CarriedMemberProposer`,
-  `BetaProposer`, `ToolChangeProposer` (`is_tool_changes_rejection` on an
-  attempt carrying the blocks) and `CapabilityProposer`
+  arbitrates: `ReplayProposer`, `FieldRowProposer`, `CarriedMemberProposer`
+  (a client's member only when a carrier of the request holds it,
+  `carries_refused_member`), `BetaProposer`, `ToolChangeProposer`
+  (`is_tool_changes_rejection` on an attempt carrying the blocks, or a
+  refusal the generic resolver lays to a search the turn runs without),
+  `CapabilityProposer` (`clients_search_key`
+  names a refused search as the client named it) and
+  `UnrecognizedProposer`. Each returns a `Reading` (`NotMine`,
+  `Recognized` or `Proposes`); the last one is consulted only when every other
+  said `NotMine`, and what it proposes teaches nothing:
+  `LeftOut::SearchResultBlock` (search results sent in Converse's own block), then
+  `LeftOut::OffEffort` (the sent `none`), each unless the rejection names another
+  place, then
+  `LeftOut::Search` with `is_named` false. `may_name_the_search` holds the fields
+  that count as the search's, `EFFORT_PLACES` those that name the effort,
+  `may_name_a_search_result` the places that may be a search result's
 - `src/router/learn_revert.rs` -- a rejection naming a path a declared
   routectl edit put on the wire: `MatchedEdit` (`None` / `One` / `Conflict`,
   computed at settlement from the attempt's request edits, only for a
-  `routectl_added` / `client_changed` path the egress is not known to lack),
-  the closed `revert` (operator payload extras restored to the client's
-  value or removed; placed cache markers removed; every other site declined)
-  with its postcondition (the request slot equals what was sent and, undone,
-  equals the client's wire value), `TargetRevert` (once per target, draws the
-  request's `RepairBudget` last, and un-declares exactly one occurrence of
-  the undone edit, since sibling leaves under a masked container share its
-  pattern), the content-free `WireRevert` state on
+  `routectl_added` / `client_changed` path the egress is not known to lack;
+  operator extras that read alike are told apart by that provenance),
+  the closed `revert` (placed cache markers removed; every other site
+  declined) with its postcondition (the request slot equals what was sent and,
+  undone, equals the client's wire value, a tool read at its own index in each,
+  `place_of_sent_tool`), `undo_setting` (a config value the
+  learners left, restored to the client's value or removed, unless it is a
+  chosen region; compared with the
+  client's wire value only for a client of the same format), `TargetRevert`
+  (one edit and each config setting once per target, draws the request's
+  `RepairBudget` last, and un-declares exactly one occurrence of the undone
+  edit, since sibling leaves under a masked container share its pattern), the
+  content-free `WireRevert` state on
   `DispatchMeta` that `emit_wire_rejections` reads for the outcome
   (`revert_outcome`: `Repaired` when the reverted attempt succeeded,
   `Unrepaired` when it did not, `None` for a declined revert so the
@@ -3680,11 +4241,14 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `edit_site`: the declared site label, `conflict`, or `undeclared` for a
   `routectl_added` path no declaration explains, which then falls through to
   the proposers; capped dedupe set reset on Router rebuild). Engages before
-  the proposers; nothing learned or persisted. Revert behavior on both
+  the proposers, for a config setting after them; nothing learned or persisted. Revert behavior on both
   surfaces in `src/router/learn_revert_tests.rs`, its bounds (absent path,
   translation lane, undeclared path, once per target / per request) in
-  `src/router/learn_revert_scope_tests.rs`, the warning and per-request
-  forgetting in `src/router/learn_revert_warning_tests.rs`
+  `src/router/learn_revert_scope_tests.rs`, several extras in one map in
+  `src/router/learn_revert_masked_map_tests.rs`, the warning and per-request
+  forgetting in `src/router/learn_revert_warning_tests.rs`, markers on a request
+  some of whose tools were left out in
+  `src/router/learn_revert_left_out_tools_tests.rs`
 - `src/router/learned_lanes.rs` -- the ONE projection of resolved learned
   lanes for operator surfaces: `LearnedLaneProjection` of
   `ResolvedLearnedLane { lane: StateKey, nicknames, provider_kind }`,
@@ -3707,7 +4271,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   missing-bearer and Gemini pairing guards, both strip-interceptor returns
   and the count_tokens terminal exit; no ingress dialect or unknown egress
   counts nothing), `Router::record_ingress_refusal` (`<ingress>->local`, for
-  the ingress parse funnel), and `ingress_dialect_of` (captured ingress body,
+  the ingress parse funnel), `RefusalOrigin::note_unreadable_reply` (counts a
+  failed attempt's unreadable reply on the request's observation slot), and `ingress_dialect_of` (captured ingress body,
   else the request's provenance)
 - `src/router/status.rs` -- route-target status facade for the /status
   surface: `RouteTargetStatus` (re-exported from `router` for the crate-root
@@ -3721,12 +4286,14 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   gate read (state key + account park and unusable mark). Also the account
   meter's router surface: `observe_polled_usage` (lands one polled usage body
   under a credential generation -> `AcceptedReading` or `PolledUsageRejection`),
-  `account_readings`, `forget_account_readings`, and the `AccountIdentities`
+  `account_readings`, `forget_account_readings`, `with_reading_recorder`, and
+  the `AccountIdentities`
   resolver (`from_config`: each configured credential account's
-  `AccountIdentity` provider entry + login label; targets carry `login_label`;
+  `AccountIdentity` provider entry + login label, and
+  `AccountIdentity::display_name`, the one rule for an account's shown name;
+  targets carry `login_label`;
   `account_of_entry(config, entry)` applies the same rule to one entry,
-  built or not; `entry_accounts()` maps each API-key or cloud entry to its
-  own `#<entry>` account).
+  built or not).
   Also `Router::placement_status` -> `PlacementStatus` (`PlacementBirths`,
   `PlacementMoves`, cap-forced moves, and per pool and upstream model a
   `PoolPlacement` of `SeatPlacement` rank / tier / score / reason), ranked by
@@ -3758,9 +4325,25 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   resolved against the lane view `FieldRepairTable::for_lane` keyed on the
   lane's provider kind and egress (a row outside that view names nothing); the
   Bedrock arm also reads the serde unknown-thinking-variant refusal
-  (`unknown_thinking_variant`); the bare adaptive-thinking refusal localizes
-  through `bare_adaptive_unsupported`; also `localized_field` -> `LocalizedField`
-  and `FieldIdentity` (tests:
+  (`unknown_thinking_variant`) and the exact Converse refusal of a `temperature`
+  or `searchResult` field (`unsupported_bedrock_field`); the bare adaptive-thinking refusal localizes
+  through `bare_adaptive_unsupported`; the direct Chat arm also reads two exact
+  prose refusals of `parallel_tool_calls` (`refused_parallel_tool_calls`);
+  `unsupported_region`, the exact Messages refusal of `inference_geo`;
+  `unsupported_parameter`, OpenAI's exact templates that refuse a named
+  parameter (`Unsupported parameter`, `Unknown parameter` and an older one); the
+  whole-message readers of a named minimum or range (`output_minimum`,
+  `thinking_budget_minimum`, `temperature_out_of_range` -> `TemperatureRefusal`
+  over `TemperatureBound`s) and `EchoedLimit`, the limit a refusal says was
+  sent; `error_param_path` (the path `error.param` names, whatever the message
+  says); `RejectedWirePath::spelled_in` (an output limit refusal read at the name
+  the egress writes, or marked `is_second_limit`); `RawPath`, the unmasked path
+  (`tool_index`, `with_tool_index` for a tool counted in another list); also
+  `level_the_model_refuses` (the
+  effort level a `Supported levels` refusal states), `localized_field` ->
+  `LocalizedField` and `FieldIdentity`, and `NamedField` (whether a repair record
+  is about the rejected field, whichever name a Chat body gives the effort)
+  (tests:
   `src/router/rejection_parser_identity_tests.rs`)
 - `src/router/rejection_parser_beta.rs` -- child module of
   `rejection_parser`: `rejected_beta_flags`, the flags one exact
@@ -3771,8 +4354,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   and the effort refusal templates (`Supported levels`, the serde
   unknown-variant list, the openai-responses `reasoning.effort` value
   refusals), `localize_responses` (the openai-responses reader: any other
-  `error.param` only through the unsupported-parameter template), and
-  `ranked_rejection`: an effort refusal named as the ranked row of the level
+  `error.param` only through a template of `unsupported_parameter`),
+  `localize_chat_effort` (a Chat refusal of `reasoning_effort`), and
+  `ranked_rejection`: an effort refusal named as the ranked row of the level,
+  or the `none` of an OpenAI-format body,
   the refused attempt's egress body sent, with `RejectionValue::Levels`, or
   no row when that level is unknown, echoed differently or listed
 - `src/router/rejection_parser_effort_tests.rs` -- `include!`d fragment of
@@ -3816,7 +4401,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `apply_layered_overlays` (which also stamps `routectl_internal.max_output_tokens`
   on every egress, `fills_max_tokens` from
   `routectl_providers::anthropic_api::egress_fills_max_tokens`,
-  `composes_anthropic_effort` from `egress_composes_anthropic_effort`,
+  `egress` from the target's egress kind,
   and the operator beta floor from `beta_capability::operator_betas`),
   `operator_payload_extras`, the
   `merge_header_extras` / `merge_payload_extras` helpers, and the reserved-key guards
@@ -3843,13 +4428,21 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   the ingress JSON against the deposit, TRANSLATION lanes diff canonical
   `provider_extras`; no deposit records `incomplete`; `parsed_egress` /
   `compare_parsed_request` let a failed attempt parse the egress once for
-  both the compare and the rejection-site read). Reads only; never
+  both the compare and the rejection-site read; `moves_chat_limit_away` picks
+  the declared removals set aside when a Chat body lost its output limit).
+  Reads only; never
   changes the response or fails the attempt
 - `src/router/wire_rejection.rs` -- `Router::settle_failed_attempt`,
-  `PendingWireRejection`, `emit_wire_rejections`, `read_count_rejection_site`:
-  the wire side of a failed attempt; `effort_and_thinking` reads the sent
+  `PendingWireRejection`, `emit_wire_rejections`, `read_count_rejection_site`,
+  `note_repaired_by_leaving_out` (a refusal answered by leaving out beta flags,
+  tools, an effort of `none` or Converse's search result block, in an attempt
+  that succeeded):
+  the wire side of a failed attempt; `declared_path` turns the index of a tool an
+  upstream names into the client's, for an Anthropic client's declared edits;
+  `converse_location` finds where a Converse body carries a named field, a search
+  result in its messages included; `effort_and_thinking` reads the sent
   effort level and thinking shape off the egress body per dialect (the
-  Responses arm covers the direct and the Mantle egress alike)
+  Responses and Chat arms each cover the direct and the Mantle egress alike)
 - `src/router/wire_response.rs` -- the response leg of the live wire check:
   `ResponseCheck` (public, opaque), carried on `DispatchMeta::response_check`
   from the serving attempt; the ingress renderer hands it the client document
@@ -3860,22 +4453,41 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `src/router/beta_withhold.rs` -- `withhold_betas_on_chain`,
   `withheld_betas_for_target`: per-target withheld client beta set
 - `src/router/feature_filter.rs` -- capability pre-filter + strip-interceptor
-  application: `filter_chain_by_features` (alias-chain pre-filter with the
-  learned soft-drop tail), `unsupported_feature_for_target` (gathers each
+  application: `filter_chain_for_request` (alias-chain pre-filter with the
+  learned soft-drop tail; a learned `max_tokens` ceiling the request's
+  `ExplicitLimit` fits, per `field_repair::ceiling_fit` against the lane's
+  acting verdict value, leaves its target in place, and so do learned field
+  refusals when they are the only learned reason to move it and pre-flight
+  leaves none of them on the request, `preflight_answers_every_refusal`;
+  `filter_chain_by_features` is its `cfg(test)` form with no request behind
+  the keys), `RequestFacts` (that explicit limit plus the request, read for
+  `LaneWire::left_out`: a hosted web search tool the target's
+  body leaves out is not a feature it must support; nor is a freeform tool, or the choice lost with it, unless another
+  usable target of the chain sends it, `freeform_keys_sent`), `LaneWire` (a
+  lane's egress and upstream, which answer those tool questions for a dispatch
+  target and for `field_answer.rs` alike; `left_out` -> `LeftOut`, `Search` or
+  `Freeform`, names what the lane's body leaves out while the turn still runs),
+  `unsupported_feature_for_target_within` (gathers each
   feature's inputs and maps the `capability_precedence` seam's `Resolution`
   onto route-away source, strip keys and admissions: `resolve_operator` runs
   over every feature before any claiming learned read, so an override drop,
   `force_supported`, the kill switch or a pinned beta key never claims a
   re-probe slot; `resolve_open` decides the learned tier; the seed is
   passed as None here; `beta_withhold` supplies it),
+  `keep_targets_sent_a_required_search` (Complete and Stream only: removes
+  a target that is not sent a search the client requires, before any claim),
+  `may_leave_out_search` (whether a refused search is left out instead of
+  moving the target, read by the filter and the repair alike),
   `beta_pinned_for_target`, `override_forces_supported`,
   `apply_strip_interceptor` (the pre-dispatch strip hook -> `StripDecision`),
   the `FilterSource`/`StripDecision` enums, and the
   `emit_feature_unsupported` helper. Ahead of the
   claiming pass, `refuse_if_excluded_everywhere` (Complete and Stream only)
   fails the request with `CapabilityUnsupportedEverywhere` when a non-field
-  feature is `hard_exclusion_eligible` on every target, read through the
-  non-claiming `ProbeClaim::Peek` (a lapsed negative with a free slot is not
+  feature other than `MODEL_ACCESS` is `hard_exclusion_eligible` on every
+  target and needed by each,
+  read through the non-claiming `ProbeClaim::Peek` (a lapsed negative with a
+  free slot is not
   eligible; one whose slot is held is), with a WARN and
   `rc_capability_hard_excluded_total`
 - `src/router/hard_exclusion_tests.rs` -- the all-lanes refusal: eligible rows
@@ -3884,6 +4496,38 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   keep the tail, a fail-fast leaves a sibling feature's slots untouched, and a
   router-level row learns the negative, decays it, dispatches one probe and
   restores the refusal on the same-capability rejection
+- `src/router/hosted_search_routing_tests.rs` -- `#[path]` sidecar of
+  `feature_filter.rs`: a hosted web search restriction applies to a target
+  that is sent the tool or when the client requires search, over real egresses
+  on mock upstreams; also re-probe claims and what a rejection teaches
+- `src/router/search_need_routing_tests.rs` -- `#[path]` sidecar of the file
+  above: which target serves a turn that requires search, offers only search,
+  or offers it beside other tools, whole, streamed, counted, after a refusal
+  and after a restart
+- `src/router/search_unknown_refusal_tests.rs` -- `#[path]` sidecar of the file
+  above: an optional search left out after a refusal nothing recognizes, what
+  counts as recognized, and what follows the second attempt
+- `src/router/search_result_block_tests.rs` -- `#[path]` sidecar of
+  `search_need_routing_tests.rs`: Converse's search result block refused, sent
+  again as JSON data, what is remembered and when no second request is made
+- `src/router/effort_unknown_refusal_tests.rs` -- `#[path]` sidecar of
+  `search_need_routing_tests.rs`: an effort of `none` left out after a refusal
+  nothing recognizes, before an optional search is, and its one WARN
+- `src/router/foreign_tool_routing_tests.rs` -- `#[path]` sidecar of
+  `hosted_search_routing_tests.rs`: a tool that is no function on the Claude
+  lanes: what an answer teaches where it was sent or left out, and that a
+  restriction on it moves the turn either way
+- `src/router/refusal_effect_routing_tests.rs` -- `#[path]` sidecar: the effect a
+  read-only surface shows for a learned refusal, per lane, against what the lane
+  was sent and which target served
+- `src/router/forced_choice_evidence_tests.rs` -- `#[path]` sidecar: a reply
+  clears (every provider kind, whole and streamed) or renews (the kinds whose
+  refusal routectl recognizes) a learned `forced_tool_choice` refusal only when
+  the body forced a call in its own format
+- `src/router/freeform_routing_tests.rs` -- `#[path]` sidecar: a restriction on
+  freeform tools or forced choices moves the turn on to the next target when
+  one in the chain sends them, is set aside when none does, and neither teaches
+  nor clears on what was not sent
 - `src/router/capability_precedence_walk_tests.rs` -- one row per precedence
   tier driving `filter_chain_by_features` and asserting the walk's routing,
   strip and re-probe outcome equals the seam `Resolution` for inputs gathered
@@ -4009,7 +4653,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   through the resolved table returns an empty nickname there, and an empty nickname can
   never match a model-scoped override or opt-in tier: the operator's own
   `provider:model` entry would read as absent on exactly the boot that restored the
-  verdict. The class lookup goes through
+  verdict. The class lookup goes through `field_answer::stored_class`, over
   `field_repair::transform_class_of_capability_key`, which mints each table row's
   key via the namespace constructor rather than stripping a prefix
 - `src/probe_scheduler/vocab.rs` -- the scheduler's closed vocabularies and its
@@ -4068,9 +4712,11 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `probe_scheduler_snapshot()` is PURE and `pub`
   (the reload boundary tests read it across the crate boundary);
   `carry_over_probe_scheduler_from` ATTACHES the scheduler and incarnation
-  TICKET. SETTLEMENT of a re-check: an ACCEPTED count clears the negative only
-  through `probe_clear_ack.rs` -- the version asked about is stamped before the
-  dial, a negative replaced while the probe was out gets no clear, and the job
+  TICKET. SETTLEMENT of a re-check runs under the `LearningAdmission` taken
+  before the dial (`probe_admission_at`): an ACCEPTED count clears the
+  negative only through `probe_clear_ack.rs`, decided at writer admission
+  (`admit_probe_clear`; a closed lifetime queues nothing and retries) -- the
+  version asked about is stamped before the dial, a negative replaced while the probe was out gets no clear, and the job
   resolves only after the acknowledgement reports the `cleared` row durable and
   the incarnation-guarded removal applied; otherwise it is `Retryable` with no
   tombstone and `clear_persistence_failures_total` counts it. Before the gate
@@ -4079,14 +4725,23 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   is still the identity's kind and its view carries the probed row. A rejection
   the parser attributes to the very field under test as UNSUPPORTED, within
   the probed lane's view (`probe_failure_class::rechecked_field_rejection`),
-  refreshes the negative in place and spends the free step
+  refreshes the negative in place (`refresh_field_verdict_admitted`, refused
+  once the lifetime closed), hands its row to the writer through
+  `ProbeClearAcknowledgement::admit_refusal`, and spends the free step
 - `src/router/probe_clear_ack.rs` -- the CRATE-BOUNDARY contract for persisting
-  a probe-settled clear, on the `capability_health.rs` pattern: the async
-  `ProbeClearAcknowledgement` trait the writer-owning crate implements, the
+  a re-check probe's result, on the `capability_health.rs` pattern: the async
+  `ProbeClearAcknowledgement` trait the writer-owning crate implements
+  (`acknowledge_clear`, plus `admit_clear`: the synchronous writer admission
+  run under the registry guard, returning the durability wait, and
+  `admit_refusal`: the best-effort row of a refused re-check, a
+  `FieldRecheckRefusedEvent`), the
   consuming `Router::with_probe_clear_acknowledgement` builder over an `Option`
   `Router::new` leaves absent (absent reads as NOT DURABLE, so no build path
   clears a negative in memory only), and the carry-over attach. The router
-  bounds each wait by `PROBE_CLEAR_ACK_TIMEOUT`; expiry reads as not durable
+  bounds each wait by `PROBE_CLEAR_ACK_TIMEOUT`; expiry reads as not durable.
+  `Router::admit_probe_clear` decides a clear under one registry guard
+  (lifetime check, incarnation check, writer admission) and
+  `await_probe_clear` polls the returned `ProbeClearDurability` after it
 - (providers) `anthropic_api::is_client_traffic` -- excludes background probes
   from this lane's translation metrics, the unified-quota shared claim/log state,
   and thinking-cache writes; response-local metadata unaffected. Rationale in module docs
@@ -4101,6 +4756,12 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   token count: `anthropic-api`, or an Anthropic-family model on `bedrock`).
   The beta context comes from the per-target `attempt_req`. `&self` bookkeeping
   only: dials nothing, awaits nothing
+- `src/router/model_access.rs` -- a model one Codex account may not use:
+  `is_model_refusal` (whole-answer match), `can_learn_model_access` (own
+  stored login with its own account id, `own_codex_login`), `learn_model_refusal` /
+  `clear_model_access_on_success` under `under_current_login`, and the
+  `forget_model_access_of_seats` / `_of_changed_entries` reload hooks;
+  memory only, no ledger row
 - `src/router/probe_seat.rs` -- `ProbeSeat`, `probe_seat_for`,
   `probe_entry_lane`, `probe_lane_carries`: which seat a probe
   identity's lane names (the first resolved model or pooled member egressing
@@ -4129,7 +4790,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   stay public and unchanged for compatibility
 - `src/router/probe_publication.rs` -- `publish_probe_incarnation`,
   `publish_probe_incarnation_into`, and `shutdown_probe_work`: the short SERIALIZED transitions that move the probe
-  lifecycle forward. Each takes the shared lifecycle transition for its whole
+  lifecycle forward; a publication also stamps the Router's learning lifetime
+  (`stamp_learning_lifetime_for_publication`) before the store. Each takes the shared lifecycle transition for its whole
   ticket/stamp-retire-clear/store sequence, because the ticket alone orders the
   GENERATION but says nothing about whether the rest of a transition has run --
   two could otherwise interleave their steps, most damagingly a publication whose
@@ -4200,7 +4862,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   sets no base URL and egresses to the Mantle endpoint its region derives; its
   fixture rebuilds the entry on the `cloud` carrier and runs production
   validation so the entry is one an operator could write, then pins the base
-  as non-loopback so the row cannot collapse into the loopback row.
+  as non-loopback so the row cannot collapse into the loopback row. The
+  loopback row alone is still repaired, with nothing claimed.
   `the_mantle_sub_lane_is_attributable_and_reads_its_own_allowlist` pins that
   lane's attributed base and its view (`max_tokens` alone, not the direct
   sibling's re-check row), and
@@ -4214,11 +4877,13 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `field_preflight_tests.rs`: the pre-flight adopted-row action counter and
   the one-WARN-per-request contract
 - `src/router/field_preflight_member.rs` -- `include!`d fragment of
-  `field_preflight.rs`: learned drops of carried client members. A `field:` key
-  no closed row names resolves to a carried-member Envelope drop; on a fidelity
-  lane whose verdict acts, `plan_one_member` clears the envelope gates and removes
+  `field_preflight.rs`: learned drops of `payload_extras` settings, on any
+  lane, and of a client's carried members, on a fidelity lane. A `field:` key
+  no closed row names resolves to a carried-member Envelope drop; where its
+  verdict acts, `plan_one_member` clears the envelope gates and removes
   the member at that exact position through the repair arm's own removal,
-  declares the Remove, and records `member_path`. Never canaried.
+  declares the Remove on a fidelity lane, and records `member_path`. A chosen
+  region (`is_chosen_region`) is left in. Never canaried.
 - `src/router/field_preflight_provenance_tests.rs` -- `include!`d fragment of
   `field_preflight_tests.rs`: the authorization-provenance record. Plants a
   verdict whose provenance is DISTINGUISHABLE on every axis the record reports
@@ -4251,16 +4916,51 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   an effort-only request, the effort surface's wire pointers, and the chain
   through learned levels (two hops, a lapsed hop, two verdicts naming each
   other, one declaration at the effort pointer)
+- `src/router/field_preflight_order_tests.rs` -- `include!`d fragment of
+  `field_repair_chain_tests.rs`: which target of a chain serves a request that
+  carries a field the first one refused, and the body each target is sent
+- `src/router/field_answer_agreement_tests.rs` -- `include!`d fragment of
+  `field_preflight_order_tests.rs`: the action and effect a read-only surface
+  shows for a learned field refusal, against what dispatch does on the same
+  router
+- `src/router/field_repair_chain_later_attempt_tests.rs` -- `include!`d fragment
+  of `field_repair_chain_tests.rs`: the whole body a second repair, a
+  same-target retry and a fallback to another format each send
+- `src/router/field_repair_one_call_tests.rs` -- `include!`d fragment of
+  `field_repair_chain_tests.rs`: a refused `parallel_tool_calls` repaired,
+  learned, expired and retested, its loss counts per target, the unchanged chain
+  order, and an operator's value removed and learned like a client's
+- `src/router/field_repair_config_value_tests.rs` -- `include!`d fragment of
+  `field_repair_chain_tests.rs`: a refused `payload_extras` value on each format,
+  what is remembered, undone, reported and counted as a loss
+- `src/router/field_repair_config_place_tests.rs` -- `include!`d fragment of
+  `field_repair_config_value_tests.rs`: which place of the finished body a
+  refused name is, and several refused config values in one request
+- `src/router/field_repair_unknown_parameter_tests.rs` -- `include!`d fragment
+  of `field_repair_config_value_tests.rs`: `Unknown parameter` refusals on Chat
+  and Responses, of a client's member, a field routectl wrote or a config
+  setting, and beside a web search
+- `src/router/field_repair_input_member_tests.rs` -- `include!`d fragment of
+  `field_repair_config_value_tests.rs`: a refused member of a Responses message
+  item or of its part, left out, learned and left out of the next turn
 - `src/router/field_repair_parser_tests.rs` -- `include!`d fragment of
   `field_repair_tests.rs`: the `parser_unlocalized` / `field_named_no_row`
   counters and their class gate
 - `src/router/field_repair_sibling_tests.rs` -- child module of
   `field_repair`: a settling request whose field identity a sibling holds
-  repairs its own attempt but commits nothing
+  repairs its own attempt but commits nothing; on a loopback target every
+  sibling is repaired and none commits
+- `src/router/field_repair_local_tests.rs` -- `include!`d fragment of
+  `field_repair_chain_tests.rs`: a local target is repaired again on each
+  request, and a walk that cannot settle holds no re-probe
+- `src/router/field_repair_local_forget_tests.rs` -- `include!`d fragment of
+  `field_repair_local_tests.rs`: a request repaired on a local target teaches no
+  learner however it ends, while the breaker and a remote target behind it
+  behave as usual
 - `src/router/field_repair_responses_param_tests.rs` -- `include!`d fragment
   of `field_repair_tests.rs`: parameter refusals on openai-responses (a
   `temperature` refusal names no row; a refusal naming an operator payload
-  extra does not revert it)
+  extra removes it and learns the field)
 - `src/probe_scheduler/queue_status_tests.rs` -- `include!`d fragment of
   `queue_tests.rs`: the aggregate last-settlement and next-retry-in fields
 - `tests/preflight_behavior.rs` -- REAL-DISPATCH proofs that the pre-flight
@@ -4296,7 +4996,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `tests/fixtures/rejections/<dialect>/` is the `{note, status, lifted_type?,
   body}` shape `scripts/capture-rejection.sh` writes, under a dialect from its
   closed set, with a note that opens with its evidence tier (tier 1 names the
-  dialect it was captured on, tier 2 cites a public URL) and a body that is that
+  dialect it was captured on, tier 2 cites a public URL, as vendor-documented or a
+  quoted public report) and a body that is that
   dialect's error envelope (Anthropic `{type:"error",error:{type,message}}`,
   bedrock-runtime flat `{message}`, OpenAI `{error:{message,type,param,code}}`)
 - `tests/effort_capture.rs` -- welds the effort rejection fixtures to their
@@ -4350,7 +5051,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   field is always `false`, kept for the ledger shape), `commit_learned_observation`
   (the resolved-capability mint pipeline split out of it --
   request-membership, force_supported mask, probe-settle, per-request dedupe,
-  the mint + phase-carrying learn WARN + `CapabilityLearnEvent` ride-along,
+  the mint + phase-carrying learn WARN + `CapabilityLearnEvent` ride-along
+  (`ride_out`, this module's one exit for a first refusal and a refused re-probe),
   and the F2-specific mint gates: an F2 feature-naming candidate mints ONLY on
   self-identifying evidence of a deterministic request fault --
   `f2_evidence_is_mintable`/`f2_class_is_deterministic` pure predicates -- and
@@ -4365,6 +5067,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   a re-probe that reconfirms a resident acting F1 (`settled_negative_phase`)
   counts too; acting mints bump the phase-split
   `learned_negatives_f1_total`/`_f2_total`),
+  `settle_probe_rejection` (settles a `ProbeRejection` against the held
+  re-probe; a backed-off negative rides out under `RECHECK_REFUSED`),
   `observe_bedrock_validation_drift` (WARN +
   `bedrock_validation_unmatched_total` counter, deduped once per request per
   target, when the matcher attributed no capability yet the rejection was a
@@ -4380,17 +5084,28 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `learned_capability_snapshot` (each row carrying the value restated for its
   incarnation) and `learned_seed_clear_snapshot` (the status read-model), and
   `learned_replay` (the crate-internal `&self` delegate handing
-  the dispatch arm the `ReplayLearnRegistry` for its carry-slot claim)
+  the dispatch arm the `ReplayLearnRegistry` for its carry-slot claim). Every
+  teaching entry point (`observe_learned_capability`,
+  `observe_verified_capability`, `clear_learned_capability`, the mint) goes
+  through `Router::learning_admission` and answers `Stale` with learning
+  disabled or its lifetime closed
 - `src/router/beta_report_learn.rs` -- learning from the engine's beta repair:
   `install_beta_assembly` (fresh `BetaAssemblyReport` slot per provider call)
   and `settle_attempt_success` (`beta:<flag>` negatives for the flags the
   repair withheld, a `BETA_ACCEPTED` verified positive for an accepted
-  re-probe)
+  re-probe, under the probe's `LearningAdmission`; a closed one records
+  nothing and releases the claim)
 - `src/router/capability_observe.rs` -- response-evidence observer: the
   SUCCESS-arm mirror of `observe_for_learning`, run inline on the terminal
   successful NON-STREAMING response (the streaming arm hands its scope to
-  `stream_evidence.rs` instead). `Router::evidence_scope` builds the
-  attempt's `EvidenceScope` (public, not `Clone`: settles at most once);
+  `stream_evidence.rs` instead). `Router::evidence_scope_under(admission,
+  req, sent, ...)` builds the attempt's `EvidenceScope` (public, not `Clone`:
+  settles at most once) under the attempt's `LearningAdmission`: feature keys
+  from the client's `req`, `DetectorContext` from the `sent` request, and
+  `UntranslatedCapabilities` folding both the tool reasons and the egress's
+  withheld controls (`take_withheld_capabilities`) out of detection, and
+  (`of_attempt`) each hosted web search and freeform tool key by whether the
+  body carried it;
   `Router::observe_response_evidence(scope, resp, EvidencePolicy { admit_suspect
   }, events) -> bool` reads a response against it (`false` when this
   Router's config refuses the scope). `CapabilityObserveEvent` (the additive
@@ -4401,16 +5116,19 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `cfg(test)` scope-then-read entry the observer tests drive),
   `admit_observation` (stage-two admission with `now` +
   `EvidenceSource::Live`: `observe_positive` for a Verified positive,
-  `observe` at `FailurePhase::F3`/`SignalTier::Inferred` for a suspected
-  absence; on an acting outcome emits a structured WARN -- token + state_key
+  `observe_reporting_admitted` at `FailurePhase::F3`/`SignalTier::Inferred`
+  for a suspected absence, which persists a still-pending first suspicion's
+  row without WARN or metric; on an acting outcome emits a structured WARN -- token + state_key
   only -- bumps `RouterMetrics::verified_working_total`/`f3_suspect_total`,
   and rides the event out on `meta`; a same-verdict positive refresh bumps
   the counter only, so ledger rows scale with transitions, not traffic). Pure `DetectorContext` derivation
   helpers: strict-output via `derive_feature_keys` STRUCTURED_OUTPUT
   membership, `schema_required_keys` (top-level `required` from
   `output_config.format.schema` or a strict tool's `input_schema`),
-  `forces_web_search` (bounded `tool_choice` directive read),
-  `reasoning_requested`, `cache_requested`
+  `forces_web_search` (bounded `tool_choice` directive read; a general force
+  counts only when every offered tool is web search),
+  `reasoning_requested` (`ReasoningConfig::requests_reasoning`),
+  `cache_requested`
 - `src/router/stream_evidence.rs` -- streamed response evidence:
   `StreamEvidence` (public, opaque), carried on
   `DispatchMeta::stream_evidence` from a successful streamed attempt that
@@ -4438,7 +5156,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   errors append `precontent::precontent_summary` of the buffered kinds; with
   the caller's `AttemptOpening` slot installed, its per-attempt `AttemptGuard`
   is offered each Ok pre-content chunk's `opening_usage` and committed at
-  first content, without releasing any buffered chunk) and
+  first content, without releasing any buffered chunk; a stream that closes
+  before content is the answer when `precontent::ends_refused_or_cut`: it
+  commits and yields the buffered chunks; pinned in
+  `src/router/empty_ending_tests.rs`) and
   `wrap_with_breaker_accounting` over a `BreakerSlot` (settles a post-content
   error frame once through the shared `classify` + `breaker_outcome` rule, logging
   any `breaker_transition`; also the STREAMING quota seam, offering each Ok
@@ -4450,36 +5171,43 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   every lane-keyed entry whose provider entry this config dropped or
   configures under a kind other than the one the ENTRY recorded, resetting a
   dropped field verdict's canary state; same rule as boot replay via
-  `capability_owner::owner_decision`. Run by `carry_over_learned_from` on a
-  config-only reload, and by the boundary commit arm on a revision-changing
-  one. `with_restated_value` fills the recorded row's `LearnedRegistryEntry.value` with the
+  `capability_owner::owner_decision`. Run by `carry_over_learned_from` on
+  every reload. `with_restated_value` fills the recorded row's `LearnedRegistryEntry.value` with the
   field verdict's value at the snapshotted incarnation, only for a row whose
-  repair row writes one (every catalog key and every drop restates with none)
+  repair row writes one (every catalog key and every drop restates with none).
+  `begin_moved_addresses(previous)`, run at a config reload's commit point,
+  drops what was learned about each entry whose address changed or that is new
+  (a `model_access` restriction is left to the reload) and returns the
+  `MovedAddresses` the usage writer is handed
 - `src/router/capability_purge.rs` -- operator-initiated purge of ONE
   `(StateKey, capability)` learned entry, as a TWO-PHASE protocol whose ORDER is the contract (a purge is
   a memory mutation plus a SQLite transaction, and the transaction must not be
   awaited under a registry lock, so it cannot be one step):
-  `Router::reserve_learned_capability_purge` validates the generation, captures
+  `Router::reserve_learned_capability_purge` captures
   the entry and LEASES the key while LEAVING it resident and acting, returning a
   `PurgeOutcome` (`Reserved(ReservedPurge)` / `SeedLift(ReservedSeedLift)` /
-  `Absent` / `Busy` / `Stale`, because "already gone" is not "ask the current
-  router" and neither is "the entry is held for now" (`Busy`: another purge's
-  lease, an unsettled re-probe, or an admitted-but-unsettled reload boundary);
+  `Absent` / `Busy` / `Stale`, because "already gone" is not "the entry is
+  held for now" (`Busy`: another purge's
+  lease, an unsettled re-probe, or an admitted-but-unsettled boundary);
+  `Stale` is retained vocabulary with no current producer;
   `SeedLift` is a seeded
-  `beta:` cell with nothing resident and no marker yet, whose incarnation-0
-  `cleared` row commits before `Router::finalize_seed_lift` records the marker,
-  and `Router::abandon_seed_lift` records nothing); the caller commits `ReservedPurge::settlement`
+  `beta:` cell with nothing resident and no marker yet, whose `cleared` row, at
+  an incarnation reserved for it, commits before `Router::finalize_seed_lift`
+  records the marker (none, returning `false`, when the provider entry got
+  another address meanwhile), and `Router::abandon_seed_lift` records nothing);
+  the caller commits `ReservedPurge::settlement`
   durably (`UsageHandle::admit_capability_batch` + `BatchReceipt::await_outcome`,
   never a best-effort send) holding NO lock; and only on a committed
-  acknowledgement does `Router::finalize_learned_capability_purge` remove the
+  acknowledgement, or one superseded by an address change (which then removes
+  nothing), does `Router::finalize_learned_capability_purge` remove the
   entry, release the lease, and emit the one content-free `purge` audit record.
   Every other outcome goes to `Router::abandon_learned_capability_purge`, which
-  releases the lease, leaves the entry untouched and still acting, and logs
+  releases the lease, removes nothing, and logs
   `purge_abandoned`; `Router::audit_absent_purge` audits the no-op so an operator
   can tell it from a removal. `ReservedPurge::generation` carries the EFFECTIVE
   generation out of the reservation, so the settlement is stamped with the
   generation the removal runs under rather than a value sampled across a possible
-  reload boundary. The provider kind that normalizes the registry key is derived
+  boundary. The provider kind that normalizes the registry key is derived
   HERE from the config tables (the lane's own provider entry first, then the
   runtime-key readings for a key that is not a lane; empty = identity
   normalization for a provider entry the operator has since removed) rather than accepted
@@ -4510,12 +5238,11 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   global-switch gate plus the `front_slot: Option<FrontSlot>` anchor fact
   from `front_breakpoint_slot`, built once), `CacheInjection` (variants ->
   stable `strategy_str()` decision tokens, incl.
-  `auto_skipped:no_placement_region` for a front marker with no anchor and
-  `auto_skipped:k_below_break_even` for the K-gated emission verdict; the
+  `auto_skipped:no_placement_region` for a front marker with no anchor; the
   spellings come from `routectl_core::cache_decision`, not literals here) and
   `CacheDecision { front, terminal }` (the per-marker outcome pair). Byte
-  identity is documented per-TARGET, not per-request: a session-derived
-  verdict is deliberately NOT a plan field. The
+  identity is documented per-TARGET, not per-request: placement
+  also reads the per-target `CacheTargetGates`. The
   placement CALL (`apply_auto_cache_placement`) stays in the dispatch
   walk
 - `src/router/precontent.rs` -- content-free labels for chunks the
@@ -4526,22 +5253,25 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   empty_text > empty_reasoning > finish > usage > upstream_meta >
   empty_choices > other) and `precontent_summary` (ordered run-length
   list, e.g. `role, empty_reasoning, usage x2, finish`) appended to the guard's
-  errors; pinned in `src/router/precontent_guard_tests.rs`
+  errors, pinned in `src/router/precontent_guard_tests.rs`;
+  `ends_refused_or_cut` (every finished choice was refused, blocked or cut at
+  the output limit) and `finish_reason_words` (the fixed words the
+  closed-before-content error and log line name), pinned in
+  `src/router/empty_ending_tests.rs`. Classification ignores the refusal mark
 - `src/router/prefix_rewrite.rs` -- the pure prefix-rewrite detector:
   `fingerprint_prefix` (FNV-1a over system + tools + `messages[0..len-1]`,
   newest turn EXCLUDED because it grows every turn by construction, cache
-  markers left out, reusing `context_trim::fnv1a_hash`) plus `PrefixRewriteStore`, a bounded
+  markers left out, reusing `fingerprint::fnv1a_hash`) plus `PrefixRewriteStore`, a bounded
   4096-session LRU behind a `parking_lot::Mutex` keyed by the inbound session
-  key ALONE (not the K-estimator triple -- a fallback hop must not mint a
-  phantom epoch) storing `(prefix_len, fingerprint, epoch, compactions)`.
+  key ALONE (not a (session, provider_kind, model) triple -- a fallback hop must
+  not mint a phantom epoch) storing `(prefix_len, fingerprint, epoch, compactions)`.
   `observe` classifies a turn into `EpochEvent` {Stable=0, Rewritten=1,
   Reseeded=2}: a grown-or-equal prefix recomputes the fingerprint over the
   OLD region and reads equality as pure append / mismatch as an in-epoch
   rewrite (reseed + epoch++), while a SHORTENED prefix is recognized by
   length alone as the compaction shape (reseed + compaction count, never a
-  rewrite verdict). Its own type: `k_estimator::shadow::ShadowEntry` is NOT
-  widened. Structurally disjoint from `usage_capture::is_cache_thrash` -- this
-  module fingerprints bytes (cause) and never reads cache usage (symptom).
+  rewrite verdict). Structurally disjoint from `usage_capture::is_cache_thrash`
+  -- this module fingerprints bytes (cause) and never reads cache usage (symptom).
   Also owns the dispatch-path wiring: `Router::observe_prefix_epoch` (called
   ONCE per client request above the walk's chain loop, so no per-target state reaches
   the emission path and the detector can never influence marker bytes) stamps
@@ -4582,7 +5312,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   seat accounts (credentials reload) and `lift_entry_credential_parks(previous,
   next)` resets only the `[providers]` entry accounts whose entry was added,
   removed or changed across a config reload, skipping an account this Router
-  holds as a placeholder seat; `log_gate_refusal` logs a
+  holds as a placeholder seat; `note_ready_placeholders` answers once per
+  account whether a placeholder's stored token became usable, and
+  `known_pool_members` / `install_known_pool_members` let the rebuild that
+  follows take over every other pool login unread; `log_gate_refusal` logs a
   park or unusable refusal at DEBUG and every other gate kind at WARN;
   `parked_seat_error` / `unusable_seat_error` build the
   `Error::LocallyUnavailable` refusal (`account_parked` with the remaining
@@ -4610,10 +5343,13 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   window excludes the upstream id, `Exclusion::Upstream`; any other model
   scope the `[models]` entry), the recognized `ScopeRow`, `Next { Walk,
   Terminal }`; `Disposition::after_breaker` drops a retry once the seat's
-  breaker reads open, `record_on` writes the retry, exclusions and row onto the
+  breaker reads open, `without_retry` drops it after a failed renewal,
+  `is_passing_login_failure` names the failure that lets every surface move on
+  to the next target, `record_on` writes the retry, exclusions and row onto the
   walk and counts an endpoint- or model-scope failure as request-caused). The scope comes from a recognized `ScopeRow`, else a typed credential
-  reason (account), else a native 400/422 (model when it names a model limit,
-  else endpoint), else the target; only a retryable target-scoped failure on
+  reason (account), else a native 400/422 (the target when it refuses the
+  model for one account, model when it names a model limit, else endpoint),
+  else the target; only a retryable target-scoped failure on
   a completion retries the same target, under the request-wide class cap;
   `[retry.classes]` only narrows; a probe never retries, is fenced to its
   chain run and never dials the failed seat again. Also owns
@@ -4645,14 +5381,22 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   breaker-accounting methods, `apply_breaker_outcome` (applies a
   `BreakerOutcome`, returning whether a debit opened the breaker plus the
   `breaker_effect` label), `force_open_breaker`/`breaker_open_for`, the
-  `ProbeSlotGuard`/`ProbeAdmission`/`LearnedProbeGuard`/`ProbeAdmissionSet`
-  RAII guards (`ProbeSlotGuard::release`/`owns_slot` free only an owned
+  `ProbeSlotGuard`/`ProbeAdmission` (carrying the granting
+  `LearningAdmission` and `ProbeClaimId`; a closed-lifetime settlement only
+  releases the slot, `emit_closed_probe_settlement`)/`LearnedProbeGuard`/`ProbeAdmissionSet`
+  RAII guards (`LearnedProbeGuard::settle_refused` settles a same-capability
+  rejection into a `SameCapabilitySettlement`: `Applied`, `Stale`, `HoldLost`
+  when the request no longer holds the re-probe, or `NoMatch`;
+  `LearnedProbeGuard::release_untested` lets one go that was not tested;
+  `ProbeSlotGuard::release`/`owns_slot` free only an owned
   slot; `ProbeSlotGuard::settle` picks release or disarm from the applied
   `BreakerOutcome`; Drop-settles the probe slot on every outcome incl. cancellation), and
   `emit_probe_settlement`/`is_probe_request`
 - `src/router/state_slots.rs` -- runtime-state slot ownership: `SlotOwner`,
   `claim_state_slot`, `state_slot_refusal`; the per-slot tuning stamp
-  (`stamp_tuning` / `tuning_for`) every dispatch deadline reads
+  (`stamp_tuning` / `tuning_for`) every dispatch deadline reads; and the
+  request-limit counts by model (`count_for_limit`, `request_limit_status`)
+  with the place the limit is set in, read from those stamps
 - `src/router/placement_record.rs` -- the pace placement record and its
   counters: `PlacementRecord` (`to_value` renders the `extra.placement`
   JSON: `rule` `pace_v1`, `event`, `arm`, `seat`, `trigger` on a move),
@@ -4662,8 +5406,25 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   repair: `is_tool_changes_rejection` (the exact Bedrock refusal of
   `tool_addition` / `tool_removal` blocks), `carries_tool_changes`, and
   `strip_and_declare` (the stripped retry's request edit). The engine's
-  `ToolChangeProposer` proposes it; `learn_repaired_tool_changes` mints the
+  `ToolChangeProposer` proposes it; `learn_repaired_tool_removal` mints the
   `tool_changes` negative only after the stripped retry succeeds
+- `src/router/search_repair.rs` -- leaving a hosted web search out of a turn
+  that runs without it: `leave_out_search` (every search tool wherever the
+  client declared it, and allowed-tools entries naming one),
+  `leave_out_and_declare`, `requires_search`, and `sent_search_keys` and
+  `removable_search_keys`, which the proposers read. The strip hook uses it before
+  sending, `try_leave_out` after a refusal
+- `src/router/allowed_list_routing_tests.rs` -- `#[path]` sidecar: a list of
+  allowed tools from the router to the body, when its search is removed and when
+  a target refuses the call it demands
+- `src/router/search_repair_tests.rs` -- `#[path]` sidecar: what is removed
+  and where the removals are declared
+- `src/router/stored_logins.rs` -- the logins a router dispatches on that are
+  not stored or whose file cannot be read: `read_logins` asks
+  `SecretStore::stored_login` for each at build, `Router::install_login_readings`
+  and `Router::settle_stored_logins` keep the account marks in line with them. A
+  login found gone starts a new credential generation, so an outcome still in
+  flight from it is stale. Tests in `stored_logins_tests.rs`
 - `src/router/sticky.rs` -- sticky seat ordering + capacity snapshots:
   `sticky_seat_order` / `sticky_seat_placement` (resolve session pin ->
   gather non-mutating per-seat `capacity_snapshot_for` reads -> read pace
@@ -4698,16 +5459,16 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   otherwise it excludes its endpoint and the walk reaches only another origin)
 - `src/router/walk_state.rs` -- request-scoped walk state (`RequestWalk`:
   same-target retries spent, exclusions, the recognized scope row, skips per
-  scope, request-caused failures; `would_admit` answers `admits` without
-  tallying), the five `Exclusion` identities (endpoint, `[models]` entry,
-  `Upstream { upstream, window }` covering every target sending that wire
-  upstream id except one declaring a strictly larger context window, chain
-  run, runtime-state key), `WalkTarget` (carries the target's wire upstream
-  id and declared window) and `endpoint_key`, the one endpoint-identity derivation (normalized
-  origin of the provider entry's egress or forwarded base, else
-  `provider:<name>`) and `RequestWalk::log_summary`, the INFO `walk summary`
-  line; tests in `walk_state_tests.rs`, `walk_summary_tests.rs` and
-  `walk_upstream_tests.rs`
+  scope, request-caused failures, what each model's request limit did with the
+  request; `would_admit` answers `admits` without tallying), the five
+  `Exclusion` identities (endpoint, `[models]` entry, `Upstream { upstream,
+  window }` covering every target sending that wire upstream id except one
+  declaring a strictly larger context window, chain run, runtime-state key),
+  `WalkTarget` (carries the target's wire upstream id and declared window) and
+  `endpoint_key`, the one endpoint-identity derivation (normalized origin of
+  the provider entry's egress or forwarded base, else `provider:<name>`) and
+  `RequestWalk::log_summary`, the INFO `walk summary` line; tests in
+  `walk_state_tests.rs`, `walk_summary_tests.rs` and `walk_upstream_tests.rs`
 - `src/router/walk_upstream_tests.rs` -- `#[path]` sidecar of
   `walk_state.rs`: which targets an upstream-id exclusion covers under every
   nickname, the strictly-larger-window spare, and the upstream id and window
@@ -4723,16 +5484,16 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   detection reaches the failure decision
 - `src/router/window_gate.rs` -- proactive context-window gate, the SECOND
   chain filter pass (called from `chain::dispatch_chain_for_request`
-  immediately after `filter_chain_by_features`, so the ordering makes "last
+  immediately after `filter_chain_for_request`, so the ordering makes "last
   surviving target" mean last after the hard capability drops):
   `filter_chain_by_window` skips a target whose configured
   window (read via `ResolvedModel::context_window_tokens`, the accessor
   `/v1/models` discovery shares) clearly cannot hold
-  `context_trim::estimate_total_tokens`
+  `token_estimate::estimate_total_tokens`
   AS CORRECTED by the target's own learned per-lane factor (`calibration`, via
   `opening_lookup`'s shared `lane_calibration_factor`; the
-  corrected figure is a LOCAL here and deliberately not a shared helper the
-  trim / advisory estimate call sites could adopt, and an uncorrected lane
+  corrected figure is a LOCAL here, deliberately out of reach of every other
+  estimate consumer, and an uncorrected lane
   compares the raw estimate byte-identically), keyed on the integer
   `exceeds_window(estimate, reserve, window)` predicate: skip when the
   estimate plus the output reserve (`output_reserve`: the request's
@@ -4749,41 +5510,45 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   (`SKIP_WARN_INTERVAL_SECS`) bounding the skip WARN to one line per interval
   across requests, while `RouterMetrics::window_gate_skips_total` stays the
   exact skip count
-- `src/runtime_state.rs` -- per-state-key (bare nickname, or
-  `nickname#member` for a pool seat) token-bucket RPM
-  limiter + circuit breaker state machine, seeded by `from_gate` and retuned
-  in place by `retune`; a breaker epoch advances on every breaker transition,
-  and every settlement (`record_success_closing`, `record_failure_debit`,
-  `force_open_in_epoch`, `release_probe_slot_in_epoch`) applies only under the
-  epoch its admission carried; `force_open` parks the breaker for
-  an explicit reset hint, bypassing the consecutive-failure threshold;
-  `capacity_snapshot_under(&self, now, park, unusable)` is the non-mutating
-  read (`capacity_snapshot` and `gate_status` survive as test-only shorthands
-  with no park or mark; `CapacitySnapshot` =
-  projected RPM headroom + `CircuitPhase` {Closed, Open, HalfOpenReady} +
-  `is_dispatchable`) for least-loaded seat selection -- it shares the leak
-  arithmetic with `refill_tokens` (via `projected_tokens`) so the two cannot
-  drift, and never claims the half-open probe slot the way a
+- `src/runtime_state.rs` -- per-state-key (bare nickname, or `nickname#member`
+  for a pool seat) token-bucket RPM limiter + circuit breaker state machine,
+  seeded by `from_gate` and retuned in place by `retune`; the nickname's slot
+  also holds the model's `LimitCounts`; a breaker epoch advances on every
+  breaker transition, and every settlement (`record_success_closing`,
+  `record_failure_debit`, `force_open_in_epoch`,
+  `release_probe_slot_in_epoch`) applies only under the epoch its admission
+  carried; `force_open` parks the breaker for an explicit reset hint,
+  bypassing the consecutive-failure threshold; `capacity_snapshot_under(&self,
+  now, park, unusable)` is the non-mutating read (`capacity_snapshot` and
+  `gate_status` survive as test-only shorthands with no park or mark;
+  `CapacitySnapshot` = projected RPM headroom + `CircuitPhase` {Closed, Open,
+  HalfOpenReady} + `is_dispatchable`) for least-loaded seat selection -- it
+  shares the leak arithmetic with `refill_tokens` (via `projected_tokens`) so
+  the two cannot drift, and never claims the half-open probe slot the way a
   `try_dispatch`-based read would. `first_opened_at` (observation only,
-  surfaced as `ProviderGateStatus::first_opened_elapsed`) dates an outage
-  from the circuit's opening from closed, unmoved by failed probes. A credential park (`CredentialPark`:
-  `UpstreamReason` + deadline, `CREDENTIAL_PARK_BACKSTOP` = 1 h) is NOT held
-  by `ProviderState`: it lives on the account's `AccountCredential` (park +
-  generation + the `Unusable` mark {`UnusableCause` NotLoggedIn / Unreadable /
-  Expired / Revoked, since}; `park_until` / `park_in_generation` /
-  `clear_in_generation` -> bool (generation matched) / `mark_unusable` -> `MarkOutcome` /
+  surfaced as `ProviderGateStatus::first_opened_elapsed`) dates an outage from
+  the circuit's opening from closed, unmoved by failed probes. A credential
+  park (`CredentialPark`: `UpstreamReason` + deadline,
+  `CREDENTIAL_PARK_BACKSTOP` = 1 h) is NOT held by `ProviderState`: it lives
+  on the account's `AccountCredential` (park + generation + the `Unusable`
+  mark {`UnusableCause` NotLoggedIn / Unreadable / Expired / Revoked, since};
+  `park_until` / `park_in_generation` / `clear_in_generation` -> bool
+  (generation matched) / `mark_unusable` -> `MarkOutcome` /
   `refreshed_in_generation` -> `RefreshSettlement` / `reset` ->
   `ResetOutcome`, the generation advanced by every `reset` and successful
   refresh so earlier evidence cannot re-park, mark or un-park the account),
   and the model gate takes it as an input (`admit_under_park`,
   `capacity_snapshot_under`, `gate_status_under`; `CapacitySnapshot::reason`
   names the highest-priority `EligibilityReason`, and
-  `CapacitySnapshot::outage_remaining` the time left in a live park or an
-  open breaker's window, `None` when the end is unknown). An unusable mark refuses
+  `CapacitySnapshot::outage_remaining` the time left in a live park or an open
+  breaker's window, `None` when the end is unknown). An unusable mark refuses
   with `GateDecision::CredentialUnusable`, a live park with
-  `GateDecision::CredentialParked { reason, until }`;
-  a lapsed park shares the slot's single half-open re-test with a lapsed
-  cooldown, so each model slot on a lapsed account re-tests once.
+  `GateDecision::CredentialParked { reason, until }`; a lapsed park shares the
+  slot's single half-open re-test with a lapsed cooldown, so each model slot
+  on a lapsed account re-tests once.
+- `src/search_choice_tests.rs` -- one `tool_choice` through routing and the body
+  a Claude or an OpenAI target is sent: both demand the search or neither does,
+  save for the differences listed with a reason
 - `src/seat_naming.rs` -- THE naming convention for OAuth account entries and
   their pool, pure over a `Config` (never the credential store): `pool_name`
   (plain provider-family name), `account_entry_name` (`<family>-default` /
@@ -4797,6 +5562,14 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   a lossy normalization, because login reconciles against existing config by
   `oauth://` ref, which is only correct while every login of a seat derives the
   same names from the same inputs
+- `src/request_limit.rs` -- how a model's request limit treated the last five
+  minutes: `LimitCounts` (in the model's own `ProviderState` slot) and the
+  `RequestLimitStatus` / `RequestLimitPlace` of `Router::request_limits`
+- `src/load_failure.rs` -- why a configured model has no provider after a
+  build: `ModelLoadFailure` {model, provider_entry, cause} and the closed
+  `LoadFailureCause` (root re-exports; kept on `Router::load_failures`; no
+  error text, path or credential value), plus the crate-private
+  `BuildFailure` that carries the cause beside a provider build's error
 - `src/pool_build.rs` -- the typed outcome of compiling a `[pools.<name>]`
   block: crate-private `PoolOutcome` {seats (built or placeholder, shared by
   Arc), placeholders}, `PoolPlaceholder` (member key, kind token,
@@ -4823,6 +5596,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   upstream): one constructor and one first-`#` parser over the serialized
   `provider_entry#upstream` ledger `lane_key`; no `Display`, only the
   sanitized `for_log`. Distinct from the runtime breaker `state_key`
+- `src/cookie_jar_test_support.rs` -- (`cfg(test)`) `ScratchJar`: a private
+  scratch cookie-jar path for lib tests that build openai-responses
+  providers, directly (`provider`) or through the factory (`options`), with
+  the drop-time save off
 - `src/wire_check_env.rs` -- `resolve_wire_check_params(env)`: the
   wire check's one environment override, `ROUTECTL_WIRE_CHECK_SAMPLE_ONE_IN`
   (a positive `u32` replaces the 1-in-100 rate; any other set value is
@@ -4857,13 +5634,12 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   bare `computer` type as `computer_use`; `computer_toolset` keeps its own key)
   so `[capability.overrides.<spec>].unsupported` can match capability-class
   regardless of vendor versioning; the learn side's tool-type and openai-param
-  paths in `capability_matcher.rs` key through the same function; `ToolDef::Custom` (user-defined tools) does not contribute
+  paths in `capability_matcher.rs` key through the same function; `ToolDef::Custom` (user-defined tools) and a Chat
+  freeform tool do not contribute
   tool-type keys. ALSO emits the request-derived `structured_output` key
   (appended after tool-type keys) when the request needs constrained decoding
-  -- either `provider_extras["output_config"]["format"]` is non-null, the
-  canonical top-level `response_format` requests json (`json_schema` /
-  `json_object`), or any tool is strict (`ToolDef::Custom.strict == Some(true)`
-  or `ToolDef::Other` with `"strict": true`);
+  -- decided by routectl-core's `capability::requests_structured_output`, the
+  same predicate the egresses read for their withheld-control report;
   `derive_feature_keys(tools, provider_extras, response_format)` is pure.
   `derive_history_feature_keys` yields `TOOL_CHANGES` for a system turn
   carrying a `tool_addition` / `tool_removal` block (`is_tool_change_block`).
@@ -4872,21 +5648,45 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   shapes) and the `FORCED_TOOL_CHOICE` key it grounds (re-exported from
   routectl-core's well-known list), which
   `router::field_repair::request_feature_keys` appends; `forces_web_search`
-  reads the same predicate
+  reads the same predicate. `search_need` -> `SearchNeed` (`Required` / `Only`
+  / `Optional`) is what a request needs of its hosted web search on one
+  target, the one reading the chain filter and the repair share; what the
+  choice says is routectl-core's `choice_leaves_only_search`.
+  `search_delivery` -> `SearchDelivery` (`Sent` / `Withheld`) is what one
+  target's body does with the search tools behind a key; `freeform_withheld`
+  says the same of a freeform tool or a forced choice (`FREEFORM_KEYS`).
+  `request_can_yield` says whether a request that uses a capability can yield
+  its key at all
 - `src/log_hash.rs` -- `salted_log_hash`: per-process salted hash
   (`OnceLock<RandomState>` + `BuildHasher::hash_one`, no new crate dep) for
   logging a caller-controlled value as a correlation token. Stable within one
   run so an operator can group lines, unpredictable across runs so a logged
   hash of a guessable input (a client keying its session by email or
   username) is not dictionary-invertible. Deliberately NOT
-  `context_trim::fnv1a_hash`, which must stay cross-process stable because it
-  fingerprints a trimmed prefix; nothing may persist or cross-restart compare
+  `fingerprint::fnv1a_hash`, which is unsalted, so equal bytes hash
+  equally in every process; nothing may persist or cross-restart compare
   a value from here
+- `src/learned_capability_admission.rs` -- the learning admission lifetime:
+  `LearningAdmission` (generation plus the learning lifetime a Router was
+  published at, minted where work is admitted), `LearningClosed`, the
+  registry's `close_learning_lifetime` (run at publication of a Router with
+  learning disabled, under the `generation` write lock), and the stamped
+  teaching doors (`observe_admitted`, `remove_keyed_admitted`,
+  `record_probe_outcome_admitted`, `refuse_probe_admitted` -> `ProbeRefusal`:
+  `BackedOff`, `HoldLost` or `NoNegative`, ...) that refuse a closed stamp inside the
+  same critical section as the mutation, plus `with_open_admission` for
+  canary state kept beside the registry. A refused probe Success or
+  same-capability settlement still releases its slot. `begin_addresses` ->
+  `AddressChange` closes the lifetime too and drops the entries and seed-clear
+  markers of provider entries that got another address
 - `src/learned_capability_probe_clear.rs` -- the field-verdict operations a
   re-check settles through, keyed by the minted `FieldVerdictKey`:
   `field_verdict_presence_in_generation` (resident stamp, absent, or unreadable
-  under a purge lease), and the incarnation-guarded
-  `remove_field_verdict_at_incarnation` / `refresh_field_verdict_at_incarnation`.
+  under a purge lease), `admit_field_verdict_clear` (the clear decided under a
+  `LearningAdmission` and handed to the writer in the same guard), the
+  incarnation-guarded `remove_field_verdict_at_incarnation` (the drain of an
+  admitted clear, lifetime-exempt) and `refresh_field_verdict_admitted` (hands
+  the refreshed negative's row to the writer in the same guard).
   All run on the guarded READ primitive: neither retiring the version a durable
   clear names nor refreshing the resident one produces a new version, and
   minting one would orphan the canary state keyed on the old incarnation
@@ -4899,19 +5699,23 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   different kinds coexist, and an outgoing Router's in-flight read or write
   after a kind-flip reload neither acts for nor removes the current kind's
   facts. Nothing on the read or write path removes another kind's version;
-  that happens only in the reload owner sweep and at boot replay, and a stray
+  that happens only in the reload owner sweep, on a change of the provider
+  entry's address and at boot replay, and a stray
   version counts toward the cap until then. `owned_snapshot(current_kind)` is
   the display read (only each lane's current-kind version; a row recorded under
   the empty kind is never returned), `owned_recorded_snapshot` the same rows
-  with kind and incarnation so a value can be attached per lifecycle;
+  with kind and incarnation so a value can be attached per lifecycle,
+  `owned_snapshot_with_standing` those rows with whether each acts and whether a
+  request holds its re-probe, from one
+  shared acquisition;
   `recorded_snapshot` / `RecordedLearnedEntry` carry the kind and the entry's
   `incarnation` for the owner sweep and the boundary restatement;
   `RecordedLearnedEntry::into_entry` returns the surface row
   (`LearnedRegistryEntry`, whose `value` is the one value slot); `generation` / `advance_generation` /
-  `commit_boundary_transition` (promotes the pending generation, or advances,
-  plus the catalog-scoped prune, a no-op since no key is catalog-scoped, under
-  one acquisition), the `*_in_generation`
-  entry points returning `GenerationOutcome::{Applied{value,generation}, Stale}`
+  `commit_boundary_transition` (promotes the pending generation; removes no
+  entry or marker, so `pruned` is always 0), the `*_in_generation`
+  entry points returning `GenerationOutcome` (the generation is a persistence stamp:
+  `Stale` comes from a closed learning lifetime, not from an older generation)
   -- `Applied` carries the EFFECTIVE persistence generation chosen under the SAME
   guard as the read or mutation, so an event's stamp cannot drift from the state
   it describes -- observe,
@@ -4921,7 +5725,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   the same two locks in the same order can never interleave) then
   `purge_leases` (READ) in one acquisition, refuses a keyed operation against
   a leased key (`GenerationOutcome::Reserved`), reserves the entry's next
-  incarnation BEFORE calling `op` so an exhausted counter mutates nothing, and
+  incarnation BEFORE calling `op` so an exhausted counter mutates nothing
+  (`Intent::MutateHeld` reserves none for an entry whose re-probe its claim no
+  longer holds), and
   hands `op` the write guard's map directly alongside the held lease set so
   nothing it calls needs to re-acquire either lock. Every observe door
   (negative, positive, accepted beta, field verdict; gated or ungated) is a
@@ -4943,19 +5749,22 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   public/rebuild/test wrappers acquire `entries` once and delegate. Holding
   the generation READ lock ACROSS the entries work makes validation and the
   operation it guards one atomic step (a check-then-lock shape would let a
-  catalog-scoped write land after the generation advanced and the prune ran).
+  boundary or a purge lease land between the two).
   Lock order is documented on the `generation` field and is the same
-  everywhere: `generation` -> `pending_generation` -> `entries` ->
-  `purge_leases` -> `seed_clears` -> `tuning`. Seed-clear markers
+  everywhere: `generation` -> `learning_lifetime` -> `pending_generation` ->
+  `entries` -> `purge_leases` -> `seed_clears` -> `tuning`, with
+  `address_marks` a leaf taken only under `entries` (the lifetime and
+  its stamped doors live in `learned_capability_admission.rs`; the checked
+  form of the shared helper is `guarded_keyed_checked`). Seed-clear markers
   (`seed_cleared`, `seed_clear_snapshot` / `SeedClearMarker`) sit beside
   `entries`, outside both caps, bounded instead by the installed
   `BetaSeedScope` (`set_seed_scope`; only a seeded cell is marked): a seeded
   `beta:` key's replayed `cleared` row (`replay_cleared`), probe-success clear
   or finalized purge records one, an acting learned negative lifts it, and
-  the reload owner sweep drops unowned ones; `commit_boundary_transition`'s
-  catalog-scoped prune of them is a no-op, and a revision-bump boot's
-  restatement of the surviving ones as `cleared` rows past its fresh tombstone
-  is unreachable while the revision stamps are frozen. A path needing
+  the reload owner sweep drops unowned ones, an address change drops the moved
+  entry's, and the boot
+  restatement re-appends the surviving ones as `cleared` rows past its fresh
+  tombstone. A path needing
   only a subset still takes what it needs in that sequence, including
   `effective_persistence_generation`, the hand-rolled `Debug` (which SNAPSHOTS all
   four values in order and drops every guard before formatting -- reading them
@@ -4976,9 +5785,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   boundary was settled already, including the ABA case where two boundaries
   derive the same persistence generation after a rollback -- the receipt's opaque
   monotonic ID distinguishes them). `BoundarySettlement` is `#[must_use]` so
-  `StaleReceipt` cannot be silently ignored. `advance_generation` and
-  `prune_catalog_scoped` are test-only; production transition exists only through
-  the cut + receipt settlement path. Test-only lock-acquisition hooks record the
+  `StaleReceipt` cannot be silently ignored. `advance_generation` is
+  test-only; every other transition goes through the cut + receipt settlement
+  path, which the daemon itself never takes on a live registry. Test-only lock-acquisition hooks record the
   acquisition order, so the ordering tests fail on a rearrangement instead of
   merely timing out. `effective_persistence_generation` returns the pending
   generation when a boundary is in flight, otherwise the active one; it is what
@@ -4996,16 +5805,15 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   the same rule.
   Also: `retune` / `decay` /
   `inferred_window` / `max_entries` (hot-reloadable behind the same lock; applied
-  in `carry_over_learned_from` for a config-only reload, and deferred to
-  `Router::apply_capability_tuning` at publication for a revision-changing one,
-  so a failed or abandoned boundary leaves the still-live previous Router on the
-  settings it was serving under).
+  by `Router::apply_capability_tuning` from `carry_over_learned_from`).
   Also: bounded in-memory capability-truth registry
   keyed `(state_key, normalized feature_key) -> LearnedEntry`,
   verdict-discriminated by `EntryVerdict` (a `Verified` VerifiedWorking
   positive vs a learned `Negative`) so positives and negatives coexist on
   distinct keys. Each entry carries a `SignalTier`, an observation count,
-  `expires_at`, an `in_flight` flag, plus a `FailurePhase` + `EvidenceSource`
+  `expires_at`, the re-probe `claim: Option<ProbeClaimId>` (an identity minted
+  per grant, so a stale holder's release leaves a later claim held; the
+  snapshot still reports it as `in_flight`), plus a `FailurePhase` + `EvidenceSource`
   attribution threaded through every contract surface -- the snapshot row
   (which also exposes the derived read-model `Verdict` via `read_verdict`,
   consistent with `Verdict::from_parts`), export (which carries the raw
@@ -5019,7 +5827,12 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `SignalTier::Inferred` -- no new threshold). `observe_positive` admits a
   VerifiedWorking positive: acts on 1 observation, never decays (`is_expired`
   excludes it), never claims a re-probe slot, never backs off, and NO-OPs when
-  any negative resides (a passive positive never clears a negative).
+  a negative with routing authority resides; a live advisory F3 suspicion is
+  superseded by a positive `PositiveOrder` shows is later, and by a negative
+  with routing authority (`negative_is_advisory`, the one advisory rule); such
+  a suspicion leaves a negative with routing authority unchanged
+  (`observe_entry_in`, `ObserveOutcome::SuppressedByNegative`; tests:
+  `src/learned_capability_authority_tests.rs`).
   `PositiveOutcome` separates a verdict transition (`Recorded`, fresh insert)
   from a same-verdict refresh (`Refreshed`); only `Recorded` is persisted.
   Write-path recency: a fresh negative observation REPLACES a resident
@@ -5031,7 +5844,12 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   key. Expiry is
   lazy and gates single-flight probe admission; `record_probe_outcome` clears
   the entry on a probe success, refreshes it with a capped exponential backoff
-  on a reject, and releases the in-flight slot on any other outcome.
+  on a reject, and releases the re-probe slot on any other outcome
+  (under `ClaimRelease::Held(id)` a reject or release acts only while that claim
+  holds the slot). `replay_refused_recheck` applies the same backoff on
+  ledger replay, but only to a row later than the entry's `last_seen`; any
+  other counts the observation alone. `settle_replayed_times` moves entries
+  replayed on a clock that runs ahead onto the process's own.
   `snapshot`/`export`/`import`/`clear` surface and seed the registry; a
   1024-entry cap evicts the oldest `last_seen` first, after a per-(lane, kind)
   beta-flag bound (`MAX_BETA_ENTRIES_PER_LANE` = 32) that evicts only that
@@ -5060,9 +5878,11 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   learned fact) and the capability key is `reasoning_replay:<artifact
   scheme>` -- the caller-supplied model string never enters a key, so every
   nickname on one endpoint shares ONE learned truth. `ReplayLearnRegistry::
-  admit_provisional -> Option<ReplayProbeGuard>` is the per-pair single-flight
-  claim: `Some` means carry the artifacts (unknown or lapsed pair, no other
-  probe outstanding), `None` means strip. The guard is the two-phase learn --
+  admit_provisional_as(key, admission, now) -> ReplayAdmission` is
+  the per-pair single-flight claim (its settlements teach only while the
+  `LearningAdmission` is open): `Admitted(guard)` means carry the artifacts
+  (unknown or lapsed pair, no other probe outstanding), `Acting` / `Carried`
+  mean strip, `Stale` falls back to the no-verdict path. The guard is the two-phase learn --
   `commit` persists the negative and returns the `CapabilityLearnEvent`
   emission row ONLY after the stripped repair succeeded, `clear` drops the
   entry when the carry itself succeeded and returns a `CapabilityClearedEvent`
@@ -5093,9 +5913,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `src/field_capability.rs` -- sole owner of the envelope-field capability
   namespace (crate-internal): `field_capability_key` mints a bounded key from a
   qualified dotted path, `capability_key_is_field_verdict` is the namespace
-  test, and `capability_key_is_catalog_scoped` (asked only by the generation
-  and revision boundary paths in `learned_capability` and
-  `capability_rebuild::should_replay`) answers `false` for every key
+  test
 - `src/field_verdict.rs` -- the envelope-field verdict lifecycle layered over
   the learned registry, the concrete sibling of `learned_replay` rather than a
   generic over both (the two identities share no field, and only this one
@@ -5105,10 +5923,13 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   path that namespace refuses yields no identity at all, and refusing a lane
   whose capability-key normalization would REWRITE the minted key (the Stage 1
   exclusion, enforced without changing the shared normalizer).
-  `FieldVerdictRegistry::admit_provisional(key, target_base_url, generation,
-  now) -> FieldAdmission` (`Admitted(FieldRepairGuard)` / `Contended` /
+  `FieldVerdictRegistry::admit_provisional_as(key, target_base_url,
+  admission, now) -> FieldAdmission` (`admit_provisional` takes a bare
+  generation at the current lifetime) (`Admitted(FieldRepairGuard)` / `Contended` /
   `Acting` / `Refused`; variants documented on the enum) is the single-flight repair
-  claim; it reads the decay state through `negative_state_in_generation`, so the
+  claim, and `admit_repair_as` its form for a repair that wrote a learnable
+  value, which also admits over an acting verdict holding another value; it
+  reads the decay state through `negative_state_in_generation`, so the
   generation is validated atomically with the state the claim rests on, and the
   guard carries the EFFECTIVE generation that read returned.
   `rebuilt_on(learned)` rebuilds the facade onto a (possibly new) shared
@@ -5122,12 +5943,12 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `CapabilityClearedEvent`, and `release` (plus an unsettled `Drop`) frees the
   slot without learning. `FieldVerdictRegistry::clear_accepted` is the
   slot-less clear for a field a request proved accepted outside any guard it
-  holds, sharing the guard's removal body. Both settlements take their event's
+  holds, sharing the guard's removal body. `verdict_value` and `verdict_values`
+  (many, from one read) answer the value stored for an incarnation. Both settlements take their event's
   `persistence_generation` from their own `Applied` outcome, so the row sorts
   after a boundary the daemon is committing rather than being dropped as older
-  than it. A valid `field:` key is catalog-INDEPENDENT, so settlements cross a
-  catalog revision change by design; the `Stale` arms are defensive handling of
-  the shared generic registry API, not expected behavior for this key class.
+  than it. A settlement is refused only by a purge lease, a closed learning
+  lifetime or an exhausted incarnation sequence, never by an older generation.
   `commit` does NOT touch the canary confirmation count: the `Applied`
   outcome it reads off `observe_in_generation` is in-memory admission through
   the generation barrier, not a durable writer acknowledgment, so reconciling
@@ -5192,8 +6013,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   a `field:` key is catalog-INDEPENDENT, so the barrier admits it from any
   generation -- this predicate is generation-TOLERANT for that key class by
   design, not generation-blind.
-  `record_canary_confirmation(key, claim, generation, status, features, now)` and
-  `record_canary_disproof(key, claim, generation)` are the canary's two persisting
+  `record_canary_confirmation(key, claim, admission, tier, status, features, now)` and
+  `record_canary_disproof(key, claim, admission)` are the canary's two persisting
   settlements, reusing the SAME guarded `observe_in_generation_with_observations`
   and `remove_keyed_in_generation` calls `commit` / `clear` make so a canary and
   a reactive settlement cannot diverge in what they record or remove. Neither
@@ -5237,7 +6058,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   per-entry and start at zero, so a relearned row typically returns on the same
   incarnation and the monotonic admission reads it as current, reseeding nothing.
   It is lifted by dropping the state: a clear that applies, a completed operator
-  purge, or a restart's cold rebuild. The eligibility predicate deliberately does
+  purge, a change of the provider entry's address (`forget`), or a restart's cold
+  rebuild. The eligibility predicate deliberately does
   NOT compare incarnations on the suspension branch -- a stale snapshot already
   fails its confirmation check, so the comparison would be dead logic.
   An operator purge lease on the guard's own key refuses `commit`/`clear` the
@@ -5275,8 +6097,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `Some(Shape)` / `Some(Ceiling)` on `CapabilityLearnEvent::value`, and
   `routectl-cli`'s `capability_ack_drain` writes it to `upstream_token` (NULL
   for a drop). `FieldValueStore` holds each identity's resident value keyed
-  by the incarnation it was recorded at (`value_at`, `latest`, `record`,
-  `forget`): a lookup naming any other lifecycle answers nothing.
+  by the incarnation it was recorded at (`value_at`, `values_at` for many under
+  one lock, `latest`, `record`, `forget`): a lookup naming any other lifecycle answers nothing.
   `canonical_ceiling(digits)` exposes the ceiling codec rule to the rejection
   parser
 - `src/field_canary.rs` -- per-`FieldVerdictKey` canary and confirmation-quorum
@@ -5299,7 +6121,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   for a boot that replays an already-acting verdict.
   `snapshot(key) ->
   Option<CanaryStateSnapshot>` is the read side, consumed by
-  `FieldVerdictRegistry::preflight_authorization`.
+  `FieldVerdictRegistry::preflight_authorization`; `snapshots_at` answers many
+  lifecycles under one lock, each only with its own state.
   `CanaryOutcome` is three-valued -- `Confirmed` (same rejection plus a
   successful repaired retry), `Regressed` (the unrepaired field was accepted,
   so the verdict is disproved), `Inconclusive` (anything that proved neither) --
@@ -5358,9 +6181,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   cadence cycle before its first post-boot canary. `reset(key)` drops all
   resident state for a key, called from both a probe-settled clear
   (`FieldVerdictRegistry::clear`), a canary disproof
-  (`FieldVerdictRegistry::record_canary_disproof`) and a completed operator purge
+  (`FieldVerdictRegistry::record_canary_disproof`), a completed operator purge
   (`Router::finalize_learned_capability_purge`, see
-  `src/router/capability_purge.rs`), so a later re-learn of the same identity
+  `src/router/capability_purge.rs`) and an address change
+  (`FieldVerdictRegistry::forget`), so a later re-learn of the same identity
   never inherits a stale cadence, claim, or confirmation count from an
   incarnation that no longer exists
 - `src/field_canary_tests.rs` -- `include!`d unit coverage of the registry's
@@ -5446,47 +6270,44 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
     too, and shutdown clears in-flight rows where retirement keeps them. Named
     mutation check: removing the in-flight retention reds the first two.
 - `src/capability_rebuild.rs` -- boot warm-rebuild of the learned registry
-  from the persisted capability-event ledger, mirroring the K estimator's
-  `rebuild.rs`. Owns the `CapabilityLedgerReader` dependency-inversion trait
-  (`tombstone` + `read_events`, the concrete reader lives in the binary that
-  bridges the usage crate), the router-side `CapabilityEventRow`
+  from the persisted capability-event ledger. Owns the `CapabilityLedgerReader`
+  dependency-inversion trait
+  (`tombstone` + `read_events` + `clock_lead`, the concrete reader lives in the
+  binary that bridges the usage crate), the router-side `CapabilityEventRow`
   (`#[non_exhaustive]`, built through `new`, carrying `observed_at: Instant`
   plus the RAW persisted verdict/phase/source/tier/evidence-class tokens so
   replay parses them open-set-tolerant), the `ReplayTombstone` boundary
   descriptor (`rowid` + stamped `catalog_version`/`overlay_revision`), and the
   `CapabilityRebuildSummary` tally. `should_replay(event, tombstone) ->
-  Replay|SkipBoundary|SkipRevision` is the pure replay-boundary seam:
+  ReplayDecision::{Replay, SkipBoundary}` is the pure replay-boundary seam:
   `SkipBoundary` at-or-before the tombstone rowid (unconditional, every key
-  class), and `SkipRevision` for a post-tombstone straggler whose revision
-  differs from the boundary's AND whose key
-  `field_capability::capability_key_is_catalog_scoped` classifies as
-  catalog-scoped -- no key is, so `SkipRevision` is never returned and every
-  post-tombstone row replays whatever revision it carries. The frozen stamps
+  class); every post-tombstone row replays whatever revision it carries,
+  except a row under `MODEL_ACCESS`, a key kept in memory only. The frozen stamps
   every event and tombstone carries are `FROZEN_CATALOG_VERSION` /
   `FROZEN_OVERLAY_REVISION` (root re-exports). `rebuild_capabilities_into(reader, registry,
   providers)` -- `providers` is the current `[providers]` table the owner
   check holds each lane-keyed row to -- replays
-  survivors oldest-first (same-instant rows tie-break by rowid, so
-  negative-then-cleared is deterministic): the source token is parsed once and
+  survivors in append order (ascending rowid, so negative-then-cleared is
+  deterministic): the source token is parsed once and
   threaded into the shared admission so probe and live rows run the SAME arms
   -- `verified` -> `observe_positive(source)` (requires a recognized evidence
-  class, else skip + DEBUG), `broken` -> `observe(tier, phase, source)`,
+  class, else skip + DEBUG), `broken` -> `observe(tier, phase, source)`, or
+  `replay_refused_recheck` for a `RECHECK_REFUSED` row whose key holds an acting
+  negative with routing authority,
   `suspect` -> `observe(tier, F3, source)` (requires phase `f3` AND a
   recognized evidence class -- the live path always mints suspect at F3 with a
   class, so both fail closed on mismatch), `cleared` -> `remove_keyed` (drops
   the resident negative so a probe-settled clear does not resurrect across
   restart; a probe-sourced clear reaches the same source-agnostic removal
   arm), a probe-source row bumps the by-source `replayed_probe` tally
-  alongside its by-verdict counter, a revision eviction bumps
-  `skipped_revision` (distinct from `skipped_unknown`, which counts an
-  unrecognized TOKEN, so an absent verdict history is distinguishable from a
-  fully evicted one), unrecognized verdict/source/tier/phase ->
+  alongside its by-verdict counter, `skipped_revision` is a retained
+  tally that stays 0, unrecognized verdict/source/tier/phase ->
   skip + DEBUG (the caller's aggregated INFO carries the tallies), never panic. Each post-boundary row is first mapped to the
   current vocabulary (`capability_vocab::map_to_current`, the row carrying
   `vocab_version` via `with_vocab_version`); an unmappable row bumps
   `skipped_vocab` and never reaches an arm; a row in any namespace whose lane
   key does not parse as a `StateKey` bumps `skipped_lane` (before the owner
-  and revision checks); a lane-keyed row that fails
+  check); a lane-keyed row that fails
   `capability_owner::owner_decision` against the `providers` table the caller
   passes bumps `skipped_owner`; a field-namespace row no field-repair guard
   could have written (namespace reached only after normalization, or a non-live
@@ -5503,8 +6324,11 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   (`Owned | EntryRemoved | KindChanged | KindUnrecorded`): a learned fact
   belongs to its lane's `[providers]` entry only while that entry exists under
   the recorded kind; an empty recorded kind is unowned. Shared by boot replay
-  (`skipped_owner`) and the hot-reload owner sweep; a same-kind `base_url`
-  repoint stays owned. `recorded_kind_decision(recorded, current)` is the
+  (`skipped_owner`) and the hot-reload owner sweep. It sees no address:
+  `address_digests(providers)` gives each entry's address digest and
+  `moved_addresses(previous, next)` the entries whose address differs or is
+  new, which the reload and the ledger read use to leave out facts learned
+  elsewhere. `recorded_kind_decision(recorded, current)` is the
   kind-only half the registry's acting lookups apply to each resident entry
 - `src/capability_matcher.rs` -- the single shared closed-set resolver mapping
   a use-time upstream rejection to the CANONICAL capability it names, in the
@@ -5627,8 +6451,14 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `src/capability_display.rs` -- the panel-only display tokens a read-only
   surface renders for a capability cell: `FORCED_SUPPORTED` /
   `FORCED_UNSUPPORTED` / `VERDICT_MIXED` / `VERDICT_UNREPRESENTABLE` and the
-  source tags `SOURCE_{PIN, REPRESENTABILITY, OVERRIDE, LIVE, PROBE, SEED}`, which `capability_precedence::resolve_display` picks among. A
-  sibling table test pins each tier's display projection
+  source tags `SOURCE_{PIN, REPRESENTABILITY, OVERRIDE, LIVE, PROBE, SEED}`, which `capability_precedence::resolve_display` picks among,
+  plus the learned evidence grades `EVIDENCE_{PENDING, ADVISORY,
+  AUTHORITATIVE, VERIFIED}`. `capability_label(key)` is the one
+  plain-language name a surface shows for a capability key (an approved
+  sentence-case label for each well-known key, closed-table field path and
+  effort level; any other key, every beta flag included, reads as itself with
+  its underscores spaced). A sibling table test pins each tier's display
+  projection
 - `src/capability_precedence.rs` -- the one pure precedence resolution for a
   `(target, capability)` cell. The tier order `pin > representability >
   override > learned > seed` lives once, in the private `PRECEDENCE`
@@ -5639,15 +6469,21 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   override_verdict, CellContext) -> Stage { Decided(Resolution) |
   Open(OpenCell) }`, then `resolve_open(learned: Option<LearnedInput>, seed,
   OpenCell) -> Resolution`. `Resolution` has two axes, `Wire { Send |
-  Withhold | Strip }` and `Routing { Keep | Tail | Drop }`, plus `layer`
+  Withhold | Strip | Adjust }` (`Adjust`, a refused request field removed or
+  changed, in display mode only) and `Routing { Keep | Tail | Drop }`, plus `layer`
   (`Layer::as_str`: `pin` / `representability` / `override` / `learned` /
   `seed`), `supported`, `as_str` (the `ACTION_*` tokens) and
   `hard_exclusion_eligible`. A pin decides a beta key outright (send) and on
   a feature key only rules out strip. `LearnedInput::{from_reading,
   from_entry}` adapt a dispatch read or a snapshot entry;
   `CellContext::{new, for_lane}` build the cell facts (kill switch, beta key,
-  droppable, representable); `operator_pins_capability` is the one pin
-  predicate. Owns `SeedCell` and the `ACTION_*` tokens
+  droppable, representable), and `dispensable` marks a cell whose request runs
+  without the capability; `operator_pins_capability` is the one pin
+  predicate. `RefusalEffect` (`Edited` / `MayMove` / `Due`, read by
+  `Resolution::refusal_effect`, display mode only) is what a learned refusal
+  does to a request where the router's `RefusalAnswer` confirms it, or that it
+  is due for a re-test. Owns
+  `SeedCell` and the `ACTION_*` tokens
 - `src/capability_precedence/display.rs` -- the display mode of the seam:
   `resolve_display(DisplayInputs) -> Resolution` walks `PRECEDENCE` once,
   returns the same winner as the staged resolution, fills `overridden` (the
@@ -5655,7 +6491,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   (`Resolution::display_{layer, verdict, supported, source}`: the strongest
   tier HOLDING a signal, so an advisory or uncorroborated learned negative,
   or any learned signal with the kill switch off, still shows while
-  the action comes from the deciding tier). Pure: no probe admission, no
+  the action comes from the deciding tier); `display_evidence` grades a shown
+  learned signal with the `capability_display::EVIDENCE_*` tokens (`None`
+  when another tier's signal is shown). Pure: no probe admission, no
   `in_flight`, no metric
 - `src/capability_vocab.rs` -- map-on-read for the persisted capability-event
   vocabulary: stored rows are never rewritten; replay maps each row's tokens
@@ -5823,6 +6661,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   against mock upstreams: an in-stream context-window `response.failed` skips
   every later chain entry on the same upstream id, another id serves, and
   when every entry fails the context-window refusal is returned
+- `tests/cross_account_replay_strip.rs` -- the real Responses provider on the
+  Mantle lane against mock upstreams: a refusal of another account's encrypted
+  reasoning is answered once without it, whole and streamed, and teaches
+  nothing
 - `tests/precontent_carriage.rs` -- the real Responses and Anthropic providers
   against mock upstreams: a stream with more carriage-only chunks before first
   content than the metadata cap commits for a same-dialect client as it does
@@ -5833,13 +6675,14 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   drop delta equals the request's observation-slot count
 - `tests/openai_compat_token_source.rs` -- a factory-built openai-compat
   provider reads an `oauth://` token per request, reads an `env://` ref once
-  at build, and refreshes a managed login once on an upstream 401
+  at build, refreshes a managed login once on an upstream 401, and answers a
+  rejected credential from the store
 
 ## routectl-auth
 
 - `src/lib.rs` -- crate root; the public facade. `memory_store`,
   `secret_capture`, `secret_ref`, and `store` are crate-internal modules
-  surfaced only through root re-exports: `MemoryStore`, `SecretRef`,
+  surfaced only through root re-exports: `MemoryStore`, `SecretRefProblem`, `SecretRef`,
   `CredentialRef`, `SecretScheme`, the `env://` display surface
   (`env_name_for_display`, `secret_uri_for_display`, `NOT_AN_ENV_NAME`,
   `NOT_AN_ENV_NAME_SHOWN`), `SecretStore`, and the secret-capture surface (`ManagedSecretStore`,
@@ -5849,11 +6692,14 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `oauth` (incl. the `RefreshOutcome` / `DefinitiveCause` refresh-check
   vocabulary, the `ForcedRefreshError` that `force_refresh` returns, and the
   `PeekedAccessToken` / `PeekedCredential` peek outcomes),
-  and the unconditional `CredentialProbeFailure`. Carries
+  and the unconditional `CredentialProbeFailure` and `StoredLogin`. Carries
   `#![warn(missing_docs)]`
-- `src/store.rs` -- `SecretStore` async trait (get/set/delete) for credential
+- `src/store.rs` -- `SecretStore` async trait (get/set/delete, and
+  `credential` for a token read with its stored login identity, and the
+  `on_auth_failure` / `on_credential_rejected` hooks) for credential
   providers, plus `probe_credential` returning a text-free
-  `CredentialProbeFailure` {NotLoggedIn, Unreadable}
+  `CredentialProbeFailure` {NotLoggedIn, Unreadable} and `stored_login`
+  returning `StoredLogin` {Present, Missing, Unreadable} without a refresh
 - `src/secret_ref.rs` -- `SecretRef` enum (`env://`, `file://`, `oauth://`,
   `literal:`) plus URI parser; public `SecretScheme` (root re-export), the
   scheme allowlist (`ALL`, `classify`, `as_prefix`, `as_token`, `From<&SecretRef>`)
@@ -5867,17 +6713,21 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   (a name prints as written, anything else as `NOT_AN_ENV_NAME_SHOWN`), which
   `SecretRef`'s Debug also uses
 - `src/memory_store.rs` -- default in-process `SecretStore` resolving
-  env/file/literal references at read-time; an unset var is named through
-  `env_name_for_display`
-- `src/atomic_write.rs` -- crate-internal (`pub(crate)`), unconditional (not
-  behind the `oauth` feature) `write_0600_atomic(path, bytes)`: the ONE
+  env/file references at read-time (`literal:` rejected); an unset var is named through
+  `env_name_for_display`. `MemoryStore::validate` runs the same resolver as
+  `get` without logging and returns only the payload-free `SecretRefProblem`
+  (`Unresolved` / `Empty`)
+- `src/atomic_write.rs` -- unconditional (not behind the `oauth` feature)
+  `write_0600_atomic(path, bytes)`, and the crate-internal
+  `write_0600_atomic_via` for a caller that names the temp file's prefix: the ONE
   temp-file + fsync + rename + force-`0o600` + parent-dir-fsync (unix only)
   sequence
   shared by every routectl-auth secret writer (the OAuth credentials store and
   the secret-capture primitive). FORCE-sets `0o600` (unlike routectl-router's
   mode-PRESERVING `config.toml` writer -- a secrets file has one correct mode
   a routectl writer always asserts); `ensure_dir_0700` self-heals a widened
-  parent-dir mode on every call; on any error nothing is persisted at `path`
+  parent-dir mode on every call; after an error `path` holds the old content,
+  or the new one when only the flush of the parent directory failed
 - `src/secret_capture.rs` -- crate-internal (surfaced via the lib.rs facade),
   unconditional "value/env -> ref" secret-capture primitive.
   `ManagedSecretStore` (owner-only `0700` secrets dir; `open` is fail-closed
@@ -5895,26 +6745,43 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   here
 - `src/oauth/mod.rs` -- crate-internal entry for the OAuth 2.0 PKCE subsystem;
   defines `OAuthError` and re-exports `OAuthStore`, `LoginOptions`,
-  `run_login`, `known_provider_ids`, token types, plus
+  `run_login`, `known_provider_ids`, `is_known_provider`, token types, plus
   `credentials_default_path()` for a caller that opens the store at an
   explicit path (hermetic in tests) and still needs the production one;
-  `serde_error_summary` renders a JSON parse error as class + position only
+  `serde_error_summary` renders a JSON parse error as class + position only;
+  `OAuthError::for_request` maps an I/O, permission, damage or schema failure of
+  the credentials file to the error its caller gives
 - `src/oauth/types.rs` -- on-disk schema: `CredentialsFile`, `TokenRecord`
   (incl. optional `session_id` and optional `cloud_project_id`),
   `AccountInfo`, `SecretToken` (Drop-zeroized, redacted Debug),
-  `SCHEMA_VERSION`, `unix_now`; `seat_key(provider, label)` composes the
-  credentials-map key (bare provider for the default seat, `provider#label`
-  otherwise), `seat_description(seat)` names a seat key in operator messages
-  (the key when it prints exactly, else a provider-only phrase), and
-  `CredentialsFile::seats_for_provider` enumerates a provider's seats
-  (default first, then sorted labels)
-- `src/oauth/file_io.rs` -- atomic load/save of `credentials.json` under the
+  `SCHEMA_VERSION`, `unix_now`; the three record types have hand-written
+  `Debug` showing only presence flags, counts, timestamps, the schema
+  version and a fixed token-type label; `seat_key(provider, label)` composes
+  the credentials-map key (bare provider for the default seat,
+  `provider#label` otherwise), `seat_description(seat)` names a seat key in
+  operator messages (the key when it prints exactly, else a provider-only
+  phrase), `TokenRecord::expiry` / `is_due` / `is_expired` / `is_locally_usable`
+  are the one reading of a token's life (due five minutes before its expiry,
+  or half its life when that is shorter; an unknown life counts as an hour),
+  and `CredentialsFile::seats_for_provider` enumerates a provider's
+  seats (default first, then sorted labels)
+- `src/oauth/file_io.rs` -- atomic load and update of `credentials.json` under the
   shared `routectl_core::config_dir` folder (`default_path` errors when no
   folder resolves); load is TOCTOU-safe (fstat + `0o600`
-  enforcement on Unix), save serializes to pretty JSON and delegates the write
-  to the crate's shared `atomic_write::write_0600_atomic` (temp file + fsync +
-  rename + force-`0o600` + parent-dir fsync on unix) -- every writer fault surfaces as
-  `OAuthError::Io`
+  enforcement on Unix); `update_under_lock` re-reads and rewrites the file
+  under its sibling lock file, trying for `LOCK_WAIT_LIMIT` (5 s) and taking
+  the cache write guard for one try at a time, so a lock held by another
+  process holds up no reader of the cache (`OAuthError::Locked` after that);
+  `load_for_cache` reads under the same guard; a write serializes to pretty
+  JSON and delegates to `atomic_write::write_0600_atomic_via` with a temp name of
+  its own (temp file + fsync + rename + force-`0o600` + parent-dir fsync on
+  unix) -- every writer fault surfaces as `OAuthError::Io`; an update that could
+  read the file first removes the temp files of killed saves
+  (`remove_leftover_temp_files`), also when it then writes nothing
+- `src/oauth/network_fence.rs` -- `cfg(any(test, feature = "test-utils"))`:
+  `fence` makes an HTTP client resolve no host name and use no proxy,
+  `refused_hosts` lists the names it was asked for; the store's client and the
+  CLI's usage poll client use it (re-exported from `oauth::testing`)
 - `src/oauth/pkce.rs` -- PKCE verifier / SHA-256 challenge / CSRF state;
   `OsRng`-sourced, Drop-zeroized, constant-time state compare
 - `src/oauth/login.rs` -- login flow driver: PKCE bundle, axum callback
@@ -5926,19 +6793,24 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   rate limit on the loopback callback server (turns sustained 400-spam into
   429)
 - `src/oauth/store/mod.rs` --
-  `OAuthStore`/`Inner`/`SeatCooldown`/`LocalProbe`/`OpenOutcome` shared types
+  `OAuthStore`/`Inner`/`SeatCooldown`/`SeatRefresh` (per login: its refresh
+  lock, the renewed token that waits for the credentials file, its current
+  failure)/`LocalProbe`/`OpenOutcome` shared types
   and the `PeekedAccessToken` (`Ready | NotReady | Missing`) /
   `PeekedCredential` (redacted `Debug`) peek outcomes
   + open/lifecycle:
   `open`/`open_or_degraded`/`open_default`/`open_default_degradable`
   (start-and-degrade contract),
-  `path`/`http`/`read_record`/`load_error_cause`, HTTP client build,
-  `sanitize_open_error`; declares the `crud`/`refresh`/`seat` submodules (and
+  `path`/`http`/`read_record`/`load_error_cause`, `unreadable_logins` (the cause
+  of the last read of the file)/`has_read_its_file`, HTTP
+  client build, `LoadError` (a degraded store's cause and path-free text);
+  declares the `crud`/`issued`/`refresh`/
+  `renewal_failure`/`seat` submodules (and
   the test-gated `scripted` seam)
 - `src/oauth/store/crud.rs` -- token-record CRUD + cloud-project-id cache
   adapter: `peek_account_id`/`peek_session_id`/`peek_cloud_project_id`,
   `peek_access_token` / `peek_credential` (never refresh or write; `Ready`
-  only outside the refresh lead) and `reload_generation`,
+  only for a token that is not due) and `reload_generation`,
   `set_cloud_project_id`, `clear_cloud_project_id_if_matches`
   (compare-and-clear only when the stored id matches, disk-first under
   `update_under_lock`; missing/differing is a no-write `Ok(false)`),
@@ -5946,21 +6818,60 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   and `probe_all_local` (read-only `probe_local` over every
   `known_provider_ids()` id, in that order; the one probe gatherer `init`,
   `doctor` and the server reload read)
+- `src/oauth/store/issued.rs` -- `IssuedToken` (per held token: on trial,
+  replaced, rejected, how often its renewal was finally refused, a refusal
+  whose requester had left; no token value) and the `TokenCache` that keeps it
+  beside the record, with `LastChange` {Others, Own, OthersUnreported}: who
+  changed the file last, which tells a reload of this store's own save from any
+  other; `cache_file` is
+  the one function that writes the cache, and it ends the cooldown and the
+  noted failure of a login it changes
 - `src/oauth/store/refresh.rs` -- per-seat single-flight refresh:
   `force_refresh(provider, label)` targets one seat (drives `routectl refresh
   --label`) and fails with `ForcedRefreshError` {`error` naming the seat and no
   command, `relogin: Option<DefinitiveCause>`},
   `refresh_if_due(provider, label)` -> `RefreshOutcome` {NotDue,
-  Refreshed, Transient, Definitive(`DefinitiveCause` NotLoggedIn / Revoked)}
-  for the background seat driver, `refresh_under_lock` (near-expiry 300s lead + 401-recovery; the commit
+  Refreshed, Transient, Definitive(`DefinitiveCause` NotLoggedIn / Revoked),
+  HeldBack (the process is stopping; says nothing about the login)}
+  for the background seat driver. `renew_due` (ahead of expiry) and
+  `recover_rejected` (after an upstream's rejection; takes a newer login from
+  the file first, `take_newer_login`) both end in `renew`, the one place that
+  makes a token call: at most one per login and client request, on a task of
+  its own (`call_and_commit`), so it is finished and saved when its requester
+  leaves, and entered in `under_way` until then. A final refusal is shared by the requests that held the token, and
+  one nobody heard is left for the next caller (`take_refusal`); every other
+  failed call starts the cooldown. A failed save starts none: the renewed login
+  is held in memory (`hold_unsaved`), and outside `serve` the caller gets the
+  error. `commit_refresh`
   drops the rotation only when the seat's disk record holds another grant
   or is gone, via `same_grant`, and keeps the seat's locally kept fields
-  via `with_local_fields`), `reload_from_disk` (takes the cache write
-  guard before the disk read; returns the seat keys whose
-  stored record the reload added, removed or changed, via `changed_seats`;
-  key strings only), transient-failure cooldown
+  via `with_local_fields`. `reload_from_disk` takes the cache write
+  guard before the disk read and returns the seat keys whose
+  stored record the reload added, removed or changed, via `changed_seats`,
+  plus those `adopt` took from the file since the last reload
+  (key strings only), and ends every cooldown. `reload_after_file_event` ends
+  none when the file holds what this store wrote last, unless the read before
+  it had failed; `reload_from_disk_keeping_pauses` ends only those of replaced
+  tokens and returns `ChangedLogins` {records, grants}. Also the cooldown
   bookkeeping, and the transient-vs-terminal error classifier
   (`refresh_failure_error`: `Error::Credential` only for a refused grant)
+- `src/oauth/store/renewal_failure.rs` -- each login's current failed renewal
+  (`RenewalFailure`: since, `RenewalFailureReason`), written by the
+  renewal task and by a caller that takes a refusal without a call, and read
+  by the status surfaces through
+  `OAuthStore::renewal_failures`
+- `src/oauth/store/unsaved.rs` -- the renewed logins the file does not hold yet:
+  `OAuthStore::keep_running` (set by `serve` alone), `meet` (the one rule for
+  who wins where the file meets the cache), the later save, `save_before_exit`
+  (the last try of a stop), and `renewed_unsaved`, which tells the reload
+  coordinator of such a login. Tests in `unsaved_login_tests.rs`, and in
+  `own_save_tests.rs` for which reload ends a cooldown
+- `src/oauth/store/under_way.rs` -- the renewals that run now, token call and
+  save, and how far a stop has come, as one value. From `begin_stop` on
+  (called by `serve` at the signal) only a client request starts a renewal;
+  from `give_up_requests` on (at the drain deadline) none starts, and it
+  returns those under way in the same step. `renewals_ended` waits for them.
+  Tests in `under_way_tests.rs`
 - `src/oauth/store/scripted.rs` -- scripted refresh seam, compiled only under
   `cfg(any(test, feature = "test-utils"))`: `ScriptedRefresh`,
   `ScriptedRefreshFlow` (re-exported from `oauth::testing`),
@@ -5970,14 +6881,20 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   labeled seats by `seat_key`, `list_seats` enumerates one ref per stored seat
   for a bare `oauth://<provider>` ref (a store INVENTORY primitive -- no
   routing path calls it, since a bare ref resolves to the default seat alone
-  at v4), `get` near-expiry refresh + `on_auth_failure` 401 recovery;
+  at v4), `get` renews a due token;
+  both 401 hooks go through `recover_rejected`; `usable_after` lets a request
+  go out with the stored token when its renewal failed for a passing reason
+  and at least 10 seconds are left;
   preserves an existing `session_id` across token rotation (the codex provider
   flow mints the fresh `session_id` on first OAuth exchange);
   `seat_ref_from_key` inverse of `seat_key`; `probe_credential` tells a missing
-  login apart from an unreadable one; `resolve_error` adds the `routectl login`
-  hint to a missing default seat only (a labeled seat gets no command)
+  login apart from an unreadable one, and during a stop, when it can start no
+  renewal, goes by what is stored and noted; `stored_login` answers from the loaded
+  record, expired or not, without a refresh; `resolve_error` adds the
+  `routectl login` hint to a missing default seat only (a labeled seat gets no command)
 - `src/oauth/providers/mod.rs` -- `OAuthFlow` trait + `lookup` registry +
-  `known_provider_ids` (anthropic, codex, xai, antigravity); `AuthParams`,
+  `known_provider_ids` (anthropic, codex, xai, antigravity) and
+  `is_known_provider` (what `lookup` accepts); `AuthParams`,
   `token_parse_error`, and `token_status_error`/`safe_token_error_code`
   (body-free token-endpoint error mapping); also the token-endpoint mechanics
   every provider flow shares (`pub(super)`): `TokenEndpoint` with
@@ -6002,6 +6919,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   by `lookup` but absent from `known_provider_ids`; lets dependent crates'
   tests dispatch a seeded managed token to a loopback mock; both token legs
   return an error with no network call
+- `src/oauth/token_scope.rs` -- task-local record of one client request: per
+  login the token it was given and whether its one token call is spent, when
+  the request began, and whether it is an availability probe
 - `src/oauth/project_cache.rs` -- `OAuthStoreProjectCache`: a
   `CloudProjectCache` (trait in routectl-core) backed by the OAuth store;
   `get` delegates to `SecretStore::peek_cloud_project_id`, `put` to
@@ -6012,7 +6932,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 ### Tests
 
 - `tests/secret_resolution.rs` -- `SecretRef::parse` happy/error paths plus
-  `MemoryStore` env/file resolution
+  `MemoryStore` env/file resolution, `validate` agreement with `get` (no value,
+  no log), and FIFO / symlink `file://` refs handled without blocking
 - `tests/codex_refresh_tracing.rs` -- refresh-flow tracing coverage for the
   codex (chatgpt-oauth) provider; drives the public refresh path against a
   test-owned loopback sinkhole (the pinned token host resolved to it, so no
@@ -6022,6 +6943,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `new_refresh_token_present`, sha8) emit without leaking token values
 - `tests/xai_refresh_tracing.rs` -- the same tracing coverage for the xAI
   OAuth refresh flow, with the same loopback sinkhole for its token host
+- `tests/network_fence.rs` -- holds that a renewal in an integration-test build
+  asks for no provider host, against a recording loopback proxy
 
 ## routectl-usage
 
@@ -6063,7 +6986,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   in `query/capability.rs` (agreement pinned by the round-trip test)
 - `src/capability_ack.rs` -- the ACKNOWLEDGED SINGLE capability-event write: one
   ordinary event whose outcome the caller awaits. `CapabilityEventWrite`
-  (`Committed` / `SupersededByBoundary` / `SupersededByPurge` / `WriteFailed`,
+  (`Committed` / `SupersededByBoundary` / `SupersededByPurge` /
+  `SupersededByAddressChange` / `WriteFailed`,
   with `is_durable()` the ONE predicate every consumer asks and `as_str()` the
   closed log token; no timed-out variant, for the same reason `BatchCommit` has
   none), `AcknowledgedCapabilityEvent` (the row + its `EventStamp` + the one-shot
@@ -6089,10 +7013,16 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `capability_writer_unavailable`. Both resolve to one OUTCOME here (a caller's
   action is identical: the row is not durable) while the counters keep the
   distinction capability-persistence health reads and an operator needs
+- `src/capability_address.rs` -- which address each provider entry's capability
+  rows were learned at: the per-entry `meta` record (digest and cutoff row id,
+  `read_address_records`, `AddressRecord::admits`), the `AddressBook` of changes
+  not stored yet, shared by handle and writer, and
+  `UsageHandle::{confirm_addresses, begin_addresses}`
 - `src/capability_batch.rs` -- the ACKNOWLEDGED atomic capability-event batch,
   the crate's batch non-best-effort write. `BatchCommit`
   (`Committed{rows}` / `Unavailable` / `ChannelFull` /
-  `WriteFailed` -- every non-commit is a NAMED outcome so a caller can hold
+  `WriteFailed` / `Superseded`, every row learned before its provider entry got
+  another address -- every non-commit is a NAMED outcome so a caller can hold
   its old state rather than proceed on an unpersisted boundary),
   `CapabilityBatch` (rows + the one-shot ack sender, carried as a single
   `WriterMessage` so the batch keeps its place in the writer's append order),
@@ -6148,24 +7078,30 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   capability_events_dropped_full / capability_events_persisted, and the five
   `account_readings_*` history counters, and the in-hand flag: `begin_handling_message`
   returns the crate-internal `HandlingMessage` guard that clears it on drop, unwind included,
-  and the shutdown drain reads it through `is_handling_message`); `try_send_account_readings`
-  hands one observation's history rows to the writer, best effort
-- `src/ledger_gap.rs` -- `GapTracker`: the writer thread's record of
-  queue-full request drops, appended to `ledger_gaps` as they occur
-  (`QUEUE_FULL_CAUSE` is the crate-internal cause token)
+  and the shutdown drain reads it through `is_handling_message`), which also
+  carry the mutex-guarded `AddressBook` (see `src/capability_address.rs`); `try_send_account_readings`
+  hands one observation's history rows to the writer, best effort; it
+  logs nothing itself, returning a refused one as `RefusedAccountReadings`, which
+  the caller logs through `warn`
+- `src/ledger_gap.rs` -- `GapTracker`: the writer thread's record of lost
+  request rows not yet in `ledger_gaps`: queue-full drops (`QUEUE_FULL_CAUSE`)
+  and failed inserts (`WRITE_ERROR_CAUSE`, one row per distinct request start);
+  `record_lost_write`, `persist_new_losses`
 - `src/query/mod.rs` -- read-query facade: owns the shared row/error types
   `QueryError` (`Sqlite` + `Interrupted`, the latter distinguishing a fired
   query deadline from a real DB fault, + `InvalidBucket` for a time-bucket grid
-  that violates its width/count invariants) and its hand-written
+  that violates its width/count invariants, + `UnmatchedLifetimes` for cache
+  writes read under a key the aggregate did not return) and its hand-written
   `From<rusqlite::Error>`, which is what makes `Interrupted` (a fired deadline
   OR a set cancel flag) reachable from EVERY query function without any of
   them taking a deadline parameter;
   `GroupKey` at the fine `(model, provider, upstream, alias, provider_kind,
-  seat)` grain (`provider_kind` is a COST dimension, not a display one: it
+  seat, source)` grain (`provider_kind` is a COST dimension, not a display one: it
   carries the kind PERSISTED with the row so each era of a re-kinded provider
   prices by what it was, and a surface reporting at the kind-agnostic grain
   coalesces the partitions back together after pricing; `seat` is the
-  persisted credential identity, never derived from `provider`), `AggRow` and
+  persisted credential identity, never derived from `provider`; `source` is the
+  row's `CredentialSource`, `None` on the reads that do not decide it), `AggRow` and
   re-exports the whole read-side surface from its submodules so every symbol
   stays at `routectl_usage::` unchanged. Also the `inference_rows!` predicate
   every inference-population reader splices in to exclude token-count rows,
@@ -6206,55 +7142,73 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   macros over this module's base column list, so no statement can drift past the
   shared row mappers -- the series statement is the SAME select plus one trailing
   `(ts_start - ?8) / ?7 AS bucket` column (`?7` width, `?8` anchor) and
-  `, bucket` on the GROUP BY. The crate-internal `ReadWindow` (window,
-  alias / provider / model filters, rowid watermark, bucket anchor; `params` /
+  `, bucket` on the GROUP BY. `Grain` (`Base`, or `Client`, which adds the
+  client as the last column) picks the statement pair (`aggregate_statements`,
+  `error_class_statements`). The crate-internal `ReadWindow` (window,
+  alias / provider / model filters, grain, rowid watermark, bucket anchor; `params` /
   `bucketed_params`) is the one bind set `read_fine_rows`,
   `read_error_classes`, the lifetime read and the timings read share, each checking the
   `ReadLimit` per row; `error_rows!` is the one error predicate behind
-  `AggRow::errors`, the class read and the v22 error-rows index
+  `AggRow::errors` and the class reads; it is `error_index_rows!`, the predicate
+  of the v22 error-rows index, without the requests never sent
+  (`never_sent_outcome!`, which `not_sent_total` counts); `sent_latency!` is
+  the one latency expression, NULL for those requests, behind every latency
+  figure
+- `src/query/credential_source.rs` -- `CredentialSource` (`managed_login`,
+  `configured_credential`, `client_provided`, `unknown`) and
+  `credential_source_expr!`, the one SQL expression that decides it per row
+  from recorded evidence (attempts, provider, seat, the forwarded marker in
+  `extra`, `operation`), never from current config; NULL for a row with no
+  attempt or provider and no priceable usage. `fine_key!` (`query/mod.rs`)
+  puts it in the key of the grouped aggregate, lifetime and error-class
+  statements, and a constant NULL in the two `/status/usage` statements
 - `src/query/grouped.rs` -- the grouped, priced, limit-bounded aggregate:
   exports `query(db, &QuerySpec, price, limit)` (`limit` a `ReadLimit` or a
   bare deadline `Instant`) plus `QuerySpec`,
   `GroupDim`, `RowCost`, `QueryResult`, `QueryGroup`, `QueryMetrics` /
-  `QueryTotals`, `MissingPrice`, `CostStatus`, `EquivalentStatus`, and the time-series types `BucketSpec` /
+  `QueryTotals`, `SourceUsage`, `MissingPrice`, `CostStatus`, `EquivalentStatus`, and the time-series types `BucketSpec` /
   `QuerySeries` / `SeriesBucket`. `GroupDim` is THE one grouping list every
-  usage reader offers (`model`, `alias`, `provider`, `seat`; `ALL`, `as_str`,
-  `parse`, NULL reading as `(unattributed)`), shared by `routectl
+  usage reader offers (`model`, `alias`, `provider`, `seat`, `client`; `ALL`, `as_str`,
+  `parse`, `grain`, NULL reading as `(unattributed)`, a NULL client as `other`), shared by `routectl
   usage --by` and `/status/query`. `QuerySpec::group_label` is the one rule
   every reader labels a fine row by: under `seat` a persisted seat wins, a
-  seatless row takes the account its served provider entry maps to in
-  `QuerySpec::entry_accounts` (API-key and cloud entries, from
-  `AccountIdentities::entry_accounts`), else `(unattributed)`. The read (`slices.rs`) returns raw fine
-  rows at the `(model, provider, upstream, alias, provider_kind, seat)` grain
+  seatless row is labelled by its `CredentialSource` (`#<provider>` for a
+  configured credential, `CLIENT_PROVIDED` for the client's own), else
+  `(unattributed)`. The read (`slices.rs`) returns raw fine
+  rows at the `(model, provider, upstream, alias, provider_kind, seat, source)` grain
+  (plus the client under `client`)
   with alias/provider/model filters as BIND params (`model_filter` matches the
   served model, or the requested one on a never-dispatched row); the fold prices each fine row
   through the caller's closure BEFORE upstream is dropped (on the calling
   thread, after the slices merge), rolls to the coarse `GroupDim` (sums
   additive, MAX-across-MAX, ratios kept as numerator/denominator pairs),
   derives the display metrics as `Option` (absent, never 0, when no row was
-  eligible), and folds totals from the same accumulators. `QueryMetrics`
+  eligible), and folds totals from the same accumulators (under `client`, totals
+  and buckets are priced from the rows merged back across clients). `QueryMetrics`
   carries per-set `errors_by_class` (summing to `errors`), the
   `cache_read_present` / `server_tool_present` / `cache_write_present`
   presence counts, `client_disconnect_pre_dispatch`, `ttft_avg_ms` /
   `ttft_max_ms` / `latency_avg_ms` / `latency_max_ms` (a request-weighted
-  mean and an observed maximum), the exact nearest-rank `ttft_p50_ms` /
+  mean and an observed maximum; latency over the requests sent to a provider,
+  absent when there are none), the exact nearest-rank `ttft_p50_ms` /
   `ttft_p90_ms` / `ttft_p99_ms` / `latency_p50_ms` / `latency_p90_ms` /
   `latency_p99_ms` (from `timings.rs`, same populations as the means),
   `throughput_tok_s` as summed
   generation output over summed generation time, `ctx_avg` / `ctx_peak` over
   fresh input plus cache read plus cache write, a token-weighted
-  `cache_hit_pct`, `missing_price_dimensions` (sorted, deduplicated labels
+  `cache_hit_pct` over the requests that reported a cache read,
+  `missing_price_dimensions` (sorted, deduplicated labels
   the pricer reported), `missing_prices` (the distinct `MissingPrice`
   {fine model, dimension, `config_key`} pairs behind them; this crate leaves
   `config_key` `None` for the caller to fill), and
   `cache_write_unknown_tokens` (summed cache writes with no reported
   lifetime). Under the alias grouping each `QueryGroup` also carries
-  `requests_by_model` (requests per served fine model; `serde(skip)`, not on
+  `requests_by_model` (sent requests per fine model; `serde(skip)`, not on
   the wire). `QuerySpec::bucket` switches on the bucketed
   statement: each bucket is priced over its own rows and the groups over the
   same rows merged across buckets first, so groups are the whole window's
   with or without a series and the additive counts reconcile by construction
-  while costs and the hit share need not; the caller-resolved grid is
+  while costs need not; the caller-resolved grid is
   re-checked here (`width_ms > 0`,
   `count` in `1..=1000`, and the last bucket start computed in `i128` so it
   cannot overflow the dense fill) as this crate's trust boundary, and a row whose
@@ -6272,19 +7226,25 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `unpriced`), never an assert, because the fold is network-reachable and the
   release profile aborts on panic. `RowCost` is `Subscription(Option<f64>,
   Vec<String>)` / `Priced(f64)` / `PricedPart(f64, Vec<String>)` /
-  `Unpriced(Vec<String>)`, the label lists naming used dimensions with no
-  rate. `PricedPart` (the covered dimensions' dollar cost) adds to the priced
+  `Unpriced(Vec<String>)` / `Estimated(Option<f64>, Vec<String>)` / `NoUsage`,
+  the label lists naming used dimensions with no rate. `Subscription` is a
+  managed login, the next three a configured credential, `Estimated` the
+  client's own or an unknown credential (in neither cost field, counted as
+  unpriced) and `NoUsage` a row with no source. `PricedPart` (the covered
+  dimensions' estimate) adds to the priced
   subtotal and also counts as unpriced, so its set reads `CostStatus::Partial`.
   The subscription arm's API-equivalent value (the whole row's, or a covered
   subtotal when labels are present) is folded into a SEPARATE
   `equivalent_usd` / `any_equivalent` accumulator pair and surfaced as
-  `QueryMetrics::equivalent_cost_usd` -- `priced_usd` never sees a notional
-  dollar, so real spend and replacement value cannot conflate, and each channel
-  degrades to absent on non-finiteness without touching the other.
+  `QueryMetrics::equivalent_cost_usd`, never in `priced_usd`: `cost_usd` is the
+  estimate at API prices for configured-credential requests alone, and each
+  channel degrades to absent on non-finiteness without touching the other.
   `QueryMetrics::equivalent_status` (`EquivalentStatus`: `none` with no
   subscription row, `complete`, or `partial` when any subscription row named a
   dimension with no rate) says whether that value is whole, so no reader infers
-  completeness from presence.
+  completeness from presence. `QueryMetrics::credential_sources` keeps, per
+  `CredentialSource` of the row's key, its requests and its estimated dollars,
+  so its amounts sum to every priced dollar once.
   `QueryResult`/`QueryGroup`/`QueryMetrics`/`CostStatus`/`EquivalentStatus`/`QuerySeries`/`SeriesBucket`
   derive `Serialize`: the metric field names ARE the `/status/query` wire
   vocabulary, absent `Option`s serialize as explicit `null` (never skipped,
@@ -6297,29 +7257,25 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   caller's connection), cancels and joins every slice on the first failure, and
   merges the raw fine rows and side maps by `(fine group, bucket)` (`FineRow` /
   `AggRow` destructured in full), plus each slice's `timings.rs` samples, for
-  `grouped.rs` to price and fold once
+  `grouped.rs` to price and fold; `MergedRead::across_clients` merges a
+  client-grain read back to the base grain
 - `src/query/timings.rs` -- exact nearest-rank p50 / p90 / p99 of TTFT and
-  latency per display group, series bucket and window: one per-row statement
-  per slice beside the aggregate (same transaction, window, filters and
+  sent-request latency per display group, series bucket and window: one
+  per-row statement per slice beside the aggregate (same transaction, window, filters and
   watermark), values concatenated across slices, then selected; `grouped.rs`
   stores the figures on each `QueryMetrics`
 - `src/query/cache_lifetimes.rs` -- per-lifetime cache-write sums for pricing:
-  `aggregate_with_cache_lifetimes` (the aggregate plus each fine row's
+  `aggregate_with_cache_lifetimes` (the source-split aggregate plus each fine row's
   `CacheWriteLifetimes`: tokens per lifetime seconds, unknown remainder, invalid
-  split flag) and the crate-internal `read_lifetimes` / `attach` pair `query`
+  split flag) and the crate-internal
+  `read_lifetimes` / `attach_all` pair `query`
   merges into its fine rows (bucketed on the series path). The statement
-  returns one row per ledger row with a positive write total (the
-  `cache_write_tokens > 0` partial-index predicate, no SQL grouping) and each
-  raw split is parsed and folded per fine group in Rust; `attach` merges the
-  aggregate's legacy 5m/1h column sums as the 300 s / 3600 s lifetimes. The
+  returns one row per ledger row with a positive write total (no SQL grouping;
+  read from the covering index at the base grain) and each
+  raw split is parsed and folded per fine group in Rust; `attach_all` merges the
+  aggregate's legacy 5m/1h column sums as the 300 s / 3600 s lifetimes and
+  answers `QueryError::UnmatchedLifetimes` when an entry matches no row. The
   unpriced `aggregate` never runs it
-- `src/query/would_trim.rs` -- would-trim + K-calibration read queries;
-  exports `would_trim_summary`, `shadow_misfire_summary`,
-  `near_lossless_attribution_summary`, `k_calibration_summary`,
-  `read_reuse_samples_since` with their summary/row types (`WouldTrimSummary`,
-  `ShadowMisfireSummary`, `NearLosslessAttributionSummary`, `KCalibration`,
-  `ReuseSampleRow`); carries the COALESCE zero-row guards so a SUM/CASE over
-  an empty ledger reads as 0 rather than erroring
 - `src/query/observation.rs` -- `observation_totals(db, from, to)` ->
   `ObservationTotals`: a window's summed per-request observation counts plus
   its `ledger_gaps` totals (`has_gap()`). Tests: `observation_tests.rs`
@@ -6335,22 +7291,6 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   windows the usage channel dropped nothing in (service-side `dropped_full` /
   `dropped_closed` / `write_errors` flat); a nonzero `strings_rejected`
   signals a minifier defect, not traffic headroom
-- `src/query/cache_ignore.rs` -- per-lane cache-ignore evidence over a window;
-  exports `cache_ignore_lanes` + `CacheIgnoreRule` / `CacheIgnoreLane` /
-  `CacheIgnoreLanes` / `CACHE_IGNORE_LANE_CAP`. Config-agnostic: the caller passes
-  one rule per eligible provider (minimum prompt, cache lifetime), bound as one
-  JSON parameter read through `json_each`. Pairs each inference, non-probe,
-  session-keyed row with its previous same-lane row (`LAG` over session,
-  provider, seat, model) BEFORE applying outcome and the other predicates, so a
-  failed turn breaks a pair. A turn qualifies on ok/ok, `caller_supplied`, an
-  anthropic-api or bedrock kind, gap within the lifetime, a stable prefix epoch,
-  prompt at the minimum, and non-NULL read and write totals (`cache_write_total_expr!`,
-  so absent stays apart from zero); zero/zero is evidence, else active. Returns
-  per-lane counts with distinct sessions and no session id, at most
-  `CACHE_IGNORE_LANE_CAP` (256) lanes with a `truncated` flag; lanes with no
-  active turn sort first, so the cap drops lanes that already showed cache
-  activity before any that might be ignoring. The `caller_supplied` and kind tokens are leaf-preserving
-  mirrors of core, welded by a routectl-cli round-trip test
 - `src/query/cache_decision.rs` -- cache-breakpoint decision read query over the
   v16 columns; exports `cache_decision_summary` + `CacheDecisionSummary`
   (per-region decided/emitted pair plus the `prefix_epoch_event` breakdown).
@@ -6358,34 +7298,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   skips NULLs, so pre-v16 rows are excluded from the denominator instead of
   counting as declines. The `auto_emitted` token and the three `PREFIX_EPOCH_*`
   values are BOUND parameters, so a renamed token or renumbered constant cannot
-  silently desync from the SQL. ALSO exports the bounded suppressed-session
-  finder `suppressed_sessions` + `SuppressedSessions` /
-  `SuppressedSessionRow` / `SUPPRESSED_SESSION_CAP`: the window's
-  `(session, provider_kind, model)` triples whose rows carried
-  `auto_skipped:k_below_break_even`, with a per-triple suppressed-REQUEST count
-  (an `OR` across the two decision columns selects a doubly-marked row once, so
-  front + terminal suppression is one withheld request), first/last suppression
-  instants, newest-last-suppression-first ordering with the raw triple as the
-  tiebreak, a fixed cap, and a `truncated` flag proven by requesting one row
-  past the cap. Rows missing any part of the triple are excluded (the estimator
-  keys on the whole triple). It is the DETECTION surface for a session wrongly
-  latched off caching -- that loss accrues at HTTP 200 with every health signal
-  green, so it is bounded by find-time. VALIDITY: sessions seen, never a rate --
-  same drop-counter caveat as `reduction.rs`. The two token literals here are
-  deliberate leaf-preserving MIRRORS of `routectl_core::cache_decision` (same
-  posture as `reduction.rs`'s `BYTES_PER_TOKEN_ESTIMATE` and
-  `capability_event.rs`'s `TOMBSTONE_VERDICT`); agreement with the emitting
-  spelling is pinned by a BEHAVIORAL round-trip test in routectl-cli, the only
-  crate seeing both sides -- it writes a row carrying the core const and
-  asserts the finder returns it, because a divergence would otherwise surface
-  as an empty result indistinguishable from a healthy window
-- `src/query/session_ref.rs` -- `session_ref`: per-process salted digest
-  (`OnceLock<RandomState>` + `hash_one`) of a ledger session key, so a read
-  query can report session IDENTITY without handing a raw client-supplied key
-  to a renderer. Same construction and guarantee as the router's
-  `log_hash::salted_log_hash`, duplicated rather than imported because this
-  crate is a leaf; never a fingerprint, nothing may persist one or compare one
-  across runs
+  silently desync from the SQL. The `auto_emitted` literal is a
+  leaf-preserving MIRROR of `routectl_core::cache_decision`, pinned by the
+  `usage --detail` tests in routectl-cli, which write rows with core's const
 - `src/query/stream_extra.rs` -- `for_each_stream_extra` + `StreamExtraRow`:
   visits every streaming row of one ingress dialect in a half-open window,
   oldest first, handing back its persisted provider/kind/model/upstream, outcome and raw
@@ -6419,53 +7334,74 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   their row types `CapabilityEventRow` (rowid + all columns as `Option` per
   the nullable-by-DDL schema) and `TombstoneRow`; holds a private
   tombstone-verdict literal mirroring `capability_event.rs`
-- `src/writer.rs` -- `UsageWriter`, the single writer thread: opens the DB at
-  boot (no-op drain on failure), drains the opaque `WriterMessage` channel into
-  `requests` / `capability_events` / `account_readings`, records `ledger_gaps`,
+- `src/writer.rs` -- `UsageWriter`, the single writer thread: opens the DB (`start`)
+  or takes an open that already ran (`start_opened`), a no-op drain after a
+  failed one, drains the opaque `WriterMessage` channel into
+  `requests` / `capability_events` / `account_readings`, stores pending
+  provider address changes ahead of each message, records `ledger_gaps`,
   and `shutdown` -> `ShutdownOutcome` (`TimedOut { queue: QueueAtDeadline }` is
   `Empty`, `Abandoned(n)` with n = queued writer messages plus the one in hand, or
   `Unknown`; `queue_at_deadline` computes it and `log_drain_timed_out` logs INFO for
   `Empty`, WARN otherwise); see its module doc
+- `src/test_support.rs` -- behind `cfg(any(test, feature = "test-utils"))`, for
+  this crate's and the CLI's tests: `drain_writer` stops a writer and fails
+  naming the cause (a handle still alive, a writer still working after
+  `WRITER_HANG_LIMIT`, a panic, lost records), `drain_writer_with_losses`
+  returns the `Losses` for a test that loses records on purpose, and
+  `start_writer` / `prepare_ledger` start on a copy of one empty ledger made
+  once per process
 - `src/account_reading.rs` -- `AccountReadingRow` (one `account_readings`
   history row; `report()` derives `windows` / `no_windows` from whether it
   carries an `AccountReadingWindow`) and the token enums
   `AccountReadingSource`, `AccountReadingReport`, `WindowLengthClass`,
   `WindowStarted`, whose `as_str` values are the table's CHECK tokens; also
-  `insert_account_readings` / `persist_account_readings` -> `HistoryWrite`,
-  one observation's rows in one transaction
+  `store_account_readings` / `persist_account_readings` -> `HistoryWrite`:
+  the highest reading per account, window, series and 5-minute slot, one
+  observation in one transaction
 - `src/cache_writes.rs` -- `cache_write_columns(total, lifetimes) ->
   CacheWriteColumns`, the one builder of the v21 `cache_write_tokens` /
   `cache_write_lifetimes` bound values (a split with no total takes its sum;
   canonical JSON keyed by decimal seconds in numeric order; a split above the
   total is stored as reported); the writer binds only its output
 - `src/db.rs` -- `UsageDb`, `open`, `open_readonly`, `open_readonly_fastfail`,
-  `OpenError`: usage-DB connection open (writer and read-only). Before a
-  schema step on an existing ledger (1 <= version < current), `open` copies
-  it aside with the SQLite backup API to
-  `<file>.pre-v<N>-<YYYYMMDDTHHMMSSZ>.bak` (written as `.partial`, verified,
-  renamed; `COPIES_KEPT` = 2 kept, the new copy always and otherwise the
-  newest by the name's stamp);
-  a failed copy is `OpenError::CopyAside` and no step runs. A symlinked
+  `OpenError`: usage-DB connection open (writer and read-only), and the copy
+  made before a schema step: `copy_aside` writes
+  `<file>.pre-v<N>-<YYYYMMDDTHHMMSSZ>.bak` with the SQLite backup API (as
+  `.partial`, verified, renamed to a name nothing has); `prune_copies` keeps
+  `COPIES_KEPT` = 2, the new copy always and otherwise the newest by the name's
+  stamp. A symlinked
   ledger is resolved to its target for the copy and the path
   `OpenError::VersionTooNew` names. Also `restore_steps`, the restore text
   both `VersionTooNew` errors carry
+- `src/upgrade.rs` -- `open_with`, the writable open behind `open`: when a
+  schema step is due on an existing ledger it takes SQLite's exclusive lock
+  (waiting up to `UPGRADE_WAIT`), reads the version again, checks the room,
+  copies, runs the ladder, prunes, and closes that connection to give the lock
+  up. `Attempt` / `Stage` are the points its tests act at
+- `src/free_room.rs` -- `free_room(dir)`, the bytes this user can still write
+  there (`statvfs`, or `GetDiskFreeSpaceExW` on Windows), `None` when unknown
 - `src/schema.rs` -- the ledger DDL (`requests`, `capability_learn_events`,
-  `capability_events`, `ledger_gaps`, `meta`) and `SCHEMA_VERSION` (23); each
+  `capability_events`, `ledger_gaps`, `meta`) and `SCHEMA_VERSION` (24); each
   version's columns are commented in the DDL itself. The v23
   `CREATE_ACCOUNT_READINGS_TABLE` (reading history, CHECK tokens welded to
   `account_reading.rs`) and `CREATE_ACCOUNT_READINGS_TS_INDEX`. Also the v21
   `CREATE_CACHE_WRITE_TS_START_INDEX` partial index (`WHERE cache_write_tokens
-  > 0`) the per-lifetime write read filters on, and the three v22 read
-  indexes: `CREATE_AGG_COVERING_INDEX` (`ts_start` then every column the
-  aggregate statements read), `CREATE_ERROR_ROWS_INDEX` (partial over the
-  error predicate) and `CREATE_QUOTA_SEAT_INDEX` (partial `(seat, ts_start)`
+  > 0`), which no statement here reads through, and the three read
+  indexes: `CREATE_AGG_COVERING_INDEX` (v24; `ts_start` then everything the
+  aggregate, cache-write, timing and source-split error-class statements read
+  at the base grain, `extra` only as `forwarded_marker_expr!`), `CREATE_ERROR_ROWS_INDEX` (v22;
+  partial over the errors and the requests never sent, for the `/status/usage`
+  class read, which leaves the latter out) and
+  `CREATE_QUOTA_SEAT_INDEX` (v22; partial `(seat, ts_start)`
   over quota-bearing rows); their column sets and predicates are welded to the
   statements by `schema_index_tests.rs`
 - `src/migrate.rs` -- forward-only schema migration / version stamping against
   the `meta` table (one `migrate_vN_to_vM` step per version, the appended-column
-  lists `V18`/`V19`/`V20`/`V21_REQUESTS_COLUMNS`, and `V22_INDEXES`, the three
-  `IF NOT EXISTS` indexes the column-free v21 -> v22 step creates; the
-  create-only v22 -> v23 step adds `account_readings` and its index); also `purge_legacy_capability_observations(conn)`, a
+  lists `V18`/`V19`/`V20`/`V21_REQUESTS_COLUMNS`, and `V22_INDEXES`, the
+  error-rows and quota-seat indexes the column-free v21 -> v22 step creates; the
+  create-only v22 -> v23 step adds `account_readings` and its index; the
+  v23 -> v24 step replaces the covering index alone); also
+  `purge_legacy_capability_observations(conn)`, a
   one-shot data step (no version bump) that deletes NULL-vocabulary
   non-tombstone `capability_events` rows below the latest tombstone's rowid,
   guarded by the `META_LEGACY_CAPABILITY_PURGE` marker (value = deleted count,
@@ -6474,6 +7410,16 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   INFO summary (`from_version`, `to_version`, `steps`) when any step ran;
   `log_stopped_partway` logs a WARN with `reached_version` when a step fails
   after an earlier one of the same run committed
+- `src/speculative_clear.rs` -- `SpeculativeClear`, the one-time clear of the
+  eleven `would_trim_*` columns of `requests` (no version bump): `turn(conn)`
+  does one bounded piece (`TURN_ROWS` rows read, written only if one holds a
+  value, log truncated after) and returns a `Turn`; the `META_SPECULATIVE_CLEAR`
+  marker lands after a whole pass that changed nothing while `PRAGMA
+  data_version` stood still. Progress is in memory only. The writer thread's
+  `drain` loop runs one turn each time it looks at its queue and finds it empty
+  and still open. Tests:
+  `speculative_clear_tests.rs`, `writer_clear_tests.rs`, on the ledgers and
+  digests of `src/speculative_clear_test_support.rs`
 - `src/retention.rs` -- `prune` (startup-only, best-effort) dropping
   `requests` rows older than the configured retention window, and
   `prune_capability_events` (same shape for the `capability_events` ledger)
@@ -6524,7 +7470,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   compiled-pin drift guard, and the daemon-owned `context_anchors`
   `ContextAnchorStore`, kept across hot reload and cold on restart, and the
   `prices` `Arc<PriceBook>` over `<config_dir>/prices.json` that the status
-  surface's pricer reads per query, outside the Router, and the
+  surface's pricer reads per query, outside the Router, the `problems`
+  `ProblemStore`, and the
   `conversation_key_salt` loaded once at startup), the
   `check_bind_safety` loopback guard, the per-concern submodule declarations,
   and the `server::` re-exports callers use. Unit tests are paired
@@ -6557,46 +7504,40 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   Anthropic-dialect route that forgets the MITM const fails a test too;
   the `/v1/*` routes take `status_gate::ingress_host_guard` when the resolved
   token set is empty, and `resolve_listener_tokens` logs one INFO line saying so),
+  the `[server.auth].tokens` walk startup shares with `config check`
+  (`each_listener_token`; `validate_listener_tokens` is the value-free check),
   the graceful
   bounded-drain shutdown
   (`serve_with_bounded_drain` + `drain_deadline_watcher` + `DRAIN_DEADLINE`),
+  which waits for open requests and then for login renewals under way, both
+  inside the one deadline, at which it gives up the open requests (tests in
+  `serve_drain_tests.rs` and `serve_renewal_drain_tests.rs`),
   MITM front-proxy spawn (`start_mitm_proxy`), and the usage-writer lifecycle
-  (`build_usage_writer` / `drain_usage_writer`; `log_usage_drain_outcome` maps the
+  (`start_usage_writer` over the start's one `routectl_usage::open` /
+  `drain_usage_writer`; `log_usage_drain_outcome` maps the
   outcome to the stop line: INFO for an empty queue, WARN with `abandoned` for
   abandoned messages, WARN "may be lost" when the count is unknown). Boot resolves the bound
   address and the listener tokens, then applies BOTH security refuses (the
   `[mitm]`-on-non-loopback hard refuse, then the token-less public-bind refuse)
   BEFORE any ledger-reading warm and before the writer starts, so a doomed boot
   never opens, migrates, or writes the usage ledger. Only then, on the owned
-  router before the `ArcSwap`, boot runs the K-store warm (`k_rebuild`), the
+  router before the `ArcSwap`, boot runs the
   calibration-lane warm (`calibration_rebuild`), and -- after
-  `build_usage_writer`, so the fail-closed boot tombstone has a `UsageHandle` to
-  enqueue through -- the learned-capability warm (`capability_rebuild` -- see
-  its module doc for the writer-ordering exception). Router construction is
+  `start_usage_writer`, so the fail-closed boot tombstone has a `UsageHandle` to
+  enqueue through -- the learned-capability warm (`capability_rebuild`).
+  Router construction is
   delegated to `router_build`. Boot seeds the initial activation inventory and
   spawns the reload pipeline (both owned by the `reload` submodule). A
   forwarded (pure-proxy) egress is an explicit `[providers.X]` entry with
   `credential = "forwarded"` -- no zero-config synthetic-egress injection
-- `src/server/warm_open.rs` -- `migrate_before_warm(db_path, warm,
-  consequence)`, the migrating open EVERY ledger-reading bootstrap warm performs
-  synchronously before its first query, shared by `k_rebuild` and
-  `calibration_rebuild`. The read-only open a warm's query needs rejects any
-  schema version other than this binary's, so a warm sequenced after the usage
-  writer would read ZERO rows off a not-yet-migrated file -- and zero rows is
-  indistinguishable from an empty ledger, so the loss reads as health. Running
-  the guarded, idempotent ladder here leaves the writer's own later open nothing
-  to do, and nothing else holds the DB at that point in bootstrap. A failure
-  skips the warm at `debug` (the writer reports it at `error` from the surface
-  that owns the ledger's health) and never fails boot. Tests in the
-  `#[path]`-included `warm_open_tests.rs`
 - `src/server/calibration_rebuild.rs` -- bridges the leaf usage ledger to the
   router's `CalibrationLedgerReader` seam and runs the boot warm of the
   per-lane token-estimate correction. `warm_calibration_from_ledger` (called
   from `serve` on the owned router before the `ArcSwap`, bootstrap-only --
   never on hot-reload, where `carry_over_calibration_from` preserves the live
-  store) runs the shared `warm_open::migrate_before_warm` open before its first
-  query: the evidence columns exist only after the newest migration and the
-  read-only open rejects an older schema outright. Read failures return
+  store) takes the outcome of the start's one writable open and skips the warm
+  when it failed: the read-only open its query uses rejects any other schema
+  version. Read failures return
   EMPTY, never partial -- a factor reduced from a half-read slice is one the
   full evidence never supported -- and the tally is logged in one info line
   (carrying `row_cap`) with a `debug` when the row cap truncated the read
@@ -6627,6 +7568,18 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   two durable beta-flag facts (a learned beta negative, an operator seed lift):
   a real Router behind a recording seat, persisted through the production
   writer and read back by a second Router; declared from `server/mod.rs`
+- `src/server/address_change_tests.rs` -- what a provider entry's learned facts
+  do when its address changes, by a config reload and by a restart, over the
+  real usage writer and ledger; declared from `server/mod.rs`
+- `src/server/recheck_restart_tests.rs` -- what a refused or passed capability
+  re-check taught, compared between the live process, a config reload and one
+  or two restarts on the same ledger; Linux only; declared from `server/mod.rs`
+- `src/server/ledger_times_tests.rs` -- what a start restores from ledger rows
+  older than the machine's own start, against a machine that was up all along;
+  Linux only; declared from `server/mod.rs`
+- `src/server/held_clock_tests.rs` -- `HeldClock` / `with_held_clock`: `Instant`
+  and `SystemTime` held still and advanced by hand in a child process, for
+  deadline tests; Linux only; declared from `server/mod.rs` as `held_clock`
 - `src/server/essential_routeaway_daemon_tests.rs` -- assembled-daemon
   acceptance for learned capability refusals across a two-lane Bedrock chain
   (one mock origin per lane, negatives learned from committed rejection
@@ -6655,35 +7608,31 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   writes on the ledger row (complete and streamed, anthropic-api and
   openai-responses), over a seeded schema-20 file migrated at boot and read
   back after a restart; declared from `server/mod.rs`
-- `src/server/capability_boundary.rs` -- the replay boundary a
-  revision-changing reload must commit BEFORE it publishes the replacement
-  router, in two phases. `admit_capability_boundary(usage, router) ->
-  Result<AdmittedBoundary, BatchCommit>` takes the CUT: under
-  `LearnedCapabilityRegistry::with_boundary_cut` (registry guard held) it
-  snapshots the catalog-independent survivors the replacement config owns and
-  ADMITS one atomic batch of the new tombstone plus a restatement of each,
-  stamped with the kind the entry recorded -- indivisible, so no observation can
-  land between snapshot and submit and be lost by both. `AdmittedBoundary::settle`
-  then runs with the guard RELEASED (a lock is never held across SQLite),
-  selecting the receipt against the shutdown signal, and only on commit runs
-  `commit_boundary_transition` (generation advance + the no-op catalog-scoped
-  prune) as one
-  transition, then the deferred retune and owner sweep. `BoundaryOutcomeReport::{Committed{survivors,generation,pruned},
-  Failed(BatchCommit), Abandoned}`; `Abandoned` is shutdown winning, which
-  publishes nothing and must not resume serving. Load-bearing because the cold-boot read starts at the
-  NEWEST tombstone: moving the boundary without re-appending the survivors
-  leaves them acting for this process's life and gone at the next restart. Each
-  restatement is stamped from the entry's own `last_seen`, never the reload
-  instant, so a reload never extends a verdict's decay life, and carries the
-  survivor's value (`Router::with_restated_value`) as its `upstream_token` in
-  the live write's encoding, so a rewrite verdict keeps its value across the
-  boundary. The tombstone-plus-
-  restatement rows are built by `boundary_batch`, shared with the boot
-  revision-mismatch path in `capability_rebuild.rs`. `Failed` or
-  `Abandoned` makes `handle_config_reload` reject the reload and keep the
-  previous router live, with generation, registry and published Router
-  untouched. Tests in the `#[path]`-included `capability_boundary_tests.rs` drive the
-  real writer / SQLite / reload / ledger-reader / restart path
+- `src/server/reading_history_daemon_tests.rs` -- assembled-daemon reading
+  history: the quota headers of an answered request, whole and streamed, leave
+  their `account_readings` rows; declared from `server/mod.rs`
+- `src/server/managed_login_wire_daemon_tests.rs` -- assembled-daemon wire
+  check of requests on a managed Anthropic login (tools renamed, sorted or left
+  out, the identity line), findings read from the health panel; declared from
+  `server/mod.rs`
+- `src/server/responses_store_daemon_tests.rs` -- assembled-daemon `store` and
+  `include` members in the body an openai-responses upstream receives, per
+  ingress, auth surface and config layer; declared from `server/mod.rs`
+- `src/server/malformed_success_reply_daemon_tests.rs` -- a success status with
+  an unusable body through the assembled daemon, from every provider format: a
+  refused one and a cut one, with and without a next target (calls, breaker,
+  client error, ledger row, log), and which of them the problem list holds;
+  declared from `server/mod.rs`
+- `src/server/attempt_count_daemon_tests.rs` -- the attempt count and outcome on
+  the ledger row through the assembled daemon: calls sent, tried, or refused
+  before sending, whole, streamed and token counts; declared from
+  `server/mod.rs`
+- `src/server/capability_boundary.rs` -- `boundary_batch`, the rows that move
+  the capability replay boundary (fresh tombstone, seed-clear rows, survivor
+  restatements), used by the boot restatement in `capability_rebuild.rs`; plus
+  the `#[cfg(test)]` seam `admit_capability_boundary` /
+  `AdmittedBoundary::settle` / `BoundaryOutcomeReport` over the registry's
+  cut/settle protocol
 - `src/server/capability_rebuild.rs` -- serve-side reaction to the shared
   capability-ledger read (the reader, clock map, and boundary classification
   live in `ledger_reader.rs`). `warm_capability_registry_from_ledger` (called
@@ -6692,16 +7641,18 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   loaded_rows }` (`WarmOutcome::as_str` is the stable token: `not_run`,
   `replayed`, `restated`, `restate_failed`, `cold`, `no_tombstone`,
   `unreadable` carrying its path-free class) that `serve` hands to
-  `StatusState::with_warm_report` for the served doctor, and classifies the boundary via
+  `StatusState::with_warm_report` for the served doctor, hands the usage writer
+  each provider entry's address digest (`confirm_addresses`) before anything
+  else is written, and classifies the boundary via
   `ledger_reader::classify_boundary` and either replays the post-boundary
   slice through `Router::rebuild_learned_from_ledger` (matching-revision
   tombstone), restates survivors on a stale-revision tombstone, or fails
   closed. `restate_survivors_past_new_boundary` (revision mismatch) replays
   the slice after the STALE tombstone into a scratch registry under this
-  boot's revision (`should_replay` keeps every row, since no key is
-  catalog-scoped, each survivor carrying its replayed value via
+  boot's revision (`should_replay` keeps every row whatever revision it
+  carries, each survivor carrying its replayed value via
   `ReplayedFieldValues::attach`), commits `capability_boundary::boundary_batch`
-  (fresh tombstone + restatements) atomically, and only on commit replays
+  (fresh tombstone + seed clears + restatements) atomically, and only on commit replays
   the same rows into the live registry; on failure (the slice read via
   `try_read_events` OR the batch commit) nothing is committed, an ERROR logs
   the path-free class, and the registry stays empty. `fail_closed_outcome` maps the remaining
@@ -6711,9 +7662,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   boot's revision through the ACKNOWLEDGED batch path -- not best-effort,
   because a boot that left a stale-revision tombstone in place would have every
   verdict this session learns land before the boundary a later boot reads from,
-  and a same-revision reload moves no boundary of its own. A failure logs at ERROR; boot never fails on the usage subsystem. `emit_rebuild_log` reports
+  and a reload moves no boundary of its own. A failure logs at ERROR; boot never fails on the usage subsystem. `emit_rebuild_log` reports
   the per-verdict tally plus the skip tallies (`skipped_unknown` for an
-  unrecognized token, `skipped_revision` for a revision eviction,
+  unrecognized token, `skipped_revision`, always 0,
   `skipped_vocab` for an unmappable vocabulary version, `skipped_lane`,
   `skipped_owner`, `skipped_namespace`) and `degraded_value` with
   WARN-on-`REBUILD_ROW_LIMIT`-truncate. Boot never
@@ -6721,6 +7672,23 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `src/server/cc_pin_drift.rs` -- `CcPinDriftGuard`: warns once per distinct
   ingress-observed Claude Code version differing from the compiled pin.
   `AppState`-owned
+- `src/server/unread_cache_writes.rs` -- `UnreadCacheWrites`: decides when
+  repeated unread prompt-cache writes of one provider and model are due a
+  warning. `AppState`-owned, so the counts outlive a config reload. Tests:
+  `unread_cache_writes_tests.rs` (the counting rule, its time order under
+  parallel writes) and `unread_cache_writes_handler_tests.rs` (the real
+  request handler across a reload)
+- `src/server/problems.rs` -- `ProblemStore`: the problems and known limits seen
+  since the start, up to 64 rows, for `/status/problems`. `AppState`-owned, so
+  it outlives a config reload. Takes only a `Sighting` (fixed words, numbers,
+  masked paths, a `RequestOutline`). Tests: `problems_tests.rs` (which row goes
+  and what it shows), `problems_daemon_tests.rs` (what a real request is listed
+  as), `problems_refused_tests.rs` (every unreadable reply once, whatever the
+  request then ended in), `problems_model_tests.rs` (which model a row names after skipped and
+  tried targets), `problems_order_tests.rs` (the outline comes after the client's whole
+  answer), `problems_secrets_tests.rs` and
+  `problems_reply_secrets_tests.rs` (planted markers), over
+  `problems_rig_tests.rs`
 - `src/server/ledger_reader.rs` -- shared read-only bridge from the usage
   capability-event ledger to the `routectl-router` replay seam, constructed by
   BOTH the serve warm (`capability_rebuild.rs`) and the offline doctor gather
@@ -6728,10 +7696,12 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   map, row cap, or lane-key contract. Owns the concrete
   `LedgerCapabilityReader` (`CapabilityLedgerReader` impl: per-call read-only
   open, `now`/`now_ms` clock anchors captured once so every mapped row shares
-  one basis, `loaded_rows` count), the wall-clock-to-`Instant` `map_instant`
-  (age clamped to zero so a future-dated row lands at `now`, `checked_sub`
-  clamp so an ancient row never underflows), the `REBUILD_ROW_LIMIT` = 5000
-  read cap, and `epoch_ms_now` (shared with the hot-reload tombstone seam).
+  one basis, `loaded_rows` count), the wall-clock-to-`Instant` `map_instant`,
+  `clock_lead` (how far `now` runs ahead of the process's clock where an
+  `Instant` cannot reach back to the epoch, so each row keeps its age; undone by
+  `settle_replayed_times` in the router's `src/learned_capability.rs`), the
+  `REBUILD_ROW_LIMIT` = 5000 read cap, and `epoch_ms_now` (shared with the boot
+  boundary writes).
   `classify_boundary(db_path, catalog_version, overlay_revision) ->
   BoundaryOutcome` resolves the tombstone boundary read-only and PURELY -- no
   logging, no writes -- into `Replay | Cold | NoTombstone |
@@ -6744,22 +7714,28 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   that must tell a failed read from an empty one (the doctor gather, the boot
   survivor restatement) replays only rows it actually read.
   `open_error_class` maps a usage-DB `OpenError` to a fixed path-free class
-  token (a new variant is a compile error; reused by `doctor_panels.rs`; see
+  token (a new variant is a compile error; see
   the function's own doc comment for the `version_too_old` / `expected` split).
   Lane-key contract: the persisted `lane_key` IS the registry `state_key` and
   the persisted `capability` is already normalized; the persisted
   `provider_kind` (empty for NULL) is carried into the replay row for the
-  owner check. Tests in the `#[path]`-included `ledger_reader_tests.rs`
+  owner check. A row learned at another address of its provider entry is
+  skipped (`AddressRecord::admits`). Tests in the `#[path]`-included `ledger_reader_tests.rs`
 - `src/server/router_build.rs` -- Router construction from a parsed config:
   `build_router_from_config` (the shared build path reused by boot and every
   hot-reload -- runs the whole shared `collect_config_validation` suite and
   returns its first error BEFORE any construction, then runs the
-  build-path-only `[mitm]` validator and installs the resolved models) and
+  build-path-only `[mitm]` validator, installs the resolved models with the
+  build's pool reports and load failures, and refuses a chain entry whose
+  model failed to build, an entry that is also an alias key meaning that
+  alias) and
   `log_advisory_warnings` (one WARN per advisory config finding, named by
   category; called at serve startup and per accepted config reload, never from
   the build, which also runs on seat-set changes). Split out of `serve`
   so the `reload` coordinator depends on this builder directly, keeping the
-  serve <-> reload edge one-way; re-exported at a `server::` path from `mod.rs`
+  serve <-> reload edge one-way; re-exported at a `server::` path from `mod.rs`.
+  `build_router_from_config_with_cookie_path_for_tests` (`cfg(test)`) is the
+  same build with a given cookie-jar path and persist choice
 - `src/server/reload.rs` -- config/credential/seat reload + activation
   coordinator, owning the `spawn_blocking` hot-reload boundary.
   `spawn_reload_pipeline` wires the file-watch task + SIGHUP trigger
@@ -6769,44 +7745,51 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   a `ReloadRequest` channel and fans each config request through
   `apply_config_reload` (on `Ok(Some(..))` advance the config,
   stamp the load, recompute activation; on `Err(ReloadFailure)` record the
-  class via `DaemonMeta::record_reload_failure`; a shutdown-abandoned boundary
-  returns `Ok(None)` and records nothing) into `handle_config_reload` (re-read
+  class via `DaemonMeta::record_reload_failure`; `Ok(None)`, no config path
+  registered, records nothing) into `handle_config_reload` (re-read
   config.toml via `read_parse_validate_config` off a
   `spawn_blocking` worker, rebuild the live `Router` behind `ArcSwap`, carry
   over per-nickname runtime state, flip the usage capture gate, log the new
-  config's advisory warnings (`log_advisory_warnings`), commit one
-  capability replay boundary when the routers' revision stamps differ
-  (unreachable while the stamps are frozen), and emit the restart-required diff via
+  config's advisory warnings (`log_advisory_warnings`), and emit the restart-required diff via
   `config_classify::collect_restart_required_changes` --
   bind/listener-auth/body-limit, `usage.db_path`, and
   `[mitm]` all restart-required since their listeners/state are startup-only;
-  the success line stamps a before/after pair per kill switch that FLIPPED
-  (`[reduction] enabled`, `[cache] k_gated_emission`), single-sourcing the
-  message text through a local macro so every arm is byte-identical)
-  or `handle_credentials_reload` -> `rebuild_router_for_seat_change`
-  (seat-set-gated rebuild off the unchanged config);
+  the success line stamps a before/after pair when the `[reduction] enabled`
+  kill switch FLIPPED, single-sourcing the
+  message text through a local macro so both arms are byte-identical)
+  or `handle_credentials_reload` -> `reload_stored_logins` ->
+  `apply_stored_logins` -> `rebuild_router_for_seat_change` (seat-set-gated
+  rebuild off the unchanged config). `ReadCause` says why: `WatchStart` (the
+  coordinator reads the file once when its watch starts, for a change made
+  during the start), `FileEvent`, `Signal` (SIGHUP) and `UnsavedRenewal` (a
+  login renewed but not saved; the file is not read). It decides which refresh
+  cooldowns end and which pool logins a rebuild takes over unread
+  (`known_pool_members`);
   a credentials reload lifts only the OAuth seat parks whose stored record
   `reload_from_disk` reports changed (`lift_oauth_credential_parks`, so a
   routine self-refresh lifts nothing), and an accepted config reload lifts
   only the parks of `[providers]` entries it changed
   (`lift_entry_credential_parks`); every lift, the carried-slot retune and the
   placeholder marks (`Router::commit_carried_state`) reach the live router
-  only at the commit point, so a reload that fails or is abandoned leaves the
-  live credential state untouched; `log_lifted_parks` logs the lifted parks and cleared
+  only at the commit point, so a reload that fails leaves the
+  live credential state untouched; a config reload also runs
+  `Router::begin_moved_addresses` there and hands the answer to the usage
+  writer before publication; `log_lifted_parks` logs the lifted parks and cleared
   unusable marks from the `AccountReset`s; a changed record for a placeholder
-  seat's account (`is_placeholder_account`) forces the seat-set rebuild, since
-  a lift alone cannot readmit an unbuilt seat. Bounded interval drivers ride
-  the same pipeline and the same `shutdown_rx`, each reading the live router
+  seat's account (`is_placeholder_account`), or a reload that may end a
+  model's load failure (`load_failure_may_end_with`), forces the seat-set
+  rebuild, since a lift alone cannot readmit what was never built. So does,
+  once, a placeholder whose stored token has become usable
+  (`ready_placeholders`); the changed logins are then lifted before that
+  rebuild, which may fail. Bounded
+  interval drivers ride the same pipeline and the same `shutdown_rx`, each reading the live router
   PER TICK so a publication switches them onto the replacement cleanly:
   `run_router_metrics_snapshot_driver` (in `metrics_driver.rs`),
-  `run_probe_driver` (in `probe_driver.rs`), `run_cache_ignore_driver` (in
-  `cache_ignore_driver.rs`) and, when a credential store exists,
+  `run_probe_driver` (in `probe_driver.rs`) and, when a credential store exists,
   `run_seat_driver` (in `seat_driver.rs`) plus the usage poll
   (`spawn_usage_poll_driver`, in `usage_poll/mod.rs`); a credentials reload
   and its park lift both call `forget_account_readings` for every changed
-  seat; the cache-ignore driver takes the
-  boot config's `usage.db_path` (restart-required, like the writer's) and
-  reads only eligibility from the live config. All three
+  seat. All three
   publication sites go through `router_publish::publish_router`, never a direct
   store. `apply_activation` (+ `gather_probes` /
   `emit_activation_delta`, `ActivationTrigger`) recomputes the auto-activation
@@ -6816,28 +7799,27 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   run on the current-thread runtime for the capture subscriber),
   `reload_retune_tests.rs`, `reload_commit_point_tests.rs`,
   `reload_placeholder_lapse_tests.rs` (a reload that builds a target on an
-  account the live router held as a placeholder readmits it at commit) and
+  account the live router held as a placeholder readmits it at commit),
+  `reload_rejected_login_tests.rs` (a stored login the upstream rejects, with
+  and without a refresh token, across a credentials reload),
+  `reload_model_access_tests.rs` (a learned model restriction across
+  credentials and config reloads and a restart),
+  `reload_login_state_tests.rs` (the `/status/accounts` credential state of an
+  account whose models did or did not load),
+  `reload_load_failure_tests.rs` (the recorded cause of a model that did not
+  load, its client error, and which credentials reloads rebuild) with its
+  child `reload_load_failure_status_tests.rs` (the needs-attention items over
+  the same builds) and
+  `reload_unstored_login_tests.rs` (the account of a login that is missing or
+  cannot be read), `offline_start_daemon_tests.rs` with its
+  `offline_start_*_tests.rs` children (a daemon started offline: a file changed
+  during the start, an own save beside another login, an unsaved renewal),
+  `reload_login_token_calls_tests.rs` with its siblings (token calls per login) and
   `reload_tests.rs` (reload-pipeline +
   coordinator tests, incl. the structural
   guards that BOTH carry-over blocks carry the per-seat quota readings and the
   per-session prefix-epoch baselines -- a one-site-only carry silently empties
   that store on the missed path, and an empty store reads exactly as health)
-- `src/server/cache_ignore_driver.rs` -- `run_cache_ignore_driver(router_swap,
-  db_path, shutdown)`: every `CACHE_IGNORE_DRIVER_INTERVAL` (15 min, missed
-  ticks skipped) evaluates `cache_ignore::read_cache_ignore_report` on the
-  boot-time ledger path under the live router's config (`spawn_blocking`, 2 s
-  deadline; a panicked read reads as `db_unavailable`) and logs only changes,
-  computed by the pure `transitions(prev, next)`: WARN
-  `cache_markers_without_cache_activity` per lane entering `ignoring`, INFO
-  `..._cleared` on leaving it (with the verdict it now reads, or
-  `not_evaluated` when its provider left the evaluated set), WARN / INFO on the
-  report turning unavailable (INFO for `no_data`) and INFO when it returns; a
-  lane an unavailable or truncated report cannot speak for keeps its previous
-  state. Boot evaluates once against an empty state, logs one INFO
-  `cache_ignore_baseline`, and WARNs once per lane ignoring now (a lane still
-  ignoring across a restart is re-announced); there is no comparison with an
-  earlier window. State is task-local; nothing is persisted. Tests in
-  `cache_ignore_driver_tests.rs`
 - `src/server/probe_driver.rs` -- `run_probe_driver` and
   `PROBE_DRIVER_INTERVAL`: the daemon task that ticks the router's probe pass.
 - `src/server/seat_driver.rs` -- the background seat driver: `run_seat_driver`
@@ -6848,18 +7830,14 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   apply; `is_switched_off`, checked before each seat's credential generation
   is acquired, lets a job turned off mid-sweep leave waiting seats untouched), acquiring each seat's credential generation before `run` and
   applying under it; keeps the memory-only `SeatDriverHealth` that
-  `DaemonMeta` holds. `RefreshJob` also records each managed account's current
-  run of failed refreshes into the memory-only `RefreshFailures` (account ->
-  `RefreshFailure`: first failure ms and the latest token `transient` /
-  `transient_access_expired` / `revoked` / `not_logged_in`), cleared by a quiet
-  result, a credential replacement or the config dropping the seat; the
-  needs-attention list reads its `snapshot()`. Spawned by
+  `DaemonMeta` holds. A failed refresh is recorded by the login store itself
+  (`OAuthStore::renewal_failures`), not here. Spawned by
   `spawn_reload_pipeline` when a credential store exists; tests in
-  `seat_driver_tests.rs`
+  `seat_driver_tests.rs`, and `seat_driver_late_outcome_tests.rs` for a renewal
+  that outlives its login
 - `src/server/usage_poll/mod.rs` -- the background usage poll: `UsagePollJob`
   (a `SeatJob` that peeks each due seat's token, fetches its usage endpoint and
-  lands an accepted body through `Router::observe_polled_usage`, plus its
-  history rows; switched off by `[usage] poll = false`, read from the live
+  lands an accepted body through `Router::observe_polled_usage`; switched off by `[usage] poll = false`, read from the live
   router before each sweep, each seat and each landing, and sending each
   seat's configured `user_agent`), `UsagePollState` / `PollStateSnapshot` (the
   schedule and its read-only view for `/status/accounts`, where a switched-off
@@ -6871,10 +7849,14 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   the seat's configured `user_agent` when it is a valid header value, else
   none so the vendor's compiled Claude or Codex default is sent), and the
   closed `FetchResult`; its
-  `network_fence` makes a test build resolve no host; tests in
-  `client_tests.rs`
-- `src/server/usage_poll/history.rs` -- maps an accepted poll reading to
-  `account_readings` history rows (one per window, or one `no_windows` row).
+  `network_fence` probes that a test build resolves no host (the fence itself is
+  in `routectl-auth`, `src/oauth/network_fence.rs`); tests in `client_tests.rs`
+- `src/server/reading_history.rs` -- the reading history's one recorder and
+  one conversion, for response-header and poll readings alike: implements the
+  router's `ReadingRecorder` over `UsageHandle` with a non-blocking send, skips
+  a reading the last one sent covers, and `rows` maps an accepted reading to
+  `account_readings` rows; installed at boot by `install_reading_recorder`;
+  tests in `reading_history_tests.rs`
 - `src/server/usage_poll/schedule.rs` -- the usage poll's pure schedule:
   per-seat due time (5 min after the last reading or attempt plus 0-60 s
   jitter, random first due within 5 min), error backoff 5/10/15 min, at most
@@ -6899,16 +7881,19 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   and called once from `serve.rs`; a reload needs none, since
   `carry_over_learned_from` attaches the outgoing installation
 - `src/server/probe_clear_ack.rs` -- `UsageProbeClearAck`, the daemon's
-  implementation of the router's `ProbeClearAcknowledgement`: submits a
-  re-check probe's `cleared` row through
-  `UsageHandle::admit_acknowledged_capability_event` and answers durable ONLY
+  implementation of the router's `ProbeClearAcknowledgement`: `admit_clear`
+  hands a re-check probe's `cleared` row to the writer synchronously through
+  `UsageHandle::admit_acknowledged_capability_event` (the router calls it under
+  its registry guard) and the returned future answers durable ONLY
   for `CapabilityEventWrite::is_durable()` -- a refused admission, a failed
   write, or a boundary- or purge-superseded row all keep the negative acting and
   the job retryable. The row is built by `usage_capture::probe_cleared_capability_row`
   over the one `cleared` mapping the dispatch drain shares, stamped with
   `EvidenceSource::Probe` (the drain stamps `Live`); the warm rebuild admits a
   probe-sourced field `cleared` row while still skipping probe-sourced field
-  negatives. Revision stamps are read
+  negatives. `admit_refusal` queues a refused re-check's `broken` row
+  (`usage_capture::refused_recheck_row`, `live` source) and waits for nothing.
+  Revision stamps are read
   from the PUBLISHED router through a `Weak` to the daemon's swap, because the
   installation outlives the boot router across rebuilds and a Router holding a
   strong reference would keep itself alive. `install_probe_clear_ack(router,
@@ -6919,10 +7904,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   purge-superseded, revision stamp, dropped swap)
 - `src/server/test_support.rs` -- `cfg(test)` helpers shared by more than one
   server sidecar: `isolate_usage_db` (points a config's usage DB at a tempdir),
-  `drain_usage_writer_strict` (asserts the drain ends `Drained`), the async
+  `drain_usage_writer_strict` / `drain_usage_writer_with_losses` (the usage
+  crate's `test_support` drains, off the runtime's workers), the async
   `live_usage_writer` (one start-and-drain settle cycle on the db before
-  returning a fresh writer), `begin_writer_drain` / `WriterDrain`, and
-  `never_shutdown` (a shutdown receiver that never
+  returning a fresh writer), and `never_shutdown` (a shutdown receiver that never
   fires, for reload tests whose subject is not the shutdown race)
 - `src/server/router_publish.rs` -- `publish_router`, the publication step every
   reload path shares. STAMPS the replacement's probe incarnation and retires the
@@ -6944,8 +7929,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   shutdown so a session shorter than one interval still surfaces its totals
 - `src/server/reload_failure.rs` -- `ReloadFailure`, the closed path-free
   class a rejected config reload returns and the daemon records
-  (`config_load_failed`, `loader_panicked`,
-  `router_build_failed`, `boundary_not_admitted`, `boundary_not_durable`), and
+  (`config_load_failed`, `loader_panicked`, `router_build_failed`), and
   `ReloadFailureSnapshot` (class + age) the served doctor renders. Never the
   loader's error text
 - `src/server/reload_shutdown.rs` -- `await_reload_tasks` and
@@ -6966,21 +7950,24 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `ReloadFailure::ConfigLoadFailed` (its WARN joins a multi-line loader error
   onto one line, with a `reasons` count);
   `warn_if_config_world_readable` (unix) WARNs on group/world-readable configs
-  carrying secrets; `compute_max_body_bytes` converts the body-limit knob
+  carrying secrets, credential-named `header_extras` / `payload_extras` keys
+  included; `compute_max_body_bytes` converts the body-limit knob
   (zero is refused upstream by `validate_server_body_limit`)
 - `src/server/auth.rs` -- listener middleware enforcing `[server.auth].tokens`
   via constant-time comparison; also `forbidden_host_response`, the token-less
   `/v1/*` host refusal (403) in the route's API-format error envelope
 - `src/server/file_watch.rs` -- `notify-debouncer-full` fs-watch task; watches
   the parent dirs of `config.toml` / `credentials.json`, basename-routes
-  events back to a `ReloadRequest::{Config,Credentials}` channel; debounce
-  coalesces tempfile + rename bursts
+  events back to a `ReloadRequest::{Config,Credentials}` channel; at most
+  one request per target per debounced batch (a tempfile + rename lands in
+  one batch; a burst of plain writes can span several)
 - `src/server/purge_settlement.rs` -- DAEMON-OWNED settlement of admitted
   capability purges: `SettlementTracker` (in-flight count + `Notify` +
   closed flag + an unaccounted-settlement channel), `SettlingPurge` (a learned
   purge or a seed lift, one settlement order for both), `SettlementOutcome`
   (`Purged` / `SeedLifted` / `Superseded` / `Failed(BatchCommit)`, because a
-  committed clear whose finalize found a changed entry removed nothing and is
+  clear whose finalize found a changed entry, or another address on its
+  provider entry, removed nothing and is
   neither a success nor a durability failure), and the private `settle_owned`
   that awaits the receipt then finalizes or abandons. `settle` takes ownership of
   the reservation, the receipt and an `Arc<Router>` and spawns BEFORE the first
@@ -6997,7 +7984,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `tracing` span field with allowlist sanitization); the request span is
   DEBUG for read-only polling paths (`/health`, `/status`, and the declared
   `/status/*` routes) and INFO otherwise; `uncovered_by_span` gives a
-  rejection WARN its explicit `request_id` field only when that span is off
+  rejection WARN its explicit `request_id` field only when that span is off.
+  Also writes the one INFO end line of a request that fails without a usage
+  row (`UnrecordedEnd`: `request refused`, or no answer at all);
+  `UsageCapture::for_request` calls `mark_recorded` to opt a request out
 - `src/server/status_gate.rs` -- anti-DNS-rebinding `HostAllowlist` (rejects a
   claimed authority outside {loopback literals with/without port, the bound
   `host:port`}) with ONE claim check, `disallowed_claim`, run by two guards:
@@ -7059,10 +8049,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   AGGREGATE_RESERVE_MS`, the aggregate's whole budgeted stretch (the sum of
   its terms, which a panel with its own deadline would join), and
   `MODELS_PANEL_ALLOWANCE_MS = 100`, the models panel's named share of the
-  reserve beside the doctor panel's two ledger reads (the cache-ignore report
-  and the would-trim panel, each under `SERVED_CACHE_READ_BUDGET`, at most half
-  the reserve together) (`the_models_share_leaves_room_inside_the_aggregate_reserve` holds the two
-  shares under the reserve; `the_documented_aggregate_sum_matches_its_terms`
+  reserve (`the_models_share_leaves_room_inside_the_aggregate_reserve` holds it
+  under the reserve; `the_documented_aggregate_sum_matches_its_terms`
   holds the documented sum line to `AGGREGATE_BUDGET_MS`). The MODULE doc
   block carries the coupled timing numbers once -- these, `STATUS_MAX_INFLIGHT`,
   the ledger-read gate, `handlers/status/query.rs`'s `BODY_READ_TIMEOUT`, and
@@ -7073,7 +8061,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   the BUDGETED stretches and explicitly NOT end-to-end request time: the
   ledger open, anchor probe and serialization sit outside the query
   deadline's reach), the reserve identity
-  (`AGGREGATE_RESERVE_MS / 4 + MODELS_PANEL_ALLOWANCE_MS = 350 < 1000`), why
+  (`AGGREGATE_RESERVE_MS / 2 + MODELS_PANEL_ALLOWANCE_MS = 600 < 1000`), why
   the query abort may outlast the 5000ms cadence (the nudge skips while a
   query is in flight), the cancel-on-drop path, and the
   occupancy relationship; each const's own comment points there instead of
@@ -7095,12 +8083,17 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   boot's warm rebuild resurrects the negative, so reporting success first would
   tell the operator a still-acting verdict was gone). Every failure to persist --
   an unavailable writer, a full channel, a failed transaction, or a caller that
-  cancelled mid-commit -- releases the lease, leaves the entry acting, and
-  answers a non-2xx `durability_failed`; a leased key, an entry whose admitted
-  re-probe has not settled (`in_flight`), or an admitted-but-unsettled reload
-  boundary answers `purge_busy` (`prepare_purge`'s `Busy`) and a
-  superseded Router answers `purge_stale` after ONE bounded retry against the
-  current `ArcSwap` (safe because a stale reservation took no lease and committed
+  cancelled mid-commit -- releases the lease, removes nothing, and
+  answers a non-2xx `durability_failed`. An entry that changed, or whose
+  provider entry got another address, while the purge ran answers
+  `purge_superseded`. An entry kept in memory only
+  (`ReservedPurge::is_memory_only`) has no such row and is finalized at once
+  (`purge_in_memory`); a leased key, an entry whose admitted
+  re-probe has not settled (`in_flight`), or an admitted-but-unsettled
+  boundary answers `purge_busy` (`prepare_purge`'s `Busy`) and
+  `PurgeOutcome::Stale` (no current producer) maps to `purge_stale`, each after
+  ONE bounded retry against the
+  current `ArcSwap` (safe because a refused reservation took no lease and committed
   nothing, so there is no partial state to collide with). A seeded beta flag with
   nothing resident runs the same path as a seed lift and answers with an added
   `seed_lifted: true`. `generation` rides the
@@ -7270,7 +8263,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   Upstream-authored text (extracted message / param, `Error::Streaming`)
   reaches a client envelope only through `client_upstream_detail` (core
   `scrub_upstream_text`, control-char filter, length bound); upstream type,
-  code and request id pass `is_client_safe_token` or are dropped
+  code and request id pass `is_client_safe_token` or are dropped.
+  `end_stream_then_report` ends a stream and times its problem report, waiting
+  at most `REPORT_WAIT_LIMIT` (30 seconds) for the client to take the end
 - `src/handlers/refusal_reason_matrix_tests.rs` -- one request per reachable
   `RefusalReason` through the real ingress, a built router and its egress
   against a mock upstream: each row asserts a 400, zero upstream calls and
@@ -7281,6 +8276,134 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   serves an over-cap request, and an anthropic-api refusal and a Bedrock
   Invoke top-level-marker lowering refusal each count once on their lane
   before the next target answers 200
+- `src/handlers/image_by_file_id_e2e_tests.rs` -- an image named by an uploaded
+  file's id: what each provider class receives, and what the client reads when
+  the provider cannot use the id, also in a fallback chain
+- `src/handlers/one_tool_call_e2e_tests.rs` -- what each upstream receives when
+  a client asks for one tool call at a time, allows several or says nothing,
+  from every client format to every provider and auth surface
+- `src/handlers/later_attempt_e2e_tests.rs` -- through `ingress_handle`: the body
+  the next pool seat gets, the whole reply after a fallback, and the error a
+  client reads when every target failed
+- `src/handlers/parallel_call_history_e2e_tests.rs` -- parallel tool calls and
+  their results from each client dialect reach Messages, Chat and Responses
+  upstreams in order; signed and redacted thinking returns to the Messages API
+- `src/handlers/reply_content_e2e_tests.rs` -- the text, reasoning and parallel
+  calls clients receive from Chat, Messages and Converse upstreams, and a
+  Responses client's ending when the upstream is cut
+- `src/handlers/reply_lane_content_e2e_tests.rs` -- the reply shapes only some
+  upstream dialects have, as clients receive them: several signed thinking
+  blocks, stop sequences, interleaved items, incomplete and in-band error endings
+- `src/handlers/reply_ending_e2e_tests.rs` -- how a reply that was cut, filtered
+  or refused ends for each client, whole and streamed, from every provider format
+- `src/handlers/empty_ending_e2e_tests.rs` -- a streamed reply without content
+  from every provider format, for each client and with one and two targets: the
+  ending, the targets asked, the breaker, the usage row and the log line
+- `src/handlers/reply_message_items_e2e_tests.rs` -- the message items, content
+  parts and `annotations` of a Responses upstream's reply as each client gets
+  them, whole and streamed, and the reply sent back as history
+- `src/handlers/cut_tool_call_e2e_tests.rs` -- what each client and the usage
+  row hold when a Chat upstream ends inside a tool call, with and without
+  `[DONE]`
+- `src/handlers/reply_block_start_e2e_tests.rs` -- text and tool input inside a
+  Messages upstream's `content_block_start` reach every client once
+- `src/handlers/stream_choices_e2e_tests.rs` -- which choice of a stream of
+  several each client is shown, its usage row and the fallback
+- `src/handlers/stream_error_event_e2e_tests.rs` -- a bare `error` event of a
+  Responses upstream against `response.failed` with the same error: client
+  bytes, routing and ledger row
+- `src/handlers/rejected_reply_log_e2e_tests.rs` -- what the log and a client
+  get of a reply routectl cannot accept, per provider format, streamed and
+  whole: the member and the mismatch, no value of the reply, and the next
+  target's answer while nothing has reached the client
+- `src/handlers/error_text_log_e2e_tests.rs` -- what an error a provider
+  reports leaves in the log and in the client's reply, with prompt redaction
+  on and off
+- `src/handlers/tolerated_reply_log_e2e_tests.rs` -- what they get of a stream
+  event with a wrong member the reply is not refused for: one WARN per reply
+  without what was sent, and the rest of the reply as it is
+- `src/handlers/reply_block_order_e2e_tests.rs` -- the order of the content
+  blocks a Messages client gets, whole and streamed, and the next upstream's
+  body when that reply comes back as history
+- `src/handlers/reply_reader_parity_e2e_tests.rs` -- one answer, whole and as a
+  stream, from every provider format to each client: the same text, thinking,
+  calls, finish and usage, the named exceptions, and the turn sent back to Claude
+- `src/handlers/default_dialect_reasoning_e2e_tests.rs` -- what each client is
+  shown of the reasoning of a Chat provider on the default dialect, whole and
+  streamed, beside `reasoning_details` of the host's own too, and what the other
+  dialects show
+- `src/handlers/reasoned_items_e2e_tests.rs` -- a reply's reasoning before its
+  message items for a Responses client, whole and streamed, from a Responses and
+  a Chat provider
+- `src/handlers/default_dialect_next_turn_e2e_tests.rs` -- the next turn of a
+  client that was shown such reasoning: what goes back to that provider, with
+  `history_reasoning = "preserve"` too, and to another one
+- `src/handlers/emptied_turn_e2e_tests.rs` -- an assistant turn that held only
+  reasoning a Claude upstream is not sent, on every Claude lane: left out, the
+  turns around it kept, and the turns that still go out
+- `src/handlers/thinking_off_e2e_tests.rs` -- what each OpenAI-format lane
+  receives when a client of each format turns thinking off, or says nothing
+  about it, whole and streamed
+- `src/handlers/text_input_wire_e2e_tests.rs` -- a Responses client's `input` sent
+  as plain text: the one user message each Responses surface is sent, and what the
+  wire check reports when the body holds anything else
+- `src/handlers/reply_call_order_e2e_tests.rs` -- the parallel calls a Chat
+  client that places them by arrival holds of a Responses upstream, when a
+  later call's arguments come first, at every ending
+- `src/handlers/converted_search_e2e_tests.rs` -- a Messages client's web search
+  on an openai-responses target through the real ingress: the body sent, the
+  blocks, usage and ledger row the reply becomes, whole and streamed, what other
+  clients of the lane get, and the reply sent back as history to each upstream
+- `src/handlers/chat_search_e2e_tests.rs` -- a Chat client's `web_search_options`:
+  the search each target is sent, its settings, what a target without one or a
+  `tool_choice` that is not `auto` loses, and when a refusal moves the request
+- `src/handlers/chat_search_reply_e2e_tests.rs` -- the reply to such a request
+  from OpenAI and Claude, whole and streamed: one text, its sources, their
+  places and their chunk, and nothing else of the search
+- `src/handlers/chat_search_thinking_e2e_tests.rs` -- Claude's thinking around a
+  search for such a client: what it gets, and what the next two requests carry
+  to every Claude lane and to the other targets
+- `src/handlers/cached_thinking_after_search_e2e_tests.rs` -- the thinking cache
+  after a converted search: the next two requests of a Responses and a Chat
+  client get back no thinking from after it, a Messages client all of it
+- `src/handlers/chat_bytes_tests.rs` -- recorded bytes no search conversion may
+  change: a Chat target's body for a request with `web_search_options`, and the
+  replies of a Chat client that did not send it
+- `src/handlers/codex_search_e2e_tests.rs` -- a Responses client's web search on
+  an anthropic-messages target through the real ingress: the body sent, the
+  items and their order, whole and streamed, what the reply proves about the
+  target, and the reply sent back as history to each upstream
+- `src/handlers/codex_search_history_e2e_tests.rs` -- the next request of a
+  turn that searched on an anthropic-messages target: which of Claude's thinking
+  goes back, where a turn ends, and a search asked for beside a function call
+- `src/handlers/reply_citations_e2e_tests.rs` -- the text blocks, citations and
+  server tool counts of a Messages upstream reply as each client receives them,
+  a Responses client's as annotations, and as the next upstream gets them back
+- `src/handlers/annotation_history_e2e_tests.rs` -- what each provider format is
+  sent for a Responses client's history whose answers hold `annotations`
+- `src/handlers/paused_reply_e2e_tests.rs` -- a turn Claude paused, from every
+  Claude lane to each client, whole and streamed
+- `src/handlers/same_format_search_bytes_tests.rs` -- the recorded request and
+  reply bytes of a web search between a client and an upstream of one format
+- `src/handlers/refusal_reply_e2e_tests.rs` -- what each client receives, and
+  the router and ledger record, for refusal text streamed by a scripted
+  provider or whole from a Chat upstream
+- `src/handlers/past_freeform_call_e2e_tests.rs` -- a past Chat freeform call
+  reaches a Chat target as written; every other target refuses the request
+  before dialing, alone, in a fallback walk and for a token count
+- `src/handlers/freeform_cross_format_tests.rs` -- a Responses client's
+  freeform tools, choices and past calls on every provider kind: left out,
+  counted once and logged without content, or native as written
+- `src/handlers/freeform_reply_e2e_tests.rs` -- the replies to such requests,
+  whole and streamed, in a fallback walk and for a token count
+- `src/handlers/stream_refusal_delivery_tests.rs` -- what Chat, Messages and
+  Responses clients receive, streamed and whole, when an openai-responses
+  upstream refuses, with the ledger outcome and the fallback walk
+- `src/handlers/refusal_clients_tests.rs` -- what each client receives, whole
+  and streamed, when an upstream refuses, alone or beside text or a tool call,
+  on a two-target chain
+- `src/handlers/refusal_next_turn_tests.rs` -- what the next upstream receives
+  when a client sends a refused turn back as history
 - `src/handlers/ingress_wire.rs` -- `capture_ingress_wire`: right after parse,
   attaches the posted body (refcount), its dialect (from `provenance`) and the
   client version (stable Claude CLI version, else the first safe
@@ -7292,10 +8415,25 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   a `ResponseCheck` and hand them to `compare_traced_stream` at drop;
   `CheckedBody`, `response_edits_for` and `abandon_unrendered` serve the
   complete path; `PendingRow` holds the rendered response's usage row (and
-  live samples) inside `CheckedBody` until the body is sent or dropped
+  live calibration sample) inside `CheckedBody` until the body is sent or dropped,
+  and `CheckedBody` puts a listed request's report on its frame (`AfterSent`).
+  `response_wire_problem_tests.rs`: a reply routectl cannot write, and one it
+  changes on the way, as the problem list holds them
+- `src/handlers/problem_report.rs` -- `ReportSeed` holds the client's body (up
+  to 2 MiB, by reference count) until the usage row is written;
+  `FinalFailure::of_class` reads an internal error off the row's error class, and
+  `found_in` decides from that and the observation slot what is listed; dropping the
+  `ProblemReport` outlines the body and hands the sighting to
+  `server::problems`. `AfterSent` / `report_after` keep a report on a
+  response's bytes until the connection has written them; a stream's task drops
+  its own once the connection has let go of the stream, or 30 seconds after it
+  began to end it when the client stops reading (`end_stream_then_report` in
+  `ingress_handle.rs`; tests in `stream_report_wait_tests.rs`)
 - `src/handlers/credential_message.rs` -- the fixed client message for a
   local `Error::Credential`: the reason token and, when a wait is carried,
-  the remaining seconds; never the provider id or OAuth detail
+  the remaining seconds; never the provider id or OAuth detail; and
+  `with_doctor_hint`, which ends every client message whose cause is a stored
+  login (`Error::is_stored_login_failure`) with `DOCTOR_HINT`
 - `src/handlers/local_unavailable.rs` -- the client-facing parts of an
   `Error::LocallyUnavailable`: `retry_after_secs` (rounded up, clamped
   1..=3600 s, `None` stays `None`) and the fixed message naming the reason
@@ -7318,7 +8456,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   boolean) -- never the forwarded token itself
 - `src/handlers/stream_evidence_settle.rs` -- settles a streamed reply's
   response evidence. `StreamEvidenceSlot` holds the router's
-  `StreamEvidence` carrier taken off the dispatch meta at first content;
+  `StreamEvidence` carrier taken off the dispatch meta at the commit;
   `drive_stream` turns it into a `PendingStreamEvidence` and calls `settle`
   only at the natural, fully delivered end (after `render_eos`, beside
   `finalize(Outcome::Ok)`), reading verified observations only through the
@@ -7417,16 +8555,22 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   trace-summary line. Owns the outcome-mapping helpers
   (`outcome_for_dispatch_err`, `error_class_of`; a `LocallyUnavailable` is
   class `locally_unavailable`) and copies the observation's six skip counts
-  and five walk counts onto the row, plus the cache-write total and
+  and five walk counts onto the row, with the lost and odd kinds under
+  `extra.translation_kinds` (`stamp_translation_kinds`), plus the cache-write total and
   per-lifetime split as one pair from one usage object (the effective total --
   stated, else the split's sum -- is also what input subtracts); `mark_body_delivered` stamps the 200; also the auto-cache outcome
   signal (`is_cache_thrash` + `emit_cache_outcome`: `cache_auto_outcome` at
-  DEBUG when an auto-emitted breakpoint is created-and-read, WARN when
-  created-without-read this request). Also owns `StreamStage` +
+  DEBUG when an auto-emitted front or terminal breakpoint is created with a reported
+  read, a WARN beside it when `server::unread_cache_writes` says repeated
+  unread writes are due one, silent when no read was reported).
+  Also owns `StreamStage` +
   `mark_stream_stage`, which stamps `extra.stream_stage`
-  (`pre_content_dispatch` vs `mid_stream`) so the ledger keeps a warm-hold
-  pre-content dispatch failure distinct from a mid-stream cut (both are
-  `UpstreamError`), and stamps `extra.placement` from
+  (`pre_content_dispatch`, `mid_stream` or `render`) so the ledger keeps a
+  warm-hold pre-content dispatch failure, a mid-stream cut and a reply routectl
+  could not render apart (all are `UpstreamError`), holds the
+  `ReportSeed` of an inference request until `finalize`, which makes the
+  `ProblemReport` of one that is listed (`take_report`; `observe_render_failure`
+  marks a reply routectl could not write), and stamps `extra.placement` from
   `DispatchMeta::placement` (the pace-rule record of a won birth, move or
   keyless placement), and `extra.conversation_key_source` on a row whose
   session key was derived at arrival. Also owns the `http_status` transport-status contract (the
@@ -7440,10 +8584,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   provider failure after the head committed keeps the client-seen 200 with the
   fault carried by `outcome`/`error_class`/`stream_stage` instead; pre-fix
   streaming rows are NULL. `observe_error` also stamps the ledger
-  `resolved_class` column, GATED on the request having reached a dispatch
-  attempt (only when `provider_kind` was already set by `observe_meta`): it
-  classifies via `routectl_core::failure_class::classify` +
-  `FailureClass::class_token` (a pre-dispatch / validation / local-gate row,
+  `resolved_class` column, GATED on the walk having evaluated a target, also
+  one nothing was sent to (only when `provider_kind` was already set by
+  `observe_meta`): it classifies via `routectl_core::failure_class::classify` +
+  `FailureClass::class_token` (a failure before any target was evaluated,
   or an `Unknown` class with no token, persists NULL -> "unclassified"), and
   stamps the terminal error's typed credential reason
   (`Error::upstream_reason()`) into `extra.upstream_reason` (key absent for a
@@ -7454,9 +8598,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `try_send_capability_event` per event, stamped with the `(catalog_version,
   overlay_revision)` `observe_meta` reads off the `Router` getters at the
   ingress boundary): `learned_capabilities` -> `broken` rows (phase / tier
-  from the event, no evidence class), `capability_observations` -> `verified`
-  / `suspect` rows (phase `f3`, the pinned evidence-class token),
-  `cleared_capabilities` -> `cleared` rows (`live` source). Empty on the
+  / evidence class from the event, and `settled_at` as the row time of a
+  refused re-probe, through `epoch_ms_at`), then `cleared_capabilities` -> `cleared`
+  rows (`live` source), then `capability_observations` -> `verified`
+  / `suspect` rows (phase `f3`, the pinned evidence-class token). Empty on the
   common non-capability path, best-effort like every usage write.
   `drain_observation_events` writes the same observation rows for a streamed
   reply's evidence settled after the meta drained, and
@@ -7473,15 +8618,15 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   AND a nonzero reported total, otherwise NULL (the canonical field is
   not optional, so an unreported total arrives as a real 0).
   `record_calibration_sample` feeds that SAME admitted pair into the router's
-  in-memory per-lane store (post-response, best-effort, sibling to
-  `record_k_sample`), keyed on the served wire upstream the ledger row's
+  in-memory per-lane store (post-response, best-effort), keyed on the served
+  wire upstream the ledger row's
   `upstream` column also carries.
-  The non-streaming caller records BOTH live evidence writes INSIDE the
-  successful-render arm, on the same boundary as `finalize(Ok)`: a render
+  The non-streaming caller records it on the same boundary as `finalize(Ok)`,
+  once the rendered body is sent (`response_wire::PendingRow`): a render
   failure finalizes `upstream_error`, which clears the persisted calibration
-  columns and is refused by the K startup replay (`outcome = 'ok'` only), so
-  recording earlier would leave the live stores holding evidence the ledger
-  refused
+  columns and is refused by the calibration startup replay (`outcome = 'ok'`
+  only), so recording earlier would leave the live store holding evidence the
+  ledger refused
 - `src/handlers/status/mod.rs` -- read-only `/status` family. `StatusState`
   carries ONLY read handles (a `StatusRouterHandle` read-only facade over the
   router `ArcSwap` -- see `router_view.rs` -- plus the `activation` `ArcSwap`
@@ -7490,7 +8635,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `FidelityGate` and the boot `WarmReport` (`with_warm_report` at serve,
   `warm_report()` read by the doctor panel; `not_run` otherwise) and the old
   config folders read once at start (`with_legacy_config_dirs` at serve,
-  `legacy_config_dirs()` read by the doctor panel; empty otherwise), so a status
+  `legacy_config_dirs()` read by the doctor panel; empty otherwise) and the
+  read-only `ProblemsView` of the problem list, so a status
   handler is structurally incapable of mutation, of reaching a raw
   `Router`/`.config`/dispatch, or of touching the forwarding seam;
   `PanelObservability`/`PanelCounters` are the per-panel last-availability +
@@ -7500,7 +8646,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `status_query_series`) so a healthy aggregate poll cannot mask a consistently
   failing series poll.
   `status_router() -> Router<Arc<StatusState>>` registers GET-only panel routes
-  (`/status`, `/status/{usage,health,config,doctor,accounts,attention,models}`; non-GET gets 405) plus the
+  (`/status`, `/status/{usage,health,config,doctor,accounts,attention,models,problems}`; non-GET gets 405) plus the
   ONE method carve-out `/status/query`, registered with `any()` because axum's
   `MethodFilter` cannot express `QUERY` -- the carve-out is route-scoped, so
   `QUERY` against any sibling path is still a 405.
@@ -7525,9 +8671,11 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   permit cannot deadlock (no hold-and-wait edge), and a request arriving behind a
   detached builder is DELAYED, never shed. Latency is
   the SUM of the six builders rather than the max, deliberately accepted.
-  The attention builder runs last and reads the Fail findings of the report the
-  doctor builder just made (`DoctorPanel::fail_findings`), so the aggregate runs
-  one no-network doctor gather, not two; the models builder runs after it.
+  The attention builder runs after the doctor builder and reads the Fail
+  findings of the report it just made (`DoctorPanel::fail_findings`), with the
+  `DoctorGather` marked around that gather (`doctor_gather_began` before
+  `doctor::build_gathered`), so the aggregate runs one no-network doctor
+  gather, not two; the models builder runs after it.
   Composed into `{panels:{health,config,doctor,accounts,attention,models}}` -- each an INDEPENDENT
   per-panel envelope with its OWN `schema_version` (each panel module's own
   `SCHEMA_VERSION` const -- `DOCTOR_SCHEMA_VERSION` for
@@ -7542,16 +8690,17 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `status_requires_auth` holds (tokens configured OR a non-loopback bind),
   beneath the same listener auth layer as `/v1/*` (the auth layer sits UNDER
   the host guard); token-less loopback keeps the zero-auth dev path
-- `src/handlers/status/accounts.rs` -- `/status/accounts` (schema_version 1):
-  each configured credential account with its account, provider entry and
-  login label, its account-meter windows under the stale rule (kept windows
+- `src/handlers/status/accounts.rs` -- `/status/accounts` (schema_version 2):
+  each configured credential account with its account, provider entry, login
+  label and `display_name`, its account-meter windows under the stale rule (kept windows
   flagged), its usage poll state (`off` when the poll is switched off), its
   sorted `pools`, its `subscription` billing flag and its `credential` row
   (`usable` / `unusable` / `parked` / `not_built`, the cause worded by the
   needs-attention builder's `credential_cause`, since / until, and a bare
   `fix` command or a `remediation` sentence); plus vendor pauses, refusal
   totals, `corrections_confirmed`, history counters, the poll and refresh
-  drivers' health (`poll_driver` / `refresh_driver`) and the top-level
+  drivers' health (`poll_driver` / `refresh_driver`), `poll_switched_off`
+  (`[usage] poll` is off in the served config) and the top-level
   `placement` object (`accounts/placement.rs`). Memory-only, wire types owned
   here.
 - `src/handlers/status/attention.rs` -- `/status/attention` (schema_version 1):
@@ -7559,7 +8708,11 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   Gathers plain snapshots from one pinned router snapshot, both seat drivers'
   health, the refresh driver's current failures, the usage poll state, the
   request-row loss counters and a no-network doctor report's Fail findings,
-  then runs the pure builder through `AttentionMemory`. Read-only. A
+  then runs the pure builder through `AttentionMemory`. `read_sources` takes
+  the router snapshot and daemon facts under one `SampleTicket`;
+  `AttentionState::doctor_gather_began` / `doctor_gather_ended` mark the
+  doctor gather, and `build_with_doctor` takes the findings with that
+  `DoctorGather`. Read-only. A
   route's circuit reads open from the trip until a request succeeds
   (`HalfOpenReady` and a probe in flight read as retrying), dated from
   `first_opened_elapsed`.
@@ -7567,12 +8720,14 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   models panel) maps each route's `state_key` to the attention item key
   covering it, through the builder's `cause_key_for_route`.
 - `src/handlers/status/attention_memory.rs` -- `AttentionMemory`, the
-  per-daemon in-process memory behind the needs-attention list: reconciles
-  each read's active items by key into active plus recovered (held 60 min from
-  first observed recovery), keeps first-seen ages and an unrecovered item's
-  first start (`since_ms`), detects request-row loss
-  counter rises, holds doctor items while the report is unavailable. Bounded
-  by count and age; never persisted; the clock is the read's `now_ms`.
+  per-daemon in-process memory behind the needs-attention list (recovered
+  items, first-seen ages, request-row loss rises in `LossTrack`). Orders
+  concurrent reads per source family: `sample_with` issues the `SampleTicket`,
+  `doctor_gather_began` / `doctor_gather_ended` the `DoctorGather` marks, and
+  `build_sampled` reconciles what `Reach` allows, rendering the rest through
+  `Store::unchanged_view`. A `model_not_loaded` item is dropped, not shown
+  recovered, while a model it names still fails under another item
+  (`attention_superseded_tests.rs`). Ordering rules live in the module doc.
 - `src/handlers/status/builder_probe.rs` -- test-only observation seam inside
   `guard_panel`, letting a test count and park blocking
   panel builders (the concurrency invariant is invisible from the wire, since
@@ -7609,7 +8764,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   holding the ledger-read gate, until its cancel flag or deadline fires, so a
   test observes a dropped request reaching the read. `doctor_gathers` counts
   the no-network doctor gathers the daemon ran, so a test sees the aggregate
-  share one gather between the doctor and attention panels.
+  share one gather between the doctor and attention panels. `ReadHold`s park
+  an attention read at fixed points around its doctor gather and sample (the
+  doctor builder passes its two through `GatherHolds`), and
+  `fail_next_doctor_gather` fails one gather.
   Per-daemon rather than process-global -- a test binary runs its cases
   concurrently, so a global slot is claimed by whichever daemon boots first
   (measured on the sibling router-swap seam: the global shape failed every case at
@@ -7644,8 +8802,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   through the panel's own `build_from_sources`
 - `src/handlers/status/ui_case_fixtures.rs` -- `cfg(test)` review cases for
   Now, Accounts and Models (empty, one seat, five-seat pool, paced pool with
-  long seat names, logged out, key unusable, failing poll, passthrough hop,
-  dense; the
+  long seat names, logged out, key unusable, named seats (entries that do and
+  do not end in their login label), failing poll, passthrough hop, dense; the
   paced and dense cases add a one-seat `standby` pool): a case config, a
   seeded ledger and daemon state, served as the
   aggregate and QUERY answers through the panels' own builders at any
@@ -7658,21 +8816,27 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   the panel's own `AttentionState`, so the list carries a broken, degraded and
   recovered item, and both doctor coverage states
 - `src/handlers/status/query/alias_steps.rs` -- `alias_shares`: an `alias`
-  group's requests split over the top-level steps of the chain its wire-name
+  group's sent requests split over the top-level steps of the chain its wire-name
   label resolves to (`QueryPricer::alias_chain_steps`, the router's
   `resolve_alias_value` + `alias_steps` over the request's pinned config),
   from the group's `requests_by_model`; each served model counts at its first
   chain position, a nested alias step owns its expansion; remainders
-  `off_chain` and `not_dispatched`; a label with no chain (or one nested past
+  `off_chain` and `not_dispatched`, so with `not_sent_total` they sum to the
+  group's `requests`; a label with no chain (or one nested past
   the depth bound) has `steps: []`
-- `src/handlers/status/models.rs` -- `/status/models` (schema_version 1):
+- `src/handlers/status/models.rs` -- `/status/models` (schema_version 3):
   one row per learned lane (`provider#upstream`) the live router dispatches
   to, with nicknames, account, live state (`ModelState::of` over the gate
   reading; `BreakerRetrying` for a lapsed window or a probe in flight),
   the attention item key that names its problem, learned refusals and
-  capability cells resolved through `lane_cell`, and changed-in-transit
-  counts. Memory reads off one pinned router snapshot; no ledger, no doctor
-  gather.
+  capability cells resolved through `lane_cell` (each cell adds its
+  `capability_label` `label`, learned `evidence` grade, `refusal_effect` token
+  (`removed`, `changed`, `may_move`, or `due` for a re-test no request holds),
+  `restricted` (`LaneCell::is_restricted`) and `ceiling` / `ceiling_usable`
+  via `LearnedCeiling`), and changed-in-transit
+  counts, plus the panel-level `learning_enabled` (the served
+  `[capability] enabled`). Memory reads off one pinned router snapshot; no
+  ledger, no doctor gather.
 - `src/handlers/status/models/fixture.rs` -- `cfg(test)` `populated_models()`:
   the shared fixture targets as lanes, cells resolved over the shared config
   and a transit tally past its path cap
@@ -7693,14 +8857,21 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   provenance tokens `override`/`learned`, signal-tier
   tokens) plus the `unavailable` reason codes
   (`no_data`/`schema_mismatch`/`db_busy`/`db_unavailable`/`config_unavailable`/`doctor_unavailable`/`no_config_path`/`query_timeout`)
-- `src/handlers/status/query.rs` -- `QUERY /status/query` (schema_version 6;
-  at 6 every metric set carries the six nearest-rank percentiles
+- `src/handlers/status/query.rs` -- `QUERY /status/query` (schema_version 10;
+  at 10 the latency average, maximum and percentiles leave out the requests
+  never sent; at 9 the `steps`, `off_chain` and `not_dispatched` of an `alias`
+  group leave out the requests never sent; at 8 `errors` and `errors_by_class`
+  leave out the requests never sent to a
+  provider, counted in `not_sent_total`; at 7 `fallback_served` counts only requests that succeeded at a later chain
+  position, a `seat` group's label follows the credential evidence recorded with
+  each request, `cache_hit_pct` is over the requests that reported a cache read,
+  and `cost_usd` is the estimate for configured-credential requests alone;
+  carried from 6, every metric set carries the six nearest-rank percentiles
   `ttft_p50/p90/p99_ms` and `latency_p50/p90/p99_ms`, `missing_prices` and
   `cache_write_unknown_tokens`, and each `alias` group `steps` / `off_chain` /
   `not_dispatched`; every metric set also carries `equivalent_status`
-  (`none`/`complete`/`partial`), added within 6; carried from 5,
-  where a seatless row served by an API-key or cloud entry groups under that
-  entry's `#<entry>` account rather than `(unattributed)`),
+  (`none`/`complete`/`partial`), added within 6, and `credential_sources`,
+  added within 7, as was the `client` grouping),
   the grouped windowed aggregate. Three EXCLUSIVE regimes: 405 (method is not
   `QUERY`, guarded by the handler's first extractor), 400 (body outside the
   closed vocabulary -- `deny_unknown_fields` + closed `window`
@@ -7710,7 +8881,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   alias/provider/model filters -- or over `MAX_BODY_BYTES` (8 KiB), or still arriving
   at the `BODY_READ_TIMEOUT` (1s) read deadline that stops a stalled send from
   parking a concurrency permit; all refused with the FIXED envelope
-  `{"schema_version":6,"error":{"code":"invalid_query",...}}` that never echoes
+  `{"schema_version":10,"error":{"code":"invalid_query",...}}` that never echoes
   serde text or body bytes and never opens the ledger), and 200 for everything
   else including every data-source failure. Runs `routectl_usage::query` under
   `run_blocking_panel` (blocking worker + `catch_unwind`, per-request
@@ -7730,7 +8901,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   degrades to the unavailable panel instead), so the metric field names ARE the
   wire vocabulary (contracts sec 15), with absent `Option` metrics as explicit
   `null`; a `seat` grouping's groups also carry `account` / `provider_entry` /
-  `login_label` from the pricer's `AccountIdentities`, and an `alias` grouping's
+  `login_label` / `display_name` from the pricer's `AccountIdentities`
+  (`drop_shared_names` nulls a `display_name` that would read like another
+  group), and an `alias` grouping's
   groups their chain step shares (`query/alias_steps.rs`) from the same pinned
   pricer; `with_price_keys` fills each missing price's `config_key` through
   `QueryPricer::price_config_key` (`None` for a model not under `[models]` or
@@ -7756,18 +8929,24 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   wraps the router `Arc<ArcSwap<Router>>` with a PRIVATE inner field; `view()`
   loads a snapshot into `StatusRouterView` (also private inner `Arc<Router>`)
   which exposes ONLY read methods -- `route_targets(now)`,
+  `load_failures()` (each configured model the build left out, as a
+  `LoadFailureSnapshot`), `request_limits(now)` (what each model's request
+  limit did in the last five minutes),
   `pool_eligibility(now)` (live per-pool seat counts), `seat_fix(entry)` (the
   `SeatFix` that readmits a seat, derived from the served config),
   `learned_capabilities(now)` (each resident entry with its cell resolved
   through `lane_cell::resolve_entries` -> `ResolvedEntry`),
   `routed_lanes(now)` (each learned lane the router dispatches to with its
   capability cells, through `lane_cell::resolve_lanes` -> `ResolvedLane`, for
-  the models panel), `wire_transit_snapshot()` (the per-lane changed-in-transit
+  the models panel), `learning_enabled()` (the served config's
+  `[capability] enabled`), `wire_transit_snapshot()` (the per-lane changed-in-transit
   tally), `account_identities()` / `account_readings(now)` (the configured accounts
   and their account-meter readings), `account_pools()` (each account's sorted
   pool keys), `account_credentials(now)` -> `AccountCredential` (each built
   account's `CredentialState` with its cause, since / until and readmitting
-  `fix` or `remediation`), `managed_accounts()` (the seats both background
+  `fix` or `remediation`), `refresh_failures()` (each login whose renewal
+  fails, pinned with the view, and whether it is retried by itself),
+  `managed_accounts()` (the seats both background
   drivers work on), `account_subscriptions()` (the subscription billing flag
   per account), `placement_status(now)` (the pace rule's
   counters and seat ranking), `usage_poll_snapshot(state)`,
@@ -7797,8 +8976,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `AggRow` through `commands::usage::cost_for_row` (so `/status/query` and the
   CLI usage report price a row through one function, and a hot-swap or a new
   table mid-query cannot make two rows of one result price against different
-  rate tables); `QueryPricer::entry_accounts()` hands the seat grouping its
-  entry -> account map, `price_config_key(model, dimension)` the dotted
+  rate tables); `QueryPricer::price_config_key(model, dimension)` gives the dotted
   `[models]` pricing key for a missing price (`None` for a model the config
   does not name or a label with no rate), and `alias_chain_steps(wire)` the
   top-level chain steps a wire name resolves to (the router's
@@ -7822,11 +9000,11 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   stamp; `stamp_config_loaded` clears it, so `DaemonMetaHandle::reload_failure`
   reports it only until a later load supersedes it. `DaemonMeta` also holds the
   refresh and usage poll drivers' `SeatDriverHealth` (`seat_driver_health()` /
-  `usage_poll_driver_health()` hand the writer to each driver), the refresh
-  job's `RefreshFailures` (`refresh_failures()` hands it to the job) and the
-  once-installed `UsagePollState`; the handle reads them only as
-  `seat_driver()` / `usage_poll_driver()` -> `SeatDriverHealthSnapshot`,
-  `refresh_failures()` -> account -> `RefreshFailure`, and
+  `usage_poll_driver_health()` hand the writer to each driver), the
+  once-installed login store, read only as `renewal_failures()` (account ->
+  `RenewalFailure`) by `router_view.rs`, and the
+  once-installed `UsagePollState`; the handle reads the rest only as
+  `seat_driver()` / `usage_poll_driver()` -> `SeatDriverHealthSnapshot` and
   `usage_poll_state()`
 - `src/handlers/status/usage.rs` --
   `/status/usage?window=today|week|month|all` (default today), served at that
@@ -7835,13 +9013,14 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `guard_panel`'s blocking worker, runs
   `aggregate`/`errors_by_class`/`window_observation` over the
   `window_bounds` window, and maps to the aggregates-only `UsagePanel` DTO
-  (schema_version 8: 7 dropped the `would_trim` block, 8 the per-seat `quota`
-  list, which `/status/accounts` now covers; per-`(alias,provider,model,upstream)` rollups, each with
+  (schema_version 9: 7 dropped the `would_trim` block, 8 the per-seat `quota`
+  list, which `/status/accounts` now covers, 9 moved the requests never sent
+  out of `errors` into `not_sent_total`; per-`(alias,provider,model,upstream)` rollups, each with
   the both-era `cache_write_tokens` / `cache_write_present`, + windowed
   totals + the window's `observation`
   block with its walk counts; per-group and totals
   `errors_by_class` failure-class breakdown, `client_disconnect_total` +
-  `cancelled_total` +
+  `cancelled_total` + `not_sent_total` +
   reporting-only `cache_read_present` denominator; NEVER request
   rows/ids/bodies/prompts). The ledger reads group at a FINER grain than the
   panel reports (they carry each row's persisted `provider_kind` so cost is
@@ -7858,7 +9037,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   deadline inside the blocking closure and `collect` installs a single
   `DeadlineGuard` on the per-request connection, so all three reads share one
   budget and an overrun sheds `query_timeout` instead of starving a worker
-- `src/handlers/status/health.rs` -- `/status/health` (schema_version 9).
+- `src/handlers/status/health.rs` -- `/status/health` (schema_version 10).
   Snapshots the router through the read-only facade ONCE (`router.view()`) and
   reads `route_targets`, `pool_eligibility` + `learned_capabilities` from that
   single view, mapping to `HealthPanel` (per-target
@@ -7871,8 +9050,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `usage_poll_driver` rows from the daemon's two `SeatDriverHealth`s;
   per-target `login_label`;
   + learned rows keyed by lane, joined to targets on `learned_lane`
-  `state_key`/`capability_key`/`verdict`/`signal_tier`/`observations`/`phase`/`source`/`last_seen_ms`/`action`/`layer`/`overrode_layer`/`age_ms`/`expires_at_ms`/`value`,
-  each resolved through `lane_cell::{ResolvedEntry, lapse_deadline_ms}`
+  `state_key`/`capability_key`/`verdict`/`signal_tier`/`observations`/`phase`/`source`/`last_seen_ms`/`action`/`layer`/`overrode_layer`/`age_ms`/`expires_at_ms`/`value`/`ceiling`/`ceiling_usable`,
+  each resolved through `lane_cell::{ResolvedEntry, LearnedCeiling, lapse_deadline_ms}`
   (epoch-ms of the last observation from the single pinned snapshot clock,
   future-dated clamps to a zero age), where the `verdict` token -- `verified`
   vs `broken` from the core `Verdict` -- distinguishes a VerifiedWorking
@@ -7907,8 +9086,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   counter -- the metrics totals, BOTH halves of the wrong-repair alarm
   (`rc_field_outstanding_unconfirmed_total`, current, and
   `rc_field_disproved_requests_total`, lifetime-monotonic),
-  `rc_field_preflight_actions_total`, `rc_parser_unlocalized_total`,
-  `rc_field_named_no_row_total`, and the
+  `rc_field_preflight_actions_total`, `rc_field_preflight_lossy_drops_total`,
+  `rc_parser_unlocalized_total`, `rc_field_named_no_row_total`, and the
   repair-chain and budget-exhaustion totals --
   `rc_acting_field_verdicts{,_total}`, the per-verdict
   `rc_field_verdict_rows{,_total,_omitted}`, the per-lane
@@ -7978,6 +9157,11 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   (lane, leg, path, field_repair_outcome, provenance, ts) from the findings ring, and
   local-refusal rows per (lane, reason). Closed labels, sanitized paths and
   counts only
+- `src/handlers/status/problems.rs` -- `/status/problems` (schema_version 1), not
+  in the aggregate: `ProblemsView`, the read-only side of
+  `server::problems::ProblemStore`, and its rows. `problems_fixture_tests.rs`
+  is its `cfg(test)` `fixture` module (`populated_panel()`, `empty_panel()`),
+  made by the real store and panel for the page's tests
 - `src/handlers/status/usage_health.rs` -- `UsageHealthView`, a counters-only
   facade over the usage writer's shared `Arc<UsageCounters>`, with three reads:
   `writer_degraded()` (latching, derived from the monotonic write-error count --
@@ -8001,7 +9185,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `view.effective_view(refreshed, shipped) -> EffectiveView` against the
   shared price book's current table and the shipped table, read on the
   blocking worker. Maps to a purpose-built `ConfigPanel` DTO
-  (`SCHEMA_VERSION` 6; model cells carrying the model facts -- context
+  (`SCHEMA_VERSION` 7; model cells carrying the model facts -- context
   window, fill and per-field prices with sources, each field named by its
   `PriceDimension::config_key` so an extra priced write lifetime reads
   `cache_write_per_mtok.<duration>`; class-policy cells with
@@ -8019,8 +9203,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   distinct from an explicit `null` (not set on this entry) and from an absent field;
   `pools` carrying one `PoolWire` per `[pools.X]` block in pool-key order --
   `pool`/`seat_selection` (config spelling)/`members`, each member a
-  `PoolMemberWire` `entry`/`account`/`login_label` in configured order, added
-  within 6; a
+  `PoolMemberWire` `entry`/`account`/`login_label`/`display_name` in configured
+  order; a
   `source` strip with
   `config_path`/`loaded_age_ms`/`alias_count`/`provider_count`/`listen_addr`/`version`,
   counts from the same effective view and daemon facts from the
@@ -8036,8 +9220,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `src/handlers/status/doctor.rs` -- `/status/doctor`, strictly NO network.
   Runs only the no-network doctor sections via
   `commands::doctor::gather_context_no_network(config_path,
-  GatherSources::Served(..), &legacy_dirs, &zone)` (one `LocalZone::load` per
-  request; inputs from the facade's
+  GatherSources::Served(..), &legacy_dirs)` (inputs from the facade's
   `served_doctor_inputs(*state.warm_report(), prices)`, so a poll parses no
   config and replays no ledger; `legacy_dirs` are the old
   folders `StatusState` carries) +
@@ -8048,6 +9231,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `DoctorPanel::fail_findings` / `fail_findings(report)` hand the report's Fail
   findings to the aggregate's attention builder, and `report_fail_findings`
   builds them alone (no panel, no fidelity line) for `/status/attention`.
+  Given a `GatherBegan`, `report_fail_findings` and `build_gathered` mark the
+  gather ended once the report is built and return its `DoctorGather`
+  (`split_gather` separates it from the panel).
   The synchronous fold from the gathered report plus the pinned router
   snapshot into `DoctorPanel` -- including the shared
   `field_verdict_log::log_field_verdict_snapshot` call -- is split into
@@ -8099,7 +9285,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   asserting the set of `method:` values the script sets is a subset of
   `{"query"}` (fails closed on a verb nobody deny-listed); (2) the
   `EXPECTED` schema-version map pinned to the panel `SCHEMA_VERSION` consts
-  (`pub` on health/config/accounts/attention/models, `DOCTOR_SCHEMA_VERSION` on doctor,
+  (`pub` on health/config/accounts/attention/models/problems, `DOCTOR_SCHEMA_VERSION` on doctor,
   `query::SCHEMA_VERSION`) so client render-target and server wire versions
   cannot drift; (3) `QUERY_METRICS` + `QUERY_TOKENS` field names asserted to be
   fields of a serde-serialized `QueryMetrics` (derived, not a second hardcoded
@@ -8126,11 +9312,11 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   transport wiring (`querySourceFor` arms, `queryRound` resolution,
   `applyQueryOutcome` writing only its `source` parameter) asserted from the
   extracted function bodies; (8) every `queryRound()` nudge in `runRound` sits
-  under an `if` requiring `!queryInFlight()`; (9) `queryRound` diverts a
-  superseded `db_busy` answer to `retrySupersededBusy` before
-  `applyQueryOutcome`, on a bounded `SUPERSEDED_BUSY_RETRY_MS` schedule that
-  ends before the first backoff step and never names the backoff ladder.
-  Three more `include!`d test modules read the sources: `page::tests::style`
+  under an `if` requiring `!queryInFlight()`; (9) `BUSY_CODE` is the
+  server's `db_busy`, `BUSY_LIMIT_MS` outlasts `QUERY_BUDGET_MS` plus one
+  `BUSY_STEADY_RETRY_MS`, and the `BUSY_RETRY_MS` steps leave room for a steady
+  one inside that limit.
+  Four more `include!`d test modules read the sources: `page::tests::style`
   (`page_style_tests.rs`: every color token has a light value and no rule
   paints a raw color, no size / space / radius literal and no literal
   duration outside the tokens, the four-step type scale, monospace only on
@@ -8140,7 +9326,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   every marked action has a handler, table ids unique literals, row and
   list-item ids from their own key, no locale clock call, only the pick
   writes `#pick-announce`, Models drawn as a `listPane` with the pick kept
-  out of the address), and `page::tests::name_lists`
+  out of the address), `page::tests::problems_words`
+  (`page_problems_tests.rs`: the report's fields are those of the bug form,
+  every class of lost content has words, the script names one outside address),
+  and `page::tests::name_lists`
   (`page_name_lists_tests.rs`: the page's attention-kind and doctor-name
   lists welded to `AttentionKind` and the doctor's finding producers)
 - `src/handlers/status/dashboard.html` -- dashboard MARKUP only: the sticky
@@ -8156,8 +9345,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   the `#pick-announce` live region a list pick writes, the banner (the
   stopped-polling state only), and one identical pane shell per view
   (`status-<view>` + `body-<view>`, the status line reporting only a
-  NOT-current source). Never served alone; carries no `<link>`/`<script src>`
-- `src/handlers/status/dash_base.css` -- dashboard STYLE part 1 of 4: the
+  NOT-current source, never a usage query), and outside the views the `#hint` popover
+  `dash_90_chrome.js` places and the `#report` dialog `dash_85_report.js`
+  fills. Never served alone; carries no `<link>`/`<script src>`
+- `src/handlers/status/dash_base.css` -- dashboard STYLE part 1 of 5: the
   design system and page chrome. One token set (dark primary, light re-valued
   under `prefers-color-scheme`): colors, the four-step type scale
   (`--fs-small` / `--fs-base` / `--fs-section` / `--fs-title`), spacing
@@ -8172,37 +9363,41 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   the verdict strip (its not-current note and view link), the tabs row with
   its view controls (the fixed-width range slot and range button, the range
   popover and its windowless dimming, the poll label that shortens first,
-  the tab strip's faded overflow edges), and `.cfg-name`, the monospace for
+  the tab strip's faded overflow edges), the dimming of a stale section around
+  its own words (`.stale-note`, `.busy-msg`), and `.cfg-name`, the monospace for
   a config name inside sans text
-- `src/handlers/status/dash_components.css` -- dashboard STYLE part 2 of 4: the
+- `src/handlers/status/dash_components.css` -- dashboard STYLE part 2 of 5: the
   shared component vocabulary. Tables that scroll inside their card
   (`.tablewrap`) so the page never scrolls sideways from 720px up, sortable
   headers (`.sort-btn` reserves `--sort-mark-room` for its mark inside its own
   padding, after a text label and before a numeric `th.num` one, so a header
   never changes width and a numeric label ends on its figures' edge; a
-  numeric header's mark is placed by its right edge, `--sort-mark-gap`
-  before the label),
+  numeric header's mark stands `--sort-mark-gap` before the start of the
+  label's text), the metric hints (`.hint-label`, `.focus-hint`),
   cards, badges, the `.tok` value-domain token families (mirrored by the label
   maps in `dash_10_format.js` -- a new token is a paired edit in both),
   figures, notes, the usage meter Now and Accounts share (`.meters` /
   `.meter`, one grid on `--meter-cols`), and the Now view's needs-attention
   list and accounts-at-a-glance grid
-- `src/handlers/status/dash_list_pane.css` -- dashboard STYLE part 3 of 4:
+- `src/handlers/status/dash_list_pane.css` -- dashboard STYLE part 3 of 5:
   the list beside one detail pane (`.lp`, drawn by `dash_52_list_pane.js`):
   the list in a `--col-list` column and the picked item's pane beside it,
   held under the top bar on a wide window; below 56em (so at large text too)
   the pane stacks under the list, and a held pane (`.lp-detail--held`) is
   not displayed. The picked item is marked by its surface and a start bar
-- `src/handlers/status/dash_tabs.css` -- dashboard STYLE part 4 of 4: the
+- `src/handlers/status/dash_tabs.css` -- dashboard STYLE part 4 of 5: the
   per-tab layouts, the Models list items and lane blocks, and the Accounts
   view's per-pool tables (one column template every table shares) and driver
   cards last. Cascade order is load-bearing and is the `STYLE_PARTS`
-  declaration order, so these rules land last and may lean on the component
+  declaration order, so these rules may lean on the component
   vocabulary above
-- `src/handlers/status/dash_00_state.js` -- dashboard SCRIPT part 1 of 18: the
-  client's shared state. `EXPECTED` (per-source wire versions), the ten DATA
+- `src/handlers/status/dash_problems.css` -- dashboard STYLE part 5 of 5: the
+  Doctor view's problem list and known limits, and the report dialog
+- `src/handlers/status/dash_00_state.js` -- dashboard SCRIPT part 1 of 20: the
+  client's shared state. `EXPECTED` (per-source wire versions), the eleven DATA
   SOURCES -- `health`/`config`/`doctor`/`attention`/`accounts`/`models` off the
-  GET `/status` aggregate (`GET_SOURCES`), plus the four QUERY reads registered
+  GET `/status` aggregate (`GET_SOURCES`), `problems` off a GET of its own
+  (`PROBLEMS_SOURCE`), plus the four QUERY reads registered
   once in `QUERY_SOURCE_DEFS` (`query`, Traffic's series-less read at the
   group-by grain; `query_series`, Now's bucketed read; `query_seats`, the
   Accounts view's per-seat read; `query_models`, the Models view's seven-day
@@ -8220,14 +9415,14 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   read and written through `getPicked` / `setPicked` in `dash_40_render.js`,
   never in the address), `SOURCES`,
   `RENDER_FAULTS`, `setSource`, and `effectiveState`
-- `src/handlers/status/dash_05_idiomorph.js` -- dashboard SCRIPT part 2 of 18:
+- `src/handlers/status/dash_05_idiomorph.js` -- dashboard SCRIPT part 2 of 20:
   the vendored idiomorph v0.8.0 `dist/idiomorph.js` (0BSD), byte-for-byte
   upstream, sha256
   `4cda2ad0d39c630100957eeb5ec3115f84d57351c6c313579d2441cf48e9880d` (pinned
   by `page::tests::morph`). Declares one name, `Idiomorph`; page code reaches
   it only through `morphPanel` in `dash_40_render.js`, which takes a DOM node
   and never markup, and updates every pane body in place
-- `src/handlers/status/dash_10_format.js` -- dashboard SCRIPT part 3 of 18:
+- `src/handlers/status/dash_10_format.js` -- dashboard SCRIPT part 3 of 20:
   number and time humanizers matched to the CLI's usage formatters
   (`humanCount` mirrors `human_count`, percent / timestamp / relative-age /
   duration text, `cacheHitText` mirroring `cache_hit_text`) plus
@@ -8236,67 +9431,80 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   on the browser's clock, led by the weekday, and the date from six days
   apart; the page writes no locale clock time), `windowLabel` /
   `windowLengthText` (a usage window named by its reported length, then its
-  vendor scope, as Now and Accounts both name it), `seatName` (a seat as
-  "provider_entry (login_label)"),
+  vendor scope, as Now and Accounts both name it), `groupedDigits` (a token
+  count with comma digit groups, as the CLI capability grid writes it),
   `WINDOW_SPAN`, `WINDOW_COVERS` (what each range
   covers, each range button's title) and the `LABELS` token vocabulary with
   `labelFor`/`labelCell`, so a wire token renders as plain-language text in
   exactly one place
 - `src/handlers/status/dash_20_query_vocab.js` -- dashboard SCRIPT part 4 of
-  18: the payload field vocabulary. `QUERY_METRICS` / `QUERY_NULLABLE_METRICS`
-  / `QUERY_TOKENS` name every `/status/query` metric (the nullable list equals
-  the DTO's `Option` members; `QUERY_TOKENS` carries `cost_status` and
-  `equivalent_status` verbatim), with `QUERY_MISSING_PRICE_LISTS` /
-  `QUERY_COUNT_MAPS` and the alias-group vocabulary (`ALIAS_GROUP_LISTS` /
+  20: the payload field vocabulary. `QUERY_METRICS` / `QUERY_NULLABLE_METRICS`
+  / `QUERY_TOKENS` name the `/status/query` metrics the page takes (the nullable
+  list equals the DTO's `Option` members among them; `QUERY_TOKENS` carries
+  `cost_status` and `equivalent_status` verbatim), with
+  `QUERY_MISSING_PRICE_LISTS` / `QUERY_COUNT_MAPS`, `QUERY_SOURCE_MAPS` /
+  `SOURCE_AMOUNTS` (`credential_sources` and its amount), `CREDENTIAL_SOURCES`
+  (each source token and its name), `SEAT_GROUP_NULLABLE_TEXT` (a seat group's
+  `display_name`) and the alias-group vocabulary (`ALIAS_GROUP_LISTS` /
   `ALIAS_GROUP_COUNTS` / `ALIAS_STEP_TEXT` / `ALIAS_STEP_COUNTS`);
   `GROUP_BYS` is the one `[token, picker label]` grouping list the URL codec,
   transport and Traffic picker read, and `UNATTRIBUTED_LABEL` the server's
   no-value label. `AGGREGATE_FIELDS` / `HEALTH_FIELDS` / `CONFIG_FIELDS` /
-  `DOCTOR_FIELDS` / `ATTENTION_FIELDS` / `ACCOUNTS_FIELDS` / `MODELS_FIELDS`
-  declare every key the page reads from the aggregate envelope and each GET
+  `DOCTOR_FIELDS` / `ATTENTION_FIELDS` / `ACCOUNTS_FIELDS` / `MODELS_FIELDS` /
+  `PROBLEMS_FIELDS` declare every key the page reads from the aggregate envelope and each GET
   panel;
   `page::tests::payload_keys` pins each list to the keys the real
   DTOs serialize and every member read in the script to the declared union.
   `isQueryShape` validates a query payload in full (groups, totals, series
-  buckets, count maps, missing prices, and an alias group's steps all or
-  none; a missing or non-numeric required metric is `invalid_payload`, never
+  buckets, count maps, source maps, missing prices, a seat group's name, and an
+  alias group's steps all or none; a missing or non-numeric required metric is `invalid_payload`, never
   a zero) before `QueryAdapter`/`queryViewOf` adapt it without coercion.
   `QUERY_SHAPES` is the COMPLETE request vocabulary -- every selectable window
   x every group_by (seat included) x each series mode -- as strict JSON the
   Rust guard feeds to the server's own parser
-- `src/handlers/status/dash_30_transport.js` -- dashboard SCRIPT part 5 of 18:
+- `src/handlers/status/dash_30_transport.js` -- dashboard SCRIPT part 5 of 20:
   every fetch on the page. `safeRequest` is the SOLE fetch call site and the
   shared outcome classifier (`ok`/`overloaded`/`forbidden`/`rejected`/
-  `timeout`/`network`). Every independently fetched source (the aggregate GET
-  and each QUERY read, `FETCH_SOURCES`) takes a source-local ticket
+  `timeout`/`network`). Every independently fetched source (the aggregate GET,
+  the problem list and each QUERY read, `FETCH_SOURCES`) takes a source-local ticket
   (`issueFetchTicket`: an epoch plus the normalized request key) and applies an
   answer only while
   `fetchTicketIsCurrent`; `invalidateEveryFetch` aborts every controller on
   terminal mode. `queryStatus` issues `method:'QUERY'` single-flight under the
   `QUERY_TIMEOUT_MS` abort on backoff state separate from the GET loop's (403
   terminal, 400/405 incompatible until the input changes, 503/network/timeout
-  and the 200-borne `QUERY_RETRY_CODES` on the shared ladder, and a `db_busy`
-  that follows the page's own abort re-armed by `retrySupersededBusy` on the
-  short `SUPERSEDED_BUSY_RETRY_MS` schedule). `queryKeysBySource` /
+  and the 200-borne `QUERY_RETRY_CODES` on the shared ladder). A `db_busy`
+  answer goes to `retryBusy` first: `BUSY_RETRY_MS` with nothing changed on
+  screen, then every `BUSY_STEADY_RETRY_MS` with kept figures marked stale,
+  until `BUSY_LIMIT_MS` after the first one; past it the answer is shown and
+  takes the ladder. `holdQueryRead` / `dropQueryRead` own the one in-flight
+  QUERY. `queryKeysBySource` /
   `resetMovedQuerySources` reset only the query sources whose request key a
   selection change moved, whichever view is active, and
   `markQuerySourcesTransport` marks stale, when the aggregate round fails, the
   query sources holding a rendered payload or issued by the active view (one
-  no view has asked for yet stays loading). The per-seat source always asks
+  no view has asked for yet stays loading, one whose own request is out or
+  whose database is busy is left alone). The per-seat source always asks
   for the series-less seat shape. `shapeFor` / `isScopedSource` resolve a read
   through its `QUERY_SOURCE_DEFS` entry; a scoped read's body carries the
   `provider` and `model` scope, an unscoped one neither.
-  Also the aggregate round (`runRound`/`tick`/`scheduleNext`) and the manual
-  refresh (`kickRefresh`)
-- `src/handlers/status/dash_40_render.js` -- dashboard SCRIPT part 6 of 18: the
+  Also the aggregate round (`runRound`/`tick`/`scheduleNext`), the manual
+  refresh (`kickRefresh`, which also asks a database shown as busy at once,
+  `askBusyDatabase`), and `problemsRound`: `/status/problems`, read after
+  an aggregate round and when its view opens, only while the open view lists
+  it, on a backoff of its own
+- `src/handlers/status/dash_40_render.js` -- dashboard SCRIPT part 6 of 20: the
   render host. `renderPanel` validates `schema_version` and the envelope
   invariant per source (`renderPanelGuarded` isolates each); a transport
   failure keeps a rendered source's data marked `stale` and marks a
-  never-rendered one `dead`; `markPending`/`paintPending` mark the active pane
+  never-rendered one `dead`, and a database busy past the limit keeps the
+  figures too (`setBusyOverFigures`, `isBusySource`, `endBusyReason`);
+  `markPending`/`paintPending` mark the active pane
   `aria-busy` until a current answer settles it. `renderActiveTab` builds the
   active view and hands it to `morphPanel`, the ONLY `Idiomorph.morph` call
   site (node-only, never markup), whose `morphGate` keeps `<details>` open
-  state, skips the refresh unit holding a text selection, and marks changed
+  state, skips the refresh unit holding a text selection unless it is an
+  attention item that recovered (`isRecovery`), and marks changed
   `data-v` figures; scroll is held and restored around it, and
   `settleEntrances` runs after it so an entrance plays only on a node's first
   paint. `keepLiveText` writes a live region only when its text changes, and
@@ -8306,13 +9514,18 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   host-owned section boundary every view composes through: it draws the
   loading / unavailable / invalid / stale / pending states (a failed read as
   `failedReadCard`: the per-section `failedText` sentence or `FAILED_READ_TEXT`,
-  the retry promise and the last good read's time above the technical code; a
-  malformed payload as `invalidPayloadCard`), contains a builder
+  the retry promise, or a section's own `retryingText` in place of both,
+  and the last good read's time above the technical code; a
+  malformed payload as `invalidPayloadCard`; a busy database as the amber
+  `busyMessage`, alone or over the kept figures, `sayBusy`), puts a usage
+  query's stale words in the section's own head (`sayStale`, left out when
+  `saidOnStatusLine`), contains a builder
   throw in that section's titled error card (`guardedContent`, `safeSection`),
   and records faults in `RENDER_FAULTS` for the badges and status line. Also
   the state cards, the banner (only the stopped-polling state,
-  `enterTerminal`; a failed round is said on the verdict strip and the
-  view's status line), `syncRangeSlot` (the request count beside the range
+  `enterTerminal`; a failed round is said on the verdict strip and on the
+  view's status line or a usage section's head), `renderSectionStatus` (that
+  status line, never for a usage query), `syncRangeSlot` (the request count beside the range
   button, or a windowless view's span word), the verdict strip (`renderVerdict`:
   the severity, sentence and view target of a current `attention` payload's
   `verdict` via `currentVerdict`; else, through `shownVerdict`, the last one
@@ -8324,10 +9537,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `syncVerdictLink`, omitted for the view already open), the poll
   indicator, and the tab badges (`sourceBadge`; the models badge counts rows
   whose `state` is not `ok` through `modelProblemLanes`, which Doctor's
-  model-problems line also reads; the attention badge counts
+  model-problems row also reads; the attention badge counts
   broken plus degraded from `attentionTally`, which throws on a missing or
   non-count tally so the payload lands as `invalid_payload`)
-- `src/handlers/status/dash_50_dom.js` -- dashboard SCRIPT part 7 of 18: the
+- `src/handlers/status/dash_50_dom.js` -- dashboard SCRIPT part 7 of 20: the
   DOM construction vocabulary, `textContent` only and never `innerHTML`. Stable
   ids (`idKey`, the id scheme comment) and delegated actions (`setAction`
   writes `data-action`/`data-arg`; no builder attaches a listener), the shared
@@ -8344,7 +9557,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   draws a leading `~` as a `fig-approx` span at the numeral's size, never in
   the faint unit slot), `emptyCard`, `viewLink`
   (a same-page link to a view through the `open-view` action, class
-  `view-link`), the shared login
+  `view-link`), the metric hints (`setHint`, `hintLabel`), the shared login
+  words (`LOGIN_WORDS`, `loginWord`, `NO_READING`) and
   color rule (`loginKind`, `poolsWithUsableLogin`), `copyableCode` (a focusable
   `<code>` whose Ctrl+A selects its text alone), the config-name helpers
   (`cfgName`, `namedText`, `wordsThenName`: a name the operator typed into
@@ -8360,7 +9574,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   sparkline family (`sparkSvg` + `drawSegments`, which draws a sparse series as
   breaks). Data-age figures use the as_of of their own record (`panelNowMs`)
 - `src/handlers/status/dash_52_list_pane.js` -- dashboard SCRIPT part 8 of
-  18: `listPane(spec)`, a list of native buttons beside ONE detail pane for
+  20: `listPane(spec)`, a list of native buttons beside ONE detail pane for
   the picked item (ids `<id>`, `<id>-item-<key>`, `<id>-detail`,
   `<id>-detail-title`; keys unique and stable, an absent picked key showing
   the first item). Only the picked button is a tab stop with `aria-current`;
@@ -8374,30 +9588,32 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `listPaneDetail` then draws the pane `aria-busy` with the picked item's
   heading over the loading form (`appendSkeleton`)
 - `src/handlers/status/dash_55_attention.js` -- dashboard SCRIPT part 9 of
-  18: the shared needs-attention renderer. `attentionSection(rec, idPrefix)`
+  20: the shared needs-attention renderer. `attentionSection(rec, idPrefix)`
   (source `attention`) draws the daemon's list as sent: `attentionHead`, the
   one head Now and Doctor share (the title, then the active tally as a figure
   and state word per state), a clear line when nothing is active, then each
-  item, all through `attentionSectionWith(rec, idPrefix, head, lead)`, the
-  section shell a view may head its own way. Each item is its own refresh
+  item. Each item is its own refresh
   unit with id `<prefix>-attention-<key>`: an active one a card (its severity
   word only when `rowsSayTheirSeverity`, the subject in monospace for an
   `ATTN_NAMED_KINDS` kind, the cause with the raw token as its title only, a
   link to its target view, the fix as a focusable `copyableCode` or a
-  remediation in words), a recovered one a single line (`recoveredLine`).
+  remediation in words), a recovered one a single line (`recoveredLine`;
+  `isRecovery` tells the render host that a drawn card became one).
   Now and Doctor each pass their own prefix, so two views never share an id
-- `src/handlers/status/dash_56_cost.js` -- dashboard SCRIPT part 10 of 18: the
-  one estimated cost figure every view draws (`estimatedCost`,
-  `estimatedCostFigure`, the `API_PRICE_STAR` / `API_PRICE_NOTE` mark,
-  `leftOutText`, `unpricedModels`, `hasApiPriceStar`) and
-  `UNKNOWN_LIFETIME_DIMENSION`
+- `src/handlers/status/dash_56_cost.js` -- dashboard SCRIPT part 10 of 20: the
+  one estimated cost figure every view draws (`estimatedCost`, the sum of the
+  `credential_sources` amounts; `estimatedCostFigure`, `dollarFigure`), its label
+  and method (`COST_LABEL`, "Estimated cost"; `COST_METHOD`), what it leaves out
+  (`leftOutText`, `unpricedModels`; `pricesMissingNote` draws "some prices
+  missing", or "no price" with no amount) and `UNKNOWN_LIFETIME_DIMENSION`
 - `src/handlers/status/dash_60_tab_overview.js` -- dashboard SCRIPT part 11 of
-  18: the Now view's sections. `nowAttentionSection` is the shared
+  20: the Now view's sections. `nowAttentionSection` is the shared
   `attentionSection` under the `now` prefix. `TTFT_POPULATION` and
-  `CACHE_HIT_METHOD` live here (Traffic holds `LATENCY_POPULATION`), with
-  `methodLabel` putting a tile's method in its title and hidden text; the cost
-  tile draws the one estimated figure (`dash_56_cost.js`) and its note
-  explains the API-price star for the tile and the provider cards above it.
+  `CACHE_HIT_METHOD` live here (Traffic holds `LATENCY_POPULATION` and
+  `ERROR_RATE_METHOD`), with
+  `methodLabel` making a tile's method its label's hint (`hintLabel`); the cost
+  tile and the provider cards draw the one estimated figure and its
+  missing-price note (`dash_56_cost.js`).
   `accountsGlanceSection`
   (source `accounts`) lists every subscription account under each pool it
   dispatches in (a pool-less account as a pool of one) with its login dot
@@ -8406,7 +9622,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   reset, and a link to the Accounts view. Then the provider and KPI block,
   single-source (`query_series`, the bucketed read whose series feeds the
   sparklines). The provider row leads with an all-providers AGGREGATE card
-  built from the query `totals` (the scope reset), then the busiest
+  built from the query `totals` (the scope reset; `unreadAggregateCard`, "not
+  read while scoped", until an unscoped read lands for the range), then the busiest
   `PROVIDER_CARD_CAP` provider cards from `groups`, then -- only when more
   remain -- one overflow card whose expansion lists the rest. Every card stays
   on screen while scoped (the scoped one highlighted, another card moves the
@@ -8417,43 +9634,56 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   section boundary ONLY when the scoped query is unrenderable (so the scope
   stays reversible with no cards on screen). Eight KPI tiles come from
   `totals`, each carrying a sparkline over `series.buckets[].metrics` (time
-  to first token reads the p50); an empty
+  to first token reads the p50; Served by fallback is a share of all requests,
+  `-` with none; Cache traffic and Cache hit say `NO_CACHE_READ_NOTE` when no
+  request reported a cache read; `requestsLines` draws the Requests tile's error
+  note, `requestsNote`, over its `earlyEndingLines`); an empty
   ledger (`ledgerIsEmpty`: an unscoped answer whose `earliest_ms` is null,
   whatever the window) names the client base URL from the config panel. The provider row
   builder is `providerRowSection`, named for the row rather than its subject
   because the script parts share one function scope with Config's provider
   TABLE builder
 - `src/handlers/status/dash_61_view_traffic.js` -- dashboard SCRIPT part 12 of
-  18: the Traffic view (`buildTraffic`), single-source (`query`; `config`
+  20: the Traffic view (`buildTraffic`), single-source (`query`; `config`
   only repaints the scope strip). Renders the scope strip and the group-by
   picker outside the section boundary, then one sortable expandable table
-  (`traffic-groups`) with a row per group with requests in the range:
-  requests, error rate, input, output, cache read (`cacheReadTokens`: the
-  billed reads, null when no row reported one) and cache write tokens, cost
-  (the one estimated figure, its sort key the shown figure) and cache hit
-  (`cacheHitText`); the API-price note shows only beside a starred figure.
+  (`traffic-groups`) with a row per group with requests in the range
+  (`groupCell` over `groupName`: an account by its `display_name` with its key
+  as the title, a client in words): requests over the ones the error rate leaves out
+  (`requestsFigure`), estimated cost (the one figure, its sort key the shown
+  figure), error rate (`errorRate`: errors over successes plus errors, null
+  with neither), input, output, cache read (`cacheReadTokens`: the
+  billed reads, null when no row reported one) and cache write tokens and
+  cache hit (`cacheHitText`).
   An opened row is the shared detail panel: `trafficPairs` (`timingPairs`:
   one pair per observed p50 / p90 / p99 of TTFT and of latency, latency over
-  every request per `LATENCY_POPULATION`; errors by class; the cache write's
-  unknown-lifetime share when any), then the alias chain block and the "No price" block
+  every request sent to a provider per `LATENCY_POPULATION`; the cache write's
+  unknown-lifetime share when any), then the errors by class, the "Not in error
+  rate" block (`endedEarlyBlock`: not sent, disconnected and cancelled counts from
+  `earlyEndings`, which the lines under Requests here and on Now
+  read too, through `earlyEndingLines`), the alias chain
+  block, the "Cost by credential" block (`costSourcesBlock`: dollars per
+  source, left out when configured credentials served everything) and the
+  "No price" block
   (each missing price per model with the server's `config_key`, the
   unknown-lifetime dimension left to the cost figure's hover), an alias
-  group's chain steps
+  group's chain steps, their shares over the sent requests
   ("via alias" for a nested one; `globStepHint` says what a trailing-`*`
   alias key matches; each step a label beside a wrapping value) with the
   off-chain and not-dispatched remainders. A section waiting on a new selection keeps the height it last
   drew at
 - `src/handlers/status/dash_62_view_accounts.js` -- dashboard SCRIPT part 13
-  of 18: the Accounts view sections, MULTI-SOURCE (`accounts`, plus `health`
+  of 20: the Accounts view sections, MULTI-SOURCE (`accounts`, plus `health`
   for each pool header's usable count, guarded in `acctPoolCounts` so a dark
   health source costs the counts alone, and `query_seats` for each row's
   traffic over the selected range, guarded the same way in
-  `acctSeatTraffic`). `accountsPoolSection` draws one table per pool
+  `acctSeatTraffic`; figures not current are greyed and say since when in the
+  cell's tooltip and the row's hidden text, `acctTrafficCells`). `accountsPoolSection` draws one table per pool
   (`acctTable`; sorted pools, an account in several pools under each, then
   "Not in a pool", which says "No usage windows" once in its head) over every
   configured credential from `/status/accounts`, every table on one column
   template (`acctColumns`, a colgroup) so a window column starts at one x in
-  each: one row per account, named "provider_entry (login_label)" and
+  each: one row per account, named by the served `display_name` and
   wrapped inside its column only after a separator (`acctSeatName`, the
   label held to the entry's last piece by `appendSeatLabel`), then one column
   per usage window any account in the table reports (`acctWindowsByKey`
@@ -8463,7 +9693,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `usageMeter` with its label spoken only and the reset under the bar
   (`windowResetText`), a fresh reading's age and source in its tooltip and a
   stale or kept one in its notes (`acctWindowNotes`), then the range's
-  requests and its one estimated cost. Each account is its own `<tbody>`
+  requests and its one estimated cost over its missing-price note
+  (`acctCostNode`). Each account is its own `<tbody>`
   refresh unit whose lines span the table (`acctSeatLines`): the daemon's
   credential cause, its fix in a focusable `<code>`, the seat's placement
   per pool told only where the pool holds it back or leaves it unranked
@@ -8477,8 +9708,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   carrying its token as the line's title and hidden text. API-key and cloud
   rows read "no usage windows" (`acctNoWindowText`). `accountsDriverSection`
   ("Background jobs") shows the refresh and poll drivers, stopped reading amber
+  and a running poll that is switched off reading "Off" with no counts
 - `src/handlers/status/dash_63_view_models.js` -- dashboard SCRIPT part 14 of
-  18: the Models view (`buildModels`), one section on `models` that also
+  20: the Models view (`buildModels`), one section on `models` that also
   reads `attention` (cause words, recovered ages) and `query_models` (the
   seven-day per-model read, never scoped), each guarded so its loss costs
   only its own facts; while that read is pending the list draws only the
@@ -8488,7 +9720,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   items worst state first by `MODELS_STATE_RANK`, which ranks
   `breaker_retrying` under `breaker_open`; `modelsListRow`: the upstream
   id, one count per non-ok state, `modelsStateCounts` via
-  `modelsGroupState`, and the lane count); cause lines
+  `modelsGroupState`, and `modelsListSub`: the lane count, and "Restrictions"
+  when any lane's cell is `restricted`); cause lines
   (`models-cause-<key>`, laid out by `modelsCauseLayout` before the first
   model a cause names, `modelsCauseLeads`) lead with the attention item's
   subject, then the lane count, its words and fix (the copyable `fix`
@@ -8501,16 +9734,28 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   changed in transit and its paths, each capability with a result, one row
   each via `modelsRow` / `modelsGroupHead`, then the capabilities with none
   yet as one "N not yet seen" line, `modelsUnseenRow`). Capability and
-  verdict read in plain words (`modelsCapabilityRow`, `modelsCapRow`; a
-  learned refusal's value rides its capability row's tooltip), the raw
-  tokens leading the tooltip; an empty list and an unmeasured transit draw
+  verdict read in plain words (`modelsCapabilityRow`, `modelsCapRow`; the
+  name is the served `label`, `modelsCapName`; a learned cell reads its
+  evidence grade, `MODELS_EVIDENCE_WORDS`, and an authoritative learned
+  output ceiling the limit it names, `modelsLimitOf`; a shipped-seed withhold
+  under a learned cell with no routing force reads "Withheld by default",
+  `modelsIsDefaultWithhold`; a learned refusal's value rides its capability
+  row's tooltip), each row holding at most one note under its value
+  (`modelsCapNote` / `modelsAddNote`: a suspicion's "does not affect
+  routing", a limit's `route_away` fallback note or its `adjust` note that
+  higher limits are normally lowered, any other refusal's effect by the served
+  `refusal_effect`, `MODELS_REFUSAL_NOTES`, whose `due` note "Due for a re-test"
+  a limit takes too, or, while the panel's
+  `learning_enabled` is false, a learned cell's "Stored, not in use"; a
+  default-withhold row's note names its learned fact instead), the
+  raw tokens leading the tooltip; an empty list and an unmeasured transit draw
   `modelsAbsent`, a faint dash with its word kept for a screen reader.
   Upstream ids and field paths break only at `modelsBreakPieces` points
   (`modelsBreakable`).
   Transit reads "N of M" (changed of checked responses) or "unmeasured"; each nickname
   links to Traffic scoped to the lane's entry and that model
 - `src/handlers/status/dash_72_tab_config.js` -- dashboard SCRIPT part 15 of
-  18: the Config tab, single-source (`config`) and FAILS CLOSED for the WHOLE
+  20: the Config tab, single-source (`config`) and FAILS CLOSED for the WHOLE
   tab -- the payload is validated in one place before any section is built, so
   a version mismatch or a malformed panel never partially renders config
   vocabulary. Renders a source strip (the config path on a row of its own,
@@ -8528,8 +9773,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   before any coercion so an explicit `0` reads "0 RPM", `null` reads
   "not set here", and an absent field reads "unknown"),
   the seat pools (`poolSection`, table `config-pools`: each pool's seat
-  selection as written and its members under a `members` head, named through
-  `seatName`, "no login label" where none; only a `fill-first` pool's list is
+  selection as written and its members under a `members` head, named by their
+  `display_name`, "no login label" where none; only a `fill-first` pool's list is
   ordered and notes "tried in the order listed"; a payload without `pools` names no
   pool), credential activation (a footnote naming it the FIXED routectl-owned OAuth
   candidate universe rather than a slice of the routing set the strip counts),
@@ -8537,66 +9782,78 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   and the retry-class policy whose columns are exactly retry cap / fallback /
   breaker debit (the wire's `debits_breaker`) / source
 - `src/handlers/status/dash_73_tab_doctor.js` -- dashboard SCRIPT part 16 of
-  18: the Doctor view's sections, on three sources. `doctorAttentionSection`
-  (source `attention`) is the shared `attentionSectionWith` under the `doctor`
-  prefix, headed by `doctorAttentionHead`: the shared `attentionHead` with
-  the daemon's active tally (the number the tab badge shows), the head alone
-  saying when nothing is active, as the figure 0.
-  `doctorModelProblemsSection`
-  (source `models`) counts the Models view's cause groups (`modelsCauseGroups`)
-  with the problem lanes from `modelProblemLanes` beside it and a link to that
-  view. `buildDoctor` (source `doctor`) FAILS CLOSED as a whole --
+  20: the Doctor view's sections, on three sources. `doctorAttentionSection`
+  (source `attention`) is the shared `attentionSection` under the `doctor`
+  prefix. `doctorReportCard` is the one report card: it holds the hosted
+  sections whose rows it shows, each row a name, one fact and a refresh unit
+  of its own (`doctorRows`). `doctorReportRows` (source `doctor`) draws the
+  checks, the lanes since start and, with no write failure, the
+  capability-writes row; `doctorModelProblemsSection` (source `models`) counts
+  the Models view's cause groups (`modelsCauseGroups`) with the problem lanes
+  from `modelProblemLanes` beside it and a link to that view, drawn by
+  `doctorCountRow`, the count-and-link row `dash_74_problems.js` shares. The
+  report FAILS CLOSED as a whole --
   `validatedReport` checks every finding severity against the fixed
   `Pass|Warn|Fail` triad and every reachability verdict against
   `reachable|degraded|unknown` before any part is built, so an unknown token
-  replaces the section instead of being interpreted. It renders the
-  reachability rollup (`doctorReach`: the `REACH_LEAD` head, with
-  `REACH_SOURCE` saying the counts come from real traffic since the daemon
-  started and Doctor sends no test requests as its title and hidden text,
+  replaces the report's rows instead of being interpreted, and
+  `readableDoctor` then leaves its other sections out. It renders the
+  reachability rollup (`doctorReach`: the `REACH_LEAD` row, with
+  `REACH_SOURCE` saying the counts come from real traffic and Doctor sends no
+  test requests as its name's title and hidden text,
   then `reachRows`, one row per verdict with its `REACH_LABELS` word and
-  count, a zero kept faint, so `unknown` reads "Not used yet"), one card per failing/warning
+  count, a zero kept faint, so `unknown` reads "Not used yet"), the findings
+  section (`doctorFindingsSection`, only when `hasDoctorFindings`) as one card per failing/warning
   finding (severity pill, name, section, detail, and the remediation only when
   the finding carries one) under a heading per kind (`findingKindGroups`,
-  `doctorFindingKind`), and the passing checks behind a default-closed
-  `buildExpander`, grouped by section (`passKindGroups`; both groupings
+  `doctorFindingKind`), and the passing checks behind the default-closed
+  expander of the card's checks row (`doctorChecks`, `doctorPasses`, headed by
+  `passedText`: all passed, or how many of how many), grouped by section (`passKindGroups`; both groupings
   ordered by `inKindOrder` over `PASS_KINDS`, a sentence several checks
   share said once with their names; the passed price checks are one line
   counting the models checked with a link to Config, `doctorPricesLine`);
   each check name goes through `docCheckName`, set in monospace by the
   `DOC_NAMED_SECTIONS` / `DOC_WORD_NAMES` / `DOC_NAME_LEADS` lists (welded
-  to the Rust producers by `page::tests::name_lists`); the `cache markers`
-  check draws its counts as a list
-  (`doctorCacheMarkersEntry`, rows `CACHE_MARKER_ROWS`) from the report's
-  `cache_markers` panel only when `cacheMarkerCounts` finds it evaluated with
-  whole counts that sum to the lanes, else keeps its sentence; a report with
-  findings but none needing attention reads as
-  a welcoming all-clear, shrunk to the one quiet `doctorChecksLine` while
-  `attentionAllClear` says the needs-attention list is active, and a report
-  with no check at all says so rather than
-  claiming health. Below the checks: a capability-writes card (the three
-  counters, never summed). The other structured panels (the capability
-  matrix, the steady-state trim panel) ride the payload for the CLI and draw
-  nothing here; what each lane has learned is the Models view's subject
-- `src/handlers/status/dash_80_views.js` -- dashboard SCRIPT part 17 of 18:
+  to the Rust producers by `page::tests::name_lists`); a report with no check
+  at all says so rather than claiming health (`doctorNoChecks`).
+  `doctorWriteFailures` is the card of the three capability-write counters,
+  never summed, drawn only when `hasWriteFailures`. The report's structured
+  panel (the capability matrix) rides the payload for the CLI and draws nothing
+  here; what each lane has learned is the Models view's subject
+- `src/handlers/status/dash_74_problems.js` -- dashboard SCRIPT part 17 of 20:
+  the Doctor view's problem list (source `problems`): `problemsSection` draws the
+  problems and, in a closed expander, the known limits, each row with a Report
+  button; `problemsPointer` is the report card's row that counts the entries
+  since the start and leads to the list. Holds the words for every kind
+  (`PROBLEM_WORDS`, `CHANGE_WORDS`, `LOSS_WORDS`)
+- `src/handlers/status/dash_80_views.js` -- dashboard SCRIPT part 18 of 20:
   `VIEWS`, the one view registry (`{id, label, sources, badge?, span, build}`,
   array order = tab order): Now (needs attention, then the Overview provider
   and KPI sections, then accounts at a glance), Accounts (accounts by pool and
   the background jobs, with a scope strip when an inherited provider scope
   narrows its seat QUERY), Traffic and Models (their builders live in
   their own view parts), Config, and Doctor (sources `attention`, `doctor`,
-  `models`: the needs-attention, model-problems and report sections, badged
-  from `attention`). Each
+  `models`, `problems`: the needs-attention section, the findings when there are
+  any, the report card with its checks, lanes, capability-writes,
+  model-problems and own-errors rows, the capability-write counters when one is
+  not zero, and the problem list last; badged from `attention`). Each
   composition wraps every section in `viewSection` bound to that section's
   source, and keeps view controls (the scope reset, the group-by strip)
   outside the section boundary. Models, Config and Doctor carry the
   `current state` span; Now, Accounts and Traffic are windowed.
   `LEGACY_VIEW_IDS` / `canonicalViewId` map the old tab tokens (overview ->
   now, usage and routing -> traffic, health -> accounts). `sources[0]` is a
-  view's primary source (freshness line, state card, and the tab badge unless
+  view's primary source (freshness line unless it is a usage query, state card, and the tab badge unless
   `badge` names another), and the first QUERY source a view lists is the one
   it issues (`viewQuerySource`). `page::tests::views` pins the markup ids to
   the VIEWS ids in order
-- `src/handlers/status/dash_90_chrome.js` -- dashboard SCRIPT part 18 of 18:
+- `src/handlers/status/dash_85_report.js` -- dashboard SCRIPT part 19 of 20:
+  the report of one problem, in the `#report` dialog: `factsOf` takes the row's
+  facts once when it opens, and `reportFields` makes from them the one set of
+  texts that the dialog shows and the prefilled bug-form link (`reportLink`)
+  carries. An outline too long for the link is left out whole and offered to
+  copy (`copyReportSteps`)
+- `src/handlers/status/dash_90_chrome.js` -- dashboard SCRIPT part 20 of 20:
   the page chrome and the load-time wiring. The view-state codec, the only
   code that reads or writes the address:
   `#<view>?range=&scope=&model=&group=&sort=`, each key omitted at its default
@@ -8609,14 +9866,19 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   and `selectedSort`; a user change
   pushes one history entry through `commitViewState`, cleanup replaces it).
   The `ACTIONS` map (`open-view` among them, focusing the opened view's tab
-  when the strip drops the link that was followed, and `pick`, a list pick
-  through `onListPick`) with one delegated click
+  when the strip drops the link that was followed, `pick`, a list pick
+  through `onListPick`, `report-problem` and `see-problems`) with one delegated click
   listener per pane root and on the verdict strip, and one keydown and keyup
   listener per pane root (`selectFocusedCode`: Ctrl+A on a focused copyable
-  code selects its text alone; `onListKey` for list keys), the favicons (`faviconState` follows the shown
+  code selects its text alone; `onListKey` for list keys), the focus hint
+  (`syncHint`, `placeHint`: `#hint` shows the title of the `.has-hint` node
+  holding keyboard focus, Escape closing it), the favicons (`faviconState` follows the shown
   verdict: red for a stopped page or a current broken verdict, amber for a
   current degraded one, grey for a verdict not current or aged data), the
-  age ticker, the refresh control, the range picker (`#range-trigger`
+  age ticker, the refresh control (`isRefreshBlocked`, marked by
+  `aria-disabled` so the button keeps the keyboard focus: a stopped page, a
+  round running or backing off, or a usage read a click asked for still out),
+  the range picker (`#range-trigger`
   opening the `#windowsel` popover placed under it by `placeRangePopover`,
   closed on a pick with focus back on the button; dimmed and inert on a
   windowless view, the selection kept), tab
@@ -8639,17 +9901,23 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   assembled `PAGE` from a loopback test server with the test-only
   `page_browser_driver.js` injected (never part of the released page; its
   `accessibleName` reads Chrome's own computed name, which the harness
-  enables with `--enable-features=ComputedAccessibilityInfo`) and answers `/status` and `QUERY /status/query` from the
+  enables with `--enable-features=ComputedAccessibilityInfo`) and answers `/status`,
+  `/status/problems` and `QUERY /status/query` from the
   populated panel fixtures, `run_case_scenario` from one `ui_case_fixtures`
   review case, and `serve_review_case` serves a case for a reviewer to browse.
   Chrome runs in `BROWSER_TIME_ZONE`, a half-hour-offset zone, so a local-time
   read cannot match UTC by chance.
   Each topic is a `page_browser_<topic>_tests.rs` + `page_browser_<topic>_driver.js`
   pair attached as `page::tests::browser_<topic>` (`views`, `url`, `sort`,
-  `epoch`, `locks`, `states`, `verdict`, `motion`, `host`, `layout`, `tiles`,
-  `sources`, `now`, `accounts`, `models`, `traffic`, `cases`, `doctor`,
-  `config`); among them
-  `now` covers needs attention and accounts at a glance, `accounts` the
+  `epoch`, `locks`, `states`, `busy`, `reads`, `stale`, `verdict`, `motion`,
+  `host`, `layout`, `tiles`, `sources`, `now`, `model_load`, `request_limit`,
+  `accounts`, `models`, `traffic`, `cases`, `doctor`,
+  `problems`, `config`); among them
+  `busy` covers a busy usage database from the silent retries to the message
+  and Refresh, `reads` which usage reads are sent and when, and a blocked
+  Refresh, `stale` the words over kept figures and that nothing moves for them,
+  `now` covers needs attention and accounts at a glance, `model_load` the
+  item for models that could not load on Now and Doctor, `accounts` the
   Accounts view's per-pool tables, `layout` the page at each width and text size (among it the
   tabs row's spacing growing with the width), `models` the Models view's list
   items, picked pane (and its held loading pane), lanes, cause lines, unused section,
@@ -8657,14 +9925,17 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   opened rows, pending height, alias steps and missing-price keys, `tiles`
   the KPI tiles' gaps, cost figure and empty ledger, `sources` the attention and
   accounts records applied and refused one at a time, `doctor` the Doctor
-  view's attention head, grouped passed checks, prices line and cache-marker
-  counts, `config` the Config tab's price-table note, and `cases` each review
+  view's order, attention head, report card rows, grouped passed checks and
+  prices line, `problems` the
+  problem list and its report (the shown text against the
+  link, which no test opens), `config` the Config tab's price-table note, and `cases` each review
   case's signature read back from the drawn page
 - `src/ingress/mod.rs` -- `IngressAdapter` trait (incl. `early_frame`:
   warm-hold first-body-byte SSE events, default no-op; Anthropic emits the
   synthesized `message_start`, OpenAI / Responses emit nothing; and
   `reports_opening_usage`, default `false`, `true` only for Anthropic, which
-  gates all opening/anchor work), `SseEvent`,
+  gates all opening/anchor work), `SseEvent` (`end_of_stream` ends a client's
+  stream in place of a closed channel and is never written),
   `StreamRequestContext` (request-derived seed for `new_stream_state`:
   opening input-token count + resolved model + `render` + `early_opening`,
   the `ShownOpening` read at the grace mark), `RenderContext`
@@ -8715,11 +9986,21 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   dialect keeps only its own VOCABULARY and delegates the tail here.
   `derive_missing_session_key` fills a keyless request's key from
   `conversation_key` at arrival and sets `inbound_session_key_derived`
+- `src/ingress/shown_choice.rs` -- `only_shown_choice`: wraps the upstream
+  chunk stream in `drive_stream` for a dialect whose reply holds one answer
+  (`IngressAdapter::holds_one_answer`): choice 0 once it has content, else
+  the lowest index with content when choice 0 finishes empty or the stream
+  ends, else the first to send some after that. `has_content` mirrors the
+  router's `is_content_bearing`. Tests: `shown_choice_tests.rs`
 - `src/ingress/shown_opening.rs` -- `ShownOpening`: an in-flight attempt's
   first-event `OpeningUsage` read from a router `AttemptOpening` slot
   (`snapshot`), carried on `StreamRequestContext::early_opening` for the
   Anthropic early frame; `served()` is true when that attempt id is the
   slot's committed one (identity, never value equality)
+- `src/ingress/openai_search.rs` -- web search in the Chat format: `offer_search`
+  offers the hosted search `web_search_options` asks for, `take_searches` and
+  `HeldSources` leave a converted reply its text and its sources, whole and
+  streamed
 - `src/ingress/openai.rs` -- OpenAI Chat Completions ingress; lifts the
   leading `role:"system"` / `role:"developer"` messages into `req.system`
   (preserving per-block `cache_control`), promotes the Cursor-style
@@ -8816,24 +10097,28 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `StreamRequestContext`; `emit_message_start` renders the opening chunk's
   `upstream_meta.opening_usage` field for field (input plus disjoint cache
   fields and TTL breakdown) when present, else the seeded opening count
-  (`output_tokens` stays 0); `declare_sent_start_edits` declares an
+  (`output_tokens` stays 0); usage reported before the finish is held
+  (`hold_usage`) for the closing `message_delta`; `declare_sent_start_edits` declares an
   early-frame shown opening only when its attempt did not serve
 - `src/ingress/openai_responses/mod.rs` -- `ResponsesIngress` impl (`POST
   /v1/responses`, OpenAI Responses dialect / Codex client) + streaming state
-  types (`ResponsesStreamState`, `OpenOutputItem`, `ToolCallBuffer`); inverse
-  of the openai-responses egress; the stream state carries the request's
+  types (`ResponsesStreamState`, `OpenOutputItem`, `ToolCallBuffer`,
+  `MessageText` / `StreamedPart` for a message item's text and refusal parts);
+  inverse of the openai-responses egress; the stream state carries the request's
   `tool_namespaces`
 - `src/ingress/openai_responses/parse.rs` -- Responses body -> canonical
   `ChatRequest`: `input[]` items, `instructions`, tools (via `tools.rs`),
   reasoning, and the forward-compat `provider_extras` sweep; an
-  unrecognized input role is kept as `Role::Other`; hands the input to
+  unrecognized input role is kept as `Role::Other`; a plain text `input` becomes
+  one user message, declared by `text_input_edit`; hands the input to
   `breakpoints.rs` for breakpoint capture
 - `src/ingress/openai_responses/tools.rs` -- Responses tool declarations
   (top-level `tools` plus `additional_tools` items) -> canonical `ToolDef`s,
   flattening `type:"namespace"` containers into bare-named members, recording
   them on `RoutectlInternal::responses_namespaces`, and counting name
-  collisions (`namespace_tool_name_collision`; `note_collisions_on_observation`
-  puts the class on the request's observation slot)
+  collisions (`namespace_tool_name_collision`; `note_collisions_on_observation`,
+  called by `note_parse_drops_on_observation` in `mod.rs`, puts the class on
+  the request's observation slot)
 - `src/ingress/openai_responses/breakpoints.rs` -- records per-block
   `prompt_cache_breakpoint` values as `ResponsesCacheBreakpoint` entries
   (post-lift text-block ordinal, text digest, value, client pointer) without
@@ -8843,36 +10128,51 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `anthropic-claude-v1` reasoning envelope as `encrypted_content`) and back
   (`restore`); a reply carrying redacted thinking renders no Claude item;
   `ClaudeStreamHold` holds streamed items until the reply's first text, first
-  Responses-family reasoning, or end
+  Responses-family reasoning, or end; `TurnSearch` finds the thinking after a
+  web search of its turn, which the parse leaves out and counts
+  (`thinking_after_search_unsupported`)
 - `src/ingress/openai_responses/item_members.rs` -- records the unmodeled
   members of `function_call` (by raw `call_id`) and `reasoning` (by `id`)
   input items with their `/input/N`, into
   `RoutectlInternal::responses_item_members`
+- `src/ingress/openai_responses/item_order.rs` -- `ItemOrder`: records which
+  client `input[]` items each canonical message was folded from, in order, into
+  `RoutectlInternal::responses_item_order`
 - `src/ingress/openai_responses/render.rs` -- canonical `ChatResponse` ->
   Responses response body (`object:"response"`, `status`, `output[]` of
   message / function_call / reasoning items, plus one top-level item per
-  unmodeled upstream item); `message_item` echoes the upstream message item
-  id from `upstream_meta` when one was carried and `with_part_members` puts a
-  sole upstream `output_text` part's carried members on its text part
-  (`RESERVED_OUTPUT_TEXT_PART` reserved); reasoning parts group per vendor
-  part (`ReasoningPartKey`); `declare_error_omission` declares the withheld
+  unmodeled upstream item; `build_items_in_order` keeps the order of a Claude
+  reply whose searches or citations were converted); `reply_ending` gives the
+  status, incomplete reason and terminal event name of whole replies and
+  streams; `split_message_items` rebuilds a Responses upstream's message items,
+  each with its own id and parts, and `with_part_members` puts an upstream
+  `output_text` part's carried members on it (`RESERVED_OUTPUT_TEXT_PART`
+  reserved, carried `annotations` filling an empty list); reasoning parts group
+  per vendor part (`ReasoningPartKey`); `declare_error_omission` declares the withheld
   `error` member; `stamp_namespace` adds a
   returned call's client namespace, declared as `ResponsesNamespaceStamp`
 - `src/ingress/openai_responses/stream.rs` -- canonical `ChatChunk` ->
   Responses event-named SSE state machine (`response.created` ...
-  `response.completed`, or `response.failed` on an error finish_reason) with
+  `response.completed`, `response.incomplete` for a reply that was cut,
+  filtered, refused or paused, or `response.failed` on an error finish_reason;
+  the name comes from `reply_ending`) with
   monotonic `sequence_number`; echoes the upstream `created_at` (until the
-  stream has started) and opens a separate message item, with its own text
+  stream has started) and opens a separate message item, with its own content
   accumulator, for each upstream message item the parser keyed
-  (`capture_message_source`), its text part taking a sole upstream part's
-  carried members; streams each reasoning part with its own part added /
-  done events (a summary part cut by a failure closes `incomplete`);
+  (`capture_message_source`), and in it a part for each upstream part
+  (`append_part`), which takes that part's carried members; streams
+  `ChunkDelta.refusal` text as a `refusal` part of its message item
+  (`emit_part_delta`) and converted citations as annotations of its
+  text part (`emit_annotations`); streams each reasoning part
+  with its own part added / done events (a summary part cut by a failure
+  closes `incomplete`);
   re-emits each
   `OpaqueSseEvent::OutputItem` as its own output item and stamps buffered
   calls' namespaces
 - `src/ingress/openai_responses/stream_carriage.rs` -- re-emits carried
   Responses upstream events in order, re-stamping `sequence_number`,
-  `output_index` and `item_id` to the items the render synthesized, and
+  `output_index`, `item_id` and a message part's `content_index` to the items
+  and parts the render synthesized, and
   merges carried event members into the render's own events (render
   members win); an event it cannot place is withheld, declared and counted
   (`unknown_member_withheld`, lane openai-responses)
@@ -8904,7 +10204,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   rather than re-parsing the X.509 DER `notAfter`
 - `src/proxy/forward.rs` -- classification-agnostic byte forwarder both split
   legs reuse: `forward`, `ForwardState` (per-leg clients + concurrency cap),
-  `ForwardRequest`, `ForwardBody`
+  `ForwardRequest`, `ForwardBody`; `is_from_upstream` tells an upstream's own
+  answer from an empty one built here. Address lines through the listener:
+  `unreachable_vendor_tests.rs`; the CONNECT host's: `connect_host_log_tests.rs`;
+  every provider lane's: `src/handlers/unreachable_provider_e2e_tests.rs`
 - `src/proxy/listener.rs` -- the CONNECT front-listener assembly point: binds
   a loopback TCP port, speaks the HTTP `CONNECT` tunneling protocol a client
   configures via `HTTPS_PROXY`, and dispatches each accepted connection to
@@ -8918,7 +10221,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   production constructor `pinned` reads the pin), `MitmCtx` the shared
   per-proxy context built once behind an `Arc` (fields private here, read
   through `pub(crate)` accessors): the pinned host, `forward_state`,
-  `metrics`, `warn_once`, `upstream_origin` (real Anthropic origin),
+  `metrics`, `warn_once`, `vendor_refusals`, `upstream_origin` (real Anthropic origin),
   `reinject_base` (routectl's own loopback listener), and the `seam_nonce`
   (the SAME `Arc<ingress::MitmSeamNonce>` on `AppState`, so the proxy
   stamper and the ingress checkers agree without re-generating it);
@@ -8936,9 +10239,13 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   closed dims (`Leg` / `ResultClass` / `PathClass`), open/closed streams, idle
   aborts, unknown forwarded paths, and TLS handshake failures/timeouts;
   `WarnOnce::warn_once(method, path)` dedups a per-path warning over a shared
-  `routectl_core::warn_dedup::CappedWarnSet`. By
-  construction no token / credential / body ever enters a counter dimension or
-  a log line -- the only inputs are the small closed enums plus method + path
+  `routectl_core::warn_dedup::CappedWarnSet`; `VendorRefusals` warns of requests
+  the vendor refused, at most once per 24 hours for each method, path class and
+  status, with a count (`vendor_refusal_count_tests.rs`, and through the listener
+  `vendor_refusal_tests.rs`); `method_name` is the closed set of names a line may
+  show. By construction no token / credential / body ever enters a counter
+  dimension or a log line -- the only inputs are the small closed enums plus
+  method, path and an address already reduced for the log
 - `src/proxy/mitm.rs` -- per-connection TLS termination + HTTP/1.1 serving.
   `handle_mitm_connection(tcp, acceptor, ctx, permit)` is the per-connection
   entry the listener spawns once per accepted tunnel: it assumes `tcp` is the
@@ -9008,7 +10315,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   suite's errors and warnings unchanged (only `check` and `doctor` render the
   warning half; the gate callers read `errors` alone). Once validation passes, `check` also runs the pool-member
   build over `config_member_build::OfflineCheckStore`, so it refuses the same
-  member configs serve and reload refuse. `EXAMPLE_CONFIG`
+  member configs serve and reload refuse. `check` also reports the
+  `[server.auth].tokens` entry `serve` would refuse (`listener_token_error`
+  over `server::validate_listener_tokens`), except an unknown login provider,
+  which the shared validation reports. `EXAMPLE_CONFIG`
   is the ONE `include_str!` of `examples/config.toml`, named by `config
   example` and by `init --scaffold`'s `STARTER_CONFIG`; an ungated test
   gate-loads it so no build can emit an example it cannot itself parse, and a
@@ -9230,9 +10540,6 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   already match byte-for-byte; a partial match writes the missing pieces while
   leaving matching ones untouched. A stale snapshot or a gate failure writes
   nothing
-- `src/cache_ignore.rs` -- `cache_ignore_report`, `read_cache_ignore_report`,
-  `CacheIgnoreReport`, `LaneVerdict`, `LaneIdentifiers`: the shared cache-ignore
-  report the daemon driver, `usage --detail` and doctor render
 - `src/config_classify.rs` -- pure config-diff classifiers shared by
   hot-reload logging and `config set/unset`:
   `collect_restart_required_changes(prev, next)`
@@ -9277,18 +10584,25 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   with unrouted learned keys, each `LaneMeta` carrying its provider entry, upstream, kind and mapped
   models); `resolve_cell(meta, capability, &CellSources) -> LaneCell` gathers
   every tier's inputs (`operator_pins_capability` per nickname,
-  `OverrideRegistry::resolve`, `LearnedInput::from_entry`,
+  `OverrideRegistry::resolve`, `LearnedInput::from_entry`, the snapshot's
+  `LearnedRefusalAnswers` for a learned refusal,
   `beta_seed_state_for_key` over the snapshot's seed-clear markers,
   `CellContext::for_lane`) and runs the router's
   `resolve_display` once per nickname. `LaneCell::{shown, layer, action,
-  overrode_layer, nicknames_agree}` give the lane-wide view, each `None` when
-  the nicknames disagree. `resolve_entries(&CellSources) -> Vec<ResolvedEntry>`
+  overrode_layer, refusal_effect, nicknames_agree}` give the lane-wide view, each
+  `None` when the nicknames disagree (`Shown` carries the learned `evidence` grade);
+  `is_restricted` holds when a learned refusal or an operator override restricts the
+  capability for any nickname (an override read through the router's `dispatch_carries_out`);
+  the shipped seed and what the lane's format cannot carry never count.
+  `LearnedCeiling::of(entry)` decodes a learned output ceiling with its
+  `usable` flag from the router's `learned_ceiling_is_usable`, independent of
+  the cell's action. `resolve_entries(&CellSources) -> Vec<ResolvedEntry>`
   resolves every resident entry on its own lane row (entry plus lane-wide
   action, layer, overrode_layer, and `value` from `encoded_value`, the
   verdict's `shape:<v>` / `ceiling:<n>` token). `resolve_lanes(metas,
   columns, &CellSources) -> Vec<ResolvedLane>` resolves every column on each
   ROUTED lane into owned `ResolvedCell`s (capability, shown, action or
-  `mixed`, layer, the resident entry). `entry_stamps` maps a
+  `mixed`, refusal effect, `is_restricted`, layer, the resident entry). `entry_stamps` maps a
   learned entry's
   instants to epoch ms through the pinned `(now, now_ms)` anchor, and
   `lapse_deadline_ms` gives a negative's runtime lapse instant (decay
@@ -9296,14 +10610,21 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `src/local_time.rs` -- `LocalZone` (`load`, `utc`, `offset_at`, `to_local`,
   `now`, `at_unix_ms`, `resolve` -> `CivilInstant`; `from_posix_tz` is
   `cfg(all(test, unix))` and returns `Option`), `TextLayout`, `calendar_text`,
-  `local_text`, `format_seconds`, `format_minutes`, `midnight`, `unix_ms`: the
+  `local_text`, `format_minutes`, `midnight`, `unix_ms`: the
   one owner of instant <-> local wall-clock conversion and of the date-time
   text layouts (local and UTC). Zone rules from tz-rs on Unix, the OS per
   instant on Windows; loaded once per command or request
 - `src/log_sink.rs` -- the production tracing sink: `subscriber` (the one
   builder `main` installs via `init`) and `EscapingFields`, the field
   formatter that escapes control, format, separator and default-ignorable
-  characters (`needs_escape`, per `routectl_core::is_hidden_or_control`)
+  characters (`needs_escape`, per `routectl_core::is_hidden_or_control`).
+  Span close lines are written only when the filter lets some target log at
+  DEBUG or finer
+- `src/nodelay.rs` -- `send_at_once`: sets `TCP_NODELAY` on a connection, for
+  the main listener, the proxy's accepted connections and a tunnel's outgoing side
+- `src/test_child_tests.rs` -- (`cfg(test)`) re-exports `in_child` /
+  `is_child` from `routectl-testkit::child_process`; `current_thread` drives
+  an async body
 - `src/test_tz.rs` -- `in_zone(tz, module, test, body)` (`cfg(test)`): runs a
   test body in a child copy of the test binary with `TZ` set, so a local-time
   assertion is pinned to a named zone without touching the shared process
@@ -9313,7 +10634,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   dir under the testkit temp reaper's per-process dir, for fixtures whose
   writer thread may open the DB after the test's own scope has ended
 - `src/commands/test.rs` -- `routectl test <target>` one-shot completion
-  against an alias or model nickname
+  against an alias or model nickname, expanded as dispatch does; a note on stderr
+  names the chain's models that could not be built (`report_unbuilt_chain_models`)
 - `src/commands/prompt_size.rs` -- `routectl prompt-size --alias <X> --request
   <fixture.json>` offline report of a request fixture's per-tier (SYSTEM /
   TOOLS / MESSAGES / TOTAL) byte + approx-token footprint and the projected
@@ -9326,16 +10648,6 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   provider build, no network) through the router's own
   `resolve_alias_value` + `alias_steps` (the first nickname of the first
   step). Runs the same cheap config guards as `test`.
-  OPTIONAL fourth section -- the advisory cache-break economics projection --
-  emitted only when `--hypothetical-d <TOKENS>` or `--steady-state` (the real
-  `propose_steady_state_trim` candidate; the two conflict) is supplied:
-  `resolve_target` gets `(provider_kind, upstream)` offline,
-  `build_economics` / `build_steady_state_economics` price the candidate in
-  `price_candidate` against the kind's `cost_gate::cache_rules` (`None` ->
-  unpriced, verdict `KEEP (insufficient data)`) via `break_even_k` /
-  `evaluate`, and `render_economics` prints the rules, K* and, with
-  `--hypothetical-k`, the KEEP/BREAK verdict with its `strategy_str()` token.
-  `--c-after` defaults to C, the report's TOTAL approx-token count
 - `src/commands/login.rs` -- `routectl login <provider> [--label <name>]
   [--yes]` runs the OAuth 2.0 PKCE flow (anthropic, codex), persists tokens via
   `OAuthStore`; `--label` registers an additional seat without overwriting the
@@ -9426,7 +10738,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   a committed write and on the `Nothing` path. No model names the entry or its
   pool -> the `[models.X]` shape (pointing at the POOL when pooled, with the
   upstream id left a placeholder -- never guessed); models exist but no alias
-  chain reaches them -> the `[aliases]` gap. Availability only, never routing
+  chain reaches them -> the `[aliases]` gap, or a rename when every model has an
+  alias key's name. Availability only, never routing
   advice
 - `src/commands/logout.rs` -- `routectl logout <provider> [--label <name>]` --
   removes one seat (`--label` removes only the named seat; no label removes
@@ -9476,7 +10789,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   against its members' refs (`PoolRow`/`PoolMember`/`PoolHealth`
   Ready/Degraded/Unusable/Unknown), and `stored_seat_pool_rows` joins every
   provider entry's `oauth://` refs (walked via `secret_uris`, the same basis as
-  the orphan scan) against a stored-seat-key snapshot (`None` = store
+  the orphan scan, a ref to an unknown login provider left out) against a
+  stored-seat-key snapshot (`None` = store
   unreadable -> `SeatCount::Unknown`), each `SeatPoolRow` carrying
   `pool: Option<String>` for the block claiming its entry. `describe_pool` and
   `describe_row` are THE two sentences both doctor and `config check` render (a
@@ -9506,10 +10820,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   (`credential` starts `oauth://`; `auth` deliberately not consulted).
   `target` may be a provider entry OR a pool -- `[models.X] provider` resolves
   against both in one namespace -- and a pool answers from its members, so a
-  pooled model is not misreported as unpriced. Checked FIRST by
-  `usage::cost_for_row` and doctor's `derive_pricing_rows` before any price
-  decides anything, so neither renders a per-token figure for traffic that
-  bills by seat.
+  pooled model is not misreported as unpriced. It describes the current config,
+  for doctor's `derive_pricing_rows` and the Accounts panel's subscription
+  flag; recorded usage is classified by its own `CredentialSource`.
   `rate_covers(Option<f64>)` is the one completeness predicate (a present,
   non-negative rate; a known `0` counts). `missing_equivalence_dimensions(&PricingConfig) -> Vec<String>` is the
   DIAGNOSTIC half of the equivalent's complete-or-absent gate: the same
@@ -9538,60 +10851,63 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `/status/query` serves, grouped by `--by` (a `GroupDim`: any token of the
   shared grouping list, model when absent; every report ends with a `total`
   row kept apart from the groups) under a far-off read limit, and renders
-  the query's `QueryMetrics` per `DisplayRow` (plus the `+sub` flag; the
+  the query's `QueryMetrics` per `DisplayRow` (the
   `--detail` TTFT and latency percentiles are the query's own nearest-rank
   p50/p90/p99 fields, labelled through the same
   `QuerySpec::group_label`), so the CLI and the
-  endpoint cannot disagree on a figure. Cost bifurcates per fine row through
+  endpoint cannot disagree on a figure. Each fine row is estimated through
   `cost_for_row(config, &PriceSnapshot, row)`, the pricing closure shared
-  with `/status/query`: a provider whose `[providers.X] credential` starts
-  `oauth://` is subscription (`n/a (subscription)`, no $), an API-key
-  provider prices its summed tokens via
-  `routectl_router::prices::effective_pricing` -> `rates_from_pricing` ->
-  `estimate_cost_tokens` (`$X.XX` or `n/a` when unpriced). The
+  with `/status/query`: the row's recorded `CredentialSource` picks the
+  `RowCost` arm, never the current config, and every source prices its summed
+  tokens via `routectl_router::prices::effective_pricing` ->
+  `rates_from_pricing` -> `estimate_cost_tokens`. The
   `PriceSubject` is the row's served model, served provider entry (never a
   pool) and upstream, with the PERSISTED `provider_kind` selecting a
-  first-party table provider only when that entry is gone from config; per
-  field `[models.X.pricing]` > refreshed > shipped >
-  unknown, and no price at all stays `Unpriced`. `run(config, args)` pins
+  first-party table provider only when that entry is gone from config or is of
+  another kind; per field `[models.X.pricing]` > refreshed > shipped >
+  unknown, and no price at all leaves the row with no amount. `run(config, args)` pins
   one snapshot from `default_price_book()` per process. Reasoning tokens are
   priced from the row's PERSISTED `provider_kind` (disjoint for `gemini`,
   subsumed in the output count for every other kind), never from current
   config, so re-kinding a provider in place cannot reprice history; a row whose
-  kind is absent AND that reported nonzero reasoning fails CLOSED as
-  `Unpriced` rather than guessing a structure. Both cost arms share ONE body,
+  kind is absent AND that reported nonzero reasoning fails CLOSED with no
+  amount rather than guessing a structure. Every source shares ONE body,
   `complete_price` (rate resolution, reasoning structure, `price_row` token
-  math), so an API-equivalent figure and a real price can never disagree on
+  math), so no two sources' estimates can disagree on
   basis. It returns a `RowPrice`: `Complete` when every used dimension has a
   rate (a known `0` is a price); `Covered` when the row's ONLY gap is cache
   writes of no reported lifetime (`LifetimeCoverage::Remainder`) and it used
   some other dimension, the covered part priced as a subtotal (a `PricedPart`
-  row, or a subscription row's equivalent) still naming
+  row, or the amount of a row of another source) still naming
   `UNKNOWN_LIFETIME_LABEL`, which no rate ever prices; else `Absent` (any
   other missing rate per `pricing::rate_covers`, a split summing above its
   total, or reasoning of an unknown structure withholds the whole figure).
   The missing labels (`dimension_label` spellings plus the unknown-lifetime /
   unknown-reasoning labels) are what `RowCost` carries into
-  `QueryMetrics::missing_price_dimensions`. `cost_cell` renders the real and
-  equivalent channels in one cell
-  (`n/a (sub ~$12.34)`, `$5.00 (+sub ~$12.34)`), a subtotal figure carrying
-  `partial` by the dashboard's rule (the dollar figure when `cost_status` is
-  partial, the `~$` figure when `equivalent_status` is), falling back to the
-  equivalent-free strings when no equivalent resolved -- never summed, no new
-  column. Every amount goes through `money_text`, the dashboard's precision
+  `QueryMetrics::missing_price_dimensions`. `cost_cell` renders the
+  query's `credential_sources` in one cell: the configured-credential amount,
+  then `sub` (managed login), `client` and `unknown`, each marked `~$` or left
+  as its bare word when it has no amount (a managed login alone with none reads
+  `n/a (subscription)`)
+  (`$5.00 (+sub ~$12.34, +client ~$4.00)`, `n/a (sub ~$12.34)`), never summed;
+  `partial` marks a cell that shows an amount while `missing_prices` is not
+  empty. Every
+  amount goes through `money_text`, the dashboard's precision
   (`0.00`, cents at a dollar and above, tenths of a cent below, a non-finite
   amount as `-`, an exact tie rounded away from zero like `toFixed`). Every operator- or ledger-sourced string printed to the terminal
-  (group labels, seat / quota tokens, suppressed-session kind and model,
-  reduction decision tokens) passes through `routectl_core::render_operator_text`,
+  (group labels, seat / quota tokens, reduction decision tokens) passes through
+  `routectl_core::render_operator_text`,
   which strips control characters and escape sequences. Quota lines print only
-  for seats `AccountIdentities::from_config` lists (`configured_quota`).
+  for seats `AccountIdentities::from_config` lists (`configured_quota`), each
+  the last recorded reading with its age (`read=`) and the reset of the window
+  `utilization=` measures (`matching_reset`, `-` when that one is not known).
   `--detail` adds the `cost`, `ctx_peak`/`ctx_avg`, `cache_wr` (write total
   of every lifetime), `ttft_p50`/`ttft_p90`/`ttft_p99`, `tok/s` and `srv_tools`
   columns (`DETAIL_HEADERS`) and two summary lines (window TTFT p50/p90/p99,
   throughput, streaming share; end-to-end latency p50/p90/p99 over every
-  request); cache hit renders through `cache_hit_text` (exact 100 reads
-  `100%`, above 99 one decimal rounded down, else a whole percent), plus the advisory would-trim / shadow /
-  near-lossless blocks and `render_reduction`: the lossless-minifier outcome
+  request sent); cache hit renders through `cache_hit_text` (exact 100 reads
+  `100%`, above 99 one decimal rounded down, else a whole percent), plus
+  `render_reduction`: the lossless-minifier outcome
   block (per-decision histogram, summed raw counters, read-time-derived
   `bytes/4` token estimate) which renders NO ratio and NO cost figure and
   always carries the usage-channel drop-counter validity caveat, and which
@@ -9599,12 +10915,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `render_cache_decisions`: the cache-breakpoint block (per-region
   emitted-of-decided counts and the prefix-epoch stable/rewritten/reseeded
   breakdown), suppressed entirely on a window with no decision and no
-  classified epoch, plus `render_suppressed_sessions`: the K-suppressed-session
-  finder block (one line per triple with the opaque per-process session
-  reference -- never the raw session key -- the provider kind, the model, the
-  suppressed-request count and both suppression instants), newest first, with a
-  cap-hit truncation line and the same drop-counter validity caveat, suppressed
-  entirely on a window with no suppression. Both the per-group `hit%` and the
+  classified epoch. Both the per-group `hit%` and the
   footer's cache hit read the query's token-weighted `cache_hit_pct` (absent
   renders `-` / `n/a`, never `0%`), so the report and the endpoint share one
   rule. The footer also reports client disconnects (with the pre-dispatch
@@ -9618,9 +10929,6 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   the cap, so the grid always covers the window and never exceeds it. The
   footer carries the window's `walk:` line (`render_walk_line` over
   `observation_totals`, marked a lower bound when the ledger recorded a gap)
-- `src/commands/usage_cache_ignore.rs` -- `cache_ignore_block`,
-  `render_cache_ignore`, `CACHE_IGNORE_READ_BUDGET`: the `routectl usage
-  --detail` cache-ignore block
 - `src/commands/opening_accuracy/mod.rs` -- `routectl usage
   --opening-accuracy`, the read-only context meter release-gate report over an
   explicit window: builds `OpeningAccuracyReport` from
@@ -9669,7 +10977,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   nothing. Logs the URL without userinfo, query or fragment; output
   is counts and the table date. Tests in `prices_tests.rs`
 - `src/commands/probe/mod.rs` -- `routectl provider probe [<name>]` (`run`):
-  the read-only reachability report. `probe_all(config, store, seats, now,
+  the read-only reachability report; a config file that is there but does not
+  load is its redacted error and exit 1, no file reads as no providers
+  (`load_config_or_default`). `probe_all(config, store, seats, now,
   deadline)` is the orchestration doctor reuses (`probe_default_stores` /
   `probe_stores_at` open the stores); `oauth_entry_outcome` / `own_seat_probe`
   judge an `oauth://` entry by its own seat in `read_stored_seats_at`'s strict
@@ -9679,19 +10989,19 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   0600 credentials.json holding made-up tokens for the seats a probe or
   doctor test needs
 - `src/commands/doctor/mod.rs` -- `routectl doctor` entry (`run`) + report
-  assembly. Read-only posture: a doctor run changes nothing on disk
-  (config/credentials/usage DB byte-identical); beside the gather it reads the
-  running daemon's needs-attention list once (`daemon_attention`), which never
-  feeds the exit code. The aggregator is a
+  assembly. Read-only posture: config, credentials and usage DB are
+  byte-identical after a doctor run; beside the gather it reads the
+  running daemon's needs-attention list (`daemon_attention`) and its learned
+  model restrictions (`daemon_model_access`) once each, which never feed the
+  exit code. The aggregator is a
   FIXED ordered `SECTIONS` sequence of pure `fn(&DoctorContext) ->
   Vec<Finding>` producers (`inventory`, `version`, `config`, `auth`, `pools`,
-  `seats`, `secrets`, `probe`, `capability`, `pricing`, `knobs`, `tuning`,
-  `cache`) -- one
+  `seats`, `secrets`, `probe`, `capability`, `pricing`, `knobs`, `tuning`) -- one
   extension point per
   new section (producer + `section_title`); `NO_NETWORK_SECTIONS` is that list
   MINUS `probe` for the offline status surface. `DoctorContext` (plus the
   `CapabilityInputs` config-unavailable line, the `CapabilityMatrixSource`
-  availability tri-state -- `Available { entries, now, now_ms } | Empty |
+  availability tri-state -- `Available { entries, refusal_answers, now, now_ms, .. } | Empty |
   Unavailable(class)`, consumed by the capability matrix panel -- the
   `PricingRow`s (resolved prices, their `PriceSources` and the
   `PriceTableDates`, plus the subscription class), the `KnobRow`s (the
@@ -9704,7 +11014,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   findings, panels }` (the number and its per-bump history live on the
   `SCHEMA_VERSION` const's own doc comment; UNSTABLE pre-1.0: a removed or
   renamed field or a changed meaning bumps it, an added one does not, and the
-  `--json` `attention` member never does); `run` joins the gather with the
+  `--json` `attention` and `model_access` members never do); `run` joins the gather with the
   daemon read (`AttentionRead`), renders human (`render_human_with_attention`)
   or `--json` (`report_json::to_ascii_json`) and returns `overall_exit` of the
   findings alone. Data
@@ -9722,11 +11032,28 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   item (subject `<entry>/<outcome>`, its route keys in `targets`); a route
   behind a blocked account is subsumed by that account's item;
   `cause_key_for_route` names the item key covering a route (for the models
-  panel). An open circuit whose window has lapsed reads "retrying"
+  panel). `pool_empty_key_naming` maps a pools-section doctor failure to
+  its `pool_empty` key for both the builder and `attention_memory.rs`.
+  An open circuit whose window has lapsed reads "retrying"
   (`RETRYING_SUFFIX`), which `AttentionItem::into_recovered` strips.
   `Attention::from_items` folds any item list
   (active or recovered) into `{verdict, counts}`; `credential_cause` is the
   shared plain-words credential wording. No I/O, clock or state
+- `src/commands/doctor/attention/model_load.rs` -- the `model_not_loaded`
+  item: `LoadFailureSnapshot` (the router's `ModelLoadFailure` with its
+  entry's account and `SeatFix`) -> one item per provider entry and `LoadFailureCause`
+  (`model_items`), each cause's words and fix, whether the item links to
+  Accounts (`view_of`), both wordings of an item over several models
+  (`several_failed`: the item's cause and the verdict's), and
+  `names_unloaded_login`, which decides whether a failing refresh is folded
+  into it
+- `src/commands/doctor/attention/refresh.rs` -- a login whose token refresh
+  fails: `RefreshFailure`, the words and the advice (`Remedy`) of each reason,
+  and `failure_behind`, which decides whether a credential state is explained
+  by it
+- `src/commands/doctor/attention/request_limit.rs` -- the
+  `request_limit_reached` item: the rule over the router's
+  `RequestLimitStatus` and the item's words
 - `src/commands/doctor/daemon_attention.rs` -- the running daemon's
   needs-attention list read over the wire: `fetch(&Config)` sends one
   `GET /status/attention` through `daemon_client` (body capped) and returns
@@ -9738,7 +11065,11 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `unavailable` envelope. `render` / `render_unavailable` build the
   `[Needs attention]` lines, every wire string through
   `sanitize_for_log_with_cap` at a module cap; never imports the builder's
-  enums
+  enums. `read_route` is the shared read `daemon_model_access.rs` uses too
+- `src/commands/doctor/daemon_model_access.rs` -- the running daemon's
+  learned model restrictions: `fetch_within` keeps only the `model_access`
+  rows of `GET /status/health` through `daemon_attention::read_route`;
+  `render` / `render_unavailable` build the `[Model access]` lines
 - `src/commands/doctor/matrix.rs` -- capability matrix panel builder:
   `build_capability_matrix_panel(&DoctorContext) -> CapabilityMatrixPanel`;
   `capability_columns(seed, lanes, entries, overrides)` is the column rule it
@@ -9759,10 +11090,12 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   dispatch); when the nicknames disagree on the shown verdict the
   cell's verdict is `mixed` with no lane-wide source, layer or age, when they
   disagree on the action it is `mixed`, and either way the cell lists each
-  nickname's verdict, layer, `overrode_layer` and action. A cell carries its
-  shown layer (`pin` / `representability` / `override` / `learned` / `seed`)
-  and `overrode_layer` (`Resolution::overridden`, the tier the
-  winner beat). It then layers on
+  nickname's verdict, layer, `overrode_layer`, evidence and action. A cell carries its
+  shown layer (`pin` / `representability` / `override` / `learned` / `seed`),
+  the shown learned signal's `evidence` grade
+  (`Resolution::display_evidence`), the resident entry's output `ceiling` /
+  `ceiling_usable` (`lane_cell::LearnedCeiling`), and `overrode_layer`
+  (`Resolution::overridden`, the tier the winner beat). It then layers on
   the display-only age and stale flag (only a verified learned cell past the
   fixed `STALENESS_HINT_DAYS` = 14 hint is stale), and the
   learned entry's epoch-ms timestamps mapped through the reader's pinned
@@ -9777,8 +11110,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `recheck_backstop_matrix_tests.rs`, and the seam tiers dispatch applies
   ahead of the learned layer (a pinned beta flag, a Converse lane that cannot
   carry a client flag, the tier each winner beat) in
-  `precedence_matrix_tests.rs`, and the cell value (JSON, grid, and the key
-  copied into a `force_supported` override) in `value_matrix_tests.rs`
+  `precedence_matrix_tests.rs`, the cell value (JSON, grid, and the key
+  copied into a `force_supported` override) in `value_matrix_tests.rs`, and
+  the learned evidence grade (JSON token and grid word, mixed and stale
+  cells) in `evidence_matrix_tests.rs`
 - `src/commands/doctor/fixture.rs` -- `cfg(test)` `offline_report`: the
   no-network sections over a context built from given state, no gather
 - `src/commands/doctor/served.rs` -- the served gather's inputs.
@@ -9801,10 +11136,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `SeatFix::correction` the sentence for a fix no command makes, including
   `rerun::no_exact_login_sentence` on the `Configured` surface for such a
   login seat), rendered by `unusable_seat_finding` as one
-  `unusable seat <state_key>` Warn each. `ServedInputs` also carries the
-  daemon's boot-time `usage_db_path` (the cache section reads that ledger,
-  never a reloaded config's path) and the per-read ledger budget both of its
-  ledger reads use (`with_cache_read_budget`). `served_layers` folds them into the shared gather's layers with
+  `unusable seat <state_key>` Warn each. `served_layers` folds them into the shared
+  gather's layers with
   `MatrixOrigin::Resident` (panel `source: resident`, `warm` set with an
   `unreadable` warm's class, no replay tally) and the accepted config's
   version, which the version finding reports instead of preflighting the
@@ -9822,7 +11155,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `derive_knob_rows(config, view, matrix)` maps each cell's
   `fill` to a `KnobRow`, lowered by the learned ceilings `LearnedFills`
   resolves from the same capability matrix source the panel shows.
-  `gather_context_no_network(config_path, sources, legacy_dirs, zone)` is the SINGLE shared
+  `gather_context_no_network(config_path, sources, legacy_dirs)` is the SINGLE shared
   gather body; `sources` (`served.rs`) picks the config / learned / price
   layers: `Disk` -> `disk_layers` (`server::parse_config_only`, the default
   price book pinned once, plus the read-only ledger replay: `rebuild_capabilities_with_values`, each
@@ -9830,18 +11163,19 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `into_entry`; pinned by the `#[path]`-included `gather_value_tests.rs`),
   `Served` -> the daemon's accepted state; then the raw-bytes read for
   the validation findings, then on both paths auth, secret checks, orphan
-  scan, would-trim panel, `gather_leftover_catalog_files` over the config
+  scan, `gather_leftover_catalog_files` over the config
   folder, and `gather_legacy_folder` per old folder, where a folder holding the config in use reads as `Absent`; the
   version preflight that never stamps the file is applied in `sections.rs`
-  from `accepted_config_version`); `gather_context(config_path, legacy_dirs, zone)` =
+  from `accepted_config_version`); `gather_context(config_path, legacy_dirs)` =
   that body PLUS one `gather_probe_results` `probe_all` pass (the only
   `CompositeStore` dial), so the two entry points cannot drift; the
   `gather_context_at` / `gather_context_no_network_at` variants take the
   credentials file path. `gather_auth_at` takes read-only oauth probes + seats,
   `seat_snapshot` turns them into the strict seat read the secret checks
   (`oauth_presence`, via `probe::own_seat_probe`) and the probe pass judge
-  `oauth://` refs from; `sanitize_store_open_error` reduces a
-  store-open failure to a path-free class message. Secret presence:
+  `oauth://` refs from; `StoreOpenError` holds a store-open failure as its
+  cause and path-free class, and the file for the terminal output. Secret
+  presence:
   `gather_secret_checks`/`classify_secret_ref`/`classify_file`/`scheme_label`
   (SCHEME label only, never a value/path/env var/AWS profile name; the
   `aws://` forms and `forwarded` read through `CredentialRef`) ->
@@ -9911,9 +11245,11 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   (orphan managed file -> WARN, never auto-deleted), probe via the shared
   `probe_finding` seam, and `capability` -- the config-unavailable
   degradation line, or for a config that loads one Warn `learning` finding when
-  `[capability] enabled = false` (the override / seed / learned cells are on
-  the capability matrix panel); it NEVER emits a `Fail`, so it never flips the
-  exit code.
+  `[capability] enabled = false`, saying stored entries are neither used nor
+  updated while post-rejection repair stays active (`reports_learning_off`
+  is the one test for it, which the grid renderer reads; the override / seed
+  / learned cells are on the capability matrix panel); it NEVER emits a
+  `Fail`, so it never flips the exit code.
   `section_pricing` leads with one `price tables` Pass naming the table dates
   (`price_tables_finding`), then `pricing_finding` maps each `PricingRow` to
   one informational `Pass` named by the model: a subscription row its API
@@ -9935,65 +11271,43 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   folder that still holds files or could not be listed, naming it only by its
   home-free display.
   NEVER auto-fixes: every WARN/FAIL names the fix
-- `src/commands/doctor/cache_section.rs` -- the `cache` section producer
-  (`section_cache`) and its gather (`gather_cache_ignore`, over
-  `cache_ignore::read_cache_ignore_report`): the `CacheIgnoreReport` over the
-  ledger's last window, read under `DISK_CACHE_READ_BUDGET` (2000 ms) from the
-  config's ledger on disk, or on the served path from the daemon's boot ledger
-  under `SERVED_CACHE_READ_BUDGET` (250 ms per read; the served panel runs two
-  bounded ledger reads, this one and the would-trim panel, together asserted at
-  compile time to take at most half of `status_gate::AGGREGATE_RESERVE_MS`).
-  `read_budget(&GatherSources)` is the per-read budget the gather hands both. One Warn per
-  `ignoring` lane ("markers sent, no cache activity", remediation naming the
-  `cache_capability` table), one Pass `cache markers` summary or
-  `unavailable: <class>`, one Pass per not-evaluated reason
-  (`unobservable providers`, `converse providers`); never Fails. The summary
-  sentence and `cache_markers_panel` (the report's `panels.cache_markers`,
-  set by `build_report_over`) read one `CacheMarkerCounts::fold` of the lanes,
-  so the two cannot disagree. Tests in the
-  `#[path]`-included `cache_section_tests.rs`
 - `src/commands/doctor/report_json.rs` -- the `doctor --json` document:
-  the `DoctorReport` flattened beside a top-level `attention` member
-  (`source`, `reason`, `address`, `schema_version`, `as_of`, the daemon's raw
-  `data`), written by `to_ascii_json` through a pretty formatter that escapes
+  the `DoctorReport` flattened beside the top-level `attention` and
+  `model_access` members (each `source`, `reason`, `address`,
+  `schema_version`, `as_of` and `data`: the daemon's raw data, or the kept
+  `restrictions` rows), written by `to_ascii_json` through a pretty formatter that escapes
   every non-ASCII character and DEL as `\uXXXX`, so stdout is pure ASCII
 - `src/commands/doctor/render.rs` -- human-text rendering of the
   `DoctorReport`: `render_human_with_attention` prints the daemon's
   `[Needs attention]` block (or its one reason line) above the checks, then
   walks `SECTIONS` in render order (per-section
   battery via `render_section`/`section_title`/`status_label`, then the
-  capability matrix panel block and the would-trim panel block, then a
-  `summary: PASS n WARN n FAIL n` line via `render_summary`)
+  capability matrix panel block (rendered learning-off aware via
+  `sections::reports_learning_off`), then a
+  `summary: PASS n WARN n FAIL n` line via `render_summary`). `file_line` shows
+  where an unreadable credentials file is; tests in `render_tests.rs`
 - `src/commands/text_table.rs` -- `render_table`, the shared plain-text
   aligner (column 0 left, the rest right, two-space gutter, trailing spaces
   trimmed) used by `doctor_panels.rs`'s capability matrix grid and the
   `routectl usage` report
-- `src/commands/doctor_panels.rs` -- doctor's read-only would-trim opportunity
-  panel, kept apart from the aggregator so the compute/map/render seam is
-  unit-testable against a temp DB. `compute_would_trim_panel(config, zone, now,
-  budget) -> Option<WouldTrimPanel>` opens the usage DB via
-  `open_readonly_fastfail` and summarizes the all-time window, the open and
-  query together bounded by `budget` through a `DeadlineGuard` (best-effort: a
-  missing/unmigrated DB, a read past the budget, or any read failure -> `None`, never fails the surrounding diagnostic; a present DB
-  with zero candidates -> a `Some` all-zero panel); `now` is injected for
-  deterministic windowing. `panel_from_summary` maps the usage-crate summary
-  field-for-field onto the router-side `WouldTrimPanel`;
-  `render_would_trim_panel` renders the human block (an all-zero panel -> a
-  single "no opportunity" advisory line; otherwise counts +
-  `met/unmet/cold/unpriced` verdict split + a `prompt-size --steady-state`
-  inspect hint). A test pins that `docs/CONFIGURATION.md` keeps the
-  `--steady-state` flag and every `would_trim_*`/verdict field documented
-  (`include_str!` also makes a moved docs file a compile error). Also
-  `render_capability_matrix_panel` renders the `CapabilityMatrixPanel` as a
-  lane-by-capability grid: a distinct honest state line for the learned
+- `src/commands/doctor_panels.rs` -- human render of doctor's capability matrix:
+  `render_capability_matrix_panel_for(panel, is_learning_off)` renders the
+  `CapabilityMatrixPanel` as a lane-by-capability grid: a distinct honest state line for the learned
   availability tri-state (Available / Empty / Unavailable(code)) worded for
   the source (`resident` vs `replayed`; a resident unavailable is marked
   `(boot warm)`), a source line, a "warm at boot" line when the panel carries
   a warm (with an `unreadable` warm's class), the replay
-  tally line, `render_table` alignment, lane / kind / nicknames leading
+  tally line, `render_table` alignment, two header rows (each column's
+  `capability_label`, then its technical key as `[capability.overrides]`
+  takes it), lane / kind / nicknames leading
   columns (the lane printed exactly as `capability purge` accepts it),
-  compact `verdict[source]->action` cells with a `(stale)` marker
-  and an `(unrouted)` lane tag
+  compact `word[source]->action` cells via `cell_token_for` (the word is a
+  learned cell's evidence grade, `withheld by default` for the seed's
+  withhold, else the verdict; a learned suspicion says `routing unaffected`
+  and names a deciding seed after `; `; an authoritative learned output
+  ceiling reads `limit <n> tokens` or `unusable limit` with a fallback note
+  under `route_away`, or a usable one's lowered-limit note under `adjust`; with learning off a learned withhold reads `not in use`
+  over the seed's) with a `(stale)` marker and an `(unrouted)` lane tag
 - `src/commands/daemon_client.rs` -- the CLI's client for the local daemon
   (crate-private module). `control_url(bind, port, path)` derives the URL from
   `[server] host`: a loopback literal verbatim, a wildcard bind translated to
@@ -10008,7 +11322,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   on reqwest's cross-host strip list), matching the
   `routectl-providers::http_client` posture; `REQUEST_TIMEOUT` is the 5 s
   default. `first_listener_token` resolves the first `[server.auth]` token
-  (silently `None` when unresolvable). `read_capped_body` reads at most
+  (silently `None` when unresolvable; an unknown login provider is not looked
+  up). `read_capped_body` reads at most
   `MAX_BODY_BYTES` (1 MiB) and returns `BodyError::TooLarge` past it
 - `src/commands/capability_purge.rs` -- `routectl capability purge <lane>
   <capability>`: parses `<lane>` through `StateKey::parse` (refusing an
@@ -10047,14 +11362,19 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   never a sleep
 - `tests/common/replay/mod.rs` -- replay-harness module root; re-exports the
   loader, comparators, gated-lane reader, and shared scaffolding, plus
-  `DiffMessage`
+  `DiffMessage`; the helper modules carry no tests of their own (their unit
+  tests live under `tests/replay_harness/`)
 - `tests/common/replay/loader.rs` -- on-disk fixture format (`FixtureMeta`,
   `Fixture`, `ReplayError`), `load_fixture`, and the two corpus walks:
   `discover_fixtures` (flat live-box root) / `discover_driver_fixtures`
-  (`<root>/<lane>/<case_id>__<driver>__<config_variant>`)
+  (`<root>/<lane>/<case_id>__<driver>__<config_variant>`); the driver-leaf
+  grammar (`LEAF_SEP`, `is_leaf_token`) and the diagnostic fixture name
+  (`fixture_label` by `NameForm`: a committed driver leaf prints as is,
+  any other name by walk position and length only)
 - `tests/common/replay/plant.rs` -- the one writer of a synthetic fixture
-  corpus in a tempdir (`plant_fixture`, `plant_driver_case`,
-  `plant_unloadable_driver_case`, `current_meta`, `write_required_files`)
+  corpus in a tempdir (`plant_fixture`, `plant_fixture_with_bodies`,
+  `plant_driver_case`, `plant_unloadable_driver_case`, `current_meta`,
+  `write_required_files`, `write_response_bodies`)
 - `tests/common/replay/gated_lanes.rs` -- the `gated_lanes.txt` reader:
   `read_gated_lanes`, `parse_gated_lanes`, `is_lane_gated`, `GatedLaneError`
 - `tests/common/replay/front_proxy.rs` -- front-proxy reachability per ingress
@@ -10063,16 +11383,19 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `src/proxy/pin.rs` by a comment-and-literal-stripped top-level-item scan
   (`mitm_pinned_host`, `parse_mitm_pinned_host`, `PinError`)
 - `tests/common/replay/harness.rs` -- the two fixture roots (`local_root`,
-  `driver_root`), `headers_from_pairs`, `FixtureOutcome`, the
+  `driver_root`), the private-corpus loader and run outcome
+  (`load_private_corpus`, `CorpusUnavailable`, `CorpusCounts`, `ReplayTally`,
+  `DiagnosticOutcome`: UNAVAILABLE / UNUSABLE / DIFFERENCE / pass),
+  `error_class`, `headers_from_pairs` (refused pairs reported through
+  `malformed_header_note`), `private_root_label`, `FixtureOutcome`, the
   `meta.ingress_kind` adapter lookup (`ingress_for_kind`,
   `parse_fixture_canonical`), the residual enrichment skip
-  (`enrichment_skip_reason`), and the
-  value-bounded failure reporter (`bounded_body_diff`,
-  `diverges_only_in_messages`), and the live-box run verdict
-  (`load_local_corpus`: absent root is a named SKIP, present-but-empty
-  panics; `ReplayTally`: zero asserted fixtures panics)
+  (`enrichment_skip_reason`), and the bounded failure reporter
+  (`bounded_body_diff`, `bounded_path`, `diverges_only_in_messages`)
 - `tests/common/replay/lane.rs` -- derived lane class (`lane_class`,
-  `resolve_egress`) and the wire-conservation exception table
+  `resolve_egress`), the closed-list diagnostic labels for captured kinds
+  (`ingress_kind_label`, `provider_kind_label`), and the wire-conservation
+  exception table
   (`all_exceptions`, `unexplained`, `unexplained_for_fixture`,
   `normalize_ingress_for_lane`, and the pair-aware form a corpus walk uses,
   `normalize_ingress_for_pair` / `system_turns_were_lifted` /
@@ -10091,10 +11414,16 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `translation_baseline.txt` reader (`read_translation_baseline`,
   `BaselineEntry`)
 - `tests/common/replay/json_diff.rs` -- structural JSON divergence comparator
-  (`diff_all`, `Divergence`, `DivergenceKind`) plus the header-bag comparator
+  (`diff_all`, `Divergence`, `DivergenceKind`, `Segment`) plus the header-bag comparator
   and its redacting allowlist
 - `tests/common/replay/sse_diff.rs` -- SSE event-sequence parser
   (`parse_sse_events`, `SseEventCmp`) and pairwise-equality comparator
+- `tests/common/replay/vocabulary.rs` -- the closed protocol vocabulary
+  (`Scope`, `KeyRule`, `key_rule`) deciding which key names and values the
+  bounded divergence reporter may print at each structural position, plus
+  the same closed-list rule for other captured tokens: `closed_label` for
+  kinds and `header_name_label` over `STANDARD_HEADER_NAMES` for header
+  names
 - `tests/server.rs` -- end-to-end axum server tests with wiremock upstreams
 - `tests/hot_reload.rs` -- file-watch hot-reload integration tests;
   boots `serve_on_listener` against a tempdir-rooted config.toml +
@@ -10112,16 +11441,35 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   invalid value refuses start naming the variable, never the value
 - `tests/usage_poll_fence.rs` -- holds that an integration-test build's
   usage poll client (the one every booted daemon builds) resolves neither
-  vendor host, so no test daemon can send a token to a vendor
+  vendor host, so no test daemon can send a token to a vendor, and that a stored
+  login due for renewal asks for no provider host either
+- `tests/unreadable_logins.rs` -- the real binary over a `credentials.json` it
+  cannot read (damaged, another version, not a file, closed or open to others):
+  the advice of each surface, where the location shows, and what brings the
+  logins back, SIGHUP included
 - `tests/serve_shutdown.rs` -- real-binary signal integration tests (graceful
   SIGTERM shutdown, SIGHUP reload-trigger log line); signals and reaps a
   hermetic child process; also boots the shipped example
   config (oauth-backed entries removed) in a cleared env, Bedrock default chain
-  included, to a serving `/health` and a clean SIGTERM exit
+  included, to a serving `/health` and a clean SIGTERM exit, and pins the
+  alias nesting limit at startup
+- `tests/doctor_daemon_env.rs` -- real-binary `doctor` beside a real daemon
+  that lacks a credential variable doctor's own shell has: the needs-attention
+  block shows the daemon's state, the checks below it doctor's shell
+- `tests/usage_clear_start_e2e.rs` -- real-binary starts on a ledger that still
+  holds `would_trim_*` values and again once they are cleared, each with and
+  without a capability boundary to restate: serves, records every row, warms
+  calibration, logs no WARN or ERROR, and drains on SIGTERM
+- `tests/usage_upgrade_start_e2e.rs` -- real-binary starts on a ledger whose
+  schema step fails: one attempt and one ERROR line per start, still serving
 - `tests/count_tokens_operator_extra_revert.rs` -- real-binary token-count
   revert: boots a hermetic child daemon whose anthropic-api provider declares
   an operator payload extra, against a wiremock upstream that refuses it, and
   asserts the count is re-sent once without the extra and served
+- `tests/deadline_retry_class.rs` -- through the real config loader and
+  anthropic-api egress, a router attempt deadline classifies as `timeout` and a
+  refused loopback connection as `network-error`, each retried up to its own
+  `[retry.classes]` cap (an unset `timeout` inheriting `network-error`'s)
 - `tests/status_poll_log_invariance.rs` -- real-binary log-volume guard: boots
   a hermetic child daemon over unmappable ledger rows plus a leftover
   soft-defect catalog overlay file the daemon no longer reads, polls `/status`
@@ -10178,19 +11526,39 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   that ledger does not resurrect the negative), and
   `preflight_daemon_chain_tests.rs` (two refused fields in one client request
   over a real anthropic-api egress: both repairs converge and both verdicts
-  land on the ledger; a loopback base URL repairs nothing; a refused verdict
-  write still serves, is reported on `capability_writes`, and lands no row),
+  land on the ledger; a loopback base URL is repaired on every request and
+  learns nothing, also across a restart, in its nested fragment
+  `preflight_daemon_local_evidence_tests.rs`; a refused verdict
+  write still serves, is reported on `capability_writes`, and lands no row; which
+  of two targets serves after the first refused a setting, and what it is sent,
+  also across a restart, in its nested fragment `preflight_daemon_order_tests.rs`),
   and `preflight_daemon_effort_tests.rs` (an adaptive turn's `xhigh` refused
   with the committed `Supported levels` capture over a real anthropic-api
   egress is retried at `high` and learned with its value on the ledger; the
-  next turn leaves pre-flighted at `high` and draws no refusal),
+  next turn leaves pre-flighted at `high` and draws no refusal; a level refused
+  with thinking omitted stays learned on its lane across a restart),
+  `preflight_daemon_one_call_tests.rs` (a refused `parallel_tool_calls` on a
+  direct Chat egress, for a Messages, a Responses and a Chat client: retried
+  once without it, learned, left out next time, retested after a restart; the
+  chain order, `payload_extras`, and the Responses and Mantle lanes; a local
+  server, retried once per request and unknown after a restart, in its nested
+  fragment `preflight_daemon_local_server_tests.rs`; a refused `payload_extras`
+  setting left out after a restart and sent again after a purge, in
+  `preflight_daemon_config_value_tests.rs`; a refused member of an input item
+  left out after a restart, in `preflight_daemon_input_member_tests.rs`; the
+  `restricted` flag of `/status/models` after a refusal in either wording, in
+  `preflight_daemon_restricted_tests.rs`; an output limit below the
+  minimum and a temperature above the range, each answered at the bound on every
+  turn and kept nowhere, in `preflight_daemon_low_limit_tests.rs` and
+  `preflight_daemon_temperature_range_tests.rs`),
   `preflight_daemon_thinking_adaptive_tests.rs` (a `thinking.type.adaptive`
   turn refused on a Bedrock Converse model behind an inference profile is
   retried as `enabled` and learned; a Claude model's accepted turn is
   forwarded as sent), `preflight_daemon_thinking_haiku_tests.rs` (a Claude
   model refusing adaptive thinking, on each Claude lane for a Chat and a
   Responses client, is retried once as `enabled` and pre-flighted next
-  turn), and
+  turn; a thinking budget below the minimum, whole, streamed and counted, in its
+  nested fragment `preflight_daemon_low_budget_tests.rs`), and
   `preflight_daemon_mantle_tests.rs` (on each Bedrock Mantle sub-lane, a real
   Mantle egress against a mock origin answering the committed Mantle capture:
   an admitted row draws one repaired retry, is learned and pre-flighted on the
@@ -10236,6 +11604,17 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   and `doctor`
 - `tests/commands.rs` -- `test` / `config` / `login` subcommand integration
   tests
+- `tests/config_check_listener.rs` -- real-binary pins for `config check` over
+  `[server.auth].tokens`: each source startup refuses fails check at the same
+  entry, usable tokens and auth-off pass, a FIFO token is refused without
+  blocking, and no failing line carries the ref, value, variable name or file path
+- `tests/unknown_login_provider.rs` -- real-binary pins for a config that names a
+  login provider this build does not know: every config command refuses it and
+  leaves the file, and no output carries the reference's text
+- `tests/probe_config_load.rs` -- real-binary pins of `provider probe` over a
+  config file that is there but does not load: the redacted error on stderr, or
+  as one finding in `--json`, exit 1, no config value on either stream; no file
+  and a file that only fails validation keep the normal report
 - `tests/provider_add.rs` -- integration floor for `provider add`: drives the
   REAL command into a temp current-version config for each credential shape (`env://`,
   managed `file://`, `oauth://`, `forwarded`) and asserts the
@@ -10288,8 +11667,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `tests/tool_pairing_ingress.rs` -- malformed tool call / result pairing:
   chat completions, messages and responses (complete and stream) forward it
   unchanged with exactly one call to a two-target chain's upstream;
-  so does count_tokens; paired control
-  reaches upstream; every replay fixture transcript passes the validator
+  so does count_tokens; paired control reaches upstream;
+  `every_committed_fixture_transcript_passes_pairing_validation` over the
+  driver corpus, plus the ignored private-corpus diagnostic
+  `every_private_fixture_transcript_passes_pairing_validation`
 - `tests/tool_choice_egress_e2e.rs` -- chained tool_choice path: a flat
   Responses `{type:function,name:X}` through the `/v1/responses` ingress
   reaches the Anthropic egress as `{type:tool,name:X}` and the openai-compat
@@ -10312,11 +11693,19 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   replay through the `/v1/responses` ingress, asserted on the upstream bytes:
   a signed reasoning item ships byte-for-byte, a summary-only item ships its
   summary with neither id nor signature
+- `tests/responses_item_order_egress_e2e.rs` -- the order of a Responses
+  client's `input[]` items from the ingress to the upstream body, on every auth
+  surface and across a fallback; Anthropic and Chat upstreams get the folded turn
 - `tests/anthropic_thinking_tokens_ledger_e2e.rs` -- Anthropic thinking tokens
   (`usage.output_tokens_details.thinking_tokens`, buffered and on the closing
   `message_delta`) reach the usage ledger's `reasoning_tokens` column through
   a real server and mock anthropic-api upstream; a non-thinking response
   records none
+- `tests/long_tool_request_ledger_e2e.rs` -- a long tool-heavy conversation
+  through a real server and mock anthropic-api upstream (complete, stream,
+  fallback): every message arrives whole, the row's ten trim columns are NULL,
+  and the calibration, reduction, cache-decision and prefix-epoch columns hold;
+  a caller's cache marker keeps its place when a later tool result is minified
 - `tests/served_provider_wire_absence.rs` -- no ingress puts
   `routectl_provider` on the client body, while the ledger row still records
   the served provider
@@ -10328,47 +11717,51 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   Anthropic wire body via `render_response`
 - `tests/contract_stream_ingress.rs` -- canonical chunk sequences -> Anthropic
   SSE events (asserts terminal-event ordering)
-- `tests/replay_egress.rs` -- replay-driven egress contract test; walks
-  `tests/fixtures/captured/`, parses each captured ingress request through the
-  adapter named by `meta.ingress_kind`, drives the canonical request
-  directly through the matching egress provider's
-  `normalize_request`, and structurally diffs the upstream-bound body against
-  the on-disk `outgoing_request.json` (anthropic / openai-compat /
-  openai-responses). Failures report path + kind + value SHAPE only; a fixture
-  whose divergences are all inside `messages[]` skips pending the system-turn
-  lift normalizer. Absent corpus prints `SKIP egress_replay_all: ...`; a
-  present corpus that loads or asserts zero fixtures fails
-- `tests/conservation.rs` -- wire-conservation driver over BOTH fixture
-  roots: adjudicates each fixture's captured ingress body against its
-  captured outgoing body (no code re-runs; both files came from one real
-  request), prints one bounded line per lane plus a `PASS|FAIL|DEGRADED`
-  verdict, and pins the measured live-box baseline (four explained classes,
-  zero unexplained) when that per-contributor corpus is present -- skipping
-  loudly when it is not. Emits `NO_DRIVER_CORPUS` (the
-  `conservation: NOT RUN ...` named skip) whenever zero driver fixtures
-  loaded; the driver corpus is tracked, so CI's conservation step asserts
-  the run verdict and fails if that line appears or if the gated lane
-  asserted zero fixtures. Also pins that every fixture in the committed
-  driver corpus records a non-empty `ingress_kind` (an empty one makes this
-  harness skip, which turns a gated lane red for zero coverage) and a
-  non-empty `wire_pattern`
-- `tests/replay_ingress.rs` -- replay-driven ingress contract test; walks
-  captured fixtures, mounts the upstream response in wiremock, drives egress
-  `complete()`, renders the canonical `ChatResponse` via
-  `AnthropicIngress::render_response`, and asserts it matches the captured
-  egress response structurally (`meta.ingress_kind`-dispatched request leg,
-  Anthropic-only render leg, non-stream scope). Absent corpus prints
-  `SKIP ingress_replay_all: ...`; a present corpus that loads or asserts zero
-  fixtures fails
+- `tests/replay_egress.rs` -- replay-driven egress contract test: drives each
+  captured ingress request through the matching egress provider's
+  `normalize_request` and structurally diffs the result against the captured
+  `outgoing_request.json`; `egress_replay_all` is an ignored private-corpus
+  diagnostic run by exact name, its outcomes driven from planted corpora
+- `tests/conservation.rs` -- wire-conservation driver: adjudicates each
+  fixture's captured ingress body against its captured outgoing body (no code
+  re-runs; both files came from one real request) and prints one bounded line
+  per lane plus a `PASS|FAIL|DEGRADED` verdict.
+  `conservation_over_the_committed_corpus` reads only the committed driver
+  corpus and emits `NO_DRIVER_CORPUS` (the `conservation: NOT RUN ...` line)
+  when it loads nothing; CI's conservation step asserts the verdict and fails
+  on that line or on a gated lane with zero asserted fixtures.
+  `conservation_over_the_private_corpus` is an ignored diagnostic run by exact
+  name. Also pins that every committed driver fixture records a non-empty
+  `ingress_kind` and `wire_pattern`
+- `tests/replay_ingress.rs` -- replay-driven ingress contract test: mounts the
+  captured upstream response in wiremock, drives egress `complete()`, and
+  diffs the `AnthropicIngress::render_response` body against the captured
+  egress response; `ingress_replay_all` is an ignored private-corpus
+  diagnostic run by exact name, its outcomes driven from planted corpora
 - `tests/replay_harness.rs` -- unit coverage over hand-built fixtures for the
-  replay harness's three decisions: the `meta.ingress_kind` adapter lookup
-  (identity round-trip against `IngressAdapter::id()`, fail-closed on an
-  unknown token, unpinned-not-defaulted on the empty one), the per-model
-  enrichment skip (a pre-adaptive Anthropic capture replays under the
-  legacy wire shape, and the residual skip list still catches the models
-  whose overlay no fixture field pins), and
-  the value-bounded failure reporter (no prompt text, no prefix of one, no
-  container contents, allowlist fails closed, path and kind preserved)
+  `meta.ingress_kind` adapter lookup, the residual enrichment skip, and the
+  bounded failure reporter (`bounded_body_diff`); owns the `replay_harness/*_tests.rs`
+  modules that test the shared `common::replay` helpers
+- `tests/replay_harness/conservation_tests.rs` -- tests of the conservation
+  adjudicator, gated-lane resolver, and translation baseline reader
+- `tests/replay_harness/front_proxy_tests.rs` -- tests of front-proxy
+  reachability and the MITM host-pin parse
+- `tests/replay_harness/gated_lanes_tests.rs` -- tests of the
+  `gated_lanes.txt` reader, including the committed list
+- `tests/replay_harness/harness_tests.rs` -- tests of the fixture roots, the
+  private-corpus loader and outcome classification, `error_class`, and the
+  bounded diagnostics (vocabulary-gated paths and values, fixture and root
+  labels, malformed-header notes)
+- `tests/replay_harness/json_diff_tests.rs` -- tests of the structural JSON
+  and header comparators
+- `tests/replay_harness/lane_tests.rs` -- tests of lane-class derivation and
+  the wire-conservation exception table
+- `tests/replay_harness/loader_tests.rs` -- tests of the fixture loader and
+  both corpus walks
+- `tests/replay_harness/plant_tests.rs` -- tests of the synthetic driver-case
+  writer
+- `tests/replay_harness/sse_diff_tests.rs` -- tests of the SSE parser and
+  comparator
 - `tests/scrub_gate_provider_shapes.rs` -- drift detector over the
   sentinel-delimited `PROVIDER_SHAPE_KINDS` / `PROVIDER_SHAPE_EXCLUDED`
   classification block in `scripts/scrub-fixture.sh`
@@ -10416,9 +11809,16 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `tests/log_sink.rs` -- byte-exact record-integrity tests for the production
   subscriber builder against a stock `DefaultFields` control and the
   `fixtures/ucd_escape_extract.txt` Unicode oracle
-- `tests/request_access_log.rs` -- request-span access-line level through the
-  production sink: no `/status` span-close line at `info`, exactly one for an
-  inference path, and the `/status` line present at `debug`
+- `tests/request_access_log.rs` -- request-span lines through the production
+  sink: no span close line without a debug directive, one per request with
+  one, and the span fields kept on events inside a request
+- `tests/rate_limit_client_gone_log.rs` -- a client that closes its connection
+  while a later chain entry holds the request leaves the earlier entry's 429
+  as one WARN with its `request_id`, through the real server and the
+  production sink
+- `tests/request_refused_log.rs` -- a request that fails without a usage row
+  leaves one INFO line at the default filter; recorded requests, successful
+  unrecorded ones and polls leave none
 - `tests/cross_dialect_render.rs` -- pins the per-egress-allowlist contract;
   asserts that a foreign upstream (openai-compat DeepSeek dialect) through
   canonical normalize and Anthropic ingress render does not leak vendor
@@ -10495,14 +11895,21 @@ Dev-dependency crate: shared test doubles and harnesses every other crate's
 
 - `src/lib.rs` -- crate root; the in-process `tracing` capture double
   (`CapturedEvent` + `capture_events` / `with_capture` / `capture_lines`,
-  thread-local subscriber for the captured closure's own thread only), and
+  thread-local subscriber for the captured closure's own thread only;
+  `with_subscriber` runs a closure under a subscriber the caller brings, with
+  the same protection), and
   `block_on_with_capture`, which drives a future on its own `current_thread`
   runtime with the capture installed on every runtime thread too, so
-  `spawn_blocking` events are captured (call from a plain `#[test]`); plus the
+  `spawn_blocking` events are captured (call from a plain `#[test]`). One silent
+  dispatch lives for the whole process so that no capture misses a shared line's
+  first use (`capture_tests.rs`). Also `ClosingServer`, a loopback server that
+  answers and hangs up; plus the
   `ScopedEnv` / `secret_file_ref` re-exports. Carries `#![warn(missing_docs)]`
 - `src/scoped_env.rs` -- `ScopedEnv`, a restore-on-drop guard over one
   environment variable; std-only, and its `#[serial_test::serial]` requirement
   at call sites is a caller contract the guard cannot enforce
+- `src/jwt.rs` -- `unsigned_jwt`, `openai_access_token`: synthetic tokens with
+  given claims
 - `src/loopback_vectors.rs` -- `LOOPBACK_BASE_URLS` / `NON_LOOPBACK_BASE_URLS`,
   the shared vectors that keep the router's cleartext check and the providers'
   proxy bypass classifying loopback hosts identically
@@ -10527,6 +11934,24 @@ Dev-dependency crate: shared test doubles and harnesses every other crate's
   and their start-of-run reaper; safety rules in the module doc
 - `src/secret_file.rs` -- `secret_file_ref`, a `file://` ref to an
   owner-only file in this process's reapable secret dir
+- `src/reserved_port.rs` -- `reserve_port`, a loopback port for a server a
+  test starts later, held on Linux until the test process ends
+- `src/child_process.rs` -- `in_child(module, test, extra_env, body)` /
+  `is_child`: runs one test's body in a child copy of the test binary over a
+  scratch config home and an allowlisted environment, with a bounded wait, a
+  bounded pipe drain that fails when a descendant keeps a pipe open or a read
+  fails, a drop that never waits on the pipes and reports any still open, and
+  a pass marker; callable from any crate's tests
+- `src/cookie_probe.rs` -- `CookieFileProbe` (a FIFO at a scratch cookie-jar
+  path reporting blocking reads and atomic replacement separately) and
+  `in_child_with_cookie_override`, which runs a test body in a child whose
+  `ROUTECTL_COOKIE_FILE` names a scratch path; unix only
+
+## routectl-wiremock
+
+- `src/lib.rs` -- what the workspace dependency `wiremock` names: `MockServer` and
+  `MockServerBuilder` around the published ones, plus its re-exports;
+  dev-only
 
 ## scripts/ -- the capture container path and fixture promotion
 
@@ -10585,7 +12010,13 @@ new section or a second doc.
   driver's cleanup trap runs (`extract-lines`, `settle`, `finalize`): the
   trace-derived artifacts and `client_result.json`, the request-row count,
   the post-stop usage verdict (clean daemon stop required), and error
-  excerpts with upstream request ids rewritten
+  excerpts with upstream request ids rewritten; held credentials are looked for
+  with percent and JSON escapes undone
+- `drivers/lib/refused_replies.py` -- `RefusedReplies`: why routectl refused a
+  provider's reply, each refusal counted once from the router's and the
+  handler's trace lines; imported by `cell_evidence.py`
+- `drivers/lib/kept_trace.py` -- keeps the end of a stopped run's trace as
+  `.cell-evidence/stopped_trace.log`, or drops it when it holds a credential
 - `drivers/lib/client_version.py` -- `--compare <binary> <wire>` verdict on a
   fixture's two client-version statements; the one owner of the comparison both
   promotion boundaries run
@@ -10658,7 +12089,8 @@ new section or a second doc.
   vocabularies in `load_rows` (keyless providers in `KEYLESS_PROVIDERS`,
   managed logins in `OAUTH_PROVIDERS`), expands it into cells (a
   `switch_model` case only on `switch_lanes` and outside
-  `SWITCH_EXCLUDED_DRIVERS`), records the run's inputs (`run_inputs`),
+  `SWITCH_EXCLUDED_DRIVERS`), records the run's inputs (`run_inputs`, with
+  the digest of each case file and lane config the planned cells use),
   applies lane holds (`read_holds`, `add_flag_holds`, `apply_holds`),
   preflights key files (`open_key_file`, `preflight`, `build_ledger`)
 - `wire_watch/held_lanes.tsv` -- the held-lanes table: one row per lane the
@@ -10666,10 +12098,11 @@ new section or a second doc.
 - `wire_watch/ledger.py` -- the run ledger: `CellState` / `Outcome` /
   reason vocabularies (`held` among the NOT_RUN reasons), the `advance`
   state machine, `ran`, `RunLedger` with its run identity, token budgets
-  and `cell_timeout_s`, atomic `run.json` (schema 2 written,
-  schema 1 read; `write_atomic`, `load`); `RunInputs` records the harness
-  pins, compiled clients, every `models.tsv` and `model_sources.tsv` row
-  and the image
+  and `cell_timeout_s`, atomic `run.json` (schema 3 written,
+  schemas 2 and 1 read; `write_atomic`, `load`); `RunInputs` records the
+  harness pins, compiled clients, every `models.tsv` and `model_sources.tsv`
+  row, the image, the `--only` globs and the case file and lane config
+  digests
 - `wire_watch/evidence.py` -- reader of one cell's `.cell-evidence/` into
   `CellEvidence` or `Incomplete(IncompleteReason)` (`read_dir`, `read_cell`)
 - `wire_watch/run.py` -- the matrix runner: one `container/run_capture.sh`
@@ -10722,32 +12155,55 @@ new section or a second doc.
   seat token's expiry, read on the host, and the time one seat cell needs
 - `wire_watch/report.py` -- turns a run dir into a dated `report-<stamp>/`
   holding `report.md` (run identity, cell time limit, image, harness pins,
-  baseline, changes, new findings, lane verdict, harness x lane table, wire
-  shape not verified, standing findings, model sources, use per lane), `cells.jsonl` and a byte copy of `run.json`,
+  baseline, changes, new findings, lane verdict, wire shape not verified,
+  harness x lane table, standing findings, findings set apart, findings kept
+  from stopped or refused sessions, failed attempts, counts shown only, model
+  sources, use per lane, cells), `cells.jsonl` and a byte copy of `run.json`,
   published only after a scrub check (`--report-dir`, `--key-dir`,
   `--root`, `--baseline`)
 - `wire_watch/classify.py` -- `classify`: one final outcome per cell from
   `run.json` and the cell's evidence, keeping a rejection finding's
-  provenance, the refusal reason, `driver_rc`, the shown-only `rig_rc` and
-  the FINDING markers
+  provenance, the refusal reason, `driver_rc`, the shown-only `rig_rc`, the
+  request counts, the learned verdicts, the FINDING markers (request errors,
+  no request answered and unfinished wire checks among them) and, apart, what
+  a stopped, refused or wrong-format session found (`Uncounted`);
+  `completed` / `covers`: the one coverage rule (PASS or FINDING, driver exit
+  0, none of `UNCOVERING_MARKERS`)
 - `wire_watch/cells_record.py` -- `records` / `text` / `load`: writer and
   strict loader of `cells.jsonl`, the per-cell record kept with every
-  report (schema `routectl-wire-watch-cells/1`)
+  report (writes schema `routectl-wire-watch-cells/3`; also reads `/2` and
+  `/1`, with what each could not say about a cell in `Record.unrecorded`)
 - `wire_watch/compare.py` -- `diff_inputs` / `compare_cells` /
-  `finding_keys`: the inputs diff and per-cell comparison of two runs
+  `finding_keys`: the inputs diff (edited case files and lane configs
+  included) and per-cell comparison of two runs, each newly broken cell and
+  each of its new items labelled against the baseline (`Change`), a changed
+  cause with the one the baseline held
+- `wire_watch/left_out.py` -- `missing_cells` / `missing_reasons` /
+  `older_lines`: the planned cells `run.json` has no record of and no `--only`
+  glob left out, and the header lines for a `run.json` too old to tell
 - `wire_watch/set_apart.py` -- `classifier`: the findings `report.md` shows
-  apart instead of as new keys (tool rows the cloak's rename and sort move on
-  lanes whose config sorts tools, and an overflow row beside detailed rows of
-  the same lane and class)
+  apart instead of as new keys (an overflow row beside detailed rows of the
+  same lane and class)
 - `wire_watch/baseline.py` -- `load` / `check`: loads a named kept report
-  dir as the baseline and refuses an ineligible one by token; `--check DIR
-  [--root REPO]` checks it before a run
+  dir (`run.json` schema 2 or later) as the baseline and refuses an
+  ineligible one by token; `--check DIR [--root REPO]` checks it before a run
 - `wire_watch/lane_verdict.py` -- `denominator` / `verdicts` /
-  `harness_lane_rows`: the per-lane verdict over the full planned matrix
-  and the harness x lane rows
+  `harness_lane_rows`: the per-lane verdict (`LaneState`) and finding counts
+  (`FindingCounts`: new, standing, set apart and not in the baseline) over
+  the full planned matrix, and the harness x lane rows
 - `wire_watch/decide_md.py` -- renders the lane verdict, the harness x lane
-  table, the changes, the new and standing findings, and the wire shape not
-  verified (`rig_refused_section`) sections of `report.md`
+  table, the changes, the new and standing findings, the findings set apart
+  (`set_apart_section`), the findings kept from stopped or refused sessions
+  (`uncounted_section`), and the wire shape not verified
+  (`rig_refused_section`) sections of `report.md`, and the cell details on
+  request counts and lost coverage
+- `wire_watch/traffic.py` -- `read`: one cell's shown-only usage counts, the
+  targets that answered it and its failed upstream attempts; decides nothing
+- `wire_watch/traffic_md.py` -- renders the counts and failed attempts
+  sections of `report.md` and the cell details for a refused cell that was
+  answered and a PASS on a translated route
+- `wire_watch/wire_dialects.py` -- `is_translated`: whether a wire lane's
+  client and upstream speak different dialects
 - `wire_watch/legs.py` -- `landing_leaf` / `legs_captured`: a cell's fixture
   directory name and which of the four wire legs that landed fixture holds
 - `wire_watch/refusal.py` -- `load_rules` / `first_match` over
@@ -10777,10 +12233,41 @@ new section or a second doc.
   `test_lane_verdict.py`, `test_mdtext.py` -- unit tests of the module each
   names
 - `wire_watch/tests/test_classify_facts.py` -- unit tests of the facts
-  `classify.py` keeps beside an outcome (provenance, driver exit, markers)
-- `wire_watch/tests/inputs_fixture.py` -- a schema 2 `RunInputs` for tests
+  `classify.py` keeps beside an outcome (provenance, driver exit, markers,
+  learned verdicts)
+- `wire_watch/tests/test_completion.py` -- tests of coverage by completed
+  session through the lane verdict, the comparison and the rendered report,
+  the baseline labels, and findings kept from stopped or refused sessions
+- `wire_watch/tests/test_check_incomplete.py` -- tests that a wire check that
+  did not finish is a finding by itself and removes coverage, against
+  baselines of each record schema
+- `wire_watch/tests/test_request_errors.py` -- tests of request errors and
+  sessions with no answered request through the outcome, coverage, the
+  comparison and the report; welds the error classes to the Rust source
+- `wire_watch/tests/test_cause_change.py` -- tests that a changed rejection
+  cause or learned verdict is new and names the one the baseline held
+- `wire_watch/tests/test_lane_states.py` -- tests of the states and finding
+  counts in the lane verdict and harness x lane tables
+- `wire_watch/tests/test_left_out.py` -- tests of planned cells with no
+  record, edited case files and lane configs, and older `run.json` files in
+  the report
+- `wire_watch/tests/test_traffic.py` -- tests of the counts, failed attempts,
+  answering targets and translated-route notes, and that none changes a
+  result; welds the count names to the Rust source
+- `wire_watch/tests/test_wire_dialects.py` -- unit tests of
+  `wire_dialects.py`, welded to the Rust source
+- `wire_watch/tests/inputs_fixture.py` -- a schema 3 `RunInputs` for tests
   that do not test the inputs, plus a copier of the committed files
   `matrix.run_inputs` reads into a throwaway repo root
+- `wire_watch/tests/held_clock_run.py` -- launcher that runs `run.py`'s
+  `main` with the wall clock held and the monotonic clock advanced per cell
+  spawn, both set by `WIRE_WATCH_TEST_*` environment variables
+- `wire_watch/tests/ledger_write_run.py` -- launcher that runs `run.py`'s
+  `main` with one `run.json` write held back, or added by a run the lock
+  refused, both set by `WIRE_WATCH_TEST_*` environment variables
+- `wire_watch/tests/recorded_start_run.py` -- launcher that runs `run.py`'s
+  `main` with each runner spawn held until the stub records its start;
+  `hold_until_recorded` is the same hold for a test in process
 - `wire_watch/tests/test_compiled_clients.py` -- unit tests of
   `compiled_clients.py` over the committed tree and planted trees
 - `wire_watch/tests/test_harness_pins.py` -- unit tests of `harness_pins.py`,
@@ -10790,11 +12277,22 @@ new section or a second doc.
   request-row count, the usage verdict and `settle`, driven through
   `cell_evidence.py` against a lagging stub ledger
 - `wire_watch/testdata/run-schema1.json` -- a schema 1 `run.json` sample
-  the ledger, lane-use, plan and report tests read back
+  the ledger, lane-use, plan, baseline and report tests read back
+- `wire_watch/testdata/run-schema2.json` -- a schema 2 `run.json` sample
+  the ledger, plan, baseline and report tests read back
+- `wire_watch/testdata/cells-schema1.jsonl` -- a schema 1 `cells.jsonl`
+  sample, written from synthetic cells
+- `wire_watch/testdata/cells-schema2.jsonl` -- a schema 2 `cells.jsonl`
+  sample, written from the same cells
 - `wire_watch/testdata/clean-control.health.json` -- recorded `/status/health`
   snapshot of the planted-drop clean-control cell
 - `wire_watch/testdata/request-leg-plant.health.json` -- recorded
   `/status/health` snapshot of the planted-drop request-leg cell
+- `wire_watch/tests/test_refused_replies.py` -- the refused-reply reader over
+  recorded lines, its welds to the Rust emitters, and the report section
+- `wire_watch/tests/test_kept_trace.py` -- unit tests of `kept_trace.py`
+- `wire_watch/testdata/refused-replies.trace.log` -- recorded styled lines of
+  refused and cut-off replies over one-target and two-target chains
 - `wire_watch/testdata/request-finished.trace.log` -- recorded styled
   `request finished` trace lines the request-row count fixtures are checked
   against

@@ -125,9 +125,10 @@ pub struct PriceSubject<'a> {
     pub provider: &'a str,
     /// The upstream model id, matched exactly.
     pub upstream: &'a str,
-    /// The provider kind recorded with a usage row. Used only when
-    /// `provider` no longer names a config entry, so a renamed or removed
-    /// provider still prices a first-party upstream.
+    /// The provider kind recorded with a usage row. The tables are read
+    /// through the `provider` entry only while that entry is of this kind;
+    /// otherwise, or with no such entry, this kind alone selects the
+    /// first-party table provider. `None` always reads through the entry.
     pub persisted_kind: Option<&'a str>,
 }
 
@@ -193,7 +194,6 @@ fn model_pricing<'a>(config: &'a Config, subject: &PriceSubject<'_>) -> Option<&
 }
 
 /// The table rows selected for a subject.
-#[derive(Default)]
 struct TableRows<'t> {
     refreshed: Option<SelectedRow<'t>>,
     shipped: Option<SelectedRow<'t>>,
@@ -206,27 +206,23 @@ impl<'t> TableRows<'t> {
         refreshed: Option<&'t PriceTable>,
         shipped: Option<&'t PriceTable>,
     ) -> Self {
-        match config.provider_entry_for_target(subject.provider) {
-            Some(_) => {
-                let lookup = |table: &'t PriceTable| {
-                    table.price_for(config, subject.provider, subject.upstream)
-                };
-                Self {
-                    refreshed: refreshed.and_then(lookup),
-                    shipped: shipped.and_then(lookup),
-                }
+        let entry_serves_row = config
+            .provider_entry_for_target(subject.provider)
+            .is_some_and(|(_, entry)| {
+                subject
+                    .persisted_kind
+                    .is_none_or(|kind| kind == entry.kind_str())
+            });
+        let lookup = |table: &'t PriceTable| {
+            if entry_serves_row {
+                table.price_for(config, subject.provider, subject.upstream)
+            } else {
+                table.price_for_target(subject.persisted_kind?, None, subject.upstream)
             }
-            None => {
-                let Some(kind) = subject.persisted_kind else {
-                    return Self::default();
-                };
-                let lookup =
-                    |table: &'t PriceTable| table.price_for_target(kind, None, subject.upstream);
-                Self {
-                    refreshed: refreshed.and_then(lookup),
-                    shipped: shipped.and_then(lookup),
-                }
-            }
+        };
+        Self {
+            refreshed: refreshed.and_then(lookup),
+            shipped: shipped.and_then(lookup),
         }
     }
 

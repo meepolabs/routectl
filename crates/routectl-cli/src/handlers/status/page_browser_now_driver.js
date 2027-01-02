@@ -453,8 +453,7 @@
   d.scenario('now-attention-tally', function () {
     var current = { which: 'one' };
     rewriteAttention(function (panel) { servedSeverities(panel, TALLY_CASES[current.which]); });
-    var out = { warn: resolvedColor('var(--warn)'), neg: resolvedColor('var(--neg)'),
-      faint: resolvedColor('var(--faint)') };
+    var out = { warn: resolvedColor('var(--warn)'), neg: resolvedColor('var(--neg)') };
     var doctor = '#body-doctor [data-source="attention"]';
     var step = d.waitUntil('the attention items', function () {
       return document.querySelector(SECTION + ' .attn-item');
@@ -782,6 +781,89 @@
           figure: live.parentNode.parentNode.querySelector('.meter-pct').textContent
         };
       });
+    });
+  });
+})(window.routectlDriver);
+
+// ---- scenarios: a login's word and color on Now and on Accounts ------------
+//
+// Subscription accounts cloned from the Codex row, one per entry of
+// `window.routectlLoginRows` ([{account, state, pools}]), read off Now's
+// glance and then off the Accounts table.
+(function (d) {
+  'use strict';
+
+  function rewriteLogins() {
+    d.rewrite(function (url, text) {
+      if (url.pathname !== '/status') { return text; }
+      var agg = JSON.parse(text);
+      var data = agg.panels.accounts.data;
+      var base = data.accounts.filter(function (r) { return r.account === 'codex'; })[0];
+      data.accounts = window.routectlLoginRows.map(function (want) {
+        var row = JSON.parse(JSON.stringify(base));
+        row.account = want.account;
+        row.provider_entry = want.account;
+        row.display_name = want.account;
+        row.login_label = null;
+        row.pools = want.pools;
+        row.credential = {
+          state: want.state, cause: null, since_ms: null, until_ms: null, fix: null, remediation: null
+        };
+        return row;
+      });
+      return JSON.stringify(agg);
+    });
+  }
+
+  function dotColor(node) { return getComputedStyle(node).backgroundColor; }
+
+  d.scenario('now-login-words', function () {
+    rewriteLogins();
+    var out = { dark: matchMedia('(prefers-color-scheme: dark)').matches, now: {}, accounts: {} };
+    return d.waitUntil('the glance seats', function () {
+      return document.querySelectorAll('#body-now .glance-seat').length;
+    }).then(function () {
+      Array.prototype.forEach.call(document.querySelectorAll('#body-now .glance-seat'), function (seat) {
+        var login = seat.querySelector('.glance-login');
+        out.now[seat.getAttribute('data-account')] = {
+          word: login.textContent, shown: d.shownText(login),
+          dot: dotColor(seat.querySelector('.glance-login-dot'))
+        };
+      });
+      document.getElementById('tab-accounts').click();
+      return d.waitUntil('the account rows', function () {
+        return document.querySelectorAll('#body-accounts .acct-seat').length;
+      });
+    }).then(function () {
+      Array.prototype.forEach.call(document.querySelectorAll('#body-accounts .acct-seat'), function (seat) {
+        out.accounts[seat.querySelector('.acct-name').title] = {
+          word: seat.querySelector('.acct-login').textContent,
+          dot: dotColor(seat.querySelector('.acct-state-dot'))
+        };
+      });
+      return out;
+    });
+  });
+
+  // What Now and Accounts say of the seat's reading, shown and spoken.
+  d.scenario('now-reading-words', function () {
+    function seen(node) {
+      return { meters: node.querySelectorAll('.meter').length, shown: d.shownText(node), spoken: d.accessibleName(node) };
+    }
+    var out = {};
+    return d.waitForElement('body-now').then(function () {
+      return d.waitUntil('the glance seat', function () {
+        return document.querySelector('#body-now .glance-seat');
+      });
+    }).then(function (seat) {
+      out.now = seen(seat);
+      document.getElementById('tab-accounts').click();
+      return d.waitUntil('the account row', function () {
+        return document.querySelector('#body-accounts .acct-seat');
+      });
+    }).then(function (seat) {
+      out.accounts = seen(seat);
+      return out;
     });
   });
 })(window.routectlDriver);

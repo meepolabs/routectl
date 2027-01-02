@@ -27,7 +27,7 @@ use base64::engine::general_purpose::STANDARD as B64_STANDARD;
 
 use serde_json::{Map, Value, json};
 
-use routectl_core::{Error, Result, TokenCount};
+use routectl_core::{Error, ReplyDefect, Result, TokenCount};
 
 /// The only keys AWS's Converse token-count request type accepts. Every
 /// other field the Converse request adapter emits (`inferenceConfig`,
@@ -80,11 +80,11 @@ pub(super) fn parse_token_count(provider_id: &str, raw: &Value) -> Result<TokenC
         .ok_or_else(|| {
             Error::normalize_response(
                 provider_id,
-                "count-tokens response missing integer `inputTokens`",
+                ReplyDefect::member("inputTokens", "u64", raw.get("inputTokens")),
             )
         })?;
     let input_tokens = u32::try_from(reported).map_err(|_| {
-        Error::normalize_response(provider_id, "count-tokens `inputTokens` out of range")
+        Error::normalize_response(provider_id, ReplyDefect::at("inputTokens", "out of range"))
     })?;
     Ok(TokenCount {
         input_tokens,

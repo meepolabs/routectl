@@ -26,6 +26,7 @@ use super::{
     project_wire_check,
 };
 use crate::commands::doctor::SeatFix;
+use crate::commands::doctor::attention::Remedy;
 use crate::lane_cell::{CellSources, LearnedSnapshot, resolve_entries};
 use crate::server::seat_driver::SeatDriverHealthSnapshot;
 
@@ -48,8 +49,8 @@ pub fn populated_health_panel() -> Panel<HealthPanel> {
             let fix = target
                 .gate
                 .credential_unusable
-                .map(|_| SeatFix::of(&config, &target.provider_name));
-            map_target(target, FIXTURE_NOW_MS, fix.as_ref())
+                .map(|_| Remedy::of(&SeatFix::of(&config, &target.provider_name), None));
+            map_target(target, FIXTURE_NOW_MS, fix)
         })
         .collect();
     let dto = HealthPanel {
@@ -115,8 +116,8 @@ pub fn health_panel_for(
             let fix = target
                 .gate
                 .credential_unusable
-                .map(|_| SeatFix::of(config, &target.provider_name));
-            map_target(target, now_ms, fix.as_ref())
+                .map(|_| Remedy::of(&SeatFix::of(config, &target.provider_name), None));
+            map_target(target, now_ms, fix)
         })
         .collect();
     let dto = HealthPanel {
@@ -221,12 +222,14 @@ fn learned_rows() -> Vec<super::LearnedNegative> {
     ];
     let config = fixture_config();
     let overrides = OverrideRegistry::build(&config);
+    let refusal_answers = routectl_router::LearnedRefusalAnswers::at_start(&config, &entries, now);
     resolve_entries(&CellSources {
         config: &config,
         overrides: &overrides,
         learned: LearnedSnapshot {
             entries: &entries,
             now: Some((now, FIXTURE_NOW_MS)),
+            refusal_answers: &refusal_answers,
             seed_clears: &[],
         },
         beta_seed: BetaSeedScope::EMPTY,

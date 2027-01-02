@@ -216,6 +216,54 @@ async fn a_reload_carrying_a_same_seat_login_or_logout_wins_over_the_refresh() {
     }
 }
 
+#[tokio::test]
+async fn a_login_that_wins_over_a_refresh_is_reported_by_one_reload() {
+    let (reported, unchanged) = (vec![SEAT_A.to_string()], Vec::new());
+    for (case, reloads_during, expected) in [
+        (
+            "a reload during the refresh",
+            true,
+            [&reported, &unchanged, &unchanged],
+        ),
+        (
+            "no reload during the refresh",
+            false,
+            [&unchanged, &reported, &unchanged],
+        ),
+    ] {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("credentials.json");
+        let gate = Arc::new(ParkGate::default());
+        let seats = [(SEAT_A, near_expiry("a-stale", RT_A))];
+        let store = open_parked_store(&path, &seats, RT_A, gate.clone(), None).await;
+        let relogin = seat_rec("a-relogin", "rt-a-relogin", unix_now() + 7200);
+        let reload = || async {
+            let changed = store.reload_from_disk().await.unwrap();
+            changed.into_iter().collect::<Vec<_>>()
+        };
+        let mut during = Vec::new();
+
+        // Act
+        let got = refresh_seat_a_around(&store, &gate, || async {
+            let external = OAuthStore::open(&path).await.unwrap();
+            external.write_record(SEAT_A, relogin).await.unwrap();
+            if reloads_during {
+                during = reload().await;
+            }
+        })
+        .await;
+        let after = [reload().await, reload().await];
+
+        // Assert
+        assert!(
+            got.as_deref().ok() == Some("a-relogin"),
+            "{case}: premise: the new login won"
+        );
+        assert_eq!([&during, &after[0], &after[1]], expected, "{case}");
+    }
+}
+
 /// A reload whose disk read is in progress when a refresh commits must not
 /// leave the cache holding the record that read saw.
 #[tokio::test(start_paused = true)]
@@ -381,5 +429,41 @@ async fn a_metadata_update_during_a_refresh_keeps_both_the_rotation_and_the_upda
                 "{update:?} {place}"
             );
         }
+    }
+}
+
+#[tokio::test]
+async fn a_token_that_is_not_due_is_served_while_a_forced_refresh_runs() {
+    for (name, life) in [("200 s", 200), ("no stated life", 0)] {
+        // Arrange: a refresh nobody's token needs yet, parked at its POST.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("credentials.json");
+        let now = unix_now();
+        let stored = TokenRecord {
+            obtained_at_unix: now,
+            ..seat_rec("a-stored", RT_A, now + life)
+        };
+        let gate = Arc::new(ParkGate::default());
+        let store = open_parked_store(&path, &[(SEAT_A, stored)], RT_A, gate.clone(), None).await;
+        let refreshing = {
+            let store = store.clone();
+            tokio::spawn(async move {
+                let refreshed = store.force_refresh("anthropic", Some("seat-a")).await;
+                refreshed.is_ok()
+            })
+        };
+        tokio::time::timeout(Duration::from_secs(5), gate.wait_reached())
+            .await
+            .expect("premise: the refresh POST must start");
+
+        // Act
+        let login = seat_ref("seat-a");
+        let got = tokio::time::timeout(Duration::from_secs(5), store.get(&login)).await;
+
+        // Assert
+        gate.release();
+        assert!(refreshing.await.unwrap(), "{name}: premise: refreshed");
+        let got = got.expect("the request must not wait for the refresh");
+        assert_eq!(got.ok().as_deref(), Some("a-stored"), "{name}");
     }
 }

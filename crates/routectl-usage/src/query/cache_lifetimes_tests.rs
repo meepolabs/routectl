@@ -97,7 +97,6 @@ fn spec(bucket: Option<BucketSpec>) -> QuerySpec {
         provider_filter: None,
         model_filter: None,
         bucket,
-        entry_accounts: Default::default(),
     }
 }
 
@@ -685,27 +684,13 @@ fn query_plan(db: &UsageDb, sql: &str, params: &[&dyn rusqlite::ToSql]) -> Vec<S
         .expect("collect explain")
 }
 
-/// Both lifetime statements must read `requests` only through the partial
-/// write-total index, and leave the split JSON to the per-row fold.
+/// Both lifetime statements must be one search of the covering index, and
+/// leave the split JSON to the per-row fold.
 #[test]
-fn lifetime_statements_read_through_the_write_total_index() {
+fn lifetime_statements_are_one_search_of_the_covering_index() {
     // Arrange: a migrated database with rows of every era.
     let (_dir, db) = open_db();
     seed(&db, &spread_fixture());
-    let index_sql: String = db
-        .conn()
-        .query_row(
-            "SELECT sql FROM sqlite_master WHERE name = 'idx_requests_cache_write_ts_start'",
-            [],
-            |row| row.get(0),
-        )
-        .expect("index present");
-    // A wider index predicate would still be implied by the read's WHERE,
-    // so the plan alone cannot show the index holds no legacy or zero rows.
-    assert!(
-        index_sql.ends_with(concat!("WHERE ", write_total_rows!())),
-        "the index holds exactly the rows the read visits: {index_sql}"
-    );
     let none = None::<&str>;
     let cases: [(&str, &str, Vec<&dyn rusqlite::ToSql>); 2] = [
         (
@@ -736,7 +721,7 @@ fn lifetime_statements_read_through_the_write_total_index() {
         assert_eq!(
             plan,
             vec![
-                "SEARCH requests USING INDEX idx_requests_cache_write_ts_start \
+                "SEARCH requests USING COVERING INDEX idx_requests_agg \
                  (ts_start>? AND ts_start<?)"
                     .to_string()
             ],
@@ -796,6 +781,93 @@ fn rows_with_a_zero_write_total_are_not_read() {
             assert_eq!(lifetimes_of(only_row(&read)), &expected, "{name}: {path}");
         }
     }
+}
+
+#[test]
+fn lifetime_statements_select_exactly_the_rows_with_a_positive_write_total() {
+    use rusqlite::types::Value;
+
+    // (name, value written, type it is stored as, selected). The column turns
+    // a number it can hold exactly as an integer into one; text and blobs sort
+    // above every number.
+    let text = |s: &str| Value::Text(s.to_owned());
+    let cases: [(&str, Value, &str, bool); 15] = [
+        ("null", Value::Null, "null", false),
+        ("zero", Value::Integer(0), "integer", false),
+        ("positive", Value::Integer(7), "integer", true),
+        ("negative", Value::Integer(-7), "integer", false),
+        ("positive real", Value::Real(0.5), "real", true),
+        ("negative real", Value::Real(-0.5), "real", false),
+        ("whole real", Value::Real(2.0), "integer", true),
+        ("positive numeric text", text("12"), "integer", true),
+        ("fractional numeric text", text("0.5"), "real", true),
+        ("zero text", text("0"), "integer", false),
+        ("negative numeric text", text("-12"), "integer", false),
+        ("other text", text("many"), "text", true),
+        ("empty text", text(""), "text", true),
+        ("blob", Value::Blob(b"0".to_vec()), "blob", true),
+        ("empty blob", Value::Blob(Vec::new()), "blob", true),
+    ];
+
+    // Arrange: each row carries its name in the split column.
+    let (_dir, db) = open_db();
+    let rows: Vec<Writes> = cases.iter().map(|c| new_era(1, Some(c.0))).collect();
+    seed(&db, &rows);
+    for (name, value, stored_as, _) in &cases {
+        let stored: String = db
+            .conn()
+            .query_row(
+                "UPDATE requests SET cache_write_tokens = ?1 WHERE cache_write_lifetimes = ?2 \
+                 RETURNING typeof(cache_write_tokens)",
+                rusqlite::params![value, name],
+                |row| row.get(0),
+            )
+            .expect("store value");
+        assert_eq!(stored, *stored_as, "{name}: stored type");
+    }
+    let names = |sql: &str, params: &[&dyn rusqlite::ToSql], column: usize| {
+        let mut names = db
+            .conn()
+            .prepare(sql)
+            .expect("prepare")
+            .query_map(params, |row| row.get::<_, String>(column))
+            .expect("query")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("names");
+        names.sort();
+        names
+    };
+    let window = ReadWindow {
+        from_ms: 0,
+        to_ms: 10_000,
+        alias_filter: None,
+        provider_filter: None,
+        model_filter: None,
+        grain: Grain::Base,
+        watermark: i64::MAX,
+        anchor_ms: 0,
+    };
+
+    // Act
+    let split = GROUP_KEY_COLUMNS + 2;
+    let unbucketed = names(CACHE_LIFETIMES_SQL, &window.params(), split);
+    let bucketed = names(
+        CACHE_LIFETIMES_BUCKETED_SQL,
+        &window.bucketed_params(&1_000),
+        split,
+    );
+
+    // Assert
+    let mut selected: Vec<&str> = cases.iter().filter(|c| c.3).map(|c| c.0).collect();
+    selected.sort_unstable();
+    let plain = names(
+        "SELECT cache_write_lifetimes FROM requests WHERE cache_write_tokens > 0",
+        &[],
+        0,
+    );
+    assert_eq!(plain, selected, "the plain predicate");
+    assert_eq!(unbucketed, plain, "unbucketed");
+    assert_eq!(bucketed, plain, "bucketed");
 }
 
 /// One stored split: its name, the text, and the entries that count.

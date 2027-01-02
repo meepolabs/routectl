@@ -3,7 +3,8 @@
 use std::sync::Arc;
 
 use reqwest::Client;
-use routectl_core::{ChatRequest, Result, StaticToken, TokenSource};
+use routectl_core::identity::codex::{RESIDENCY_HEADER_NAME, login_residency};
+use routectl_core::{ChatRequest, Credential, Result, StaticToken, TokenSource};
 
 use super::{AuthKind, auth, cookies};
 use crate::conversation_identity::{self, Row};
@@ -30,6 +31,8 @@ pub struct OpenAiResponsesConfig {
     pub auth: Arc<dyn TokenSource>,
     /// Resolved ChatGPT account ID. Required for ChatgptOauth;
     /// must be None for the other variants (enforced by the factory).
+    /// A request whose token source returns a stored login's identity
+    /// sends that identity's account id instead.
     pub account_id: Option<String>,
     /// Endpoint base URL: the entry's `base_url`, or derived from its AWS
     /// region by the factory. Typical values:
@@ -53,6 +56,8 @@ pub struct OpenAiResponsesConfig {
     /// `session-id` header when `client_identity` is set. Resolved once
     /// at build time via `SecretStore::peek_session_id`; `None` when the
     /// credential carries none, in which case no `session-id` is stamped.
+    /// A request whose token source returns a stored login's identity
+    /// stamps that identity's session id instead.
     pub session_id: Option<String>,
     /// Persistent per-installation id (UUIDv4), stamped as the
     /// `x-codex-installation-id` header and into the body's
@@ -61,8 +66,9 @@ pub struct OpenAiResponsesConfig {
     /// neither stamp is made. Value never logged.
     pub installation_id: Option<String>,
     /// Whether this provider presents the codex CLI client identity: the
-    /// codex User-Agent default, the `originator` / residency / `version`
-    /// headers, the session, installation, thread, request and window ids.
+    /// codex User-Agent default, the `originator` and `version` headers, the
+    /// session, installation, thread, request and window ids, and the
+    /// residency header when the login's token names a region.
     /// The caller decides it; the provider never infers it from
     /// `auth_kind` or the host, which select only the wire dialect.
     /// Default `false`, and always `false` on the Bedrock mantle lane.
@@ -92,7 +98,9 @@ impl std::fmt::Debug for OpenAiResponsesConfig {
         let mut d = f.debug_struct("OpenAiResponsesConfig");
         d.field("id", &self.id)
             .field("auth", &"[REDACTED]")
-            .field("account_id", &self.account_id)
+            // Presence only: the account id names the ChatGPT account;
+            // keep its value out of logs.
+            .field("account_id", &self.account_id.is_some())
             .field("base_url", &self.base_url)
             .field("auth_kind", &self.auth_kind)
             .field("header_extras_len", &self.header_extras.len())
@@ -179,8 +187,29 @@ impl OpenAiResponsesProvider {
     /// and `client_identity` cleared here, so the request translation's
     /// Mantle withholds and the signing transport can never disagree about
     /// the lane, and no codex identity rides an AWS-signed request.
+    pub fn new(cfg: OpenAiResponsesConfig) -> Self {
+        Self::build(cfg, cookies::default_cookie_path)
+    }
+
+    /// [`Self::new`] with the cookie jar at `cookie_path` instead of the
+    /// default path (`ROUTECTL_COOKIE_FILE`, else the config folder), so a
+    /// test reads and writes only a scratch jar it owns: the environment is
+    /// never consulted. The jar is still written back on drop only when
+    /// `persist_cookie_jar` is set, and a Mantle config still carries no jar.
+    #[cfg(any(test, feature = "test-utils"))]
+    #[must_use]
+    pub fn new_with_cookie_path_for_tests(
+        cfg: OpenAiResponsesConfig,
+        cookie_path: std::path::PathBuf,
+    ) -> Self {
+        Self::build(cfg, || Some(cookie_path))
+    }
+
     #[cfg_attr(not(feature = "bedrock"), allow(unused_mut))]
-    pub fn new(mut cfg: OpenAiResponsesConfig) -> Self {
+    fn build(
+        mut cfg: OpenAiResponsesConfig,
+        cookie_path: impl FnOnce() -> Option<std::path::PathBuf>,
+    ) -> Self {
         #[cfg(feature = "bedrock")]
         if cfg.mantle.is_some() {
             cfg.auth_kind = AuthKind::BedrockMantle;
@@ -224,7 +253,7 @@ impl OpenAiResponsesProvider {
         // `chatgpt-account-id` are not both covered by reqwest's
         // default cross-host strip list, so a followed 3xx could carry
         // the account id to an unintended host.
-        let cookie_path = cookies::default_cookie_path();
+        let cookie_path = cookie_path();
         let (client, cookie_jar) = match cookie_path.as_deref() {
             Some(path) => {
                 let jar = cookies::load_jar(path);
@@ -277,6 +306,12 @@ impl OpenAiResponsesProvider {
             ca_pem,
         );
         self
+    }
+
+    /// The base URL as configured; `None` on the mantle lane, whose address
+    /// routectl derives from the region.
+    pub(super) fn configured_base(&self) -> Option<&str> {
+        (!self.is_mantle()).then_some(self.cfg.base_url.as_str())
     }
 
     /// URL for the `/responses` endpoint. ChatgptOauth talks to the
@@ -339,13 +374,29 @@ impl OpenAiResponsesProvider {
         }
     }
 
+    /// The request headers for one send. Bearer, `ChatGPT-Account-Id`,
+    /// `session-id` and the residency header all come from `credential`, one read of the token
+    /// source: when it carries a stored login's identity, that identity
+    /// replaces the account and session the config was built with, so a
+    /// request never pairs a new login's bearer with an earlier login's
+    /// identity.
     pub(super) fn build_headers(
         &self,
         rb: reqwest::RequestBuilder,
         req: &ChatRequest,
-        bearer: &str,
+        credential: &Credential,
     ) -> Result<reqwest::RequestBuilder> {
-        let mut rb = auth::apply(rb, &self.cfg, bearer)?;
+        let (account_id, session_id) = match &credential.identity {
+            Some(identity) => (
+                identity.account_id.as_deref(),
+                identity.session_id.as_deref(),
+            ),
+            None => (
+                self.cfg.account_id.as_deref(),
+                self.cfg.session_id.as_deref(),
+            ),
+        };
+        let mut rb = auth::apply(rb, &self.cfg, &credential.token, account_id)?;
 
         // Build a per-request HeaderMap so the generated codex identity
         // headers (below) can OVERRIDE any same-named header_extras
@@ -364,12 +415,15 @@ impl OpenAiResponsesProvider {
             for (k, v) in routectl_core::identity::codex::default_identity_headers() {
                 crate::http_client::insert_header(&mut header_map, &self.cfg.id, k, v);
             }
+            if let Some(region) = login_residency(&credential.token) {
+                header_map.insert(RESIDENCY_HEADER_NAME, region);
+            }
             // Stable per-credential id minted at login; ties requests to
             // one logical session. Inserted in the defaults phase (before
             // the header_extras loop) so an operator `header_extras` entry
             // for `session-id` still wins, and omitted when the credential
             // carries none. Value never logged.
-            if let Some(sid) = &self.cfg.session_id {
+            if let Some(sid) = session_id {
                 crate::http_client::insert_header(&mut header_map, &self.cfg.id, "session-id", sid);
             }
             // Persistent per-installation id, resolved once by the factory.

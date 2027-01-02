@@ -70,13 +70,21 @@
   // ---- chrome: manual refresh ------------------------------------------
 
   // The Refresh button is an edge trigger sharing the poll loop's single
-  // gate: enabled only when the loop is live and idle (not terminal, not
+  // gate: open only when the loop is live and idle (not terminal, not
   // mid-round, not backing off), so a click can neither queue a refresh nor
-  // reset backoff.
+  // reset backoff, and when no usage read that an earlier click asked for is
+  // still out.
+  function isRefreshBlocked() {
+    return terminal || running || backingOff || queryCtrlIsClick;
+  }
+
+  // Marked by aria-disabled, never by `disabled`: a button that is disabled
+  // while it has the keyboard focus loses it, and the next Tab would start
+  // from the top of the page.
   function syncRefreshBtn() {
     var btn = el('refresh');
     if (!btn) { return; }
-    btn.disabled = terminal || running || backingOff;
+    btn.setAttribute('aria-disabled', isRefreshBlocked() ? 'true' : 'false');
   }
 
   function initRefresh() {
@@ -131,7 +139,7 @@
   var SORT_TABLES = {
     'config-models': ['model', 'provider', 'upstream'],
     'traffic-groups': [
-      'group', 'requests', 'errors', 'input', 'output', 'cacheread', 'cachewrite', 'cost',
+      'group', 'requests', 'cost', 'errors', 'input', 'output', 'cacheread', 'cachewrite',
       'cache'
     ]
   };
@@ -415,6 +423,7 @@
     renderActiveTab();
     renderVerdict();
     if (refetch && viewMoved && !inputsMoved) { queryInputChanged(); }
+    if (refetch && viewMoved) { problemsRound(); }
   }
 
   // The one path for a user's change to the view state: apply it and push ONE
@@ -575,6 +584,61 @@
     updateWindowSel();
   }
 
+  // ---- chrome: the focus hint ------------------------------------------
+
+  // A hint (setHint in dash_50_dom.js) is a title, which a browser draws for
+  // a pointer only. While its node holds keyboard focus the one `#hint`
+  // element shows the same text beside it, in the top layer, so no scrolling
+  // table or tile grid cuts it off and nothing on the page moves. Escape
+  // closes it until focus leaves the node.
+  var hintClosedFor = null;
+
+  // Bring the hint in line with the focused node. Also run after every
+  // refresh, which may have moved the node, changed its text or removed it.
+  function syncHint() {
+    var hint = el('hint');
+    var node = document.activeElement;
+    if (!isHintDue(node)) {
+      if (hint.matches(':popover-open')) { hint.hidePopover(); }
+      return;
+    }
+    hint.textContent = node.title;
+    if (!hint.matches(':popover-open')) { hint.showPopover(); }
+    placeHint(hint, node.getBoundingClientRect());
+  }
+
+  function isHintDue(node) {
+    return !!node && node !== hintClosedFor && node.classList.contains('has-hint') &&
+      node.matches(':focus-visible') && node.getClientRects().length > 0;
+  }
+
+  // Above its node, so the figures under a label stay readable, or below it
+  // where the top bar leaves too little room; never past the window's sides.
+  function placeHint(hint, box) {
+    var gap = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--sp-2')) || 0;
+    var size = hint.getBoundingClientRect();
+    var above = box.top - gap - size.height;
+    var top = above >= el('topbar').getBoundingClientRect().bottom ? above : box.bottom + gap;
+    var furthest = document.documentElement.clientWidth - gap - size.width;
+    hint.style.setProperty('--hint-top', top + 'px');
+    hint.style.setProperty('--hint-left', Math.max(gap, Math.min(box.left, furthest)) + 'px');
+  }
+
+  function initHints() {
+    document.addEventListener('focusin', syncHint);
+    document.addEventListener('focusout', function () {
+      hintClosedFor = null;
+      el('hint').hidePopover();
+    });
+    document.addEventListener('keydown', function (e) {
+      if (e.key !== 'Escape' || !el('hint').matches(':popover-open')) { return; }
+      hintClosedFor = document.activeElement;
+      syncHint();
+    });
+    document.addEventListener('scroll', syncHint, true);
+    window.addEventListener('resize', syncHint);
+  }
+
   // ---- chrome: delegated actions ---------------------------------------
 
   // Every control a view builder draws names its handler here through
@@ -607,6 +671,13 @@
     'traffic-link': function (arg, node, e) {
       if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) { return; }
       followedLink = node.getAttribute('href');
+    },
+    'report-problem': function (arg, node) { if (arg) { onReportProblem(arg, node); } },
+    // A link to a place on the open view: the address stays as it is.
+    'see-problems': function (arg, node, e) {
+      if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) { return; }
+      e.preventDefault();
+      onSeeProblems();
     }
   };
 
@@ -632,6 +703,10 @@
     var node = e.target;
     if (!node || node.nodeType !== 1 || !node.hasAttribute(COPY_ATTR) || !root.contains(node)) { return; }
     e.preventDefault();
+    selectNodeText(node);
+  }
+
+  function selectNodeText(node) {
     var range = document.createRange();
     range.selectNodeContents(node);
     var sel = window.getSelection();
@@ -770,6 +845,8 @@
   document.addEventListener('DOMContentLoaded', function () {
     initWindowSel();
     initActions();
+    initHints();
+    initReport();
     initTabs();
     initRefresh();
     // Restore view state from the address BEFORE the first tick so the

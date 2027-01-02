@@ -55,6 +55,9 @@ impl Provider for FailingProvider {
     async fn stream(&self, _: ChatRequest) -> Result<BoxStream<'static, Result<ChatChunk>>> {
         Err(self.make_error())
     }
+    async fn count_tokens(&self, _: ChatRequest) -> Result<routectl_core::TokenCount> {
+        Err(self.make_error())
+    }
 }
 
 /// Single openai-compat entry `m1 -> p1`, retry capped at one attempt
@@ -63,6 +66,16 @@ impl Provider for FailingProvider {
 /// `openai-compat` (used by both the classifier's token table and the
 /// FeatureUnsupported event's `provider_kind` field).
 fn router_with_failing(status: u16, ty: Option<&str>, code: Option<&str>) -> Router {
+    let entry = ProviderEntry::openai_compat("https://example.test/v1", "literal:k");
+    router_with_failing_entry(entry, status, ty, code)
+}
+
+fn router_with_failing_entry(
+    entry: ProviderEntry,
+    status: u16,
+    ty: Option<&str>,
+    code: Option<&str>,
+) -> Router {
     let config = Config {
         retry: RetryPolicy {
             max_attempts: 1,
@@ -70,10 +83,7 @@ fn router_with_failing(status: u16, ty: Option<&str>, code: Option<&str>) -> Rou
         },
         providers: {
             let mut m = BTreeMap::new();
-            m.insert(
-                "p1".to_string(),
-                ProviderEntry::openai_compat("https://example.test/v1", "literal:k"),
-            );
+            m.insert("p1".to_string(), entry);
             m
         },
         ..Config::default()
@@ -263,10 +273,75 @@ async fn generic_bad_request_emits_single_debug_decision() {
     assert_eq!(router.metrics.unknown_failure_classifications_total(), 0);
 }
 
+/// The level and the upstream label fields of the line `message`, for an
+/// upstream whose type and code are words rather than labels.
+fn worded_labels_in(message: &str) -> (tracing::Level, Option<String>, Option<String>) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let events = runtime.block_on(async {
+        let entry = ProviderEntry::anthropic_api("literal:k");
+        let router = router_with_failing_entry(entry, 600, Some("a type"), Some("some code"));
+        let asked = async {
+            assert!(Box::pin(router.complete(req_m1())).await.is_err());
+            assert!(Box::pin(router.count_tokens(req_m1())).await.is_err());
+        };
+        with_capture(asked).await.1
+    });
+    let said: Vec<_> = events.iter().filter(|e| e.message == message).collect();
+    let [line] = said[..] else {
+        panic!("one `{message}`: {events:?}");
+    };
+    let field = |name| line.field(name).map(str::to_owned);
+    (line.level, field("upstream_type"), field("upstream_code"))
+}
+
+const UNKNOWN_CLASS: &str = "unknown failure classification on upstream outcome (fail-closed)";
+const COUNT_FAILED: &str = "count_tokens seat failed; resilience class policy applied";
+
+#[test]
+fn labels_that_are_words_are_shown_with_prompt_redaction_off() {
+    routectl_testkit::child_process::in_child(
+        module_path!(),
+        "labels_that_are_words_are_shown_with_prompt_redaction_off",
+        &[],
+        |_| {
+            let (ty, code) = (Some("a type".to_owned()), Some("some code".to_owned()));
+            for (message, expected) in [
+                (UNKNOWN_CLASS, (tracing::Level::WARN, ty.clone(), None)),
+                (COUNT_FAILED, (tracing::Level::DEBUG, ty, code)),
+            ] {
+                assert_eq!(worded_labels_in(message), expected, "{message}");
+            }
+        },
+    );
+}
+
+#[test]
+fn labels_that_are_words_are_lengths_with_prompt_redaction_on() {
+    routectl_testkit::child_process::in_child(
+        module_path!(),
+        "labels_that_are_words_are_lengths_with_prompt_redaction_on",
+        &[("ROUTECTL_LOG_REDACT_PROMPTS", "1".to_owned())],
+        |_| {
+            let ty = Some("<redacted len=6>".to_owned());
+            let code = Some("<redacted len=9>".to_owned());
+            for (message, expected) in [
+                (UNKNOWN_CLASS, (tracing::Level::WARN, ty.clone(), None)),
+                (COUNT_FAILED, (tracing::Level::DEBUG, ty, code)),
+            ] {
+                assert_eq!(worded_labels_in(message), expected, "{message}");
+            }
+        },
+    );
+}
+
 #[test]
 fn label_helpers_map_stable_tokens() {
     assert_eq!(class_label(&FailureClass::RateLimited), "rate_limited");
     assert_eq!(class_label(&FailureClass::Unknown), "unknown");
+    assert_eq!(class_label(&FailureClass::RefusedReply), "refused_reply");
     assert_eq!(
         class_label(&FailureClass::FeatureUnsupported {
             capability: "x".into()

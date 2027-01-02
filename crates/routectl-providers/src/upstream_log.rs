@@ -4,8 +4,9 @@
 //! Each provider's error path needs the same two-branch WARN: a
 //! dedicated "auth failed" line on 401/403 (carrying the provider's
 //! `auth_kind` for triage) and a generic "upstream error" line for
-//! every other 4xx/5xx. Centralizing it keeps the message wording and
-//! the auth-vs-error split identical across providers.
+//! every other 4xx/5xx. The one line that is not a WARN is a 429 the
+//! caller logs itself, which is DEBUG. Centralizing it keeps the message
+//! wording and the auth-vs-error split identical across providers.
 //!
 //! The tracing event message is a `&'static str` literal -- the
 //! provider family and any sub-path (e.g. count-tokens) ride in the
@@ -28,12 +29,17 @@ use routectl_core::upstream_text_for_log;
 /// entirely. `context` is a stable discriminator field (provider
 /// family, sub-path) that distinguishes one call site's WARN from
 /// another without baking it into the message literal.
+///
+/// `caller_logs_rate_limit` is the request's
+/// [`routectl_core::RoutectlInternal::caller_logs_rate_limit`]: when set, a
+/// 429 logs the same line at DEBUG.
 pub fn warn_upstream_failure(
     provider_id: &str,
     status: u16,
     auth_kind: Option<&dyn std::fmt::Debug>,
     body_excerpt: &str,
     context: &str,
+    caller_logs_rate_limit: bool,
 ) {
     let body_excerpt = upstream_text_for_log(body_excerpt);
     let is_auth = status == 401 || status == 403;
@@ -52,6 +58,13 @@ pub fn warn_upstream_failure(
             context = %context,
             body_excerpt = %body_excerpt,
             "upstream auth failed",
+        ),
+        (false, _) if status == 429 && caller_logs_rate_limit => tracing::debug!(
+            provider = %provider_id,
+            status,
+            context = %context,
+            body_excerpt = %body_excerpt,
+            "upstream error",
         ),
         (false, _) => tracing::warn!(
             provider = %provider_id,
@@ -291,6 +304,7 @@ pub mod tests {
                 Some(&FakeAuthKind::ApiKey),
                 "denied",
                 "anthropic",
+                false,
             );
         });
 
@@ -307,13 +321,21 @@ pub mod tests {
         // Arrange + Act: a 403 from a provider that carries no AuthKind,
         // beside a control that does carry one.
         let events = routectl_testkit::capture_events(|| {
-            warn_upstream_failure("openai-compat:p", 403, None, "denied", "openai-compat");
+            warn_upstream_failure(
+                "openai-compat:p",
+                403,
+                None,
+                "denied",
+                "openai-compat",
+                false,
+            );
             warn_upstream_failure(
                 "anthropic:control",
                 403,
                 Some(&FakeAuthKind::ApiKey),
                 "denied",
                 "anthropic",
+                false,
             );
         });
 
@@ -338,13 +360,14 @@ pub mod tests {
         // Arrange + Act: a 500 carries no auth_kind; a 401 control proves
         // the capture would see the auth message.
         let events = routectl_testkit::capture_events(|| {
-            warn_upstream_failure("openai-compat:p", 500, None, "boom", "openai-compat");
+            warn_upstream_failure("openai-compat:p", 500, None, "boom", "openai-compat", false);
             warn_upstream_failure(
                 "openai-compat:control",
                 401,
                 None,
                 "denied",
                 "openai-compat",
+                false,
             );
         });
 
@@ -372,7 +395,14 @@ pub mod tests {
         for (arm, status, auth_kind, message) in arms {
             for (row, text, planted) in planted_messages() {
                 let events = routectl_testkit::capture_events(|| {
-                    warn_upstream_failure("anthropic:p", status, auth_kind, &text, "anthropic");
+                    warn_upstream_failure(
+                        "anthropic:p",
+                        status,
+                        auth_kind,
+                        &text,
+                        "anthropic",
+                        false,
+                    );
                 });
 
                 let matched = with_message(&events, message);
@@ -390,7 +420,14 @@ pub mod tests {
     #[test]
     fn context_field_distinguishes_call_sites() {
         // Arrange + Act: a sub-path discriminator rides in the field.
-        warn_upstream_failure("anthropic:p", 429, None, "slow", "anthropic count_tokens");
+        warn_upstream_failure(
+            "anthropic:p",
+            429,
+            None,
+            "slow",
+            "anthropic count_tokens",
+            false,
+        );
 
         // Assert: the context discriminator reaches the event.
         assert!(logs_contain("anthropic count_tokens"));

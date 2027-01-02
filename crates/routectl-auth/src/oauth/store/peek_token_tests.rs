@@ -4,6 +4,7 @@ use std::time::SystemTime;
 use super::*;
 use crate::oauth::store::scripted::{ScriptedRefreshFlow, token_record};
 use crate::oauth::store::test_support::*;
+use crate::oauth::types::REFRESH_LEAD_SECS;
 
 const TOKEN_MARKER: &str = "tok-peek-marker-7f3a";
 const LABELED_SEAT: &str = "anthropic#seat-a";

@@ -2,16 +2,16 @@
 //! display labels, the buckets, the empty sets, the order property, and
 //! independence from how the window is cut.
 
-use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
 
 use super::*;
 use crate::db::{UsageDb, open};
+use crate::query::aggregate::Grain;
 use crate::query::grouped::{BucketSpec, QueryMetrics, QueryResult, QuerySpec, query_with};
 use crate::query::slices::ReadPlan;
-use crate::query::{AggRow, RowCost};
+use crate::query::{AggRow, RowCost, UNATTRIBUTED};
 
 fn no_deadline() -> ReadLimit {
     ReadLimit::from(Instant::now() + Duration::from_mins(10))
@@ -79,6 +79,7 @@ struct Row {
     ttfb: Option<i64>,
     latency: i64,
     operation: Option<&'static str>,
+    extra: Option<&'static str>,
 }
 
 const BASE: Row = Row {
@@ -91,6 +92,7 @@ const BASE: Row = Row {
     ttfb: Some(100),
     latency: 1_000,
     operation: None,
+    extra: None,
 };
 
 fn insert(db: &UsageDb, id: usize, row: &Row) {
@@ -99,9 +101,9 @@ fn insert(db: &UsageDb, id: usize, row: &Row) {
             "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
              requested_model, alias, model, provider, upstream, stream, outcome, \
              latency_ms, ttfb_ms, tool_count, msg_count, attempt_count, fallback_count, \
-             operation, seat) \
+             operation, seat, extra) \
              VALUES (?1, ?1, ?2, 'openai', 'req-model', 'al', ?3, ?4, 'u', ?5, ?6, ?7, ?8, \
-             0, 0, 1, 0, ?9, ?10)",
+             0, 0, 1, 0, ?9, ?10, ?11)",
             rusqlite::params![
                 row.ts,
                 format!("r{id}"),
@@ -113,6 +115,7 @@ fn insert(db: &UsageDb, id: usize, row: &Row) {
                 row.ttfb,
                 row.operation,
                 row.seat,
+                row.extra,
             ],
         )
         .expect("insert");
@@ -127,7 +130,6 @@ fn spec(group_by: GroupDim, bucket: Option<BucketSpec>) -> QuerySpec {
         provider_filter: None,
         model_filter: None,
         bucket,
-        entry_accounts: Default::default(),
     }
 }
 
@@ -173,7 +175,7 @@ fn metric_sets(result: &QueryResult) -> Vec<(String, &QueryMetrics)> {
 }
 
 #[test]
-fn ttft_counts_only_streaming_successes_and_latency_every_inference_row() {
+fn ttft_counts_only_streaming_successes_and_latency_failures_too() {
     // Arrange: one eligible row, then rows each failing one TTFT condition
     // with a huge TTFT, and a token-count row with a huge latency.
     let (_dir, mut db) = open_db();
@@ -227,74 +229,84 @@ fn ttft_counts_only_streaming_successes_and_latency_every_inference_row() {
     assert_eq!(ranks(&result.groups[0].metrics), ranks(t));
 }
 
-/// Entry -> account for the own-credential entry `pa`, as the caller derives
-/// it from config.
-fn entry_accounts() -> BTreeMap<String, String> {
-    BTreeMap::from([("pa".to_string(), "#pa-key".to_string())])
-}
-
 #[test]
 fn groups_are_labelled_as_the_aggregate_labels_them() {
-    // Arrange: a NULL-seat row on the mapped entry `pa`, a NULL provider and
-    // served model, and a persisted seat on `pa`; every grouping reads with
-    // the entry map set, which only the seat grouping may consult.
+    // Arrange: one row per credential source under the provider name `pa`,
+    // and one with no provider or served model, each with its own latency.
     let (_dir, mut db) = open_db();
-    insert(&db, 0, &BASE);
-    insert(
-        &db,
-        1,
-        &Row {
+    let served = Row {
+        operation: Some("inference"),
+        ..BASE
+    };
+    let rows = [
+        Row {
+            latency: 1_000,
+            ..served
+        },
+        Row {
+            seat: Some("persisted"),
+            latency: 3_000,
+            ..served
+        },
+        Row {
+            extra: Some(r#"{"credential_source":"forwarded"}"#),
+            latency: 5_000,
+            ..served
+        },
+        Row {
+            latency: 6_000,
+            ..BASE
+        },
+        Row {
             provider: None,
             model: None,
             latency: 7_000,
-            ..BASE
+            ..served
         },
-    );
-    insert(
-        &db,
-        2,
-        &Row {
-            seat: Some("persisted"),
-            latency: 3_000,
-            ..BASE
-        },
-    );
+    ];
+    for (i, row) in rows.iter().enumerate() {
+        insert(&db, i, row);
+    }
 
-    for (group_by, labels) in [
+    // The p50 and p99 of each group's own rows.
+    for (group_by, want) in [
         (
             GroupDim::Provider,
-            vec![(UNATTRIBUTED, 7_000), ("pa", 3_000)],
+            vec![(UNATTRIBUTED, 7_000, 7_000), ("pa", 3_000, 6_000)],
         ),
-        (GroupDim::Model, vec![("m1", 3_000), ("req-model", 7_000)]),
-        (GroupDim::Alias, vec![("al", 7_000)]),
+        (
+            GroupDim::Model,
+            vec![("m1", 3_000, 6_000), ("req-model", 7_000, 7_000)],
+        ),
+        (GroupDim::Alias, vec![("al", 5_000, 7_000)]),
         (
             GroupDim::Seat,
             vec![
-                ("#pa-key", 1_000),
-                (UNATTRIBUTED, 7_000),
-                ("persisted", 3_000),
+                ("#pa", 1_000, 1_000),
+                ("(client-provided)", 5_000, 5_000),
+                (UNATTRIBUTED, 6_000, 7_000),
+                ("persisted", 3_000, 3_000),
             ],
         ),
     ] {
         // Act
-        let spec = QuerySpec {
-            entry_accounts: entry_accounts(),
-            ..spec(group_by, None)
-        };
-        let result = timed(&mut db, &spec, 1);
-        let mut read_labels = statement_labels(&db, group_by, &spec.entry_accounts);
+        let result = timed(&mut db, &spec(group_by, None), 1);
+        let mut read_labels = statement_labels(&db, group_by);
         read_labels.sort();
 
         // Assert: the timing statement reads the aggregate's labels, and each
         // group carries the figures of its own rows.
-        let got: Vec<(&str, Option<i64>)> = result
+        let got: Vec<(&str, Option<i64>, Option<i64>)> = result
             .groups
             .iter()
-            .map(|g| (g.label.as_str(), g.metrics.latency_p99_ms))
+            .map(|g| {
+                let m = &g.metrics;
+                (g.label.as_str(), m.latency_p50_ms, m.latency_p99_ms)
+            })
             .collect();
-        let want: Vec<(&str, Option<i64>)> = labels
-            .iter()
-            .map(|(label, latency)| (*label, Some(*latency)))
+        let want: Vec<(&str, Option<i64>, Option<i64>)> = want
+            .into_iter()
+            .map(|(label, p50, p99)| (label, Some(p50), Some(p99)))
             .collect();
         assert_eq!(got, want, "{group_by:?}");
         let aggregate_labels: Vec<&str> = result.groups.iter().map(|g| g.label.as_str()).collect();
@@ -303,11 +315,7 @@ fn groups_are_labelled_as_the_aggregate_labels_them() {
 }
 
 /// The labels the timing statement of `group_by` reads, deduplicated.
-fn statement_labels(
-    db: &UsageDb,
-    group_by: GroupDim,
-    entry_accounts: &BTreeMap<String, String>,
-) -> Vec<String> {
+fn statement_labels(db: &UsageDb, group_by: GroupDim) -> Vec<String> {
     let tx = db.conn().unchecked_transaction().expect("begin read");
     let window = ReadWindow {
         from_ms: 0,
@@ -315,11 +323,11 @@ fn statement_labels(
         alias_filter: None,
         provider_filter: None,
         model_filter: None,
+        grain: Grain::Base,
         watermark: i64::MAX,
         anchor_ms: 0,
     };
-    let samples =
-        read_timings(&tx, &window, group_by, entry_accounts, None, &no_deadline()).expect("read");
+    let samples = read_timings(&tx, &window, group_by, None, &no_deadline()).expect("read");
     samples.by_label.into_keys().collect()
 }
 
@@ -452,12 +460,16 @@ fn each_bucket_and_group_is_its_own_rows_percentiles() {
 }
 
 #[test]
-fn every_timing_statement_is_answered_from_the_covering_index() {
+fn every_timing_statement_seeks_its_window_and_only_the_clients_leaves_the_covering_index() {
     // Arrange
     let (_dir, db) = open_db();
 
     for group_by in GroupDim::ALL {
         let (unbucketed, bucketed) = statements(group_by);
+        let index = match group_by {
+            GroupDim::Client => "INDEX idx_requests_ts_start",
+            _ => "COVERING INDEX idx_requests_agg",
+        };
         for sql in <[&str; 2]>::from((unbucketed, bucketed)) {
             // Act
             let mut stmt = db
@@ -473,10 +485,12 @@ fn every_timing_statement_is_answered_from_the_covering_index() {
                 .unwrap();
 
             // Assert
-            assert!(
-                plan.iter()
-                    .any(|d| d.contains("USING COVERING INDEX idx_requests_agg ")),
-                "{group_by:?}: {plan:?}"
+            assert_eq!(
+                plan,
+                [format!(
+                    "SEARCH requests USING {index} (ts_start>? AND ts_start<?)"
+                )],
+                "{group_by:?}"
             );
         }
     }

@@ -14,19 +14,26 @@
 //! (`complete_response`, `stream_response`) and `render_checked_stream_task`
 //! stay in `ingress_handle.rs` and call into this module.
 
+use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use routectl_core::cache_decision::AUTO_EMITTED;
 use routectl_core::capability::{EvidenceSource, FailurePhase, Verdict};
 use routectl_core::failure_class::classify;
 use routectl_core::{Error, ObservationSnapshot, RequestObservation, ServedIdentity};
-use routectl_router::router::{CapabilityClearedEvent, CapabilityObserveEvent};
+use routectl_router::router::{
+    CapabilityClearedEvent, CapabilityObserveEvent, FieldRecheckRefusedEvent,
+};
 use routectl_router::{CURRENT_VOCAB_VERSION, DispatchMeta, ObservationDirection};
 use routectl_usage::{CapabilityEvent, Harness, Operation, Outcome, UsageHandle, UsageRecord};
 use serde_json::Value;
 
 use crate::handlers::opening_diagnostics::OpeningDiagnostics;
+use crate::handlers::problem_report::{FinalFailure, ProblemReport, ReportSeed};
 use crate::handlers::request_finished_log::emit_request_finished;
+use crate::server::problems::ProblemStore;
+use crate::server::unread_cache_writes::UnreadCacheWrites;
 
 /// Seed a `UsageRecord` draft from the request shape + identity, before
 /// dispatch. The dispatch / token / outcome / timing columns are stamped
@@ -34,7 +41,7 @@ use crate::handlers::request_finished_log::emit_request_finished;
 /// row is born; identity + shape columns come straight off `req`.
 ///
 /// `session_id` reads `req.routectl_internal.inbound_session_key` --
-/// the SAME canonical value the K-estimator keys on (see
+/// the SAME canonical value live calibration groups by (see
 /// `complete_response` / `stream_response`'s `session_key` extraction) --
 /// rather than a separately-derived header-only value. A single source
 /// means a metadata-derived (header-absent) session id persists on the
@@ -83,16 +90,6 @@ pub(crate) fn build_usage_draft(
         finish_reason: None,
         attempt_count: 0,
         fallback_count: 0,
-        would_trim_tokens: None,
-        would_trim_break_even_k: None,
-        would_trim_k_floor: None,
-        would_trim_shadow_misfire: None,
-        would_trim_dedup_tokens: None,
-        would_trim_supersession_tokens: None,
-        would_trim_path_units: None,
-        would_trim_path_extractable: None,
-        would_trim_recorder_version: None,
-        would_trim_context_fraction: None,
         calib_estimated_tokens: None,
         calib_prompt_tokens: None,
         reduction_decision: None,
@@ -180,19 +177,31 @@ pub(crate) fn epoch_ms_now() -> i64 {
         .unwrap_or(0)
 }
 
+/// The ledger time of `at`, rounded down once: rounding the present and the age
+/// apart could land a millisecond late, past a row written after `at`.
+fn epoch_ms_at(at: Instant) -> i64 {
+    // The wall clock is read first, so a delay between the reads errs early.
+    let wall = SystemTime::now();
+    wall.checked_sub(at.elapsed())
+        .and_then(|settled| settled.duration_since(UNIX_EPOCH).ok())
+        .and_then(|d| i64::try_from(d.as_millis()).ok())
+        .unwrap_or(0)
+}
+
 /// Convert an epoch-millis timestamp (as stored on `UsageRecord::ts_start`)
 /// back into a `SystemTime`, clamping a theoretical negative value to the
 /// epoch. The inverse of `epoch_ms_now`; used to hand the request start
-/// time to the K-estimator store so live samples age on the same clock the
+/// time to the calibration store so live samples age on the same clock the
 /// ledger rebuild reads.
 fn ms_to_system_time(ms: i64) -> SystemTime {
     UNIX_EPOCH + std::time::Duration::from_millis(ms.max(0) as u64)
 }
 
 /// Map a dispatch `Err` to its terminal `Outcome` using the documented
-/// `DispatchMeta` contract: `attempt_count == 0` means the gate / breaker
-/// refused before any upstream contact (`gate_blocked`); any attempt that
-/// reached an upstream and failed is `upstream_error`. Timeouts surface as
+/// `DispatchMeta` contract: `attempt_count == 0` means nothing was sent to a
+/// provider, because a gate or every target tried refused the request
+/// (`gate_blocked`); a failure after any call that was sent or tried is
+/// `upstream_error`. Timeouts surface as
 /// a status-0 upstream error with `attempt_count > 0`, so they fold into
 /// `upstream_error` here -- inc2 does NOT separately classify `timeout`
 /// (the router error carries no distinguishable timeout marker).
@@ -207,17 +216,18 @@ pub(crate) const fn outcome_for_dispatch_err(meta: &DispatchMeta) -> Outcome {
 /// True when an auto-emitted breakpoint created a cache entry that got no
 /// read this request -- the thrash signature. The router auto-emitted
 /// (`strategy` is [`AUTO_EMITTED`]), the upstream reported cache CREATION
-/// (`cache_creation > 0`), and NO cache READ (`cache_read == 0`). A
-/// caller-supplied or skipped strategy is never thrash here (routectl did
-/// not make the decision); a created-and-read entry is the healthy case.
+/// (`cache_creation > 0`), and it stated a cache READ of zero. A read it did
+/// not report is unknown, never thrash. A caller-supplied or skipped strategy
+/// is never thrash here (routectl did not make the decision); a
+/// created-and-read entry is the healthy case.
 ///
 /// Pure + total so it can be unit-tested without a live capture.
 pub(crate) fn is_cache_thrash(
     strategy: Option<&str>,
     cache_creation: u64,
-    cache_read: u64,
+    cache_read: Option<u64>,
 ) -> bool {
-    strategy == Some(AUTO_EMITTED) && cache_creation > 0 && cache_read == 0
+    strategy == Some(AUTO_EMITTED) && cache_creation > 0 && cache_read == Some(0)
 }
 
 /// Cache-EXCLUSIVE new input for the DB `input_tokens` column. This is
@@ -331,12 +341,12 @@ pub(crate) const fn error_class_of(e: &Error) -> &'static str {
         Error::Validation(..) => "validation",
         Error::LocalRefusal { .. } => "local_refusal",
         Error::LocallyUnavailable { .. } => "locally_unavailable",
-        Error::Auth(_) | Error::Credential { .. } => "auth",
+        Error::Auth(_) | Error::StoredLogin(_) | Error::Credential { .. } => "auth",
         Error::Config(_) => "config",
         Error::Internal(_) => "internal",
         Error::NotImplemented(_, _) => "not_implemented",
         Error::CapabilityUnsupportedEverywhere { .. } => "capability_unsupported",
-        Error::UnknownAlias(_) => "unknown_alias",
+        Error::UnknownAlias(_) | Error::ModelNotLoaded(_) => "unknown_alias",
         Error::UnknownProvider(_) => "unknown_provider",
         Error::NormalizeRequest(..) => "normalize_request",
         Error::NormalizeResponse(_, _) => "normalize_response",
@@ -349,7 +359,8 @@ pub(crate) const fn error_class_of(e: &Error) -> &'static str {
 /// warm-hold pre-content dispatch failure (the early-flush grace expired,
 /// the SSE head was committed, THEN the dispatch resolved `Err` before any
 /// content flowed) from a genuine mid-stream cut (content was delivered,
-/// then the upstream died). Both finalize as `Outcome::UpstreamError`, so
+/// then the upstream died) and from a reply routectl itself could not render.
+/// All finalize as `Outcome::UpstreamError`, so
 /// without this marker they would collapse into one ledger bucket. It does
 /// NOT apply to a fast pre-stream dispatch `Err` -- that returns a real HTTP
 /// status via `map_error` and never becomes an in-stream failure.
@@ -360,6 +371,9 @@ pub(crate) enum StreamStage {
     PreContentDispatch,
     /// Content was delivered, then the upstream stream errored mid-flight.
     MidStream,
+    /// The upstream's stream was good and routectl could not put a chunk of
+    /// it in the client's format.
+    Render,
 }
 
 impl StreamStage {
@@ -368,6 +382,7 @@ impl StreamStage {
         match self {
             Self::PreContentDispatch => "pre_content_dispatch",
             Self::MidStream => "mid_stream",
+            Self::Render => "render",
         }
     }
 }
@@ -426,16 +441,26 @@ pub(crate) struct UsageCapture {
     /// credential (`DispatchMeta::served_forwarded_credential`). Such a row
     /// is never calibration evidence; see `admissible_prompt_total`.
     served_forwarded_credential: bool,
-    /// The dispatch's auto-cache decision token, read PRE-persistence by
-    /// the cache-outcome / cache-summary log emitters. Log-only: the ledger
+    /// The dispatch's decision token for the terminal cache marker, read
+    /// PRE-persistence by the cache-outcome / cache-summary log emitters. Log-only: the ledger
     /// no longer persists it.
     cache_strategy: Option<&'static str>,
+    unread_writes: Arc<UnreadCacheWrites>,
     /// The request's observation slot; the router bumps the clone riding
     /// the request, and `finalize` reads it once into the row.
     observation: RequestObservation,
     /// Whether `observe_meta` stamped the served identity. When it never
     /// ran, the slot's last target is the only identity there is.
     meta_observed: bool,
+    /// What the problem list needs of an inference request, the client's
+    /// body included, until the row is written.
+    report_seed: Option<ReportSeed>,
+    /// How the request failed, as far as the problem list cares.
+    failure: Option<FinalFailure>,
+    /// Set by `finalize` for a request that is listed. It outlines the body
+    /// when it drops: with the capture, unless `take_report` moved it to a
+    /// later point.
+    report: Option<Box<ProblemReport>>,
 }
 
 impl UsageCapture {
@@ -463,21 +488,39 @@ impl UsageCapture {
             observed_prompt_total: 0,
             served_forwarded_credential: false,
             cache_strategy: None,
+            unread_writes: Arc::default(),
+            report_seed: None,
+            failure: None,
+            report: None,
         }
     }
 
     /// A capture for `req`: installs a fresh observation slot on the request
     /// before it is dispatched and keeps the other clone, so whatever the
-    /// router counts against this request reaches its row.
+    /// router counts against this request reaches its row. Called on the
+    /// request's own task, whose failure line the row's own line replaces.
+    /// What an inference request ends with is listed in `problems`.
     pub(crate) fn for_request(
         record: UsageRecord,
         usage: UsageHandle,
         ingress_id: String,
         req: &mut routectl_core::ChatRequest,
+        unread_writes: Arc<UnreadCacheWrites>,
+        problems: Arc<ProblemStore>,
     ) -> Self {
         let observation = RequestObservation::new();
         req.routectl_internal.observation = Some(observation.clone());
-        Self::new(record, usage, ingress_id, observation)
+        let report_seed = req
+            .routectl_internal
+            .ingress_wire
+            .as_ref()
+            .filter(|_| record.operation == Operation::Inference)
+            .map(|wire| ReportSeed::new(problems, wire, record.harness));
+        let mut capture = Self::new(record, usage, ingress_id, observation);
+        capture.report_seed = report_seed;
+        capture.unread_writes = unread_writes;
+        crate::server::request_id::mark_recorded();
+        capture
     }
 
     /// Record the first-byte marker (first stream chunk, or the
@@ -495,11 +538,11 @@ impl UsageCapture {
     /// `meta.served_upstream` already carries the client's requested model
     /// (not `target.upstream`) when `served_forwarded_credential` is set --
     /// `DispatchMeta::mark_target` resolves that; this method just copies
-    /// the column. `served_model` (the K-triple nickname dimension) is
-    /// untouched on both lanes. A forwarded row additionally gets the
+    /// the column. `served_model` (the served nickname) is untouched on both
+    /// lanes. A forwarded row additionally gets the
     /// `credential_source=forwarded` disambiguation: reused into the
     /// existing `extra` JSON column (no schema migration) and echoed as a
-    /// tracing field for live-log grep, so a K/pricing query keyed on
+    /// tracing field for live-log grep, so a pricing query keyed on
     /// `served_model` is never perturbed by forwarded rows while both a
     /// DB consumer and an operator tailing logs can still tell them apart
     /// from own-credential rows. An own-credential row leaves `extra`
@@ -540,16 +583,6 @@ impl UsageCapture {
             self.stamp_extra_value("placement", placement.to_value());
         }
         self.cache_strategy = meta.cache_strategy;
-        self.record.would_trim_tokens = meta.would_trim_tokens;
-        self.record.would_trim_break_even_k = meta.would_trim_break_even_k;
-        self.record.would_trim_k_floor = meta.would_trim_k_floor;
-        self.record.would_trim_shadow_misfire = meta.would_trim_shadow_misfire;
-        self.record.would_trim_dedup_tokens = meta.would_trim_dedup_tokens;
-        self.record.would_trim_supersession_tokens = meta.would_trim_supersession_tokens;
-        self.record.would_trim_path_units = meta.would_trim_path_units;
-        self.record.would_trim_path_extractable = meta.would_trim_path_extractable;
-        self.record.would_trim_recorder_version = meta.would_trim_recorder_version;
-        self.record.would_trim_context_fraction = meta.would_trim_context_fraction;
         self.record.calib_estimated_tokens = meta.calib_estimated_tokens;
         // Counts and the decision token only -- the counters carry no
         // payload bytes, so nothing from a request body reaches the ledger.
@@ -572,15 +605,20 @@ impl UsageCapture {
     /// (non-capability) path. The mapping, one enqueue per event:
     ///
     /// - each learned negative (`meta.learned_capabilities`) -> a `broken` row,
-    ///   phase (`f1`/`f2`) and tier from the event, no evidence class, no
-    ///   upstream token;
+    ///   phase (`f1`/`f2`), tier and evidence class (a refused re-probe has
+    ///   one) from the event, no upstream token, stamped with the time the
+    ///   event was settled when it carries one;
+    /// - each probe-settled clear (`meta.cleared_capabilities`) -> a `cleared`
+    ///   row, `live` source, no phase / tier / evidence;
     /// - each response-evidence observation (`meta.capability_observations`) ->
     ///   a `verified` (positive) or `suspect` (F3 suspected-absence) row, phase
-    ///   `f3`, tier from the event, the pinned evidence-class token;
-    /// - each probe-settled clear (`meta.cleared_capabilities`) -> a `cleared`
-    ///   row, `live` source, no phase / tier / evidence.
+    ///   `f3`, tier from the event, the pinned evidence-class token.
     ///
-    /// Every row rides the `live` source and is stamped with the boundary
+    /// Clears go before observations because replay follows row order: one
+    /// success settles its re-probe first and is read for evidence after, so a
+    /// clear written last would drop the positive it made room for.
+    ///
+    /// Every row carries its event's source, `live` for a clear, and the boundary
     /// `(catalog_version, overlay_revision)` read from the router getters at
     /// the ingress boundary. Best-effort like every usage write:
     /// `try_send_capability_event` never blocks / awaits / panics and drops on
@@ -712,14 +750,14 @@ pub(crate) fn drain_capability_events(
         }
         usage.try_send_capability_event_at(
             CapabilityEvent {
-                ts,
+                ts: ev.settled_at.map_or(ts, epoch_ms_at),
                 lane_key: ev.state_key.clone(),
                 capability: ev.capability_key.clone(),
                 verdict: Verdict::LearnedBroken(ev.phase).as_str().to_string(),
                 phase: ev.phase.as_str().to_string(),
                 source: ev.source.as_str().to_string(),
                 tier: ev.signal_tier.as_str().to_string(),
-                evidence_class: None,
+                evidence_class: ev.evidence_class.map(str::to_string),
                 upstream_token: None,
                 catalog_version,
                 overlay_revision,
@@ -734,13 +772,6 @@ pub(crate) fn drain_capability_events(
             ev.incarnation,
         );
     }
-    push_observation_rows(
-        usage,
-        &meta.capability_observations,
-        ts,
-        catalog_version,
-        overlay_revision,
-    );
     for ev in &meta.cleared_capabilities {
         usage.try_send_capability_event_at(
             cleared_row_at(
@@ -758,6 +789,13 @@ pub(crate) fn drain_capability_events(
             ev.incarnation,
         );
     }
+    push_observation_rows(
+        usage,
+        &meta.capability_observations,
+        ts,
+        catalog_version,
+        overlay_revision,
+    );
 }
 
 /// Drain response-evidence observations that rode out on their own rather than
@@ -849,6 +887,32 @@ pub(crate) fn probe_cleared_capability_row(
         i64::try_from(overlay_revision).unwrap_or(i64::MAX),
         EvidenceSource::Probe,
     )
+}
+
+/// The `broken` ledger row a re-check the upstream refused writes for `ev`:
+/// an ordinary live refusal, carrying the value the verdict applies. `live`
+/// because replay takes a field negative from no other source.
+pub(crate) fn refused_recheck_row(
+    ev: &FieldRecheckRefusedEvent,
+    ts: i64,
+    catalog_version: u32,
+    overlay_revision: u64,
+) -> CapabilityEvent {
+    CapabilityEvent {
+        ts,
+        lane_key: ev.state_key.clone(),
+        capability: ev.capability_key.clone(),
+        verdict: Verdict::LearnedBroken(ev.phase).as_str().to_string(),
+        phase: ev.phase.as_str().to_string(),
+        source: EvidenceSource::Live.as_str().to_string(),
+        tier: ev.signal_tier.as_str().to_string(),
+        evidence_class: None,
+        upstream_token: ev.value.as_ref().map(routectl_router::VerdictValue::encode),
+        catalog_version: i64::from(catalog_version),
+        overlay_revision: i64::try_from(overlay_revision).unwrap_or(i64::MAX),
+        provider_kind: persisted_provider_kind(&ev.provider_kind),
+        vocab_version: Some(CURRENT_VOCAB_VERSION),
+    }
 }
 
 fn cleared_row_at(
@@ -1100,8 +1164,8 @@ impl UsageCapture {
 
     /// Stamp the outcome-detail columns from a dispatch / stream error:
     /// the upstream HTTP status (when the error carries one), the short
-    /// error-class token, and -- gated on the request having reached a
-    /// dispatch attempt -- the canonical `resolved_class` failure token.
+    /// error-class token, and -- gated on a target having been evaluated --
+    /// the canonical `resolved_class` failure token.
     /// Never the Display string. A typed upstream reason lands in
     /// `extra.upstream_reason`; only the terminal error reaches here, so a
     /// rejection a fallback recovered from leaves no key. A capability
@@ -1116,8 +1180,8 @@ impl UsageCapture {
     /// pre-head status recorder.
     ///
     /// `resolved_class` is stamped ONLY when `provider_kind` is already set
-    /// (i.e. `observe_meta` ran, so the request reached a dispatch attempt).
-    /// A pre-dispatch / validation / local-gate failure leaves it NULL so it
+    /// (i.e. `observe_meta` ran and the walk evaluated a target, whether or
+    /// not anything was sent to it). A failure before that leaves it NULL so it
     /// reads back "unclassified" rather than getting a fake network-ish class.
     /// A class with no token (`Unknown`) also stores NULL.
     pub(crate) fn observe_error(&mut self, e: &Error) {
@@ -1130,7 +1194,9 @@ impl UsageCapture {
         {
             self.record.http_status = Some(*status);
         }
-        self.record.error_class = Some(error_class_of(e).to_string());
+        let class = error_class_of(e);
+        self.record.error_class = Some(class.to_string());
+        self.failure = FinalFailure::of_class(class);
         if let Some(reason) = e.upstream_reason() {
             self.stamp_extra("upstream_reason", reason.as_str());
         }
@@ -1143,6 +1209,35 @@ impl UsageCapture {
                 .class_token()
                 .map(str::to_string);
         }
+    }
+
+    /// [`Self::observe_error`] for the error a stream ends in after its first
+    /// content. The dispatch walk has handed that stream over and does not see
+    /// its end, so an unreadable reply is counted here; the walk counts every
+    /// other one.
+    pub(crate) fn observe_mid_stream_error(&mut self, e: &Error) {
+        self.observe_error(e);
+        if e.is_unreadable_reply() {
+            self.observation.note_unreadable_reply();
+        }
+    }
+
+    /// [`Self::observe_error`] for a good reply routectl could not write in
+    /// the client's format, whatever the variant of `e`.
+    pub(crate) fn observe_render_failure(&mut self, e: &Error) {
+        self.observe_error(e);
+        self.failure = Some(FinalFailure::NotRendered);
+    }
+
+    /// Whether a request that ends well now may be listed.
+    pub(super) fn may_report(&self) -> bool {
+        self.report_seed.is_some() && self.observation.has_findings()
+    }
+
+    /// The report of a finished request that is listed, for a caller that
+    /// knows when the client has the whole answer.
+    pub(super) const fn take_report(&mut self) -> Option<Box<ProblemReport>> {
+        self.report.take()
     }
 
     /// Stamp `http_status = 200` for a non-streaming success whose body the
@@ -1230,48 +1325,15 @@ impl UsageCapture {
         self.stamp_extra("stream_stage", stage.as_str());
     }
 
-    /// Record one live cache-reuse observation into the router's per-session
-    /// K-estimator store, from the columns already stamped on this capture's
-    /// draft (`provider_kind` / `model` via `observe_meta`, `cache_read` via
-    /// `observe_response` / `observe_chunk`).
-    ///
-    /// Best-effort and POST-response: call it after the served target and
-    /// the response usage are observed, around `finalize`. It must never
-    /// change the response or fail the request.
-    ///
-    /// `session_key` is the request's `inbound_session_key`, extracted
-    /// BEFORE dispatch (the request is moved into the router) and threaded
-    /// in here. A keyless request, or one with no served target (a
-    /// pre-dispatch failure leaving `provider_kind` / `model` unset), is
-    /// skipped: there is no triple to accumulate against. The served
-    /// `provider_kind` / `model` are the SAME values a later K query will
-    /// key on, so they must come from the dispatch meta, not the request.
-    pub(crate) fn record_k_sample(
-        &self,
-        samples: &routectl_router::LiveSampleSink,
-        session_key: Option<&str>,
-    ) {
-        let (Some(provider_kind), Some(model)) = (
-            self.record.provider_kind.as_deref(),
-            self.record.model.as_deref(),
-        ) else {
-            return;
-        };
-        let cache_read = self.record.cache_read.unwrap_or(0);
-        let ts = ms_to_system_time(self.record.ts_start);
-        samples.record_k_sample(session_key, provider_kind, model, cache_read, ts);
-    }
-
     /// Record one live token-estimate observation into the router's per-lane
     /// calibration store, from the same values the ledger's own calibration
     /// pair is built from: the estimate stamped at the attempt site
     /// (`observe_meta`) and the upstream's cache-inclusive prompt total
     /// (`observe_response` / `observe_chunk`).
     ///
-    /// Best-effort and POST-response, same placement as
-    /// [`UsageCapture::record_k_sample`]: call it once the served target and
-    /// the response usage are observed. It must never change the response or
-    /// fail the request.
+    /// Best-effort and POST-response, around `finalize`: call it once the
+    /// served target and the response usage are observed. It must never change
+    /// the response or fail the request.
     ///
     /// The lane is `(provider_kind, upstream)`: `self.record.upstream` is
     /// `DispatchMeta::served_upstream`, the wire id the request was sent with,
@@ -1316,7 +1378,8 @@ impl UsageCapture {
             outcome,
         ));
         self.record.outcome = outcome;
-        self.stamp_observation(self.observation.snapshot());
+        let snapshot = self.observation.snapshot();
+        self.stamp_observation(&snapshot);
         self.admit_evidence_pair(outcome);
         self.record.ts_end = epoch_ms_now();
         self.record.latency_ms = i64::try_from(self.start.elapsed().as_millis()).unwrap_or(0);
@@ -1327,6 +1390,10 @@ impl UsageCapture {
         self.emit_cache_outcome();
         self.emit_cache_summary();
         emit_request_finished(&self.record);
+        self.report = self
+            .report_seed
+            .take()
+            .and_then(|seed| seed.into_report(&self.record, &snapshot, self.failure));
         // Move the owned record into the channel rather than cloning a
         // wide ~40-column struct (some columns carry JSON Value trees).
         // `finalized` is already set above, so the only later access --
@@ -1335,12 +1402,14 @@ impl UsageCapture {
     }
 
     /// Copy the request's observation into the row: the five counts, the six
-    /// skip counts, the five walk counts and the probe flag always; the served identity only when
-    /// `observe_meta` never ran (a dispatch dropped mid-flight), so a row
-    /// still names the last target tried.
-    fn stamp_observation(&mut self, snapshot: ObservationSnapshot) {
+    /// skip counts, the five walk counts and the probe flag always; the kinds
+    /// of lost content and odd events only when there are any; the served
+    /// identity only when `observe_meta` never ran (a dispatch dropped
+    /// mid-flight), so a row still names the last target tried.
+    fn stamp_observation(&mut self, snapshot: &ObservationSnapshot) {
         self.record.wire_losses = snapshot.wire_losses;
         self.record.translation_drops = snapshot.translation_drops;
+        self.stamp_translation_kinds(&snapshot.translation_drop_kinds, &snapshot.odd_event_kinds);
         self.record.local_refusals = snapshot.local_refusals;
         self.record.field_repairs = snapshot.field_repairs;
         self.record.missing_terminals = snapshot.missing_terminals;
@@ -1357,9 +1426,33 @@ impl UsageCapture {
         self.record.excluded_probe_run = snapshot.walk.excluded_probe_run;
         self.record.probe = snapshot.probe;
         if !self.meta_observed
-            && let Some(target) = snapshot.last_target
+            && let Some(target) = &snapshot.last_target
         {
-            self.stamp_served_identity(target);
+            self.stamp_served_identity(target.clone());
+        }
+    }
+
+    /// Name the lost content under `extra.translation_kinds.dropped` as sorted
+    /// `lane/class` strings. Only losses belong under `dropped`: its length is
+    /// the row's `translation_drops`. Upstream events that contradicted their
+    /// stream with no loss to show go under `odd_events`. An empty list gets no
+    /// key, and a request with neither gets no `translation_kinds`.
+    fn stamp_translation_kinds(
+        &mut self,
+        dropped: &BTreeSet<(&'static str, &'static str)>,
+        odd_events: &BTreeSet<(&'static str, &'static str)>,
+    ) {
+        let kinds: serde_json::Map<String, serde_json::Value> =
+            [("dropped", dropped), ("odd_events", odd_events)]
+                .into_iter()
+                .filter(|(_, pairs)| !pairs.is_empty())
+                .map(|(key, pairs)| {
+                    let names = pairs.iter().map(|(lane, kind)| format!("{lane}/{kind}"));
+                    (key.to_owned(), names.collect())
+                })
+                .collect();
+        if !kinds.is_empty() {
+            self.stamp_extra_value("translation_kinds", kinds.into());
         }
     }
 
@@ -1416,43 +1509,45 @@ impl UsageCapture {
         Some(self.observed_prompt_total as u64)
     }
 
-    /// Emit the auto-cache outcome signal for an auto-emitted breakpoint:
-    /// WARN on thrash (created an entry, got no read this request), debug
-    /// on the healthy created-and-read case. No-op for caller-supplied /
-    /// skipped strategies and when nothing was created. Counts only --
-    /// never message content / secrets. `cache_creation` is the write
-    /// total the row records, over every lifetime and any unknown-lifetime
-    /// remainder; `cache_read` is the read count.
+    /// Whether routectl placed a cache marker of its own on this request,
+    /// front or terminal. The upstream reports one write total for both.
+    fn has_auto_emitted_marker(&self) -> bool {
+        self.cache_strategy == Some(AUTO_EMITTED)
+            || self.record.cache_front_decision.as_deref() == Some(AUTO_EMITTED)
+    }
+
+    /// Emit an auto-emitted breakpoint's outcome at DEBUG, where `cache_read`
+    /// tells an unread write (0) from a healthy one, and one WARN when an
+    /// unread write makes its pair's warning due. No-op when nothing was
+    /// created or no read was reported. Counts only, never content.
     fn emit_cache_outcome(&self) {
-        let strategy = self.cache_strategy;
-        if strategy != Some(AUTO_EMITTED) {
-            return;
-        }
         let cache_creation = self.cache_write_total();
-        let cache_read = self.record.cache_read.unwrap_or(0);
-        if cache_creation == 0 {
-            // Auto-emitted but the upstream reported no creation: not a
-            // thrash, not a confirmed-working cache. Nothing actionable.
+        let Some(cache_read) = self.record.cache_read else {
+            return;
+        };
+        if !self.has_auto_emitted_marker() || cache_creation == 0 {
             return;
         }
         let provider = self.record.provider.as_deref().unwrap_or("");
         let model = self.record.upstream.as_deref().unwrap_or("");
-        if is_cache_thrash(strategy, cache_creation, cache_read) {
+        tracing::debug!(
+            provider = %routectl_core::sanitize_for_log(provider),
+            model = %routectl_core::sanitize_for_log(model),
+            strategy = AUTO_EMITTED,
+            cache_creation = cache_creation,
+            cache_read = cache_read,
+            "cache_auto_outcome",
+        );
+        if is_cache_thrash(Some(AUTO_EMITTED), cache_creation, Some(cache_read))
+            && let Some(run) = (self.unread_writes).record(provider, model, cache_creation)
+        {
             tracing::warn!(
                 provider = %routectl_core::sanitize_for_log(provider),
                 model = %routectl_core::sanitize_for_log(model),
                 strategy = AUTO_EMITTED,
-                cache_creation = cache_creation,
-                cache_read = cache_read,
-                "cache_auto_outcome",
-            );
-        } else {
-            tracing::debug!(
-                provider = %routectl_core::sanitize_for_log(provider),
-                model = %routectl_core::sanitize_for_log(model),
-                strategy = AUTO_EMITTED,
-                cache_creation = cache_creation,
-                cache_read = cache_read,
+                unread_writes = run.writes,
+                unread_tokens = run.tokens,
+                span_secs = run.span.as_secs(),
                 "cache_auto_outcome",
             );
         }

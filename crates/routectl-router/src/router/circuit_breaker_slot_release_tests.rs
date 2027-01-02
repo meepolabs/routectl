@@ -626,12 +626,12 @@ impl Provider for Recovering401MultiProvider {
             ..Default::default()
         })
     }
-    async fn on_auth_failure(&self) -> Result<()> {
+    async fn on_auth_failure(&self) -> Result<routectl_core::AuthRecovery> {
         self.on_auth_failure_calls.fetch_add(1, Ordering::SeqCst);
         if self.refresh_fails {
             Err(Error::Auth("oauth refresh failed; re-run login".into()))
         } else {
-            Ok(())
+            Ok(routectl_core::AuthRecovery::Renewed)
         }
     }
 }

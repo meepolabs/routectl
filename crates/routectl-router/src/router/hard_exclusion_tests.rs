@@ -36,7 +36,7 @@ struct RefusingProvider {
 }
 
 impl RefusingProvider {
-    /// A self-identifying openai-compat 400 naming `web_search` in
+    /// A self-identifying openai-compat 400 naming `computer_use` in
     /// `/error/param`: the classifier lifts it to a feature rejection and the
     /// resolver attributes it to the capability.
     fn refusal(&self) -> Error {
@@ -44,7 +44,7 @@ impl RefusingProvider {
         Error::upstream_full(
             "p1",
             400,
-            r#"{"error":{"type":"invalid_request_error","code":"unsupported_parameter","param":"web_search","message":"Unsupported parameter."}}"#,
+            r#"{"error":{"type":"invalid_request_error","code":"unsupported_parameter","param":"computer_use","message":"Unsupported parameter."}}"#,
             None,
             Some("invalid_request_error".into()),
             Some("unsupported_parameter".into()),
@@ -451,11 +451,11 @@ fn refusing_router() -> (Router, Arc<RefusingProvider>) {
     (router, provider)
 }
 
-fn web_search_request() -> ChatRequest {
+fn computer_use_request() -> ChatRequest {
     ChatRequest {
         model: "m1".into(),
         messages: vec![].into(),
-        tools: Some(vec![ToolDef::Other(json!({ "type": "web_search" }))]),
+        tools: Some(vec![ToolDef::Other(json!({ "type": "computer_use" }))]),
         ..Default::default()
     }
 }
@@ -489,7 +489,7 @@ async fn a_lapsed_exclusion_dispatches_one_probe_and_a_rejection_restores_it() {
     // own rejection.
     let (router, provider) = refusing_router();
     let learned = router
-        .complete_with_options(web_search_request(), RouterOptions::default())
+        .complete_with_options(computer_use_request(), RouterOptions::default())
         .await;
     assert!(learned.result.is_err());
     let after_learn = provider.calls.load(Ordering::SeqCst);
@@ -498,11 +498,11 @@ async fn a_lapsed_exclusion_dispatches_one_probe_and_a_rejection_restores_it() {
     // Act + Assert -- the acting negative refuses complete and stream
     // without a wire call.
     let refused = router
-        .complete_with_options(web_search_request(), RouterOptions::default())
+        .complete_with_options(computer_use_request(), RouterOptions::default())
         .await;
     assert!(is_hard_excluded(&refused.result));
     let refused_stream = router
-        .stream_with_options(web_search_request(), RouterOptions::default())
+        .stream_with_options(computer_use_request(), RouterOptions::default())
         .await;
     assert!(is_hard_excluded(&refused_stream.result));
     assert_eq!(provider.calls.load(Ordering::SeqCst), after_learn);
@@ -510,7 +510,7 @@ async fn a_lapsed_exclusion_dispatches_one_probe_and_a_rejection_restores_it() {
     // After decay: exactly one probe reaches the wire and is refused again.
     decay(&router);
     let probed = router
-        .complete_with_options(web_search_request(), RouterOptions::default())
+        .complete_with_options(computer_use_request(), RouterOptions::default())
         .await;
     assert!(probed.result.is_err());
     assert!(!is_hard_excluded(&probed.result), "the probe dispatched");
@@ -520,7 +520,7 @@ async fn a_lapsed_exclusion_dispatches_one_probe_and_a_rejection_restores_it() {
 
     // The same-capability rejection restored the exclusion.
     let restored = router
-        .complete_with_options(web_search_request(), RouterOptions::default())
+        .complete_with_options(computer_use_request(), RouterOptions::default())
         .await;
     assert!(is_hard_excluded(&restored.result));
     assert_eq!(provider.calls.load(Ordering::SeqCst), after_learn + 1);

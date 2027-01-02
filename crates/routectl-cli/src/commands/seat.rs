@@ -5,6 +5,7 @@
 //! `oauth://<provider>#<label>` ref: an empty or whitespace-only label
 //! is rejected, anything else is accepted verbatim.
 
+use routectl_auth::oauth::OAuthError;
 use routectl_core::{Error, Result};
 
 /// Validate an optional seat label. `None` (no `--label` given) passes
@@ -20,6 +21,20 @@ pub fn validate_label(label: Option<&str>) -> Result<Option<&str>> {
             "--label must not be empty or whitespace-only".into(),
         )),
         other => Ok(other),
+    }
+}
+
+/// `err` as a command reports it: another try cures a credentials file that
+/// another process kept locked.
+pub fn with_retry_hint(err: &OAuthError) -> String {
+    let cause = match err {
+        OAuthError::LoginNotSaved(cause) => cause,
+        err => err,
+    };
+    if matches!(cause, OAuthError::Locked) {
+        format!("{err}; try again")
+    } else {
+        err.to_string()
     }
 }
 
@@ -39,7 +54,7 @@ pub fn shell_word(word: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::validate_label;
+    use super::*;
 
     #[test]
     fn none_passes_through() {
@@ -64,5 +79,29 @@ mod tests {
     fn whitespace_only_label_is_rejected() {
         let err = validate_label(Some("   ")).unwrap_err();
         assert!(err.to_string().contains("--label must not be empty"));
+    }
+
+    #[test]
+    fn only_a_locked_credentials_file_is_worth_another_try() {
+        const LOCKED: &str = "the credentials file is locked by another routectl process";
+        let not_saved = |cause| OAuthError::LoginNotSaved(Box::new(cause));
+        let rows = [
+            (OAuthError::Locked, format!("{LOCKED}; try again")),
+            (
+                not_saved(OAuthError::Locked),
+                format!("the login was not saved: {LOCKED}; try again"),
+            ),
+            (
+                not_saved(OAuthError::Io("no space".into())),
+                "the login was not saved: io error: no space".into(),
+            ),
+            (
+                OAuthError::Network("reset".into()),
+                "network error during oauth flow: reset".into(),
+            ),
+        ];
+        for (err, expected) in rows {
+            assert_eq!(with_retry_hint(&err), expected);
+        }
     }
 }

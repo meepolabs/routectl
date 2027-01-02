@@ -4,8 +4,8 @@
 
 use routectl_core::wire_check::{EditKind, EditSite, IngressDialect};
 use routectl_core::{
-    ChatChunk, ChunkChoice, ChunkDelta, OpaqueSseEvent, ReasoningDetail, ReasoningDetailKind,
-    ResponsesEnvelope, UpstreamMeta,
+    ChatChunk, ChunkChoice, ChunkDelta, MessageItemKey, OpaqueSseEvent, ReasoningDetail,
+    ReasoningDetailKind, ResponsesEnvelope, UpstreamMeta,
 };
 use serde_json::{Map, Value, json};
 use serial_test::serial;
@@ -544,7 +544,7 @@ fn an_empty_reasoning_content_array_reaches_every_event_that_carries_the_item() 
     assert_eq!(completed["content"], json!([]), "{completed}");
 }
 
-/// Every event the real render writes, across a text item, a reasoning
+/// Every event the real render writes, across a text and refusal item, a reasoning
 /// summary and text item, a function call, and both terminal events.
 fn every_rendered_event() -> Vec<SseEvent> {
     let reasoning = |kind: ReasoningDetailKind| {
@@ -576,6 +576,13 @@ fn every_rendered_event() -> Vec<SseEvent> {
         reasoning(ReasoningDetailKind::Summary),
         reasoning(ReasoningDetailKind::Text),
         text("ok", Vec::new()),
+        chunk(
+            ChunkDelta {
+                refusal: Some("no".into()),
+                ..Default::default()
+            },
+            Vec::new(),
+        ),
         call,
         closing,
     ]);
@@ -614,7 +621,7 @@ fn each_events_managed_members_are_what_the_render_writes_on_that_event() {
 
     // Act + Assert
     assert!(
-        written.len() >= 14,
+        written.len() >= 16,
         "the drive reaches every rendered event: {written:?}"
     );
     for (event_type, keys) in &written {
@@ -631,4 +638,111 @@ fn each_events_managed_members_are_what_the_render_writes_on_that_event() {
         let expected: BTreeSet<&str> = managed.iter().copied().collect();
         assert_eq!(own, expected, "{event_type}");
     }
+}
+
+// ---------------------------------------------------------------------------
+// What a stream keeps for items that reopen
+// ---------------------------------------------------------------------------
+
+/// `chunk` belonging to the first part of the message item keyed `key`,
+/// named by `id` when it has one.
+fn of_message(mut chunk: ChatChunk, id: Option<&str>, key: MessageItemKey) -> ChatChunk {
+    let mut envelope = ResponsesEnvelope::default();
+    envelope.message_item_id = id.map(str::to_owned);
+    envelope.message_part = Some((key, 0));
+    chunk.upstream_meta = Some(
+        UpstreamMeta::from_responses_envelope(envelope)
+            .with_wire_dialect(IngressDialect::Responses),
+    );
+    chunk
+}
+
+fn text_of(id: &str) -> ChatChunk {
+    let key = MessageItemKey::Id(id.to_owned());
+    of_message(text("a", Vec::new()), Some(id), key)
+}
+
+/// Refusal text that names no message item, as the egress marks it.
+fn unplaced_refusal() -> ChatChunk {
+    let delta = ChunkDelta {
+        refusal: Some("b".into()),
+        ..Default::default()
+    };
+    let key = MessageItemKey::Ordinal(u32::MAX);
+    of_message(chunk(delta, Vec::new()), None, key)
+}
+
+fn reasoning_of(id: &str) -> ChatChunk {
+    let detail = ReasoningDetail {
+        kind: ReasoningDetailKind::Summary,
+        id: Some(id.to_owned()),
+        format: Some("openai-responses-v1".into()),
+        index: Some(0),
+        payload: json!({"text": "c"}),
+    };
+    let delta = ChunkDelta {
+        reasoning_details: vec![detail],
+        ..Default::default()
+    };
+    chunk(delta, Vec::new())
+}
+
+/// The printed size of a stream's state after `rounds` of the two `chunks`,
+/// each reopening its item. The state prints every id it keeps.
+fn kept_after(rounds: usize, chunks: [&ChatChunk; 2]) -> usize {
+    let mut state = ResponsesStreamState::default();
+    for chunk in std::iter::repeat_n(chunks, rounds).flatten() {
+        let _ = render_chunk_declared(chunk.clone(), &mut state, &mut ResponseEdits::default())
+            .expect("render_chunk");
+    }
+    format!("{state:?}").len()
+}
+
+#[test]
+fn an_item_that_reopens_does_not_keep_its_id_again() {
+    const ID_BYTES: usize = 10_000;
+    let first = text_of(&"m".repeat(ID_BYTES));
+    let second = text_of(&"n".repeat(ID_BYTES));
+    let thought = reasoning_of(&"r".repeat(ID_BYTES));
+    let other_thought = reasoning_of(&"s".repeat(ID_BYTES));
+    let rows = [
+        ("two message items", [&first, &second]),
+        (
+            "a message item and refusal text of none",
+            [&first, &unplaced_refusal()],
+        ),
+        ("a reasoning item and a message item", [&thought, &first]),
+        ("two reasoning items", [&thought, &other_thought]),
+    ];
+    for (row, chunks) in rows {
+        // Act
+        let opened_once = kept_after(1, chunks);
+        let reopened = kept_after(20, chunks);
+
+        // Assert
+        assert!(opened_once > ID_BYTES, "{row}: the id is kept");
+        let grown = reopened - opened_once;
+        assert!(grown < ID_BYTES, "{row}: grew by {grown} bytes");
+    }
+}
+
+#[test]
+fn an_event_for_a_reopened_item_names_the_index_it_first_opened_at() {
+    // Arrange
+    let identity = json!({"type": "message", "id": "msg_1"});
+    let event = json!({"type": NOTE, "output_index": 3, "item_id": "msg_1"});
+
+    // Act
+    let (events, _) = render(vec![
+        carrier(vec![added(3, identity)]),
+        text_of("msg_1"),
+        text_of("msg_2"),
+        text_of("msg_1"),
+        carrier(vec![unknown(event)]),
+    ]);
+
+    // Assert
+    let notes = payloads(&events, NOTE);
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0]["output_index"], 0);
 }

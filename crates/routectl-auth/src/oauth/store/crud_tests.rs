@@ -123,26 +123,31 @@ async fn write_record_failure_does_not_corrupt_memory_cache() {
     let store = OAuthStore {
         inner: Arc::new(Inner {
             path: bad_path,
-            file: RwLock::new(CredentialsFile::empty()),
+            file: Arc::new(RwLock::new(TokenCache::new(CredentialsFile::empty()))),
             load_error: std::sync::RwLock::new(None),
+            last_read_error: std::sync::RwLock::default(),
             http,
             refresh_locks: std::sync::Mutex::new(BTreeMap::new()),
             reload_gen: std::sync::atomic::AtomicU64::new(0),
             refresh_cooldowns: std::sync::Mutex::new(BTreeMap::new()),
+            adopted_seats: std::sync::Mutex::default(),
+            unsaved: Default::default(),
+            under_way: crate::oauth::store::under_way::UnderWay::default(),
             refresh_flow: None,
             now_override: std::sync::atomic::AtomicU64::new(0),
+            lock_wait_override_ms: std::sync::atomic::AtomicU64::new(0),
+            requires_request_record: std::sync::atomic::AtomicBool::new(false),
             reload_read_gate: None,
         }),
     };
 
     // Pre-populate the in-memory cache so we can verify it is NOT
     // mutated by a failed save.
-    store
-        .inner
-        .file
-        .write()
-        .await
-        .upsert("anthropic", rec_at(unix_now() + 3600));
+    store.cache_login(
+        &mut *store.inner.file.write().await,
+        "anthropic",
+        rec_at(unix_now() + 3600),
+    );
     let pre_cache: Vec<String> = store
         .inner
         .file
@@ -355,9 +360,9 @@ async fn probe_local_present_when_access_token_unexpired() {
 
 #[tokio::test]
 async fn probe_local_present_when_near_expiry_but_not_yet_expired() {
-    // Inside the 300s refresh lead but NOT yet expired: probe_local
-    // uses raw `expires_at_unix > now`, so this is Present (no
-    // inventory flap on the refresh lead).
+    // Due for renewal but NOT yet expired: probe_local asks only whether
+    // the token has expired, so this is Present (no inventory flap when a
+    // token comes due).
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("creds.json");
     let store = OAuthStore::open(&path).await.unwrap();
@@ -434,7 +439,7 @@ async fn probe_local_never_triggers_refresh() {
     seed.write_record("anthropic", rec_at(unix_now() + 3600))
         .await
         .unwrap();
-    // Near-expiry seat (inside the 300s lead) -- get() would refresh
+    // Near-expiry seat (due for renewal) -- get() would refresh
     // this; probe_local must not.
     seed.write_record("anthropic#near", rec_named("tok-near", unix_now() + 10))
         .await

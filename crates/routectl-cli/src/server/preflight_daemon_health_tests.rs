@@ -52,6 +52,8 @@ fn earned_learn_event(
         phase: routectl_core::capability::FailurePhase::F1,
         source: routectl_core::capability::EvidenceSource::Live,
         value: None,
+        evidence_class: None,
+        settled_at: None,
     }
 }
 
@@ -380,7 +382,7 @@ fn unopenable_ledger_config() -> (Arc<Config>, tempfile::TempDir) {
 /// Wait until the daemon's writer has recorded a write error. The open runs on the
 /// writer's own thread, so its failure is not assumed visible the instant boot ends.
 async fn await_write_error(daemon: &Daemon) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + routectl_usage::test_support::WRITER_HANG_LIMIT;
     while daemon.usage().counters().write_errors() == 0 {
         assert!(
             std::time::Instant::now() < deadline,

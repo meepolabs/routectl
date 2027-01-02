@@ -27,7 +27,8 @@ from typing import Callable, Dict, Optional
 BINARY_ENV = "ROUTECTL_BIN"
 SNAPSHOT_NAME = "routectl.bin"
 SNAPSHOT_MODE = 0o500
-# A release build is about 20 MB; the cap bounds what each run dir holds.
+# A release build is about 34 MB on Linux x86_64; the cap bounds what each run
+# dir holds.
 MAX_BINARY_BYTES = 256 * 1024 * 1024
 _CHUNK = 1024 * 1024
 

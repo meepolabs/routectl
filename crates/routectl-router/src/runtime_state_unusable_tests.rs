@@ -242,6 +242,44 @@ fn a_refresh_settle_advances_the_generation_and_clears_only_an_expired_mark() {
 }
 
 #[test]
+fn a_valid_token_clears_only_an_expired_mark_of_the_current_generation() {
+    let unreadable = UnusableCause::Unreadable;
+    let rows = [
+        ("no mark", None, false, None),
+        ("expired", Some(EXPIRED), false, None),
+        ("revoked", Some(REVOKED), false, Some(REVOKED)),
+        ("unreadable", Some(unreadable), false, Some(unreadable)),
+        ("stale generation", Some(EXPIRED), true, Some(EXPIRED)),
+    ];
+    for (name, mark, reset_between, mark_after) in rows {
+        // Arrange
+        let mut account = AccountCredential::default();
+        let observed_under = account.generation();
+        if reset_between {
+            account.reset();
+        }
+        let t0 = Instant::now();
+        account.park_until(
+            UpstreamReason::CredentialInvalid,
+            t0 + CREDENTIAL_PARK_BACKSTOP,
+        );
+        if let Some(cause) = mark {
+            assert!(account.mark_unusable(cause, t0, None).applied(), "{name}");
+        }
+        let before = account.generation();
+
+        // Act
+        let cleared = account.clear_expired_in_generation(observed_under);
+
+        // Assert
+        assert_eq!(cleared, mark != mark_after, "{name}");
+        assert_eq!(account.unusable().map(|m| m.cause), mark_after, "{name}");
+        assert_eq!(account.generation(), before, "{name}");
+        assert_eq!(account.park(), live_park(t0), "{name}");
+    }
+}
+
+#[test]
 fn an_outcome_observed_before_a_refresh_settle_is_stale_after_it() {
     for cause in [REVOKED, EXPIRED, UnusableCause::NotLoggedIn] {
         // Arrange: a delayed outcome captured the generation, then a

@@ -12,6 +12,7 @@ from unittest import mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 WIRE_WATCH = os.path.dirname(HERE)
 SCHEMA1_SAMPLE = os.path.join(WIRE_WATCH, "testdata", "run-schema1.json")
+SCHEMA2_SAMPLE = os.path.join(WIRE_WATCH, "testdata", "run-schema2.json")
 sys.path.insert(0, WIRE_WATCH)
 
 import inputs_fixture  # noqa: E402
@@ -673,12 +674,8 @@ class AtomicWriteTests(unittest.TestCase):
         self.assertIs(ledger.load(self.path).entry(CELL).state, CellState.PENDING)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
-def schema2_full() -> RunLedger:
-    """Every schema 2 addition set: identity, budgets, the cell time limit,
+def full_ledger() -> RunLedger:
+    """Every addition since schema 1 set: identity, budgets, the cell time limit,
     requests, and a NOT_RUN(token-budget) cell."""
     second = spec("codex.openai-responses.base-url.fixture-codex.plain-turn-02")
     led = RunLedger.new(INPUTS, [spec(), second])
@@ -689,29 +686,29 @@ def schema2_full() -> RunLedger:
     return led.with_token_budgets({"openai-responses": 40, "openai-compat.ollama": 7})
 
 
-def read_sample() -> str:
-    with open(SCHEMA1_SAMPLE, encoding="utf-8") as handle:
+def read_sample(path: str = SCHEMA1_SAMPLE) -> str:
+    with open(path, encoding="utf-8") as handle:
         return handle.read()
 
 
-class Schema2Tests(unittest.TestCase):
-    def test_a_full_schema_2_ledger_survives_load_and_redump_byte_for_byte(self) -> None:
-        text = schema2_full().to_json()
+class WrittenSchemaTests(unittest.TestCase):
+    def test_a_full_ledger_survives_load_and_redump_byte_for_byte(self) -> None:
+        text = full_ledger().to_json()
 
         loaded = RunLedger.from_json(text)
 
         self.assertEqual(loaded.to_json(), text)
-        self.assertEqual(loaded.schema_version, 2)
+        self.assertEqual(loaded.schema_version, 3)
         self.assertEqual(loaded.identity, IDENTITY)
         self.assertEqual(dict(loaded.token_budgets), {"openai-responses": 40, "openai-compat.ollama": 7})
         self.assertEqual(loaded.entry(CELL).tokens.requests, 2)
         self.assertEqual(loaded.entries[1].reason, "token-budget")
         self.assertEqual(loaded.cell_timeout_s, 45)
 
-    def test_written_document_carries_the_schema_2_fields(self) -> None:
-        doc = json.loads(schema2_full().to_json())
+    def test_written_document_carries_the_top_level_fields(self) -> None:
+        doc = json.loads(full_ledger().to_json())
 
-        self.assertEqual(doc["schema"], "routectl-wire-watch-run/2")
+        self.assertEqual(doc["schema"], "routectl-wire-watch-run/3")
         self.assertEqual(doc["identity"], IDENTITY_DOC)
         self.assertEqual(doc["token_budgets"], {"openai-compat.ollama": 7, "openai-responses": 40})
         self.assertEqual(doc["cells"][0]["tokens"]["requests"], 2)
@@ -766,7 +763,7 @@ class Schema2Tests(unittest.TestCase):
 
 
 class CellTimeoutTests(unittest.TestCase):
-    """The top-level cell_timeout_s schema 2 records."""
+    """The top-level cell_timeout_s."""
 
     def test_a_whole_limit_is_written_as_an_integer_and_round_trips(self) -> None:
         led = one_cell().with_cell_timeout(600.0)
@@ -822,7 +819,7 @@ class CellTimeoutTests(unittest.TestCase):
 
 
 class InputsTests(unittest.TestCase):
-    """What schema 2 `inputs` records beside the digests."""
+    """What `inputs` records beside the table digests."""
 
     def test_the_written_inputs_hold_every_recorded_field(self) -> None:
         led = one_cell().with_image("routectl-capture:claude2.0.0_codex0.100.0")
@@ -872,6 +869,9 @@ class InputsTests(unittest.TestCase):
             ("compiled_clients", replace(INPUTS, compiled_clients=None)),
             ("models", replace(INPUTS, models=None)),
             ("model_sources", replace(INPUTS, model_sources=None)),
+            ("only", replace(INPUTS, only=None)),
+            ("case_files", replace(INPUTS, case_files=None)),
+            ("lane_configs", replace(INPUTS, lane_configs=None)),
         ]
         for field, inputs in rows:
             with self.subTest(field):
@@ -887,8 +887,9 @@ class Schema1Tests(unittest.TestCase):
         self.assertEqual(loaded.schema_version, 1)
         self.assertIsNone(loaded.identity)
         recorded = (loaded.inputs.harness, loaded.inputs.compiled_clients, loaded.inputs.models,
-                    loaded.inputs.model_sources, loaded.inputs.image)
-        self.assertEqual(recorded, (None,) * 5)
+                    loaded.inputs.model_sources, loaded.inputs.image, loaded.inputs.only,
+                    loaded.inputs.case_files, loaded.inputs.lane_configs)
+        self.assertEqual(recorded, (None,) * 8)
         self.assertEqual(dict(loaded.token_budgets), {})
         self.assertIsNone(loaded.cell_timeout_s)
         with_tokens = [e.tokens for e in loaded.entries if e.tokens is not None]
@@ -896,7 +897,7 @@ class Schema1Tests(unittest.TestCase):
         self.assertEqual(with_tokens[0].input_tokens, 17)
         self.assertTrue(all(t.requests is None for t in with_tokens))
 
-    def test_the_schema_1_tier_names_load_as_their_schema_2_tiers(self) -> None:
+    def test_the_schema_1_tier_names_load_as_their_current_tiers(self) -> None:
         raw_tiers = [c["tier"] for c in json.loads(read_sample())["cells"]]
         v1_names = {"sweep": ModelTier.EXTRA, "lane-default": ModelTier.PRIMARY}
         self.assertEqual(set(raw_tiers), set(v1_names), "the sample must hold a cell with each schema 1 tier name")
@@ -905,7 +906,7 @@ class Schema1Tests(unittest.TestCase):
 
         self.assertEqual([e.spec.tier for e in loaded.entries], [v1_names[t] for t in raw_tiers])
 
-    def test_a_schema_2_extra_cell_round_trips(self) -> None:
+    def test_an_extra_cell_round_trips(self) -> None:
         led = RunLedger.new(INPUTS, [replace(spec(), tier=ModelTier.EXTRA)])
 
         doc = json.loads(led.to_json())
@@ -928,6 +929,7 @@ class Schema1Tests(unittest.TestCase):
             ("cell_timeout_s present", "run.json", lambda doc: doc.update(cell_timeout_s=600)),
             ("inputs.harness present", "inputs", lambda doc: doc["inputs"].update(harness={})),
             ("inputs.image present", "inputs", lambda doc: doc["inputs"].update(image=None)),
+            ("inputs.only present", "inputs", lambda doc: doc["inputs"].update(only=[])),
             ("token-budget reason", "cells[2]", lambda doc: doc["cells"][2].update(reason="token-budget")),
             ("held reason", "cells[2]", lambda doc: doc["cells"][2].update(reason="held")),
         ]
@@ -939,3 +941,116 @@ class Schema1Tests(unittest.TestCase):
                 with self.assertRaises(LedgerError) as caught:
                     RunLedger.from_json(json.dumps(doc))
                 self.assertIn(field, str(caught.exception))
+
+
+class Schema2Tests(unittest.TestCase):
+    """testdata/run-schema2.json is what the last ledger that wrote schema 2
+    wrote for these cells, byte for byte."""
+
+    def test_it_loads_with_its_own_facts_and_the_later_ones_unknown(self) -> None:
+        loaded = RunLedger.from_json(read_sample(SCHEMA2_SAMPLE))
+
+        self.assertEqual(loaded.schema_version, 2)
+        self.assertEqual(loaded.identity.commit, IDENTITY.commit)
+        self.assertEqual(loaded.cell_timeout_s, 600)
+        self.assertEqual(dict(loaded.token_budgets), {"openai-responses": 40})
+        self.assertEqual(loaded.inputs.harness, inputs_fixture.HARNESS)
+        self.assertEqual(loaded.inputs.models, inputs_fixture.MODELS)
+        self.assertEqual(loaded.inputs.image, "routectl-capture:default")
+        self.assertEqual([(e.state.value, e.reason) for e in loaded.entries],
+                         [("EXITED", None), ("NOT_RUN", "token-budget"), ("NOT_RUN", "held")])
+        self.assertEqual(loaded.entries[0].tokens.requests, 2)
+        later = (loaded.inputs.only, loaded.inputs.case_files, loaded.inputs.lane_configs)
+        self.assertEqual(later, (None,) * 3)
+
+    def test_it_is_not_written_back(self) -> None:
+        with self.assertRaises(LedgerError) as caught:
+            RunLedger.from_json(read_sample(SCHEMA2_SAMPLE)).to_json()
+        self.assertIn("schema 2", str(caught.exception))
+
+    def test_it_differs_from_a_written_file_only_by_the_three_inputs(self) -> None:
+        earlier, now = json.loads(read_sample(SCHEMA2_SAMPLE)), json.loads(full_ledger().to_json())
+
+        self.assertEqual(set(now), set(earlier))
+        self.assertEqual(set(now["inputs"]) - set(earlier["inputs"]), {"only", "case_files", "lane_configs"})
+        self.assertEqual(set(earlier["inputs"]) - set(now["inputs"]), set())
+        self.assertEqual(set(now["cells"][0]), set(earlier["cells"][0]))
+
+    def test_the_later_inputs_are_refused_in_schema_2_and_required_in_schema_3(self) -> None:
+        now = json.loads(full_ledger().to_json())
+        for key in ("only", "case_files", "lane_configs"):
+            with self.subTest(key):
+                earlier, without = json.loads(read_sample(SCHEMA2_SAMPLE)), json.loads(json.dumps(now))
+                earlier["inputs"][key] = now["inputs"][key]
+                del without["inputs"][key]
+
+                for doc, said in ((earlier, f"unexpected ['{key}']"), (without, f"missing ['{key}']")):
+                    with self.assertRaises(LedgerError) as caught:
+                        RunLedger.from_json(json.dumps(doc))
+                    self.assertIn(said, str(caught.exception))
+
+
+class UsedFilesTests(unittest.TestCase):
+    """inputs.only, inputs.case_files and inputs.lane_configs."""
+
+    def test_a_full_run_writes_an_empty_list_and_an_only_run_its_globs(self) -> None:
+        globs = ("codex.*.plain-turn-01", "[!p]*.anthropic-api.front-proxy.?ront-proxy.*")
+
+        full, some = one_cell(), one_cell().with_only(globs)
+
+        self.assertEqual(json.loads(full.to_json())["inputs"]["only"], [])
+        self.assertEqual(json.loads(some.to_json())["inputs"]["only"], list(globs))
+        self.assertEqual(RunLedger.from_json(some.to_json()), some)
+        self.assertEqual(replace(some, inputs=replace(some.inputs, only=())), full)
+
+    def test_the_digests_are_written_by_file_name_and_round_trip(self) -> None:
+        files = {"thinking-01.json": "1" * 64, "effort-01.json": "2" * 64}
+        configs = {"anthropic-api.front-proxy.toml": "3" * 64, "openai-responses.toml": "4" * 64}
+        led = RunLedger.new(replace(INPUTS, case_files=files, lane_configs=configs), [spec()])
+
+        inputs = json.loads(led.to_json())["inputs"]
+
+        self.assertEqual((inputs["case_files"], inputs["lane_configs"]), (files, configs))
+        self.assertEqual(RunLedger.from_json(led.to_json()), led)
+
+    def test_with_only_refuses_what_from_json_refuses(self) -> None:
+        for name, globs in (("empty glob", [""]), ("a newline", ["a*\n"]), ("a number", [7])):
+            with self.subTest(name):
+                with self.assertRaises(LedgerError) as caught:
+                    one_cell().with_only(globs)  # type: ignore[arg-type]
+                self.assertIn("only", str(caught.exception))
+                doc = json.loads(one_cell().to_json())
+                doc["inputs"]["only"] = globs
+                with self.assertRaises(LedgerError) as caught:
+                    RunLedger.from_json(json.dumps(doc))
+                self.assertIn("inputs.only", str(caught.exception))
+
+    def test_from_json_refuses_a_malformed_value(self) -> None:
+        rows = [
+            ("only null", "only", None),
+            ("only a string", "only", "codex.*"),
+            ("case_files null", "case_files", None),
+            ("case_files empty", "case_files", {}),
+            ("case_files a list", "case_files", ["plain-turn-01.json"]),
+            ("a case path", "case_files", {"cases/plain-turn-01.json": "d" * 64}),
+            ("a case without its suffix", "case_files", {"plain-turn-01": "d" * 64}),
+            ("a short digest", "case_files", {"plain-turn-01.json": "d" * 63}),
+            ("content for a digest", "case_files", {"plain-turn-01.json": {"turns": []}}),
+            ("lane_configs null", "lane_configs", None),
+            ("lane_configs empty", "lane_configs", {}),
+            ("a config with a case suffix", "lane_configs", {"openai-responses.json": "e" * 64}),
+            ("an uppercase digest", "lane_configs", {"openai-responses.toml": "E" * 64}),
+        ]
+        RunLedger.from_json(one_cell().to_json())
+        for name, key, value in rows:
+            with self.subTest(name):
+                doc = json.loads(one_cell().to_json())
+                doc["inputs"][key] = value
+
+                with self.assertRaises(LedgerError) as caught:
+                    RunLedger.from_json(json.dumps(doc))
+                self.assertIn(f"inputs.{key}", str(caught.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -36,67 +36,12 @@ pub struct Finding {
     pub remediation: Option<String>,
 }
 
-/// Steady-state would-trim opportunity panel. Router-local mirror of the
-/// usage crate's `WouldTrimSummary` (router does not depend on usage): the
-/// CLI copies the fields across when it assembles the report.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub struct WouldTrimPanel {
-    /// Requests eligible for trimming.
-    pub candidate_requests: i64,
-    /// Tokens that would be trimmed.
-    pub would_trim_tokens: i64,
-    /// Candidates whose break-even verdict was met.
-    pub verdict_met: i64,
-    /// Candidates whose break-even verdict was unmet.
-    pub verdict_unmet: i64,
-    /// Candidates with a cold cache.
-    pub verdict_cold: i64,
-    /// Candidates that could not be priced.
-    pub verdict_unpriced: i64,
-}
-
-/// The `cache markers` summary as numbers: the lane counts behind the cache
-/// section's Pass sentence, built from the same fold so the two cannot
-/// disagree. `Evaluated` holds the window, the lane count and one count per
-/// lane verdict (`ignoring` / `clear` / `insufficient`, which always sum to
-/// `lanes_evaluated`), and `truncated` when the window held more lanes than
-/// were evaluated. `Unavailable` carries the path-free class token the
-/// sentence reads as `unavailable: <class>`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
-pub enum CacheMarkersPanel {
-    /// The ledger answered and the lanes were judged.
-    Evaluated {
-        /// Length of the evaluated window, in hours.
-        window_hours: u64,
-        /// Lanes evaluated in the window.
-        lanes_evaluated: i64,
-        /// Lanes whose cache markers drew no cache activity.
-        ignoring: i64,
-        /// Lanes with cache activity.
-        clear: i64,
-        /// Lanes with too few turns to judge.
-        insufficient: i64,
-        /// The window held more lanes than were evaluated.
-        truncated: bool,
-    },
-    /// The ledger could not answer.
-    Unavailable {
-        /// Path-free class token (e.g. `no_data`).
-        code: &'static str,
-    },
-}
-
 /// Optional structured panels attached to a doctor report. Extensible: new
 /// panels land here additively as `Option` fields.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct DoctorPanels {
-    /// The steady-state would-trim panel, when computed.
-    pub would_trim: Option<WouldTrimPanel>,
     /// The learned-capability truth matrix panel, when computed.
     pub capability_matrix: Option<CapabilityMatrixPanel>,
-    /// The cache-marker lane counts, when the cache section was gathered.
-    pub cache_markers: Option<CacheMarkersPanel>,
 }
 
 /// Availability of the learned-capability matrix's learned source, whichever
@@ -139,15 +84,23 @@ pub enum MatrixAvailability {
 /// `None` for `unknown` or `mixed`. The shown layer is the strongest one holding a signal, so a
 /// learned signal that does not act (an advisory or uncorroborated negative,
 /// or any learned signal with the kill switch off) still shows `learned`.
+/// `evidence` grades a shown learned signal (`pending` / `advisory` /
+/// `authoritative` / `verified`) and is `None` when the shown signal is not
+/// learned or the nicknames show different signals (`verdict` `mixed`); a
+/// disagreement on `action` alone keeps the evidence they agree on. It
+/// describes the evidence, never the routing, which `action` carries.
 /// `overrode_layer` is the next tier below the deciding one that had an
 /// opinion, `None` when no lower tier had one or the nicknames disagree.
 /// A `seed` cell is the shipped beta seed: `broken` while it withholds the
 /// flag, `cleared` once a seed-clear marker lifts it.
-/// `action` is what dispatch does with the cell (`drop` / `route_away` /
-/// `strip` / `withhold` / `reprobe` / `allow` / `none`), or `mixed` when the
-/// nicknames on the lane resolve it to different actions.
-/// `nickname_actions` carries each nickname's own verdict, layer and action
-/// whenever the verdict or the action is `mixed`, and is empty otherwise.
+/// `action` is what dispatch normally does with the cell (`drop` / `route_away` /
+/// `adjust` / `strip` / `withhold` / `reprobe` / `allow` / `none`), or `mixed`
+/// when the nicknames on the lane resolve it to different actions. `adjust` is a
+/// refused request field that is removed or changed while the target keeps its
+/// place.
+/// `nickname_actions` carries each nickname's own verdict, layer, evidence
+/// and action whenever the verdict or the action is `mixed`, and is empty
+/// otherwise.
 ///
 /// The timestamps are epoch milliseconds and describe the resident learned
 /// entry, so they are present only when one exists -- including when an
@@ -167,6 +120,9 @@ pub struct MatrixCell {
     pub source: Option<&'static str>,
     /// The shown layer; `None` only for an `unknown` cell.
     pub layer: Option<&'static str>,
+    /// The shown learned signal's evidence strength; `None` unless the shown
+    /// layer is `learned` and every nickname shows the same signal.
+    pub evidence: Option<&'static str>,
     /// The next tier below the deciding one that had an opinion.
     pub overrode_layer: Option<&'static str>,
     /// The routing action the dispatch filter takes for this cell.
@@ -185,6 +141,14 @@ pub struct MatrixCell {
     /// form (`shape:<v>` / `ceiling:<n>`); `None` when no learned entry backs
     /// the cell or its verdict writes none (a drop, a catalog key).
     pub value: Option<String>,
+    /// The output ceiling `value` names, in tokens; `None` when `value` is
+    /// not a ceiling.
+    pub ceiling: Option<u32>,
+    /// Whether `ceiling` passes the floor every learned ceiling must reach,
+    /// independent of `action`. A value below it cannot exempt a request
+    /// from a learned demotion that otherwise applies. `None` exactly when
+    /// `ceiling` is.
+    pub ceiling_usable: Option<bool>,
     /// Each nickname's own resolution, sorted by nickname, when `verdict` or
     /// `action` is `mixed`; empty when every nickname on the lane agrees.
     pub nickname_actions: Vec<MatrixNicknameAction>,
@@ -199,6 +163,10 @@ pub struct MatrixNicknameAction {
     pub verdict: &'static str,
     /// The layer this nickname's verdict shows; `None` for `unknown`.
     pub layer: Option<&'static str>,
+    /// This nickname's shown learned signal's evidence strength, in
+    /// [`MatrixCell::evidence`]'s vocabulary; `None` unless `layer` is
+    /// `learned`.
+    pub evidence: Option<&'static str>,
     /// The next tier below this nickname's deciding one that had an opinion.
     pub overrode_layer: Option<&'static str>,
     /// The action the dispatch filter takes for this nickname's target.
@@ -402,16 +370,7 @@ mod tests {
                 remediation: Some("run routectl init".into()),
             }],
             panels: DoctorPanels {
-                would_trim: Some(WouldTrimPanel {
-                    candidate_requests: 3,
-                    would_trim_tokens: 60_000,
-                    verdict_met: 1,
-                    verdict_unmet: 1,
-                    verdict_cold: 1,
-                    verdict_unpriced: 0,
-                }),
                 capability_matrix: None,
-                cache_markers: None,
             },
         };
 
@@ -430,54 +389,9 @@ mod tests {
             serde_json::json!("run routectl init")
         );
         assert_eq!(
-            obj["panels"]["would_trim"]["would_trim_tokens"],
-            serde_json::json!(60_000)
+            obj["panels"],
+            serde_json::json!({ "capability_matrix": null })
         );
-    }
-
-    #[test]
-    fn cache_markers_panel_serializes_each_state_with_its_tag() {
-        let evaluated = CacheMarkersPanel::Evaluated {
-            window_hours: 6,
-            lanes_evaluated: 6,
-            ignoring: 3,
-            clear: 2,
-            insufficient: 1,
-            truncated: true,
-        };
-        let unavailable = CacheMarkersPanel::Unavailable { code: "no_data" };
-        let panels = |cache_markers| {
-            serde_json::to_value(DoctorPanels {
-                cache_markers,
-                ..DoctorPanels::default()
-            })
-            .expect("serialize")
-        };
-
-        assert_eq!(
-            panels(Some(evaluated))["cache_markers"],
-            serde_json::json!({
-                "state": "evaluated",
-                "window_hours": 6,
-                "lanes_evaluated": 6,
-                "ignoring": 3,
-                "clear": 2,
-                "insufficient": 1,
-                "truncated": true,
-            })
-        );
-        assert_eq!(
-            panels(Some(unavailable))["cache_markers"],
-            serde_json::json!({ "state": "unavailable", "code": "no_data" })
-        );
-        let absent = panels(None);
-        assert!(
-            absent
-                .as_object()
-                .is_some_and(|o| o.contains_key("cache_markers")),
-            "{absent}"
-        );
-        assert_eq!(absent["cache_markers"], serde_json::Value::Null);
     }
 
     fn matrix_panel(

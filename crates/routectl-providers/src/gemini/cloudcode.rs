@@ -18,7 +18,6 @@
 //! `loadCodeAssist`, `onboardUser` -- go to the ONE configured base: there
 //! is no separate onboarding host, so a pinned base moves the whole lane.
 
-use std::borrow::Cow;
 use std::time::Duration;
 
 use reqwest::{Client, RequestBuilder};
@@ -228,14 +227,7 @@ pub fn default_tier(load_resp: &Value) -> String {
 /// through the text redactor, which never parses an over-cap body.
 fn clean_error_body(read: &UpstreamErrorRead) -> String {
     let redacted = match read.parsed().map(ParsedErrorBody::value) {
-        Some(parsed) => {
-            let redacted = routectl_core::redact_prompts_in(parsed);
-            if &redacted == parsed {
-                Cow::Borrowed(read.text())
-            } else {
-                Cow::Owned(redacted.to_string())
-            }
-        }
+        Some(parsed) => routectl_core::redact_parsed_error_body(read.text(), parsed),
         None => routectl_core::redact_error_body_text(read.text()),
     };
     routectl_core::upstream_excerpt_for_log(&sanitize_upstream_body(&redacted))
@@ -410,7 +402,7 @@ fn map_onboarding_error(
         crate::upstream_error::lift_nested_status_tokens(p.value())
     });
     let carried = if hit_cap {
-        CarriedBody::Replacement(crate::http_client::body_cap_exceeded_message())
+        CarriedBody::Own(crate::http_client::body_cap_exceeded_message())
     } else {
         let cleaned = clean_error_body(&read);
         if cleaned == read.text() {
@@ -439,7 +431,7 @@ pub async fn load_code_assist(
         .json(&body)
         .send()
         .await
-        .map_err(|e| Error::upstream(provider_id, 0, e.to_string()))?;
+        .map_err(|e| crate::http_client::send_error(provider_id, Some(base), &e))?;
 
     let status = resp.status().as_u16();
     if (300..400).contains(&status) {
@@ -467,7 +459,7 @@ pub async fn load_code_assist(
             );
             (Vec::new(), false)
         }
-        Err(e) => return Err(Error::upstream(provider_id, 0, e.to_string())),
+        Err(e) => return Err(Error::upstream_own(provider_id, 0, e.to_string())),
     };
     let body_text = String::from_utf8_lossy(&bytes);
     if status >= 400 {
@@ -484,7 +476,7 @@ pub async fn load_code_assist(
     }
     if hit_cap {
         crate::http_client::warn_body_cap(provider_id, status, content_length, "success_body");
-        return Err(Error::upstream(
+        return Err(Error::upstream_own(
             provider_id,
             502,
             crate::http_client::body_cap_exceeded_message(),
@@ -500,7 +492,9 @@ pub async fn load_code_assist(
 /// POST `onboardUser` (polled up to `ONBOARD_MAX_ATTEMPTS`) and return the
 /// resolved project id. On a 200 with `done == true`, reads the id from the
 /// nested `response` object; otherwise sleeps `poll_interval` and retries.
-/// A non-200 is a hard error; exhausting the attempts is a hard error.
+/// A non-200 is a hard error; a 2xx other than 200 is
+/// `Error::NormalizeResponse`, so its status never reaches the client.
+/// Exhausting the attempts is a hard error.
 pub async fn onboard_user(
     client: &Client,
     token: &str,
@@ -527,11 +521,17 @@ pub async fn onboard_user(
             .json(&body)
             .send()
             .await
-            .map_err(|e| Error::upstream(provider_id, 0, e.to_string()))?;
+            .map_err(|e| crate::http_client::send_error(provider_id, Some(base), &e))?;
 
         let status = resp.status().as_u16();
         if (300..400).contains(&status) {
             return Err(crate::http_client::redirect_not_followed_error(provider_id));
+        }
+        if (201..300).contains(&status) {
+            return Err(Error::normalize_response(
+                provider_id,
+                format!("onboardUser answered HTTP {status}, expected 200"),
+            ));
         }
         let headers = resp.headers().clone();
         let content_length = resp.content_length();
@@ -555,7 +555,7 @@ pub async fn onboard_user(
                 );
                 (Vec::new(), false)
             }
-            Err(e) => return Err(Error::upstream(provider_id, 0, e.to_string())),
+            Err(e) => return Err(Error::upstream_own(provider_id, 0, e.to_string())),
         };
         let body_text = String::from_utf8_lossy(&bytes);
         if status != 200 {
@@ -577,7 +577,7 @@ pub async fn onboard_user(
         }
         if hit_cap {
             crate::http_client::warn_body_cap(provider_id, status, content_length, "success_body");
-            return Err(Error::upstream(
+            return Err(Error::upstream_own(
                 provider_id,
                 502,
                 crate::http_client::body_cap_exceeded_message(),
@@ -753,6 +753,17 @@ mod tests {
         assert!(!cleaned.contains('\r'), "CR must be stripped");
         assert!(!cleaned.contains('\n'), "LF must be stripped");
         assert!(!cleaned.contains('\u{1b}'), "ESC must be stripped");
+    }
+
+    #[test]
+    fn clean_error_body_is_written_anew_with_a_credential_named_key() {
+        let body = r#"{"access_token":["TOKEN-SENTINEL"],"access_token":"<redacted len=7>"}"#;
+        let headers = reqwest::header::HeaderMap::new();
+        let read = UpstreamErrorRead::from_parts(500, &headers, body, false);
+
+        let cleaned = clean_error_body(&read);
+
+        assert_eq!(cleaned, r#"{"access_token":"[redacted]"}"#);
     }
 
     /// Run `f` and count the capped error-body parses it ran, with logging
@@ -1268,6 +1279,33 @@ mod tests {
                 .any(|e| e.message == "failed to read upstream error body"),
             "the error-body read failure must emit the shared WARN"
         );
+    }
+
+    #[tokio::test]
+    async fn onboard_user_never_reports_a_success_status_as_the_error_status() {
+        for status in [201, 202, 204, 299] {
+            let server = wiremock::MockServer::start().await;
+            wiremock::Mock::given(wiremock::matchers::method("POST"))
+                .respond_with(wiremock::ResponseTemplate::new(status))
+                .expect(1)
+                .mount(&server)
+                .await;
+
+            let result = onboard_user(
+                &Client::new(),
+                "tok",
+                &server.uri(),
+                "free-tier",
+                Duration::from_millis(0),
+                "gemini-cc",
+            )
+            .await;
+
+            match result.expect_err("only a 200 completes onboarding") {
+                Error::NormalizeResponse(provider, _) => assert_eq!(provider, "gemini-cc"),
+                other => panic!("HTTP {status}: expected Error::NormalizeResponse, got {other:?}"),
+            }
+        }
     }
 
     #[tokio::test]

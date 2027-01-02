@@ -1,10 +1,18 @@
 //! Shared effort helpers for the egresses.
 //!
-//! `wire_effort` is the one place the reasoning-OFF decision lives for the
-//! egresses that translate the canonical effort: `effort: "none"` omits the
-//! effort field rather than substituting a positive level, and every other
-//! token rides as sent. The budget tables map effort levels to and from
-//! Anthropic-style thinking budgets.
+//! Two rules say what a request that turns reasoning off sends. An OpenAI-format
+//! body (Chat on the default dialect, Responses) states it as an effort of
+//! "none" (`openai_effort`). Every other egress that translates the canonical
+//! effort leaves the effort field out (`wire_effort`), beside its own way to
+//! turn reasoning off where it has one. Any other token rides as sent. The
+//! budget tables map effort levels to and from Anthropic-style thinking
+//! budgets. `egress_effort` answers which effort an egress's body carries,
+//! before the body exists.
+
+use std::borrow::Cow;
+
+use routectl_core::ChatRequest;
+use routectl_core::wire_check::EgressKind;
 
 /// The six canonical effort tokens, in rank order from lowest to
 /// highest. This is the single source of truth for the valid effort
@@ -12,12 +20,12 @@
 /// instead of maintaining a separate copy.
 pub const VALID_EFFORT_TOKENS: [&str; 6] = ["minimal", "low", "medium", "high", "xhigh", "max"];
 
-/// The effort a translating egress emits for the caller's `requested`.
+/// The effort a translating egress whose format has no effort of "none" emits
+/// for the caller's `requested`.
 ///
 /// Returns `None` when the caller's intent is reasoning-OFF (`requested ==
-/// "none"`): every egress that TRANSLATES the canonical effort interprets
-/// `None` as "omit the effort field" (or emit its own disable form), so a
-/// client that explicitly declined thinking is never billed for it. Any other
+/// "none"`): the egress omits the effort field or emits its own disable form.
+/// The OpenAI formats state "none" instead, see `openai_effort`. Any other
 /// token, including one outside [`VALID_EFFORT_TOKENS`], is returned as sent:
 /// the upstream judges it, and a refused level is repaired per lane. An
 /// effort the client sent on the anthropic-api `output_config` carrier is not
@@ -25,14 +33,33 @@ pub const VALID_EFFORT_TOKENS: [&str; 6] = ["minimal", "low", "medium", "high", 
 #[cfg(any(
     feature = "openai-compat",
     feature = "anthropic-api",
-    feature = "bedrock",
-    feature = "openai-responses"
+    feature = "bedrock"
 ))]
 pub(crate) fn wire_effort(requested: &str) -> Option<&str> {
     if routectl_core::ReasoningConfig::is_off_effort(requested) {
         return None;
     }
     Some(requested)
+}
+
+/// The effort an OpenAI-format body states for `reasoning`: "none" when the
+/// client turned reasoning off (by an effort of "none", by `enabled: false`
+/// whatever else is set, or by a budget of zero with no effort), else the
+/// client's effort as sent. A reasoning model that is sent no effort thinks at
+/// its default level, so leaving "none" out would turn reasoning back on.
+///
+/// `None` when the client named neither: a budget above zero is each egress's
+/// own to translate.
+#[cfg(any(feature = "openai-compat", feature = "openai-responses"))]
+pub(crate) fn openai_effort(reasoning: &routectl_core::ReasoningConfig) -> Option<&str> {
+    const OFF: &str = routectl_core::ReasoningConfig::OFF_EFFORT;
+    if reasoning.is_off() {
+        return Some(OFF);
+    }
+    reasoning
+        .effort
+        .as_deref()
+        .or_else(|| (reasoning.max_tokens == Some(0)).then_some(OFF))
 }
 
 /// The `output_config.effort` level routectl composes for Anthropic from a
@@ -47,6 +74,52 @@ pub fn anthropic_effort_level(level: &str) -> &str {
     match level {
         "minimal" => "low",
         other => other,
+    }
+}
+
+/// The effort level the body `egress` builds for `req` on the wire model
+/// `upstream` carries, for a caller that must know before the body exists.
+/// Each arm asks the code that writes the field there, so an extras value the
+/// egress leaves out is not read.
+///
+/// On Gemini and an egress this build does not include, the canonical effort as
+/// it is: what those bodies do with it depends on the provider's own settings,
+/// and no learned effort refusal applies there.
+#[must_use]
+#[cfg_attr(not(feature = "bedrock"), allow(unused_variables))]
+pub fn egress_effort<'r>(
+    egress: EgressKind,
+    upstream: &str,
+    req: &'r ChatRequest,
+) -> Option<Cow<'r, str>> {
+    match egress {
+        #[cfg(feature = "anthropic-api")]
+        EgressKind::AnthropicApi => {
+            let req = &*crate::without_allowed_list(egress, upstream, req);
+            // A converted search choice forces a call, which strips thinking.
+            let converted = crate::hosted_search::convert_for_claude(req);
+            let req = converted.as_ref().map_or(req, |(converted, _)| converted);
+            crate::anthropic_api::emitted_effort(req).map(Cow::Owned)
+        }
+        #[cfg(feature = "anthropic-api")]
+        EgressKind::AnthropicApiMantle | EgressKind::BedrockInvoke => {
+            let req = &*crate::without_allowed_list(egress, upstream, req);
+            crate::anthropic_api::emitted_effort(req).map(Cow::Owned)
+        }
+        #[cfg(feature = "bedrock")]
+        EgressKind::BedrockConverse => {
+            let req = &*crate::without_allowed_list(egress, upstream, req);
+            crate::bedrock::converse::extras::emitted_effort(upstream, req).map(Cow::Owned)
+        }
+        #[cfg(feature = "openai-responses")]
+        EgressKind::OpenaiResponses | EgressKind::OpenaiResponsesMantle => {
+            crate::openai_responses::extras::emitted_effort(req).map(Cow::Borrowed)
+        }
+        #[cfg(feature = "openai-compat")]
+        EgressKind::OpenaiCompat | EgressKind::OpenaiCompatMantle => {
+            crate::openai_compat::emitted_effort(req)
+        }
+        _ => req.reasoning.as_ref()?.effort.as_deref().map(Cow::Borrowed),
     }
 }
 
@@ -128,8 +201,7 @@ mod tests {
     #[cfg(any(
         feature = "openai-compat",
         feature = "anthropic-api",
-        feature = "bedrock",
-        feature = "openai-responses"
+        feature = "bedrock"
     ))]
     use super::wire_effort;
     #[cfg(feature = "anthropic-api")]
@@ -139,8 +211,7 @@ mod tests {
     #[cfg(any(
         feature = "openai-compat",
         feature = "anthropic-api",
-        feature = "bedrock",
-        feature = "openai-responses"
+        feature = "bedrock"
     ))]
     #[test]
     fn positive_effort_returns_verbatim() {
@@ -148,13 +219,12 @@ mod tests {
         assert_eq!(wire_effort("xhigh"), Some("xhigh"));
     }
 
-    // "none" is reasoning-OFF: the helper returns None so every egress omits
-    // the effort field. It must NEVER resolve to a positive level.
+    // "none" is reasoning-OFF: the helper returns None so an egress whose format
+    // has no such effort omits the field. It must NEVER resolve to a positive level.
     #[cfg(any(
         feature = "openai-compat",
         feature = "anthropic-api",
-        feature = "bedrock",
-        feature = "openai-responses"
+        feature = "bedrock"
     ))]
     #[test]
     fn none_maps_to_omit() {
@@ -165,8 +235,7 @@ mod tests {
     #[cfg(any(
         feature = "openai-compat",
         feature = "anthropic-api",
-        feature = "bedrock",
-        feature = "openai-responses"
+        feature = "bedrock"
     ))]
     #[test]
     fn unknown_effort_passes_through_verbatim() {

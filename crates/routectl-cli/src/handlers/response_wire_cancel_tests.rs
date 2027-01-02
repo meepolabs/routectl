@@ -8,12 +8,14 @@ use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::http::{HeaderMap, HeaderValue, header};
-use routectl_usage::{CHANNEL_CAPACITY, UsageWriter};
+use routectl_usage::CHANNEL_CAPACITY;
+use routectl_usage::test_support::start_writer;
 
 use super::tests::{CHECK_EVERY, Dialect, router};
 use crate::handlers::ingress_handle::ingress_handle;
 use crate::ingress::anthropic::AnthropicIngress;
 use crate::server::AppState;
+use crate::server::test_support::drain_usage_writer_strict;
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -100,7 +102,7 @@ async fn rows_after_aborting_mid_dispatch(stream: bool) -> Vec<CancelRow> {
     ));
     let dir = tempfile::tempdir().expect("usage tempdir");
     let db_path = dir.path().join("usage.db");
-    let (usage, writer) = UsageWriter::start(db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(db_path.clone(), CHANNEL_CAPACITY, 0);
     let state = AppState::for_test_with_usage(Arc::clone(&swap), usage.clone());
     let body =
         Bytes::from(serde_json::to_vec(&Dialect::Anthropic.request_body(stream)).expect("json"));
@@ -126,9 +128,7 @@ async fn rows_after_aborting_mid_dispatch(stream: bool) -> Vec<CancelRow> {
     );
     drop(usage);
     drop(swap);
-    tokio::task::spawn_blocking(move || writer.shutdown())
-        .await
-        .expect("usage writer shutdown");
+    drain_usage_writer_strict(writer).await;
     read_rows(&db_path)
 }
 

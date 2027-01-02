@@ -2,10 +2,9 @@
   "name": "routectl-capture-pi",
   "private": true,
   "dependencies": {
-    "@earendil-works/pi-coding-agent": "1.9.1"
+    "@earendil-works/pi-coding-agent": "1.12.0"
   },
   "overrides": {
-    "minimatch": "11.0.10",
-    "semver": "7.8.6"
+    "minimatch": "11.0.25"
   }
 }

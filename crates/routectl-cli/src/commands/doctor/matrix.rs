@@ -32,15 +32,15 @@ use std::collections::BTreeSet;
 
 use routectl_core::capability::WELL_KNOWN_CAPABILITY_KEYS;
 use routectl_router::{
-    ACTION_MIXED, BetaSeedScope, CapabilityMatrixPanel, Layer, LearnedRegistryEntry,
-    MatrixAvailability, MatrixCell, MatrixLane, MatrixNicknameAction, MatrixSource,
-    OverrideRegistry, VERDICT_MIXED, beta_override_key,
+    ACTION_MIXED, BetaSeedScope, CapabilityMatrixPanel, Layer, LearnedRefusalAnswers,
+    LearnedRegistryEntry, MatrixAvailability, MatrixCell, MatrixLane, MatrixNicknameAction,
+    MatrixSource, OverrideRegistry, VERDICT_MIXED, beta_override_key,
 };
 
 use super::{CapabilityMatrixSource, DoctorContext, MatrixOrigin};
 use crate::lane_cell::{
-    CellSources, LaneCell, LaneMeta, LearnedSnapshot, NicknameCell, encoded_value, entry_stamps,
-    lane_metas, resolve_cell,
+    CellSources, LaneCell, LaneMeta, LearnedCeiling, LearnedSnapshot, NicknameCell, encoded_value,
+    entry_stamps, lane_metas, resolve_cell,
 };
 
 /// Milliseconds per day, for converting a cell's last-seen age to whole days
@@ -58,9 +58,11 @@ const LAYER_LEARNED: &str = "learned";
 /// cells, and the replay tally; the parsed config supplies lanes and
 /// overrides. Every cell resolves through the shared lane-cell helper.
 pub(super) fn build_capability_matrix_panel(ctx: &DoctorContext) -> CapabilityMatrixPanel {
+    let no_answers = LearnedRefusalAnswers::default();
     let (availability, learned, replay) = match &ctx.capability_matrix {
         CapabilityMatrixSource::Available {
             entries,
+            refusal_answers,
             now,
             now_ms,
             replay,
@@ -70,6 +72,7 @@ pub(super) fn build_capability_matrix_panel(ctx: &DoctorContext) -> CapabilityMa
             LearnedSnapshot {
                 entries: entries.as_slice(),
                 now: Some((*now, *now_ms)),
+                refusal_answers,
                 seed_clears: seed_clears.as_slice(),
             },
             *replay,
@@ -82,6 +85,7 @@ pub(super) fn build_capability_matrix_panel(ctx: &DoctorContext) -> CapabilityMa
             LearnedSnapshot {
                 entries: &[],
                 now: None,
+                refusal_answers: &no_answers,
                 seed_clears: seed_clears.as_slice(),
             },
             *replay,
@@ -91,6 +95,7 @@ pub(super) fn build_capability_matrix_panel(ctx: &DoctorContext) -> CapabilityMa
             LearnedSnapshot {
                 entries: &[],
                 now: None,
+                refusal_answers: &no_answers,
                 seed_clears: &[],
             },
             None,
@@ -222,12 +227,14 @@ fn build_cell(meta: &LaneMeta, capability: &str, sources: &CellSources) -> Matri
         .entry
         .zip(sources.learned.now)
         .map(|(entry, anchor)| entry_stamps(entry, anchor));
+    let ceiling = LearnedCeiling::of(cell.entry);
 
     MatrixCell {
         verdict: shown.map_or(VERDICT_MIXED, |s| s.verdict),
         supported: shown.and_then(|s| s.supported),
         source: shown.and_then(|s| s.source),
         layer,
+        evidence: shown.and_then(|s| s.evidence),
         overrode_layer: cell.overrode_layer(),
         action: action.unwrap_or(ACTION_MIXED),
         age_ms,
@@ -236,6 +243,8 @@ fn build_cell(meta: &LaneMeta, capability: &str, sources: &CellSources) -> Matri
         last_seen_ms: stamps.map(|s| s.last_seen),
         expires_at_ms: stamps.and_then(|s| s.expires_at),
         value: cell.entry.and_then(encoded_value),
+        ceiling: ceiling.map(|c| c.tokens),
+        ceiling_usable: ceiling.map(|c| c.usable),
         nickname_actions,
     }
 }
@@ -249,6 +258,7 @@ fn nickname_action(resolved: &NicknameCell) -> Option<MatrixNicknameAction> {
             nickname: nickname.clone(),
             verdict: resolution.display_verdict(),
             layer: resolution.display_layer().map(Layer::as_str),
+            evidence: resolution.display_evidence(),
             overrode_layer: resolution.overridden().map(Layer::as_str),
             action: resolution.as_str(),
         })

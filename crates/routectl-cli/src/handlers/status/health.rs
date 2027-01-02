@@ -29,8 +29,8 @@ use super::router_view::StatusRouterView;
 use super::vocabulary::codes;
 use super::wire_check_rows::{WireCheckRows, project as project_wire_check};
 use super::{Panel, StatusState, guard_panel, now_utc_rfc3339};
-use crate::commands::doctor::SeatFix;
-use crate::lane_cell::{ResolvedEntry, lapse_deadline_ms};
+use crate::commands::doctor::attention::Remedy;
+use crate::lane_cell::{LearnedCeiling, ResolvedEntry, lapse_deadline_ms};
 use crate::server::seat_driver::SeatDriverHealthSnapshot;
 
 /// Wire-shape version of the health panel payload. A removed or renamed field,
@@ -40,7 +40,11 @@ use crate::server::seat_driver::SeatDriverHealthSnapshot;
 ///
 /// 9: each target carries `account` and `eligibility`, and the panel gained
 /// `pools` and `seat_driver`.
-pub const SCHEMA_VERSION: u32 = 9;
+///
+/// 10: a learned negative's `action` reads `adjust`, no longer `route_away`, for
+/// a refused request field that routectl removes or changes while the target
+/// keeps its place.
+pub const SCHEMA_VERSION: u32 = 10;
 
 /// Per-target health plus learned negatives for the routing surface, the
 /// live per-pool seat counts, the background seat driver's health, and the
@@ -75,7 +79,7 @@ struct TargetEligibility {
     /// readmits it, and for every other reason.
     fix: Option<String>,
     /// The correction that readmits a `credential_unusable` target no bare
-    /// command does, in plain words: the entry and provider token for an
+    /// command does, in plain words: the entry and the setting for an
     /// `oauth://` provider `routectl login` does not accept, else the provider
     /// entry and its credential scheme (never a value or path). `None` for a
     /// login fix, and for every other reason. Never set together with `fix`.
@@ -210,6 +214,14 @@ struct LearnedNegative {
     /// The value the verdict applies (`shape:<v>` / `ceiling:<n>`); `None`
     /// for a verdict that writes none (a drop, a catalog key).
     value: Option<String>,
+    /// The output ceiling `value` names, in tokens; `None` when `value` is
+    /// not a ceiling.
+    ceiling: Option<u32>,
+    /// Whether `ceiling` passes the floor every learned ceiling must reach,
+    /// independent of `action`. A value below it cannot exempt a request
+    /// from a learned demotion that otherwise applies. `None` exactly when
+    /// `ceiling` is.
+    ceiling_usable: Option<bool>,
 }
 
 /// Map the internal `CircuitPhase` to its snake_case wire token. Owned by
@@ -273,30 +285,31 @@ pub(super) fn eligibility_reading(target: &RouteTargetStatus, now_ms: i64) -> El
     }
 }
 
-/// A target's eligibility row from its gate status. `fix` is what readmits
+/// A target's eligibility row from its gate status. `remedy` is what readmits
 /// the seat, kept only when the reason is an unusable credential.
 fn eligibility_of(
     target: &RouteTargetStatus,
     now_ms: i64,
-    fix: Option<&SeatFix>,
+    remedy: Option<Remedy>,
 ) -> TargetEligibility {
     let reading = eligibility_reading(target, now_ms);
-    let fix = reading.cause.and(fix);
+    let remedy = reading.cause.and(remedy);
+    let (fix, remediation) = remedy.map_or((None, None), |r| (r.fix, r.remediation));
     TargetEligibility {
         reason: reading.reason.map(EligibilityReason::as_str),
         cause: reading.cause.map(UnusableCause::as_str),
         since_ms: reading.since_ms,
-        fix: fix.and_then(SeatFix::bare_command),
-        remediation: fix.and_then(SeatFix::correction),
+        fix,
+        remediation,
     }
 }
 
-/// Map one target to its row. `fix` is what readmits the target's seat,
+/// Map one target to its row. `remedy` is what readmits the target's seat,
 /// derived by the caller from the served config; it is shown only when the
 /// target's credential is unusable.
-fn map_target(target: RouteTargetStatus, now_ms: i64, fix: Option<&SeatFix>) -> TargetHealth {
+fn map_target(target: RouteTargetStatus, now_ms: i64, remedy: Option<Remedy>) -> TargetHealth {
     let park = target.gate.credential_park;
-    let eligibility = eligibility_of(&target, now_ms, fix);
+    let eligibility = eligibility_of(&target, now_ms, remedy);
     TargetHealth {
         state_key: target.state_key,
         learned_lane: target
@@ -384,6 +397,7 @@ fn map_learned(resolved: ResolvedEntry, now: Instant, now_ms: i64) -> LearnedNeg
         value,
     } = resolved;
     let expires_at_ms = lapse_deadline_ms(&entry, (now, now_ms));
+    let ceiling = LearnedCeiling::of(Some(&entry));
     let age = now.saturating_duration_since(entry.first_seen);
     LearnedNegative {
         state_key: entry.state_key,
@@ -403,6 +417,8 @@ fn map_learned(resolved: ResolvedEntry, now: Instant, now_ms: i64) -> LearnedNeg
         age_ms: i64::try_from(age.as_millis()).unwrap_or(i64::MAX),
         expires_at_ms,
         value,
+        ceiling: ceiling.map(|c| c.tokens),
+        ceiling_usable: ceiling.map(|c| c.usable),
     }
 }
 
@@ -428,11 +444,8 @@ fn build_from_view(
         .route_targets(now)
         .into_iter()
         .map(|target| {
-            let fix = target
-                .gate
-                .credential_unusable
-                .map(|_| view.seat_fix(&target.provider_name));
-            map_target(target, now_ms, fix.as_ref())
+            let remedy = view.unusable_remedy(&target, now_ms);
+            map_target(target, now_ms, remedy)
         })
         .collect();
     let pools = view

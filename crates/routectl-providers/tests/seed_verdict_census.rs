@@ -58,6 +58,7 @@ const EXPECTED_SEED_MARKERS: &[(&str, &str, SeedTag)] = &[
         AcceptanceSeed,
     ),
     (PROVIDERS, "openai_compat/dialects/util.rs", AcceptanceSeed),
+    (PROVIDERS, "openai_compat/dialects/util.rs", AcceptanceSeed),
     (
         PROVIDERS,
         "openai_compat/wire_lift/tool_result.rs",
@@ -65,6 +66,7 @@ const EXPECTED_SEED_MARKERS: &[(&str, &str, SeedTag)] = &[
     ),
     (PROVIDERS, "openai_responses/extras.rs", AcceptanceSeed),
     (PROVIDERS, "openai_responses/mod.rs", AcceptanceSeed),
+    (PROVIDERS, "openai_responses/request.rs", AcceptanceSeed),
     (PROVIDERS, "openai_responses/request.rs", AcceptanceSeed),
     (PROVIDERS, "tool_id.rs", AcceptanceSeed),
     (ROUTER, "config/schema.rs", AcceptanceSeed),
@@ -522,7 +524,7 @@ fn a_drop_reason_wrapped_across_inner_doc_lines_reads_without_the_bang() {
 
 /// Comments in the production sweep stating a baked seed verdict. Each is
 /// one comment however many paragraphs it spans.
-const BAKED_BLOCK_TOTAL: usize = 54;
+const BAKED_BLOCK_TOTAL: usize = 55;
 
 fn baked(source: &str) -> Vec<BakedBlock> {
     expect_seed(baked_blocks_in("test-crate", "area/item.rs", source))

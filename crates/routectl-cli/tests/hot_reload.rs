@@ -148,16 +148,16 @@ const RESTIMULUS_INTERVAL: Duration = Duration::from_secs(1);
 /// (returns true) or `max_wait` elapses (returns false).
 ///
 /// A write to a watched path is NOT reliably delivered to the watcher, and
-/// the loss is not confined to a startup window. The best-understood case is
-/// watch arming: the inotify watch is armed on notify's background
-/// event-loop thread AFTER `spawn_watcher` returns -- `debouncer.watch()`
-/// only enqueues the `add_watch`, it does not block on it (this is why the
-/// file_watch.rs unit tests interpose a `SETTLE_MS` sleep before their first
-/// mutation), and the server answers `/health` before that watch is live. But
-/// a single write has also been observed never delivered LONG AFTER the watch
-/// was provably armed -- with an earlier marker config on the same path
-/// already reloaded. Atomic-rename delivery through debouncing is best-effort
-/// at every point in a server's life, not just at boot.
+/// the loss is not confined to a startup window. A late watch is not the
+/// cause on Linux: `debouncer.watch()` returns only after notify's event-loop
+/// thread has added the inotify watch, so a SUCCESSFUL install completes
+/// before the daemon starts serving. A failed install (watcher init or a
+/// parent directory's watch) is logged as a WARN and the daemon serves
+/// anyway, with fs-event reload off for the affected targets. Even with the
+/// watch installed, a single write has been observed never delivered LONG
+/// AFTER the watch was armed -- with an earlier marker config on the same
+/// path already reloaded. Atomic-rename delivery through debouncing is
+/// best-effort at every point in a server's life, not just at boot.
 ///
 /// There is no fs-event re-delivery, so a dropped event means the reload
 /// simply never fires: a bare write plus a fixed sleep can observe NOTHING
@@ -1463,15 +1463,16 @@ async fn post_message(
 /// server-side at ERROR (`auth error suppressed in HTTP response`), but
 /// that log fires on a spawned server task that thread-local tracing
 /// capture cannot see -- so the client body is the reliable observable.
-fn is_credential_resolution_failure(status: reqwest::StatusCode, body: &Value) -> bool {
+fn is_unusable_login_refusal(status: reqwest::StatusCode, body: &Value) -> bool {
     status == reqwest::StatusCode::SERVICE_UNAVAILABLE
-        && body["error"]["message"]
-            .as_str()
-            .is_some_and(|m| m.contains("server-side credential resolution failed"))
+        && body["error"]["message"].as_str().is_some_and(|m| {
+            m == "no eligible target for this request (reason: credential_unusable); \
+                  run `routectl doctor` to see why"
+        })
 }
 
 /// Poll the `oauth://`-backed alias until it is OBSERVABLY degraded
-/// (credential-resolution failure) or `max_wait` elapses. Establishing the
+/// (refused as an unusable login) or `max_wait` elapses. Establishing the
 /// degraded steady state BEFORE the recovery write is the first half of the
 /// watcher-arming guard: it proves the test is asserting a real transition,
 /// not a state that was already recovered.
@@ -1484,7 +1485,7 @@ async fn wait_for_degraded_oauth(
     let deadline = Instant::now() + max_wait;
     while Instant::now() < deadline {
         let (status, body) = post_message(client, base_url, model).await;
-        if is_credential_resolution_failure(status, &body) {
+        if is_unusable_login_refusal(status, &body) {
             return true;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -1542,8 +1543,8 @@ async fn wait_for_oauth_recovery_with_restimulus(
 /// True-cause observability: the sanitized cause of the oauth failure is
 /// logged server-side at ERROR, but that log fires on a spawned server task
 /// and thread-local tracing capture does not reach spawned tasks -- so the
-/// reliable observable is the CLIENT body (`is_credential_resolution_failure`:
-/// 503 + the generic `server-side credential resolution failed`). The test
+/// reliable observable is the CLIENT body (`is_unusable_login_refusal`:
+/// 503 + the generic `no eligible target` refusal). The test
 /// asserts the generic client message AND that serve stays up (health +
 /// file:// alias keep serving), which is the full observable contract for
 /// start-and-degrade.
@@ -1645,11 +1646,11 @@ filealias = "claude_file"
     );
 
     // Assert (b): the oauth:// alias is OBSERVABLY degraded -- 503 + the
-    // generic credential-resolution message. Polled so the degraded steady
+    // generic unusable-login message. Polled so the degraded steady
     // state is confirmed BEFORE the recovery write is issued.
     assert!(
         wait_for_degraded_oauth(&client, &base_url, "oauthalias", Duration::from_secs(5)).await,
-        "oauth:// alias must fail credential resolution while credentials.json is broken"
+        "oauth:// alias must be refused as unusable while credentials.json is broken"
     );
 
     // Assert (c): the file:// alias still resolves its secret and reaches
@@ -1699,11 +1700,11 @@ filealias = "claude_file"
 // -----------------------------------------------------------------
 
 /// A byte-accurate openai-compat `unsupported_parameter` 400 whose
-/// `/error/param` is `web_search` -- the capability the probe request carries
+/// `/error/param` is `computer_use` -- the capability the probe request carries
 /// as a built-in tool `type`. The request-membership gate admits the negative
 /// because the request derived that same key from the tool; the router learns
 /// a negative for the rejecting target and de-prioritizes it.
-const WEB_SEARCH_UNSUPPORTED_400: &str = r#"{"error":{"message":"Unsupported parameter: 'web_search' is not supported with this model.","type":"invalid_request_error","param":"web_search","code":"unsupported_parameter"}}"#;
+const COMPUTER_USE_UNSUPPORTED_400: &str = r#"{"error":{"message":"Unsupported parameter: 'computer_use' is not supported with this model.","type":"invalid_request_error","param":"computer_use","code":"unsupported_parameter"}}"#;
 
 /// A minimal, valid openai chat-completion success body for the clean tail
 /// upstream.
@@ -1723,7 +1724,7 @@ fn openai_ok_body() -> Value {
 }
 
 /// Two openai-compat providers behind wiremock (A rejects the probed
-/// `web_search` feature, B succeeds) plus the learned-capability chain
+/// `computer_use` feature, B succeeds) plus the learned-capability chain
 /// alias. `enabled` flips the `[capability]` kill switch; `marker_alias`, when
 /// set, adds a second alias whose appearance on `/v1/models` signals the
 /// reloaded config went live.
@@ -1781,7 +1782,7 @@ async fn probe_upstream_reject() -> MockServer {
         .respond_with(
             ResponseTemplate::new(400)
                 .insert_header("content-type", "application/json")
-                .set_body_string(WEB_SEARCH_UNSUPPORTED_400),
+                .set_body_string(COMPUTER_USE_UNSUPPORTED_400),
         )
         .mount(&server)
         .await;
@@ -1808,10 +1809,10 @@ async fn mock_hits(server: &MockServer) -> usize {
 }
 
 /// POST a `/v1/chat/completions` request against `alias` carrying a
-/// `web_search` built-in tool so `derive_feature_keys` yields `web_search`,
+/// `computer_use` built-in tool so `derive_feature_keys` yields `computer_use`,
 /// the capability target A rejects with a resolvable 400. Returns the
 /// client-visible status.
-async fn post_web_search_probe(
+async fn post_computer_use_probe(
     client: &reqwest::Client,
     base_url: &str,
     alias: &str,
@@ -1819,7 +1820,7 @@ async fn post_web_search_probe(
     let body = json!({
         "model": alias,
         "messages": [{"role": "user", "content": "hi"}],
-        "tools": [{"type": "web_search", "name": "t"}]
+        "tools": [{"type": "computer_use", "name": "t"}]
     });
     let resp = client
         .post(format!("{base_url}/v1/chat/completions"))
@@ -1852,7 +1853,7 @@ async fn learned_negative_keys(base_url: &str) -> Vec<String> {
 const M_A_LANE: &str = "prov_a#upstream-model";
 
 /// Poll until a learned negative for `state_key` becomes resident, re-issuing
-/// the web_search probe each iteration so a self-identifying negative
+/// the computer_use probe each iteration so a self-identifying negative
 /// is learned. Returns true once it surfaces, false on timeout.
 async fn wait_for_learned_negative(
     client: &reqwest::Client,
@@ -1863,7 +1864,7 @@ async fn wait_for_learned_negative(
 ) -> bool {
     let deadline = Instant::now() + max_wait;
     while Instant::now() < deadline {
-        let _ = post_web_search_probe(client, base_url, alias).await;
+        let _ = post_computer_use_probe(client, base_url, alias).await;
         if learned_negative_keys(base_url)
             .await
             .iter()
@@ -1926,7 +1927,7 @@ async fn capability_kill_switch_flips_off_and_registry_carries_over_reload() {
             RELOAD_WAIT_CEILING
         )
         .await,
-        "with the kill switch ON, target A must learn a web_search negative",
+        "with the kill switch ON, target A must learn a computer_use negative",
     );
     let a_hits_after_learn = mock_hits(&a).await;
     assert!(
@@ -1936,7 +1937,7 @@ async fn capability_kill_switch_flips_off_and_registry_carries_over_reload() {
 
     // A is now de-prioritized: a further probe is served by the clean tail B
     // without dialing A again (route-away, the enabled-state behavior).
-    let status = post_web_search_probe(&client, &base_url, "probe-chain").await;
+    let status = post_computer_use_probe(&client, &base_url, "probe-chain").await;
     assert!(status.is_success(), "the clean tail B serves the probe");
     assert_eq!(
         mock_hits(&a).await,
@@ -1972,7 +1973,7 @@ async fn capability_kill_switch_flips_off_and_registry_carries_over_reload() {
     // Behavior flip confirmation: with the kill switch OFF, route-away is gone
     // -- A is dialed again on the next probe.
     let a_hits_before = mock_hits(&a).await;
-    let status = post_web_search_probe(&client, &base_url, "probe-chain").await;
+    let status = post_computer_use_probe(&client, &base_url, "probe-chain").await;
     assert!(
         status.is_success(),
         "B still serves the probe after the flip"
@@ -2502,5 +2503,255 @@ async fn failed_reload_keeps_old_reduction_state() {
         )
         .await,
         "no reload landed after the rejected candidate, so the watcher was not delivering",
+    );
+}
+
+/// One provider behind alias `retry-me`, with `retry` as the `[retry]` body
+/// and `marker` as a second alias. The breaker is off, so the dials of one
+/// request are the retry policy's alone.
+fn retry_config(upstream_uri: &str, retry: &str, marker: &str) -> String {
+    let key_ref = common::file_ref("test-key");
+    format!(
+        r#"
+version = {CURRENT}
+[server]
+host = "127.0.0.1"
+port = 0
+
+[retry]
+initial_backoff_ms = 0
+jitter_ms = 0
+{retry}
+
+[providers.up]
+format = "openai-chat"
+base_url = "{upstream_uri}"
+credential = "{key_ref}"
+auth = "bearer"
+circuit_failures = 0
+
+[models.m_up]
+provider = "up"
+upstream = "upstream-model"
+
+[aliases]
+retry-me = "m_up"
+{marker} = "m_up"
+"#
+    )
+}
+
+/// How many times one failing request dials the upstream.
+async fn dials_of_one_request(
+    client: &reqwest::Client,
+    base_url: &str,
+    server: &MockServer,
+) -> usize {
+    let before = mock_hits(server).await;
+    let status = post_reduction_probe(client, base_url, "retry-me").await;
+    assert!(status.is_server_error(), "the upstream fails: {status}");
+    mock_hits(server).await - before
+}
+
+/// A reload whose `[retry]` carries a misspelled key is refused, and the
+/// retry policy of the running config keeps acting. The same candidate
+/// without the misspelled key does change the number of dials.
+#[tokio::test]
+async fn misspelled_retry_key_reload_keeps_the_old_retry_policy() {
+    let up = reduction_upstream_slow_500(Duration::ZERO).await;
+    let old = retry_config(&up.uri(), "max_attempts = 3", "retry-old");
+    let (base_url, dir) = spawn_server_with_config_text(&old).await;
+    let config_path = dir.path().join("config.toml");
+    let client = reqwest::Client::new();
+    let armed = retry_config(&up.uri(), "max_attempts = 3", "retry-armed");
+    assert!(
+        poll_alias_with_restimulus(
+            &base_url,
+            &config_path,
+            armed.as_bytes(),
+            "retry-armed",
+            RELOAD_WAIT_CEILING,
+        )
+        .await,
+        "the watch never armed"
+    );
+    assert_eq!(dials_of_one_request(&client, &base_url, &up).await, 3);
+
+    let misspelled = retry_config(
+        &up.uri(),
+        "max_attempts = 1\nmax_atempts = 1",
+        "retry-rejected",
+    );
+    hold_rejected_candidate(
+        &base_url,
+        &config_path,
+        misspelled.as_bytes(),
+        Some("retry-rejected"),
+        Some("retry-armed"),
+        REJECT_HOLD_WINDOW,
+    )
+    .await;
+
+    assert_eq!(
+        dials_of_one_request(&client, &base_url, &up).await,
+        3,
+        "a refused reload must keep the previous retry policy"
+    );
+
+    let corrected = retry_config(&up.uri(), "max_attempts = 1", "retry-new");
+    assert!(
+        poll_alias_with_restimulus(
+            &base_url,
+            &config_path,
+            corrected.as_bytes(),
+            "retry-new",
+            RELOAD_WAIT_CEILING,
+        )
+        .await,
+        "the corrected config did not go live"
+    );
+    assert_eq!(dials_of_one_request(&client, &base_url, &up).await, 1);
+}
+
+/// A reload onto a file carrying the retired cache key is refused while a
+/// request is in flight: that request completes, the running router keeps
+/// serving, and the file is not rewritten.
+#[tokio::test]
+async fn retired_cache_key_reload_is_refused_with_a_request_in_flight() {
+    // Arrange: an upstream that holds each answer past the refused window.
+    let up = reduction_upstream_ok(REJECT_HOLD_WINDOW + Duration::from_secs(2)).await;
+    let (base_url, dir) =
+        spawn_server_with_config_text(&reduction_config(&up.uri(), true, None)).await;
+    let config_path = dir.path().join("config.toml");
+    let armed = reduction_config(&up.uri(), true, Some("watch-armed"));
+    assert!(
+        poll_alias_with_restimulus(
+            &base_url,
+            &config_path,
+            armed.as_bytes(),
+            "watch-armed",
+            RELOAD_WAIT_CEILING,
+        )
+        .await,
+        "the watch never armed"
+    );
+    let client = reqwest::Client::new();
+    let in_flight = {
+        let client = client.clone();
+        let base_url = base_url.clone();
+        tokio::spawn(async move { post_reduction_probe(&client, &base_url, "reduce-me").await })
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline && mock_hits(&up).await == 0 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(mock_hits(&up).await, 1, "the request is in flight");
+
+    // Act: hold the refused file on disk while the request is open.
+    let refused = format!(
+        "{}\n[cache]\nk_gated_emission = true\n",
+        reduction_config(&up.uri(), true, Some("reject-marker"))
+    );
+    hold_rejected_candidate(
+        &base_url,
+        &config_path,
+        refused.as_bytes(),
+        Some("reject-marker"),
+        Some("watch-armed"),
+        REJECT_HOLD_WINDOW,
+    )
+    .await;
+    assert!(
+        !in_flight.is_finished(),
+        "the request must span the refused window"
+    );
+
+    // Assert
+    assert_eq!(
+        std::fs::read_to_string(&config_path).unwrap(),
+        refused,
+        "a refused reload must not rewrite the file"
+    );
+    let status = in_flight.await.expect("in-flight request task");
+    assert!(status.is_success(), "the held request completes: {status}");
+    let status = post_reduction_probe(&client, &base_url, "reduce-me").await;
+    assert!(status.is_success(), "the running router serves: {status}");
+
+    // The same candidate without the key reloads, so the refusals above were
+    // the key's doing and the watcher was delivering.
+    let accepted = reduction_config(&up.uri(), true, Some("reject-marker"));
+    assert!(
+        poll_alias_with_restimulus(
+            &base_url,
+            &config_path,
+            accepted.as_bytes(),
+            "reject-marker",
+            RELOAD_WAIT_CEILING,
+        )
+        .await,
+        "the file without the retired key must reload"
+    );
+}
+
+/// `reduction_config` plus `d0 -> d1 -> ... -> d{edges} -> reduce-me`, whose
+/// target is itself an alias: `edges + 1` alias edges below `d0`.
+fn nested_alias_config(upstream_uri: &str, edges: usize, marker_alias: &str) -> String {
+    let mut text = reduction_config(upstream_uri, true, Some(marker_alias));
+    for i in 0..edges {
+        text.push_str(&format!("d{i} = \"d{}\"\n", i + 1));
+    }
+    text.push_str(&format!("d{edges} = \"reduce-me\"\n"));
+    text
+}
+
+/// A reload onto a file with nine nested alias edges is refused and the
+/// previous routes keep serving; the same file one edge shorter reloads.
+#[tokio::test]
+async fn a_reload_nested_past_the_alias_limit_is_refused_and_the_old_routes_serve() {
+    // Arrange: `d0` serves through eight edges, and the watch is delivering.
+    let up = reduction_upstream_ok(Duration::ZERO).await;
+    let (base_url, dir) =
+        spawn_server_with_config_text(&nested_alias_config(&up.uri(), 7, "at-boot")).await;
+    let config_path = dir.path().join("config.toml");
+    let armed = nested_alias_config(&up.uri(), 7, "watch-armed");
+    assert!(
+        poll_alias_with_restimulus(
+            &base_url,
+            &config_path,
+            armed.as_bytes(),
+            "watch-armed",
+            RELOAD_WAIT_CEILING,
+        )
+        .await,
+        "eight edges must reload"
+    );
+    let client = reqwest::Client::new();
+
+    // Act
+    hold_rejected_candidate(
+        &base_url,
+        &config_path,
+        nested_alias_config(&up.uri(), 8, "after-refusal").as_bytes(),
+        Some("after-refusal"),
+        Some("watch-armed"),
+        REJECT_HOLD_WINDOW,
+    )
+    .await;
+
+    // Assert
+    let status = post_reduction_probe(&client, &base_url, "d0").await;
+    assert!(status.is_success(), "the previous route serves: {status}");
+    assert_eq!(mock_hits(&up).await, 1, "the request reached the upstream");
+    let accepted = nested_alias_config(&up.uri(), 7, "after-refusal");
+    assert!(
+        poll_alias_with_restimulus(
+            &base_url,
+            &config_path,
+            accepted.as_bytes(),
+            "after-refusal",
+            RELOAD_WAIT_CEILING,
+        )
+        .await,
+        "the same file one edge shorter must reload"
     );
 }

@@ -10,6 +10,7 @@ bytes differ from the baseline's.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -35,7 +36,7 @@ import cells_record  # noqa: E402
 import matrix  # noqa: E402
 import mdtext  # noqa: E402
 import report  # noqa: E402
-from ledger import RunIdentity, RunInputs, RunStop  # noqa: E402
+from ledger import Outcome, RunIdentity, RunInputs, RunStop  # noqa: E402
 
 SCRIPT = os.path.join(rc.WIRE_WATCH, "report.py")
 SCRUB = os.path.join(rc.REPO, "scripts", "scrub-fixture.sh")
@@ -93,10 +94,12 @@ class BaselineCase(unittest.TestCase):
         return tempfile.mkdtemp(prefix="run-", dir=self._tmp.name)
 
     def kept(self, plans: Sequence[CellPlan], stamp: str = STAMP, triage: bool = True,
-             **kw: object) -> str:
+             schema2: bool = False, **kw: object) -> str:
         """Run 1 built, published into the store and triaged."""
         run_dir = self.run_dir()
         rc.build_run(run_dir, plans, **kw)  # type: ignore[arg-type]
+        if schema2:
+            rc.as_run_schema2(run_dir)
         built = report.build(run_dir, rc.PATHS, report.context(rc.PATHS, None), GENERATED)
         final = report.publish(self.store, stamp, built.files, built.raw_texts)
         if triage:
@@ -149,16 +152,41 @@ class NoBaselineTests(BaselineCase):
 
         text = self.report_md(run_dir, None)
 
-        self.assertIn("Baseline: none (every finding is new)", text.splitlines())
+        self.assertIn("Baseline: none (every finding not set apart is new)", text.splitlines())
         self.assertEqual(ids_in(section(text, "## New findings"), now), [4])
         self.assertEqual(section(text, "## Standing findings").strip().splitlines()[-1], "- none")
-        self.assertEqual(table_rows(text, "Lane verdict")[FP], ["new-findings", "18 of 18", "PASS 17, FINDING 1", "1"])
+        self.assertEqual(table_rows(text, "Lane verdict")[FP], ["new-findings", "18 of 18", "PASS 17, FINDING 1", "1", "0", "0"])
         self.assertEqual(self.harness_verdict(text, FRONT_PROXY), "new-findings")
         self.assertIn("- not compared: no baseline", section(text, "### Newly fixed cells"))
 
 
+class EarlierRunJsonBaselineTests(BaselineCase):
+    def test_a_schema_3_run_is_compared_with_a_schema_2_baseline(self) -> None:
+        with open(os.path.join(rc.TESTDATA, "run-schema2.json"), "rb") as handle:
+            run_json = handle.read()
+        ids = [c["id"] for c in json.loads(run_json)["cells"]]
+        kept = os.path.join(self.store, report.REPORT_PREFIX + STAMP)
+        os.mkdir(kept)
+        header = cells_record.Header(complete=True, partial=False, run_json_sha256=hashlib.sha256(run_json).hexdigest())
+        records = [cells_record.Record(id=i, outcome=Outcome.PASS, reason=None, driver_rc=0,
+                                       findings=(), markers=()) for i in ids]
+        for name, data in ((report.RUN_JSON, run_json), (baseline.TRIAGE_MD, b"reviewed\n"),
+                           (report.CELLS_JSONL, cells_record.text(header, records).encode("ascii"))):
+            with open(os.path.join(kept, name), "wb") as handle:
+                handle.write(data)
+        shared = replace(front_proxy()[0], driver="codex.sh", ingress="openai-responses", lane="openai-responses",
+                         connection_mode="base-url", model="fixture-codex", case="plain-turn-01")
+        self.assertIn(shared.cell_id, ids)
+
+        text = self.report_md(self.current([shared]), kept)
+
+        self.assertIn("Baseline: report-" + STAMP + " (commit 0123456789abcdef0123456789abcdef01234567)",
+                      text.splitlines())
+        self.assertNotIn("not compared: no baseline", text)
+
+
 class StandingFindingTests(BaselineCase):
-    def test_standing_findings_keep_lane_clean(self) -> None:
+    def test_standing_findings_are_not_new_with_their_baseline_and_new_without(self) -> None:
         plans = front_proxy(c4={"health": FINDING})
         kept = self.kept(full_run(plans))
         run_dir = self.current(full_run(plans))
@@ -166,8 +194,9 @@ class StandingFindingTests(BaselineCase):
         compared = self.report_md(run_dir, kept)
         alone = self.report_md(run_dir, None)
 
-        self.assertEqual(table_rows(compared, "Lane verdict")[FP], ["clean", "18 of 18", "PASS 17, FINDING 1", "0"])
-        self.assertEqual(self.harness_verdict(compared, FRONT_PROXY), "clean")
+        self.assertEqual(table_rows(compared, "Lane verdict")[FP], ["no-new-findings", "18 of 18", "PASS 17, FINDING 1",
+                                                                 "0", "1", "0"])
+        self.assertEqual(self.harness_verdict(compared, FRONT_PROXY), "no-new-findings")
         self.assertEqual(ids_in(section(compared, "## Standing findings"), plans), [4])
         self.assertEqual(ids_in(section(compared, "## New findings"), plans), [])
         self.assertEqual(table_rows(alone, "Lane verdict")[FP][0], "new-findings")
@@ -210,7 +239,7 @@ class InputsChangeTests(BaselineCase):
                          f"- claude: `{old}` -> `{inputs.harness.claude}`")  # type: ignore[union-attr]
         self.assertEqual(ids_in(section(text, "## Standing findings"), plans), [4])
         self.assertEqual(ids_in(section(text, "### Newly broken cells"), plans), [])
-        self.assertEqual(table_rows(text, "Lane verdict")[FP][0], "clean")
+        self.assertEqual(table_rows(text, "Lane verdict")[FP][0], "no-new-findings")
 
     def test_model_upstream_changed(self) -> None:
         text, plans, _ = self.compared(front_proxy_upstream)
@@ -331,7 +360,7 @@ class RefusalTests(BaselineCase):
 
                 self.assertEqual(done.returncode, report.EXIT_USAGE, done.stderr)
                 self.assertEqual(sorted(os.listdir(run_dir)), before)
-                self.assertIn(f"event=baseline-refused reason={token} ", done.stderr)
+                self.assertIn(f"event=baseline-refused reason={token}\n", done.stderr)
                 self.assertEqual(done.stdout, "")
 
     def test_a_finding_transplanted_onto_a_pass_record_is_refused_not_compared(self) -> None:
@@ -356,8 +385,10 @@ class RefusalTests(BaselineCase):
                               capture_output=True, text=True, timeout=300, check=False)
 
         self.assertEqual(done.returncode, report.EXIT_USAGE, done.stderr)
-        self.assertIn(f"event=baseline-refused reason={baseline.SCHEMA} ", done.stderr)
-        self.assertIn("PASS record carries findings or markers", done.stderr)
+        self.assertIn(f"event=baseline-refused reason={baseline.SCHEMA}\n", done.stderr)
+        with self.assertRaisesRegex(baseline.BaselineRefused,
+                                    "PASS record carries findings, markers or learned verdicts"):
+            baseline.load(kept)
         self.assertEqual(done.stdout, "")
         self.assertEqual(sorted(os.listdir(run_dir)), before)
 
@@ -372,6 +403,29 @@ class RefusalTests(BaselineCase):
         self.assertEqual(sorted(os.listdir(run_dir)), before)
         return done
 
+    def test_a_refused_baseline_file_is_not_quoted_in_the_log(self) -> None:
+        planted = "unlisted-member-name"
+
+        def in_run_json(data: bytes) -> bytes:
+            return json.dumps({**json.loads(data), planted: 1}).encode("ascii")
+
+        def in_cells(data: bytes) -> bytes:
+            head, _, rest = data.partition(b"\n")
+            return json.dumps({**json.loads(head), planted: 1}).encode("ascii") + b"\n" + rest
+
+        for name, edit in ((report.RUN_JSON, in_run_json), (report.CELLS_JSONL, in_cells)):
+            with self.subTest(name):
+                self.fresh()
+                kept, run_dir = self.eligible(), self.plain_current()
+                _edit(os.path.join(kept, name), edit)
+                with self.assertRaisesRegex(baseline.BaselineRefused, planted):
+                    baseline.load(kept)
+
+                done = self.run_refused(kept, run_dir)
+
+                self.assertIn(f"event=baseline-refused reason={baseline.SCHEMA}\n", done.stderr)
+                self.assertNotIn(planted, done.stderr)
+
     def test_inputs_compare_cannot_read_are_refused_after_the_baseline_is_accepted(self) -> None:
         inputs = matrix.run_inputs(rc.PATHS)
         assert inputs.models is not None
@@ -382,8 +436,8 @@ class RefusalTests(BaselineCase):
 
         done = self.run_refused(kept, run_dir)
 
-        self.assertIn(f"event=compare-refused error=current inputs list lane {extra.lane} "
-                      f"nickname {extra.nickname} twice", done.stderr)
+        self.assertIn("event=compare-refused reason=current-model-twice\n", done.stderr)
+        self.assertNotIn(extra.nickname, done.stderr)
         self.assertNotIn("event=baseline-refused", done.stderr)
 
     def test_an_unreadable_current_run_shares_no_cell_with_an_eligible_baseline(self) -> None:
@@ -401,7 +455,7 @@ class RefusalTests(BaselineCase):
 
                 done = self.run_refused(kept, run_dir)
 
-                self.assertIn(f"event=baseline-refused reason={baseline.NO_SHARED_CELLS} ", done.stderr)
+                self.assertIn(f"event=baseline-refused reason={baseline.NO_SHARED_CELLS}\n", done.stderr)
 
     def test_an_eligible_baseline_publishes(self) -> None:
         kept, run_dir = self.eligible(), self.plain_current()

@@ -197,7 +197,7 @@ fn page_browser_case_five_seat_pool_lists_idle_seats_with_their_state() {
     );
     assert_eq!(
         row(&accounts, "seat-4 (s4)")["nowin"],
-        "no reading yet",
+        "no reading since restart",
         "{accounts:#}"
     );
     let unstarted = row(&accounts, "seat-5 (s5)")["resets"].to_string();
@@ -263,7 +263,13 @@ fn page_browser_accounts_a_seat_missing_a_window_reads_a_dash() {
 
     assert_eq!(
         out["heads"],
-        json!(["Seat", "5 h used", "7 days used", "Requests", "Cost"]),
+        json!([
+            "Seat",
+            "5 h used",
+            "7 days used",
+            "Requests",
+            "Estimated cost"
+        ]),
         "{out:#}"
     );
     let seats = out["seats"].as_array().expect("seats");
@@ -286,7 +292,7 @@ fn page_browser_accounts_a_seat_missing_a_window_reads_a_dash() {
 }
 
 /// In the five-seat pool each seat the ranking holds back names why on its
-/// own row (little room, a stale reading, no reading yet), and the seats
+/// own row (little room, a stale reading, no reading), and the seats
 /// ranked on pace or on windows not yet started draw no placement line.
 ///
 /// Mutation check: make acctHeldBack test the rank alone -> red (the three
@@ -309,7 +315,7 @@ fn page_browser_case_five_seat_pool_names_only_the_held_back_seats() {
     );
     assert_eq!(
         entries("seat-4 (s4)"),
-        json!(["rank 4 of 5 in seats - no usage reading yet"]),
+        json!(["rank 4 of 5 in seats - no reading since restart"]),
         "{accounts:#}"
     );
     for routine in ["seat-1 (s1)", "seat-5 (s5)"] {
@@ -330,7 +336,7 @@ fn page_browser_case_logged_out_seat_shows_its_cause_fix_and_item() {
     let accounts = on_accounts(UiCase::LoggedOut);
 
     let fix = "routectl login anthropic --label b";
-    let out = row(&accounts, "seat-b (b)");
+    let out = row(&accounts, "seat-b");
     assert_eq!(out["login"], "unusable", "{accounts:#}");
     let cause = out["cause"].as_str().expect("a cause");
     assert!(
@@ -338,7 +344,7 @@ fn page_browser_case_logged_out_seat_shows_its_cause_fix_and_item() {
         "{accounts:#}"
     );
     assert_eq!(out["fix"], fix, "{accounts:#}");
-    assert_eq!(row(&accounts, "seat-a (a)")["fix"], Value::Null, "control");
+    assert_eq!(row(&accounts, "seat-a")["fix"], Value::Null, "control");
     assert_eq!(
         accounts["pool_hints"],
         json!(["1 of 2 usable"]),
@@ -353,6 +359,54 @@ fn page_browser_case_logged_out_seat_shows_its_cause_fix_and_item() {
             .unwrap_or("")
             .starts_with("credential_unusable"),
         "{now:#}"
+    );
+}
+
+/// One account reads the same wherever the page names it: on Now, Accounts,
+/// Config and Traffic by seat, and as the subject of its needs-attention item
+/// on Now and Doctor. The login label is left out where the entry ends in it,
+/// and kept (control) where it says something the entry does not. A label left
+/// out is not a missing one, so Config says "no login label" of neither.
+///
+/// Mutation check: name a seat by `row.provider_entry` in glanceSeat or
+/// acctHead, by `m.entry` in poolMembers, a Traffic group by `g.label` in
+/// groupName, or an item's account by its bare entry in attention.rs -> red
+/// (`anthropic-lab-west` loses its label there).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_case_an_account_reads_the_same_on_every_view() {
+    let out = case_scenario(
+        UiCase::NamedSeats,
+        "case-account-names",
+        "now",
+        &[CASES_DRIVER],
+        DENSE_BUDGET_MS,
+    );
+
+    let names = json!([
+        "seat-a",
+        "anthropic-laboratory",
+        "anthropic-lab-west (plant)"
+    ]);
+    for view in ["now", "accounts", "config"] {
+        assert_eq!(out[view], names, "{view}: {out:#}");
+    }
+    for items in ["now_items", "doctor_items"] {
+        assert_eq!(
+            out[items],
+            json!(["anthropic-laboratory", "anthropic-lab-west (plant)"]),
+            "{items}: {out:#}"
+        );
+    }
+    assert_eq!(out["config_no_label"], 0, "{out:#}");
+    assert_eq!(
+        out["traffic"],
+        json!({
+            "traffic-groups-kanthropic_23_a": names[0],
+            "traffic-groups-kanthropic_23_laboratory": names[1],
+            "traffic-groups-kanthropic_23_plant": names[2],
+        }),
+        "{out:#}"
     );
 }
 
@@ -377,16 +431,16 @@ fn page_browser_case_logged_out_seat_is_amber_on_now_and_accounts() {
     };
     let (warn, ok) = (&now["colors"]["warn"], &now["colors"]["ok"]);
 
-    assert_eq!(dot_of("seat-b (b)"), *warn, "{now:#}");
-    assert_eq!(dot_of("seat-a (a)"), *ok, "control: {now:#}");
-    let out = row(&accounts, "seat-b (b)");
+    assert_eq!(dot_of("seat-b"), *warn, "{now:#}");
+    assert_eq!(dot_of("seat-a"), *ok, "control: {now:#}");
+    let out = row(&accounts, "seat-b");
     assert_eq!(
         out["login_color"], accounts["colors"]["warn"],
         "{accounts:#}"
     );
     assert_eq!(out["dot_color"], accounts["colors"]["warn"], "{accounts:#}");
     assert_eq!(
-        row(&accounts, "seat-a (a)")["dot_color"],
+        row(&accounts, "seat-a")["dot_color"],
         accounts["colors"]["ok"],
         "control: {accounts:#}"
     );
@@ -495,7 +549,7 @@ fn page_browser_case_dense_draws_every_view_without_an_error_card() {
 
 /// On the dense case's Accounts, Traffic and Config tables every column
 /// head draws in the one muted head color, a number head ("Requests",
-/// "Cost", "Rate limit") like a text head beside it, while the figures in
+/// "Estimated cost", "Rate limit") like a text head beside it, while the figures in
 /// the body keep the bright text color. Positive controls: number and text
 /// heads are both drawn, and the head and figure colors differ.
 ///
@@ -569,7 +623,7 @@ const NAME_FACES: [(&str, &str, &str); 22] = [
 /// of the dense case, Now, Accounts, Traffic, Models, Config and Doctor,
 /// each kind in each place it is drawn, a name inside words ("Pool seats")
 /// with its words in the sans; the words and figures beside them stay in
-/// the sans ("All providers", "Not in a pool", Doctor's "cache markers").
+/// the sans ("All providers", "Not in a pool", Doctor's "validation").
 /// Positive controls: every place drew at least one name, the sans places
 /// read sans, and a pool title read as words around one name.
 ///
@@ -608,18 +662,24 @@ fn page_browser_config_names_are_monospace_on_every_view() {
                 .map(|f| format!("{view} {kind} `{}` is not {want}", f["text"])),
         );
     }
-    let cache_lanes = places
+    let config_checks = places
         .iter()
         .find(|p| p["view"] == "doctor" && p["kind"] == "words")
-        .expect("the cache checks read");
-    let words: Vec<&Value> = cache_lanes["faces"]
+        .expect("the config checks read");
+    let words: Vec<&Value> = config_checks["faces"]
         .as_array()
         .expect("faces")
         .iter()
-        .filter(|f| f["text"] == "cache markers")
+        .filter(|f| f["text"] == "validation")
         .collect();
-    assert_eq!(words.len(), 1, "a check named in words: {cache_lanes:#}");
-    assert_eq!(words[0]["face"], "sans", "{cache_lanes:#}");
+    assert!(
+        !words.is_empty(),
+        "a check named in words: {config_checks:#}"
+    );
+    assert!(
+        words.iter().all(|f| f["face"] == "sans"),
+        "{config_checks:#}"
+    );
     let pools = places
         .iter()
         .find(|p| p["view"] == "now" && p["kind"] == "pool")

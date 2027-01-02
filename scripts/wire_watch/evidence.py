@@ -33,6 +33,12 @@ Public API
   read_ingress_kinds(evidence_dir)  traced ingress tokens, or None when the
                                 file is absent or the trace was not read;
                                 usable even when the cell is Incomplete
+  RefusedReply                  (reason, count); a None reason stands for the
+                                refusals past the writer's row cap
+  read_refused_replies(evidence_dir)  the replies routectl refused, or None
+                                when the result does not say (it cannot be
+                                read, its writer is older, or the trace was
+                                not read); usable like read_ingress_kinds
 """
 
 from __future__ import annotations
@@ -52,6 +58,7 @@ sys.path.insert(0, os.path.join(_HERE, "..", "drivers", "lib"))
 
 import cell_evidence  # noqa: E402
 import nofollow  # noqa: E402
+import refused_replies  # noqa: E402
 import strict_json  # noqa: E402
 
 EVIDENCE_DIRNAME = ".cell-evidence"
@@ -60,8 +67,8 @@ RESULT_SCHEMA = cell_evidence.SCHEMA
 TRACE_ARTIFACTS: Tuple[str, ...] = tuple(cell_evidence.TRACE_ARTIFACTS)
 SNAPSHOT_ARTIFACTS: Tuple[str, ...] = tuple(cell_evidence.SNAPSHOT_ARTIFACTS)
 
-HEALTH_SCHEMA_VERSION = 9
-USAGE_SCHEMA_VERSION = 8
+HEALTH_SCHEMA_VERSION = 10
+USAGE_SCHEMA_VERSION = 9
 SNAPSHOT_SCHEMA_VERSIONS: Mapping[str, int] = {
     "health.json": HEALTH_SCHEMA_VERSION,
     "usage.json": USAGE_SCHEMA_VERSION,
@@ -162,6 +169,12 @@ class UpstreamError:
     provider_kind: str
     status: int
     excerpt: str
+
+
+@dataclass(frozen=True)
+class RefusedReply:
+    reason: Optional[str]
+    count: int
 
 
 @dataclass(frozen=True)
@@ -300,7 +313,25 @@ def _read_result(dir_fd: int) -> dict:
     if not shape_ok:
         raise _stop(IncompleteReason.RESULT_CORRUPT, RESULT_NAME, "unexpected shape")
     _check_rig_skipped(doc.get("rig_skipped", ""), doc["rig_rc"])
+    _refused_replies(doc)
     return doc
+
+
+def _refused_replies(doc: dict) -> Optional[Tuple[RefusedReply, ...]]:
+    rows = doc.get("refused_replies")
+    if rows is None:
+        return None
+    if not isinstance(rows, list) or len(rows) > refused_replies.MAX_ROWS:
+        raise _stop(IncompleteReason.RESULT_CORRUPT, RESULT_NAME, "refused_replies")
+    return tuple(_refused_reply(row) for row in rows)
+
+
+def _refused_reply(row: object) -> RefusedReply:
+    if isinstance(row, dict) and set(row) == {"reason", "count"}:
+        reason, count = row["reason"], row["count"]
+        if (reason is None or isinstance(reason, str)) and type(count) is int and count > 0:
+            return RefusedReply(reason, count)
+    raise _stop(IncompleteReason.RESULT_CORRUPT, RESULT_NAME, "refused_replies row")
 
 
 def _check_rig_skipped(skipped: str, rig_rc: Optional[int]) -> None:
@@ -448,3 +479,16 @@ def _ingress_kinds(dir_fd: int) -> Optional[Tuple[str, ...]]:
         return _ingress_tokens(_read_text(dir_fd, "ingress_kinds.txt"))
     except _Stop:
         return None
+
+
+def read_refused_replies(evidence_dir: str) -> Optional[Tuple[RefusedReply, ...]]:
+    try:
+        dir_fd = _open_evidence_dir(evidence_dir)
+    except _Stop:
+        return None
+    try:
+        return _refused_replies(_read_result(dir_fd))
+    except _Stop:
+        return None
+    finally:
+        os.close(dir_fd)

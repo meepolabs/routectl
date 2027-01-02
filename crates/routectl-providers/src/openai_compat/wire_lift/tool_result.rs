@@ -54,6 +54,7 @@ use routectl_core::{ChatRequest, Result, sanitize_for_log};
 
 use super::content::{UnmodeledBlocks, is_unmodeled_tag, tool_reference_as_text};
 use super::drop_unrepresentable;
+use crate::tool_result_blocks::FAILED_RESULT_MARK;
 
 /// Where a block nested in an Anthropic `tool_result` sits in the client
 /// body.
@@ -354,13 +355,16 @@ fn mark_error_content(content: Value) -> Value {
     // stringified scalar / object content, so in practice only the String
     // and Array arms are reachable here; the `other` arm is defensive.
     match content {
-        Value::String(s) => Value::String(format!("Error: {s}")),
+        Value::String(s) => Value::String(format!("{FAILED_RESULT_MARK}{s}")),
         Value::Array(mut arr) => {
-            arr.insert(0, serde_json::json!({"type": "text", "text": "Error: "}));
+            arr.insert(
+                0,
+                serde_json::json!({"type": "text", "text": FAILED_RESULT_MARK}),
+            );
             Value::Array(arr)
         }
         other => Value::Array(vec![
-            serde_json::json!({"type": "text", "text": "Error: "}),
+            serde_json::json!({"type": "text", "text": FAILED_RESULT_MARK}),
             other,
         ]),
     }

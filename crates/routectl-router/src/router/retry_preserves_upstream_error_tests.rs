@@ -67,8 +67,8 @@ impl Provider for Auth401Provider {
         self.calls.fetch_add(1, Ordering::SeqCst);
         Err(Error::upstream(&self.id, 401, "stale token"))
     }
-    async fn on_auth_failure(&self) -> Result<()> {
-        Ok(())
+    async fn on_auth_failure(&self) -> Result<routectl_core::AuthRecovery> {
+        Ok(routectl_core::AuthRecovery::Renewed)
     }
 }
 

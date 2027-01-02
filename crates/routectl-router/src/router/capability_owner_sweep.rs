@@ -12,17 +12,77 @@
 //! it: a request still holding an older Router can write a lane after a
 //! sweep, so the outgoing config's kind is not necessarily the writer's.
 //!
+//! An entry that keeps its kind and gets another address loses its facts too,
+//! in [`Router::begin_moved_addresses`]. That runs at a config reload's commit
+//! point and not in the carry-over: it closes the learning lifetime, which a
+//! reload that is then rejected must not do.
+//!
 //! The same boundary cut that asks who owns an entry also restates it, and a
 //! field verdict that rewrites a value is only restated whole with that value:
 //! [`Router::with_restated_value`] reads it from the value store at the
 //! incarnation the cut snapshotted.
 
+use std::collections::BTreeMap;
+
 use super::Router;
-use crate::capability_owner::{OwnerDecision, owner_decision};
-use crate::learned_capability::{GenerationOutcome, LearnedRegistryEntry, RecordedLearnedEntry};
+use crate::capability_owner::{OwnerDecision, moved_addresses, owner_decision};
+use crate::config::Config;
+use crate::learned_capability::{AddressChange, GenerationOutcome, RecordedLearnedEntry};
 use crate::state_key::StateKey;
 
+/// Provider entries that got another address, for the usage writer.
+pub struct MovedAddresses {
+    /// The digest of each moved entry's new address, by entry name.
+    pub digests: BTreeMap<String, String>,
+    /// The highest incarnation of anything learned before the change.
+    pub superseded_through: u64,
+}
+
 impl Router {
+    /// Forget what was learned about every provider entry whose address in this
+    /// Router's config differs from `previous`, or that `previous` did not
+    /// have. `None`, with nothing changed, when there is none.
+    ///
+    /// Work admitted before this teaches nothing afterwards, on any entry. Call
+    /// it at the commit point of a config reload, before publication, and hand
+    /// the answer to the usage writer.
+    #[must_use]
+    pub fn begin_moved_addresses(&self, previous: &Config) -> Option<MovedAddresses> {
+        let digests = moved_addresses(&previous.providers, &self.config.providers);
+        if digests.is_empty() {
+            return None;
+        }
+        let moved = digests.keys().map(String::as_str).collect();
+        let AddressChange {
+            superseded_through,
+            dropped,
+        } = self.learned_capabilities.begin_addresses(&moved);
+        if !dropped.is_empty() {
+            tracing::info!(
+                event = "address_change",
+                dropped = dropped.len(),
+                "dropped learned capabilities whose provider entry got another address",
+            );
+        }
+        for (state_key, feature_key, provider_kind) in dropped {
+            if crate::field_capability::capability_key_is_field_verdict(&feature_key)
+                && let Some(lane) = StateKey::parse(&state_key)
+            {
+                self.field_verdicts.forget(
+                    &crate::field_verdict::FieldVerdictKey::from_capability_key(
+                        lane,
+                        feature_key,
+                        provider_kind,
+                    ),
+                );
+            }
+        }
+        Some(MovedAddresses {
+            digests,
+            superseded_through,
+        })
+    }
+
     /// Whether this Router's config still owns `recorded`: its lane's provider
     /// entry exists under the kind the entry was written under.
     ///
@@ -40,12 +100,11 @@ impl Router {
     /// key, every drop -- carries none, whatever the store holds.
     #[must_use]
     pub fn with_restated_value(&self, recorded: RecordedLearnedEntry) -> RecordedLearnedEntry {
-        let value = super::value_slot_for_capability(
-            self.field_repair_table(),
-            &recorded.entry.feature_key,
-        )
-        .and(StateKey::parse(&recorded.entry.state_key))
-        .and_then(|lane| {
+        let table = self.field_repair_table();
+        if !recorded.writes_value(table) {
+            return recorded.with_stored_value(table, None);
+        }
+        let value = StateKey::parse(&recorded.entry.state_key).and_then(|lane| {
             let key = crate::field_verdict::FieldVerdictKey::from_capability_key(
                 lane,
                 recorded.entry.feature_key.clone(),
@@ -54,13 +113,7 @@ impl Router {
             self.field_verdicts
                 .verdict_value(&key, recorded.incarnation)
         });
-        RecordedLearnedEntry {
-            entry: LearnedRegistryEntry {
-                value,
-                ..recorded.entry
-            },
-            ..recorded
-        }
+        recorded.with_stored_value(table, value)
     }
 
     fn owner_of(&self, recorded: &RecordedLearnedEntry) -> Option<(StateKey, OwnerDecision)> {

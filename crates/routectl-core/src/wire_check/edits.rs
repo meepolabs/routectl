@@ -3,6 +3,8 @@
 
 use std::borrow::Cow;
 
+use serde_json::Value;
+
 use super::path::{KeyScope, MAX_WIRE_PATH_DEPTH, MAX_WIRE_PATH_LEN, WILDCARD_SEGMENT, WirePath};
 
 /// Patterns that would exempt a whole container from detection. A transform
@@ -28,7 +30,8 @@ pub enum EditKind {
     Add,
     /// The value at the path is replaced.
     Rewrite,
-    /// The value at the path is moved to another location.
+    /// The value at the path is moved to another location: anywhere, or to the
+    /// one place [`DeclaredEdit::relocate_element`] names.
     Relocate,
 }
 
@@ -142,6 +145,8 @@ pub enum EditSite {
     ReasoningSummaryDefault,
     /// Provider: the encrypted-reasoning `include` entry added.
     ReasoningIncludeInjection,
+    /// Provider: the `include` entry that lists a web search's pages added.
+    SearchSourcesInclude,
     /// Provider: the per-installation id stamped into `client_metadata`.
     InstallationIdStamp,
     /// Provider: the Claude Code billing/attribution block withheld from
@@ -150,11 +155,12 @@ pub enum EditSite {
     /// Provider: echoed assistant reasoning written under a field name other
     /// than the one the client used.
     HistoryReasoningRename,
-    /// Provider: `parallel_tool_calls` projected onto the upstream's own
-    /// tool-choice control.
+    /// Provider: the client's parallel-tool-calls choice written in the
+    /// upstream's own form, or left out where routectl does not carry it.
     ParallelToolCallsProjection,
     /// Provider: an empty value the upstream would reject or misread left
-    /// out of the body.
+    /// out of the body. Response: a text block that holds nothing left out
+    /// of a Messages reply.
     EmptyValueOmit,
     /// Provider: Responses input items rewritten into their explicit typed
     /// form.
@@ -212,7 +218,7 @@ pub enum EditSite {
 
 impl EditSite {
     /// Every site, in declaration order.
-    pub const ALL: [Self; 59] = [
+    pub const ALL: [Self; 60] = [
         Self::ModelRename,
         Self::OperatorPayloadExtras,
         Self::ContextReduction,
@@ -249,6 +255,7 @@ impl EditSite {
         Self::RequiredFieldDefault,
         Self::ReasoningSummaryDefault,
         Self::ReasoningIncludeInjection,
+        Self::SearchSourcesInclude,
         Self::InstallationIdStamp,
         Self::ClientFingerprintStrip,
         Self::HistoryReasoningRename,
@@ -313,6 +320,7 @@ impl EditSite {
             Self::RequiredFieldDefault => "required_field_default",
             Self::ReasoningSummaryDefault => "reasoning_summary_default",
             Self::ReasoningIncludeInjection => "reasoning_include_injection",
+            Self::SearchSourcesInclude => "search_sources_include",
             Self::InstallationIdStamp => "installation_id_stamp",
             Self::ClientFingerprintStrip => "client_fingerprint_strip",
             Self::HistoryReasoningRename => "history_reasoning_rename",
@@ -370,6 +378,10 @@ pub struct DeclaredEdit {
     path: Cow<'static, str>,
     kind: EditKind,
     scalar_only: bool,
+    /// What a scalar-only rewrite's value must have become, when one form is
+    /// named: the client's text as one user message.
+    user_message_only: bool,
+    destination: Option<usize>,
 }
 
 impl DeclaredEdit {
@@ -390,6 +402,8 @@ impl DeclaredEdit {
             path,
             kind,
             scalar_only: false,
+            user_message_only: false,
+            destination: None,
         })
     }
 
@@ -410,6 +424,42 @@ impl DeclaredEdit {
             path,
             kind: EditKind::Rewrite,
             scalar_only: true,
+            user_message_only: false,
+            destination: None,
+        })
+    }
+
+    /// Declare a [`Self::scalar_rewrite`] of a Responses text into a list of
+    /// one user message that holds this text and nothing else. A value sent in
+    /// any other form is still reported.
+    pub fn text_to_user_message(
+        site: EditSite,
+        path: impl Into<Cow<'static, str>>,
+    ) -> Result<Self, EditPatternError> {
+        Ok(Self {
+            user_message_only: true,
+            ..Self::scalar_rewrite(site, path)?
+        })
+    }
+
+    /// Declare a Relocate of element `from` of the array at `array` to index
+    /// `to` of the same array as it was sent. Such moves explain only the new
+    /// order: each moved element is compared with the one at its destination,
+    /// and any other difference between them is still reported.
+    ///
+    /// They count only when `array` names one array and all its moves together
+    /// are one reordering of its elements. Otherwise each one means what a
+    /// Relocate without a destination does.
+    pub fn relocate_element(
+        site: EditSite,
+        array: &str,
+        from: usize,
+        to: usize,
+    ) -> Result<Self, EditPatternError> {
+        let edit = Self::new(site, format!("{array}/{from}"), EditKind::Relocate)?;
+        Ok(Self {
+            destination: Some(to),
+            ..edit
         })
     }
 
@@ -428,9 +478,21 @@ impl DeclaredEdit {
         self.kind
     }
 
-    /// True for a [`Self::scalar_rewrite`] declaration.
+    /// True for a [`Self::scalar_rewrite`] or [`Self::text_to_user_message`]
+    /// declaration.
     pub const fn is_scalar_only(&self) -> bool {
         self.scalar_only
+    }
+
+    /// True when a scalar-only rewrite allows the scalar `input` to be sent as
+    /// `output`.
+    pub(super) fn allows(&self, input: &Value, output: &Value) -> bool {
+        !self.user_message_only || is_user_message_of(input, output)
+    }
+
+    /// The index a [`Self::relocate_element`] declaration moves its element to.
+    pub(super) const fn destination(&self) -> Option<usize> {
+        self.destination
     }
 
     /// True if the pattern matches `path`: the same number of segments, each
@@ -441,6 +503,24 @@ impl DeclaredEdit {
     pub fn matches(&self, path: &WirePath) -> bool {
         pattern_matches(&self.path, path)
     }
+}
+
+/// Whether `sent` is a Responses input list of exactly one user message whose
+/// only content is `text`.
+fn is_user_message_of(text: &Value, sent: &Value) -> bool {
+    let Some([Value::Object(item)]) = sent.as_array().map(Vec::as_slice) else {
+        return false;
+    };
+    let content = item.get("content").and_then(Value::as_array);
+    let Some([Value::Object(part)]) = content.map(Vec::as_slice) else {
+        return false;
+    };
+    item.len() == 3
+        && item.get("type").is_some_and(|kind| kind == "message")
+        && item.get("role").is_some_and(|role| role == "user")
+        && part.len() == 2
+        && part.get("type").is_some_and(|kind| kind == "input_text")
+        && part.get("text") == Some(text)
 }
 
 /// [`DeclaredEdit::matches`] over a bare pattern.
@@ -467,6 +547,18 @@ pub(super) fn is_concrete_pattern(pattern: &str) -> bool {
     !pattern
         .split('/')
         .any(|segment| segment == WILDCARD_SEGMENT)
+}
+
+/// The array and the index a concrete pattern names an element by. No key
+/// renders as digits, so a last segment of digits is an index.
+pub(super) fn element_of(pattern: &str) -> Option<(&str, usize)> {
+    let (array, element) = pattern.rsplit_once('/')?;
+    let is_index = !element.is_empty() && element.bytes().all(|b| b.is_ascii_digit());
+    let is_element = is_index && is_concrete_pattern(array);
+    is_element
+        .then(|| element.parse().ok())
+        .flatten()
+        .map(|index| (array, index))
 }
 
 fn validate_pattern(pattern: &str) -> Result<(), EditPatternError> {
@@ -499,10 +591,12 @@ fn segments_can_match(rest: &str) -> bool {
                 .filter(|next| {
                     scopes
                         .iter()
-                        .any(|scope| scope == next || scope.masked_key() == *next)
+                        .any(|scope| scope.element() == *next || scope.masked_key() == *next)
                 })
                 .collect();
-        } else if !is_index {
+        } else if is_index {
+            scopes = scopes.into_iter().map(KeyScope::element).collect();
+        } else {
             scopes = KeyScope::ALL
                 .into_iter()
                 .filter(|next| {

@@ -15,10 +15,11 @@
 use bytes::Bytes;
 use http::{HeaderName, Request, Response, StatusCode};
 use http_body_util::BodyExt;
+use routectl_providers::loggable_url;
 
-use super::forward::{ForwardBody, ForwardRequest, empty_response, forward};
+use super::forward::{ForwardBody, ForwardRequest, empty_response, forward, is_from_upstream};
 use super::listener::MitmCtx;
-use super::metrics::{Leg, PathClass};
+use super::metrics::{Leg, PathClass, method_name};
 
 /// The single source of truth for which request paths this MITM proxy
 /// classifies as Anthropic-dialect inference traffic. Every path here
@@ -146,6 +147,7 @@ where
             raw_path_and_query,
             headers,
             body: reqwest_body,
+            provider: None,
         };
         let response = forward(
             ctx.forward_state(),
@@ -166,7 +168,7 @@ where
         if response.status() == StatusCode::NOT_FOUND {
             tracing::error!(
                 target: "routectl_cli::proxy::split",
-                %method,
+                method = method_name(&method),
                 path = %path,
                 "MITM const inference path returned 404 from the loopback re-inject \
                  target; ANTHROPIC_INFERENCE_PATHS has drifted from the routes routectl \
@@ -180,18 +182,19 @@ where
     let path_class = if is_known_control_plane_path(&path) {
         PathClass::ControlPlane
     } else {
-        ctx.warn_once().warn_once(method.as_str(), &path);
+        ctx.warn_once().warn_once(method_name(&method), &path);
         ctx.metrics().incr_unknown_forwarded_paths();
         PathClass::Unknown
     };
 
     let forward_req = ForwardRequest {
-        method,
+        method: method.clone(),
         raw_path_and_query,
         headers,
         body: reqwest_body,
+        provider: None,
     };
-    forward(
+    let response = forward(
         ctx.forward_state(),
         ctx.metrics(),
         ctx.upstream_origin(),
@@ -199,7 +202,15 @@ where
         Leg::ControlPlane,
         path_class,
     )
-    .await
+    .await;
+    let status = response.status();
+    if is_from_upstream(&response) && (status.is_client_error() || status.is_server_error()) {
+        let mut url = ctx.upstream_origin().clone();
+        url.set_path(&path);
+        ctx.vendor_refusals()
+            .record(&method, &loggable_url(&url, None), path_class, status);
+    }
+    response
 }
 
 #[cfg(test)]

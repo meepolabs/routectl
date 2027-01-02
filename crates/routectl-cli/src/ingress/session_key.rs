@@ -2,9 +2,9 @@
 //! dialects.
 //!
 //! `inbound_session_key` is routectl's conversation identity: it keys the
-//! K estimator, the ledger `session_id` column, the shadow store and the
-//! sticky pin. Every dialect resolves it from a HEADER candidate first and a
-//! BODY candidate second, and the tail of that resolution -- trim,
+//! ledger `session_id` column and the sticky pin. Every
+//! dialect resolves it from a HEADER candidate first and a BODY candidate
+//! second, and the tail of that resolution -- trim,
 //! empty-as-absent, precedence, the bound, and the never-log-raw conflict
 //! WARN -- lives here so the dialects cannot drift apart on it.
 //!
@@ -43,7 +43,7 @@ use super::conversation_key::{ConversationKeySalt, derive_conversation_key};
 /// `x-client-request-id` are per-request in some emitters (including
 /// routectl's own Responses egress) and per-conversation in others, so
 /// admitting them would mint a fresh key per request and make coverage
-/// look perfect while the estimator can never calibrate;
+/// look perfect while no two turns ever share a session;
 /// `x-codex-turn-state` is per-TURN; `x-parent-session-id` merges subagent
 /// sessions into their parent, a different grouping than a conversation.
 ///
@@ -67,9 +67,9 @@ pub const OPENAI_SESSION_HEADERS: &[&str] = &[
 
 /// Maximum accepted length, in UTF-8 bytes, of a trimmed inbound session
 /// key. The value is client-controlled and is CLONED into the canonical
-/// request, every ledger row, the K-estimator key, the shadow key and the
-/// sticky pin key; the entry-count bounds downstream bound entries, not
-/// owned bytes, and no ingress-captured string is length-capped today.
+/// request, every ledger row and the sticky pin key; the
+/// entry-count bounds downstream bound entries, not owned bytes, and no
+/// ingress-captured string is length-capped today.
 /// 256 bytes is far above every observed emitter (all send a uuid or a
 /// hash of one) and far below a size worth propagating.
 pub(crate) const MAX_INBOUND_SESSION_KEY_BYTES: usize = 256;
@@ -139,7 +139,7 @@ pub fn first_session_header(headers: &HeaderMap) -> Option<&str> {
 /// mismatch and nothing else. The raw values are never logged: they are
 /// client-controlled and may identify a user. The conflict is worth a WARN
 /// because it means the same conversation would key into a different
-/// K-estimator and ledger session depending on which source a given
+/// sticky pin and ledger session depending on which source a given
 /// request happened to carry.
 pub fn resolve_session_key(header: Option<&str>, body: Option<&str>) -> Option<String> {
     let header_key = header.and_then(accept_candidate);

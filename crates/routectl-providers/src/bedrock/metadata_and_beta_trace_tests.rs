@@ -288,22 +288,17 @@ struct MetadataRow {
     name: &'static str,
     merged: Value,
     payload: Option<Value>,
-    /// What an Anthropic-shaped surface ships: the operator members the
-    /// attempt still carries.
+    /// What every surface ships: the operator members the attempt still
+    /// carries.
     want: Option<Value>,
-    /// What openai-compat ships: the operator's recorded value whole, for a
-    /// key the attempt still carries.
-    #[cfg_attr(not(feature = "openai-compat"), allow(dead_code))]
-    openai_compat_want: Option<Value>,
 }
 
 fn metadata_rows() -> Vec<MetadataRow> {
-    let row = |name, merged, payload, want, openai_compat_want| MetadataRow {
+    let row = |name, merged, payload, want| MetadataRow {
         name,
         merged,
         payload,
         want,
-        openai_compat_want,
     };
     vec![
         row(
@@ -311,12 +306,10 @@ fn metadata_rows() -> Vec<MetadataRow> {
             json!({"metadata": {"user_id": "u-client-1", "trace": "op-trace"}}),
             Some(json!({"metadata": {"trace": "op-trace"}})),
             Some(json!({"trace": "op-trace"})),
-            Some(json!({"trace": "op-trace"})),
         ),
         row(
             "client object alone",
             json!({"metadata": {"user_id": "u-client-1", "account_uuid": "u-client-2"}}),
-            None,
             None,
             None,
         ),
@@ -325,14 +318,12 @@ fn metadata_rows() -> Vec<MetadataRow> {
             json!({"metadata": "op-tag"}),
             Some(json!({"metadata": "op-tag"})),
             Some(json!("op-tag")),
-            Some(json!("op-tag")),
         ),
         row(
             "operator scalar, the slot holds the client's object",
             json!({"metadata": {"user_id": "u-client-1"}}),
             Some(json!({"metadata": "op-tag"})),
             None,
-            Some(json!("op-tag")),
         ),
         row(
             "nested members: only the operator's nested member ships",
@@ -342,13 +333,11 @@ fn metadata_rows() -> Vec<MetadataRow> {
             }}),
             Some(json!({"metadata": {"tags": {"env": "prod"}}})),
             Some(json!({"tags": {"env": "prod"}})),
-            Some(json!({"tags": {"env": "prod"}})),
         ),
         row(
             "operator empty object",
             json!({"metadata": {"user_id": "u-client-1"}}),
             Some(json!({"metadata": {}})),
-            Some(json!({})),
             Some(json!({})),
         ),
         row(
@@ -356,27 +345,23 @@ fn metadata_rows() -> Vec<MetadataRow> {
             json!({"metadata": {"user_id": "u-client-1"}}),
             Some(json!({"metadata": {"trace": "op-trace"}})),
             None,
-            Some(json!({"trace": "op-trace"})),
         ),
         row(
             "revert of one of two operator members",
             json!({"metadata": {"user_id": "u-client-1", "trace": "op-trace"}}),
             Some(json!({"metadata": {"trace": "op-trace", "team": "op-team"}})),
             Some(json!({"trace": "op-trace"})),
-            Some(json!({"trace": "op-trace", "team": "op-team"})),
         ),
         row(
             "revert restored the client's value of an operator member",
             json!({"metadata": {"team": "u-client-team", "trace": "op-trace"}}),
             Some(json!({"metadata": {"trace": "op-trace", "team": "op-team"}})),
             Some(json!({"trace": "op-trace"})),
-            Some(json!({"trace": "op-trace", "team": "op-team"})),
         ),
         row(
             "merged extras lack the key: nothing from payload_extras",
             json!({}),
             Some(json!({"metadata": {"trace": "op-trace"}})),
-            None,
             None,
         ),
     ]
@@ -429,8 +414,7 @@ fn no_client_identity_reaches_the_mantle_openai_compat_lane() {
 
 #[cfg(feature = "openai-compat")]
 #[test]
-fn the_mantle_openai_compat_lane_ships_the_operator_metadata_whole_while_the_attempt_carries_the_key()
- {
+fn the_mantle_openai_compat_lane_ships_only_operator_metadata_the_attempt_still_carries() {
     let mut failures = Vec::new();
     for row in metadata_rows() {
         let req = attempt(row.merged.clone(), row.payload.clone());
@@ -438,7 +422,7 @@ fn the_mantle_openai_compat_lane_ships_the_operator_metadata_whole_while_the_att
         let body = normalize_on(Surface::MantleOpenaiCompat, &req);
 
         let got = shipped_metadata_on(Surface::MantleOpenaiCompat, &body);
-        if got != row.openai_compat_want {
+        if got != row.want {
             failures.push(format!("{}: shipped {got:?}", row.name));
         }
     }

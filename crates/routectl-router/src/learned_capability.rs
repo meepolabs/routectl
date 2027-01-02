@@ -52,7 +52,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use parking_lot::RwLock;
+use parking_lot::{RwLock, RwLockReadGuard};
 // Only the test-only hook slots need a Mutex.
 #[cfg(test)]
 use parking_lot::Mutex;
@@ -62,11 +62,15 @@ use routectl_core::capability::{
 
 use crate::beta_capability::{BetaSeedScope, capability_key_is_beta};
 
+#[path = "learned_capability_admission.rs"]
+mod admission;
+pub use admission::AddressChange;
 #[path = "learned_capability_probe_clear.rs"]
 mod probe_clear;
 use crate::field_capability::learned_key_enters_field_namespace;
 use crate::field_verdict::FieldVerdictKey;
 use crate::field_verdict_value::VerdictValue;
+pub use admission::{LearningAdmission, LearningClosed, ProbeRefusal, RefusedNegative};
 pub use probe_clear::{FieldVerdictPresence, FieldVerdictStamp};
 
 /// Default resident-entry ceiling. A safety valve, not a cache policy:
@@ -101,6 +105,19 @@ const JITTER_DIVISOR: u32 = 8;
 /// way. A fixed span rather than a multiple of the decay window: a zero decay
 /// window must not hand a re-check-owned negative to an ordinary success.
 pub const RECHECK_BACKSTOP: Duration = Duration::from_hours(48);
+
+/// The earliest [`Instant`] this platform can hold.
+fn first_instant() -> Instant {
+    let mut first = Instant::now();
+    let mut step = Duration::MAX;
+    while !step.is_zero() {
+        match first.checked_sub(step) {
+            Some(earlier) => first = earlier,
+            None => step /= 2,
+        }
+    }
+    first
+}
 
 /// Whether a negative stamped with `expires_at` has lapsed into a
 /// re-verification at `now`: at its decay deadline for an ordinary negative,
@@ -140,6 +157,12 @@ struct RegistryKey {
 }
 
 impl RegistryKey {
+    /// Whether this version is recorded under the kind `current_kind` resolves
+    /// for its lane. Never for the empty kind.
+    fn is_owned_under<'k>(&self, current_kind: impl Fn(&str) -> &'k str) -> bool {
+        !self.provider_kind.is_empty() && self.provider_kind == current_kind(&self.state_key)
+    }
+
     /// Whether a negative under this key is recovered only by the free
     /// token-count re-check under `table`.
     fn recheck_owned(&self, table: crate::router::FieldRepairTable) -> bool {
@@ -199,7 +222,12 @@ struct LearnedEntry {
     first_seen: Instant,
     last_seen: Instant,
     expires_at: Instant,
-    in_flight: bool,
+    /// The re-probe claim currently holding this entry's single slot.
+    ///
+    /// An identity rather than a flag: an expiry or a replacement drops the
+    /// claim, a later request claims again, and the earlier holder's release
+    /// must then leave the later claim alone.
+    claim: Option<ProbeClaimId>,
     consecutive_failed_probes: u32,
     /// The detection phase that attributed this entry. For a negative this
     /// is F1/F2/F3; for a `Verified` positive it is always F3 (the
@@ -236,6 +264,22 @@ pub const fn signal_acts(signal: SignalTier, observations: u32) -> bool {
 }
 
 impl LearnedEntry {
+    /// Whether a settlement carrying `release` speaks for the re-probe that
+    /// holds this entry's slot.
+    fn is_held_under(&self, release: ClaimRelease) -> bool {
+        match release {
+            ClaimRelease::Held(id) => self.claim == Some(id),
+            ClaimRelease::Any => true,
+        }
+    }
+
+    /// Free the re-probe slot when `release` may release the claim holding it.
+    fn release_claim(&mut self, release: ClaimRelease) {
+        if self.is_held_under(release) {
+            self.claim = None;
+        }
+    }
+
     /// A self-identifying signal acts on one observation; an inferred
     /// signal needs corroboration (two observations). A `Verified` positive
     /// is always self-identifying, so it acts on its single observation.
@@ -296,6 +340,11 @@ impl LearnedEntry {
         }
     }
 
+    /// Whether this entry is a negative that acts and routes its target away.
+    const fn restricts_routing(&self) -> bool {
+        self.is_acting() && matches!(self.acting_decision(), RoutingDecision::RouteAway { .. })
+    }
+
     /// The derived read-model verdict, mirroring [`Verdict::from_parts`]:
     /// a `Verified` entry is `VerifiedWorking`; a `Negative` is
     /// `LearnedBroken(phase)`.
@@ -317,6 +366,11 @@ pub enum ObserveOutcome {
     /// immediately; inferred on the confirming second observation within
     /// the window).
     Acting,
+    /// Nothing was stored: a learned negative with routing authority owns the
+    /// key and the observation is advisory only ([`negative_is_advisory`]).
+    /// The resident entry, its re-check deadline included, is as it was; a
+    /// guarded write still stamps it with the incarnation it reserved.
+    SuppressedByNegative,
     /// Nothing was stored: the key is a new beta flag on a lane already at
     /// [`MAX_BETA_ENTRIES_PER_LANE`] whose every resident beta entry is leased.
     Refused,
@@ -364,6 +418,29 @@ pub enum RoutingDecision {
     ProbeAdmitted,
 }
 
+/// The identity of one granted re-probe claim, minted under the guard that
+/// grants it and presented by whatever settles or releases that probe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProbeClaimId(u64);
+
+impl ProbeClaimId {
+    /// An id no registry mints, for fixtures that arm a settlement over an
+    /// entry no read claimed.
+    #[cfg(test)]
+    pub(crate) const fn unheld_for_tests() -> Self {
+        Self(0)
+    }
+}
+
+/// Which claim a probe settlement may release, and a refusal settle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClaimRelease {
+    /// Only the claim with this id; a claim granted since is left held.
+    Held(ProbeClaimId),
+    /// Whatever claim is held: the id-less public settlement doors.
+    Any,
+}
+
 /// One generation-guarded read of a lane's learned verdict on a beta flag or
 /// a request feature key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -384,6 +461,8 @@ pub enum BetaLaneReading {
     ProbeAdmitted {
         /// Where the lapsed negative's evidence came from.
         source: EvidenceSource,
+        /// The claim this read was granted; its settlement presents it.
+        claim: ProbeClaimId,
     },
     /// A lapsed negative whose re-probe slot is free, read under
     /// [`ProbeClaim::Peek`]: the slot was left unclaimed for a later
@@ -508,6 +587,29 @@ pub struct RecordedLearnedEntry {
 }
 
 impl RecordedLearnedEntry {
+    /// Whether the entry's row in `table` writes a value: no drop does, and no
+    /// catalog key.
+    pub(crate) fn writes_value(&self, table: crate::router::FieldRepairTable) -> bool {
+        crate::router::value_slot_for_capability(table, &self.entry.feature_key).is_some()
+    }
+
+    /// The row carrying `stored`, the value recorded for its incarnation, if it
+    /// [writes one](Self::writes_value); else carrying none.
+    pub(crate) fn with_stored_value(
+        self,
+        table: crate::router::FieldRepairTable,
+        stored: Option<VerdictValue>,
+    ) -> Self {
+        let value = stored.filter(|_| self.writes_value(table));
+        Self {
+            entry: LearnedRegistryEntry {
+                value,
+                ..self.entry
+            },
+            ..self
+        }
+    }
+
     /// The row in the surface shape. Its `value` is `None` out of the
     /// registry, which holds no values; it carries one only when attached
     /// first, as `Router::with_restated_value` does for this row's
@@ -516,6 +618,16 @@ impl RecordedLearnedEntry {
     pub fn into_entry(self) -> LearnedRegistryEntry {
         self.entry
     }
+}
+
+/// One row of [`LearnedCapabilityRegistry::owned_snapshot_with_standing`].
+pub struct StandingRow {
+    pub recorded: RecordedLearnedEntry,
+    /// Whether it is a field verdict that acts, as
+    /// [`LearnedCapabilityRegistry::field_acting_incarnations`] decides it.
+    pub acts: bool,
+    /// Whether a request holds the entry's re-probe slot.
+    pub is_claimed: bool,
 }
 
 /// One cleared seed cell: a `beta:` key on a lane whose shipped seed no longer
@@ -622,16 +734,16 @@ pub struct LearnedCapabilityRegistry {
     /// The ACTIVE router generation.
     ///
     /// One registry is shared across Router generations, so an operation can
-    /// arrive from a Router that has already been replaced. Catalog-scoped
-    /// truth belongs to the generation that learned it and must not survive a
-    /// revision change; a wire-shape fact is catalog-independent and stays
-    /// true regardless. The generation is what tells the two cases apart at
-    /// the moment of the call -- see [`LearnedCapabilityRegistry::generation`].
+    /// arrive from a Router that has already been replaced. No learned fact is
+    /// catalog-scoped, so the generation refuses nothing by age: it is the
+    /// persistence boundary an operation's events are stamped with -- see
+    /// [`LearnedCapabilityRegistry::generation`].
     ///
     /// # Lock order (the ONE order every path uses)
     ///
-    /// `generation` -> `pending_generation` -> `entries` -> `purge_leases` ->
-    /// `seed_clears` -> `tuning`.
+    /// `generation` -> `learning_lifetime` -> `pending_generation` -> `entries`
+    /// -> `purge_leases` -> `seed_clears` -> `tuning`. `address_marks` is a leaf
+    /// taken only with `entries` held.
     ///
     /// Every generation-validated operation acquires `generation` FIRST and holds
     /// it across the `entries` work, so validation and the operation it guards
@@ -645,7 +757,29 @@ pub struct LearnedCapabilityRegistry {
     /// Reversing that pair was a live deadlock against
     /// `commit_boundary_transition`, which write-locks both. No path takes any
     /// two of these in reverse.
+    ///
+    /// `learning_lifetime` is read directly after `generation` by every stamped
+    /// teaching operation and written only by [`Self::close_learning_lifetime`]
+    /// and [`Self::begin_addresses`], which hold `generation` for WRITING first.
+    /// That write excludes every guarded operation, so a teaching operation is
+    /// either finished before the close or refused after it, never half of each.
+    ///
+    /// [`Self::with_open_admission`] holds `generation` for reading across its
+    /// lifetime check and its callback, so a lock its callback takes nests
+    /// directly under `generation`. Its one caller takes the field canary
+    /// states mutex there. That mutex is never held while any registry lock is
+    /// taken, and the callback takes no registry lock and never blocks or
+    /// awaits.
     generation: RwLock<u64>,
+    /// The current learning admission lifetime: what a [`LearningAdmission`]
+    /// stamped on a router must still equal for its teaching to land.
+    ///
+    /// Distinct from `generation`, which is a persistence boundary and admits a
+    /// catalog-independent key from any value. This one advances only when a
+    /// router with learning disabled is published or a reload gives a provider
+    /// entry another address, and never goes back, so every admission taken
+    /// before that stays refused even after learning is turned on again.
+    learning_lifetime: RwLock<u64>,
     /// The generation a boundary has ADMITTED but not yet committed, if any.
     ///
     /// Installed under the boundary cut before the guard is released, so from
@@ -684,9 +818,8 @@ pub struct LearnedCapabilityRegistry {
     /// A marker is the in-memory image of a `cleared` ledger row for a `beta:`
     /// key: recorded wherever such a row is written or replayed, dropped when an
     /// acting learned negative for the same key lands (in memory and on replay
-    /// alike, so the two agree), and pruned with the catalog-scoped entries
-    /// at a revision boundary, because the next boot's replay drops the row
-    /// there too.
+    /// alike, so the two agree). A revision boundary keeps every marker, as it
+    /// keeps every entry.
     ///
     /// Kept apart from `entries` so a marker neither counts toward nor can be
     /// evicted by either capacity bound: evicting one would silently re-seed a
@@ -712,12 +845,19 @@ pub struct LearnedCapabilityRegistry {
     /// Slots into the documented order AFTER `entries` -- it is only ever taken
     /// alongside it -- so it introduces no invertible pair.
     next_incarnation: RwLock<u64>,
+    /// Per provider entry whose address changed in this process: the highest
+    /// incarnation of anything learned before that. A purge that reserved
+    /// before the change and settles after it is recognized by it.
+    address_marks: RwLock<BTreeMap<String, u64>>,
     /// Incarnation allocations that failed because the sequence was exhausted.
     ///
     /// Zero on every realistic run (the space outlives the process by centuries
     /// at one mutation per nanosecond), so a nonzero value means the counter is
     /// being driven by something other than real traffic.
     exhausted_incarnations: std::sync::atomic::AtomicU64,
+    /// The last re-probe claim id minted. Advanced only with `entries` held
+    /// for writing, by the read that grants the claim.
+    last_probe_claim: std::sync::atomic::AtomicU64,
     /// Test-only hook fired between generation validation and the entries
     /// operation, to prove the two are ATOMIC.
     ///
@@ -747,7 +887,8 @@ pub struct LearnedCapabilityRegistry {
     #[cfg(test)]
     #[allow(clippy::type_complexity)]
     acquire_hook: Mutex<Option<Box<dyn Fn(&'static str) + Send + Sync>>>,
-    /// How many [`Self::snapshot`] calls this registry has served.
+    /// How many snapshot reads this registry has served; see
+    /// [`Self::snapshot_reads`].
     ///
     /// The one-read contract's executable half -- see [`Self::note_snapshot_read`].
     /// A relaxed-free `SeqCst` counter costs one increment per snapshot, which is a
@@ -909,12 +1050,12 @@ impl BoundaryReceipt {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[must_use = "a StaleReceipt must not be silently ignored"]
 pub enum BoundarySettlement {
-    /// The receipt matched: the generation was promoted and the catalog-scoped
-    /// prune ran (a no-op: no key is catalog-scoped).
+    /// The receipt matched: the generation was promoted. No entry is removed:
+    /// no key is catalog-scoped.
     Applied {
         /// The generation now active.
         generation: u64,
-        /// Entries the catalog-scoped prune removed; always 0.
+        /// Entries the boundary removed; always 0.
         pruned: usize,
     },
     /// The receipt did not match the pending slot. Nothing changed.
@@ -994,13 +1135,12 @@ impl Drop for PurgeLease {
             return;
         }
         // Abandoned without settling -- a handler cancelled mid-commit. Release
-        // the lease and leave the entry exactly where it is: it was never
-        // removed, and the ledger still holds the negative, so keeping it acting
-        // is the only state consistent with what is on disk.
+        // the lease and remove nothing: the ledger still holds the negative, so
+        // an entry that is still resident has to keep acting to agree with it.
         self.leases.write().remove(&self.key);
         tracing::warn!(
-            "capability purge lease abandoned without settlement; the entry \
-             remains acting"
+            "capability purge lease abandoned without settlement; the purge removed \
+             nothing"
         );
     }
 }
@@ -1022,13 +1162,13 @@ pub enum PurgePreparation {
     /// No entry is resident, but the key is a seeded beta cell the seed still
     /// withholds: the key is leased and the caller commits a `cleared` row
     /// before [`LearnedCapabilityRegistry::finalize_seed_lift`] records the
-    /// marker. The lease captures no entry and carries incarnation zero.
+    /// marker. The lease captures no entry and carries a new incarnation.
     SeedLift(PurgeLease),
     /// Another purge holds the lease for this key.
     Busy,
-    /// The submitting generation is stale for a catalog-scoped key: this purge
-    /// arrived through a superseded Router, whose registry the published Router
-    /// no longer reads.
+    /// The purge was refused for the generation it arrived through. Never
+    /// produced: no learned key is catalog-scoped, so a purge through a
+    /// superseded Router is reserved like any other.
     Stale,
 }
 
@@ -1041,11 +1181,11 @@ struct RegistryTuning {
 }
 
 /// Whether an operation submitted against a router generation was applied to
-/// the shared registry, or refused because that generation is stale.
+/// the shared registry, or refused.
 ///
-/// `Stale` is not an error: it is the barrier working. The caller must then
-/// emit no ledger event and bump no metric, because the operation describes
-/// truth from a catalog revision the daemon has already left behind.
+/// `Stale` is not an error: it is the learning barrier working. The caller
+/// must then emit no ledger event and bump no metric, because the operation
+/// comes from a Router whose learning has been closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GenerationOutcome<T> {
     /// Applied, carrying the inner outcome plus the EFFECTIVE persistence
@@ -1068,8 +1208,9 @@ pub enum GenerationOutcome<T> {
         /// its own value rather than one request-wide figure.
         generation: u64,
     },
-    /// Refused: the submitting generation is stale and the key is
-    /// catalog-scoped.
+    /// Refused: the submitting Router may no longer teach (its learning
+    /// admission is absent or belongs to a closed learning lifetime). A
+    /// generation mismatch alone never refuses: no key is catalog-scoped.
     Stale,
     /// Refused: the incarnation sequence is exhausted.
     ///
@@ -1102,6 +1243,9 @@ pub enum GenerationOutcome<T> {
 enum Intent {
     /// Produces a new version: reserves and stamps an incarnation.
     Mutate,
+    /// [`Self::Mutate`], except that an entry whose re-probe slot this claim
+    /// does not hold is left at its version, as under [`Self::Read`].
+    MutateHeld(ProbeClaimId),
     /// Produces no new version: reports the resident incarnation, consuming none.
     Read,
 }
@@ -1167,6 +1311,10 @@ enum LearnGate {
     /// lease, in the one critical section [`LearnedCapabilityRegistry::guarded_keyed`]
     /// holds.
     InGeneration(u64),
+    /// [`Self::InGeneration`] at the admission's generation, additionally
+    /// refused with [`LearningClosed`] once the admission's learning lifetime
+    /// has been closed, inside the same critical section.
+    Admitted(LearningAdmission),
     /// No generation to validate against (rebuild, replay, tests): takes the
     /// entries and lease locks directly and stamps no incarnation.
     Ungated,
@@ -1177,6 +1325,34 @@ enum LearnGate {
 struct PositiveEvidence<'a> {
     source: EvidenceSource,
     evidence_class: Option<&'a str>,
+    order: PositiveOrder,
+}
+
+/// Where a positive sits relative to the resident entry it lands on, which
+/// decides whether it may supersede a live advisory suspicion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PositiveOrder {
+    /// Replayed in ledger append order: every resident entry was written by
+    /// an earlier row, so the positive is later than all of them.
+    Appended,
+    /// Admitted when the incarnation high-water mark was this value: later
+    /// than a resident entry stamped at or below it, older than one stamped
+    /// after the work began.
+    After(u64),
+    /// Carries no ordering, so it is never shown to be later than anything.
+    Unordered,
+}
+
+impl PositiveOrder {
+    /// Whether a positive in this order is later than an entry stamped with
+    /// `incarnation`.
+    const fn is_later_than(self, incarnation: u64) -> bool {
+        match self {
+            Self::Appended => true,
+            Self::After(origin) => incarnation <= origin,
+            Self::Unordered => false,
+        }
+    }
 }
 
 /// An admitted beta re-probe the upstream accepted: replaces a resident
@@ -1379,13 +1555,16 @@ impl LearnedCapabilityRegistry {
             // Generations are 1-based so that zero is never a valid live
             // generation: a default-constructed token cannot pass as current.
             generation: RwLock::new(1),
+            learning_lifetime: RwLock::new(1),
             pending_generation: RwLock::new(None),
             next_receipt_id: RwLock::new(1),
             purge_leases: Arc::new(RwLock::new(std::collections::HashSet::new())),
             seed_clears: RwLock::new(BTreeSet::new()),
             seed_scope: RwLock::new(BetaSeedScope::EMPTY),
             next_incarnation: RwLock::new(0),
+            address_marks: RwLock::new(BTreeMap::new()),
             exhausted_incarnations: std::sync::atomic::AtomicU64::new(0),
+            last_probe_claim: std::sync::atomic::AtomicU64::new(0),
             #[cfg(test)]
             pause_hook: Mutex::new(None),
             #[cfg(test)]
@@ -1467,8 +1646,21 @@ impl LearnedCapabilityRegistry {
         evidence: E,
         now: Instant,
     ) -> GenerationOutcome<(E::Outcome, u32)> {
+        self.learn_checked(gate, target, evidence, now)
+            .unwrap_or(GenerationOutcome::Stale)
+    }
+
+    /// [`Self::learn`], reporting a closed learning lifetime as its own
+    /// refusal. Only [`LearnGate::Admitted`] can produce it.
+    fn learn_checked<E: LearnEvidence>(
+        &self,
+        gate: LearnGate,
+        target: LearnTarget<'_>,
+        evidence: E,
+        now: Instant,
+    ) -> Result<GenerationOutcome<(E::Outcome, u32)>, LearningClosed> {
         if target.is_refused() {
-            return GenerationOutcome::FieldNamespace;
+            return Ok(GenerationOutcome::FieldNamespace);
         }
         let learn_key = target.key();
         let key = learn_key.registry_key();
@@ -1479,8 +1671,16 @@ impl LearnedCapabilityRegistry {
             (outcome, observations)
         };
         match gate {
-            LearnGate::InGeneration(generation) => self.guarded_keyed(
+            LearnGate::InGeneration(generation) => Ok(self.guarded_keyed(
                 generation,
+                Some(&key),
+                Intent::Mutate,
+                learn_key.feature_key_raw,
+                write,
+            )),
+            LearnGate::Admitted(admission) => self.guarded_keyed_checked(
+                admission.generation(),
+                Some(admission.lifetime()),
                 Some(&key),
                 Intent::Mutate,
                 learn_key.feature_key_raw,
@@ -1491,11 +1691,11 @@ impl LearnedCapabilityRegistry {
                 let leased = self.purge_leases.read();
                 let value = write(&mut entries, &leased);
                 let incarnation = entries.get(&key).map_or(0, |entry| entry.incarnation);
-                GenerationOutcome::Applied {
+                Ok(GenerationOutcome::Applied {
                     value,
                     incarnation,
                     generation: 0,
-                }
+                })
             }
         }
     }
@@ -1537,7 +1737,30 @@ impl LearnedCapabilityRegistry {
         } = evidence;
         if let Some(existing) = entries.get_mut(key) {
             return match existing.verdict {
-                // A resident negative runs the normal observe path.
+                // A negative with routing authority takes the whole entry from
+                // a live advisory suspicion: phase, source, class, tier, timing
+                // and counters move together, so nothing advisory is inherited.
+                EntryVerdict::Negative
+                    if negative_is_advisory(existing.phase, existing.source)
+                        && !negative_is_advisory(phase, source) =>
+                {
+                    let (entry, outcome) =
+                        self.fresh_entry(tier, phase, source, evidence_class, now);
+                    *existing = entry;
+                    outcome
+                }
+                // The reverse changes nothing: not even `last_seen`, which a
+                // boundary restatement stamps its row with, so moving it would
+                // renew the deadline at the next boot.
+                EntryVerdict::Negative
+                    if negative_is_advisory(phase, source)
+                        && !negative_is_advisory(existing.phase, existing.source) =>
+                {
+                    ObserveOutcome::SuppressedByNegative
+                }
+                // Otherwise the evidence is of the resident negative's own
+                // kind and runs the normal observe path: corroboration, or a
+                // refresh that never weakens it.
                 EntryVerdict::Negative => self.observe_existing(existing, tier, now),
                 // Recency (settled rule): only a SELF-IDENTIFYING negative
                 // supersedes a resident VerifiedWorking positive -- a directly
@@ -1573,10 +1796,11 @@ impl LearnedCapabilityRegistry {
     /// observation (self-identifying proof), never decays within a
     /// revision, never claims a re-probe slot, and never backs off.
     ///
-    /// A no-op when any learned negative resides for the key: a passive
-    /// positive never clears a negative -- the negative's decay / re-probe
-    /// lifecycle owns clearing. A VerifiedWorking entry therefore lands only
-    /// on keys with no resident negative.
+    /// A no-op when a learned negative with routing authority resides for the
+    /// key: a passive positive never clears an explicit or probe-confirmed
+    /// negative -- the negative's decay / re-probe lifecycle owns clearing. A
+    /// live advisory suspicion is replaced, because a replayed row is later
+    /// than every row before it.
     ///
     /// Stage-two admission: pure over its arguments plus `now`, consulting
     /// only the resident registry state -- no internal clock.
@@ -1600,6 +1824,7 @@ impl LearnedCapabilityRegistry {
         let evidence = PositiveEvidence {
             source,
             evidence_class,
+            order: PositiveOrder::Appended,
         };
         screened_positive(self.learn(LearnGate::Ungated, target, evidence, now))
     }
@@ -1616,6 +1841,16 @@ impl LearnedCapabilityRegistry {
     ) -> PositiveOutcome {
         if let Some(existing) = entries.get_mut(key) {
             return match existing.verdict {
+                // Direct evidence of the capability supersedes a live advisory
+                // suspicion, but only when it is genuinely later: a completion
+                // admitted before the suspicion landed does not clear it.
+                EntryVerdict::Negative
+                    if negative_is_advisory(existing.phase, existing.source)
+                        && evidence.order.is_later_than(existing.incarnation) =>
+                {
+                    *existing = Self::fresh_positive(evidence.source, evidence.evidence_class, now);
+                    PositiveOutcome::Recorded
+                }
                 EntryVerdict::Negative => PositiveOutcome::SuppressedByNegative,
                 EntryVerdict::Verified => {
                     existing.observations = existing.observations.saturating_add(1);
@@ -1669,7 +1904,9 @@ impl LearnedCapabilityRegistry {
                     if matches!(decision, RoutingDecision::Allow) {
                         return RoutingDecision::Allow;
                     }
-                    if !entry.has_lapsed(self.field_repair_table(), &key, now) || entry.in_flight {
+                    if !entry.has_lapsed(self.field_repair_table(), &key, now)
+                        || entry.claim.is_some()
+                    {
                         return decision;
                     }
                     // Lapsed and unclaimed: fall through to claim the probe.
@@ -1680,11 +1917,12 @@ impl LearnedCapabilityRegistry {
         // Slow path: claim the single re-probe slot, re-checking under the
         // exclusive lock (the entry may have changed since the read).
         let mut entries = self.entries.write();
-        self.acting_negative_for_in(&mut entries, &key, now)
+        self.acting_negative_for_in(&mut entries, &key, now).0
     }
 
     /// [`Self::acting_negative_for`]'s claim-the-probe-slot logic, operating
-    /// on an already-held `entries` write guard.
+    /// on an already-held `entries` write guard. A granted claim comes back
+    /// with the id its settlement must present.
     ///
     /// [`Self::guarded_keyed`] holds `entries` for WRITE across every
     /// generation-validated call, including reads, so the fast read-only path
@@ -1695,21 +1933,23 @@ impl LearnedCapabilityRegistry {
         entries: &mut BTreeMap<RegistryKey, LearnedEntry>,
         key: &RegistryKey,
         now: Instant,
-    ) -> RoutingDecision {
+    ) -> (RoutingDecision, Option<ProbeClaimId>) {
         match entries.get_mut(key) {
-            None => RoutingDecision::Allow,
+            None => (RoutingDecision::Allow, None),
             Some(entry) => {
                 if !entry.is_acting() {
-                    return RoutingDecision::Allow;
+                    return (RoutingDecision::Allow, None);
                 }
                 let decision = entry.acting_decision();
                 if matches!(decision, RoutingDecision::Allow) {
-                    RoutingDecision::Allow
-                } else if !entry.has_lapsed(self.field_repair_table(), key, now) || entry.in_flight
+                    (RoutingDecision::Allow, None)
+                } else if !entry.has_lapsed(self.field_repair_table(), key, now)
+                    || entry.claim.is_some()
                 {
-                    decision
+                    (decision, None)
                 } else {
-                    entry.in_flight = true;
+                    let claim = self.mint_probe_claim();
+                    entry.claim = Some(claim);
                     tracing::info!(
                         event = "expire_probe",
                         state_key = %routectl_core::sanitize_for_log(&key.state_key),
@@ -1717,10 +1957,31 @@ impl LearnedCapabilityRegistry {
                         signal_tier = entry.signal.as_str(),
                         "lapsed learned negative admitted for its single re-probe",
                     );
-                    RoutingDecision::ProbeAdmitted
+                    (RoutingDecision::ProbeAdmitted, Some(claim))
                 }
             }
         }
+    }
+
+    /// A claim id no earlier grant on this registry carried. Called only with
+    /// `entries` held for writing, which orders every grant.
+    fn mint_probe_claim(&self) -> ProbeClaimId {
+        let previous = self
+            .last_probe_claim
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        ProbeClaimId(previous.wrapping_add(1))
+    }
+
+    /// The claim holding the entry's re-probe slot, if any.
+    #[cfg(test)]
+    pub(crate) fn held_claim_for_tests(
+        &self,
+        state_key: &str,
+        feature_key_raw: &str,
+        provider_kind: &str,
+    ) -> Option<ProbeClaimId> {
+        let key = Self::make_key(state_key, feature_key_raw, provider_kind);
+        self.entries.read().get(&key).and_then(|entry| entry.claim)
     }
 
     /// Read the resident negative's decay state WITHOUT claiming the
@@ -1800,18 +2061,22 @@ impl LearnedCapabilityRegistry {
     ) {
         let key = Self::make_key(state_key, feature_key_raw, provider_kind);
         let mut entries = self.entries.write();
-        self.record_probe_outcome_in(&mut entries, &key, outcome, now);
+        self.record_probe_outcome_in(&mut entries, &key, outcome, ClaimRelease::Any, now);
     }
 
     /// [`Self::record_probe_outcome`]'s body, operating on an already-held
-    /// `entries` write guard.
+    /// `entries` write guard. A success clears the entry whoever holds its
+    /// slot; the other outcomes act only when `release` names the claim holding
+    /// it. Returns `false` only for a refusal that changed nothing: its entry is
+    /// gone, or another claim or none holds the slot.
     fn record_probe_outcome_in(
         &self,
         entries: &mut BTreeMap<RegistryKey, LearnedEntry>,
         key: &RegistryKey,
         outcome: ProbeOutcome,
+        release: ClaimRelease,
         now: Instant,
-    ) {
+    ) -> bool {
         match outcome {
             ProbeOutcome::Success => {
                 // Marked whether or not an entry was resident: the settlement
@@ -1826,22 +2091,28 @@ impl LearnedCapabilityRegistry {
                         "learned-capability negative cleared by successful re-probe",
                     );
                 }
+                true
             }
             ProbeOutcome::SameCapabilityRejection => {
-                if let Some(entry) = entries.get_mut(key) {
-                    entry.consecutive_failed_probes =
-                        entry.consecutive_failed_probes.saturating_add(1);
-                    entry.observations = entry.observations.saturating_add(1);
-                    entry.last_seen = now;
-                    entry.in_flight = false;
-                    let window = self.backoff_window(key, entry.consecutive_failed_probes);
-                    entry.expires_at = now + window;
+                let Some(entry) = entries.get_mut(key) else {
+                    return false;
+                };
+                if !entry.is_held_under(release) {
+                    return false;
                 }
+                entry.consecutive_failed_probes = entry.consecutive_failed_probes.saturating_add(1);
+                entry.observations = entry.observations.saturating_add(1);
+                entry.last_seen = now;
+                entry.release_claim(release);
+                let window = self.backoff_window(key, entry.consecutive_failed_probes);
+                entry.expires_at = now + window;
+                true
             }
             ProbeOutcome::OtherError => {
                 if let Some(entry) = entries.get_mut(key) {
-                    entry.in_flight = false;
+                    entry.release_claim(release);
                 }
+                true
             }
         }
     }
@@ -1887,14 +2158,39 @@ impl LearnedCapabilityRegistry {
         current_kind: impl Fn(&str) -> &'k str,
     ) -> Vec<RecordedLearnedEntry> {
         self.note_snapshot_read();
-        self.entries
-            .read()
+        self.shared_entries()
             .iter()
-            .filter(|(key, _)| {
-                !key.provider_kind.is_empty() && key.provider_kind == current_kind(&key.state_key)
-            })
+            .filter(|(key, _)| key.is_owned_under(&current_kind))
             .map(|(key, entry)| Self::recorded_row(self.field_repair_table(), key, entry))
             .collect()
+    }
+
+    /// The rows of [`Self::owned_recorded_snapshot`], each with whether it acts
+    /// and whether its re-probe is claimed, all from one shared acquisition.
+    ///
+    /// `clock` runs once, under the guards, and its answer is returned: with
+    /// `Instant::now` every row's `first_seen` and `last_seen` lie at or before
+    /// it.
+    pub(crate) fn owned_snapshot_with_standing<'k>(
+        &self,
+        clock: impl FnOnce() -> Instant,
+        current_kind: impl Fn(&str) -> &'k str,
+    ) -> (Vec<StandingRow>, Instant) {
+        self.note_snapshot_read();
+        let table = self.field_repair_table();
+        let entries = self.shared_entries();
+        let leases = self.shared_leases();
+        let now = clock();
+        let rows = entries
+            .iter()
+            .filter(|(key, _)| key.is_owned_under(&current_kind))
+            .map(|(key, entry)| StandingRow {
+                recorded: Self::recorded_row(table, key, entry),
+                acts: Self::field_verdict_acts_in(table, &entries, &leases, key, now),
+                is_claimed: entry.claim.is_some(),
+            })
+            .collect();
+        (rows, now)
     }
 
     /// Snapshot every resident entry together with the provider kind it was
@@ -1905,6 +2201,46 @@ impl LearnedCapabilityRegistry {
             .iter()
             .map(|(key, entry)| Self::recorded_row(self.field_repair_table(), key, entry))
             .collect()
+    }
+
+    /// The entries under a SHARED guard, reported to the acquire hook as
+    /// `entries.shared` so a test can tell it from an exclusive acquisition.
+    fn shared_entries(&self) -> RwLockReadGuard<'_, BTreeMap<RegistryKey, LearnedEntry>> {
+        let entries = self.entries.read();
+        self.note_acquired("entries.shared");
+        entries
+    }
+
+    /// The purge leases under a shared guard, reported as
+    /// `purge_leases.shared`. Taken after [`Self::shared_entries`].
+    fn shared_leases(&self) -> RwLockReadGuard<'_, std::collections::HashSet<RegistryKey>> {
+        let leases = self.purge_leases.read();
+        self.note_acquired("purge_leases.shared");
+        leases
+    }
+
+    /// Whether `key` is a field verdict dispatch would act on at `now`, on
+    /// already-held guards.
+    fn field_verdict_acts_in(
+        table: crate::router::FieldRepairTable,
+        entries: &BTreeMap<RegistryKey, LearnedEntry>,
+        leases: &std::collections::HashSet<RegistryKey>,
+        key: &RegistryKey,
+        now: Instant,
+    ) -> bool {
+        crate::field_capability::capability_key_is_field_verdict(&key.feature_key)
+            // A key a purge has captured is refused, exactly as the per-key
+            // primitive refuses it: acting on one would act on state the purge
+            // already owns.
+            && !leases.contains(key)
+            // The SAME acting predicate the per-key read applies, over the same
+            // map -- not a second spelling of it. A copy here could disagree
+            // about a lapsed or non-negative entry, and the status surface would
+            // then report a verdict acting that no dispatch would act on.
+            && matches!(
+                Self::negative_state_in(table, entries, key, now),
+                NegativeState::Acting
+            )
     }
 
     fn snapshot_row(
@@ -1985,7 +2321,7 @@ impl LearnedCapabilityRegistry {
                 expires_at: entry.expires_at,
                 phase: entry.phase,
                 source: entry.source,
-                in_flight: entry.in_flight,
+                in_flight: entry.claim.is_some(),
                 consecutive_failed_probes: entry.consecutive_failed_probes,
                 evidence_class: entry.evidence_class.clone(),
                 provider_kind: key.provider_kind.clone(),
@@ -2033,7 +2369,7 @@ impl LearnedCapabilityRegistry {
                     source: exported.source,
                     // A probe settling on the pre-swap router cannot clear a
                     // slot copied onto the new one, so carry across as free.
-                    in_flight: false,
+                    claim: None,
                     consecutive_failed_probes: exported.consecutive_failed_probes,
                     evidence_class: exported.evidence_class,
                 },
@@ -2041,7 +2377,7 @@ impl LearnedCapabilityRegistry {
         }
     }
 
-    /// Drop every entry (invalidation on catalog / overlay change).
+    /// Drop every entry.
     #[cfg(test)]
     pub fn clear_all(&self) {
         self.entries.write().clear();
@@ -2081,7 +2417,7 @@ impl LearnedCapabilityRegistry {
         match entries.get_mut(key) {
             Some(entry) => {
                 entry.expires_at = now;
-                entry.in_flight = false;
+                entry.claim = None;
                 true
             }
             None => false,
@@ -2143,6 +2479,65 @@ impl LearnedCapabilityRegistry {
         let mut entries = self.entries.write();
         self.mark_seed_cleared(&key);
         Self::remove_keyed_in(&mut entries, &key)
+    }
+
+    /// Replay a re-probe the upstream refused again at `now`: back the resident
+    /// negative off from there, as the live settlement did. Returns `false`,
+    /// changing nothing, when no acting negative with routing authority is
+    /// resident.
+    ///
+    /// Rows are appended when their request ends, so a refusal that followed
+    /// this one can be replayed before it. Unless `now` is later than the
+    /// entry's last refusal, only the observation is counted: the later refusal
+    /// already set the deadline, and backing off from it would restrict for
+    /// longer than the live process did.
+    pub(crate) fn replay_refused_recheck(&self, key: LearnKey<'_>, now: Instant) -> bool {
+        let key = key.registry_key();
+        let mut entries = self.entries.write();
+        let Some(entry) = entries
+            .get_mut(&key)
+            .filter(|entry| entry.restricts_routing())
+        else {
+            return false;
+        };
+        if now <= entry.last_seen {
+            entry.observations = entry.observations.saturating_add(1);
+            return true;
+        }
+        self.record_probe_outcome_in(
+            &mut entries,
+            &key,
+            ProbeOutcome::SameCapabilityRejection,
+            ClaimRelease::Any,
+            now,
+        );
+        true
+    }
+
+    /// Move entries replayed on a clock `lead` ahead of this process's onto its
+    /// own. For a registry that holds replayed entries only.
+    ///
+    /// A time before the clock's first instant becomes that instant, which an
+    /// acting negative's deadline reads as lapsed. Two negatives with such a
+    /// deadline are dropped instead: one the free re-check owns, whose
+    /// [`RECHECK_BACKSTOP`] would start over, and a pending inferred one, whose
+    /// corroboration window would.
+    pub(crate) fn settle_replayed_times(&self, lead: Duration) {
+        if lead.is_zero() {
+            return;
+        }
+        let first = first_instant();
+        let settled = |at: Instant| at.checked_sub(lead);
+        let table = self.field_repair_table();
+        self.entries.write().retain(|key, entry| {
+            let expires_at = settled(entry.expires_at);
+            entry.first_seen = settled(entry.first_seen).unwrap_or(first);
+            entry.last_seen = settled(entry.last_seen).unwrap_or(first);
+            entry.expires_at = expires_at.unwrap_or(first);
+            expires_at.is_some()
+                || matches!(entry.verdict, EntryVerdict::Verified)
+                || (entry.is_acting() && !key.recheck_owned(table))
+        });
     }
 
     /// Whether the shipped seed is cleared for `(state_key, feature_key)` under
@@ -2303,22 +2698,17 @@ impl LearnedCapabilityRegistry {
         };
     }
 
-    /// Run `op` under the generation guard, refusing a stale catalog-scoped
-    /// operation.
+    /// Run `op` under the generation guard.
     ///
     /// THE single validated-operation shape. The generation READ lock is
-    /// acquired first and held across `op`, so validation and the entries work it
-    /// guards are one atomic step: a boundary transition (which takes the same
-    /// lock for WRITING, in the same order) cannot land between them. A
-    /// check-then-lock shape would leave a window where a catalog-scoped write
-    /// lands after the generation advanced and the prune ran -- repopulating
-    /// exactly what the boundary evicted.
+    /// acquired first and held across `op`, so the effective generation an
+    /// operation is stamped with and the entries work it describes are one
+    /// atomic step: a boundary transition (which takes the same lock for
+    /// WRITING, in the same order) cannot land between them.
     ///
-    /// A catalog-independent key is always admissible: its truth does not depend
+    /// Every key is admissible from any generation: its truth does not depend
     /// on the catalog revision, so an older generation observing one is still
-    /// observing a fact. A catalog-scoped key is admissible only from the active
-    /// generation, or from the PENDING generation a boundary has installed (see
-    /// `install_pending_generation`, which is test-only).
+    /// observing a fact.
     /// The per-key guarded operation: [`Self::guarded_keyed`] with the key built
     /// from the same three components the operation itself keys on, so the lease
     /// validated is the lease for the entry being mutated.
@@ -2401,22 +2791,42 @@ impl LearnedCapabilityRegistry {
             &std::collections::HashSet<RegistryKey>,
         ) -> T,
     ) -> GenerationOutcome<T> {
+        self.guarded_keyed_checked(generation, None, key, intent, feature_key, op)
+            .unwrap_or(GenerationOutcome::Stale)
+    }
+
+    /// [`Self::guarded_keyed`] that also refuses with [`LearningClosed`] when
+    /// `lifetime` is given and is no longer the registry's current learning
+    /// lifetime. The check runs under the held `generation` read lock, which
+    /// [`Self::close_learning_lifetime`] needs for writing, so it is atomic
+    /// with the operation.
+    fn guarded_keyed_checked<T>(
+        &self,
+        _generation: u64,
+        lifetime: Option<u64>,
+        key: Option<&RegistryKey>,
+        intent: Intent,
+        _feature_key: &str,
+        op: impl FnOnce(
+            &mut BTreeMap<RegistryKey, LearnedEntry>,
+            &std::collections::HashSet<RegistryKey>,
+        ) -> T,
+    ) -> Result<GenerationOutcome<T>, LearningClosed> {
         // ONE critical section. Every guard taken here is HELD across `op`, in
         // the documented order, and released together at the end -- so
         // validation, the lease check, the incarnation reservation and the
         // mutation are indivisible.
         let active = self.generation.read();
         self.note_acquired("generation");
+        if let Some(lifetime) = lifetime {
+            let current = *self.learning_lifetime.read();
+            self.note_acquired("learning_lifetime");
+            if lifetime != current {
+                return Err(LearningClosed);
+            }
+        }
         let pending = self.pending_generation.read();
         self.note_acquired("pending_generation");
-        let admitted = !crate::field_capability::capability_key_is_catalog_scoped(feature_key)
-            || generation == *active
-            // A caller stamped with the admitted-but-uncommitted generation is
-            // acting for the boundary that is landing, not against it.
-            || pending.is_some_and(|r| r.generation == generation);
-        if !admitted {
-            return GenerationOutcome::Stale;
-        }
         // `entries` before `purge_leases`, the documented order, held across
         // `op` below -- so `prepare_purge` (which takes the same two locks in
         // the same order) cannot interleave at all while this runs.
@@ -2427,7 +2837,7 @@ impl LearnedCapabilityRegistry {
         if let Some(key) = key
             && leases.contains(key)
         {
-            return GenerationOutcome::Reserved;
+            return Ok(GenerationOutcome::Reserved);
         }
         // Fired with EVERY guard held, immediately before the operation, to prove
         // they are one critical section: a competing boundary or purge needs a
@@ -2445,14 +2855,22 @@ impl LearnedCapabilityRegistry {
         // caller asks for no stamp): an incarnation names a VERSION of a key's
         // state, so minting one for an operation that produced no new version
         // would advance the sequence without anything to describe.
-        let reserved = match (key, intent) {
-            (Some(_), Intent::Mutate) => match self.reserve_incarnation() {
+        let is_new_version = key.is_some_and(|key| match intent {
+            Intent::Mutate => true,
+            Intent::MutateHeld(claim) => entries
+                .get(key)
+                .is_none_or(|entry| entry.is_held_under(ClaimRelease::Held(claim))),
+            Intent::Read => false,
+        });
+        let reserved = if is_new_version {
+            match self.reserve_incarnation() {
                 Some(reserved) => Some(reserved),
-                None => return GenerationOutcome::Exhausted,
-            },
-            // A read, or a whole-registry operation naming no key: no version is
-            // produced, so none is named.
-            _ => None,
+                None => return Ok(GenerationOutcome::Exhausted),
+            }
+        } else {
+            // A read, a refusal that lost its hold, or a whole-registry operation
+            // naming no key: no version is produced, so none is named.
+            None
         };
         // Reports the generation active AT operation time; still under the
         // guard, so it equals what was validated.
@@ -2483,11 +2901,11 @@ impl LearnedCapabilityRegistry {
         drop(entries);
         drop(pending);
         drop(active);
-        GenerationOutcome::Applied {
+        Ok(GenerationOutcome::Applied {
             value: out,
             incarnation,
             generation,
-        }
+        })
     }
 
     /// Reserve the next incarnation WITHOUT touching any entry.
@@ -2593,14 +3011,16 @@ impl LearnedCapabilityRegistry {
     #[allow(clippy::unused_self)]
     const fn note_snapshot_read(&self) {}
 
-    /// How many times [`Self::snapshot`] has been called.
+    /// How many snapshot reads this registry has served: [`Self::snapshot`],
+    /// [`Self::owned_recorded_snapshot`] (which [`Self::owned_snapshot`] calls)
+    /// and the paired read behind `Router::answered_capability_snapshot`.
     ///
     /// The executable half of the one-read contract: a consumer claiming to derive
     /// two lists from one snapshot is checked against this, not against its source
     /// text.
     #[cfg(any(test, feature = "test-utils"))]
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn snapshot_reads(&self) -> usize {
+    #[doc(hidden)]
+    pub fn snapshot_reads(&self) -> usize {
         self.snapshot_reads
             .load(std::sync::atomic::Ordering::SeqCst)
     }
@@ -2661,13 +3081,11 @@ impl LearnedCapabilityRegistry {
 
     /// Record a negative observation on behalf of `generation`.
     ///
-    /// Returns [`GenerationOutcome::Stale`] when the submitting generation has
-    /// been superseded and the key is catalog-scoped: the caller must then emit
-    /// no ledger event and bump no metric, because the observation describes a
-    /// catalog revision the daemon has left.
-    ///
     /// Returns [`GenerationOutcome::FieldNamespace`] when the stored key would
     /// sit in the envelope-field namespace; see [`Self::observe`].
+    ///
+    /// Does not check the learning admission lifetime; crate code teaches
+    /// through the stamped doors that take a `LearningAdmission` instead.
     pub fn observe_in_generation(
         &self,
         generation: u64,
@@ -2726,6 +3144,7 @@ impl LearnedCapabilityRegistry {
     /// Refuses a field-namespace key exactly as [`Self::observe_in_generation`]
     /// does; a field verdict goes through
     /// [`Self::observe_field_verdict_in_generation`].
+    #[cfg(test)]
     pub(crate) fn observe_in_generation_with_observations(
         &self,
         generation: u64,
@@ -2738,6 +3157,7 @@ impl LearnedCapabilityRegistry {
 
     /// [`Self::observe_in_generation_with_observations`] for a field verdict,
     /// keyed by its minted identity.
+    #[cfg(any(test, feature = "test-utils"))]
     pub(crate) fn observe_field_verdict_in_generation(
         &self,
         generation: u64,
@@ -2749,6 +3169,7 @@ impl LearnedCapabilityRegistry {
         self.observe_counted_in_generation(generation, target, evidence, now)
     }
 
+    #[cfg(any(test, feature = "test-utils"))]
     fn observe_counted_in_generation(
         &self,
         generation: u64,
@@ -2756,21 +3177,35 @@ impl LearnedCapabilityRegistry {
         evidence: NegativeEvidence<'_>,
         now: Instant,
     ) -> GenerationOutcome<(ObserveOutcome, u32)> {
-        let result = self.learn(LearnGate::InGeneration(generation), target, evidence, now);
+        self.observe_counted_checked(LearnGate::InGeneration(generation), target, evidence, now)
+            .unwrap_or(GenerationOutcome::Stale)
+    }
+
+    fn observe_counted_checked(
+        &self,
+        gate: LearnGate,
+        target: LearnTarget<'_>,
+        evidence: NegativeEvidence<'_>,
+        now: Instant,
+    ) -> Result<GenerationOutcome<(ObserveOutcome, u32)>, LearningClosed> {
+        let result = self.learn_checked(gate, target, evidence, now)?;
         if result == GenerationOutcome::FieldNamespace {
-            return result;
+            return Ok(result);
         }
         // `learn` has already released every lock it took by the time it
         // returns, so this fires with no lock held: the exact point a test
         // needs to run a sibling mutation on the same key and prove THIS
         // call's captured `observations` survives it unread-back.
         self.fire_post_observe_test_hook();
-        result
+        Ok(result)
     }
 
     /// Record a positive observation on behalf of `generation`, with the same
     /// staleness rule and the same field-namespace refusal as
     /// [`Self::observe_in_generation`].
+    ///
+    /// Does not check the learning admission lifetime; crate code teaches
+    /// through the stamped doors that take a `LearningAdmission` instead.
     pub fn observe_positive_in_generation(
         &self,
         generation: u64,
@@ -2783,6 +3218,7 @@ impl LearnedCapabilityRegistry {
         let evidence = PositiveEvidence {
             source,
             evidence_class,
+            order: PositiveOrder::Unordered,
         };
         self.learn(LearnGate::InGeneration(generation), target, evidence, now)
             .map_value(|(outcome, _)| outcome)
@@ -2802,6 +3238,9 @@ impl LearnedCapabilityRegistry {
     /// replaced negative, or no entry); `Refreshed` when a positive already
     /// resided. [`GenerationOutcome::FieldNamespace`] when the key is or
     /// normalizes into the envelope-field namespace.
+    ///
+    /// Does not check the learning admission lifetime; crate code teaches
+    /// through the stamped doors that take a `LearningAdmission` instead.
     pub fn observe_accepted_beta_in_generation(
         &self,
         generation: u64,
@@ -2865,6 +3304,7 @@ impl LearnedCapabilityRegistry {
         let evidence = PositiveEvidence {
             source,
             evidence_class: Some(routectl_core::capability::BETA_ACCEPTED),
+            order: PositiveOrder::Appended,
         };
         self.observe_positive_in(entries, leased, key, evidence, now)
     }
@@ -2891,7 +3331,7 @@ impl LearnedCapabilityRegistry {
             provider_kind,
             |entries, _leased| {
                 let key = Self::make_key(state_key, feature_key_raw, provider_kind);
-                self.acting_negative_for_in(entries, &key, now)
+                self.acting_negative_for_in(entries, &key, now).0
             },
         ) {
             // A read reports the resident entry's own metadata; `Reserved` and
@@ -2937,10 +3377,10 @@ impl LearnedCapabilityRegistry {
                 let Some(source) = entries.get(&key).map(|entry| entry.source) else {
                     return BetaLaneReading::NoVerdict;
                 };
-                let decision = match claim {
+                let (decision, granted) = match claim {
                     ProbeClaim::Claim => self.acting_negative_for_in(entries, &key, now),
-                    ProbeClaim::Forgo => Self::unclaimed_decision_in(entries, &key),
-                    ProbeClaim::Peek => self.peeked_decision_in(entries, &key, now),
+                    ProbeClaim::Forgo => (Self::unclaimed_decision_in(entries, &key), None),
+                    ProbeClaim::Peek => (self.peeked_decision_in(entries, &key, now), None),
                 };
                 match decision {
                     RoutingDecision::RouteAway { signal, phase } => {
@@ -2950,10 +3390,10 @@ impl LearnedCapabilityRegistry {
                             source,
                         }
                     }
-                    RoutingDecision::ProbeAdmitted if claim == ProbeClaim::Peek => {
-                        BetaLaneReading::ProbeFree { source }
-                    }
-                    RoutingDecision::ProbeAdmitted => BetaLaneReading::ProbeAdmitted { source },
+                    RoutingDecision::ProbeAdmitted => match granted {
+                        Some(claim) => BetaLaneReading::ProbeAdmitted { source, claim },
+                        None => BetaLaneReading::ProbeFree { source },
+                    },
                     RoutingDecision::Allow if Self::is_verified_working_in(entries, &key) => {
                         BetaLaneReading::VerifiedPositive { source }
                     }
@@ -2986,7 +3426,7 @@ impl LearnedCapabilityRegistry {
         let decision = entry.acting_decision();
         if matches!(decision, RoutingDecision::Allow)
             || !entry.has_lapsed(self.field_repair_table(), key, now)
-            || entry.in_flight
+            || entry.claim.is_some()
         {
             decision
         } else {
@@ -3006,15 +3446,12 @@ impl LearnedCapabilityRegistry {
             .map_or(RoutingDecision::Allow, LearnedEntry::acting_decision)
     }
 
-    /// Remove a keyed entry on behalf of `generation` (the probe-settlement
-    /// clear), with the same staleness rule.
+    /// Reserve `(state_key, feature_key)` for an operator purge: capture the
+    /// resident entry and take the key's lease.
     ///
-    /// A stale settlement is a no-op AND emits nothing: the probe it settles
-    /// was issued against a catalog revision the daemon has left, so treating
-    /// it as authoritative would clear an entry the live generation still
-    /// believes.
-    /// Reserve `(state_key, feature_key)` for an operator purge: validate the
-    /// generation, capture the resident entry, and take the key's lease.
+    /// `_generation` names the Router generation the purge arrived through. It
+    /// gates nothing: no learned key is catalog-scoped, so a purge through a
+    /// superseded Router reserves the same key the published one would.
     ///
     /// The entry is LEFT RESIDENT. Nothing is removed until
     /// [`Self::finalize_purge`], which the caller reaches only after its durable
@@ -3025,13 +3462,13 @@ impl LearnedCapabilityRegistry {
     /// silent mutation.
     ///
     /// Takes the documented locks in the documented order, once, top to bottom,
-    /// so a boundary transition cannot land between the generation check and the
-    /// capture. Returns while still holding nothing: the caller awaits SQLite with
+    /// so a boundary transition cannot land between the pending-boundary check and
+    /// the capture. Returns while still holding nothing: the caller awaits SQLite with
     /// no registry lock held, which is the whole point of splitting prepare from
     /// finalize.
     pub fn prepare_purge(
         &self,
-        generation: u64,
+        _generation: u64,
         state_key: &str,
         feature_key_raw: &str,
         provider_kind: &str,
@@ -3041,17 +3478,8 @@ impl LearnedCapabilityRegistry {
         self.note_acquired("generation");
         let pending = self.pending_generation.read();
         self.note_acquired("pending_generation");
-        // Same admission rule as every other generation-validated operation: a
-        // wire-shape fact is catalog-independent and admitted regardless of age; a
-        // catalog-scoped one belongs to the generation that learned it.
-        let admitted = !crate::field_capability::capability_key_is_catalog_scoped(&key.feature_key)
-            || generation == *active
-            || pending.is_some_and(|r| r.generation == generation);
-        if !admitted {
-            return PurgePreparation::Stale;
-        }
         // An ADMITTED-BUT-UNSETTLED boundary refuses the purge, in the same
-        // acquisition as the staleness check above. A purge admitted now would
+        // acquisition as the generation read above. A purge admitted now would
         // commit its clear stamped with a generation whose promotion is still
         // undecided: if the boundary then rolls back, the writer rejects that row
         // as belonging to a generation that never landed, and the operator would
@@ -3072,7 +3500,7 @@ impl LearnedCapabilityRegistry {
         // slot, and an open lease refuses that settlement: leasing now would
         // leave the slot claimed after a restore, with no re-probe left to
         // release it.
-        if entry.in_flight {
+        if entry.claim.is_some() {
             return PurgePreparation::Busy;
         }
         let captured = entry.clone();
@@ -3111,11 +3539,18 @@ impl LearnedCapabilityRegistry {
         if self.seed_clears.read().contains(&key) {
             return PurgePreparation::Absent;
         }
-        if !leases.insert(key.clone()) {
+        if leases.contains(&key) {
             return PurgePreparation::Busy;
         }
+        // Its own version, so the clear orders after an address change of the
+        // entry and before whatever is learned next. Reserved before the lease
+        // is taken: an exhausted sequence leaves nothing held.
+        let Some(incarnation) = self.reserve_incarnation() else {
+            return PurgePreparation::Busy;
+        };
+        leases.insert(key.clone());
         PurgePreparation::SeedLift(PurgeLease {
-            incarnation: 0,
+            incarnation,
             key,
             captured: None,
             field_repair_table: self.field_repair_table(),
@@ -3132,17 +3567,23 @@ impl LearnedCapabilityRegistry {
     /// lease is still held would let a request send the flag and then have its
     /// rejection's negative lease-refused, leaving the marker with nothing
     /// acting behind it. Holding `entries` also keeps the mark from
-    /// interleaving with a boundary transition's marker prune.
-    pub fn finalize_seed_lift(&self, mut lease: PurgeLease) {
+    /// interleaving with an address change, which drops markers under the same
+    /// guard: a lift reserved before the change records none, and this returns
+    /// `false`.
+    pub fn finalize_seed_lift(&self, mut lease: PurgeLease) -> bool {
         let entries = self.entries.write();
         self.note_acquired("entries");
         let mut leases = self.purge_leases.write();
         self.note_acquired("purge_leases");
-        self.mark_seed_cleared(&lease.key);
+        let applies = !self.precedes_address(&lease.key.state_key, lease.incarnation);
+        if applies {
+            self.mark_seed_cleared(&lease.key);
+        }
         leases.remove(&lease.key);
         drop(leases);
         drop(entries);
         lease.settled = true;
+        applies
     }
 
     /// Whether the purge-lease set is write-lockable right now. Test-only.
@@ -3209,9 +3650,8 @@ impl LearnedCapabilityRegistry {
     /// the committed `cleared` row will.
     ///
     /// Called ONLY after the durable clear has committed, so the removal and the
-    /// ledger agree from this instant on. Returns whether an entry was removed --
-    /// `false` would mean the entry vanished under an open lease, which nothing
-    /// can currently do.
+    /// ledger agree from this instant on. Returns whether an entry was removed:
+    /// `false` when an address change of its provider entry removed it first.
     pub fn finalize_purge(&self, mut lease: PurgeLease) -> bool {
         let mut entries = self.entries.write();
         self.note_acquired("entries");
@@ -3227,6 +3667,9 @@ impl LearnedCapabilityRegistry {
         let removed = if matches {
             self.mark_seed_cleared(&lease.key);
             entries.remove(&lease.key).is_some()
+        } else if self.precedes_address(&lease.key.state_key, lease.incarnation) {
+            // The entry left with its provider's earlier address.
+            false
         } else {
             tracing::error!(
                 event = "purge_incarnation_mismatch",
@@ -3246,7 +3689,8 @@ impl LearnedCapabilityRegistry {
     }
 
     /// Release a reserved purge WITHOUT removing anything: the durable clear did
-    /// not commit, so the entry stays exactly as it was and keeps acting.
+    /// not commit. The entry keeps acting, unless its provider entry got another
+    /// address meanwhile, which removed it.
     ///
     /// There is nothing to put back -- prepare never removed it -- which is why
     /// this path cannot restore the entry wrongly.
@@ -3258,12 +3702,10 @@ impl LearnedCapabilityRegistry {
     }
 
     /// Remove a keyed entry on behalf of `generation` (the probe-settlement
-    /// clear), with the same staleness rule.
+    /// clear), under the same atomic guard.
     ///
-    /// A stale settlement is a no-op AND emits nothing: the probe it settles
-    /// was issued against a catalog revision the daemon has left, so treating
-    /// it as authoritative would clear an entry the live generation still
-    /// believes.
+    /// Does not check the learning admission lifetime; crate code teaches
+    /// through the stamped doors that take a `LearningAdmission` instead.
     pub fn remove_keyed_in_generation(
         &self,
         generation: u64,
@@ -3280,21 +3722,6 @@ impl LearnedCapabilityRegistry {
                 let key = Self::make_key(state_key, feature_key_raw, provider_kind);
                 Self::remove_keyed_in(entries, &key)
             },
-        )
-    }
-
-    /// [`Self::remove_keyed_in_generation`] for a field verdict, keyed by its
-    /// minted identity.
-    pub(crate) fn remove_field_verdict_in_generation(
-        &self,
-        generation: u64,
-        key: &FieldVerdictKey,
-    ) -> GenerationOutcome<bool> {
-        self.remove_keyed_in_generation(
-            generation,
-            key.registry_key(),
-            key.capability_key(),
-            key.provider_kind(),
         )
     }
 
@@ -3342,8 +3769,9 @@ impl LearnedCapabilityRegistry {
 
     /// Install the generation a boundary has admitted.
     ///
-    /// Production installs it INSIDE [`Self::with_boundary_cut`], which is the only
-    /// window where the install and the survivor snapshot are indivisible. This
+    /// The boundary protocol installs it INSIDE [`Self::with_boundary_cut`], the
+    /// only window where the install and the survivor snapshot are indivisible
+    /// (the daemon itself takes no live cut). This
     /// entry point exists for tests that stage a pending generation directly;
     /// it takes `generation` before `pending_generation` like every other path.
     #[cfg(test)]
@@ -3521,9 +3949,6 @@ impl LearnedCapabilityRegistry {
 
         let survivors: Vec<RecordedLearnedEntry> = entries
             .iter()
-            .filter(|(key, _)| {
-                !crate::field_capability::capability_key_is_catalog_scoped(&key.feature_key)
-            })
             .map(|(key, entry)| Self::recorded_row(self.field_repair_table(), key, entry))
             .collect();
 
@@ -3554,14 +3979,11 @@ impl LearnedCapabilityRegistry {
         self.entries.try_read().map(|entries| entries.len())
     }
 
-    /// Advance the generation and run the catalog-scoped prune as ONE
-    /// transition, returning `(new_generation, pruned)`. The prune removes
-    /// nothing: no key is catalog-scoped.
+    /// Promote the admitted pending generation, keeping every entry and
+    /// seed-clear marker: no key is catalog-scoped, so `pruned` is always 0.
     ///
-    /// Paired under a single lock acquisition so there is no window in which the
-    /// generation has advanced but the stale entries are still readable, nor one
-    /// in which they are gone while an old generation is still admitted to
-    /// re-learn them.
+    /// Takes `generation -> pending_generation -> entries`, the cut's own order,
+    /// and holds the `entries` write lock across the promotion.
     pub fn commit_boundary_transition(&self, receipt: &BoundaryReceipt) -> BoundarySettlement {
         let mut generation = self.generation.write();
         self.note_acquired("generation");
@@ -3597,18 +4019,15 @@ impl LearnedCapabilityRegistry {
             return BoundarySettlement::StaleReceipt;
         }
 
-        let mut entries = self.entries.write();
+        // Held to the end, so no entries reader observes the generation
+        // mid-promotion.
+        let _entries = self.entries.write();
         self.note_acquired("entries");
         *pending = None;
         *generation = receipt.generation;
-        let before = entries.len();
-        entries.retain(|key, _| {
-            !crate::field_capability::capability_key_is_catalog_scoped(&key.feature_key)
-        });
-        self.prune_catalog_scoped_seed_clears();
         BoundarySettlement::Applied {
             generation: *generation,
-            pruned: before - entries.len(),
+            pruned: 0,
         }
     }
 
@@ -3693,34 +4112,20 @@ impl LearnedCapabilityRegistry {
         // a lock released before the read orders nothing, and a field key is
         // catalog-generation independent so there was no admission to order anyway.
         let table = self.field_repair_table();
-        let entries = self.entries.read();
-        let leases = self.purge_leases.read();
+        let entries = self.shared_entries();
+        let leases = self.shared_leases();
         entries
             .iter()
-            .filter(|(key, _)| {
-                crate::field_capability::capability_key_is_field_verdict(&key.feature_key)
-            })
-            // A key a purge has captured is refused, exactly as the per-key
-            // primitive refuses it: acting on one would act on state the purge
-            // already owns.
-            .filter(|(key, _)| !leases.contains(*key))
             .filter(|(key, _)| key.provider_kind == current_kind(&key.state_key))
-            // The SAME acting predicate the per-key read applies, over the same
-            // map -- not a second spelling of it. A copy here could disagree
-            // about a lapsed or non-negative entry, and the status surface would
-            // then report a verdict acting that no dispatch would act on.
-            .filter_map(|(key, entry)| {
-                matches!(
-                    Self::negative_state_in(table, &entries, key, now),
-                    NegativeState::Acting
-                )
-                .then_some((
+            .filter(|(key, _)| Self::field_verdict_acts_in(table, &entries, &leases, key, now))
+            .map(|(key, entry)| {
+                (
                     // The registry's own key type is private, so the projection
                     // hands back its two normalized halves -- which is what a
                     // caller outside this module keys on anyway.
                     (key.state_key.clone(), key.feature_key.clone()),
                     entry.incarnation,
-                ))
+                )
             })
             .collect()
     }
@@ -3778,9 +4183,7 @@ impl LearnedCapabilityRegistry {
     }
 
     /// Lapse an entry into a single re-probe on behalf of `generation`, under
-    /// the same atomic guard. A stale catalog-scoped expiry is refused: the
-    /// entry belongs to a catalog revision the daemon has left, so resetting its
-    /// decay clock would extend a verdict the boundary is discarding.
+    /// the same atomic guard.
     pub fn expire_keyed_in_generation(
         &self,
         generation: u64,
@@ -3803,10 +4206,8 @@ impl LearnedCapabilityRegistry {
 
     /// Settle a re-probe on behalf of `generation`, under the same atomic guard.
     ///
-    /// A stale catalog-scoped settlement is refused, so the caller emits no
-    /// cleared event and bumps no metric: the probe was issued against a catalog
-    /// revision the daemon has left, and treating its result as authoritative
-    /// would clear or back off an entry the live generation still believes.
+    /// Does not check the learning admission lifetime; crate code teaches
+    /// through the stamped doors that take a `LearningAdmission` instead.
     pub fn record_probe_outcome_in_generation(
         &self,
         generation: u64,
@@ -3823,7 +4224,7 @@ impl LearnedCapabilityRegistry {
             provider_kind,
             |entries, _leased| {
                 let key = Self::make_key(state_key, feature_key_raw, provider_kind);
-                self.record_probe_outcome_in(entries, &key, outcome, now);
+                self.record_probe_outcome_in(entries, &key, outcome, ClaimRelease::Any, now);
             },
         )
     }
@@ -3856,33 +4257,6 @@ impl LearnedCapabilityRegistry {
             | GenerationOutcome::Exhausted
             | GenerationOutcome::FieldNamespace => None,
         }
-    }
-
-    /// Drop every catalog-scoped entry, keeping the catalog-independent ones.
-    /// Returns how many were removed.
-    ///
-    /// The eviction half of the boundary: paired with
-    /// [`Self::advance_generation`] under one caller-held transition so no
-    /// window exists where the generation advanced but the stale entries are
-    /// still resident.
-    #[cfg(test)]
-    pub(crate) fn prune_catalog_scoped(&self) -> usize {
-        let mut entries = self.entries.write();
-        let before = entries.len();
-        entries.retain(|key, _| {
-            !crate::field_capability::capability_key_is_catalog_scoped(&key.feature_key)
-        });
-        self.prune_catalog_scoped_seed_clears();
-        before - entries.len()
-    }
-
-    /// Drop every catalog-scoped seed-clear marker. Runs inside the boundary
-    /// transition, under the `entries` write lock, because the next boot's
-    /// replay drops the rows behind them at the same boundary.
-    fn prune_catalog_scoped_seed_clears(&self) {
-        self.seed_clears.write().retain(|key| {
-            !crate::field_capability::capability_key_is_catalog_scoped(&key.feature_key)
-        });
     }
 
     /// Build the map key, normalizing the raw capability key so an insert
@@ -3978,7 +4352,7 @@ impl LearnedCapabilityRegistry {
             first_seen: now,
             last_seen: now,
             expires_at,
-            in_flight: false,
+            claim: None,
             consecutive_failed_probes: 0,
             phase,
             source,
@@ -4006,7 +4380,7 @@ impl LearnedCapabilityRegistry {
             first_seen: now,
             last_seen: now,
             expires_at: now,
-            in_flight: false,
+            claim: None,
             consecutive_failed_probes: 0,
             phase: FailurePhase::F3,
             source,
@@ -5659,6 +6033,10 @@ mod tests {
 }
 
 #[cfg(test)]
+#[path = "learned_capability_authority_tests.rs"]
+mod authority_tests;
+
+#[cfg(test)]
 #[path = "learned_capability_generation_tests.rs"]
 mod generation_tests;
 
@@ -5677,6 +6055,10 @@ mod namespace_tests;
 #[cfg(test)]
 #[path = "learned_capability_beta_cap_tests.rs"]
 mod beta_cap_tests;
+
+#[cfg(test)]
+#[path = "learned_capability_admission_tests.rs"]
+mod admission_tests;
 
 #[cfg(test)]
 #[path = "learned_capability_seed_clear_tests.rs"]

@@ -145,6 +145,15 @@ credential = "literal:k"
 auth = "bearer"
 "#;
 
+/// A lane whose body carries Anthropic's own web search tool.
+const ANTHROPIC_P1: &str = r#"
+[providers.p1]
+format = "anthropic-messages"
+base_url = "https://example.test"
+credential = "literal:k"
+auth = "x-api-key"
+"#;
+
 const ANTHROPIC_P1_FORWARDED: &str = r#"
 [providers.p1]
 format = "anthropic-messages"
@@ -542,6 +551,7 @@ fn rows() -> Vec<Row> {
             ..Row::new("fold over the byte cap")
         },
         Row {
+            config: ANTHROPIC_P1,
             request: forced_web_search_request(),
             chunks: vec![text("no search was run"), stop("stop")],
             ..Row::new("forced web search with no evidence")
@@ -653,7 +663,7 @@ async fn the_forced_search_reply_is_a_suspect_the_stream_policy_refuses() {
         gate: None,
         untranslated: None,
     });
-    let router = router_over(OPENAI_P1, &provider);
+    let router = router_over(ANTHROPIC_P1, &provider);
     let dispatched = router
         .stream_with_options(forced_web_search_request(), RouterOptions::default())
         .await;

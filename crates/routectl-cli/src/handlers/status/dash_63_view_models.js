@@ -37,6 +37,7 @@
     var ctx = {
       nowMs: panelNowMs(rec),
       startText: startText,
+      isLearningOff: rec.data.learning_enabled === false,
       items: modelsAttentionItems(SOURCES.attention),
       used: modelsUsedNicknames(SOURCES[QUERY_MODELS_SOURCE])
     };
@@ -138,14 +139,32 @@
     return label;
   }
 
-  // One model's list item: its upstream id, its state, and its lane count.
+  // One model's list item: its upstream id, its state, and its second line.
   function modelsListRow(group, ctx) {
-    var n = group.lanes.length;
     return {
       name: modelsUpstream(group),
       side: modelsGroupState(group, ctx),
-      sub: document.createTextNode(n + phrase(n, ' lane', ' lanes'))
+      sub: modelsListSub(group)
     };
+  }
+
+  // The lane count, and at the line's end whether a learned or user-set rule
+  // restricts any capability of any lane, apart from the state above it.
+  function modelsListSub(group) {
+    var n = group.lanes.length;
+    var line = document.createElement('span');
+    line.className = 'models-sub';
+    line.appendChild(attentionText('span', 'models-sub-lanes', n + phrase(n, ' lane', ' lanes')));
+    if (group.lanes.some(modelsIsRestricted)) {
+      line.appendChild(attentionText('span', 'models-restrictions', 'Restrictions'));
+    }
+    return line;
+  }
+
+  // The panel decides it: a cell whose nicknames differ carries no single
+  // action to read it from.
+  function modelsIsRestricted(row) {
+    return row.capabilities.some(function (cell) { return cell.restricted === true; });
   }
 
   function modelsUpstream(group) {
@@ -593,8 +612,9 @@
   // One thing per row: the state (left out on a model's only lane, whose
   // list item shows it), a nickname per row, the account, the transit count
   // over one changed path per row, and every capability with a result, one
-  // per row. The capabilities with no result yet are one counted line under
-  // them. A learned refusal is a capability row like the others, marked.
+  // per row, with at most one note under its value. The capabilities with
+  // no result yet are one counted line under them. A learned refusal is a
+  // capability row like the others, marked.
   function modelsLaneRows(row, ctx, isOnly) {
     var out = isOnly ? [] : [modelsRow('State', modelsStateCell(row, ctx))];
     row.nicknames.forEach(function (nickname, i) {
@@ -607,7 +627,11 @@
     out.push(modelsGroupHead('Capabilities',
       row.capabilities.length ? null : modelsAbsent('none')));
     row.capabilities.forEach(function (cell) {
-      if (!modelsIsUnseen(cell)) { out.push(modelsCapabilityRow(cell, modelsRefusalOf(row, cell))); }
+      if (modelsIsUnseen(cell)) { return; }
+      var line = modelsCapabilityRow(cell, modelsRefusalOf(row, cell), ctx.isLearningOff);
+      var note = modelsCapNote(cell, ctx.isLearningOff);
+      if (note) { modelsAddNote(line, note); }
+      out.push(line);
     });
     if (unseen.length) { out.push(modelsUnseenRow(unseen)); }
     return out;
@@ -632,7 +656,7 @@
     row.className = 'models-row models-unseen';
     row.title = cells.map(function (cell) { return String(cell.capability); }).join('\n');
     row.appendChild(attentionText('span', 'models-row-name models-unseen-text',
-      cells.length + ' ' + MODELS_VERDICT_WORDS[MODELS_UNSEEN_VERDICT]));
+      cells.length + ' ' + MODELS_VERDICT_WORDS[MODELS_UNSEEN_VERDICT].toLowerCase()));
     row.appendChild(modelsRowValue('models-row-value', null));
     return row;
   }
@@ -644,6 +668,15 @@
     line.appendChild(attentionText('span', 'models-row-name', name));
     line.appendChild(modelsRowValue('models-row-value', value));
     return line;
+  }
+
+  // A qualifier of `line`'s value, drawn directly under it. The space draws
+  // nothing in the grid; it keeps the value and the note apart for a screen
+  // reader and a copy.
+  function modelsAddNote(line, text) {
+    line.classList.add('models-row--noted');
+    line.appendChild(document.createTextNode(' '));
+    line.appendChild(attentionText('span', 'models-note', text));
   }
 
   function modelsRowValue(cls, value) {
@@ -741,41 +774,204 @@
 
   // Plain words for the verdict tokens the models panel sends whose words
   // differ from the token (routectl-core's verdicts plus the router's
-  // panel-only display verdicts). Any other token, and every capability
-  // key, reads as itself with its underscores spaced; the raw tokens stay
-  // first in the row's tooltip.
+  // panel-only display verdicts). Any other verdict token reads as itself
+  // with its underscores spaced and its first letter capitalized. A
+  // capability reads as the panel's label, or, on a cell without one, as its
+  // key with its underscores spaced; the raw tokens stay first in the row's
+  // tooltip.
   var MODELS_VERDICT_WORDS = {
-    unknown: 'not yet seen',
-    verified: 'works',
-    broken: 'refused',
-    suspect: 'maybe ignored',
-    forced_supported: 'supported by config',
-    forced_unsupported: 'unsupported by config',
-    unrepresentable: 'cannot be sent',
-    mixed: 'differs by nickname'
+    unknown: 'Not yet seen',
+    verified: 'Works',
+    broken: 'Refused',
+    suspect: 'Maybe ignored',
+    forced_supported: 'Supported by config',
+    forced_unsupported: 'Unsupported by config',
+    unrepresentable: 'Cannot be sent',
+    mixed: 'Differs by nickname'
   };
+
+  // A learned cell reads how strong its evidence is in place of its verdict
+  // words. An evidence token not listed here, or one on a cell another tier
+  // decides, reads the verdict words.
+  var MODELS_LEARNED_LAYER = 'learned';
+  var MODELS_EVIDENCE_WORDS = {
+    pending: 'Suspected (1 observation)',
+    advisory: 'Possibly ignored',
+    authoritative: 'Refused',
+    verified: 'Verified'
+  };
+
+  // The grades that route nothing: their row carries a note saying so,
+  // and is not marked as a capability the lane cannot use.
+  var MODELS_SUSPICIONS = ['pending', 'advisory'];
+  var MODELS_ROUTING_NOTE = 'Does not affect routing';
+
+  // The shipped seed's withhold is a default, not a provider's refusal, so it
+  // never reads as one.
+  var MODELS_SEED_LAYER = 'seed';
+  var MODELS_SEED_WITHHOLD_VERDICT = 'broken';
+  var MODELS_SEED_WITHHOLD_WORDS = 'Withheld by default';
+
+  // A learned output ceiling with routing authority reads as the limit it
+  // names. Whether the stored value meets the router's usable floor is the
+  // panel's `ceiling_usable`, independent of the cell's action; the page
+  // never judges a value itself.
+  var MODELS_AUTHORITATIVE = 'authoritative';
+  var MODELS_ROUTE_AWAY = 'route_away';
+  var MODELS_ADJUST = 'adjust';
+  var MODELS_UNUSABLE_LIMIT = 'Unusable limit';
+  var MODELS_UNUSABLE_NOTE = 'May use fallback when a request sets a limit';
 
   function modelsSpacedToken(token) {
     return String(token).replace(/_/g, ' ');
   }
 
+  function modelsSentence(text) {
+    return text.charAt(0).toUpperCase() + text.slice(1);
+  }
+
   function modelsVerdictWords(verdict) {
     var raw = String(verdict);
     return Object.prototype.hasOwnProperty.call(MODELS_VERDICT_WORDS, raw) ?
-      MODELS_VERDICT_WORDS[raw] : modelsSpacedToken(raw);
+      MODELS_VERDICT_WORDS[raw] : modelsSentence(modelsSpacedToken(raw));
+  }
+
+  // The cell's evidence token when it is a learned cell's and has words here,
+  // else null.
+  function modelsEvidence(cell) {
+    var token = cell.evidence;
+    return cell.layer === MODELS_LEARNED_LAYER && typeof token === 'string' &&
+      Object.prototype.hasOwnProperty.call(MODELS_EVIDENCE_WORDS, token) ? token : null;
+  }
+
+  function modelsIsSuspicion(cell) {
+    return MODELS_SUSPICIONS.indexOf(modelsEvidence(cell)) >= 0;
+  }
+
+  // The cell's learned output ceiling as `{ tokens, isUsable }`, or null
+  // when the cell names none or its evidence holds no routing authority.
+  function modelsLimitOf(cell) {
+    if (modelsEvidence(cell) !== MODELS_AUTHORITATIVE || !Number.isSafeInteger(cell.ceiling) ||
+        typeof cell.ceiling_usable !== 'boolean') {
+      return null;
+    }
+    return { tokens: cell.ceiling, isUsable: cell.ceiling_usable };
+  }
+
+  function modelsLimitWords(limit) {
+    return limit.isUsable ? groupedDigits(limit.tokens) + ' tokens' : MODELS_UNUSABLE_LIMIT;
+  }
+
+  // What a higher limit meets, by the cell's action. `adjust` keeps the
+  // target and lowers the limit before sending. `route_away` demotes the
+  // target behind the chain's others without guaranteeing a request leaves
+  // it. A limit due for a re-test reads its refusal note instead.
+  function modelsLimitNote(limit, action) {
+    if (action === MODELS_ADJUST && limit.isUsable) {
+      return 'Higher limits are normally lowered to ' + groupedDigits(limit.tokens);
+    }
+    if (action !== MODELS_ROUTE_AWAY) { return null; }
+    return limit.isUsable ? 'May use fallback above ' + groupedDigits(limit.tokens) : MODELS_UNUSABLE_NOTE;
+  }
+
+  // What a refusal does to a request that carries the capability, or that it
+  // is due for a re-test, by the panel's `refusal_effect`. The router confirms
+  // it; a value not listed here, or none, says nothing certain and gets no note.
+  var MODELS_DUE = 'due';
+  var MODELS_REFUSAL_NOTES = {
+    removed: 'Normally removed before sending',
+    changed: 'Normally changed before sending',
+    may_move: 'May use fallback when requested',
+    due: 'Due for a re-test'
+  };
+
+  function modelsRefusalNote(cell) {
+    var effect = cell.refusal_effect;
+    return modelsEvidence(cell) === MODELS_AUTHORITATIVE && typeof effect === 'string' &&
+      Object.prototype.hasOwnProperty.call(MODELS_REFUSAL_NOTES, effect) ? MODELS_REFUSAL_NOTES[effect] : null;
+  }
+
+  // While learning is off, a cell the learned tier decides keeps showing
+  // what is stored, and this note in place of any other says routing does
+  // not use it. A cell another tier decides, or whose nicknames disagree
+  // (no layer), is not the learned tier's and is never marked.
+  var MODELS_STORED_NOTE = 'Stored, not in use';
+
+  // A learned cell whose evidence has no force (a suspicion, or any learned
+  // cell while learning is off) holds no routing opinion, and the shipped
+  // seed is the only tier below the learned one, so a `withhold` served on
+  // it is the seed's default. Its row then reads the default withhold, and
+  // its note names the learned evidence and says it has no effect.
+  var MODELS_WITHHOLD = 'withhold';
+  var MODELS_DEFAULT_SUSPICION_NOTE = 'Learned suspicion does not affect routing';
+  var MODELS_UNUSED_LEARNED_NOTES = {
+    pending: 'Learned suspicion not in use',
+    advisory: 'Learned suspicion not in use',
+    authoritative: 'Learned refusal not in use',
+    verified: 'Learned verification not in use'
+  };
+
+  function modelsIsDefaultWithhold(cell, isLearningOff) {
+    return cell.layer === MODELS_LEARNED_LAYER && cell.action === MODELS_WITHHOLD &&
+      (isLearningOff || modelsIsSuspicion(cell));
+  }
+
+  function modelsDefaultWithholdNote(cell, isLearningOff) {
+    if (!isLearningOff) { return MODELS_DEFAULT_SUSPICION_NOTE; }
+    var evidence = modelsEvidence(cell);
+    return evidence ? MODELS_UNUSED_LEARNED_NOTES[evidence] : MODELS_STORED_NOTE;
+  }
+
+  // The one note a capability row carries, or null. A limit holds
+  // routing authority and a suspicion holds none, so a cell is never both.
+  function modelsCapNote(cell, isLearningOff) {
+    if (modelsIsDefaultWithhold(cell, isLearningOff)) { return modelsDefaultWithholdNote(cell, isLearningOff); }
+    if (isLearningOff && cell.layer === MODELS_LEARNED_LAYER) { return MODELS_STORED_NOTE; }
+    if (modelsIsSuspicion(cell)) { return MODELS_ROUTING_NOTE; }
+    var limit = modelsLimitOf(cell);
+    return limit && cell.refusal_effect !== MODELS_DUE ?
+      modelsLimitNote(limit, cell.action) : modelsRefusalNote(cell);
+  }
+
+  function modelsHasLabel(cell) {
+    return typeof cell.label === 'string' && cell.label !== '';
+  }
+
+  function modelsCapName(cell) {
+    return modelsHasLabel(cell) ? cell.label : modelsSpacedToken(cell.capability);
+  }
+
+  // Whether the row's name is the key itself rather than a plain label: no
+  // label is served, or the served label is the key's own spaced form (a
+  // key with no approved label, such as a beta flag).
+  function modelsCapNameIsKey(cell) {
+    return modelsCapName(cell) === modelsSpacedToken(cell.capability);
+  }
+
+  function modelsCellWords(cell, isLearningOff) {
+    if (modelsIsDefaultWithhold(cell, isLearningOff)) { return MODELS_SEED_WITHHOLD_WORDS; }
+    var limit = modelsLimitOf(cell);
+    if (limit) { return modelsLimitWords(limit); }
+    var evidence = modelsEvidence(cell);
+    if (evidence) { return MODELS_EVIDENCE_WORDS[evidence]; }
+    if (cell.layer === MODELS_SEED_LAYER && cell.verdict === MODELS_SEED_WITHHOLD_VERDICT) {
+      return MODELS_SEED_WITHHOLD_WORDS;
+    }
+    return modelsVerdictWords(cell.verdict);
   }
 
   // One capability row in plain words, `title` its tooltip. A capability
-  // the lane cannot use is marked, its verdict words saying why. The space
-  // between the cells draws nothing in the grid; it keeps the two words
-  // apart for a screen reader and a copy.
-  function modelsCapRow(capability, verdict, title, isUnsupported) {
+  // the lane cannot use is marked, its words saying why. A name that is a
+  // raw key, not a plain label, is set as code. The space between the cells
+  // draws nothing in the grid; it keeps the two words apart for a screen
+  // reader and a copy.
+  function modelsCapRow(name, isKey, words, title, isUnsupported) {
     var row = document.createElement('div');
     row.className = 'models-row models-cap' + (isUnsupported ? ' models-cap--unsupported' : '');
     row.title = title;
-    row.appendChild(attentionText('code', 'models-row-name models-cap-name', modelsSpacedToken(capability)));
+    row.appendChild(attentionText(isKey ? 'code' : 'span', 'models-row-name models-cap-name', name));
     row.appendChild(document.createTextNode(' '));
-    row.appendChild(attentionText('span', 'models-row-value models-cap-verdict', modelsVerdictWords(verdict)));
+    row.appendChild(attentionText('span', 'models-row-value models-cap-verdict', words));
     return row;
   }
 
@@ -803,21 +999,27 @@
     return line;
   }
 
-  // One capability cell: its capability and display verdict in plain
-  // words, the raw tokens, tier and routing action (left out when it is
-  // none) in its tooltip, and for a learned refusal the value it applies.
-  // The bare key, the one to copy into `force_supported`, leads the tooltip.
-  // A cell resolved as unsupported is marked.
+  // One capability cell: its capability and display words, the raw
+  // tokens, routing action (left out when it is none), deciding tier,
+  // evidence source and strength in its tooltip, and for a learned refusal
+  // the value it applies. The bare key, the one to copy into
+  // `force_supported`, leads the tooltip. A cell resolved as unsupported is
+  // marked unless it is a suspicion, which routes nothing, or a limit, which
+  // bounds the field rather than refusing it. A default withhold under
+  // learned evidence with no force is marked and credited to the seed.
   var MODELS_NO_ACTION = 'none';
 
-  function modelsCapabilityRow(cell, refusal) {
-    return modelsCapRow(cell.capability, cell.verdict,
+  function modelsCapabilityRow(cell, refusal, isLearningOff) {
+    var isDefault = modelsIsDefaultWithhold(cell, isLearningOff);
+    var decider = isDefault ? MODELS_SEED_LAYER : cell.layer;
+    return modelsCapRow(modelsCapName(cell), modelsCapNameIsKey(cell), modelsCellWords(cell, isLearningOff),
       cell.capability + ' - ' + cell.verdict +
       (cell.action && cell.action !== MODELS_NO_ACTION ? ', ' + cell.action : '') +
-      (cell.layer ? ', decided by ' + cell.layer : '') +
+      (decider ? ', decided by ' + decider : '') +
       (cell.source ? ', ' + cell.source + ' evidence' : '') +
+      (typeof cell.evidence === 'string' ? ', evidence ' + cell.evidence : '') +
       (refusal ? ', value ' + (refusal.value || '-') : ''),
-      cell.supported === false);
+      isDefault || (cell.supported === false && !modelsIsSuspicion(cell) && !modelsLimitOf(cell)));
   }
 
   // ---- end view:models -------------------------------------------------

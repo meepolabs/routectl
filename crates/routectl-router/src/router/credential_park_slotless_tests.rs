@@ -91,6 +91,50 @@ fn a_slotless_admission_refuses_only_a_live_account_park() {
     }
 }
 
+/// Whether the refusal of `account` through `state_key` is about a login.
+fn refused_as_login(router: &Router, state_key: &str, account: &str) -> bool {
+    let (refusal, mut guard) = router.admit_client(state_key, Some(account));
+    guard.release();
+    match refusal {
+        Some((_, Error::LocallyUnavailable { stored_login, .. })) => stored_login,
+        other => panic!("{account} is refused locally, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_refusal_is_about_a_login_only_for_an_account_that_is_one() {
+    for state_key in ["m-a", SLOTLESS] {
+        for (account, expected) in [
+            ("anthropic", true),
+            ("anthropic#work", true),
+            (ACCOUNT, false),
+        ] {
+            // Arrange
+            let parked = router();
+            parked
+                .credential_accounts
+                .lock()
+                .entry(account.to_string())
+                .or_default()
+                .park_until(
+                    UpstreamReason::CredentialInvalid,
+                    Instant::now() + Duration::from_hours(1),
+                );
+            let unusable = router();
+            unusable.mark_credential_unusable(account, UnusableCause::Revoked, None);
+
+            // Act / Assert
+            for (state, router) in [("parked", parked), ("unusable", unusable)] {
+                assert_eq!(
+                    refused_as_login(&router, state_key, account),
+                    expected,
+                    "{state} {account} through {state_key}"
+                );
+            }
+        }
+    }
+}
+
 /// The credential generation a slotless admission on `account` captured.
 fn slotless_generation(router: &Router, account: &str) -> u64 {
     let (refusal, mut guard) = router.admit_client(SLOTLESS, Some(account));

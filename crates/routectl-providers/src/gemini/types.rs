@@ -328,9 +328,10 @@ pub struct UsageMetadata {
     pub(crate) total_token_count: u32,
 
     /// Tokens served from the context cache (implicit or explicit).
-    /// Maps to `cache_read_input_tokens` in the canonical Usage.
+    /// Maps to `cache_read_input_tokens` in the canonical Usage; `None` when
+    /// the upstream did not report it, which is not a zero.
     #[serde(default)]
-    pub(crate) cached_content_token_count: u32,
+    pub(crate) cached_content_token_count: Option<u32>,
 
     /// Reasoning tokens emitted by thinking-enabled models.
     /// Maps to `reasoning_tokens` in the canonical Usage.

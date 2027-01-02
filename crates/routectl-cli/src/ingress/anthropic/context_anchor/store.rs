@@ -7,15 +7,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use lru::LruCache;
 use parking_lot::Mutex;
 use routectl_core::ChatRequest;
-use routectl_router::K_SESSION_CAPACITY;
 
 use super::ratio::{MODEL_RATIO_CAPACITY, RatioSample, model_average_step};
 use super::{AnchorKey, AnchorLane, AnchorRecord, MAX_ANCHOR_MODEL_BYTES, RequestIdentity};
 
-/// Bound on the number of anchored (session, requested model) pairs.
-/// Matches the session LRU used for K windows and sticky pins, so a
-/// session alive there can also hold an anchor.
-pub const ANCHOR_CAPACITY: usize = K_SESSION_CAPACITY;
+/// Bound on the number of anchored (session, requested model) pairs, and
+/// separately on the number of pairs holding a learned ratio. Both parts of
+/// the key come from the request, so this cap together with the key's byte
+/// bounds is what bounds the memory of either map. Past it the least
+/// recently used pair is dropped and is cold on its next turn.
+pub const ANCHOR_CAPACITY: usize = 4096;
 
 /// A turn's place in one store's order, for one key, reserved at admission
 /// before any hashing so a slow-to-measure older request stays older.
@@ -296,7 +297,7 @@ impl Default for ContextAnchorStore {
 }
 
 impl ContextAnchorStore {
-    /// An empty store bounded at the session LRU capacity.
+    /// An empty store bounded at [`ANCHOR_CAPACITY`] pairs.
     pub fn new() -> Self {
         let cap = NonZeroUsize::new(ANCHOR_CAPACITY).expect("ANCHOR_CAPACITY > 0");
         let model_cap = NonZeroUsize::new(MODEL_RATIO_CAPACITY).expect("MODEL_RATIO_CAPACITY > 0");

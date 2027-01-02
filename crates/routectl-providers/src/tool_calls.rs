@@ -16,13 +16,50 @@
 //! callers that need an object (Anthropic input, Converse input). The
 //! Responses wire carries the same string form, so its egress takes the
 //! string as sent instead.
+//!
+//! A freeform call (`{id, type: "custom", custom: {name, input}}`) has no
+//! form in any of those shapes, so every egress but openai-compat refuses
+//! the request that holds one through [`refuse_past_freeform_calls`].
 
+use routectl_core::{Error, Message, RefusalReason, Result};
 use serde_json::Value;
 #[cfg(feature = "bedrock")]
 use serde_json::json;
 
 #[cfg(feature = "bedrock")]
 use routectl_core::sanitize_for_log;
+
+/// Refuse a request whose history holds a freeform tool call, for an egress
+/// whose wire cannot carry its name and input. The detail reaches the client,
+/// so it names the shape only.
+pub fn refuse_past_freeform_calls(provider: &str, messages: &[Message]) -> Result<()> {
+    let holds_one = messages
+        .iter()
+        .filter_map(|msg| msg.tool_calls.as_deref())
+        .flatten()
+        .any(is_freeform_call);
+    if !holds_one {
+        return Ok(());
+    }
+    Err(Error::LocalRefusal {
+        provider: provider.to_string(),
+        detail: "a past freeform tool call cannot be sent in this provider's format".to_string(),
+        reason: RefusalReason::Unrepresentable,
+    })
+}
+
+/// Whether `call` is a freeform call: typed `custom` or holding a `custom`
+/// body, with no named function to send instead. One typed `custom` that
+/// holds a body is freeform whatever stands beside it.
+fn is_freeform_call(call: &Value) -> bool {
+    let typed_custom = call.get("type").and_then(Value::as_str) == Some("custom");
+    let has_body = call.get("custom").is_some_and(|body| !body.is_null());
+    let names_a_function = call
+        .pointer("/function/name")
+        .and_then(Value::as_str)
+        .is_some_and(|name| !name.is_empty());
+    (typed_custom && has_body) || ((typed_custom || has_body) && !names_a_function)
+}
 
 /// One OpenAI-shape `tool_calls` entry, normalized for re-emission.
 ///
@@ -111,6 +148,7 @@ fn normalize_one(provider: &str, index: usize, call: &Value) -> NormalizedToolCa
     }
 }
 
+#[cfg(any(feature = "bedrock", feature = "openai-responses"))]
 fn id_and_name(index: usize, call: &Value) -> (String, String) {
     let raw_id = call.get("id").and_then(|v| v.as_str()).unwrap_or("");
     // Empty-id fallback first (deterministic `call_<index>`, itself
@@ -266,5 +304,128 @@ mod tests {
 
         // Assert
         assert_eq!(out[0].arguments, json!({}));
+    }
+}
+
+#[cfg(test)]
+mod freeform_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn history_with(call: &Value) -> Vec<Message> {
+        serde_json::from_value(json!([
+            {"role": "user", "content": "go"},
+            {"role": "assistant", "content": null, "tool_calls": [
+                {"id": "call_0", "type": "function",
+                 "function": {"name": "f", "arguments": "{}"}},
+                call
+            ]}
+        ]))
+        .expect("a canonical history")
+    }
+
+    #[test]
+    fn only_a_freeform_call_is_refused() {
+        let function = json!({"name": "f", "arguments": "{}"});
+        let custom = json!({"name": "secret_name", "input": "secret_input"});
+        let rows = [
+            (
+                "freeform",
+                json!({"type": "custom", "custom": custom}),
+                true,
+            ),
+            ("no type", json!({"custom": custom}), true),
+            (
+                "null function",
+                json!({"custom": custom, "function": null}),
+                true,
+            ),
+            (
+                "no name",
+                json!({"type": "custom", "custom": {"input": "x"}}),
+                true,
+            ),
+            (
+                "not an object",
+                json!({"type": "custom", "custom": "x"}),
+                true,
+            ),
+            (
+                "typed custom beside a function",
+                json!({"type": "custom", "custom": custom, "function": function}),
+                true,
+            ),
+            (
+                "typed function beside a custom",
+                json!({"type": "function", "custom": custom, "function": function}),
+                false,
+            ),
+            (
+                "function",
+                json!({"type": "function", "function": function}),
+                false,
+            ),
+            ("untyped function", json!({"function": function}), false),
+            (
+                "null custom",
+                json!({"type": "custom", "custom": null}),
+                true,
+            ),
+            ("no body", json!({"type": "custom"}), true),
+            (
+                "function that is not an object",
+                json!({"type": "custom", "function": "f"}),
+                true,
+            ),
+            (
+                "function without a name",
+                json!({"type": "custom", "function": {"arguments": "{}"}}),
+                true,
+            ),
+            (
+                "typed custom with only a function",
+                json!({"type": "custom", "function": function}),
+                false,
+            ),
+            (
+                "body beside an empty function",
+                json!({"type": "function", "custom": custom, "function": {}}),
+                true,
+            ),
+            (
+                "body beside an empty function name",
+                json!({"custom": custom, "function": {"name": ""}}),
+                true,
+            ),
+            (
+                "body beside a function name that is not a string",
+                json!({"custom": custom, "function": {"name": 7}}),
+                true,
+            ),
+            (
+                "function without a name and nothing custom",
+                json!({"type": "function", "function": {}}),
+                false,
+            ),
+            (
+                "typed function, no body",
+                json!({"type": "function"}),
+                false,
+            ),
+            ("no type and no body", json!({}), false),
+            ("not a call", json!("x"), false),
+        ];
+        for (row, call, refused) in rows {
+            let outcome = refuse_past_freeform_calls("p", &history_with(&call));
+
+            assert_eq!(outcome.is_err(), refused, "{row}");
+            if let Err(err) = outcome {
+                assert_eq!(err.refusal_reason(), Some(RefusalReason::Unrepresentable));
+                assert!(
+                    !format!("{err} {err:?}").contains("secret"),
+                    "{row}: {err:?}"
+                );
+            }
+        }
     }
 }

@@ -7,13 +7,13 @@
 //! `input`, `tools.rs` -> `tools`/`tool_choice`, `extras.rs` ->
 //! `reasoning` + the 8-key provider_extras allowlist.
 //!
-//! `store` defaults to `false` here; the `extras` module flips it for
-//! non-ChatgptOauth auth_kinds when the operator opts in via
-//! `provider_extras["store"]`. `parallel_tool_calls` forwards a Responses
-//! client's own boolean and otherwise defaults to `true`, matching codex's
-//! `ResponsesApiRequest` default.
+//! `store` is `false` on every request; no `provider_extras["store"]` value
+//! changes it. `parallel_tool_calls` carries the client's own choice, from
+//! whichever format it came in, and otherwise defaults to `true`, matching
+//! codex's `ResponsesApiRequest` default.
 
 use routectl_core::cache_control::{BreakpointPosition, CacheBreakpointSource};
+use routectl_core::tool_def::AllowedTools;
 use routectl_core::wire_check::{EditKind, EditSite, WireTap};
 use routectl_core::{
     ChatRequest, ContentPart, KnownContentPart, Message, MessageContent, RequestProvenance,
@@ -22,19 +22,23 @@ use routectl_core::{
 use serde_json::Value;
 
 use super::item_members;
+use super::item_order::Placement;
 use super::mantle_guard::{self, ForwardedItem};
 use super::messages::{
     UnknownParts, build_request_input, restamp_namespaces, withholds_forwarded_file_url,
     withholds_user_file_url,
 };
 use super::system::{flush_fingerprint_tally, record_in_place_turn_withhold, translate_system};
-use super::tools::{translate_tool_choice, translate_tools};
+use super::tools::{body_tool_choice, translate_tools};
 use super::types::{ResponseInput, ResponseInputItem, ResponsesContentItem, ResponsesRequest};
 use super::{AuthKind, OpenAiResponsesConfig, extras};
+use crate::allowed_tools::{ListConversion, convert_list};
 use crate::conversation_identity::Row;
+use crate::hosted_search::{ConvertedSearch, convert_chat_option, convert_request};
 use crate::managed_keys::{
-    ForeignDialectExtraTally, declare_foreign_keys, withhold_carried_members,
+    ForeignDialectExtraTally, claim_search_option, declare_foreign_keys, withhold_carried_members,
 };
+use crate::parallel_tools;
 use crate::translation_drop_metrics::{
     ClientFingerprintStripTally, record_translation_drop, record_translation_lane_seen,
 };
@@ -59,6 +63,7 @@ pub fn translate_with_row(
     row: Option<&Row>,
     req: &ChatRequest,
 ) -> Result<ResponsesRequest> {
+    let req = &*crate::history_refusal::refusals_as_text_for_responses(req, cfg.auth_kind);
     let _observation = crate::translation_drop_metrics::ObservationScope::enter(req);
     // The ONE per-lane denominator site for `openai-responses`. Placed at the
     // top of the orchestrator rather than inside a sub-module: this is the
@@ -68,8 +73,14 @@ pub fn translate_with_row(
     // omitted the failures would read low for exactly the requests that went
     // worst.
     record_translation_lane_seen(super::LANE);
+    crate::tool_calls::refuse_past_freeform_calls(&cfg.id, &req.messages)?;
     count_unmodeled_thinking_type(req);
     count_plaintext_reasoning(&cfg.id, cfg.auth_kind, req);
+    let listed = convert_list(cfg.auth_kind.egress_kind(), &req.model, req);
+    if let Some(listed) = &listed {
+        count_allowed_list(&cfg.id, cfg.auth_kind, listed);
+    }
+    let req = listed.as_ref().map_or(req, |listed| &listed.request);
     withhold_foreign_extras(&cfg.id, cfg.auth_kind, req);
     log_dropped_cache_control(req);
     count_withheld_sampling_params(req);
@@ -84,7 +95,7 @@ pub fn translate_with_row(
     let mut member_withheld = extras::UnknownMemberWithheldTally::default();
     let instructions = translate_system(req, &mut fingerprint);
     declare_instructions(tap, instructions.is_some(), &fingerprint);
-    record_in_place_turn_withhold(&req.messages, &mut fingerprint);
+    record_in_place_turn_withhold(req, &mut fingerprint);
     let instructions = instructions.unwrap_or_default();
     let mut tallies = InputTallies {
         cache: &mut cache_withheld,
@@ -100,12 +111,28 @@ pub fn translate_with_row(
         Err(e) => {
             flush_fingerprint_tally(&fingerprint);
             cache_withheld.flush();
-            member_withheld.flush();
+            member_withheld.flush(req);
             return Err(e);
         }
     };
-    let tools = translate_tools(req, cfg.auth_kind, tap, &mut member_withheld);
-    let tool_choice = translate_tool_choice(req.tool_choice.as_ref());
+    let shows_searches = super::converts_search(req.routectl_internal.provenance, cfg.auth_kind);
+    let search = if shows_searches {
+        convert_request(req)
+    } else if cfg.auth_kind == AuthKind::BedrockMantle {
+        None
+    } else {
+        convert_chat_option(req)
+    };
+    let tooled = search.as_ref().map_or(req, |search| &search.request);
+    let tools = translate_tools(tooled, cfg.auth_kind, tap, &mut member_withheld);
+    let tool_choice = search
+        .as_ref()
+        .and_then(|search| search.choice.clone())
+        .or_else(|| {
+            let choice = listed.as_ref()?.request.tool_choice.as_ref()?;
+            AllowedTools::of(choice).map(|_| choice.clone())
+        })
+        .or_else(|| body_tool_choice(tooled, cfg.auth_kind, tap, &mut member_withheld));
 
     let mut request = ResponsesRequest {
         model: req.model.clone(),
@@ -115,8 +142,6 @@ pub fn translate_with_row(
         tool_choice,
         parallel_tool_calls: resolve_parallel_tool_calls(req).value,
         reasoning: None,
-        // Every lane starts at store=false; extras.rs honors a
-        // provider_extras["store"] override only on lanes that allow it.
         store: false,
         stream: false,
         include: Vec::new(),
@@ -160,7 +185,7 @@ pub fn translate_with_row(
     );
     flush_fingerprint_tally(&fingerprint);
     cache_withheld.flush();
-    member_withheld.flush();
+    member_withheld.flush(req);
     // Runs after merge_provider_extras so a client or operator key wins.
     extras::apply_session_cache_key(&mut request, req, cfg.auth_kind, row, tap);
     // Runs after merge_provider_extras so the stamp lands on the merged
@@ -175,12 +200,83 @@ pub fn translate_with_row(
     // Runs after merge_provider_extras so a `verbosity` sibling lifted into
     // provider_extras["text"] survives and the format merges alongside it.
     extras::apply_response_format(&mut request, req, tap);
-    // Runs last: the encrypted-reasoning include depends on the final
-    // `store` value (which merge_provider_extras may have flipped) and
-    // on whether the operator pinned `include` explicitly.
+    // Runs after merge_provider_extras so an explicit `include` wins over
+    // the encrypted-reasoning default.
     extras::finalize_reasoning_include(&mut request, req, tap);
+    if let Some(search) = &search {
+        if shows_searches {
+            extras::include_search_sources(&mut request, req, tap);
+        }
+        apply_search_limit(&mut request, search, cfg.auth_kind, tap);
+    }
 
     Ok(request)
+}
+
+/// Declare the client's list of allowed tools rewritten or removed, and count
+/// it once when the choice sent in its place says less.
+/// TRANSLATION-DROP: lane=openai-responses class=tool_choice_shape_unrepresentable test=a_list_that_demands_nothing_or_allows_nothing_that_is_sent_is_counted_once
+fn count_allowed_list(provider_id: &str, auth_kind: AuthKind, listed: &ListConversion) {
+    let site = if auth_kind == AuthKind::BedrockMantle {
+        EditSite::AuthSurfaceGate
+    } else {
+        EditSite::DialectFieldStrip
+    };
+    let is_lossy = listed.account(site);
+    if is_lossy {
+        crate::translation_drop_metrics::record_translation_drop(
+            super::LANE,
+            "tool_choice_shape_unrepresentable",
+        );
+        tracing::debug!(
+            provider = %provider_id,
+            "openai-responses egress: dropping a list of allowed tools; this lane cannot be sent it",
+        );
+    }
+}
+
+/// Send the client's limit on searches as `max_tool_calls`, and count once a
+/// search setting that is left out. That field limits every built-in tool
+/// together, so it stands for the client's only when search is the one there
+/// is.
+///
+/// Baked seed verdict: whether the ChatGPT login takes the field is not known,
+/// this provider kind sits outside field repair, and a refusal would fail
+/// every search.
+/// SEED-VERDICT: acceptance-seed -- the refusal can arrive mid-stream outside
+/// field repair, so the limit is withheld before send.
+/// TRANSLATION-DROP: lane=openai-responses class=search_setting_unsupported test=a_search_limit_is_sent_only_where_it_means_the_same_and_counts_where_it_is_not
+fn apply_search_limit(
+    request: &mut ResponsesRequest,
+    search: &ConvertedSearch,
+    auth_kind: AuthKind,
+    tap: Option<&WireTap>,
+) {
+    let is_sent = search.is_only_builtin && !auth_kind.is_codex_lane();
+    match &search.max_uses {
+        Some(limit) if is_sent => {
+            request
+                .carried
+                .insert("max_tool_calls".into(), limit.clone());
+        }
+        Some(_) => {
+            if let Some(tap) = tap {
+                let site = if search.is_only_builtin {
+                    EditSite::AuthSurfaceGate
+                } else {
+                    EditSite::DialectFieldStrip
+                };
+                crate::wire_declare::declare(tap, site, "/tools/*/max_uses", EditKind::Remove);
+            }
+        }
+        None => {}
+    }
+    if search.lost_member || (search.max_uses.is_some() && !is_sent) {
+        record_translation_drop(super::LANE, "search_setting_unsupported");
+        tracing::debug!(
+            "openai-responses egress: dropping a web search setting this request cannot carry"
+        );
+    }
 }
 
 /// The per-request tallies the input build records withholds on.
@@ -202,13 +298,10 @@ struct InputTallies<'t> {
 /// codex-only kinds (`local_shell_call`, `custom_tool_call(_output)`,
 /// `tool_search_call`, `agent_message`, ...) that no canonical field
 /// models; replaying them keeps a codex multi-turn conversation whole
-/// instead of dropping them. Each carries a `modeled_prefix` (the count
-/// of modeled INPUT items that preceded it inbound), so it is re-emitted
-/// after that many modeled EGRESS items -- preserving original source
-/// order rather than appending everything to the tail. Preserve-and-
-/// passthrough only: the raw JSON is forwarded unchanged, no cross-
-/// dialect translation. Empty for every request that did not enter
-/// through the Responses ingress.
+/// instead of dropping them. [`merge_passthrough`] places each at its
+/// original position. Preserve-and-passthrough only: the raw JSON is
+/// forwarded unchanged, no cross-dialect translation. Empty for every
+/// request that did not enter through the Responses ingress.
 fn build_input_with_passthrough(
     id: &str,
     auth_kind: AuthKind,
@@ -217,7 +310,16 @@ fn build_input_with_passthrough(
     tallies: &mut InputTallies<'_>,
 ) -> Result<Vec<ResponseInput>> {
     let provenance = req.routectl_internal.provenance;
-    let mut items = build_request_input(id, auth_kind, req, tap, tallies.cache, tallies.member);
+    let mut placement = Placement::for_request(req);
+    let mut items = build_request_input(
+        id,
+        auth_kind,
+        req,
+        tap,
+        tallies.cache,
+        tallies.member,
+        &mut placement,
+    );
     if provenance == RequestProvenance::ResponsesIngress {
         if let Ok(items) = items.as_mut() {
             let members = &req.routectl_internal.responses_namespaces.members;
@@ -231,7 +333,7 @@ fn build_input_with_passthrough(
             ) {
                 restamp_namespaces(items, members);
             }
-            place_item_members(id, auth_kind, items, req, tap, tallies.member);
+            place_item_members(id, auth_kind, items, req, &placement, tap, tallies.member);
         }
         place_cache_breakpoints(
             id,
@@ -252,8 +354,10 @@ fn build_input_with_passthrough(
     );
     let items = items?;
     let modeled: Vec<ResponseInput> = items.into_iter().map(ResponseInput::Item).collect();
-    let merged = merge_passthrough(modeled, &passthrough);
-    if let Some(tap) = tap {
+    let merged = merge_passthrough(modeled, &passthrough, &placement);
+    if let Some(tap) = tap
+        && !placement.follows_client()
+    {
         declare_passthrough_relocations(tap, &merged, &passthrough);
     }
     Ok(merged)
@@ -268,6 +372,7 @@ fn place_item_members(
     auth_kind: AuthKind,
     items: &mut [ResponseInputItem],
     req: &ChatRequest,
+    placement: &Placement<'_>,
     tap: Option<&WireTap>,
     withheld: &mut extras::UnknownMemberWithheldTally,
 ) {
@@ -278,7 +383,7 @@ fn place_item_members(
         carriers.flush(id, tap, withheld);
         return;
     }
-    item_members::emit(id, items, record, tap, withheld);
+    item_members::emit(id, items, record, placement, tap, withheld);
 }
 
 /// Put each client `prompt_cache_breakpoint` back on the `input_text` block
@@ -400,9 +505,10 @@ fn attach_matching_breakpoints(
 }
 
 /// Declare a Relocate for each spliced passthrough item that left at a
-/// different `input[]` index than it arrived at. Its inbound index is its
-/// modeled prefix plus the passthroughs before it, withheld ones included;
-/// a modeled item that expands to a different egress-item count shifts it.
+/// different `input[]` index than it arrived at, when the emitted items do
+/// not follow the client's order. Its inbound index is its modeled prefix
+/// plus the passthroughs before it, withheld ones included; a modeled item
+/// that expands to a different egress-item count shifts it.
 /// A shift by the withheld items before it alone is no move: each of those
 /// is declared a Remove.
 fn declare_passthrough_relocations(
@@ -416,10 +522,7 @@ fn declare_passthrough_relocations(
         .filter(|(_, item)| matches!(item, ResponseInput::Passthrough(_)))
         .map(|(position, _)| position);
     for (rank, (forwarded, egress)) in passthrough.iter().zip(egress_positions).enumerate() {
-        let inbound = forwarded
-            .item
-            .modeled_prefix
-            .saturating_add(forwarded.ordinal);
+        let inbound = forwarded.client_index();
         if forwarded.item.modeled_prefix.saturating_add(rank) == egress {
             continue;
         }
@@ -468,29 +571,33 @@ fn declare_instructions(
 /// value makes to what the request carried (`None` when it sends the
 /// request's own value).
 struct ParallelToolCalls {
-    value: bool,
-    edit: Option<EditKind>,
+    value: Value,
+    edit: Option<(EditSite, EditKind)>,
 }
 
-/// Resolve `parallel_tool_calls` for the body and its declaration alike. A
-/// Responses-ingress boolean is the client's own field in this dialect and
-/// is forwarded as sent. The key stays off the extras allowlist: from any
-/// other ingress it spelled another dialect's toggle, so the field is
-/// pinned `true` there and the difference declared.
+/// Resolve `parallel_tool_calls` for the body and its declaration alike: the
+/// operator's value as written, which the router declares, else the client's
+/// choice in whichever form it was written, else the `true` this
+/// egress always sent. The field goes out with or without tools, as the
+/// default does.
 fn resolve_parallel_tool_calls(req: &ChatRequest) -> ParallelToolCalls {
-    let carried = req
-        .provider_extras
-        .as_ref()
-        .and_then(|v| v.as_object())
-        .and_then(|o| o.get("parallel_tool_calls"));
-    let is_responses = req.routectl_internal.provenance == RequestProvenance::ResponsesIngress;
-    let (value, edit) = match carried {
-        None => (true, Some(EditKind::Add)),
-        Some(Value::Bool(sent)) if is_responses => (*sent, None),
-        Some(Value::Bool(true)) => (true, None),
-        Some(_) => (true, Some(EditKind::Rewrite)),
+    if let Some(operator) = parallel_tools::operator_value(req) {
+        return ParallelToolCalls {
+            value: operator.clone(),
+            edit: None,
+        };
+    }
+    let choice = parallel_tools::parallel_calls_allowed(req);
+    let site = if choice.is_some() {
+        EditSite::ParallelToolCallsProjection
+    } else {
+        EditSite::RequiredFieldDefault
     };
-    ParallelToolCalls { value, edit }
+    let value = choice.unwrap_or(true);
+    ParallelToolCalls {
+        value: Value::Bool(value),
+        edit: parallel_tools::written_edit(req, value).map(|kind| (site, kind)),
+    }
 }
 
 /// Declare the fields this egress writes or withholds by lane, whatever the
@@ -503,7 +610,7 @@ fn declare_lane_gates(tap: &WireTap, auth_kind: AuthKind, req: &ChatRequest) {
     let site = EditSite::RequiredFieldDefault;
     crate::wire_declare::declare(tap, site, "/store", EditKind::Add);
     crate::wire_declare::declare(tap, site, "/store", EditKind::Rewrite);
-    if let Some(kind) = resolve_parallel_tool_calls(req).edit {
+    if let Some((site, kind)) = resolve_parallel_tool_calls(req).edit {
         crate::wire_declare::declare(tap, site, "/parallel_tool_calls", kind);
     }
     for (path, carried) in sampling_params(req) {
@@ -556,45 +663,41 @@ fn carries_user_file_url(req: &ChatRequest) -> bool {
 
 /// Splice preserved passthrough items back into the modeled egress
 /// `input[]` so each sits at its original inbound position instead of
-/// being appended after every modeled item. Each passthrough carries
-/// `modeled_prefix` = the count of modeled INPUT items that preceded it
-/// inbound; it is emitted after that many modeled EGRESS items.
-/// Passthroughs keep their mutual inbound order.
+/// being appended after every modeled item. Passthroughs keep their mutual
+/// inbound order.
 ///
-/// Residual limitation: the prefix counts INBOUND modeled items, while
-/// the splice indexes EGRESS modeled items. These match 1:1 for plain
-/// messages (the regression-tested case), but a single modeled inbound
-/// item can expand to a different egress-item count -- an assistant turn
-/// with tool_calls emits a message item PLUS one `function_call` item per
-/// call, and a `function_call` input item attaches to a prior turn rather
-/// than emitting its own message. When the counts diverge a passthrough
-/// lands at the best stable position (prefix-count splice, clamped to the
-/// tail) rather than its exact original slot -- still order-stable, never
-/// dropped.
+/// `placement` knows which client item each modeled item came from, so a
+/// passthrough goes ahead of the first one from a later client item, also
+/// when an item before it did not ship. Without it (the record of the
+/// client's order no longer fits the messages) a passthrough is emitted
+/// after as many modeled EGRESS items as modeled INPUT items preceded it
+/// (`modeled_prefix`), clamped to the tail: where an item did not ship or
+/// left in another place, that is near its original slot rather than at it.
 fn merge_passthrough(
     modeled: Vec<ResponseInput>,
     passthrough: &[ForwardedItem<'_>],
+    placement: &Placement<'_>,
 ) -> Vec<ResponseInput> {
     if passthrough.is_empty() {
         return modeled;
     }
     let mut out: Vec<ResponseInput> = Vec::with_capacity(modeled.len() + passthrough.len());
-    let mut next = passthrough.iter().map(|f| f.item).peekable();
+    let mut next = passthrough.iter().peekable();
     for (i, item) in modeled.into_iter().enumerate() {
-        while let Some(p) = next.peek() {
-            if p.modeled_prefix > i {
-                break;
-            }
-            out.push(ResponseInput::Passthrough(
-                next.next().expect("peeked").item.clone(),
-            ));
+        let precedes = |p: &ForwardedItem<'_>| {
+            placement
+                .client_index(i)
+                .map_or(p.item.modeled_prefix <= i, |at| p.client_index() < at)
+        };
+        while let Some(p) = next.next_if(|p| precedes(p)) {
+            out.push(ResponseInput::Passthrough(p.item.item.clone()));
         }
         out.push(item);
     }
     // Trailing passthroughs whose prefix exceeds the modeled egress count
     // (or that follow the last modeled item) land at the tail, in order.
     for p in next {
-        out.push(ResponseInput::Passthrough(p.item.clone()));
+        out.push(ResponseInput::Passthrough(p.item.item.clone()));
     }
     out
 }
@@ -678,7 +781,8 @@ const fn sampling_params(req: &ChatRequest) -> [(&'static str, bool); 2] {
 /// TRANSLATION-DROP: lane=openai-responses class=foreign_dialect_extra test=a_foreign_client_carried_member_is_absent_declared_and_counted_once_on_every_responses_surface
 fn withhold_foreign_extras(id: &str, auth_kind: AuthKind, req: &ChatRequest) {
     let mut withheld = ForeignDialectExtraTally::default();
-    let top_level = extras::foreign_top_level_keys(req, auth_kind);
+    let mut top_level = extras::foreign_top_level_keys(req, auth_kind);
+    claim_search_option(req, &mut top_level);
     withheld.record(&top_level);
     declare_foreign_keys(crate::wire_declare::tap(req), &top_level);
     withhold_carried_members(req, auth_kind.egress_kind(), &mut withheld);

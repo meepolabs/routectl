@@ -275,10 +275,16 @@ pub(super) async fn router(
         ..Default::default()
     };
     let secrets: Arc<dyn routectl_auth::SecretStore> = Arc::new(routectl_auth::MemoryStore::new());
-    crate::server::build_router_from_config(Arc::new(config), secrets)
-        .await
-        .expect("build router")
-        .with_wire_check_params(WireCheckParams::sampling_for_tests(first_n, sample_one_in))
+    let cookies = tempfile::tempdir().expect("cookie scratch");
+    crate::server::build_router_from_config_with_cookie_path_for_tests(
+        Arc::new(config),
+        secrets,
+        cookies.path().join("chatgpt.json"),
+        false,
+    )
+    .await
+    .expect("build router")
+    .with_wire_check_params(WireCheckParams::sampling_for_tests(first_n, sample_one_in))
 }
 
 /// What the client-facing renderer does to the response in a test run.
@@ -1389,6 +1395,81 @@ async fn each_declared_anthropic_exception_explains_only_its_own_change() {
             true,
         ),
         (
+            "a zero cache read stated only beside placeholder zeros is kept",
+            anthropic_stream_with(
+                anthropic_start(
+                    "msg_1",
+                    Some(json!({"input_tokens": 3, "output_tokens": 0})),
+                ),
+                vec![anthropic_delta(
+                    "end_turn",
+                    Some(json!({"input_tokens": 0, "output_tokens": 1,
+                                "cache_read_input_tokens": 0})),
+                )],
+            ),
+            true,
+        ),
+        (
+            "a zero cache write stated only beside placeholder zeros is kept",
+            anthropic_stream_with(
+                anthropic_start(
+                    "msg_1",
+                    Some(json!({"input_tokens": 3, "output_tokens": 0})),
+                ),
+                vec![anthropic_delta(
+                    "end_turn",
+                    Some(json!({"input_tokens": 0, "output_tokens": 1,
+                                "cache_creation_input_tokens": 0})),
+                )],
+            ),
+            true,
+        ),
+        (
+            "a zero cache write stated only by the opening is kept",
+            anthropic_stream_with(
+                anthropic_start(
+                    "msg_1",
+                    Some(json!({"input_tokens": 3, "output_tokens": 0,
+                                "cache_creation_input_tokens": 0})),
+                ),
+                vec![anthropic_delta(
+                    "end_turn",
+                    Some(json!({"output_tokens": 1})),
+                )],
+            ),
+            true,
+        ),
+        (
+            "a zero cache write only the opening states is kept beside a closing input",
+            anthropic_stream_with(
+                anthropic_start(
+                    "msg_1",
+                    Some(json!({"input_tokens": 3, "output_tokens": 0,
+                                "cache_creation_input_tokens": 0})),
+                ),
+                vec![anthropic_delta(
+                    "end_turn",
+                    Some(json!({"input_tokens": 3, "output_tokens": 1})),
+                )],
+            ),
+            true,
+        ),
+        (
+            "a zero cache write is kept when no input count is positive",
+            anthropic_stream_with(
+                anthropic_start(
+                    "msg_1",
+                    Some(json!({"input_tokens": 0, "output_tokens": 0,
+                                "cache_creation_input_tokens": 0})),
+                ),
+                vec![anthropic_delta(
+                    "end_turn",
+                    Some(json!({"output_tokens": 1})),
+                )],
+            ),
+            true,
+        ),
+        (
             "message_start id minted for an empty upstream id",
             anthropic_stream_with(
                 anthropic_start("", Some(json!({"input_tokens": 3, "output_tokens": 0}))),
@@ -1513,6 +1594,71 @@ async fn the_declared_responses_status_rebuild_explains_only_its_own_change() {
     }
 }
 
+/// An upstream's `response.incomplete` stream records clean for every reason
+/// the render gives back, also one it writes under another name.
+#[tokio::test]
+async fn an_incomplete_responses_reply_records_clean_for_every_reason() {
+    // (upstream reason, reason the client reads)
+    let rows = [
+        ("max_output_tokens", "max_output_tokens"),
+        ("content_filter", "content_filter"),
+        ("pause_turn", "pause_turn"),
+        ("content_filtered", "content_filter"),
+        ("guardrail_intervened", "content_filter"),
+        ("model_context_window_exceeded", "max_output_tokens"),
+        ("refusal", "refusal"),
+    ];
+    for (reason, told) in rows {
+        for stream in [false, true] {
+            // Arrange
+            let mut done = responses_body();
+            done["created_at"] = json!(if stream { 0 } else { 1_700_000_000_i64 });
+            done["status"] = json!("incomplete");
+            done["incomplete_details"] = json!({"reason": reason});
+            let opened = Dialect::Responses.stream_body(None);
+            let (opened, _) = opened
+                .split_once("event: response.completed")
+                .expect("terminal event");
+            let last = json!({"type": "response.incomplete", "response": done});
+            let body = format!("{opened}event: response.incomplete\ndata: {last}\n\n");
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path(Dialect::Responses.upstream_path()))
+                .respond_with(sse(body))
+                .mount(&server)
+                .await;
+            let router = router(Dialect::Responses, &server.uri(), CHECK_EVERY).await;
+            let swap = Arc::new(arc_swap::ArcSwap::from_pointee(router));
+
+            // Act
+            let client = send(Dialect::Responses, &swap, stream, Render::AsShipped).await;
+            let snapshot = swap.load().wire_check_snapshot();
+
+            // Assert
+            let client = String::from_utf8_lossy(&client);
+            let context = format!("{reason} stream={stream}: {client}");
+            let details = json!({"reason": told}).to_string();
+            assert!(client.contains(&details), "{context}");
+            assert!(client.contains("\"status\":\"incomplete\""), "{context}");
+            assert_eq!(
+                client.contains("event: response.incomplete\n"),
+                stream,
+                "{context}"
+            );
+            assert_eq!(
+                response_findings(&snapshot),
+                Vec::<(String, &str)>::new(),
+                "{context}"
+            );
+            assert_eq!(
+                outcomes(&snapshot),
+                [(Dialect::Responses.lane(), CheckOutcome::Clean, 2)],
+                "{context}"
+            );
+        }
+    }
+}
+
 /// The upstream's stream for a message followed by a freeform custom tool
 /// call, an output item the canonical chunk does not model.
 fn responses_message_then_custom_call_stream() -> (String, Value) {
@@ -1539,7 +1685,9 @@ fn responses_message_then_custom_call_stream() -> (String, Value) {
                "delta": "ok"}),
         json!({"type": "response.output_item.added", "output_index": 1, "item": pending_call}),
         json!({"type": "response.custom_tool_call_input.delta", "output_index": 1,
-               "item_id": "ctc_1", "delta": "ls -la"}),
+               "item_id": "ctc_1", "delta": "ls -la", "obfuscation": "x1"}),
+        json!({"type": "response.custom_tool_call_input.done", "output_index": 1,
+               "item_id": "ctc_1", "input": "ls -la", "obfuscation": "x2"}),
         json!({"type": "response.output_item.done", "output_index": 1, "item": call}),
         json!({"type": "response.completed", "response": done}),
     ];
@@ -1812,7 +1960,7 @@ mod codex_lane_mixed_output {
             self.keep(&req);
             self.inner.stream(req).await
         }
-        async fn on_auth_failure(&self) -> Result<()> {
+        async fn on_auth_failure(&self) -> Result<routectl_core::AuthRecovery> {
             self.inner.on_auth_failure().await
         }
         fn replay_lane(&self) -> ReplayScheme {
@@ -1843,8 +1991,13 @@ mod codex_lane_mixed_output {
         cfg.account_id = Some("acct-synthetic".into());
         cfg.base_url = base.to_string();
         cfg.auth_kind = AuthKind::ChatgptOauth;
+        cfg.persist_cookie_jar = false;
+        let cookies = tempfile::tempdir().expect("cookie scratch");
         let provider = ObservedProvider {
-            inner: OpenAiResponsesProvider::new(cfg),
+            inner: OpenAiResponsesProvider::new_with_cookie_path_for_tests(
+                cfg,
+                cookies.path().join("chatgpt.json"),
+            ),
             slots: Arc::clone(slots),
         };
         let (first_n, sample_one_in) = CHECK_EVERY;

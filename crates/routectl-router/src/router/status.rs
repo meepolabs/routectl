@@ -1,6 +1,7 @@
 //! Route-target status facade for the /status surface.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Instant;
 
 use routectl_auth::SecretRef;
@@ -19,7 +20,7 @@ use crate::quota::usage_body::{BodyError, UsageVendor};
 use crate::quota::view::{AcceptedReading, AccountReading, AccountReadings};
 use crate::resolved::ResolvedModel;
 use crate::runtime_state::{CapacitySnapshot, CircuitPhase, ProviderGateStatus};
-use crate::seat_pool::{SeatTarget, credential_account, is_entry_account, seat_identity};
+use crate::seat_pool::{SeatTarget, credential_account, seat_identity};
 use crate::state_key::StateKey;
 
 /// One dispatch target's read-only health for the status surface: a
@@ -213,8 +214,10 @@ impl Router {
     /// `generation` is no longer the account's current one;
     /// [`PolledUsageRejection::Body`] when `vendor`'s reducer refuses the
     /// body; [`PolledUsageRejection::Rejected`] when the meter refuses the
-    /// observation. Only the meter and its counters change: eligibility, the
-    /// breaker and every credential record are untouched.
+    /// observation. An accepted reading also goes to the installed
+    /// [`crate::ReadingRecorder`]. Nothing else changes but the meter and its
+    /// counters: eligibility, the breaker and every credential record are
+    /// untouched.
     pub fn observe_polled_usage(
         &self,
         account: &str,
@@ -230,7 +233,7 @@ impl Router {
         // The merge runs under the generation check's lock, so a re-login
         // cannot land between the check and the merge. Every dispatch
         // admission takes that lock, so a refusal is counted (and its WARN
-        // written) only after it is released.
+        // written) and an accepted reading recorded only after it is released.
         let outcome = self
             .under_current_generation(account, generation, || match &reduced {
                 Ok(explained) => self
@@ -247,14 +250,29 @@ impl Router {
             self.quota_store.record_rejection(&key, *reason);
         }
         if let Ok(explained) = &reduced {
+            if outcome.is_ok() {
+                self.quota_store
+                    .record_accepted(&key, &explained.observation);
+            }
             self.quota_store.record_skipped_members(&explained.skipped);
         }
         outcome
     }
 
+    /// Report every accepted meter reading, from response headers and the
+    /// usage poll alike, to `recorder`. Installed once, at boot: the
+    /// installation lives in the store [`Self::carry_over_quota_from`] shares,
+    /// so a reload keeps it.
+    #[must_use]
+    pub fn with_reading_recorder(self, recorder: Arc<dyn crate::ReadingRecorder>) -> Self {
+        self.quota_store.install_recorder(recorder);
+        self
+    }
+
     /// Forget every meter reading held for each of `accounts` (credential
     /// account keys), so a reading taken under a replaced login never
-    /// describes the login that replaced it. Only the meter changes.
+    /// describes the login that replaced it. The installed
+    /// [`crate::ReadingRecorder`] is told; its history stays.
     pub fn forget_account_readings<'a>(&self, accounts: impl IntoIterator<Item = &'a str>) {
         for account in accounts {
             self.quota_store
@@ -510,6 +528,38 @@ pub struct AccountIdentity {
     pub login_label: Option<String>,
 }
 
+impl AccountIdentity {
+    /// The one text every surface draws the account as: the entry, then its
+    /// login label in parentheses unless the entry already ends in it.
+    ///
+    /// No two entries share a text. An entry is free text, so one that reads
+    /// like another's entry and label, or like a quoted entry, is written as
+    /// a quoted string; a plain text then ends its entry at the first ` (`
+    /// and a quoted one at the first unescaped quote mark.
+    #[must_use]
+    pub fn display_name(&self) -> String {
+        let entry = self.provider_entry.as_str();
+        let shown = if entry.contains(" (") || entry.starts_with('"') {
+            format!("{entry:?}")
+        } else {
+            entry.to_string()
+        };
+        match self.login_label.as_deref() {
+            Some(label) if !entry_ends_in_label(entry, label) => format!("{shown} ({label})"),
+            _ => shown,
+        }
+    }
+}
+
+/// Whether `label` is the whole of `entry` or its last piece, after a
+/// separator.
+fn entry_ends_in_label(entry: &str, label: &str) -> bool {
+    label.is_empty()
+        || entry
+            .strip_suffix(label)
+            .is_some_and(|head| head.is_empty() || head.ends_with(['-', '_', '.']))
+}
+
 /// Credential accounts keyed by account, each with its display identity.
 /// The one place the provider-entry rule lives: every surface that names an
 /// account reads its entry and label from here, never from the key.
@@ -594,21 +644,6 @@ impl AccountIdentities {
         self.0
             .iter()
             .map(|(account, identity)| (account.as_str(), identity))
-    }
-
-    /// Provider entry -> account for every listed account that names its
-    /// entry rather than an OAuth login (an API key or a cloud credential).
-    /// Such an account is its entry's alone, so a ledger row that carries no
-    /// seat but was served by the entry belongs to it. OAuth and forwarded
-    /// entries are absent: a login can sit behind several entries, and a
-    /// forwarded entry names no account.
-    #[must_use]
-    pub fn entry_accounts(&self) -> BTreeMap<String, String> {
-        self.0
-            .iter()
-            .filter(|(account, _)| is_entry_account(account))
-            .map(|(account, identity)| (identity.provider_entry.clone(), account.clone()))
-            .collect()
     }
 }
 
@@ -795,7 +830,7 @@ mod login_label_tests;
 
 #[cfg(test)]
 #[path = "account_readings_tests.rs"]
-mod account_readings_tests;
+pub(super) mod account_readings_tests;
 
 #[cfg(test)]
 #[path = "account_identity_tests.rs"]
@@ -804,3 +839,7 @@ mod account_identity_tests;
 #[cfg(test)]
 #[path = "placement_status_tests.rs"]
 mod placement_status_tests;
+
+#[cfg(test)]
+#[path = "reading_recorder_tests.rs"]
+mod reading_recorder_tests;

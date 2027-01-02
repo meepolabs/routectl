@@ -19,7 +19,7 @@ use std::time::Instant;
 use routectl_core::capability::{BETA_ACCEPTED, EvidenceSource, FailurePhase, SignalTier};
 use routectl_core::{BetaAssemblyReport, ChatRequest};
 
-use super::capability_learn::{LearnDedupeKey, LearnedMint};
+use super::capability_learn::{LearnDedupeKey, LearnedMint, ProbeRejection};
 use super::capability_observe::{CapabilityObserveEvent, UntranslatedCapabilities};
 use super::runtime_gate::ProbeAdmission;
 use super::{DispatchMeta, DispatchTarget, LearnedProbeGuard, Router};
@@ -96,21 +96,32 @@ impl Router {
     ) {
         // A beta key never enters the field namespace (a flag holds neither
         // `.` nor `:`), so the namespace refusal does not reach this call.
-        let outcome = self
-            .learned_capabilities
-            .observe_accepted_beta_in_generation(
-                admission.generation,
-                &admission.learned_key,
-                &admission.feature,
-                admission.provider_kind,
-                Instant::now(),
-            );
-        let GenerationOutcome::Applied {
+        let outcome = self.learned_capabilities.observe_accepted_beta_admitted(
+            admission.admission,
+            &admission.learned_key,
+            &admission.feature,
+            admission.provider_kind,
+            Instant::now(),
+        );
+        let Ok(GenerationOutcome::Applied {
             value,
             generation: persistence_generation,
             incarnation,
-        } = outcome
+        }) = outcome
         else {
+            if outcome.is_err() {
+                // Learning was closed after the probe was granted: nothing is
+                // recorded, but the claim is released so the slot is not stranded.
+                let _ = self.learned_capabilities.record_probe_outcome_admitted(
+                    admission.admission,
+                    admission.claim,
+                    &admission.learned_key,
+                    &admission.feature,
+                    admission.provider_kind,
+                    crate::learned_capability::ProbeOutcome::OtherError,
+                    Instant::now(),
+                );
+            }
             tracing::debug!(
                 event = "probe_settlement_stale",
                 state_key = %routectl_core::sanitize_for_log(&admission.state_key),
@@ -190,18 +201,19 @@ impl Router {
             if self.override_forces_supported(target, &feature_key, provider_kind) {
                 continue;
             }
-            if self.settle_probe_rejection(
-                learned_key,
-                &feature_key,
-                provider_kind,
-                dedupe,
-                probe_guard,
-            ) {
-                continue;
-            }
             let mut request_features =
                 super::field_repair::request_feature_keys(self.field_repair_table(), req);
             request_features.push(feature_key.clone());
+            let rejection = ProbeRejection {
+                learned_key,
+                feature_key: &feature_key,
+                provider_kind,
+                upstream_status: BETA_REJECTION_STATUS,
+                request_features: &request_features,
+            };
+            if self.settle_probe_rejection(&rejection, dedupe, meta, probe_guard) {
+                continue;
+            }
             self.mint_learned_negative(
                 LearnedMint {
                     learned_key: learned_key.to_string(),
@@ -223,14 +235,15 @@ impl Router {
 }
 
 impl Router {
-    /// Mint a `tool_changes` negative for the lane after the tool-change
-    /// repair's stripped retry succeeded: the upstream refused the blocks and
-    /// served the request without them. The same gates as a repaired beta
-    /// flag: the learning switch, a forwarded credential, an operator
-    /// `force_supported` mask, and a held re-probe that settles instead.
-    /// `req` is the client's request, which carried the blocks.
-    pub(super) fn learn_repaired_tool_changes(
+    /// Mint a `feature_key` negative for the lane after the retry without its
+    /// tools succeeded: the upstream refused them and served the request
+    /// without them. The same gates as a repaired beta flag: the learning
+    /// switch, a forwarded credential, an operator `force_supported` mask, and
+    /// a held re-probe that settles instead.
+    /// `req` is the client's request, which carried the tools.
+    pub(super) fn learn_repaired_tool_removal(
         &self,
+        feature_key: &str,
         target: &DispatchTarget,
         req: &ChatRequest,
         dedupe: &mut HashSet<LearnDedupeKey>,
@@ -243,7 +256,6 @@ impl Router {
         let Some(provider_kind) = target.provider_kind else {
             return;
         };
-        let feature_key = crate::feature_keys::TOOL_CHANGES;
         let request_features =
             super::field_repair::request_feature_keys(self.field_repair_table(), req);
         if !request_features.iter().any(|key| key == feature_key) {
@@ -254,10 +266,15 @@ impl Router {
         };
         if self.override_forces_supported(target, feature_key, provider_kind)
             || self.settle_probe_rejection(
-                learned_key,
-                feature_key,
-                provider_kind,
+                &ProbeRejection {
+                    learned_key,
+                    feature_key,
+                    provider_kind,
+                    upstream_status: BETA_REJECTION_STATUS,
+                    request_features: &request_features,
+                },
                 dedupe,
+                meta,
                 probe_guard,
             )
         {

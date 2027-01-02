@@ -134,6 +134,7 @@ impl routectl_providers::anthropic_api::sse::SseState
 pub fn routectl_providers::anthropic_api::sse::SseState::new(&str) -> Self
 pub fn routectl_providers::anthropic_api::sse::SseState::parse_event(&mut self, &str, &str) -> routectl_core::error::Result<core::option::Option<routectl_core::schema::ChatChunk>>
 pub const fn routectl_providers::anthropic_api::sse::SseState::with_opening_origin(self, routectl_core::upstream_meta::OpeningUsageOrigin) -> Self
+pub const fn routectl_providers::anthropic_api::sse::SseState::with_unmodeled_carriage(self) -> Self
 pub const fn routectl_providers::anthropic_api::sse::SseState::with_vendor_opening(self) -> Self
 impl core::default::Default for routectl_providers::anthropic_api::sse::SseState
 pub fn routectl_providers::anthropic_api::sse::SseState::default() -> routectl_providers::anthropic_api::sse::SseState
@@ -172,6 +173,8 @@ impl<T> typenum::type_operators::Same for routectl_providers::anthropic_api::sse
 pub type routectl_providers::anthropic_api::sse::SseState::Output = T
 impl<Unshared, Shared> aws_smithy_runtime_api::shared::IntoShared<Shared> for routectl_providers::anthropic_api::sse::SseState where Shared: aws_smithy_runtime_api::shared::FromUnshared<Unshared>
 pub fn routectl_providers::anthropic_api::sse::SseState::into_shared(self) -> Shared
+pub mod routectl_providers::anthropic_api::sse_carriage
+pub fn routectl_providers::anthropic_api::sse_carriage::oversize_event_total() -> u64
 pub mod routectl_providers::anthropic_api::sse_opaque
 pub mod routectl_providers::anthropic_api::sse_unknown
 pub enum routectl_providers::anthropic_api::AuthKind
@@ -313,88 +316,22 @@ impl<T> typenum::type_operators::Same for routectl_providers::anthropic_api::Clo
 pub type routectl_providers::anthropic_api::CloakMode::Output = T
 impl<Unshared, Shared> aws_smithy_runtime_api::shared::IntoShared<Shared> for routectl_providers::anthropic_api::CloakMode where Shared: aws_smithy_runtime_api::shared::FromUnshared<Unshared>
 pub fn routectl_providers::anthropic_api::CloakMode::into_shared(self) -> Shared
-pub enum routectl_providers::anthropic_api::SensitiveWordsBoundError
-pub routectl_providers::anthropic_api::SensitiveWordsBoundError::EntryTooLong
-pub routectl_providers::anthropic_api::SensitiveWordsBoundError::EntryTooLong::folded_chars: usize
-pub routectl_providers::anthropic_api::SensitiveWordsBoundError::EntryTooLong::index: usize
-pub routectl_providers::anthropic_api::SensitiveWordsBoundError::TooManyEntries
-pub routectl_providers::anthropic_api::SensitiveWordsBoundError::TooManyEntries::count: usize
-impl core::clone::Clone for routectl_providers::anthropic_api::SensitiveWordsBoundError
-pub fn routectl_providers::anthropic_api::SensitiveWordsBoundError::clone(&self) -> routectl_providers::anthropic_api::SensitiveWordsBoundError
-impl core::cmp::Eq for routectl_providers::anthropic_api::SensitiveWordsBoundError
-impl core::cmp::PartialEq for routectl_providers::anthropic_api::SensitiveWordsBoundError
-pub fn routectl_providers::anthropic_api::SensitiveWordsBoundError::eq(&self, &routectl_providers::anthropic_api::SensitiveWordsBoundError) -> bool
-impl core::error::Error for routectl_providers::anthropic_api::SensitiveWordsBoundError
-impl core::fmt::Debug for routectl_providers::anthropic_api::SensitiveWordsBoundError
-pub fn routectl_providers::anthropic_api::SensitiveWordsBoundError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::fmt::Display for routectl_providers::anthropic_api::SensitiveWordsBoundError
-pub fn routectl_providers::anthropic_api::SensitiveWordsBoundError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Copy for routectl_providers::anthropic_api::SensitiveWordsBoundError
-impl core::marker::StructuralPartialEq for routectl_providers::anthropic_api::SensitiveWordsBoundError
-impl core::marker::Freeze for routectl_providers::anthropic_api::SensitiveWordsBoundError
-impl core::marker::Send for routectl_providers::anthropic_api::SensitiveWordsBoundError
-impl core::marker::Sync for routectl_providers::anthropic_api::SensitiveWordsBoundError
-impl core::marker::Unpin for routectl_providers::anthropic_api::SensitiveWordsBoundError
-impl core::marker::UnsafeUnpin for routectl_providers::anthropic_api::SensitiveWordsBoundError
-impl core::panic::unwind_safe::RefUnwindSafe for routectl_providers::anthropic_api::SensitiveWordsBoundError
-impl core::panic::unwind_safe::UnwindSafe for routectl_providers::anthropic_api::SensitiveWordsBoundError
-impl<Q, K> equivalent::Equivalent<K> for routectl_providers::anthropic_api::SensitiveWordsBoundError where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn routectl_providers::anthropic_api::SensitiveWordsBoundError::equivalent(&self, &K) -> bool
-impl<T, U> core::convert::Into<U> for routectl_providers::anthropic_api::SensitiveWordsBoundError where U: core::convert::From<T>
-pub fn routectl_providers::anthropic_api::SensitiveWordsBoundError::into(self) -> U
-impl<T, U> core::convert::TryFrom<U> for routectl_providers::anthropic_api::SensitiveWordsBoundError where U: core::convert::Into<T>
-pub type routectl_providers::anthropic_api::SensitiveWordsBoundError::Error = core::convert::Infallible
-pub fn routectl_providers::anthropic_api::SensitiveWordsBoundError::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
-impl<T, U> core::convert::TryInto<U> for routectl_providers::anthropic_api::SensitiveWordsBoundError where U: core::convert::TryFrom<T>
-pub type routectl_providers::anthropic_api::SensitiveWordsBoundError::Error = <U as core::convert::TryFrom<T>>::Error
-pub fn routectl_providers::anthropic_api::SensitiveWordsBoundError::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-impl<T> alloc::borrow::ToOwned for routectl_providers::anthropic_api::SensitiveWordsBoundError where T: core::clone::Clone
-pub type routectl_providers::anthropic_api::SensitiveWordsBoundError::Owned = T
-pub fn routectl_providers::anthropic_api::SensitiveWordsBoundError::clone_into(&self, &mut T)
-pub fn routectl_providers::anthropic_api::SensitiveWordsBoundError::to_owned(&self) -> T
-impl<T> alloc::string::ToString for routectl_providers::anthropic_api::SensitiveWordsBoundError where T: core::fmt::Display + ?core::marker::Sized
-pub fn routectl_providers::anthropic_api::SensitiveWordsBoundError::to_string(&self) -> alloc::string::String
-impl<T> core::any::Any for routectl_providers::anthropic_api::SensitiveWordsBoundError where T: 'static + ?core::marker::Sized
-pub fn routectl_providers::anthropic_api::SensitiveWordsBoundError::type_id(&self) -> core::any::TypeId
-impl<T> core::borrow::Borrow<T> for routectl_providers::anthropic_api::SensitiveWordsBoundError where T: ?core::marker::Sized
-pub fn routectl_providers::anthropic_api::SensitiveWordsBoundError::borrow(&self) -> &T
-impl<T> core::borrow::BorrowMut<T> for routectl_providers::anthropic_api::SensitiveWordsBoundError where T: ?core::marker::Sized
-pub fn routectl_providers::anthropic_api::SensitiveWordsBoundError::borrow_mut(&mut self) -> &mut T
-impl<T> core::clone::CloneToUninit for routectl_providers::anthropic_api::SensitiveWordsBoundError where T: core::clone::Clone
-pub unsafe fn routectl_providers::anthropic_api::SensitiveWordsBoundError::clone_to_uninit(&self, *mut u8)
-impl<T> core::convert::From<T> for routectl_providers::anthropic_api::SensitiveWordsBoundError
-pub fn routectl_providers::anthropic_api::SensitiveWordsBoundError::from(T) -> T
-impl<T> dyn_clone::DynClone for routectl_providers::anthropic_api::SensitiveWordsBoundError where T: core::clone::Clone
-pub fn routectl_providers::anthropic_api::SensitiveWordsBoundError::__clone_box(&self, dyn_clone::sealed::Private) -> *mut ()
-impl<T> either::into_either::IntoEither for routectl_providers::anthropic_api::SensitiveWordsBoundError
-impl<T> outref::AsOut<T> for routectl_providers::anthropic_api::SensitiveWordsBoundError where T: core::marker::Copy
-pub fn routectl_providers::anthropic_api::SensitiveWordsBoundError::as_out(&mut self) -> outref::Out<'_, T>
-impl<T> tower_http::follow_redirect::policy::PolicyExt for routectl_providers::anthropic_api::SensitiveWordsBoundError where T: ?core::marker::Sized
-pub fn routectl_providers::anthropic_api::SensitiveWordsBoundError::and<P, B, E>(self, P) -> tower_http::follow_redirect::policy::and::And<T, P> where T: core::marker::Sized + tower_http::follow_redirect::policy::Policy<B, E>, P: tower_http::follow_redirect::policy::Policy<B, E>
-pub fn routectl_providers::anthropic_api::SensitiveWordsBoundError::or<P, B, E>(self, P) -> tower_http::follow_redirect::policy::or::Or<T, P> where T: core::marker::Sized + tower_http::follow_redirect::policy::Policy<B, E>, P: tower_http::follow_redirect::policy::Policy<B, E>
-impl<T> tracing::instrument::Instrument for routectl_providers::anthropic_api::SensitiveWordsBoundError
-impl<T> tracing::instrument::WithSubscriber for routectl_providers::anthropic_api::SensitiveWordsBoundError
-impl<T> typenum::type_operators::Same for routectl_providers::anthropic_api::SensitiveWordsBoundError
-pub type routectl_providers::anthropic_api::SensitiveWordsBoundError::Output = T
-impl<Unshared, Shared> aws_smithy_runtime_api::shared::IntoShared<Shared> for routectl_providers::anthropic_api::SensitiveWordsBoundError where Shared: aws_smithy_runtime_api::shared::FromUnshared<Unshared>
-pub fn routectl_providers::anthropic_api::SensitiveWordsBoundError::into_shared(self) -> Shared
 pub struct routectl_providers::anthropic_api::AnthropicApiConfig
 pub routectl_providers::anthropic_api::AnthropicApiConfig::anthropic_version: alloc::string::String
 pub routectl_providers::anthropic_api::AnthropicApiConfig::auth: alloc::sync::Arc<dyn routectl_core::token_source::TokenSource>
 pub routectl_providers::anthropic_api::AnthropicApiConfig::auth_kind: routectl_providers::anthropic_api::AuthKind
 pub routectl_providers::anthropic_api::AnthropicApiConfig::base_url: alloc::string::String
+pub routectl_providers::anthropic_api::AnthropicApiConfig::client_identity: bool
 pub routectl_providers::anthropic_api::AnthropicApiConfig::cloak: routectl_providers::anthropic_api::CloakConfig
 pub routectl_providers::anthropic_api::AnthropicApiConfig::context_management: bool
 pub routectl_providers::anthropic_api::AnthropicApiConfig::forward_client_headers: alloc::vec::Vec<alloc::string::String>
 pub routectl_providers::anthropic_api::AnthropicApiConfig::header_extras: alloc::vec::Vec<(alloc::string::String, alloc::string::String)>
 pub routectl_providers::anthropic_api::AnthropicApiConfig::id: alloc::string::String
 pub routectl_providers::anthropic_api::AnthropicApiConfig::mantle: core::option::Option<routectl_providers::mantle::MantleAuth>
-pub routectl_providers::anthropic_api::AnthropicApiConfig::max_thinking_entry_bytes: usize
 pub routectl_providers::anthropic_api::AnthropicApiConfig::session_id: core::option::Option<alloc::string::String>
 pub routectl_providers::anthropic_api::AnthropicApiConfig::use_forwarded_bearer: bool
 pub routectl_providers::anthropic_api::AnthropicApiConfig::user_agent: core::option::Option<alloc::string::String>
 impl routectl_providers::anthropic_api::AnthropicApiConfig
-pub const routectl_providers::anthropic_api::AnthropicApiConfig::MAX_THINKING_ENTRY_BYTES: usize
 pub fn routectl_providers::anthropic_api::AnthropicApiConfig::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn routectl_providers::anthropic_api::AnthropicApiConfig::new_with_auth(impl core::convert::Into<alloc::string::String>, alloc::sync::Arc<dyn routectl_core::token_source::TokenSource>) -> Self
 impl core::clone::Clone for routectl_providers::anthropic_api::AnthropicApiConfig
@@ -490,9 +427,7 @@ pub fn routectl_providers::anthropic_api::AnthropicApiProvider::into_shared(self
 pub struct routectl_providers::anthropic_api::CloakConfig
 pub routectl_providers::anthropic_api::CloakConfig::mode: routectl_providers::anthropic_api::CloakMode
 pub routectl_providers::anthropic_api::CloakConfig::normalize_tools: bool
-pub routectl_providers::anthropic_api::CloakConfig::sensitive_words: alloc::vec::Vec<alloc::string::String>
 pub routectl_providers::anthropic_api::CloakConfig::strict_mode: bool
-pub routectl_providers::anthropic_api::CloakConfig::tool_rename: alloc::vec::Vec<routectl_providers::anthropic_api::ToolRename>
 impl core::clone::Clone for routectl_providers::anthropic_api::CloakConfig
 pub fn routectl_providers::anthropic_api::CloakConfig::clone(&self) -> routectl_providers::anthropic_api::CloakConfig
 impl core::default::Default for routectl_providers::anthropic_api::CloakConfig
@@ -598,74 +533,75 @@ impl<T> typenum::type_operators::Same for routectl_providers::mantle::MantleAuth
 pub type routectl_providers::mantle::MantleAuth::Output = T
 impl<Unshared, Shared> aws_smithy_runtime_api::shared::IntoShared<Shared> for routectl_providers::mantle::MantleAuth where Shared: aws_smithy_runtime_api::shared::FromUnshared<Unshared>
 pub fn routectl_providers::mantle::MantleAuth::into_shared(self) -> Shared
-pub struct routectl_providers::anthropic_api::ToolRename
-pub routectl_providers::anthropic_api::ToolRename::from: alloc::string::String
-pub routectl_providers::anthropic_api::ToolRename::to: alloc::string::String
-impl core::clone::Clone for routectl_providers::anthropic_api::ToolRename
-pub fn routectl_providers::anthropic_api::ToolRename::clone(&self) -> routectl_providers::anthropic_api::ToolRename
-impl core::default::Default for routectl_providers::anthropic_api::ToolRename
-pub fn routectl_providers::anthropic_api::ToolRename::default() -> routectl_providers::anthropic_api::ToolRename
-impl core::fmt::Debug for routectl_providers::anthropic_api::ToolRename
-pub fn routectl_providers::anthropic_api::ToolRename::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl schemars::JsonSchema for routectl_providers::anthropic_api::ToolRename
-pub fn routectl_providers::anthropic_api::ToolRename::inline_schema() -> bool
-pub fn routectl_providers::anthropic_api::ToolRename::json_schema(&mut schemars::generate::SchemaGenerator) -> schemars::schema::Schema
-pub fn routectl_providers::anthropic_api::ToolRename::schema_id() -> alloc::borrow::Cow<'static, str>
-pub fn routectl_providers::anthropic_api::ToolRename::schema_name() -> alloc::borrow::Cow<'static, str>
-impl serde_core::ser::Serialize for routectl_providers::anthropic_api::ToolRename
-pub fn routectl_providers::anthropic_api::ToolRename::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
-impl<'de> serde_core::de::Deserialize<'de> for routectl_providers::anthropic_api::ToolRename
-pub fn routectl_providers::anthropic_api::ToolRename::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
-impl core::marker::Freeze for routectl_providers::anthropic_api::ToolRename
-impl core::marker::Send for routectl_providers::anthropic_api::ToolRename
-impl core::marker::Sync for routectl_providers::anthropic_api::ToolRename
-impl core::marker::Unpin for routectl_providers::anthropic_api::ToolRename
-impl core::marker::UnsafeUnpin for routectl_providers::anthropic_api::ToolRename
-impl core::panic::unwind_safe::RefUnwindSafe for routectl_providers::anthropic_api::ToolRename
-impl core::panic::unwind_safe::UnwindSafe for routectl_providers::anthropic_api::ToolRename
-impl<T, U> core::convert::Into<U> for routectl_providers::anthropic_api::ToolRename where U: core::convert::From<T>
-pub fn routectl_providers::anthropic_api::ToolRename::into(self) -> U
-impl<T, U> core::convert::TryFrom<U> for routectl_providers::anthropic_api::ToolRename where U: core::convert::Into<T>
-pub type routectl_providers::anthropic_api::ToolRename::Error = core::convert::Infallible
-pub fn routectl_providers::anthropic_api::ToolRename::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
-impl<T, U> core::convert::TryInto<U> for routectl_providers::anthropic_api::ToolRename where U: core::convert::TryFrom<T>
-pub type routectl_providers::anthropic_api::ToolRename::Error = <U as core::convert::TryFrom<T>>::Error
-pub fn routectl_providers::anthropic_api::ToolRename::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-impl<T> alloc::borrow::ToOwned for routectl_providers::anthropic_api::ToolRename where T: core::clone::Clone
-pub type routectl_providers::anthropic_api::ToolRename::Owned = T
-pub fn routectl_providers::anthropic_api::ToolRename::clone_into(&self, &mut T)
-pub fn routectl_providers::anthropic_api::ToolRename::to_owned(&self) -> T
-impl<T> core::any::Any for routectl_providers::anthropic_api::ToolRename where T: 'static + ?core::marker::Sized
-pub fn routectl_providers::anthropic_api::ToolRename::type_id(&self) -> core::any::TypeId
-impl<T> core::borrow::Borrow<T> for routectl_providers::anthropic_api::ToolRename where T: ?core::marker::Sized
-pub fn routectl_providers::anthropic_api::ToolRename::borrow(&self) -> &T
-impl<T> core::borrow::BorrowMut<T> for routectl_providers::anthropic_api::ToolRename where T: ?core::marker::Sized
-pub fn routectl_providers::anthropic_api::ToolRename::borrow_mut(&mut self) -> &mut T
-impl<T> core::clone::CloneToUninit for routectl_providers::anthropic_api::ToolRename where T: core::clone::Clone
-pub unsafe fn routectl_providers::anthropic_api::ToolRename::clone_to_uninit(&self, *mut u8)
-impl<T> core::convert::From<T> for routectl_providers::anthropic_api::ToolRename
-pub fn routectl_providers::anthropic_api::ToolRename::from(T) -> T
-impl<T> dyn_clone::DynClone for routectl_providers::anthropic_api::ToolRename where T: core::clone::Clone
-pub fn routectl_providers::anthropic_api::ToolRename::__clone_box(&self, dyn_clone::sealed::Private) -> *mut ()
-impl<T> either::into_either::IntoEither for routectl_providers::anthropic_api::ToolRename
-impl<T> serde_core::de::DeserializeOwned for routectl_providers::anthropic_api::ToolRename where T: for<'de> serde_core::de::Deserialize<'de>
-impl<T> tower_http::follow_redirect::policy::PolicyExt for routectl_providers::anthropic_api::ToolRename where T: ?core::marker::Sized
-pub fn routectl_providers::anthropic_api::ToolRename::and<P, B, E>(self, P) -> tower_http::follow_redirect::policy::and::And<T, P> where T: core::marker::Sized + tower_http::follow_redirect::policy::Policy<B, E>, P: tower_http::follow_redirect::policy::Policy<B, E>
-pub fn routectl_providers::anthropic_api::ToolRename::or<P, B, E>(self, P) -> tower_http::follow_redirect::policy::or::Or<T, P> where T: core::marker::Sized + tower_http::follow_redirect::policy::Policy<B, E>, P: tower_http::follow_redirect::policy::Policy<B, E>
-impl<T> tracing::instrument::Instrument for routectl_providers::anthropic_api::ToolRename
-impl<T> tracing::instrument::WithSubscriber for routectl_providers::anthropic_api::ToolRename
-impl<T> typenum::type_operators::Same for routectl_providers::anthropic_api::ToolRename
-pub type routectl_providers::anthropic_api::ToolRename::Output = T
-impl<Unshared, Shared> aws_smithy_runtime_api::shared::IntoShared<Shared> for routectl_providers::anthropic_api::ToolRename where Shared: aws_smithy_runtime_api::shared::FromUnshared<Unshared>
-pub fn routectl_providers::anthropic_api::ToolRename::into_shared(self) -> Shared
 pub const routectl_providers::anthropic_api::CONTEXT_MANAGEMENT_BETA: &str
 pub const routectl_providers::anthropic_api::DEFAULT_MAX_OUTPUT_TOKENS: u32
-pub const routectl_providers::anthropic_api::MAX_SENSITIVE_WORDS: usize
-pub const routectl_providers::anthropic_api::MAX_SENSITIVE_WORD_FOLDED_CHARS: usize
-pub const routectl_providers::anthropic_api::MAX_THINKING_BUDGET_READER_KINDS: &[&str]
-pub fn routectl_providers::anthropic_api::egress_reads_max_thinking_budget(&str) -> bool
-pub fn routectl_providers::anthropic_api::emitted_thinking_type(&routectl_core::schema::ChatRequest, bool) -> core::option::Option<alloc::string::String>
-pub fn routectl_providers::anthropic_api::validate_sensitive_words(&[alloc::string::String]) -> core::result::Result<(), routectl_providers::anthropic_api::SensitiveWordsBoundError>
+pub fn routectl_providers::anthropic_api::anthropic_effort_level(&str) -> &str
+pub const fn routectl_providers::anthropic_api::egress_composes_anthropic_effort(routectl_core::wire_check::lane::EgressKind) -> bool
+pub const fn routectl_providers::anthropic_api::egress_fills_max_tokens(routectl_core::wire_check::lane::EgressKind) -> bool
+pub fn routectl_providers::anthropic_api::emitted_thinking_type(&routectl_core::schema::ChatRequest) -> core::option::Option<alloc::string::String>
+pub fn routectl_providers::anthropic_api::is_active_thinking_type(&str) -> bool
+pub fn routectl_providers::anthropic_api::legacy_thinking_budget(&routectl_core::schema::ChatRequest) -> core::option::Option<u32>
+pub const fn routectl_providers::anthropic_api::resolve_max_tokens(&routectl_core::schema::ChatRequest) -> u32
+pub mod routectl_providers::anthropic_family
+pub enum routectl_providers::anthropic_family::AnthropicFamily
+pub routectl_providers::anthropic_family::AnthropicFamily::No
+pub routectl_providers::anthropic_family::AnthropicFamily::Unknown
+pub routectl_providers::anthropic_family::AnthropicFamily::Yes
+impl core::clone::Clone for routectl_providers::anthropic_family::AnthropicFamily
+pub fn routectl_providers::anthropic_family::AnthropicFamily::clone(&self) -> routectl_providers::anthropic_family::AnthropicFamily
+impl core::cmp::Eq for routectl_providers::anthropic_family::AnthropicFamily
+impl core::cmp::PartialEq for routectl_providers::anthropic_family::AnthropicFamily
+pub fn routectl_providers::anthropic_family::AnthropicFamily::eq(&self, &routectl_providers::anthropic_family::AnthropicFamily) -> bool
+impl core::fmt::Debug for routectl_providers::anthropic_family::AnthropicFamily
+pub fn routectl_providers::anthropic_family::AnthropicFamily::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for routectl_providers::anthropic_family::AnthropicFamily
+impl core::marker::StructuralPartialEq for routectl_providers::anthropic_family::AnthropicFamily
+impl core::marker::Freeze for routectl_providers::anthropic_family::AnthropicFamily
+impl core::marker::Send for routectl_providers::anthropic_family::AnthropicFamily
+impl core::marker::Sync for routectl_providers::anthropic_family::AnthropicFamily
+impl core::marker::Unpin for routectl_providers::anthropic_family::AnthropicFamily
+impl core::marker::UnsafeUnpin for routectl_providers::anthropic_family::AnthropicFamily
+impl core::panic::unwind_safe::RefUnwindSafe for routectl_providers::anthropic_family::AnthropicFamily
+impl core::panic::unwind_safe::UnwindSafe for routectl_providers::anthropic_family::AnthropicFamily
+impl<Q, K> equivalent::Equivalent<K> for routectl_providers::anthropic_family::AnthropicFamily where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn routectl_providers::anthropic_family::AnthropicFamily::equivalent(&self, &K) -> bool
+impl<T, U> core::convert::Into<U> for routectl_providers::anthropic_family::AnthropicFamily where U: core::convert::From<T>
+pub fn routectl_providers::anthropic_family::AnthropicFamily::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for routectl_providers::anthropic_family::AnthropicFamily where U: core::convert::Into<T>
+pub type routectl_providers::anthropic_family::AnthropicFamily::Error = core::convert::Infallible
+pub fn routectl_providers::anthropic_family::AnthropicFamily::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for routectl_providers::anthropic_family::AnthropicFamily where U: core::convert::TryFrom<T>
+pub type routectl_providers::anthropic_family::AnthropicFamily::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn routectl_providers::anthropic_family::AnthropicFamily::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for routectl_providers::anthropic_family::AnthropicFamily where T: core::clone::Clone
+pub type routectl_providers::anthropic_family::AnthropicFamily::Owned = T
+pub fn routectl_providers::anthropic_family::AnthropicFamily::clone_into(&self, &mut T)
+pub fn routectl_providers::anthropic_family::AnthropicFamily::to_owned(&self) -> T
+impl<T> core::any::Any for routectl_providers::anthropic_family::AnthropicFamily where T: 'static + ?core::marker::Sized
+pub fn routectl_providers::anthropic_family::AnthropicFamily::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for routectl_providers::anthropic_family::AnthropicFamily where T: ?core::marker::Sized
+pub fn routectl_providers::anthropic_family::AnthropicFamily::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for routectl_providers::anthropic_family::AnthropicFamily where T: ?core::marker::Sized
+pub fn routectl_providers::anthropic_family::AnthropicFamily::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for routectl_providers::anthropic_family::AnthropicFamily where T: core::clone::Clone
+pub unsafe fn routectl_providers::anthropic_family::AnthropicFamily::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for routectl_providers::anthropic_family::AnthropicFamily
+pub fn routectl_providers::anthropic_family::AnthropicFamily::from(T) -> T
+impl<T> dyn_clone::DynClone for routectl_providers::anthropic_family::AnthropicFamily where T: core::clone::Clone
+pub fn routectl_providers::anthropic_family::AnthropicFamily::__clone_box(&self, dyn_clone::sealed::Private) -> *mut ()
+impl<T> either::into_either::IntoEither for routectl_providers::anthropic_family::AnthropicFamily
+impl<T> outref::AsOut<T> for routectl_providers::anthropic_family::AnthropicFamily where T: core::marker::Copy
+pub fn routectl_providers::anthropic_family::AnthropicFamily::as_out(&mut self) -> outref::Out<'_, T>
+impl<T> tower_http::follow_redirect::policy::PolicyExt for routectl_providers::anthropic_family::AnthropicFamily where T: ?core::marker::Sized
+pub fn routectl_providers::anthropic_family::AnthropicFamily::and<P, B, E>(self, P) -> tower_http::follow_redirect::policy::and::And<T, P> where T: core::marker::Sized + tower_http::follow_redirect::policy::Policy<B, E>, P: tower_http::follow_redirect::policy::Policy<B, E>
+pub fn routectl_providers::anthropic_family::AnthropicFamily::or<P, B, E>(self, P) -> tower_http::follow_redirect::policy::or::Or<T, P> where T: core::marker::Sized + tower_http::follow_redirect::policy::Policy<B, E>, P: tower_http::follow_redirect::policy::Policy<B, E>
+impl<T> tracing::instrument::Instrument for routectl_providers::anthropic_family::AnthropicFamily
+impl<T> tracing::instrument::WithSubscriber for routectl_providers::anthropic_family::AnthropicFamily
+impl<T> typenum::type_operators::Same for routectl_providers::anthropic_family::AnthropicFamily
+pub type routectl_providers::anthropic_family::AnthropicFamily::Output = T
+impl<Unshared, Shared> aws_smithy_runtime_api::shared::IntoShared<Shared> for routectl_providers::anthropic_family::AnthropicFamily where Shared: aws_smithy_runtime_api::shared::FromUnshared<Unshared>
+pub fn routectl_providers::anthropic_family::AnthropicFamily::into_shared(self) -> Shared
+pub fn routectl_providers::anthropic_family::anthropic_family(&str) -> routectl_providers::anthropic_family::AnthropicFamily
 pub mod routectl_providers::bedrock
 pub mod routectl_providers::bedrock::auth
 pub enum routectl_providers::bedrock::auth::ResolvedCreds
@@ -858,9 +794,6 @@ pub type routectl_providers::bedrock::BedrockCreds::Output = T
 impl<Unshared, Shared> aws_smithy_runtime_api::shared::IntoShared<Shared> for routectl_providers::bedrock::BedrockCreds where Shared: aws_smithy_runtime_api::shared::FromUnshared<Unshared>
 pub fn routectl_providers::bedrock::BedrockCreds::into_shared(self) -> Shared
 pub struct routectl_providers::bedrock::BedrockConfig
-pub routectl_providers::bedrock::BedrockConfig::adaptive_thinking: core::option::Option<bool>
-pub routectl_providers::bedrock::BedrockConfig::additional_model_request_fields: core::option::Option<serde_json::value::Value>
-pub routectl_providers::bedrock::BedrockConfig::anthropic_beta: alloc::vec::Vec<alloc::string::String>
 pub routectl_providers::bedrock::BedrockConfig::api_shape: routectl_providers::bedrock::BedrockApiShape
 pub routectl_providers::bedrock::BedrockConfig::creds: routectl_providers::bedrock::BedrockCreds
 pub routectl_providers::bedrock::BedrockConfig::header_extras: alloc::vec::Vec<(alloc::string::String, alloc::string::String)>
@@ -957,8 +890,10 @@ impl<T> typenum::type_operators::Same for routectl_providers::bedrock::BedrockPr
 pub type routectl_providers::bedrock::BedrockProvider::Output = T
 impl<Unshared, Shared> aws_smithy_runtime_api::shared::IntoShared<Shared> for routectl_providers::bedrock::BedrockProvider where Shared: aws_smithy_runtime_api::shared::FromUnshared<Unshared>
 pub fn routectl_providers::bedrock::BedrockProvider::into_shared(self) -> Shared
+pub mod routectl_providers::conversation_identity
 pub mod routectl_providers::effort
 pub const routectl_providers::effort::VALID_EFFORT_TOKENS: [&str; 6]
+pub fn routectl_providers::effort::anthropic_effort_level(&str) -> &str
 pub mod routectl_providers::gemini
 pub enum routectl_providers::gemini::GeminiAuthMode
 pub routectl_providers::gemini::GeminiAuthMode::ApiKey
@@ -1272,7 +1207,7 @@ pub fn routectl_providers::openai_compat::dialects::deepseek::DeepSeekDialect::a
 pub fn routectl_providers::openai_compat::dialects::deepseek::DeepSeekDialect::apply_response(&self, &str, &mut routectl_core::schema::Message) -> routectl_core::error::Result<()>
 pub fn routectl_providers::openai_compat::dialects::deepseek::DeepSeekDialect::format_tag(&self) -> &'static str
 pub fn routectl_providers::openai_compat::dialects::deepseek::DeepSeekDialect::lifts_reasoning_content(&self) -> bool
-pub fn routectl_providers::openai_compat::dialects::deepseek::DeepSeekDialect::preserve_history_reasoning(&self, &str, &mut serde_json::map::Map<alloc::string::String, serde_json::value::Value>) -> routectl_core::error::Result<()>
+pub fn routectl_providers::openai_compat::dialects::deepseek::DeepSeekDialect::preserve_history_reasoning(&self, &str, &mut serde_json::map::Map<alloc::string::String, serde_json::value::Value>, &routectl_providers::openai_compat::dialects::HistoryReplay<'_>) -> routectl_core::error::Result<()>
 pub fn routectl_providers::openai_compat::dialects::deepseek::DeepSeekDialect::strip_history_reasoning(&self) -> bool
 impl core::marker::Freeze for routectl_providers::openai_compat::dialects::deepseek::DeepSeekDialect
 impl core::marker::Send for routectl_providers::openai_compat::dialects::deepseek::DeepSeekDialect
@@ -1316,7 +1251,7 @@ pub fn routectl_providers::openai_compat::dialects::openai::OpenAiDialect::apply
 pub fn routectl_providers::openai_compat::dialects::openai::OpenAiDialect::apply_response(&self, &str, &mut routectl_core::schema::Message) -> routectl_core::error::Result<()>
 pub fn routectl_providers::openai_compat::dialects::openai::OpenAiDialect::format_tag(&self) -> &'static str
 pub fn routectl_providers::openai_compat::dialects::openai::OpenAiDialect::lifts_reasoning_content(&self) -> bool
-pub fn routectl_providers::openai_compat::dialects::openai::OpenAiDialect::preserve_history_reasoning(&self, &str, &mut serde_json::map::Map<alloc::string::String, serde_json::value::Value>) -> routectl_core::error::Result<()>
+pub fn routectl_providers::openai_compat::dialects::openai::OpenAiDialect::preserve_history_reasoning(&self, &str, &mut serde_json::map::Map<alloc::string::String, serde_json::value::Value>, &routectl_providers::openai_compat::dialects::HistoryReplay<'_>) -> routectl_core::error::Result<()>
 pub fn routectl_providers::openai_compat::dialects::openai::OpenAiDialect::strip_history_reasoning(&self) -> bool
 impl core::marker::Freeze for routectl_providers::openai_compat::dialects::openai::OpenAiDialect
 impl core::marker::Send for routectl_providers::openai_compat::dialects::openai::OpenAiDialect
@@ -1360,7 +1295,7 @@ pub fn routectl_providers::openai_compat::dialects::openrouter::OpenRouterDialec
 pub fn routectl_providers::openai_compat::dialects::openrouter::OpenRouterDialect::apply_response(&self, &str, &mut routectl_core::schema::Message) -> routectl_core::error::Result<()>
 pub fn routectl_providers::openai_compat::dialects::openrouter::OpenRouterDialect::format_tag(&self) -> &'static str
 pub fn routectl_providers::openai_compat::dialects::openrouter::OpenRouterDialect::lifts_reasoning_content(&self) -> bool
-pub fn routectl_providers::openai_compat::dialects::openrouter::OpenRouterDialect::preserve_history_reasoning(&self, &str, &mut serde_json::map::Map<alloc::string::String, serde_json::value::Value>) -> routectl_core::error::Result<()>
+pub fn routectl_providers::openai_compat::dialects::openrouter::OpenRouterDialect::preserve_history_reasoning(&self, &str, &mut serde_json::map::Map<alloc::string::String, serde_json::value::Value>, &routectl_providers::openai_compat::dialects::HistoryReplay<'_>) -> routectl_core::error::Result<()>
 pub fn routectl_providers::openai_compat::dialects::openrouter::OpenRouterDialect::strip_history_reasoning(&self) -> bool
 impl core::marker::Freeze for routectl_providers::openai_compat::dialects::openrouter::OpenRouterDialect
 impl core::marker::Send for routectl_providers::openai_compat::dialects::openrouter::OpenRouterDialect
@@ -1404,7 +1339,7 @@ pub fn routectl_providers::openai_compat::dialects::passthrough::PassthroughDial
 pub fn routectl_providers::openai_compat::dialects::passthrough::PassthroughDialect::apply_response(&self, &str, &mut routectl_core::schema::Message) -> routectl_core::error::Result<()>
 pub fn routectl_providers::openai_compat::dialects::passthrough::PassthroughDialect::format_tag(&self) -> &'static str
 pub fn routectl_providers::openai_compat::dialects::passthrough::PassthroughDialect::lifts_reasoning_content(&self) -> bool
-pub fn routectl_providers::openai_compat::dialects::passthrough::PassthroughDialect::preserve_history_reasoning(&self, &str, &mut serde_json::map::Map<alloc::string::String, serde_json::value::Value>) -> routectl_core::error::Result<()>
+pub fn routectl_providers::openai_compat::dialects::passthrough::PassthroughDialect::preserve_history_reasoning(&self, &str, &mut serde_json::map::Map<alloc::string::String, serde_json::value::Value>, &routectl_providers::openai_compat::dialects::HistoryReplay<'_>) -> routectl_core::error::Result<()>
 pub fn routectl_providers::openai_compat::dialects::passthrough::PassthroughDialect::strip_history_reasoning(&self) -> bool
 impl core::marker::Freeze for routectl_providers::openai_compat::dialects::passthrough::PassthroughDialect
 impl core::marker::Send for routectl_providers::openai_compat::dialects::passthrough::PassthroughDialect
@@ -1448,7 +1383,7 @@ pub fn routectl_providers::openai_compat::dialects::raw_think_tag::RawThinkTagDi
 pub fn routectl_providers::openai_compat::dialects::raw_think_tag::RawThinkTagDialect::apply_response(&self, &str, &mut routectl_core::schema::Message) -> routectl_core::error::Result<()>
 pub fn routectl_providers::openai_compat::dialects::raw_think_tag::RawThinkTagDialect::format_tag(&self) -> &'static str
 pub fn routectl_providers::openai_compat::dialects::raw_think_tag::RawThinkTagDialect::lifts_reasoning_content(&self) -> bool
-pub fn routectl_providers::openai_compat::dialects::raw_think_tag::RawThinkTagDialect::preserve_history_reasoning(&self, &str, &mut serde_json::map::Map<alloc::string::String, serde_json::value::Value>) -> routectl_core::error::Result<()>
+pub fn routectl_providers::openai_compat::dialects::raw_think_tag::RawThinkTagDialect::preserve_history_reasoning(&self, &str, &mut serde_json::map::Map<alloc::string::String, serde_json::value::Value>, &routectl_providers::openai_compat::dialects::HistoryReplay<'_>) -> routectl_core::error::Result<()>
 pub fn routectl_providers::openai_compat::dialects::raw_think_tag::RawThinkTagDialect::strip_history_reasoning(&self) -> bool
 impl core::marker::Freeze for routectl_providers::openai_compat::dialects::raw_think_tag::RawThinkTagDialect
 impl core::marker::Send for routectl_providers::openai_compat::dialects::raw_think_tag::RawThinkTagDialect
@@ -1492,7 +1427,7 @@ pub fn routectl_providers::openai_compat::dialects::vllm::VllmDialect::apply_req
 pub fn routectl_providers::openai_compat::dialects::vllm::VllmDialect::apply_response(&self, &str, &mut routectl_core::schema::Message) -> routectl_core::error::Result<()>
 pub fn routectl_providers::openai_compat::dialects::vllm::VllmDialect::format_tag(&self) -> &'static str
 pub fn routectl_providers::openai_compat::dialects::vllm::VllmDialect::lifts_reasoning_content(&self) -> bool
-pub fn routectl_providers::openai_compat::dialects::vllm::VllmDialect::preserve_history_reasoning(&self, &str, &mut serde_json::map::Map<alloc::string::String, serde_json::value::Value>) -> routectl_core::error::Result<()>
+pub fn routectl_providers::openai_compat::dialects::vllm::VllmDialect::preserve_history_reasoning(&self, &str, &mut serde_json::map::Map<alloc::string::String, serde_json::value::Value>, &routectl_providers::openai_compat::dialects::HistoryReplay<'_>) -> routectl_core::error::Result<()>
 pub fn routectl_providers::openai_compat::dialects::vllm::VllmDialect::strip_history_reasoning(&self) -> bool
 impl core::marker::Freeze for routectl_providers::openai_compat::dialects::vllm::VllmDialect
 impl core::marker::Send for routectl_providers::openai_compat::dialects::vllm::VllmDialect
@@ -1528,13 +1463,49 @@ pub type routectl_providers::openai_compat::dialects::vllm::VllmDialect::Output 
 impl<Unshared, Shared> aws_smithy_runtime_api::shared::IntoShared<Shared> for routectl_providers::openai_compat::dialects::vllm::VllmDialect where Shared: aws_smithy_runtime_api::shared::FromUnshared<Unshared>
 pub fn routectl_providers::openai_compat::dialects::vllm::VllmDialect::into_shared(self) -> Shared
 pub static routectl_providers::openai_compat::dialects::vllm::VLLM: routectl_providers::openai_compat::dialects::vllm::VllmDialect
+pub struct routectl_providers::openai_compat::dialects::HistoryReplay<'a>
+impl<'a> core::default::Default for routectl_providers::openai_compat::dialects::HistoryReplay<'a>
+pub fn routectl_providers::openai_compat::dialects::HistoryReplay<'a>::default() -> routectl_providers::openai_compat::dialects::HistoryReplay<'a>
+impl<'a> !core::marker::Freeze for routectl_providers::openai_compat::dialects::HistoryReplay<'a>
+impl<'a> core::marker::Send for routectl_providers::openai_compat::dialects::HistoryReplay<'a>
+impl<'a> !core::marker::Sync for routectl_providers::openai_compat::dialects::HistoryReplay<'a>
+impl<'a> core::marker::Unpin for routectl_providers::openai_compat::dialects::HistoryReplay<'a>
+impl<'a> core::marker::UnsafeUnpin for routectl_providers::openai_compat::dialects::HistoryReplay<'a>
+impl<'a> !core::panic::unwind_safe::RefUnwindSafe for routectl_providers::openai_compat::dialects::HistoryReplay<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for routectl_providers::openai_compat::dialects::HistoryReplay<'a>
+impl<T, U> core::convert::Into<U> for routectl_providers::openai_compat::dialects::HistoryReplay<'a> where U: core::convert::From<T>
+pub fn routectl_providers::openai_compat::dialects::HistoryReplay<'a>::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for routectl_providers::openai_compat::dialects::HistoryReplay<'a> where U: core::convert::Into<T>
+pub type routectl_providers::openai_compat::dialects::HistoryReplay<'a>::Error = core::convert::Infallible
+pub fn routectl_providers::openai_compat::dialects::HistoryReplay<'a>::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for routectl_providers::openai_compat::dialects::HistoryReplay<'a> where U: core::convert::TryFrom<T>
+pub type routectl_providers::openai_compat::dialects::HistoryReplay<'a>::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn routectl_providers::openai_compat::dialects::HistoryReplay<'a>::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> core::any::Any for routectl_providers::openai_compat::dialects::HistoryReplay<'a> where T: 'static + ?core::marker::Sized
+pub fn routectl_providers::openai_compat::dialects::HistoryReplay<'a>::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for routectl_providers::openai_compat::dialects::HistoryReplay<'a> where T: ?core::marker::Sized
+pub fn routectl_providers::openai_compat::dialects::HistoryReplay<'a>::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for routectl_providers::openai_compat::dialects::HistoryReplay<'a> where T: ?core::marker::Sized
+pub fn routectl_providers::openai_compat::dialects::HistoryReplay<'a>::borrow_mut(&mut self) -> &mut T
+impl<T> core::convert::From<T> for routectl_providers::openai_compat::dialects::HistoryReplay<'a>
+pub fn routectl_providers::openai_compat::dialects::HistoryReplay<'a>::from(T) -> T
+impl<T> either::into_either::IntoEither for routectl_providers::openai_compat::dialects::HistoryReplay<'a>
+impl<T> tower_http::follow_redirect::policy::PolicyExt for routectl_providers::openai_compat::dialects::HistoryReplay<'a> where T: ?core::marker::Sized
+pub fn routectl_providers::openai_compat::dialects::HistoryReplay<'a>::and<P, B, E>(self, P) -> tower_http::follow_redirect::policy::and::And<T, P> where T: core::marker::Sized + tower_http::follow_redirect::policy::Policy<B, E>, P: tower_http::follow_redirect::policy::Policy<B, E>
+pub fn routectl_providers::openai_compat::dialects::HistoryReplay<'a>::or<P, B, E>(self, P) -> tower_http::follow_redirect::policy::or::Or<T, P> where T: core::marker::Sized + tower_http::follow_redirect::policy::Policy<B, E>, P: tower_http::follow_redirect::policy::Policy<B, E>
+impl<T> tracing::instrument::Instrument for routectl_providers::openai_compat::dialects::HistoryReplay<'a>
+impl<T> tracing::instrument::WithSubscriber for routectl_providers::openai_compat::dialects::HistoryReplay<'a>
+impl<T> typenum::type_operators::Same for routectl_providers::openai_compat::dialects::HistoryReplay<'a>
+pub type routectl_providers::openai_compat::dialects::HistoryReplay<'a>::Output = T
+impl<Unshared, Shared> aws_smithy_runtime_api::shared::IntoShared<Shared> for routectl_providers::openai_compat::dialects::HistoryReplay<'a> where Shared: aws_smithy_runtime_api::shared::FromUnshared<Unshared>
+pub fn routectl_providers::openai_compat::dialects::HistoryReplay<'a>::into_shared(self) -> Shared
 pub trait routectl_providers::openai_compat::dialects::Dialect: core::marker::Send + core::marker::Sync
 pub fn routectl_providers::openai_compat::dialects::Dialect::apply_chunk(&self, &str, &mut serde_json::value::Value, &mut u32) -> routectl_core::error::Result<()>
 pub fn routectl_providers::openai_compat::dialects::Dialect::apply_request(&self, &str, &mut serde_json::map::Map<alloc::string::String, serde_json::value::Value>, &routectl_core::schema::ChatRequest) -> routectl_core::error::Result<()>
 pub fn routectl_providers::openai_compat::dialects::Dialect::apply_response(&self, &str, &mut routectl_core::schema::Message) -> routectl_core::error::Result<()>
 pub fn routectl_providers::openai_compat::dialects::Dialect::format_tag(&self) -> &'static str
 pub fn routectl_providers::openai_compat::dialects::Dialect::lifts_reasoning_content(&self) -> bool
-pub fn routectl_providers::openai_compat::dialects::Dialect::preserve_history_reasoning(&self, &str, &mut serde_json::map::Map<alloc::string::String, serde_json::value::Value>) -> routectl_core::error::Result<()>
+pub fn routectl_providers::openai_compat::dialects::Dialect::preserve_history_reasoning(&self, &str, &mut serde_json::map::Map<alloc::string::String, serde_json::value::Value>, &routectl_providers::openai_compat::dialects::HistoryReplay<'_>) -> routectl_core::error::Result<()>
 pub fn routectl_providers::openai_compat::dialects::Dialect::strip_history_reasoning(&self) -> bool
 impl routectl_providers::openai_compat::dialects::Dialect for routectl_providers::openai_compat::dialects::deepseek::DeepSeekDialect
 pub fn routectl_providers::openai_compat::dialects::deepseek::DeepSeekDialect::apply_chunk(&self, &str, &mut serde_json::value::Value, &mut u32) -> routectl_core::error::Result<()>
@@ -1542,7 +1513,7 @@ pub fn routectl_providers::openai_compat::dialects::deepseek::DeepSeekDialect::a
 pub fn routectl_providers::openai_compat::dialects::deepseek::DeepSeekDialect::apply_response(&self, &str, &mut routectl_core::schema::Message) -> routectl_core::error::Result<()>
 pub fn routectl_providers::openai_compat::dialects::deepseek::DeepSeekDialect::format_tag(&self) -> &'static str
 pub fn routectl_providers::openai_compat::dialects::deepseek::DeepSeekDialect::lifts_reasoning_content(&self) -> bool
-pub fn routectl_providers::openai_compat::dialects::deepseek::DeepSeekDialect::preserve_history_reasoning(&self, &str, &mut serde_json::map::Map<alloc::string::String, serde_json::value::Value>) -> routectl_core::error::Result<()>
+pub fn routectl_providers::openai_compat::dialects::deepseek::DeepSeekDialect::preserve_history_reasoning(&self, &str, &mut serde_json::map::Map<alloc::string::String, serde_json::value::Value>, &routectl_providers::openai_compat::dialects::HistoryReplay<'_>) -> routectl_core::error::Result<()>
 pub fn routectl_providers::openai_compat::dialects::deepseek::DeepSeekDialect::strip_history_reasoning(&self) -> bool
 impl routectl_providers::openai_compat::dialects::Dialect for routectl_providers::openai_compat::dialects::openai::OpenAiDialect
 pub fn routectl_providers::openai_compat::dialects::openai::OpenAiDialect::apply_chunk(&self, &str, &mut serde_json::value::Value, &mut u32) -> routectl_core::error::Result<()>
@@ -1550,7 +1521,7 @@ pub fn routectl_providers::openai_compat::dialects::openai::OpenAiDialect::apply
 pub fn routectl_providers::openai_compat::dialects::openai::OpenAiDialect::apply_response(&self, &str, &mut routectl_core::schema::Message) -> routectl_core::error::Result<()>
 pub fn routectl_providers::openai_compat::dialects::openai::OpenAiDialect::format_tag(&self) -> &'static str
 pub fn routectl_providers::openai_compat::dialects::openai::OpenAiDialect::lifts_reasoning_content(&self) -> bool
-pub fn routectl_providers::openai_compat::dialects::openai::OpenAiDialect::preserve_history_reasoning(&self, &str, &mut serde_json::map::Map<alloc::string::String, serde_json::value::Value>) -> routectl_core::error::Result<()>
+pub fn routectl_providers::openai_compat::dialects::openai::OpenAiDialect::preserve_history_reasoning(&self, &str, &mut serde_json::map::Map<alloc::string::String, serde_json::value::Value>, &routectl_providers::openai_compat::dialects::HistoryReplay<'_>) -> routectl_core::error::Result<()>
 pub fn routectl_providers::openai_compat::dialects::openai::OpenAiDialect::strip_history_reasoning(&self) -> bool
 impl routectl_providers::openai_compat::dialects::Dialect for routectl_providers::openai_compat::dialects::openrouter::OpenRouterDialect
 pub fn routectl_providers::openai_compat::dialects::openrouter::OpenRouterDialect::apply_chunk(&self, &str, &mut serde_json::value::Value, &mut u32) -> routectl_core::error::Result<()>
@@ -1558,7 +1529,7 @@ pub fn routectl_providers::openai_compat::dialects::openrouter::OpenRouterDialec
 pub fn routectl_providers::openai_compat::dialects::openrouter::OpenRouterDialect::apply_response(&self, &str, &mut routectl_core::schema::Message) -> routectl_core::error::Result<()>
 pub fn routectl_providers::openai_compat::dialects::openrouter::OpenRouterDialect::format_tag(&self) -> &'static str
 pub fn routectl_providers::openai_compat::dialects::openrouter::OpenRouterDialect::lifts_reasoning_content(&self) -> bool
-pub fn routectl_providers::openai_compat::dialects::openrouter::OpenRouterDialect::preserve_history_reasoning(&self, &str, &mut serde_json::map::Map<alloc::string::String, serde_json::value::Value>) -> routectl_core::error::Result<()>
+pub fn routectl_providers::openai_compat::dialects::openrouter::OpenRouterDialect::preserve_history_reasoning(&self, &str, &mut serde_json::map::Map<alloc::string::String, serde_json::value::Value>, &routectl_providers::openai_compat::dialects::HistoryReplay<'_>) -> routectl_core::error::Result<()>
 pub fn routectl_providers::openai_compat::dialects::openrouter::OpenRouterDialect::strip_history_reasoning(&self) -> bool
 impl routectl_providers::openai_compat::dialects::Dialect for routectl_providers::openai_compat::dialects::passthrough::PassthroughDialect
 pub fn routectl_providers::openai_compat::dialects::passthrough::PassthroughDialect::apply_chunk(&self, &str, &mut serde_json::value::Value, &mut u32) -> routectl_core::error::Result<()>
@@ -1566,7 +1537,7 @@ pub fn routectl_providers::openai_compat::dialects::passthrough::PassthroughDial
 pub fn routectl_providers::openai_compat::dialects::passthrough::PassthroughDialect::apply_response(&self, &str, &mut routectl_core::schema::Message) -> routectl_core::error::Result<()>
 pub fn routectl_providers::openai_compat::dialects::passthrough::PassthroughDialect::format_tag(&self) -> &'static str
 pub fn routectl_providers::openai_compat::dialects::passthrough::PassthroughDialect::lifts_reasoning_content(&self) -> bool
-pub fn routectl_providers::openai_compat::dialects::passthrough::PassthroughDialect::preserve_history_reasoning(&self, &str, &mut serde_json::map::Map<alloc::string::String, serde_json::value::Value>) -> routectl_core::error::Result<()>
+pub fn routectl_providers::openai_compat::dialects::passthrough::PassthroughDialect::preserve_history_reasoning(&self, &str, &mut serde_json::map::Map<alloc::string::String, serde_json::value::Value>, &routectl_providers::openai_compat::dialects::HistoryReplay<'_>) -> routectl_core::error::Result<()>
 pub fn routectl_providers::openai_compat::dialects::passthrough::PassthroughDialect::strip_history_reasoning(&self) -> bool
 impl routectl_providers::openai_compat::dialects::Dialect for routectl_providers::openai_compat::dialects::raw_think_tag::RawThinkTagDialect
 pub fn routectl_providers::openai_compat::dialects::raw_think_tag::RawThinkTagDialect::apply_chunk(&self, &str, &mut serde_json::value::Value, &mut u32) -> routectl_core::error::Result<()>
@@ -1574,7 +1545,7 @@ pub fn routectl_providers::openai_compat::dialects::raw_think_tag::RawThinkTagDi
 pub fn routectl_providers::openai_compat::dialects::raw_think_tag::RawThinkTagDialect::apply_response(&self, &str, &mut routectl_core::schema::Message) -> routectl_core::error::Result<()>
 pub fn routectl_providers::openai_compat::dialects::raw_think_tag::RawThinkTagDialect::format_tag(&self) -> &'static str
 pub fn routectl_providers::openai_compat::dialects::raw_think_tag::RawThinkTagDialect::lifts_reasoning_content(&self) -> bool
-pub fn routectl_providers::openai_compat::dialects::raw_think_tag::RawThinkTagDialect::preserve_history_reasoning(&self, &str, &mut serde_json::map::Map<alloc::string::String, serde_json::value::Value>) -> routectl_core::error::Result<()>
+pub fn routectl_providers::openai_compat::dialects::raw_think_tag::RawThinkTagDialect::preserve_history_reasoning(&self, &str, &mut serde_json::map::Map<alloc::string::String, serde_json::value::Value>, &routectl_providers::openai_compat::dialects::HistoryReplay<'_>) -> routectl_core::error::Result<()>
 pub fn routectl_providers::openai_compat::dialects::raw_think_tag::RawThinkTagDialect::strip_history_reasoning(&self) -> bool
 impl routectl_providers::openai_compat::dialects::Dialect for routectl_providers::openai_compat::dialects::vllm::VllmDialect
 pub fn routectl_providers::openai_compat::dialects::vllm::VllmDialect::apply_chunk(&self, &str, &mut serde_json::value::Value, &mut u32) -> routectl_core::error::Result<()>
@@ -1582,11 +1553,12 @@ pub fn routectl_providers::openai_compat::dialects::vllm::VllmDialect::apply_req
 pub fn routectl_providers::openai_compat::dialects::vllm::VllmDialect::apply_response(&self, &str, &mut routectl_core::schema::Message) -> routectl_core::error::Result<()>
 pub fn routectl_providers::openai_compat::dialects::vllm::VllmDialect::format_tag(&self) -> &'static str
 pub fn routectl_providers::openai_compat::dialects::vllm::VllmDialect::lifts_reasoning_content(&self) -> bool
-pub fn routectl_providers::openai_compat::dialects::vllm::VllmDialect::preserve_history_reasoning(&self, &str, &mut serde_json::map::Map<alloc::string::String, serde_json::value::Value>) -> routectl_core::error::Result<()>
+pub fn routectl_providers::openai_compat::dialects::vllm::VllmDialect::preserve_history_reasoning(&self, &str, &mut serde_json::map::Map<alloc::string::String, serde_json::value::Value>, &routectl_providers::openai_compat::dialects::HistoryReplay<'_>) -> routectl_core::error::Result<()>
 pub fn routectl_providers::openai_compat::dialects::vllm::VllmDialect::strip_history_reasoning(&self) -> bool
 pub mod routectl_providers::openai_compat::request
-pub fn routectl_providers::openai_compat::request::normalize(&str, &routectl_core::schema::ChatRequest, routectl_providers::openai_compat::dialect::ReasoningDialect, routectl_providers::openai_compat::HistoryReasoning, core::option::Option<&serde_json::value::Value>, bool) -> routectl_core::error::Result<serde_json::value::Value>
+pub fn routectl_providers::openai_compat::request::normalize(&str, &routectl_core::schema::ChatRequest, routectl_providers::openai_compat::dialect::ReasoningDialect, routectl_providers::openai_compat::HistoryReasoning, core::option::Option<&serde_json::value::Value>) -> routectl_core::error::Result<serde_json::value::Value>
 pub mod routectl_providers::openai_compat::response
+pub const routectl_providers::openai_compat::response::COMPLETE_CHOICE_KEYS: [&str; 5]
 pub const routectl_providers::openai_compat::response::OPENAI_COMPAT_ENVELOPE_KEYS: &[&str]
 pub const routectl_providers::openai_compat::response::OPENAI_COMPAT_USAGE_SUBKEYS: &[&str]
 pub fn routectl_providers::openai_compat::response::normalize(&str, serde_json::value::Value, routectl_providers::openai_compat::dialect::ReasoningDialect) -> routectl_core::error::Result<routectl_core::schema::ChatResponse>
@@ -1631,6 +1603,9 @@ impl<T> typenum::type_operators::Same for routectl_providers::openai_compat::sse
 pub type routectl_providers::openai_compat::sse::ThinkTagAccumulator::Output = T
 impl<Unshared, Shared> aws_smithy_runtime_api::shared::IntoShared<Shared> for routectl_providers::openai_compat::sse::ThinkTagAccumulator where Shared: aws_smithy_runtime_api::shared::FromUnshared<Unshared>
 pub fn routectl_providers::openai_compat::sse::ThinkTagAccumulator::into_shared(self) -> Shared
+pub const routectl_providers::openai_compat::sse::CHAT_CHUNK_KEYS: [&str; 4]
+pub const routectl_providers::openai_compat::sse::CHAT_CHUNK_MANAGED_KEYS: [&str; 4]
+pub const routectl_providers::openai_compat::sse::CHUNK_CHOICE_KEYS: [&str; 4]
 pub fn routectl_providers::openai_compat::sse::parse_event(&str, &str, routectl_providers::openai_compat::dialect::ReasoningDialect, &mut u32) -> routectl_core::error::Result<core::option::Option<routectl_core::schema::ChatChunk>>
 pub enum routectl_providers::openai_compat::HistoryReasoning
 pub routectl_providers::openai_compat::HistoryReasoning::Auto
@@ -1766,7 +1741,7 @@ pub type routectl_providers::openai_compat::dialect::ReasoningDialect::Output = 
 impl<Unshared, Shared> aws_smithy_runtime_api::shared::IntoShared<Shared> for routectl_providers::openai_compat::dialect::ReasoningDialect where Shared: aws_smithy_runtime_api::shared::FromUnshared<Unshared>
 pub fn routectl_providers::openai_compat::dialect::ReasoningDialect::into_shared(self) -> Shared
 pub struct routectl_providers::openai_compat::OpenAiCompatConfig
-pub routectl_providers::openai_compat::OpenAiCompatConfig::api_key: alloc::string::String
+pub routectl_providers::openai_compat::OpenAiCompatConfig::auth: alloc::sync::Arc<dyn routectl_core::token_source::TokenSource>
 pub routectl_providers::openai_compat::OpenAiCompatConfig::base_url: alloc::string::String
 pub routectl_providers::openai_compat::OpenAiCompatConfig::header_extras: alloc::vec::Vec<(alloc::string::String, alloc::string::String)>
 pub routectl_providers::openai_compat::OpenAiCompatConfig::history_reasoning: routectl_providers::openai_compat::HistoryReasoning
@@ -1774,8 +1749,10 @@ pub routectl_providers::openai_compat::OpenAiCompatConfig::id: alloc::string::St
 pub routectl_providers::openai_compat::OpenAiCompatConfig::mantle: core::option::Option<routectl_providers::mantle::MantleAuth>
 pub routectl_providers::openai_compat::OpenAiCompatConfig::payload_extras: core::option::Option<serde_json::value::Value>
 pub routectl_providers::openai_compat::OpenAiCompatConfig::reasoning_dialect: routectl_providers::openai_compat::dialect::ReasoningDialect
-pub routectl_providers::openai_compat::OpenAiCompatConfig::strict_translation: bool
 pub routectl_providers::openai_compat::OpenAiCompatConfig::user_agent: core::option::Option<alloc::string::String>
+impl routectl_providers::openai_compat::OpenAiCompatConfig
+pub fn routectl_providers::openai_compat::OpenAiCompatConfig::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn routectl_providers::openai_compat::OpenAiCompatConfig::new_with_auth(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, alloc::sync::Arc<dyn routectl_core::token_source::TokenSource>) -> Self
 impl core::clone::Clone for routectl_providers::openai_compat::OpenAiCompatConfig
 pub fn routectl_providers::openai_compat::OpenAiCompatConfig::clone(&self) -> routectl_providers::openai_compat::OpenAiCompatConfig
 impl core::fmt::Debug for routectl_providers::openai_compat::OpenAiCompatConfig
@@ -1829,6 +1806,7 @@ pub fn routectl_providers::openai_compat::OpenAiCompatProvider::complete<'life0,
 pub fn routectl_providers::openai_compat::OpenAiCompatProvider::id(&self) -> &str
 pub fn routectl_providers::openai_compat::OpenAiCompatProvider::normalize_request(&self, &routectl_core::schema::ChatRequest) -> routectl_core::error::Result<serde_json::value::Value>
 pub fn routectl_providers::openai_compat::OpenAiCompatProvider::normalize_response(&self, serde_json::value::Value) -> routectl_core::error::Result<routectl_core::schema::ChatResponse>
+pub fn routectl_providers::openai_compat::OpenAiCompatProvider::on_auth_failure<'life0, 'async_trait>(&'life0 self) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = routectl_core::error::Result<()>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
 pub fn routectl_providers::openai_compat::OpenAiCompatProvider::probe<'life0, 'async_trait>(&'life0 self) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = routectl_core::provider::ProbeOutcome> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
 pub fn routectl_providers::openai_compat::OpenAiCompatProvider::stream<'life0, 'async_trait>(&'life0 self, routectl_core::schema::ChatRequest) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = routectl_core::error::Result<futures_core::stream::BoxStream<'static, routectl_core::error::Result<routectl_core::schema::ChatChunk>>>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
 impl core::marker::Freeze for routectl_providers::openai_compat::OpenAiCompatProvider
@@ -1864,6 +1842,10 @@ impl<T> typenum::type_operators::Same for routectl_providers::openai_compat::Ope
 pub type routectl_providers::openai_compat::OpenAiCompatProvider::Output = T
 impl<Unshared, Shared> aws_smithy_runtime_api::shared::IntoShared<Shared> for routectl_providers::openai_compat::OpenAiCompatProvider where Shared: aws_smithy_runtime_api::shared::FromUnshared<Unshared>
 pub fn routectl_providers::openai_compat::OpenAiCompatProvider::into_shared(self) -> Shared
+pub const routectl_providers::openai_compat::CHAT_CHUNK_KEYS: [&str; 4]
+pub const routectl_providers::openai_compat::CHAT_CHUNK_MANAGED_KEYS: [&str; 4]
+pub const routectl_providers::openai_compat::CHUNK_CHOICE_KEYS: [&str; 4]
+pub const routectl_providers::openai_compat::COMPLETE_CHOICE_KEYS: [&str; 5]
 pub mod routectl_providers::openai_responses
 pub enum routectl_providers::openai_responses::AuthKind
 pub routectl_providers::openai_responses::AuthKind::ApiKey
@@ -1935,15 +1917,75 @@ impl<T> typenum::type_operators::Same for routectl_providers::openai_responses::
 pub type routectl_providers::openai_responses::AuthKind::Output = T
 impl<Unshared, Shared> aws_smithy_runtime_api::shared::IntoShared<Shared> for routectl_providers::openai_responses::AuthKind where Shared: aws_smithy_runtime_api::shared::FromUnshared<Unshared>
 pub fn routectl_providers::openai_responses::AuthKind::into_shared(self) -> Shared
+#[non_exhaustive] pub struct routectl_providers::openai_responses::BreakpointBlock<'a>
+pub routectl_providers::openai_responses::BreakpointBlock::message: usize
+pub routectl_providers::openai_responses::BreakpointBlock::text: &'a str
+pub routectl_providers::openai_responses::BreakpointBlock::text_rank: usize
+impl<'a> core::clone::Clone for routectl_providers::openai_responses::BreakpointBlock<'a>
+pub fn routectl_providers::openai_responses::BreakpointBlock<'a>::clone(&self) -> routectl_providers::openai_responses::BreakpointBlock<'a>
+impl<'a> core::cmp::Eq for routectl_providers::openai_responses::BreakpointBlock<'a>
+impl<'a> core::cmp::PartialEq for routectl_providers::openai_responses::BreakpointBlock<'a>
+pub fn routectl_providers::openai_responses::BreakpointBlock<'a>::eq(&self, &routectl_providers::openai_responses::BreakpointBlock<'a>) -> bool
+impl<'a> core::fmt::Debug for routectl_providers::openai_responses::BreakpointBlock<'a>
+pub fn routectl_providers::openai_responses::BreakpointBlock<'a>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'a> core::marker::Copy for routectl_providers::openai_responses::BreakpointBlock<'a>
+impl<'a> core::marker::StructuralPartialEq for routectl_providers::openai_responses::BreakpointBlock<'a>
+impl<'a> core::marker::Freeze for routectl_providers::openai_responses::BreakpointBlock<'a>
+impl<'a> core::marker::Send for routectl_providers::openai_responses::BreakpointBlock<'a>
+impl<'a> core::marker::Sync for routectl_providers::openai_responses::BreakpointBlock<'a>
+impl<'a> core::marker::Unpin for routectl_providers::openai_responses::BreakpointBlock<'a>
+impl<'a> core::marker::UnsafeUnpin for routectl_providers::openai_responses::BreakpointBlock<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for routectl_providers::openai_responses::BreakpointBlock<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for routectl_providers::openai_responses::BreakpointBlock<'a>
+impl<Q, K> equivalent::Equivalent<K> for routectl_providers::openai_responses::BreakpointBlock<'a> where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn routectl_providers::openai_responses::BreakpointBlock<'a>::equivalent(&self, &K) -> bool
+impl<T, U> core::convert::Into<U> for routectl_providers::openai_responses::BreakpointBlock<'a> where U: core::convert::From<T>
+pub fn routectl_providers::openai_responses::BreakpointBlock<'a>::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for routectl_providers::openai_responses::BreakpointBlock<'a> where U: core::convert::Into<T>
+pub type routectl_providers::openai_responses::BreakpointBlock<'a>::Error = core::convert::Infallible
+pub fn routectl_providers::openai_responses::BreakpointBlock<'a>::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for routectl_providers::openai_responses::BreakpointBlock<'a> where U: core::convert::TryFrom<T>
+pub type routectl_providers::openai_responses::BreakpointBlock<'a>::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn routectl_providers::openai_responses::BreakpointBlock<'a>::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for routectl_providers::openai_responses::BreakpointBlock<'a> where T: core::clone::Clone
+pub type routectl_providers::openai_responses::BreakpointBlock<'a>::Owned = T
+pub fn routectl_providers::openai_responses::BreakpointBlock<'a>::clone_into(&self, &mut T)
+pub fn routectl_providers::openai_responses::BreakpointBlock<'a>::to_owned(&self) -> T
+impl<T> core::any::Any for routectl_providers::openai_responses::BreakpointBlock<'a> where T: 'static + ?core::marker::Sized
+pub fn routectl_providers::openai_responses::BreakpointBlock<'a>::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for routectl_providers::openai_responses::BreakpointBlock<'a> where T: ?core::marker::Sized
+pub fn routectl_providers::openai_responses::BreakpointBlock<'a>::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for routectl_providers::openai_responses::BreakpointBlock<'a> where T: ?core::marker::Sized
+pub fn routectl_providers::openai_responses::BreakpointBlock<'a>::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for routectl_providers::openai_responses::BreakpointBlock<'a> where T: core::clone::Clone
+pub unsafe fn routectl_providers::openai_responses::BreakpointBlock<'a>::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for routectl_providers::openai_responses::BreakpointBlock<'a>
+pub fn routectl_providers::openai_responses::BreakpointBlock<'a>::from(T) -> T
+impl<T> dyn_clone::DynClone for routectl_providers::openai_responses::BreakpointBlock<'a> where T: core::clone::Clone
+pub fn routectl_providers::openai_responses::BreakpointBlock<'a>::__clone_box(&self, dyn_clone::sealed::Private) -> *mut ()
+impl<T> either::into_either::IntoEither for routectl_providers::openai_responses::BreakpointBlock<'a>
+impl<T> outref::AsOut<T> for routectl_providers::openai_responses::BreakpointBlock<'a> where T: core::marker::Copy
+pub fn routectl_providers::openai_responses::BreakpointBlock<'a>::as_out(&mut self) -> outref::Out<'_, T>
+impl<T> tower_http::follow_redirect::policy::PolicyExt for routectl_providers::openai_responses::BreakpointBlock<'a> where T: ?core::marker::Sized
+pub fn routectl_providers::openai_responses::BreakpointBlock<'a>::and<P, B, E>(self, P) -> tower_http::follow_redirect::policy::and::And<T, P> where T: core::marker::Sized + tower_http::follow_redirect::policy::Policy<B, E>, P: tower_http::follow_redirect::policy::Policy<B, E>
+pub fn routectl_providers::openai_responses::BreakpointBlock<'a>::or<P, B, E>(self, P) -> tower_http::follow_redirect::policy::or::Or<T, P> where T: core::marker::Sized + tower_http::follow_redirect::policy::Policy<B, E>, P: tower_http::follow_redirect::policy::Policy<B, E>
+impl<T> tracing::instrument::Instrument for routectl_providers::openai_responses::BreakpointBlock<'a>
+impl<T> tracing::instrument::WithSubscriber for routectl_providers::openai_responses::BreakpointBlock<'a>
+impl<T> typenum::type_operators::Same for routectl_providers::openai_responses::BreakpointBlock<'a>
+pub type routectl_providers::openai_responses::BreakpointBlock<'a>::Output = T
+impl<Unshared, Shared> aws_smithy_runtime_api::shared::IntoShared<Shared> for routectl_providers::openai_responses::BreakpointBlock<'a> where Shared: aws_smithy_runtime_api::shared::FromUnshared<Unshared>
+pub fn routectl_providers::openai_responses::BreakpointBlock<'a>::into_shared(self) -> Shared
 pub struct routectl_providers::openai_responses::OpenAiResponsesConfig
 pub routectl_providers::openai_responses::OpenAiResponsesConfig::account_id: core::option::Option<alloc::string::String>
 pub routectl_providers::openai_responses::OpenAiResponsesConfig::auth: alloc::sync::Arc<dyn routectl_core::token_source::TokenSource>
 pub routectl_providers::openai_responses::OpenAiResponsesConfig::auth_kind: routectl_providers::openai_responses::AuthKind
 pub routectl_providers::openai_responses::OpenAiResponsesConfig::base_url: alloc::string::String
+pub routectl_providers::openai_responses::OpenAiResponsesConfig::client_identity: bool
 pub routectl_providers::openai_responses::OpenAiResponsesConfig::header_extras: alloc::vec::Vec<(alloc::string::String, alloc::string::String)>
 pub routectl_providers::openai_responses::OpenAiResponsesConfig::id: alloc::string::String
 pub routectl_providers::openai_responses::OpenAiResponsesConfig::installation_id: core::option::Option<alloc::string::String>
 pub routectl_providers::openai_responses::OpenAiResponsesConfig::mantle: core::option::Option<routectl_providers::mantle::MantleAuth>
+pub routectl_providers::openai_responses::OpenAiResponsesConfig::persist_cookie_jar: bool
 pub routectl_providers::openai_responses::OpenAiResponsesConfig::session_id: core::option::Option<alloc::string::String>
 pub routectl_providers::openai_responses::OpenAiResponsesConfig::user_agent: core::option::Option<alloc::string::String>
 impl routectl_providers::openai_responses::OpenAiResponsesConfig
@@ -2041,8 +2083,26 @@ impl<T> typenum::type_operators::Same for routectl_providers::openai_responses::
 pub type routectl_providers::openai_responses::OpenAiResponsesProvider::Output = T
 impl<Unshared, Shared> aws_smithy_runtime_api::shared::IntoShared<Shared> for routectl_providers::openai_responses::OpenAiResponsesProvider where Shared: aws_smithy_runtime_api::shared::FromUnshared<Unshared>
 pub fn routectl_providers::openai_responses::OpenAiResponsesProvider::into_shared(self) -> Shared
+pub const routectl_providers::openai_responses::EVENT_IDENTITY_MEMBERS: &[&str]
+pub const routectl_providers::openai_responses::FUNCTION_CALL_ITEM_KEYS: &[&str]
+pub const routectl_providers::openai_responses::FUNCTION_CALL_OUTPUT_ITEM_KEYS: &[&str]
+pub const routectl_providers::openai_responses::INPUT_IMAGE_KEYS: &[&str]
+pub const routectl_providers::openai_responses::INPUT_TEXT_KEYS: &[&str]
+pub const routectl_providers::openai_responses::MANAGED_EVENT_MEMBERS: &[(&str, &[&str])]
+pub const routectl_providers::openai_responses::MESSAGE_ITEM_KEYS: &[&str]
+pub const routectl_providers::openai_responses::OUTPUT_FUNCTION_CALL_ITEM_KEYS: &[&str]
+pub const routectl_providers::openai_responses::OUTPUT_MESSAGE_ITEM_KEYS: &[&str]
+pub const routectl_providers::openai_responses::OUTPUT_REASONING_ITEM_KEYS: &[&str]
+pub const routectl_providers::openai_responses::OUTPUT_TEXT_KEYS: &[&str]
+pub const routectl_providers::openai_responses::OUTPUT_TEXT_PART_KEYS: &[&str]
+pub const routectl_providers::openai_responses::REASONING_ITEM_KEYS: &[&str]
+pub const routectl_providers::openai_responses::TOOL_OUTPUT_TEXT_KEYS: &[&str]
+pub fn routectl_providers::openai_responses::breakpoint_blocks(&[routectl_core::schema::Message]) -> alloc::vec::Vec<routectl_providers::openai_responses::BreakpointBlock<'_>>
+pub fn routectl_providers::openai_responses::breakpoint_text_digest(&str) -> alloc::string::String
 pub const fn routectl_providers::openai_responses::lane_format_tag(routectl_providers::openai_responses::AuthKind) -> &'static str
 pub const fn routectl_providers::openai_responses::lane_scheme(routectl_providers::openai_responses::AuthKind) -> routectl_core::reasoning_format::ReplayScheme
+pub mod routectl_providers::stream_terminal_metrics
+pub fn routectl_providers::stream_terminal_metrics::missing_terminal_total() -> u64
 pub mod routectl_providers::translation_drop_metrics
 pub struct routectl_providers::translation_drop_metrics::TranslationDropSnapshotEntry
 pub routectl_providers::translation_drop_metrics::TranslationDropSnapshotEntry::drop_class: &'static str
@@ -2110,8 +2170,6 @@ pub routectl_providers::translation_drop_metrics::TranslationPolicyActionSnapsho
 pub routectl_providers::translation_drop_metrics::TranslationPolicyActionSnapshotEntry::lane: &'static str
 pub routectl_providers::translation_drop_metrics::TranslationPolicyActionSnapshotEntry::lane_seen_count: u64
 pub routectl_providers::translation_drop_metrics::TranslationPolicyActionSnapshotEntry::policy_class: &'static str
-impl routectl_providers::translation_drop_metrics::TranslationPolicyActionSnapshotEntry
-pub fn routectl_providers::translation_drop_metrics::TranslationPolicyActionSnapshotEntry::action_rate(&self) -> f64
 impl core::clone::Clone for routectl_providers::translation_drop_metrics::TranslationPolicyActionSnapshotEntry
 pub fn routectl_providers::translation_drop_metrics::TranslationPolicyActionSnapshotEntry::clone(&self) -> routectl_providers::translation_drop_metrics::TranslationPolicyActionSnapshotEntry
 impl core::cmp::Eq for routectl_providers::translation_drop_metrics::TranslationPolicyActionSnapshotEntry
@@ -2235,4 +2293,8 @@ impl<Unshared, Shared> aws_smithy_runtime_api::shared::IntoShared<Shared> for ro
 pub fn routectl_providers::InvalidAwsRegion::into_shared(self) -> Shared
 pub const routectl_providers::VALIDATION_EXCEPTION_TYPE: &str
 pub fn routectl_providers::aws_exception_type_is(&str, &str) -> bool
+pub fn routectl_providers::is_billing_attribution_block(&str) -> bool
+pub fn routectl_providers::is_client_safe_token(&str) -> bool
+pub fn routectl_providers::is_valid_user_agent(&str) -> bool
+pub fn routectl_providers::parse_retry_after(&http::header::map::HeaderMap) -> core::option::Option<core::time::Duration>
 pub fn routectl_providers::validate_aws_region(&str) -> core::result::Result<(), routectl_providers::InvalidAwsRegion>

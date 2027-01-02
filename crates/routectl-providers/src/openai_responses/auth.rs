@@ -7,7 +7,7 @@
 //!   pair:
 //!   ```text
 //!   Authorization: Bearer <jwt>
-//!   ChatGPT-Account-Id: <uuid>   (when cfg.account_id is Some)
+//!   ChatGPT-Account-Id: <uuid>   (when the request has an account id)
 //!   ```
 //!   The codex CLI identity / client headers (originator, residency,
 //!   version, session-id, installation-id, thread-id,
@@ -43,14 +43,15 @@ pub fn default_user_agent() -> String {
 }
 
 /// Apply auth headers to an in-flight `RequestBuilder` per
-/// `cfg.auth_kind`. The bearer is resolved by the caller (once per
-/// upstream request via `cfg.auth.token().await`) and passed in here
-/// so a routectl-managed OAuth source can rotate without a daemon
-/// restart. Returns the modified builder.
+/// `cfg.auth_kind`. The bearer and the ChatGPT account id are resolved by
+/// the caller (once per upstream request, from one credential read) and
+/// passed in here so a routectl-managed OAuth source can rotate or be
+/// replaced without a daemon restart. Returns the modified builder.
 pub fn apply(
     rb: RequestBuilder,
     cfg: &OpenAiResponsesConfig,
     bearer: &str,
+    account_id: Option<&str>,
 ) -> Result<RequestBuilder> {
     // Mantle lane: the SigV4/bearer signer owns `Authorization` and
     // attaches it to the built request post-`build_headers` (both creds
@@ -63,13 +64,13 @@ pub fn apply(
         return Ok(rb);
     }
     match cfg.auth_kind {
-        AuthKind::ChatgptOauth => Ok(apply_chatgpt_oauth(rb, cfg, bearer)),
+        AuthKind::ChatgptOauth => Ok(apply_chatgpt_oauth(rb, bearer, account_id)),
         AuthKind::ApiKey | AuthKind::BedrockMantle => Ok(apply_api_key(rb, bearer)),
     }
 }
 
 /// ChatGPT-OAuth auth injection: `Authorization: Bearer <jwt>` plus
-/// `ChatGPT-Account-Id` when configured. Nothing else. The codex
+/// `ChatGPT-Account-Id` when the request has one. Nothing else. The codex
 /// identity / client headers now flow through `header_extras`
 /// (operator-configured) or per-request generation in the provider's
 /// `build_headers`.
@@ -81,11 +82,11 @@ pub fn apply(
 /// pattern.
 fn apply_chatgpt_oauth(
     rb: RequestBuilder,
-    cfg: &OpenAiResponsesConfig,
     bearer: &str,
+    account_id: Option<&str>,
 ) -> RequestBuilder {
     let mut rb = rb.header("authorization", format!("Bearer {bearer}"));
-    if let Some(account_id) = cfg.account_id.as_deref() {
+    if let Some(account_id) = account_id {
         rb = rb.header("ChatGPT-Account-Id", account_id);
     }
     rb
@@ -154,7 +155,7 @@ mod tests {
         let rb = client.post("https://chatgpt.com/backend-api/codex/responses");
 
         // Act
-        let rb = apply(rb, &cfg, "test-jwt").expect("apply");
+        let rb = apply(rb, &cfg, "test-jwt", cfg.account_id.as_deref()).expect("apply");
         let req = rb.build().expect("build");
 
         // Assert: exactly the auth pair is present.
@@ -219,7 +220,7 @@ mod tests {
 
         // Act: the caller resolves the bearer from `cfg.auth` and
         // passes it in; `apply_api_key` no longer reads the config.
-        let rb = apply(rb, &cfg, "sk-test-123").expect("apply");
+        let rb = apply(rb, &cfg, "sk-test-123", cfg.account_id.as_deref()).expect("apply");
         let req = rb.build().expect("build");
 
         // Assert: Bearer auth present; ChatGPT-OAuth-specific headers
@@ -263,7 +264,7 @@ mod tests {
         let rb = client.post("https://bedrock-mantle.us-east-2.api.aws/openai/v1/responses");
 
         // Act: byte-identical Bearer auth to the api-key path.
-        let rb = apply(rb, &cfg, "bedrock-bearer-xyz").expect("apply");
+        let rb = apply(rb, &cfg, "bedrock-bearer-xyz", cfg.account_id.as_deref()).expect("apply");
         let req = rb.build().expect("build");
 
         // Assert: Bearer auth present; ChatGPT-OAuth-specific headers
@@ -326,7 +327,7 @@ mod tests {
         let rb = client.post("https://bedrock-mantle.us-east-2.api.aws/openai/v1/responses");
 
         // Act: the bearer here must be ignored on the mantle lane.
-        let rb = apply(rb, &cfg, "unused-bearer").expect("apply");
+        let rb = apply(rb, &cfg, "unused-bearer", cfg.account_id.as_deref()).expect("apply");
         let req = rb.build().expect("build");
 
         // Assert: no pre-sign Authorization (the signer owns it) and no

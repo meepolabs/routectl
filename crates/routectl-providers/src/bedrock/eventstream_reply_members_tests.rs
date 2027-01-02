@@ -40,6 +40,7 @@ async fn decode(captures_unknowns: bool) -> Vec<ChatChunk> {
         &endpoint,
         futures::stream::iter(vec![Ok(Bytes::from(wire))]),
         captures_unknowns,
+        false,
         None,
         None,
     )

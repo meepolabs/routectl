@@ -28,6 +28,7 @@ use crate::ingress::IngressAdapter;
 use crate::ingress::anthropic::AnthropicIngress;
 use crate::ingress::anthropic::context_anchor::{RequestIdentity, anchored_input};
 use crate::server::AppState;
+use routectl_usage::test_support::start_writer;
 
 /// Longer than the handler's flush grace, so a head held this long always
 /// resolves the dispatch after the grace expired.
@@ -91,7 +92,8 @@ struct Scripts {
     /// path -> (body marker, script); the first matching marker wins, and
     /// an empty marker matches every body.
     by_path: BTreeMap<String, Vec<(String, Script)>>,
-    hits: Vec<String>,
+    /// (path, body) of every request, in arrival order.
+    requests: Vec<(String, String)>,
 }
 
 /// The scripted upstream server.
@@ -133,12 +135,18 @@ impl Upstream {
 
     /// How many requests reached `path`.
     pub(super) fn hits(&self, path: &str) -> usize {
+        self.bodies(path).len()
+    }
+
+    /// The body of every request that reached `path`, in arrival order.
+    pub(super) fn bodies(&self, path: &str) -> Vec<String> {
         self.scripts
             .lock()
-            .hits
+            .requests
             .iter()
-            .filter(|hit| *hit == path)
-            .count()
+            .filter(|(hit, _)| hit == path)
+            .map(|(_, body)| body.clone())
+            .collect()
     }
 }
 
@@ -162,7 +170,7 @@ async fn serve_script(
     let text = String::from_utf8_lossy(&body).into_owned();
     let script = {
         let mut scripts = scripts.lock();
-        scripts.hits.push(path.clone());
+        scripts.requests.push((path.clone(), text.clone()));
         scripts.by_path.get(&path).and_then(|entries| {
             entries
                 .iter()
@@ -428,7 +436,7 @@ impl routectl_auth::SecretStore for TestSecrets {
 /// An OAuth-authenticated Anthropic seat labeled `name` on `base`, whose
 /// requests the upstream files under `prefix` (see [`SEAT_HEADER`]).
 pub(super) fn oauth_seat(base: &str, prefix: &str, name: &str) -> ProviderEntry {
-    ProviderEntry::anthropic_api(format!("oauth://pool-seat#{name}"))
+    ProviderEntry::anthropic_api(format!("oauth://test-loopback#{name}"))
         .with_base_url(base)
         .with_header_extras(BTreeMap::from([(
             SEAT_HEADER.to_string(),
@@ -467,7 +475,7 @@ impl Ledger {
     /// Wait until `n` rows have been persisted, then read every row in
     /// insertion order.
     pub(super) async fn rows(&self, n: u64) -> Vec<LedgerRow> {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + routectl_usage::test_support::WRITER_HANG_LIMIT;
         while self.usage.counters().persisted() < n {
             assert!(Instant::now() < deadline, "{n} usage rows never landed");
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -515,8 +523,7 @@ impl Ledger {
     pub(super) fn new() -> Self {
         let dir = tempfile::tempdir().expect("ledger dir");
         let path = dir.path().join("usage.db");
-        let (usage, writer) =
-            routectl_usage::UsageWriter::start(path.clone(), routectl_usage::CHANNEL_CAPACITY, 0);
+        let (usage, writer) = start_writer(path.clone(), routectl_usage::CHANNEL_CAPACITY, 0);
         Self {
             usage,
             _writer: Mutex::new(writer),

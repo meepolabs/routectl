@@ -441,7 +441,7 @@ fn an_unmodelled_failure_class_spends_no_free_step() {
     // variant takes. Reached through an error variant the classifier has no
     // specific arm for, rather than through a status code (every status this
     // lane can return is classified explicitly).
-    let err = Error::normalize_response("p1", "unparseable");
+    let err = Error::Internal("unmodelled".into());
     let class = routectl_core::failure_class::classify(&err, Some("anthropic-api")).class;
     assert_eq!(
         class,
@@ -454,6 +454,16 @@ fn an_unmodelled_failure_class_spends_no_free_step() {
         super::probe_failure_class::classify_probe_failure_for_tests(&err),
         FreeValidatorOutcome::ProbeRequestRefused,
         "an unmodelled failure class must be refused rather than spent"
+    );
+}
+
+#[test]
+fn a_refused_reply_to_a_probe_spends_no_free_step() {
+    let err = Error::normalize_response("p1", "unparseable");
+
+    assert_eq!(
+        super::probe_failure_class::classify_probe_failure_for_tests(&err),
+        FreeValidatorOutcome::ProbeRequestRefused,
     );
 }
 

@@ -150,6 +150,69 @@ fn a_chat_tool_cache_control_is_absent_from_the_openai_compat_wire_and_counted_o
 }
 
 #[test]
+fn a_freeform_tool_cache_control_is_absent_from_the_openai_compat_wire_and_counted() {
+    for (marker, expected) in [
+        (serde_json::json!({"type": "ephemeral"}), 1),
+        (serde_json::Value::Null, 0),
+    ] {
+        // Arrange
+        let mut req = simple_req("m");
+        req.routectl_internal.provenance = RequestProvenance::OpenaiIngress;
+        req.tools = Some(
+            serde_json::from_value(serde_json::json!([
+                {"type": "custom", "custom": {"name": "free"}, "cache_control": marker}
+            ]))
+            .expect("a Chat freeform tool parses"),
+        );
+
+        // Act
+        let (rendered, delta) = wire_and_delta(&req, None, || {
+            compat_drop_count("cache_control_unsupported")
+        });
+
+        // Assert
+        assert!(!rendered.contains("ephemeral"), "{rendered}");
+        assert!(
+            rendered.contains("\"free\""),
+            "the tool survives: {rendered}"
+        );
+        assert_eq!(delta, expected, "{marker}");
+    }
+}
+
+#[test]
+fn a_removed_tool_cache_marker_logs_a_freeform_tool_by_index_only() {
+    // Arrange
+    let mut req = simple_req("m");
+    req.routectl_internal.provenance = RequestProvenance::OpenaiIngress;
+    let marker = serde_json::json!({"type": "ephemeral"});
+    req.tools = Some(
+        serde_json::from_value(serde_json::json!([
+            {"type": "function", "function": {"name": "lookup"}, "cache_control": marker},
+            {"type": "custom", "custom": {"name": "private_name"}, "cache_control": marker}
+        ]))
+        .expect("the tools parse"),
+    );
+
+    // Act
+    let events = routectl_testkit::capture_events(|| {
+        wire_and_delta(&req, None, || 0);
+    });
+
+    // Assert
+    let logged: Vec<_> = events
+        .iter()
+        .filter(|e| e.message.contains("tool cache_control dropped"))
+        .map(|e| (e.field("tool"), e.field("tool_index")))
+        .collect();
+    assert_eq!(logged, [(Some("lookup"), None), (None, Some("1"))]);
+    assert!(
+        !format!("{events:?}").contains("private_name"),
+        "{events:?}"
+    );
+}
+
+#[test]
 fn a_message_part_cache_control_is_absent_from_the_openai_compat_wire_and_counted() {
     // Arrange
     let mut req = simple_req("m");
@@ -491,14 +554,17 @@ fn a_foreign_top_level_key_beside_a_carried_member_counts_the_openai_compat_requ
 #[test]
 fn a_chat_client_carried_member_rides_the_openai_compat_wire_uncounted() {
     // Arrange -- the positive control: the same carriers from the dialect
-    // this wire speaks.
-    let req = carrying_request(RequestProvenance::OpenaiIngress, json!({}));
+    // this wire speaks. Its tool is in the Anthropic form, which loses its
+    // member here whoever sent it, so the control goes without one.
+    let mut req = carrying_request(RequestProvenance::OpenaiIngress, json!({}));
+    req.tools = None;
 
     // Act
     let rendered = wire_uncounted(&req, None, "foreign_dialect_extra");
 
     // Assert
     assert!(rendered.contains("zz-message-tell"), "{rendered}");
+    assert!(rendered.contains("zz_part_member"), "{rendered}");
     assert!(declared_strips(&req).is_empty());
 }
 
@@ -620,10 +686,10 @@ fn a_library_caller_forwards_its_extras_to_the_openai_compat_wire_unchanged() {
 
 #[test]
 fn a_foreign_client_key_is_dropped_while_an_operator_payload_extra_forwards_on_openai_compat() {
-    // Arrange -- the router merged the operator's `top_k` and a Responses
-    // client's `top_k` and `store` into one bag; the client won `top_k`.
+    // Arrange -- the router merged the operator's `top_k` over a Responses
+    // client's extras, `store` among them.
     let mut req = simple_req("m");
-    req.provider_extras = Some(json!({"top_k": 99, "store": true, "seed_note": "op"}));
+    req.provider_extras = Some(json!({"top_k": 40, "store": true, "seed_note": "op"}));
     req.routectl_internal.operator_payload_extras =
         Some(std::sync::Arc::new(json!({"top_k": 40, "seed_note": "op"})));
     let req = with_provenance(req, RequestProvenance::ResponsesIngress);
@@ -759,4 +825,92 @@ fn reasoning_keys_without_a_value_conflict_count_nothing() {
 
     // Act + Assert
     wire_uncounted(&req, None, "history_reasoning_value_conflict");
+}
+
+// ---------------------------------------------------------------------------
+// citation_unrepresentable: the citations of a text part in the history.
+// ---------------------------------------------------------------------------
+
+/// An assistant turn between two user turns, its parts decoded as an ingress
+/// decodes them.
+fn cited_history(parts: serde_json::Value) -> ChatRequest {
+    let mut req = simple_req("m");
+    let mut turn = user_parts_message(serde_json::from_value(parts).expect("parts decode"));
+    turn.role = Role::Assistant;
+    push_msg(&mut req, turn);
+    push_msg(&mut req, user_parts_message(vec![marked_text_part("more")]));
+    req
+}
+
+#[test]
+fn citations_on_history_text_go_out_on_their_own_wire_and_drop_counted_elsewhere() {
+    use RequestProvenance::{AnthropicIngress, Library, OpenaiIngress, ResponsesIngress};
+    let citation = serde_json::json!({"type": "char_location", "cited_text": "private quote",
+        "document_index": 0, "document_title": "private title", "file_id": null,
+        "start_char_index": 0, "end_char_index": 4});
+    let several = serde_json::json!([
+        {"type": "text", "text": "It is "},
+        {"type": "text", "text": "caf\u{e9}", "citations": [citation, citation]},
+        {"type": "text", "text": ".", "citations": [citation]}]);
+    let bare = serde_json::json!([
+        {"type": "text", "text": "It is "}, {"type": "text", "text": "caf\u{e9}"},
+        {"type": "text", "text": "."}]);
+    let empty = serde_json::json!([{"type": "text", "text": "x", "citations": []}]);
+    let x = serde_json::json!([{"type": "text", "text": "x"}]);
+    let rows = [
+        (
+            "Messages",
+            AnthropicIngress,
+            &several,
+            &bare,
+            &["1", "2"][..],
+            1,
+        ),
+        (
+            "Responses",
+            ResponsesIngress,
+            &several,
+            &bare,
+            &["1", "2"],
+            1,
+        ),
+        ("an empty list", AnthropicIngress, &empty, &x, &["0"], 0),
+        ("no citation", AnthropicIngress, &bare, &bare, &[], 0),
+        ("Chat", OpenaiIngress, &several, &several, &[], 0),
+        ("library", Library, &several, &several, &[], 0),
+    ];
+    for (name, provenance, history, expected, removed, count) in rows {
+        // Arrange
+        let mut req = cited_history(history.clone());
+        req.routectl_internal.provenance = provenance;
+        let tap = routectl_core::wire_check::WireTap::default();
+        req.routectl_internal.wire_tap = Some(tap.clone());
+        let at = req.messages.len() - 2;
+
+        // Act
+        let mut sent = (String::new(), 0);
+        let events = routectl_testkit::capture_events(|| {
+            sent = wire_and_delta(&req, None, || compat_drop_count("citation_unrepresentable"));
+        });
+
+        // Assert
+        let body: serde_json::Value = serde_json::from_str(&sent.0).expect("JSON");
+        assert_eq!(&body["messages"][at]["content"], expected, "{name}");
+        assert_eq!(sent.1, count, "{name}");
+        let contents = tap.take_request();
+        let declared: Vec<&str> = contents
+            .edits(routectl_core::wire_check::Leg::Request)
+            .iter()
+            .map(|edit| edit.path())
+            .filter(|path| path.ends_with("/citations"))
+            .collect();
+        let paths: Vec<String> = removed
+            .iter()
+            .map(|part| format!("/messages/{at}/content/{part}/citations"))
+            .collect();
+        assert_eq!(declared, paths, "{name}");
+        let lines = events.iter().filter(|e| e.message.contains("citations"));
+        assert_eq!(lines.count() as u64, count, "{name}");
+        assert!(!format!("{events:?}").contains("private"), "{name}");
+    }
 }

@@ -10,10 +10,15 @@ use crate::tool_result_blocks::fixture::{png_base64, strings_holding};
 
 /// A user turn whose only part is one Anthropic-shape `tool_result`.
 fn tool_result_turn(content: Value) -> Message {
+    flagged_tool_result_turn(content, None)
+}
+
+/// [`tool_result_turn`] with the client's `is_error` as given.
+fn flagged_tool_result_turn(content: Value, is_error: Option<bool>) -> Message {
     user_parts(vec![ContentPart::Known(KnownContentPart::ToolResult {
         tool_use_id: "toolu_read".into(),
         content,
-        is_error: None,
+        is_error,
         cache_control: None,
         extras: serde_json::Map::new(),
     })])
@@ -275,6 +280,101 @@ fn string_results_and_byte_free_inline_data_stay_text_while_an_uppercase_marker_
         assert_eq!(after - before, expected_delta, "{name}");
         if expected_delta == 1 {
             assert!(strings_holding(&wire, &b64).is_empty(), "{name}: {wire}");
+        }
+    }
+}
+
+/// This wire has no error flag, so a failed result says so in its output:
+/// a flat string gains a prefix, typed items gain a leading text item. A
+/// result that did not fail ships exactly as it does with no flag.
+#[test]
+fn a_failed_tool_result_is_marked_in_its_output_on_every_auth_lane() {
+    let image =
+        json!({"type": "image", "source": {"type": "url", "url": "https://example.com/a.png"}});
+    let pdf =
+        json!({"type": "document", "source": {"type": "url", "url": "https://example.com/a.pdf"}});
+    let input_image = json!({"type": "input_image", "image_url": "https://example.com/a.png"});
+    let text = |text: &str| json!({"type": "input_text", "text": text});
+    for (lane, config) in every_auth_lane() {
+        let ships_files = lane != "bedrock-mantle";
+        // (body kind, content, output when it succeeded, output when it failed)
+        let rows = [
+            (
+                "string",
+                json!("caf\u{e9} closed"),
+                json!("caf\u{e9} closed"),
+                json!("Error: caf\u{e9} closed"),
+            ),
+            ("empty string", json!(""), json!(""), json!("Error: ")),
+            ("empty array", json!([]), json!(""), json!("Error: ")),
+            ("null", json!(null), json!("null"), json!("Error: null")),
+            (
+                "object",
+                json!({"code": 2}),
+                json!(r#"{"code":2}"#),
+                json!(r#"Error: {"code":2}"#),
+            ),
+            (
+                "text blocks",
+                json!([{"type": "text", "text": "one"}, {"type": "text", "text": "two"}]),
+                json!("one\ntwo"),
+                json!("Error: one\ntwo"),
+            ),
+            (
+                "text and image",
+                json!([{"type": "text", "text": "shot"}, image]),
+                json!([text("shot"), input_image]),
+                json!([text("Error: "), text("shot"), input_image]),
+            ),
+            (
+                "bare media object",
+                json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}}),
+                json!([{"type": "input_image", "image_url": "data:image/png;base64,AAAA"}]),
+                json!([text("Error: "), {"type": "input_image", "image_url": "data:image/png;base64,AAAA"}]),
+            ),
+            (
+                "file, which one lane drops",
+                json!([pdf]),
+                if ships_files {
+                    json!([{"type": "input_file", "file_url": "https://example.com/a.pdf"}])
+                } else {
+                    json!("")
+                },
+                if ships_files {
+                    json!([text("Error: "), {"type": "input_file", "file_url": "https://example.com/a.pdf"}])
+                } else {
+                    json!("Error: ")
+                },
+            ),
+            (
+                "image source every lane drops",
+                json!([{"type": "image", "source": {"type": "future", "ref": "x"}}]),
+                json!(""),
+                json!("Error: "),
+            ),
+        ];
+        for (kind, content, succeeded, failed) in rows {
+            // Arrange
+            let body = |is_error| {
+                let turn = flagged_tool_result_turn(content.clone(), is_error);
+                translate_to_json(&config, &req_with(vec![user_text("run it"), turn]))
+            };
+
+            // Act
+            let unflagged = body(None);
+            let flagged_ok = body(Some(false));
+            let mut flagged_failed = body(Some(true));
+
+            // Assert
+            assert_eq!(unflagged["input"][1]["output"], succeeded, "{lane}: {kind}");
+            assert_eq!(flagged_ok, unflagged, "{lane}: {kind}");
+            assert_eq!(
+                flagged_failed["input"][1]["output"], failed,
+                "{lane}: {kind}"
+            );
+            // Assert: the mark is the only difference in the whole body.
+            flagged_failed["input"][1]["output"] = succeeded;
+            assert_eq!(flagged_failed, unflagged, "{lane}: {kind}");
         }
     }
 }

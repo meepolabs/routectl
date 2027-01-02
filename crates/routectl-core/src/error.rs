@@ -10,9 +10,13 @@ use std::fmt;
 use thiserror::Error;
 
 use crate::{
-    EligibilityReason, ParsedErrorBody, RefusalReason, ScopeRow, UpstreamBody, UpstreamReason,
-    scrub_upstream_text, scrub_upstream_value,
+    EligibilityReason, ParsedErrorBody, RefusalReason, ReplyDefect, ReplyFault, ScopeRow,
+    StreamFailureKind, UpstreamBody, UpstreamReason, scrub_upstream_text, scrub_upstream_value,
 };
+
+/// What a client-facing message ends with when `routectl doctor` shows the
+/// cause the message itself leaves out.
+pub const DOCTOR_HINT: &str = "run `routectl doctor` to see why";
 
 /// Convenience alias defaulting the error type to [`enum@Error`].
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -20,8 +24,8 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 // `Error` is returned pervasively as `Result<_, Error>`, so its size is the
 // success slot's size too. The two upstream classifier strings are
 // `Box<str>` (16 bytes) rather than `String` (24), and the request id,
-// parsed body, typed reason and scope row share one boxed `UpstreamExtras`, to keep the enum below
-// clippy's `result_large_err` threshold (it fires AT 128 bytes) without a
+// parsed body, typed reason, scope row and client detail share one boxed
+// `UpstreamExtras`, to keep the enum below clippy's `result_large_err` threshold (it fires AT 128 bytes) without a
 // lint suppression.
 const _: () = assert!(std::mem::size_of::<Error>() <= 128);
 
@@ -31,12 +35,13 @@ const _: () = assert!(std::mem::size_of::<Error>() <= 128);
 /// body; operator detail stays in logs.
 ///
 /// Upstream-authored text (the [`Error::Upstream`] body and the free text
-/// of [`Error::Streaming`], [`Error::Auth`] and [`Error::NormalizeResponse`])
-/// renders through [`crate::scrub_upstream_text`] in both Display and Debug;
-/// the carried fields stay raw for the classifiers that read them. An
-/// `Upstream` body that already ends in `... [truncated]` (a lane's carried
-/// excerpt) is scrubbed through the marker's dots with its ` [truncated]`
-/// set aside, and ends in exactly one marker.
+/// of [`Error::Streaming`], [`Error::Auth`], [`Error::StoredLogin`] and
+/// [`Error::NormalizeResponse`]) renders through
+/// [`crate::scrub_upstream_text`] in both Display and Debug; the carried
+/// fields stay raw for the classifiers that read them. An `Upstream` body
+/// that already ends in `... [truncated]` (a lane's carried excerpt) is
+/// scrubbed through the marker's dots with its ` [truncated]` set aside, and
+/// ends in exactly one marker.
 ///
 /// `Debug` is hand-written (not derived) so the [`Error::Upstream`] `body`
 /// -- which can now carry a request-fault envelope up to
@@ -79,9 +84,10 @@ pub enum Error {
         /// NOT surfaced in the Display string.
         upstream_code: Option<Box<str>>,
         /// The upstream correlation id, the parsed body, the typed
-        /// [`UpstreamReason`] and the recognized [`ScopeRow`]; read them
-        /// through [`Error::upstream_request_id`], [`Error::parsed_body`],
-        /// [`Error::upstream_reason`] and [`Error::scope_row`]. NOT surfaced
+        /// [`UpstreamReason`], the recognized [`ScopeRow`] and the client
+        /// detail; read them through [`Error::upstream_request_id`],
+        /// [`Error::parsed_body`], [`Error::upstream_reason`],
+        /// [`Error::scope_row`] and [`Error::client_detail`]. NOT surfaced
         /// in the Display string.
         extras: UpstreamExtras,
     },
@@ -93,13 +99,15 @@ pub enum Error {
     NormalizeRequest(String, String, RefusalReason),
 
     /// Upstream response could not be normalized back to canonical shape
-    /// for the named provider.
+    /// for the named provider, or its bytes stopped before its end
+    /// ([`ReplyFault::cut`]). Its Debug shows the carried
+    /// [`Error::reply_defect`] in place of the text.
     #[error(
         "provider `{}`: response normalization failed: {}",
         .0,
         scrub_upstream_text(.1)
     )]
-    NormalizeResponse(String, String),
+    NormalizeResponse(String, ReplyFault),
 
     /// The named provider is not configured.
     #[error("provider `{0}` not configured")]
@@ -109,9 +117,26 @@ pub enum Error {
     #[error("alias `{0}` not configured")]
     UnknownAlias(String),
 
+    /// The named model is configured, but its provider could not be built.
+    /// Holds the requested name only, never the entry or the reason.
+    #[error(
+        "model `{}` is configured but failed to load; {}",
+        crate::sanitize_for_log(.0),
+        DOCTOR_HINT
+    )]
+    ModelNotLoaded(String),
+
     /// Authentication failed or credentials were missing.
     #[error("auth: {}", scrub_upstream_text(.0))]
     Auth(String),
+
+    /// A stored login could not be used: it is missing, cannot be read, or
+    /// could not be renewed. Displays and classifies like [`Error::Auth`],
+    /// which carries every credential failure that is not a stored login. It
+    /// may pass, so a request goes on to its next target after it, a token
+    /// count and a login the upstream has just rejected included.
+    #[error("auth: {}", scrub_upstream_text(.0))]
+    StoredLogin(String),
 
     /// A credential is known to be unusable with exact evidence of why, and
     /// no upstream error is left to carry the reason: a terminal OAuth
@@ -184,9 +209,11 @@ pub enum Error {
         reason: RefusalReason,
     },
 
-    /// A streaming (SSE) transport or framing failure.
+    /// A streaming (SSE) transport or framing failure. The text can reach the
+    /// client and may quote the reply; Debug shows the carried
+    /// [`Error::reply_defect`] in its place.
     #[error("streaming: {}", scrub_upstream_text(.0))]
-    Streaming(String),
+    Streaming(ReplyFault),
 
     /// The provider does not implement an optional `Provider` trait
     /// method (e.g. `count_tokens`). Producers: the default trait
@@ -200,18 +227,20 @@ pub enum Error {
     #[error("not implemented for provider `{0}`: {1}")]
     NotImplemented(String, String),
 
-    /// Every lane in the request's chain holds a confirmed negative for a
-    /// capability the request needs, so routectl refuses before any upstream
-    /// contact rather than walking the chain into the same rejection on each
-    /// lane. Surfaces as HTTP 400 `invalid_request_error` naming only the
-    /// capability key; the lanes are operator detail (logs and the usage
-    /// row) and stay out of both the client body and the Display string.
+    /// No lane in the request's chain can give the request a capability it
+    /// needs, so routectl refuses before any upstream contact: each lane holds
+    /// a confirmed negative for it, or cannot be sent it (a required web
+    /// search on a lane whose format has no search tool). Surfaces as HTTP
+    /// 400 `invalid_request_error` naming only the capability key; the lanes
+    /// are operator detail (logs and the usage row) and stay out of both the
+    /// client body and the Display string.
     /// Build it with [`Error::capability_unsupported_everywhere`].
     #[error("capability `{capability}` is unsupported on every lane")]
     CapabilityUnsupportedEverywhere {
         /// The canonical capability key the request needs.
         capability: Box<str>,
-        /// The learned lane keys that all refuse the capability.
+        /// The learned lane keys that refuse the capability or cannot be sent
+        /// it.
         lanes: Box<[Box<str>]>,
     },
 
@@ -226,6 +255,9 @@ pub enum Error {
         reason: EligibilityReason,
         /// Earliest known recovery; `None` when it is unknown.
         retry_after: Option<std::time::Duration>,
+        /// Whether `reason` is about a stored login. `false` for any other
+        /// credential and for a reason that is not about a credential.
+        stored_login: bool,
     },
 
     /// A bare `std::io::Error` carried verbatim.
@@ -242,9 +274,10 @@ pub enum Error {
 /// Hand-written `Debug` for [`enum@Error`]. Identical to the derived form
 /// for every variant and every field EXCEPT [`Error::LocalRefusal`]'s
 /// `detail`, which renders through [`crate::sanitize_detail_for_log`], the
-/// upstream-authored text of [`Error::Streaming`], [`Error::Auth`] and
-/// [`Error::NormalizeResponse`], which renders through
-/// [`crate::scrub_upstream_text`] (as their Display does), and
+/// upstream-authored text of [`Error::Streaming`], [`Error::Auth`],
+/// [`Error::StoredLogin`] and [`Error::NormalizeResponse`], which renders
+/// through [`crate::scrub_upstream_text`] (as their Display does) or, where
+/// the error carries a [`ReplyDefect`], as that defect instead, and
 /// [`Error::Upstream`]'s `body`:
 /// that renders as a `body_excerpt` (capped at [`crate::MAX_LOG_BODY_EXCERPT`]
 /// chars) plus a `body_len` total-byte marker, so a request-fault envelope
@@ -254,7 +287,8 @@ pub enum Error {
 /// matcher read the carried parse ([`Error::parsed_body`]), never this
 /// rendering. From `extras` it
 /// renders the request id and the typed reason (as its stable token), never
-/// the parsed body. A carried [`RefusalReason`] also renders as its stable
+/// the parsed body, and the [`Error::reply_defect`] where it carries one. A
+/// carried [`RefusalReason`] also renders as its stable
 /// token.
 impl fmt::Debug for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -267,22 +301,35 @@ impl fmt::Debug for Error {
                 upstream_type,
                 upstream_code,
                 extras,
-            } => f
-                .debug_struct("Upstream")
-                .field("provider", provider)
-                .field("status", status)
-                .field("body_excerpt", &body_debug_excerpt(body))
-                .field("body_len", &body.len())
-                .field("retry_after", retry_after)
-                .field("upstream_type", upstream_type)
-                .field("upstream_code", upstream_code)
-                .field("upstream_request_id", &extras.request_id())
-                .field(
-                    "upstream_reason",
-                    &extras.reason().map(UpstreamReason::as_str),
-                )
-                .field("scope_row", &extras.scope_row().map(ScopeRow::as_str))
-                .finish(),
+            } => {
+                let mut out = f.debug_struct("Upstream");
+                out.field("provider", provider)
+                    .field("status", status)
+                    .field(
+                        "body_excerpt",
+                        &body_debug_excerpt(body, extras.own_bytes(body)),
+                    )
+                    .field("body_len", &body.len())
+                    .field("retry_after", retry_after)
+                    .field(
+                        "upstream_type",
+                        &upstream_type.as_deref().map(crate::upstream_label_for_log),
+                    )
+                    .field(
+                        "upstream_code",
+                        &upstream_code.as_deref().map(crate::upstream_label_for_log),
+                    )
+                    .field("upstream_request_id", &extras.request_id_for_log())
+                    .field(
+                        "upstream_reason",
+                        &extras.reason().map(UpstreamReason::as_str),
+                    )
+                    .field("scope_row", &extras.scope_row().map(ScopeRow::as_str));
+                if let Some(defect) = self.reply_defect() {
+                    out.field("reply_defect", &format_args!("{defect}"));
+                }
+                out.finish()
+            }
             Self::NormalizeRequest(a, b, reason) => f
                 .debug_tuple("NormalizeRequest")
                 .field(a)
@@ -292,12 +339,20 @@ impl fmt::Debug for Error {
             Self::NormalizeResponse(a, b) => f
                 .debug_tuple("NormalizeResponse")
                 .field(a)
-                .field(&scrub_upstream_text(b))
+                .field(b)
                 .finish(),
             Self::UnknownProvider(s) => f.debug_tuple("UnknownProvider").field(s).finish(),
             Self::UnknownAlias(s) => f.debug_tuple("UnknownAlias").field(s).finish(),
+            Self::ModelNotLoaded(s) => f
+                .debug_tuple("ModelNotLoaded")
+                .field(&crate::sanitize_for_log(s))
+                .finish(),
             Self::Auth(s) => f
                 .debug_tuple("Auth")
+                .field(&scrub_upstream_text(s))
+                .finish(),
+            Self::StoredLogin(s) => f
+                .debug_tuple("StoredLogin")
                 .field(&scrub_upstream_text(s))
                 .finish(),
             Self::Credential {
@@ -327,10 +382,7 @@ impl fmt::Debug for Error {
                 .field("detail", &crate::sanitize_detail_for_log(detail))
                 .field("reason", &reason.as_str())
                 .finish(),
-            Self::Streaming(s) => f
-                .debug_tuple("Streaming")
-                .field(&scrub_upstream_text(s))
-                .finish(),
+            Self::Streaming(s) => f.debug_tuple("Streaming").field(s).finish(),
             Self::NotImplemented(a, b) => {
                 f.debug_tuple("NotImplemented").field(a).field(b).finish()
             }
@@ -342,10 +394,12 @@ impl fmt::Debug for Error {
             Self::LocallyUnavailable {
                 reason,
                 retry_after,
+                stored_login,
             } => f
                 .debug_struct("LocallyUnavailable")
                 .field("reason", &reason.as_str())
                 .field("retry_after", retry_after)
+                .field("stored_login", stored_login)
                 .finish(),
             Self::Io(e) => f.debug_tuple("Io").field(e).finish(),
             Self::Json(e) => f.debug_tuple("Json").field(e).finish(),
@@ -354,61 +408,86 @@ impl fmt::Debug for Error {
 }
 
 /// Boxed tail of [`Error::Upstream`]: the upstream correlation id, the
-/// parsed body, the typed reason and the scope row, one pointer wide,
-/// allocated only when any of them is present.
+/// parsed body, the typed reason, the scope row and the client detail, one
+/// pointer wide, allocated only when any of them is present.
 /// Built only by the `Error::upstream*` constructors -- it has no public
 /// constructor, so no struct literal outside this crate can build the variant
 /// -- and a carried parse therefore always describes the variant's `body`.
-/// Its `Debug` prints the request id only, never the parse.
+/// Its `Debug` prints the request id only, never the parse or client detail.
 pub struct UpstreamExtras(Option<Box<UpstreamExtrasInner>>);
 
+/// Why an [`Error::Upstream`] was built with no usable answer from the
+/// upstream.
+#[derive(Clone, PartialEq, Eq)]
+enum NoAnswer {
+    /// The router's own per-attempt deadline expired.
+    AttemptDeadline,
+    /// The request could not be sent.
+    Unreachable,
+    /// The stream closed before its end.
+    Cut,
+    /// The reply was read and refused.
+    Rejected(Box<ReplyDefect>),
+    /// The stream closed before its end, after a frame that was refused.
+    CutAfterRefusal(Box<ReplyDefect>),
+}
+
+#[derive(Default)]
 struct UpstreamExtrasInner {
     request_id: Option<Box<str>>,
     parsed: Option<ParsedErrorBody>,
     reason: Option<UpstreamReason>,
     scope_row: Option<ScopeRow>,
+    client_detail: Option<Box<str>>,
+    no_answer: Option<NoAnswer>,
+    /// How many leading bytes of the body hold no words of the provider.
+    own_bytes: usize,
 }
 
-type ExtrasParts = (
-    Option<Box<str>>,
-    Option<ParsedErrorBody>,
-    Option<UpstreamReason>,
-    Option<ScopeRow>,
-);
+impl UpstreamExtrasInner {
+    const fn is_empty(&self) -> bool {
+        self.request_id.is_none()
+            && self.parsed.is_none()
+            && self.reason.is_none()
+            && self.scope_row.is_none()
+            && self.client_detail.is_none()
+            && self.no_answer.is_none()
+            && self.own_bytes == 0
+    }
+}
 
 impl UpstreamExtras {
-    fn new(
-        request_id: Option<Box<str>>,
-        parsed: Option<ParsedErrorBody>,
-        reason: Option<UpstreamReason>,
-        scope_row: Option<ScopeRow>,
-    ) -> Self {
-        if request_id.is_none() && parsed.is_none() && reason.is_none() && scope_row.is_none() {
-            return Self(None);
-        }
-        Self(Some(Box::new(UpstreamExtrasInner {
-            request_id,
-            parsed,
-            reason,
-            scope_row,
-        })))
+    /// Change the tail by `set`; one left with nothing in it is dropped.
+    fn edit(&mut self, set: impl FnOnce(&mut UpstreamExtrasInner)) {
+        let mut inner = self.0.take().unwrap_or_default();
+        set(&mut inner);
+        self.0 = (!inner.is_empty()).then_some(inner);
     }
 
-    fn take_parts(&mut self) -> ExtrasParts {
-        match self.0.take() {
-            Some(inner) => (
-                inner.request_id,
-                inner.parsed,
-                inner.reason,
-                inner.scope_row,
-            ),
-            None => (None, None, None, None),
+    /// How many leading bytes of `body` a log line may always show.
+    fn own_bytes(&self, body: &str) -> usize {
+        match &self.0 {
+            Some(inner) if inner.no_answer.is_some() => body.len(),
+            Some(inner) => inner.own_bytes,
+            None => 0,
         }
+    }
+
+    fn no_answer(&self) -> Option<&NoAnswer> {
+        self.0.as_ref()?.no_answer.as_ref()
     }
 
     /// The upstream correlation id; see [`Error::upstream_request_id`].
     pub fn request_id(&self) -> Option<&str> {
         self.0.as_ref()?.request_id.as_deref()
+    }
+
+    /// The request id as a log line shows it: through
+    /// [`crate::scrub_upstream_text`], then
+    /// [`crate::upstream_label_for_log`].
+    fn request_id_for_log(&self) -> Option<String> {
+        let id = scrub_upstream_text(self.request_id()?);
+        Some(crate::upstream_label_for_log(&id).into_owned())
     }
 
     /// The parsed body; see [`Error::parsed_body`].
@@ -425,12 +504,17 @@ impl UpstreamExtras {
     pub fn scope_row(&self) -> Option<ScopeRow> {
         self.0.as_ref()?.scope_row
     }
+
+    /// The unscrubbed client detail; see [`Error::client_detail`].
+    pub fn client_detail(&self) -> Option<&str> {
+        self.0.as_ref()?.client_detail.as_deref()
+    }
 }
 
 impl fmt::Debug for UpstreamExtras {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("UpstreamExtras")
-            .field("request_id", &self.request_id())
+            .field("request_id", &self.request_id_for_log())
             .finish_non_exhaustive()
     }
 }
@@ -443,8 +527,7 @@ impl fmt::Debug for UpstreamExtras {
 ///
 /// An upstream error envelope can echo request fields back, so a body that
 /// opens like JSON is redacted the way a traced body is (credential-named
-/// keys and reasoning artifacts always, prompt content under
-/// `ROUTECTL_LOG_REDACT_PROMPTS`) and then scrubbed with
+/// keys and reasoning artifacts) and then scrubbed with
 /// [`crate::scrub_upstream_value`] before excerpting. One that cannot be
 /// redacted -- over [`crate::MAX_ERROR_BODY_BYTES`] (never parsed) or not
 /// parseable (e.g. truncated) -- renders as a fixed marker, never a raw
@@ -452,17 +535,25 @@ impl fmt::Debug for UpstreamExtras {
 /// [`crate::scrub_upstream_text`], then excerpted, so the cap never cuts a
 /// credential short of its rule. The shape test and marker
 /// are shared with [`crate::redact_error_body_text`].
-fn body_debug_excerpt(body: &str) -> String {
-    body_debug_excerpt_with_flag(body, crate::log_safe::redact_enabled())
+///
+/// With `ROUTECTL_LOG_REDACT_PROMPTS` on, what follows the first `own_bytes`
+/// bytes shows as [`crate::hidden_error_text`] does.
+fn body_debug_excerpt(body: &str, own_bytes: usize) -> String {
+    body_debug_excerpt_with_flag(body, own_bytes, crate::log_safe::redact_enabled())
 }
 
-fn body_debug_excerpt_with_flag(body: &str, redact_prompts: bool) -> String {
+fn body_debug_excerpt_with_flag(body: &str, own_bytes: usize, redact_prompts: bool) -> String {
     use crate::log_safe::ErrorJsonBody;
+    if redact_prompts && own_bytes < body.len() {
+        let (own, words) = body.split_at_checked(own_bytes).unwrap_or(("", body));
+        let hidden = crate::log_safe::hide_error_text(words);
+        return excerpt_chars(&format!("{}{hidden}", scrub_upstream_text(own)));
+    }
     match crate::log_safe::read_error_json_body(body) {
         ErrorJsonBody::NotJson => excerpt_chars(&crate::log_safe::scrub_marked_excerpt(body)),
         ErrorJsonBody::Unreadable(marker) => marker,
         ErrorJsonBody::Parsed(mut value) => {
-            crate::log_safe::redact_in_place(&mut value, redact_prompts);
+            crate::log_safe::redact_in_place(&mut value, false);
             scrub_upstream_value(&mut value);
             excerpt_chars(&value.to_string())
         }
@@ -562,6 +653,8 @@ impl Error {
         upstream_type: Option<String>,
         upstream_code: Option<String>,
     ) -> Self {
+        let mut extras = UpstreamExtras(None);
+        extras.edit(|inner| inner.parsed = parsed_body);
         Self::Upstream {
             provider,
             status,
@@ -569,7 +662,91 @@ impl Error {
             retry_after,
             upstream_type: upstream_type.map(Into::into),
             upstream_code: upstream_code.map(Into::into),
-            extras: UpstreamExtras::new(None, parsed_body, None, None),
+            extras,
+        }
+    }
+
+    /// Construct the status-0 `Upstream` error the router records when its
+    /// own per-attempt deadline (`request_timeout_ms` or
+    /// `stream_first_byte_timeout_ms`) expired before the provider answered.
+    /// Not for a provider's own timeouts, which stay ordinary status-0
+    /// errors. It renders and maps to a client exactly as [`Error::upstream`]
+    /// with status 0 does; the classifier alone reads it as
+    /// [`crate::failure_class::FailureClass::Timeout`].
+    pub fn attempt_deadline(provider: impl Into<String>, body: impl Into<String>) -> Self {
+        Self::unanswered(provider, body, NoAnswer::AttemptDeadline)
+    }
+
+    /// Construct the status-0 `Upstream` error for a request that could not
+    /// be sent. `body` is the lane's own log text, read back through
+    /// [`Error::unreachable_detail`]. Renders, classifies and maps to a
+    /// client exactly as [`Error::upstream`] with status 0 does.
+    pub fn unreachable(provider: impl Into<String>, body: impl Into<String>) -> Self {
+        Self::unanswered(provider, body, NoAnswer::Unreachable)
+    }
+
+    /// Construct the status-0 `Upstream` error for a stream that closed before
+    /// its end. Renders, classifies and maps to a client exactly as
+    /// [`Error::upstream`] with status 0 does.
+    pub fn upstream_cut(provider: impl Into<String>, body: impl Into<String>) -> Self {
+        Self::unanswered(provider, body, NoAnswer::Cut)
+    }
+
+    /// Construct the status-0 `Upstream` error for a stream that closed before
+    /// its end and whose last frame was refused for `defect`. Classifies as
+    /// [`Error::upstream_cut`] does; the logs name `defect`.
+    pub fn upstream_cut_after_refusal(
+        provider: impl Into<String>,
+        body: impl Into<String>,
+        defect: ReplyDefect,
+    ) -> Self {
+        Self::unanswered(provider, body, NoAnswer::CutAfterRefusal(Box::new(defect)))
+    }
+
+    /// Construct the status-0 `Upstream` error for a reply routectl read and
+    /// refused for `defect`. Renders and maps to a client exactly as
+    /// [`Error::upstream`] with status 0 does, so `body` must quote no value
+    /// of the reply; it is an [`Error::is_refused_reply`].
+    pub fn upstream_rejected(
+        provider: impl Into<String>,
+        body: impl Into<String>,
+        defect: ReplyDefect,
+    ) -> Self {
+        Self::unanswered(provider, body, NoAnswer::Rejected(Box::new(defect)))
+    }
+
+    fn unanswered(
+        provider: impl Into<String>,
+        body: impl Into<String>,
+        no_answer: NoAnswer,
+    ) -> Self {
+        let mut err = Self::upstream(provider, 0, body);
+        if let Self::Upstream { extras, .. } = &mut err {
+            extras.edit(|inner| inner.no_answer = Some(no_answer));
+        }
+        err
+    }
+
+    /// The text given to [`Error::unreachable`]. `None` on every other
+    /// error, status 0 included, whose text an upstream may have written.
+    pub fn unreachable_detail(&self) -> Option<&str> {
+        match self {
+            Self::Upstream { body, extras, .. }
+                if extras.no_answer() == Some(&NoAnswer::Unreachable) =>
+            {
+                Some(body)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether this error was built by [`Error::attempt_deadline`]. `false`
+    /// on any other variant and on every other `Upstream` error, whatever
+    /// its status or text.
+    pub(crate) fn is_attempt_deadline(&self) -> bool {
+        match self {
+            Self::Upstream { extras, .. } => extras.no_answer() == Some(&NoAnswer::AttemptDeadline),
+            _ => false,
         }
     }
 
@@ -583,8 +760,7 @@ impl Error {
     #[must_use]
     pub fn with_upstream_request_id(mut self, id: Option<String>) -> Self {
         if let Self::Upstream { extras, .. } = &mut self {
-            let (_, parsed, reason, scope_row) = extras.take_parts();
-            *extras = UpstreamExtras::new(id.map(Into::into), parsed, reason, scope_row);
+            extras.edit(|inner| inner.request_id = id.map(Into::into));
         }
         self
     }
@@ -595,8 +771,7 @@ impl Error {
     #[must_use]
     pub fn with_upstream_reason(mut self, reason: Option<UpstreamReason>) -> Self {
         if let Self::Upstream { extras, .. } = &mut self {
-            let (request_id, parsed, _, scope_row) = extras.take_parts();
-            *extras = UpstreamExtras::new(request_id, parsed, reason, scope_row);
+            extras.edit(|inner| inner.reason = reason);
         }
         self
     }
@@ -608,10 +783,51 @@ impl Error {
     #[must_use]
     pub fn with_scope_row(mut self, scope_row: Option<ScopeRow>) -> Self {
         if let Self::Upstream { extras, .. } = &mut self {
-            let (request_id, parsed, reason, _) = extras.take_parts();
-            *extras = UpstreamExtras::new(request_id, parsed, reason, scope_row);
+            extras.edit(|inner| inner.scope_row = scope_row);
         }
         self
+    }
+
+    /// Attach the upstream's own rejection text for the client message,
+    /// recognized by a lane in a body with no `error` object, returning the
+    /// updated error. A no-op on any other variant.
+    #[must_use]
+    pub fn with_client_detail(mut self, detail: Option<String>) -> Self {
+        if let Self::Upstream { extras, .. } = &mut self {
+            extras.edit(|inner| inner.client_detail = detail.map(Into::into));
+        }
+        self
+    }
+
+    /// Say that the first `bytes` bytes of an `Upstream` error's body hold no
+    /// words of the provider: text routectl wrote, or a label it checked. A
+    /// log line shows them whatever `ROUTECTL_LOG_REDACT_PROMPTS` says. A
+    /// no-op on any other variant.
+    #[must_use]
+    pub fn with_own_words(mut self, bytes: usize) -> Self {
+        if let Self::Upstream { extras, .. } = &mut self {
+            extras.edit(|inner| inner.own_bytes = bytes);
+        }
+        self
+    }
+
+    /// Construct an `Upstream` error whose whole `body` is text routectl
+    /// wrote ([`Error::with_own_words`]).
+    pub fn upstream_own(provider: impl Into<String>, status: u16, body: impl Into<String>) -> Self {
+        let body = body.into();
+        let bytes = body.len();
+        Self::upstream(provider, status, body).with_own_words(bytes)
+    }
+
+    /// The text attached by [`Error::with_client_detail`], raw and untrusted:
+    /// scrub, filter and bound it before it reaches a client. For the client
+    /// message only, never evidence for classifying or learning from the
+    /// failure, and absent from Display and Debug.
+    pub fn client_detail(&self) -> Option<&str> {
+        match self {
+            Self::Upstream { extras, .. } => extras.client_detail(),
+            _ => None,
+        }
     }
 
     /// The recognized upstream pattern attached by [`Error::with_scope_row`].
@@ -661,6 +877,20 @@ impl Error {
         }
     }
 
+    /// Whether a stored login is the cause of this error, so that
+    /// `routectl doctor` is where to look.
+    pub const fn is_stored_login_failure(&self) -> bool {
+        matches!(
+            self,
+            Self::StoredLogin(_)
+                | Self::Credential { .. }
+                | Self::LocallyUnavailable {
+                    stored_login: true,
+                    ..
+                }
+        )
+    }
+
     /// Why routectl refused the request locally: the reason an
     /// [`Error::Validation`], [`Error::LocalRefusal`] or
     /// [`Error::NormalizeRequest`] carries, and
@@ -701,9 +931,86 @@ impl Error {
         }
     }
 
-    /// Construct a `NormalizeResponse` error for the named provider.
-    pub fn normalize_response(provider: impl Into<String>, msg: impl Into<String>) -> Self {
-        Self::NormalizeResponse(provider.into(), msg.into())
+    /// Construct a `NormalizeResponse` error for the named provider. Give a
+    /// [`ReplyDefect`] for a reply that was read and refused, and
+    /// [`ReplyFault::cut`] for one whose bytes stopped before its end. Any
+    /// other text is a refusal too, of a cause only the text tells.
+    pub fn normalize_response(provider: impl Into<String>, fault: impl Into<ReplyFault>) -> Self {
+        Self::NormalizeResponse(provider.into(), fault.into())
+    }
+
+    /// Construct a `Streaming` error of no more precise cause. `text` reaches
+    /// the logs, so it must quote no value of the reply.
+    pub fn streaming(text: impl Into<ReplyFault>) -> Self {
+        Self::Streaming(text.into())
+    }
+
+    /// Construct a `Streaming` error for a stream whose bytes stopped before
+    /// its end.
+    pub fn stream_cut(text: impl Into<String>) -> Self {
+        Self::Streaming(ReplyFault::cut(text))
+    }
+
+    /// Construct a `Streaming` error for a chunk routectl refused for
+    /// `defect`. A client may read `text`; the logs show `defect` alone.
+    pub fn stream_rejected(text: impl Into<String>, defect: ReplyDefect) -> Self {
+        Self::Streaming(ReplyFault::rejected(text, defect))
+    }
+
+    /// What was wrong with the reply this error refused. `None` on an error
+    /// of any other cause, and on a refusal nothing more is known of.
+    pub fn reply_defect(&self) -> Option<&ReplyDefect> {
+        match self {
+            Self::Streaming(fault) | Self::NormalizeResponse(_, fault) => fault.defect(),
+            Self::Upstream { extras, .. } => match extras.no_answer() {
+                Some(NoAnswer::Rejected(defect) | NoAnswer::CutAfterRefusal(defect)) => {
+                    Some(defect)
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Whether the provider's reply arrived and routectl could not accept it.
+    /// `false` for a reply that was cut, a limit of routectl's own, and an
+    /// error the provider reported.
+    pub fn is_refused_reply(&self) -> bool {
+        match self {
+            Self::NormalizeResponse(_, fault) => !fault.is_cut(),
+            Self::Streaming(fault) => fault.defect().is_some(),
+            Self::Upstream { extras, .. } => {
+                matches!(extras.no_answer(), Some(NoAnswer::Rejected(_)))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the provider sent something routectl could not accept, whatever
+    /// became of the reply. Says what happened, for an account of it;
+    /// [`Error::is_refused_reply`] decides how a request goes on. They differ
+    /// on [`Error::upstream_cut_after_refusal`]: its last frame was refused,
+    /// and the stream is still handled as one that was cut.
+    pub fn is_unreadable_reply(&self) -> bool {
+        self.is_refused_reply() || self.reply_defect().is_some()
+    }
+
+    /// How a stream that ended in this error failed.
+    pub fn stream_failure_kind(&self) -> StreamFailureKind {
+        if self.reply_defect().is_some() {
+            return StreamFailureKind::RejectedChunk;
+        }
+        match self {
+            Self::Streaming(fault) | Self::NormalizeResponse(_, fault) if fault.is_cut() => {
+                StreamFailureKind::ConnectionCut
+            }
+            Self::Upstream { extras, .. } => match extras.no_answer() {
+                None => StreamFailureKind::ProviderError,
+                Some(NoAnswer::Cut) => StreamFailureKind::ConnectionCut,
+                Some(_) => StreamFailureKind::Other,
+            },
+            _ => StreamFailureKind::Other,
+        }
     }
 }
 

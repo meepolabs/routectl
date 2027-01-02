@@ -39,6 +39,11 @@ pub const REASONING_REPLAY: &str = "reasoning_replay";
 /// Feature key for a `tool_choice` that forces the model to call a tool.
 pub const FORCED_TOOL_CHOICE: &str = "forced_tool_choice";
 
+/// Capability key for a model the signed-in account may use. Not a request
+/// feature: the router adds it itself, and a client tool type never becomes
+/// it. A fact under it is kept in memory only, never in the usage ledger.
+pub const MODEL_ACCESS: &str = "model_access";
+
 /// All well-known capability keys. Not exhaustive: both `derive_feature_keys`
 /// and the catalog's capability map accept arbitrary tool-type strings
 /// beyond this list, which documents the ones routectl itself knows
@@ -95,7 +100,15 @@ pub const THINKING_BLOCKS: &str = "thinking_blocks";
 /// Positive-only. Versioned, internal contract -- see [`SCHEMA_PARSE`].
 pub const BETA_ACCEPTED: &str = "beta_accepted";
 
-/// Every recognized evidence-class token. A warm-rebuild replayer checks
+/// Class of a `broken` row recording that a re-probe of a resident negative
+/// was refused again, so replay backs its deadline off as the live settlement
+/// did. Versioned, internal contract -- see [`SCHEMA_PARSE`].
+///
+/// Not in [`EVIDENCE_CLASSES`]: that list admits `verified` and `suspect` rows,
+/// and this class may never make either.
+pub const RECHECK_REFUSED: &str = "recheck_refused";
+
+/// Every evidence-class token a positive-detection row may carry. A warm-rebuild replayer checks
 /// membership through [`is_known_evidence_class`] to fail closed on a row
 /// carrying a class it does not recognize, rather than replaying it blind.
 pub const EVIDENCE_CLASSES: &[&str] = &[
@@ -395,6 +408,42 @@ fn is_field_namespace_key(raw: &str) -> bool {
         .is_some_and(|(namespace, _)| namespace == FIELD_NAMESPACE)
 }
 
+/// Whether a request asks for constrained decoding, the
+/// [`STRUCTURED_OUTPUT`] feature: a canonical `response_format` requesting
+/// json (`json_schema` / `json_object`), an `output_config.format` set to a
+/// non-null value in `provider_extras`, or any strict tool
+/// (`ToolDef::Custom` with `strict == Some(true)`, or `ToolDef::Other`
+/// carrying `"strict": true`, a Chat freeform tool aside: it has no such
+/// member). A `{"type":"text"}` directive, a non-object,
+/// or an absent value is not a structured-output request.
+#[must_use]
+pub fn requests_structured_output(
+    tools: &[crate::ToolDef],
+    provider_extras: Option<&serde_json::Value>,
+    response_format: Option<&serde_json::Value>,
+) -> bool {
+    let json_response_format = response_format
+        .and_then(serde_json::Value::as_object)
+        .and_then(|o| o.get("type"))
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|t| matches!(t, "json_schema" | "json_object"));
+    if json_response_format {
+        return true;
+    }
+    let has_format = provider_extras
+        .and_then(|v| v.get("output_config"))
+        .and_then(|oc| oc.get("format"))
+        .is_some_and(|fmt| !fmt.is_null());
+    has_format
+        || tools.iter().any(|tool| match tool {
+            crate::ToolDef::Custom(c) => c.strict == Some(true),
+            crate::ToolDef::Other(v) => {
+                !crate::tool_def::is_chat_freeform_tool(v)
+                    && v.get("strict").and_then(serde_json::Value::as_bool) == Some(true)
+            }
+        })
+}
+
 fn normalize_bedrock_key(raw: &str) -> String {
     let mut segments = raw.split('.').filter(|segment| !segment.is_empty());
     let Some(first) = segments.next() else {
@@ -451,6 +500,7 @@ mod tests {
         assert_eq!(CACHE_HIT, "cache_hit");
         assert_eq!(THINKING_BLOCKS, "thinking_blocks");
         assert_eq!(BETA_ACCEPTED, "beta_accepted");
+        assert_eq!(RECHECK_REFUSED, "recheck_refused");
     }
 
     #[test]
@@ -460,6 +510,7 @@ mod tests {
         }
         assert_eq!(EVIDENCE_CLASSES.len(), 7);
         assert!(!is_known_evidence_class("bogus_class"));
+        assert!(!is_known_evidence_class(RECHECK_REFUSED));
         assert!(!is_known_evidence_class(""));
         assert!(!is_known_evidence_class("SCHEMA_PARSE"));
     }

@@ -45,7 +45,9 @@ pub(super) const NAMED_PARTS: &[(&str, &str)] = &[
         "dash_73_tab_doctor.js",
         include_str!("dash_73_tab_doctor.js"),
     ),
+    ("dash_74_problems.js", include_str!("dash_74_problems.js")),
     ("dash_80_views.js", include_str!("dash_80_views.js")),
+    ("dash_85_report.js", include_str!("dash_85_report.js")),
     ("dash_90_chrome.js", include_str!("dash_90_chrome.js")),
 ];
 
@@ -474,15 +476,13 @@ fn reordering_list_items_carry_an_identity_id() {
         function_body("doctorFindingKind")
             .contains("kind.id = 'doctor-findings-' + idKey(section);")
     );
-    assert!(passes.contains("doctorPassKind(group, cacheCounts)"));
+    assert!(passes.contains("doctorPassKind(group)"));
     assert!(kind.contains("buildExpander('doctor-passes-' + idKey(group.section),"));
     assert!(kind.contains(
         "var base = 'doctor-pass-' + idKey(group.section) + '-' + idKey(sentence.detail);"
     ));
     assert!(kind.contains("var id = uniqueItemId(base, seen);"));
-    assert!(kind.contains("doctorCacheMarkersEntry(sentence, cacheCounts, id)"));
     assert!(kind.contains("doctorPassEntry(sentence, id)"));
-    assert!(function_body("doctorCacheMarkersEntry").contains("entry.id = id;"));
     assert!(traffic.contains("rowKey: function (g) { return g.label; }"));
     assert!(
         function_body("modelsCauseLine").contains("line.id = 'models-cause-' + idKey(group.key);")

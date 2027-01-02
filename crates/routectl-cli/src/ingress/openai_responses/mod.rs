@@ -41,6 +41,7 @@ use super::{
 mod breakpoints;
 mod claude_reasoning;
 mod item_members;
+mod item_order;
 mod parse;
 #[cfg(test)]
 #[path = "parse_carrier_tests.rs"]
@@ -57,6 +58,13 @@ mod stream_carriage;
 pub(crate) mod tools;
 
 use parse::translate_request;
+
+/// Note what the parse left out of `req` on its observation slot, so the
+/// usage row counts it. Call this right after the slot is installed.
+pub(crate) fn note_parse_drops_on_observation(req: &ChatRequest) {
+    tools::note_collisions_on_observation(req);
+    claude_reasoning::note_thinking_after_search(req);
+}
 
 /// OpenAI Responses ingress adapter.
 #[derive(Debug, Default)]
@@ -91,9 +99,9 @@ pub struct ResponsesStreamState {
     /// Have we emitted the opening `response.created` event yet? Set on
     /// the first chunk.
     started: bool,
-    /// True once the terminal `response.completed` / `response.failed`
-    /// event was emitted. Idempotency guard for `render_eos` /
-    /// `render_error_eos`.
+    /// True once the terminal `response.completed` /
+    /// `response.incomplete` / `response.failed` event was emitted.
+    /// Idempotency guard for `render_eos` / `render_error_eos`.
     finished: bool,
     /// Monotonic `sequence_number` counter stamped on every emitted
     /// event (the Responses protocol requires it to increase by one per
@@ -113,7 +121,7 @@ pub struct ResponsesStreamState {
     /// Response id echoed on every event (`resp_...`); cached from the
     /// first chunk or synthesized when the upstream omitted one.
     response_id: Option<String>,
-    /// Model label echoed on `response.created` / `response.completed`.
+    /// Model label echoed on `response.created` and the terminal event.
     response_model: Option<String>,
     /// `created_at` echoed on the response object: the upstream Responses
     /// `created_at` carried on a chunk's `upstream_meta`, else 0 (canonical
@@ -121,14 +129,14 @@ pub struct ResponsesStreamState {
     /// handling of a zero `ChatResponse.created`.
     created_at: i64,
     /// Buffered `finish_reason` from a terminal chunk, flushed into the
-    /// `response.completed` status at EOS (mirrors the anthropic
+    /// terminal event's name and status at EOS (mirrors the anthropic
     /// ingress `pending_finish_reason`).
     pending_finish_reason: Option<String>,
     /// Accumulated usage from the terminal/usage chunk, rendered into
-    /// the `response.completed` body.
+    /// the terminal event's body.
     pending_usage: Option<routectl_core::UsageDelta>,
-    /// Accumulated assistant text per upstream message item, in
-    /// first-seen order, replayed into the `response.completed` body as one
+    /// Accumulated assistant content per upstream message item, in
+    /// first-seen order, replayed into the terminal event's body as one
     /// message item each. A stream whose chunks identify no item
     /// accumulates into one entry, which renders exactly like the
     /// non-stream render's single message item.
@@ -136,15 +144,13 @@ pub struct ResponsesStreamState {
     /// The upstream message item the latest text chunk belonged to. A
     /// text chunk that identifies no item continues this one.
     message_source: MessageSource,
-    /// The `content` position of the upstream `output_text` part the
-    /// latest text chunk belonged to, when the parser named it.
+    /// The `content` position of the upstream part the latest text or
+    /// refusal chunk belonged to, when the parser named it.
     message_part: Option<u32>,
-    /// Text streamed into the CURRENT open message item, reset each time
-    /// a new message item opens. Drives the per-item `output_text.done`
-    /// body so a superseded item closes with only its own text.
-    current_text: String,
-    /// The upstream `output_text` parts [`Self::current_text`] came from.
-    current_parts: Vec<u32>,
+    /// The content parts streamed into the CURRENT open message item, the
+    /// last one still open; reset each time a new message item opens, so a
+    /// superseded item closes with only its own content.
+    current_parts: Vec<StreamedPart>,
     /// Accumulated reasoning details (summary / text / encrypted),
     /// replayed into the completed body's `reasoning` items.
     reasoning_accumulator: Vec<routectl_core::ReasoningDetail>,
@@ -163,7 +169,7 @@ pub struct ResponsesStreamState {
     /// onto each returned `function_call` item.
     tool_namespaces: BTreeMap<String, String>,
     /// Unmodeled top-level members of the upstream's terminal response,
-    /// emitted on the `response.completed` body.
+    /// emitted on the terminal event's body.
     response_members: Map<String, Value>,
     /// Upstream events and event members carried from a Responses upstream,
     /// held until the item or event they belong to is emitted.
@@ -176,11 +182,9 @@ pub struct ResponsesStreamState {
 /// feeding it, carrying the dense `output_index` it was allocated.
 #[derive(Debug, Clone)]
 enum OpenOutputItem {
-    /// An assistant `message` item streaming `output_text` deltas. The
-    /// message-level `output_index` and the `content_index` of its
-    /// single text part are tracked so deltas and the closing
-    /// `output_text.done` / `content_part.done` carry the right indices.
-    /// `source` is the upstream message item it renders.
+    /// An assistant `message` item streaming `output_text` and `refusal`
+    /// parts, which `ResponsesStreamState::current_parts` holds. `source`
+    /// is the upstream message item it renders.
     Text {
         output_index: u64,
         source: MessageSource,
@@ -226,28 +230,39 @@ struct MessageSource {
     /// The parser's key for the item, under which its parts' carried
     /// members are found.
     key: Option<routectl_core::MessageItemKey>,
+    /// How many converted searches came before the text, for a reply whose
+    /// upstream names no message items.
+    after_searches: usize,
 }
 
-impl MessageSource {
-    /// The one upstream `output_text` part a text that came from `parts`
-    /// of this item is, when it is exactly one. Only then do that part's
-    /// carried members describe the text; a text joined from several
-    /// parts takes none.
-    fn sole_part(&self, parts: &[u32]) -> Option<(routectl_core::MessageItemKey, u32)> {
-        match (&self.key, parts) {
-            (Some(key), [index]) => Some((key.clone(), *index)),
-            _ => None,
-        }
-    }
+/// What a message item's content part holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PartKind {
+    Text,
+    Refusal,
 }
 
-/// The text streamed for one upstream message item and the `output_text`
-/// parts it came from.
+/// One content part streamed for a message item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StreamedPart {
+    kind: PartKind,
+    text: String,
+    /// The length of `text` in characters, kept as it grows.
+    chars: usize,
+    /// The position of the upstream part it is, when the parser named it.
+    upstream: Option<u32>,
+    /// The citations of its text, for a reply whose citations were converted.
+    annotations: Vec<Value>,
+}
+
+/// The content streamed for one upstream message item.
 #[derive(Debug, Clone)]
 struct MessageText {
     source: MessageSource,
-    text: String,
-    parts: Vec<u32>,
+    parts: Vec<StreamedPart>,
+    /// Each upstream position text or refusals came from, and whether it came
+    /// back after another part: none of its pieces is then the whole part.
+    positions: BTreeMap<u32, bool>,
 }
 
 /// Buffered function-call item under construction across argument

@@ -17,10 +17,10 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use parking_lot::Mutex;
+use parking_lot::{Mutex, MutexGuard};
 use routectl_core::sanitize_for_log;
 
-use crate::field_verdict::FieldVerdictKey;
+use crate::field_verdict::{FieldVerdictKey, Lifecycle};
 
 const SHAPE_PREFIX: &str = "shape:";
 const CEILING_PREFIX: &str = "ceiling:";
@@ -184,17 +184,54 @@ struct StoredValue {
 #[derive(Debug, Default)]
 pub struct FieldValueStore {
     values: Mutex<HashMap<FieldVerdictKey, StoredValue>>,
+    /// How many times a read at an incarnation took the lock.
+    #[cfg(test)]
+    value_reads: std::sync::atomic::AtomicUsize,
 }
 
 impl FieldValueStore {
     /// The value recorded for `key` at exactly `incarnation`, or `None`.
     #[must_use]
     pub fn value_at(&self, key: &FieldVerdictKey, incarnation: u64) -> Option<VerdictValue> {
-        self.values
-            .lock()
+        Self::value_in(&self.read_values(), key, incarnation)
+    }
+
+    /// [`Self::value_at`] for each lifecycle, in order, under one acquisition
+    /// of the lock.
+    #[must_use]
+    pub fn values_at(&self, lifecycles: &[Option<Lifecycle>]) -> Vec<Option<VerdictValue>> {
+        let values = self.read_values();
+        lifecycles
+            .iter()
+            .map(|lifecycle| {
+                let (key, incarnation) = lifecycle.as_ref()?;
+                Self::value_in(&values, key, *incarnation)
+            })
+            .collect()
+    }
+
+    fn value_in(
+        values: &HashMap<FieldVerdictKey, StoredValue>,
+        key: &FieldVerdictKey,
+        incarnation: u64,
+    ) -> Option<VerdictValue> {
+        values
             .get(key)
             .filter(|stored| stored.incarnation == incarnation)
             .map(|stored| stored.value)
+    }
+
+    /// The values for a read at an incarnation, counted while testing.
+    fn read_values(&self) -> MutexGuard<'_, HashMap<FieldVerdictKey, StoredValue>> {
+        #[cfg(test)]
+        self.value_reads.fetch_add(1, Ordering::SeqCst);
+        self.values.lock()
+    }
+
+    /// How many reads at an incarnation have taken the lock.
+    #[cfg(test)]
+    pub(crate) fn value_reads(&self) -> usize {
+        self.value_reads.load(Ordering::SeqCst)
     }
 
     /// The most recently recorded value for `key`, whatever incarnation it was

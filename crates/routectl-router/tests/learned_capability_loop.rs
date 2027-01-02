@@ -45,13 +45,9 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
 /// A route-away capability the request carries as a built-in tool `type`
-/// and the upstream names in `/error/param`. `web_search` is a policy
+/// and the upstream names in `/error/param`. `computer_use` is a policy
 /// essential (`action_for` -> RouteAway), so a learned negative
 /// de-prioritizes the target rather than stripping.
-const WEB_SEARCH: &str = "web_search";
-
-/// A second distinct route-away capability, so one target can carry two
-/// independent learned negatives.
 const COMPUTER_USE: &str = "computer_use";
 
 /// The canonical constrained-decoding capability key. A structured-output
@@ -300,6 +296,39 @@ fn req_with_structured_output(alias: &str) -> ChatRequest {
     }
 }
 
+/// The turns of [`conversation`]: a completed tool call between two user
+/// texts, so a lost, reordered or altered turn shows on the wire.
+fn conversation_turns() -> Value {
+    json!([
+        {"role": "user", "content": [{"type": "text", "text": "look it up"}]},
+        {"role": "assistant", "content": [
+            {"type": "text", "text": "looking"},
+            {"type": "tool_use", "id": "toolu_A", "name": "lookup", "input": {"q": "first"}},
+        ]},
+        {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "toolu_A", "content": "found"},
+            {"type": "text", "text": "and again"},
+        ]},
+    ])
+}
+
+/// A request against `alias` with a system prompt, a tool and
+/// [`conversation_turns`].
+fn conversation(alias: &str) -> ChatRequest {
+    serde_json::from_value(json!({
+        "model": alias,
+        "max_tokens": 16,
+        "system": [{"type": "text", "text": "be brief"}],
+        "tools": [{
+            "name": "lookup",
+            "description": "finds a record",
+            "input_schema": {"type": "object", "properties": {"q": {"type": "string"}}},
+        }],
+        "messages": conversation_turns(),
+    }))
+    .expect("a canonical request")
+}
+
 /// An openai-compat 400 whose `/error/param` is `param`; the classifier
 /// lifts the `unsupported_parameter` code to `FeatureUnsupported` and the
 /// resolver reads `param` as the real capability.
@@ -336,7 +365,7 @@ fn ok_body() -> Value {
 }
 
 async fn complete(router: &Router, alias: &str) -> routectl_router::Dispatched {
-    complete_with(router, alias, &[WEB_SEARCH]).await
+    complete_with(router, alias, &[COMPUTER_USE]).await
 }
 
 /// Dispatch a request against `alias` carrying `features` as derived tool

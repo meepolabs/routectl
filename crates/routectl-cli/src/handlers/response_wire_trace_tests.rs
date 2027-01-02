@@ -30,12 +30,13 @@ use super::tests::{
 use crate::log_sink::{self, Clock};
 use crate::server::AppState;
 use crate::server::request_id;
+use crate::test_child::in_child;
 
 const REQUEST_ID: &str = "019eab77-0000-4000-8000-0000000000aa";
 pub(super) const UPSTREAM_MSG: &str = "upstream success body";
 pub(super) const EGRESS_MSG: &str = "egress response body";
 pub(super) const OUTGOING_MSG: &str = "outgoing request body";
-const INGRESS_MSG: &str = "ingress request body";
+pub(super) const INGRESS_MSG: &str = "ingress request body";
 const LOG_SAFE_TARGET: &str = "routectl_core::log_safe: ";
 
 #[derive(Clone, Default)]
@@ -77,10 +78,7 @@ where
         false,
         Clock::Off,
     );
-    // A second live dispatch keeps callsite registration off the
-    // single-dispatch shortcut, which can cache a sibling thread's "never".
-    let _keepalive = tracing::Dispatch::new(tracing_subscriber::registry());
-    let out = tracing::subscriber::with_default(subscriber, || {
+    let out = routectl_testkit::with_subscriber(subscriber, || {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -519,4 +517,135 @@ fn an_unfinished_stream_traces_neither_document() {
         assert_eq!(count(&lines, UPSTREAM_MSG), 0, "{name}: {log}");
         assert_eq!(count(&lines, EGRESS_MSG), 0, "{name}: {log}");
     }
+}
+
+const IMAGE_ADDRESS: &str = "https://example.com/cat.png";
+const FILE_ADDRESS: &str = "https://example.com/report.pdf";
+const AUDIO_ADDRESS: &str = "https://example.com/note.wav";
+const PAYLOAD: &str = "QUJD";
+
+fn data_uri(media_type: &str) -> String {
+    format!("data:{media_type};base64,{}", PAYLOAD.repeat(100))
+}
+
+/// The log of one Responses request that gives an image, a file and an audio
+/// clip each as a data URI and as an address, sent to an `egress` upstream, and its ingress
+/// and outgoing bodies as the two lines show them.
+fn traced_media_request(egress: Dialect) -> (String, serde_json::Value, serde_json::Value) {
+    let body = serde_json::json!({"model": "a", "input": [
+        {"type": "message", "role": "user", "content": [
+            {"type": "input_image", "image_url": data_uri("image/png")},
+            {"type": "input_image", "image_url": IMAGE_ADDRESS},
+            {"type": "input_file", "file_url": data_uri("application/pdf")},
+            {"type": "input_file", "file_url": FILE_ADDRESS},
+            {"type": "input_audio", "audio_url": data_uri("audio/wav")},
+            {"type": "input_audio", "audio_url": AUDIO_ADDRESS}]}]});
+    let (status, log) = traced(|| async move {
+        let server = upstream(egress, false, None).await;
+        let swap: RouterSwap = Arc::new(arc_swap::ArcSwap::from_pointee(
+            router(egress, &server.uri(), CHECK_EVERY).await,
+        ));
+        let request = Request::post(route(Dialect::Responses))
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .expect("request builds");
+        app(&swap)
+            .oneshot(request)
+            .await
+            .expect("infallible router")
+            .status()
+    });
+    assert!(status.is_success(), "{status}: {log}");
+    let shown = |message: &str| {
+        let bodies: Vec<serde_json::Value> = log
+            .lines()
+            .filter(|line| line.contains(&format!("{LOG_SAFE_TARGET}{message}")))
+            .filter_map(|line| line.split_once(" body="))
+            .map(|(_, body)| serde_json::from_str(body).expect("body is json"))
+            .collect();
+        let [body]: [serde_json::Value; 1] = bodies.try_into().expect("one line");
+        body
+    };
+    let (ingress, outgoing) = (shown(INGRESS_MSG), shown(OUTGOING_MSG));
+    (log, ingress, outgoing)
+}
+
+/// Both request lines show each data URI as `image`, `file` and `audio` and each
+/// address as sent, on an upstream that names an image by a string and on one
+/// that names it by an object. The second takes no file and no
+/// audio clip by its address.
+fn assert_media_shown_as(image: &str, file: &str, audio: &str) {
+    let flat = [
+        "/input/0/content/0/image_url",
+        "/input/0/content/1/image_url",
+        "/input/0/content/2/file_url",
+        "/input/0/content/3/file_url",
+        "/input/0/content/4/audio_url",
+        "/input/0/content/5/audio_url",
+    ];
+    let nested = [
+        "/messages/0/content/0/image_url/url",
+        "/messages/0/content/1/image_url/url",
+        "/messages/0/content/2/file/file_url",
+        "/messages/0/content/3/file/file_url",
+        "/messages/0/content/4/audio_url",
+        "/messages/0/content/5/audio_url",
+    ];
+    let expected = [
+        image,
+        IMAGE_ADDRESS,
+        file,
+        FILE_ADDRESS,
+        audio,
+        AUDIO_ADDRESS,
+    ]
+    .map(Some);
+    let images_only = [Some(image), Some(IMAGE_ADDRESS), None, None, None, None];
+    for (egress, outgoing_members, expected_outgoing) in [
+        (Dialect::Responses, flat, expected),
+        (Dialect::Chat, nested, images_only),
+    ] {
+        let (log, ingress, outgoing) = traced_media_request(egress);
+
+        let on_ingress = flat.map(|at| ingress.pointer(at).and_then(|v| v.as_str()));
+        let on_outgoing = outgoing_members.map(|at| outgoing.pointer(at).and_then(|v| v.as_str()));
+        assert_eq!(
+            (on_ingress, on_outgoing),
+            (expected, expected_outgoing),
+            "{egress:?}: {outgoing}"
+        );
+        assert_eq!(log.contains(PAYLOAD), image.contains(PAYLOAD), "{egress:?}");
+    }
+}
+
+#[test]
+fn media_data_is_a_length_on_both_request_lines_with_prompt_redaction_on() {
+    in_child(
+        module_path!(),
+        "media_data_is_a_length_on_both_request_lines_with_prompt_redaction_on",
+        &[("ROUTECTL_LOG_REDACT_PROMPTS", "1".to_owned())],
+        |_| {
+            assert_media_shown_as(
+                "<redacted len=422>",
+                "<redacted len=428>",
+                "<redacted len=422>",
+            )
+        },
+    );
+}
+
+#[test]
+fn media_data_is_shown_on_both_request_lines_with_prompt_redaction_off() {
+    in_child(
+        module_path!(),
+        "media_data_is_shown_on_both_request_lines_with_prompt_redaction_off",
+        &[],
+        |_| {
+            assert_media_shown_as(
+                &data_uri("image/png"),
+                &data_uri("application/pdf"),
+                &data_uri("audio/wav"),
+            )
+        },
+    );
 }

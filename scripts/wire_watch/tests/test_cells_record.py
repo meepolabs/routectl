@@ -21,7 +21,7 @@ sys.path.insert(0, HERE)
 
 import report_cells as rc  # noqa: E402
 from report_cells import plant  # noqa: E402
-from test_classify_facts import overflow_health, refusal_row, refusals, rejection_row  # noqa: E402
+from test_classify_facts import learned_health, overflow_health, refusal_row, refusals, rejection_row  # noqa: E402
 
 import cells_record  # noqa: E402
 import classify  # noqa: E402
@@ -45,6 +45,8 @@ PLANS = (
     plant("request-leg-plant", model="ring", health=overflow_health()),
     plant("clean-control", model="refusal", health=refusals(refusal_row("tool-pairing"))),
     plant("clean-control", model="clean"),
+    plant("clean-control", model="cut", request_errors={"network-error": 1}),
+    plant("clean-control", model="learned", health=learned_health({"value": "shape:array"})),
     plant("clean-control", model="notrun", state=CellState.NOT_RUN, reason="credential", detail="missing",
           health=None),
 )
@@ -113,13 +115,14 @@ class RoundTripTests(unittest.TestCase):
         self.assertEqual(loaded, cells_record.Cells(run.header, recs))
         self.assertEqual(cells_record.text(loaded.header, loaded.records), text)
         self.assertEqual([r.id for r in loaded.records], [p.cell_id for p in PLANS])
-        self.assertEqual([(r.outcome, r.reason, r.driver_rc, r.markers) for r in loaded.records],
-                         [(c.outcome, c.reason, c.driver_rc, c.markers) for c in run.results])
+        self.assertEqual([(r.outcome, r.reason, r.driver_rc, r.markers, r.learned) for r in loaded.records],
+                         [(c.outcome, c.reason, c.driver_rc, c.markers, c.learned) for c in run.results])
         self.assertEqual([{(f.lane, f.leg, f.path_class, f.path) for f in r.findings} for r in loaded.records],
                          [{(f.lane, f.leg, f.path_class, f.path) for f in c.findings} for c in run.results])
         outcomes = {r.id: r.outcome for r in loaded.records}
         self.assertEqual(outcomes, {cell_id("loss"): Outcome.FINDING, cell_id("ring"): Outcome.FINDING,
                                     cell_id("refusal"): Outcome.FINDING, cell_id("clean"): Outcome.PASS,
+                                    cell_id("cut"): Outcome.FINDING, cell_id("learned"): Outcome.FINDING,
                                     cell_id("notrun"): Outcome.NOT_RUN})
 
     def test_header_line_is_the_schema_and_the_run_facts(self) -> None:
@@ -192,8 +195,8 @@ def _strict_rows(text: str) -> List[Tuple[str, str, type, str]]:
          "outcome is outside"),
         ("marker-vocabulary", edit_line(text, "refusal", _rename_marker), CellsRecordError, "marker is outside"),
         ("non-ascii", edit_line(text, "notrun", _set("reason", "cr\u00e9dential")), CellsRecordError, "not ASCII"),
-        ("unknown-schema", text.replace(cells_record.SCHEMA, "routectl-wire-watch-cells/2", 1), SchemaUnknown,
-         "routectl-wire-watch-cells/2"),
+        ("unknown-schema", text.replace(cells_record.SCHEMA, "routectl-wire-watch-cells/4", 1), SchemaUnknown,
+         "routectl-wire-watch-cells/4"),
         ("missing-header", "".join(lines[1:]), CellsRecordError, "header missing"),
     ]
 
@@ -321,37 +324,63 @@ def _transplant(outcome: str, reason: Optional[str], findings_from: Optional[str
     return edit
 
 
+LEARNED = {"capability": "web_search", "value": None, "verdict": "broken"}
+
+
 def _empty_causes(doc: dict) -> None:
-    doc["findings"], doc["markers"] = [], []
+    doc["findings"], doc["markers"], doc["learned"] = [], [], []
 
 
 # (name, cell edited, edit, message) for findings and markers off their outcome.
 CAUSE_REFUSALS = (
     ("finding-on-pass", "clean", _transplant("PASS", None, findings_from="loss"),
-     "PASS record carries findings or markers"),
+     "PASS record carries findings, markers or learned verdicts"),
     ("finding-on-failed", "clean", _transplant("FAILED", "driver", findings_from="loss"),
-     "FAILED record carries findings or markers"),
+     "FAILED record carries findings, markers or learned verdicts"),
     ("finding-on-not-run", "notrun", _transplant("NOT_RUN", "credential", findings_from="loss"),
-     "NOT_RUN record carries findings or markers"),
+     "NOT_RUN record carries findings, markers or learned verdicts"),
     ("finding-on-timeout", "clean", _transplant("TIMEOUT", None, findings_from="loss"),
-     "TIMEOUT record carries findings or markers"),
+     "TIMEOUT record carries findings, markers or learned verdicts"),
     ("marker-on-pass", "clean", _transplant("PASS", None, markers_from="refusal"),
-     "PASS record carries findings or markers"),
-    ("finding-with-both-emptied", "loss", _empty_causes, "FINDING record carries no finding and no marker"),
-    ("findings-only-finding-emptied", "ring", _empty_causes, "FINDING record carries no finding and no marker"),
-    ("marker-only-finding-emptied", "refusal", _empty_causes, "FINDING record carries no finding and no marker"),
+     "PASS record carries findings, markers or learned verdicts"),
+    ("finding-with-both-emptied", "loss", _empty_causes,
+     "FINDING record carries no finding, marker or learned verdict"),
+    ("learned-only-finding-emptied", "learned", _empty_causes,
+     "FINDING record carries no finding, marker or learned verdict"),
+    ("learned-on-pass", "clean", lambda doc: doc["learned"].append(dict(LEARNED)),
+     "PASS record carries findings, markers or learned verdicts"),
+    ("findings-only-finding-emptied", "ring", _empty_causes,
+     "FINDING record carries no finding, marker or learned verdict"),
+    ("marker-only-finding-emptied", "refusal", _empty_causes,
+     "FINDING record carries no finding, marker or learned verdict"),
 )
 
 
-class RetiredMarkerTests(unittest.TestCase):
-    def test_a_kept_record_with_a_retired_marker_still_loads(self) -> None:
-        text = edit_line(writer_text(), "loss", lambda doc: doc["markers"].append("check-loss"))
-        self.assertIn('"markers": ["check-loss"]', text)
+def _with_marker(text: str, marker: str) -> str:
+    """`text` with `marker` on its first FINDING record."""
+    docs = [json.loads(line) for line in text.splitlines()]
+    next(doc for doc in docs[1:] if doc["outcome"] == "FINDING")["markers"] = [marker]
+    return "".join(json.dumps(doc, sort_keys=True) + "\n" for doc in docs)
 
-        loaded = cells_record.load(text)
 
-        record = next(r for r in loaded.records if r.id == cell_id("loss"))
-        self.assertEqual(record.markers, ("check-loss",))
+class MarkerVocabularyTests(unittest.TestCase):
+    def test_each_schema_accepts_exactly_its_own_markers(self) -> None:
+        texts = {"1": _testdata("cells-schema1.jsonl"), "2": _testdata("cells-schema2.jsonl"), "3": writer_text()}
+        rows = [("local-refusal:tool-pairing", "123"), ("check-loss", "12"), ("learned-negative", "12"),
+                ("request-error:network-error", "3"), ("request-error:unclassified", "3"), ("request-error:cut", ""),
+                ("check-incomplete", "3"), ("check-budget", "3"), ("no-request-answered", "3"),
+                ("request-not-sent", "3")]
+        for marker, accepted in rows:
+            for schema, text in texts.items():
+                with self.subTest(marker, schema=schema):
+                    edited = _with_marker(text, marker)
+                    self.assertTrue(json.loads(edited.splitlines()[0])["schema"].endswith("/" + schema))
+
+                    if schema in accepted:
+                        self.assertIn((marker,), [r.markers for r in cells_record.load(edited).records])
+                    else:
+                        with self.assertRaisesRegex(CellsRecordError, "marker is outside"):
+                            cells_record.load(edited)
 
     def test_the_writer_never_emits_a_retired_marker(self) -> None:
         markers = {m for doc in by_id(writer_text()).values() for m in doc["markers"]}
@@ -364,12 +393,14 @@ class FindingCauseTests(unittest.TestCase):
     def test_the_writer_keeps_causes_on_findings_only(self) -> None:
         docs = by_id(writer_text())
 
-        causes = {doc["outcome"]: bool(doc["findings"] or doc["markers"]) for doc in docs.values()}
+        causes = {doc["outcome"]: bool(doc["findings"] or doc["markers"] or doc["learned"]) for doc in docs.values()}
         shapes = {model: (bool(docs[cell_id(model)]["findings"]), bool(docs[cell_id(model)]["markers"]))
-                  for model in ("loss", "ring", "refusal")}
+                  for model in ("loss", "ring", "refusal", "cut", "learned")}
 
         self.assertEqual(causes, {"FINDING": True, "PASS": False, "NOT_RUN": False})
-        self.assertEqual(shapes, {"loss": (True, False), "ring": (True, False), "refusal": (False, True)})
+        self.assertEqual(shapes, {"loss": (True, False), "ring": (True, False), "refusal": (False, True),
+                                  "cut": (False, True), "learned": (False, False)})
+        self.assertEqual(docs[cell_id("learned")]["learned"], [dict(LEARNED, value="shape:array")])
 
     def test_causes_refused_off_their_outcome(self) -> None:
         text = writer_text()
@@ -388,6 +419,151 @@ class FindingCauseTests(unittest.TestCase):
         record = next(r for r in cells_record.load(edited).records if r.id == cell_id("clean"))
 
         self.assertEqual((record.outcome, len(record.findings)), (Outcome.FINDING, 2))
+
+
+def _drop(key: str) -> Callable[[dict], None]:
+    def edit(doc: dict) -> None:
+        del doc[key]
+
+    return edit
+
+
+def _testdata(name: str) -> str:
+    with open(os.path.join(rc.TESTDATA, name), encoding="ascii") as handle:
+        return handle.read()
+
+
+def _facts(loaded: cells_record.Cells) -> Dict[str, Tuple[object, ...]]:
+    """Per model of an earlier record: outcome, driver exit, markers, and
+    what it could not say beside the request errors, the requests never sent
+    and that no request was answered, which none could."""
+    requests = cells_record.REQUEST_ERROR_MARKERS | {"no-request-answered", "request-not-sent"}
+    for r in loaded.records:
+        if not requests <= r.unrecorded:
+            raise AssertionError(f"{r.id} does not say that {sorted(requests - r.unrecorded)} are missing")
+    return {r.id.split(".")[-2]: (r.outcome.value, r.driver_rc, r.markers,
+                                  set(r.unrecorded - requests)) for r in loaded.records}
+
+
+def _edit_v1(text: str, model: str, edit: Callable[[dict], None]) -> str:
+    """The earlier writer's text with one record line edited."""
+    lines = text.splitlines(keepends=True)
+    at = next(i for i, line in enumerate(lines) if f".{model}." in line)
+    doc = json.loads(lines[at])
+    edit(doc)
+    return "".join(lines[:at] + [json.dumps(doc, sort_keys=True) + "\n"] + lines[at + 1:])
+
+
+class EarlierSchemaTests(unittest.TestCase):
+    """testdata/cells-schema1.jsonl is what the last rig that wrote
+    SCHEMA_V1 published for these cells, byte for byte. Two of its FINDING
+    cells differ only in that a wire check of finding-cut ended incomplete."""
+
+    text: str
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.text = _testdata("cells-schema1.jsonl")
+
+    def test_it_loads_with_what_it_could_not_say(self) -> None:
+        loaded = cells_record.load(self.text)
+
+        self.assertEqual(loaded.header.schema, cells_record.SCHEMA_V1)
+        self.assertEqual(_facts(loaded), {
+            "finding": ("FINDING", 0, (), {"check-budget", "check-incomplete"}),
+            "finding-cut": ("FINDING", 0, (), {"check-budget", "check-incomplete"}),
+            "finding-failed": ("FINDING", 1, (), {"check-budget", "check-incomplete"}),
+            "pass": ("PASS", 0, (), set()), "failed": ("FAILED", 1, (), set()),
+            "cut": ("INCOMPLETE", 0, (), set()), "notrun": ("NOT_RUN", None, (), set()),
+        })
+
+    def test_the_earlier_schema_is_as_strict(self) -> None:
+        rows = [
+            ("second schema's key", _set("check_incomplete", False), "unknown \\['check_incomplete'\\]"),
+            ("third schema's key", _set("learned", []), "unknown \\['learned'\\]"),
+            ("unknown key", _set("count", 1), "unknown \\['count'\\]"),
+            ("missing key", _drop("markers"), "missing \\['markers'\\]"),
+            ("wrong type", _set("driver_rc", "0"), "driver_rc is not an integer"),
+        ]
+        for name, edit, message in rows:
+            with self.subTest(name), self.assertRaisesRegex(CellsRecordError, message):
+                cells_record.load(_edit_v1(self.text, "pass", edit))
+
+
+class SecondSchemaTests(unittest.TestCase):
+    """testdata/cells-schema2.jsonl is what the last rig that wrote that
+    schema published for the cells of cells-schema1.jsonl, byte for byte."""
+
+    def test_an_incomplete_check_beside_a_finding_loads_as_its_marker(self) -> None:
+        loaded = cells_record.load(_testdata("cells-schema2.jsonl"))
+
+        self.assertEqual(loaded.header.schema, "routectl-wire-watch-cells/2")
+        self.assertEqual(_facts(loaded), {
+            "finding": ("FINDING", 0, (), {"check-budget"}),
+            "finding-cut": ("FINDING", 0, ("check-incomplete",), {"check-budget"}),
+            "finding-failed": ("FINDING", 1, (), {"check-budget"}), "pass": ("PASS", 0, (), set()),
+            "failed": ("FAILED", 1, (), set()), "cut": ("INCOMPLETE", 0, (), set()),
+            "notrun": ("NOT_RUN", None, (), set()),
+        })
+
+    def test_a_learned_marker_says_that_the_verdict_is_missing(self) -> None:
+        for name in ("cells-schema1.jsonl", "cells-schema2.jsonl"):
+            with self.subTest(name):
+                loaded = cells_record.load(_with_marker(_testdata(name), "learned-negative"))
+
+                missing = [cells_record.UNRECORDED_LEARNED in r.unrecorded for r in loaded.records]
+                self.assertEqual(missing, [True] + [False] * (len(missing) - 1))
+
+    def test_its_key_is_never_defaulted_and_fits_its_outcome(self) -> None:
+        text, key = _testdata("cells-schema2.jsonl"), "check_incomplete"
+        rows = [
+            ("missing", "pass", _drop(key), "missing \\['check_incomplete'\\]"),
+            ("number", "finding", _set(key, 0), "not a boolean or null"),
+            ("string", "finding", _set(key, "false"), "not a boolean or null"),
+            ("true on pass", "pass", _set(key, True), "not false on a PASS"),
+            ("null on pass", "pass", _set(key, None), "not false on a PASS"),
+            ("null on finding", "finding", _set(key, None), "null on a FINDING"),
+            ("third schema's key", "pass", _set("learned", []), "unknown \\['learned'\\]"),
+        ]
+        for name, model, edit, message in rows:
+            with self.subTest(name), self.assertRaisesRegex(CellsRecordError, message):
+                cells_record.load(_edit_v1(text, model, edit))
+
+    def test_an_earlier_record_is_never_written(self) -> None:
+        for name in ("cells-schema1.jsonl", "cells-schema2.jsonl"):
+            loaded = cells_record.load(_testdata(name))
+            with self.subTest(name), self.assertRaisesRegex(CellsRecordError, "read only"):
+                cells_record.text(loaded.header, loaded.records)
+
+
+class ThirdSchemaTests(unittest.TestCase):
+    def test_the_written_layout(self) -> None:
+        docs = [json.loads(line) for line in writer_text().splitlines()]
+
+        self.assertEqual(docs[0]["schema"], "routectl-wire-watch-cells/3")
+        self.assertEqual({frozenset(d) for d in docs[1:]}, {frozenset(
+            {"id", "outcome", "reason", "driver_rc", "findings", "markers", "learned"})})
+        self.assertEqual({r.unrecorded for r in cells_record.load(writer_text()).records}, {frozenset()})
+
+    def test_learned_verdicts_are_strict(self) -> None:
+        def learned(*rows: object) -> Callable[[dict], None]:
+            return _set("learned", list(rows))
+
+        rows = [
+            ("key missing", _drop("learned"), "missing \\['learned'\\]"),
+            ("earlier key", _set("check_incomplete", False), "unknown \\['check_incomplete'\\]"),
+            ("not a list", _set("learned", {}), "learned is not a list"),
+            ("provider entry", learned(dict(LEARNED, state_key="p#m")), "unknown \\['state_key'\\]"),
+            ("no value", learned({"capability": "a", "verdict": "broken"}), "missing \\['value'\\]"),
+            ("space", learned(dict(LEARNED, value="a b")), "printable ASCII"),
+            ("null verdict", learned(dict(LEARNED, verdict=None)), "printable ASCII"),
+            ("too long", learned(dict(LEARNED, capability="k" * (classify.LEARNED_MAX_CHARS + 1))), "too long"),
+            ("verified", learned(dict(LEARNED, verdict="verified")), "is verified"),
+            ("repeated", learned(LEARNED, LEARNED), "learned repeats"),
+        ]
+        for name, edit, message in rows:
+            with self.subTest(name), self.assertRaisesRegex(CellsRecordError, message):
+                cells_record.load(edit_line(writer_text(), "learned", edit))
 
 
 class StrictRefusalTests(unittest.TestCase):

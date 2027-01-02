@@ -1,16 +1,16 @@
 //! The dense review case: the five-seat pool beside a passthrough-style
 //! twin of its upstream, the models of nine more entries priced from
-//! the shipped table, a lane whose responses changed in transit on a dozen
-//! paths, learned capabilities in every verdict, a whole offline doctor
+//! a table of its own, a lane whose responses changed in transit on a dozen
+//! paths, learned capabilities in every verdict and evidence grade, a whole offline doctor
 //! report and a day of mixed traffic. Everything the shared case code does
 //! not already build is built here, through the same panel builders.
 
-use std::path::Path;
 use std::time::{Duration, Instant};
 
-use routectl_core::capability::{FailurePhase, Verdict};
+use routectl_core::capability::{EvidenceSource, FailurePhase, SignalTier, Verdict};
 use routectl_core::failure_class::LastOutcome;
 use routectl_core::wire_check::WirePath;
+use routectl_router::prices::{PriceTable, parse_and_validate};
 use routectl_router::router::RouteTargetStatus;
 use routectl_router::runtime_state::{CircuitPhase, ProviderGateStatus};
 use routectl_router::wire_check_state::{CheckOutcome, WireCheckState, WireTransitSnapshot};
@@ -20,7 +20,7 @@ use super::super::Panel;
 use super::super::doctor::DoctorPanel;
 use super::super::models::ModelsPanel;
 use super::super::models::fixture::{ModelsState, learned_entry, models_panel_over};
-use super::super::query::fixture::LedgerRow;
+use super::super::query::fixture::{LedgerRow, RowCredential};
 use super::super::router_view::AccountCredential;
 use super::{CaseState, UPSTREAM, closed, target};
 use crate::commands::doctor::fixture::{OfflineInputs, offline_report};
@@ -39,6 +39,9 @@ pub(super) const TRANSIT_LANE: &str = "seat-1#claude-sonnet-4-5";
 
 /// The entry whose secret reference does not resolve.
 const UNRESOLVED_ENTRY: &str = "moonshot";
+
+/// The managed secret file no entry references.
+const ORPHAN_SECRET: &str = "old-relay-key";
 
 /// One `[providers]` entry beside the pool: its name, its block, its ledger
 /// kind, and its models as `(nickname, upstream)`.
@@ -177,6 +180,90 @@ pub(super) fn config_text() -> String {
     text
 }
 
+/// One table provider: its id, its host, the entries whose upstreams it
+/// lists, and its input and output rate.
+type TableProvider = (
+    &'static str,
+    Option<&'static str>,
+    &'static [&'static str],
+    f64,
+    f64,
+);
+
+/// The dense case's price table. The `local` entry is in none of its
+/// providers, so its models stay unpriced.
+const TABLE_PROVIDERS: [TableProvider; 6] = [
+    ("anthropic", None, &[RELAY_ENTRY, "anthropic"], 3.0, 15.0),
+    ("openai", None, &["openai"], 1.25, 10.0),
+    (
+        "deepseek",
+        Some("https://api.deepseek.com"),
+        &["deepseek"],
+        0.28,
+        0.42,
+    ),
+    (
+        "zai",
+        Some("https://api.z.ai/api/paas/v4"),
+        &["zai"],
+        0.6,
+        2.2,
+    ),
+    (
+        "moonshotai",
+        Some("https://api.moonshot.ai/v1"),
+        &[UNRESOLVED_ENTRY],
+        0.6,
+        2.5,
+    ),
+    (
+        "amazon-bedrock",
+        None,
+        &["bed-claude", "bed-nova"],
+        3.0,
+        15.0,
+    ),
+];
+
+/// [`TABLE_PROVIDERS`] as the bytes of a `prices.json`, cache reads at a
+/// tenth of the input rate and 5-minute writes at five quarters of it.
+pub(super) fn prices_json() -> Vec<u8> {
+    let providers: Vec<serde_json::Value> = TABLE_PROVIDERS
+        .iter()
+        .map(|&(id, api_host, entries, input, output)| {
+            let models: Vec<serde_json::Value> = ENTRIES
+                .iter()
+                .filter(|entry| entries.contains(&entry.name))
+                .flat_map(|entry| entry.models)
+                .map(|&(_, upstream)| {
+                    serde_json::json!({
+                        "id": upstream,
+                        "input": input,
+                        "output": output,
+                        "cache_read": input / 10.0,
+                        "cache_write_5m": input * 1.25,
+                    })
+                })
+                .collect();
+            let mut provider = serde_json::json!({"id": id, "models": models});
+            if let Some(host) = api_host {
+                provider["api_host"] = host.into();
+            }
+            provider
+        })
+        .collect();
+    let table = serde_json::json!({
+        "schema_version": 1,
+        "generated_at": "2026-11-05",
+        "providers": providers,
+    });
+    table.to_string().into_bytes()
+}
+
+pub(super) fn price_table() -> PriceTable {
+    parse_and_validate(&prices_json()).expect("a valid price table")
+}
+
 /// How long ago the relay's breaker first opened.
 const RELAY_OPEN_MIN: u64 = 4;
 
@@ -221,12 +308,16 @@ fn retrying(minutes: u64) -> ProviderGateStatus {
     }
 }
 
-/// Learned capabilities on three seats in every verdict: works and refused
-/// on each, a different mix per seat, the rest never seen.
+/// Learned capabilities on three seats in every verdict and every grade of
+/// evidence, each on a well-known key: works and an explicit refusal on each
+/// seat, a different mix per seat; on the third seat also an unconfirmed
+/// suspicion, a corroborated advisory one and a probe-confirmed refusal; and
+/// on the second a suspicion under the operator's own override. The rest are
+/// never seen.
 pub(super) fn learned(now: Instant) -> Vec<LearnedRegistryEntry> {
     let works = Verdict::VerifiedWorking;
     let refused = Verdict::LearnedBroken(FailurePhase::F1);
-    [
+    let mut entries: Vec<LearnedRegistryEntry> = [
         ("seat-1", "web_search", works),
         ("seat-1", "thinking", works),
         ("seat-1", "prompt_caching", works),
@@ -238,15 +329,45 @@ pub(super) fn learned(now: Instant) -> Vec<LearnedRegistryEntry> {
         ("seat-3", "reasoning_replay", refused),
     ]
     .into_iter()
-    .map(|(entry, key, verdict)| {
-        learned_entry(
-            &format!("{entry}#{UPSTREAM}"),
-            key.to_string(),
-            verdict,
-            now,
-        )
-    })
-    .collect()
+    .map(|(entry, key, verdict)| seat_entry(entry, key, verdict, now))
+    .collect();
+    entries.extend([
+        suspicion("seat-3", "web_search", now),
+        LearnedRegistryEntry {
+            phase: FailurePhase::F3,
+            ..seat_entry(
+                "seat-3",
+                "thinking",
+                Verdict::LearnedBroken(FailurePhase::F3),
+                now,
+            )
+        },
+        LearnedRegistryEntry {
+            source: EvidenceSource::Probe,
+            ..seat_entry("seat-3", "structured_output", refused, now)
+        },
+        suspicion("seat-2", "computer_use", now),
+    ]);
+    entries
+}
+
+fn seat_entry(entry: &str, key: &str, verdict: Verdict, now: Instant) -> LearnedRegistryEntry {
+    learned_entry(
+        &format!("{entry}#{UPSTREAM}"),
+        key.to_string(),
+        verdict,
+        now,
+    )
+}
+
+/// A negative seen once on an inferred signal: shown, waiting to be
+/// corroborated.
+fn suspicion(entry: &str, key: &str, now: Instant) -> LearnedRegistryEntry {
+    LearnedRegistryEntry {
+        signal_tier: SignalTier::Inferred,
+        observations: 1,
+        ..seat_entry(entry, key, Verdict::LearnedBroken(FailurePhase::F1), now)
+    }
 }
 
 /// The response paths that changed on the transit lane, each with how many
@@ -328,23 +449,15 @@ pub(super) fn models_panel(config: &Config, state: &CaseState, now_ms: i64) -> P
 }
 
 /// The offline doctor report over `config` at `now_ms`: the anthropic login
-/// present with `seats` stored (each `(account, token usable)`), the
-/// moonshot key unresolved, and the cache section read from the case
-/// ledger.
+/// present with `seats` stored (each `(account, token usable)`) and the
+/// moonshot key unresolved, beside one managed secret no entry references.
 pub(super) fn doctor_report(
     config: &Config,
     raw_config: &str,
-    db_path: &Path,
     seats: Vec<(String, bool)>,
     now_ms: i64,
 ) -> DoctorReport {
     let now = Instant::now();
-    let cache_ignore = crate::cache_ignore::read_cache_ignore_report(
-        db_path,
-        config,
-        now_ms,
-        Duration::from_secs(5),
-    );
     offline_report(OfflineInputs {
         config: config.clone(),
         raw_config: raw_config.to_string(),
@@ -356,9 +469,10 @@ pub(super) fn doctor_report(
         ],
         seats,
         unresolved: vec![UNRESOLVED_ENTRY],
-        cache_ignore,
+        orphan_secrets: vec![ORPHAN_SECRET.to_string()],
         learned: learned(now),
         now: (now, now_ms),
+        prices: price_table(),
     })
 }
 
@@ -440,9 +554,6 @@ const SERVED_MODELS: [(&str, &str, Option<&str>, Tokens); 12] = [
     ("local-llama", "local", None, (14_200, 980, 300, 70)),
 ];
 
-/// The models whose marker-carrying turns read and write no cache.
-const MARKERS_IGNORED: [&str; 2] = ["haiku", "opus"];
-
 /// Failed requests of one model: `(request number, outcome, class)`.
 type Errors = &'static [(usize, &'static str, &'static str)];
 
@@ -465,53 +576,42 @@ const TRAFFIC: [(usize, i64, i64, Errors); 12] = [
 ];
 
 /// Every request the case ledger holds, all inside the last four hours of
-/// `now_ms`. The first turns of three lanes carry the caller's cache
-/// markers in one session each, two minutes apart: `haiku`'s read and write
-/// no cache, `seat-1`'s read it, and `opus`'s read none but end at its
-/// failed request, too few to judge.
+/// `now_ms`.
 pub(super) fn ledger_rows(now_ms: i64) -> Vec<LedgerRow<'static>> {
     let mut rows = Vec::new();
     for (i, (&(model, entry, seat, scale), &(count, ttfb, latency, errors))) in
         SERVED_MODELS.iter().zip(TRAFFIC.iter()).enumerate()
     {
         let (upstream, kind) = upstream_and_kind(model, entry);
-        let session = match model {
-            "haiku" => Some("session-haiku"),
-            "opus" => Some("session-opus"),
-            "sonnet" if seat == Some("anthropic#s1") => Some("session-seat-1"),
-            _ => None,
+        let credential = match seat {
+            Some(seat) => RowCredential::Login(seat),
+            None if entry == RELAY_ENTRY => RowCredential::Client,
+            None => RowCredential::Key,
         };
         for n in 0..count {
             let step = i64::try_from(n).expect("a small count");
             let failed = errors.iter().find(|e| e.0 == n);
             let (outcome, class) = failed.map_or(("ok", None), |e| (e.1, Some(e.2)));
-            let cached = session.is_some() && n < 4;
-            let no_cache = cached && MARKERS_IGNORED.contains(&model);
             rows.push(LedgerRow {
                 id: format!("dense-{i}-{n}"),
-                ts_ms: if cached {
-                    now_ms - HOUR_MS + step * 2 * MIN_MS
-                } else {
-                    now_ms - (4 * HOUR_MS)
-                        + step * 37 * MIN_MS
-                        + i64::try_from(i).unwrap_or(0) * MIN_MS
-                },
+                ts_ms: now_ms - (4 * HOUR_MS)
+                    + step * 37 * MIN_MS
+                    + i64::try_from(i).unwrap_or(0) * MIN_MS,
                 model,
                 upstream,
                 provider: entry,
                 kind,
-                seat,
+                credential,
                 outcome,
                 class,
                 tokens: (
                     scale.0 + step * 137,
                     scale.1 + step * 61,
-                    if no_cache { 0 } else { scale.2 + step * 1_009 },
-                    if no_cache { 0 } else { scale.3 + step * 53 },
+                    scale.2 + step * 1_009,
+                    scale.3 + step * 53,
                 ),
                 latency_ms: latency + step * 450 - 600,
                 ttfb_ms: ttfb + step * 90 - 120,
-                session: cached.then_some(session).flatten(),
             });
         }
     }

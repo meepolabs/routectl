@@ -1,6 +1,7 @@
 // Alias step shares on `/status/query`: every alias group's requests split
 // over the top-level steps of the chain its wire name resolves to, plus the
-// served-off-chain and never-dispatched remainders. `include!`d into
+// served-off-chain and no-provider remainders; a request that was never sent is
+// in none of them. `include!`d into
 // `query_tests.rs`; all imports come from the host (its `use super::*`); do not
 // add `use` lines here.
 
@@ -38,11 +39,28 @@ fn precedence_steps_router() -> Router {
     ])
 }
 
-/// One ledger row per `(alias, served model or None)` at `ts`; a served row
-/// names its model's provider, a row never dispatched names none.
+/// One ledger row per `(alias, served model or None)` at `ts`: a success, or
+/// for no model a client that left before one was picked.
 fn seed_alias_rows(path: &Path, ts: i64, rows: &[(&str, Option<&str>)]) {
+    let ended: Vec<_> = rows
+        .iter()
+        .map(|&(alias, model)| {
+            let outcome = if model.is_some() {
+                "ok"
+            } else {
+                "client_disconnect"
+            };
+            (alias, model, outcome)
+        })
+        .collect();
+    seed_ended_alias_rows(path, ts, &ended);
+}
+
+/// One ledger row per `(alias, model or None, outcome)` at `ts`; a row with a
+/// model names that model's provider, a row with none names none.
+fn seed_ended_alias_rows(path: &Path, ts: i64, rows: &[(&str, Option<&str>, &str)]) {
     let db = open(path).expect("open ledger");
-    for (i, &(alias, model)) in rows.iter().enumerate() {
+    for (i, &(alias, model, outcome)) in rows.iter().enumerate() {
         db.conn()
             .execute(
                 "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
@@ -58,11 +76,7 @@ fn seed_alias_rows(path: &Path, ts: i64, rows: &[(&str, Option<&str>)]) {
                     model,
                     model.map(|m| format!("p-{m}")),
                     model.map(|m| format!("u-{m}")),
-                    if model.is_some() {
-                        "ok"
-                    } else {
-                        "client_disconnect"
-                    },
+                    outcome,
                 ],
             )
             .expect("seed alias row");
@@ -129,6 +143,105 @@ fn owned_steps(rows: &[(&str, &str, i64)]) -> Vec<(String, String, i64)> {
         .collect()
 }
 
+/// Every request of an alias group is in exactly one place: on a step, off the
+/// chain, with no provider recorded, or never sent.
+fn assert_every_request_counted_once(group: &Value) {
+    let count = |v: &Value| v.as_i64().expect("a count");
+    let on_chain: i64 = step_rows(group).iter().map(|(_, _, n)| n).sum();
+    assert_eq!(
+        on_chain
+            + count(&group["off_chain"])
+            + count(&group["not_dispatched"])
+            + count(&group["metrics"]["not_sent_total"]),
+        count(&group["metrics"]["requests"]),
+        "{group}"
+    );
+}
+
+/// The steps and both remainders count the requests that were sent: one never
+/// sent leaves its step, the off-chain count or the no-provider count, and is
+/// in `not_sent_total` alone. A failed, cancelled or abandoned request is
+/// not counted there, so it stays.
+#[tokio::test]
+async fn alias_step_shares_leave_out_the_requests_never_sent() {
+    // Arrange: no `default`, so `nowhere` resolves to no chain.
+    let router = steps_router(&[("claude-*", &["m-b", "m-c"])]);
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("usage.db");
+    let now = crate::local_time::unix_ms(time::OffsetDateTime::now_utc());
+    seed_ended_alias_rows(
+        &path,
+        now,
+        &[
+            ("claude-mixed", Some("m-b"), "ok"),
+            ("claude-mixed", Some("m-b"), "upstream_error"),
+            ("claude-mixed", Some("m-b"), "gate_blocked"),
+            ("claude-mixed", Some("m-b"), "gate_blocked"),
+            ("claude-mixed", Some("m-c"), "cancelled"),
+            ("claude-mixed", Some("m-c"), "client_disconnect"),
+            ("claude-held", Some("m-b"), "gate_blocked"),
+            ("claude-held", None, "gate_blocked"),
+            ("claude-off", Some("m-b"), "ok"),
+            ("claude-off", Some("m-x"), "ok"),
+            ("claude-off", Some("m-x"), "gate_blocked"),
+            ("claude-bare", Some("m-c"), "ok"),
+            ("claude-bare", None, "client_disconnect"),
+            ("claude-bare", None, "gate_blocked"),
+            ("claude-bare", None, "gate_blocked"),
+            ("nowhere", Some("m-b"), "ok"),
+            ("nowhere", Some("m-b"), "gate_blocked"),
+        ],
+    );
+    type Expected<'a> = (&'a str, &'a [(&'a str, &'a str, i64)], i64, i64, i64);
+    let rows: [Expected<'_>; 5] = [
+        (
+            "claude-mixed",
+            &[("m-b", "model", 2), ("m-c", "model", 2)],
+            0,
+            0,
+            2,
+        ),
+        (
+            "claude-held",
+            &[("m-b", "model", 0), ("m-c", "model", 0)],
+            0,
+            0,
+            2,
+        ),
+        (
+            "claude-off",
+            &[("m-b", "model", 1), ("m-c", "model", 0)],
+            1,
+            0,
+            1,
+        ),
+        (
+            "claude-bare",
+            &[("m-b", "model", 0), ("m-c", "model", 1)],
+            0,
+            1,
+            2,
+        ),
+        ("nowhere", &[], 1, 0, 1),
+    ];
+
+    // Act
+    let json = alias_groups(path, router, "today").await;
+
+    // Assert
+    for (label, steps, off_chain, not_dispatched, not_sent) in rows {
+        let group = group_by_label(&json, label);
+        assert_eq!(step_rows(group), owned_steps(steps), "{label}: {group}");
+        assert_eq!(group["off_chain"], off_chain, "{label}: {group}");
+        assert_eq!(group["not_dispatched"], not_dispatched, "{label}: {group}");
+        assert_eq!(
+            group["metrics"]["not_sent_total"], not_sent,
+            "{label}: {group}"
+        );
+        assert_every_request_counted_once(group);
+    }
+}
+
 /// On exact, glob-matched, default-matched and nested-alias groups, the step
 /// shares plus `off_chain` plus `not_dispatched` equal the group's requests,
 /// and each group splits as its resolved chain dictates.
@@ -178,12 +291,7 @@ async fn alias_step_shares_and_remainders_sum_to_the_group_requests() {
         assert_eq!(step_rows(group), owned_steps(steps), "{label}: {group}");
         assert_eq!(group["off_chain"], off_chain, "{label}: {group}");
         assert_eq!(group["not_dispatched"], not_dispatched, "{label}: {group}");
-        let on_chain: i64 = step_rows(group).iter().map(|(_, _, n)| n).sum();
-        assert_eq!(
-            on_chain + off_chain + not_dispatched,
-            requests,
-            "{label}: the invariant"
-        );
+        assert_every_request_counted_once(group);
     }
 }
 
@@ -349,7 +457,8 @@ fn alias_group_wire_shape_pins_the_step_tokens() {
         .pricer()
         .pin();
     let metrics = QueryMetrics {
-        requests: 7,
+        requests: 9,
+        not_sent_total: 2,
         ..QueryMetrics::default()
     };
     let read = QueryRead {

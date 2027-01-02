@@ -1,81 +1,81 @@
-//! The capability replay boundary a revision-changing reload must commit.
+//! The capability replay boundary batch, and a test seam over the registry's
+//! cut/settle protocol.
 //!
-//! Unreachable from a reload while the capability revision stamps are frozen:
-//! no reload changes them, so none commits this boundary. The boot restate of
-//! a ledger whose tombstone carries another revision reuses `boundary_batch`.
+//! In production, `boundary_batch` has one caller: the boot restatement of a
+//! ledger whose newest tombstone carries another revision. Boot also writes a
+//! bare tombstone, without this batch, when it fails closed on a missing or
+//! unreadable ledger. A config reload never moves the boundary, because the
+//! capability revision stamps are frozen and both routers report the same
+//! ones; a provider entry that gets another address has its own cutoff row in
+//! the usage database instead. `admit_capability_boundary` and
+//! `AdmittedBoundary::settle` exist only under `cfg(test)`: they drive the public cut/settle protocol of
+//! [`routectl_router::LearnedCapabilityRegistry`] end to end, against a real
+//! writer, for tests that need a durable boundary taken over a live registry.
 //!
-//! # Why a reload has to WRITE to preserve state
+//! # Why moving the boundary has to WRITE to preserve state
 //!
 //! The cold-boot replayer reads only rows appended after the newest
 //! tombstone. So moving the boundary is not a neutral bookkeeping act: every
 //! row before the new tombstone becomes invisible to every later boot,
-//! whatever the replay predicate would have decided about it.
+//! whatever the replay predicate would have decided about it. Keeping the
+//! entries in memory is a half-measure: they act for the rest of the
+//! process's life and vanish at the next restart.
 //!
-//! That makes "carry the entries across the reload" a half-measure on its
-//! own. The in-memory registry keeps them, so they act for the rest of the
-//! process's life -- and then vanish at the next restart, when the replayer
-//! starts after a tombstone their original rows sit before. The
-//! symptom is a verdict that survives every reload and disappears at a restart
-//! weeks later: a warning that quietly stops appearing.
+//! The fix is to RE-APPEND them past the new boundary, as one batch:
 //!
-//! The fix is to RE-APPEND them past the new boundary. A reload that moves the
-//! boundary therefore commits one batch:
+//! 1. the new tombstone, stamped the current revision, then
+//! 2. a `cleared` row per seed-clear marker the caller passes, then
+//! 3. a restatement of every surviving entry.
 //!
-//! 1. the new tombstone, stamped this reload's revision, then
-//! 2. a restatement of every carried entry.
+//! The boot restatement passes the seed-clear markers its replay recorded; the
+//! test seam below passes none.
 //!
 //! # Why the batch must be atomic and acknowledged
 //!
-//! The two halves are one indivisible fact. A committed tombstone whose
+//! The parts are one indivisible fact. A committed tombstone whose
 //! restatements were dropped is strictly WORSE than writing nothing: it
 //! evicts exactly the verdicts the batch existed to preserve. So the rows go
 //! through one transaction
 //! ([`routectl_usage::insert_capability_events_atomic`]), and the caller waits
-//! for the acknowledgement -- publishing a router whose verdicts the next boot
-//! cannot see is the failure being prevented, so the swap must not happen
-//! until the boundary is durable.
+//! for the acknowledgement before it installs anything on the strength of it.
 //!
 //! A restatement re-states an EXISTING fact, so each row is stamped from the
-//! entry's own `last_seen`, never from the reload instant: stamping "now"
-//! would silently extend every wire-shape verdict's life on every config
-//! reload, and a verdict could never lapse on a daemon that reloads
-//! regularly. For the same reason its provider kind is the kind the entry was
-//! WRITTEN under, never the replacement router's: a request still holding the
-//! outgoing router can write a lane after the carry-over, and stamping that
-//! entry with the new kind would have the next boot replay it as owned by an
-//! entry it never described.
-//!
-//! # Ownership at the boundary
-//!
-//! The owner sweep is deferred to the commit, because a refused or failed
-//! boundary leaves the previous router live and its entries must still be
-//! there. So the cut can see entries the replacement config does not own; it
-//! restates only the owned ones, and the commit arm sweeps the rest.
+//! entry's own `last_seen`, never from the instant the batch is built:
+//! stamping "now" would silently extend every wire-shape verdict's life on
+//! every boundary, and a verdict could never lapse. For the same reason its
+//! provider kind is the kind the entry was WRITTEN under, never the current
+//! router's.
 
+use routectl_router::{RecordedLearnedEntry, SeedClearMarker};
+use routectl_usage::CapabilityEvent;
+
+#[cfg(test)]
 use std::sync::Arc;
 
-use routectl_router::{LearnedCapabilityRegistry, RecordedLearnedEntry, Router, SeedClearMarker};
-use routectl_usage::{BatchCommit, BatchReceipt, CapabilityEvent, UsageHandle};
+#[cfg(test)]
+use routectl_router::{LearnedCapabilityRegistry, Router};
+#[cfg(test)]
+use routectl_usage::{BatchCommit, BatchReceipt, UsageHandle};
 
-/// The outcome of committing a reload's replay boundary.
+/// The outcome of committing a boundary through the test seam.
 ///
 /// `Failed` carries the underlying [`BatchCommit`] so the caller can log WHICH
 /// way it failed (an unavailable writer, a full channel, a DB fault) without
 /// re-deriving it. `Abandoned` is shutdown winning the race against the wait:
 /// no verdict on the write, and deliberately nothing published.
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum BoundaryOutcomeReport {
     /// The tombstone and every survivor restatement are durable, the
     /// generation advanced, and the entries the replacement config does not
-    /// own were swept. The catalog-scoped prune is a no-op: no key is
-    /// catalog-scoped.
+    /// own were swept. The registry's settlement transition prunes nothing.
     Committed {
         /// Number of entries restated past the boundary.
         survivors: usize,
         /// The generation now active on the shared registry.
         generation: u64,
-        /// Entries the catalog-scoped prune removed; always 0, since no key
-        /// is catalog-scoped.
+        /// The settlement's prune count, carried from the registry; always 0,
+        /// since settlement only promotes the generation.
         pruned: usize,
     },
     /// Nothing durable was written; the caller must keep the previous router
@@ -93,6 +93,7 @@ pub(super) enum BoundaryOutcomeReport {
 /// holding the registry lock across SQLite. The snapshot and the submission
 /// happen together under the registry guard; this value is what survives the
 /// guard's release.
+#[cfg(test)]
 pub(crate) struct AdmittedBoundary {
     batch_receipt: BatchReceipt,
     registry: Arc<LearnedCapabilityRegistry>,
@@ -111,8 +112,13 @@ pub(crate) struct AdmittedBoundary {
 /// attached it to the shared registry -- so the survivors read here are exactly
 /// the entries that must outlive the boundary.
 ///
+/// Only the entries `router` owns are restated; the owner sweep of the rest is
+/// deferred to a committed [`AdmittedBoundary::settle`], so a refused or
+/// failed boundary leaves every entry in place.
+///
 /// Nothing is mutated on failure: the generation does not move and no entry is
 /// pruned, so an admission refusal leaves the live state byte-identical.
+#[cfg(test)]
 pub(crate) fn admit_capability_boundary(
     usage: &UsageHandle,
     router: &Arc<Router>,
@@ -137,7 +143,13 @@ pub(crate) fn admit_capability_boundary(
             // Unreachable while the revision stamps are frozen: no reload moves
             // the boundary. Not a model for seed-clear handling; the boot
             // restatement carries seed-clear markers.
-            let batch = boundary_batch(&owned, &[], now_ms, catalog_version, overlay_revision);
+            let batch = boundary_batch(
+                &owned,
+                &[],
+                (std::time::Instant::now(), now_ms),
+                catalog_version,
+                overlay_revision,
+            );
             // Admission only -- non-blocking, so no lock is held across I/O. The
             // registry installs the pending generation itself, inside this same
             // ordered acquisition, when the admission below reports success.
@@ -206,16 +218,16 @@ pub(crate) fn admit_capability_boundary(
 /// that entry.
 ///
 /// The single owner of how a surviving verdict is re-appended past a new
-/// boundary, for every caller that moves one. `now_ms` is the wall-clock
-/// instant the batch is built at; each restated row is stamped from its
-/// entry's own age relative to it, and with the provider kind the entry
-/// recorded. A survivor's `value` is persisted in the same encoding the live
+/// boundary, for every caller that moves one. `now` and `now_ms` are one
+/// present on the two clocks, `now` on the clock the survivors' instants are
+/// on; each restated row is stamped from its entry's own age at that present,
+/// and with the provider kind the entry recorded. A survivor's `value` is persisted in the same encoding the live
 /// write uses; the caller fills it only for a field verdict whose repair row
 /// writes one, so every other row restates with no token.
 pub(crate) fn boundary_batch(
     survivors: &[RecordedLearnedEntry],
     seed_clears: &[SeedClearMarker],
-    now_ms: i64,
+    (now, now_ms): (std::time::Instant, i64),
     catalog_version: u32,
     overlay_revision: u64,
 ) -> Vec<CapabilityEvent> {
@@ -293,7 +305,8 @@ pub(crate) fn boundary_batch(
                 // Stamped from the entry's own age, not from this reload: a
                 // restatement must not reset the decay clock.
                 ts: now_ms.saturating_sub(
-                    i64::try_from(observed.elapsed().as_millis()).unwrap_or(i64::MAX),
+                    i64::try_from(now.saturating_duration_since(observed).as_millis())
+                        .unwrap_or(i64::MAX),
                 ),
                 lane_key: survivor.state_key.clone(),
                 capability: survivor.feature_key.clone(),
@@ -324,27 +337,26 @@ pub(crate) fn boundary_batch(
     batch
 }
 
+#[cfg(test)]
 impl AdmittedBoundary {
-    /// The generation this boundary will establish if it commits. Field
-    /// observations made after admission are stamped with it, so their events
-    /// sort after the boundary rather than being rejected by it.
-    /// Commit this boundary's transition, for tests that need a boundary to
-    /// SETTLE mid-request (the reload race the purge retry exists for).
-    ///
-    /// Production settles inside the reload pipeline, which owns the publication
-    /// ordering; this exposes only the registry half.
-    #[cfg(test)]
+    /// Commit only this boundary's registry transition, for tests that need a
+    /// boundary to SETTLE mid-request (the race the purge retry exists for),
+    /// without the writer wait [`Self::settle`] performs.
     pub(crate) fn commit_for_tests(&self) {
         let _ = self.registry.commit_boundary_transition(&self.receipt);
     }
 
+    /// The generation this boundary will establish if it commits. Field
+    /// observations made after admission are stamped with it, so their events
+    /// sort after the boundary rather than being rejected by it.
     pub(super) const fn pending_generation(&self) -> u64 {
         self.receipt.generation()
     }
 
-    /// Await the writer's definitive outcome, then -- only on commit -- advance
-    /// the generation and run the catalog-scoped prune as one transition. The
-    /// prune is a no-op: no key is catalog-scoped.
+    /// Await the writer's definitive outcome, then -- only on commit -- promote
+    /// the pending generation, apply the deferred retune and sweep the entries
+    /// the router does not own. The registry's settlement transition prunes
+    /// nothing, so the result reports `pruned: 0`.
     ///
     /// `shutdown` is selected against the wait: if it fires first the receipt is
     /// dropped, nothing is published, and the caller must not resume serving.
@@ -371,10 +383,8 @@ impl AdmittedBoundary {
 
         match outcome {
             BatchCommit::Committed { .. } => {
-                // Promotes the pending generation (so the events stamped with it
-                // remain valid) and runs the catalog-scoped prune as one
-                // transition; the prune removes nothing, since no key is
-                // catalog-scoped.
+                // Promotes the pending generation, so the events stamped with it
+                // remain valid. Nothing is pruned here: `pruned` is always 0.
                 let routectl_router::BoundarySettlement::Applied { generation, pruned } =
                     self.registry.commit_boundary_transition(&self.receipt)
                 else {
@@ -424,6 +434,10 @@ impl AdmittedBoundary {
 #[cfg(test)]
 #[path = "capability_boundary_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "capability_mixed_evidence_restart_tests.rs"]
+mod mixed_evidence_restart_tests;
 
 /// The SPANNING canary proof: real Router dispatch at full cadence, the canary's
 /// own settlement, the production drain to a real writer, and the restart that

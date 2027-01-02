@@ -42,7 +42,8 @@
 //! cut, and a `pub` item in a baselined crate is a one-way door, so the crate
 //! root re-exports only the account-reading read surface (`view`, the token
 //! enums it carries, and the poll vendor and body error) that
-//! `Router::observe_polled_usage` and `Router::account_readings` hand out.
+//! `Router::observe_polled_usage` and `Router::account_readings` hand out,
+//! plus the `recorder` contract those accepted readings are reported to.
 //! Every other reshape here stays an in-crate refactor. There is deliberately
 //! no facade re-export in this module -- an in-crate consumer names the
 //! submodule it depends on, so the module a type lives in stays visible at
@@ -59,6 +60,7 @@ pub mod meter;
 pub mod model_scope;
 pub mod placement;
 pub mod reading;
+pub mod recorder;
 pub mod reduce;
 pub mod store;
 pub mod usage_body;

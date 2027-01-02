@@ -24,6 +24,30 @@ has not verified the failure that matters most.
   sections while polling continues, a failed refresh keeps the section marked
   stale, a pending selection ends on its answer) and
   `page_browser_verdict_tests.rs` (the verdict and favicon each fault drives).
+- **A busy usage database** (`dash_30_transport.js`, `dash_40_render.js`):
+  `page_browser_busy_tests.rs` (a short busy spell changes nothing on screen, a
+  longer one marks the kept figures stale or stays in the loading form, one
+  that lasts past the limit puts its message over the kept figures and
+  recovers, a new range or view starts its own count, a 5 s round leaves an
+  armed retry alone, Refresh asks once and at once while the message is up
+  without putting off the page's own tries, and the real route refusing reads
+  while another holds the ledger).
+- **Who may ask the usage database, and when** (`dash_30_transport.js`,
+  `dash_40_render.js`, `dash_90_chrome.js`): `page_browser_reads_tests.rs` (a
+  system clock set back puts off no wait, a late answer for an earlier
+  provider, grouping or range changes nothing, a failing status request hides
+  the busy message over kept figures once and a good one brings it back, the
+  message without figures stays through both, and Refresh stays dimmed and
+  keeps the keyboard focus, its ring undimmed, until the read it asked for has
+  ended).
+- **The words while a read is out or failed** (`dash_40_render.js`,
+  `dash_60_tab_overview.js`, `dash_base.css`): `page_browser_stale_tests.rs`
+  (kept usage figures say `Stale` once, readably, in their own head; nothing on
+  Now or Traffic moves while one usage query fails and recovers; a picked scope
+  says `No data` only once its read has ended; the busy message is amber,
+  undimmed and between the head and the figures, and goes on a lost connection
+  or a change of view; greyed traffic cells on Accounts say since when; Models
+  keeps its fold; the technical code of a failed read keeps 4.5:1).
 - **The host-owned section boundary** (`dash_40_render.js`):
   `page_browser_host_tests.rs` (a section with no guard of its own gets the
   loading, unavailable, error and recovered states from `viewSection`).
@@ -48,7 +72,19 @@ has not verified the failure that matters most.
   `dash_52_list_pane.js`): `page_browser_models_tests.rs` (one list item
   per upstream model with every lane in its pane, worst state first, a
   count per state not ok on the item with every such lane named by a cause
-  line or under its count, each lane's capabilities one aligned row each,
+  line or under its count, the word `Restrictions` on a model with a
+  capability that a learned refusal or an override restricts on any lane,
+  beside its state and across refreshes that add and remove it, and never for
+  the shipped defaults alone, which its pane lists, each lane's capabilities one aligned row each,
+  named by their plain label, a learned output limit as its grouped token
+  count or `Unusable limit` with its one note only when the cell reports
+  `adjust` or `route_away`, a learned `Refused` row's one note saying what
+  happens to a request, and none where the panel serves no known
+  `refusal_effect`, every learned row's one `Stored, not in use` note in place of
+  any other while learning is off and none on a row another tier decides,
+  a learned row without force over a seed-withheld flag reading `Withheld
+  by default` with one note naming the learned evidence, a plain label set
+  as text and only a raw-key name as code,
   badge and Doctor counting raw lanes, one cause line per attention item,
   the muted section of models with no request in seven days and its
   survival of a failed refresh, the first item picked on load, arrow keys
@@ -64,12 +100,38 @@ has not verified the failure that matters most.
 - **The Doctor view** (`dash_73_tab_doctor.js`):
   `page_browser_doctor_tests.rs` (the same attention items as Now under
   their own ids, the "Needs attention" head's count equal to the tab badge
-  with and without active items, the "Every check passed" card shrunk to one
-  line while anything needs attention, the reachability line's plain words
-  with `unknown` read as "not used yet", the model-problem and
-  capability-write lines shown only when they matter, quoted fix commands
+  while there are active items and a line in words with none, the order of
+  the sections and of the report card's rows, a failed read that costs only
+  its own row, the checks row in each state, the lane counts' plain words
+  with `unknown` read as "not used yet", the model-problem row and the
+  capability-write card shown only when they matter, quoted fix commands
   drawn as bare focusable code, and the passed checks grouped by kind with
   a shared sentence shown once).
+- **Models that could not load** (`dash_55_attention.js`):
+  `page_browser_model_load_tests.rs` (on Now and Doctor, each item's words,
+  fix and link to Accounts as the daemon's builder writes them, no link on
+  the item or at the top while another model on its account is loaded, the
+  amber verdict, long names and a four-model item read in full at 720 px, at
+  1440 px and at 200% text, and the longest line at the top wrapped at 720 px
+  and readable to its end).
+- **A request limit that holds requests back** (`dash_55_attention.js`):
+  `page_browser_request_limit_tests.rs` (the item, its fix and the line at
+  the top on Now and Doctor, a long model name read in full at 720 px, at
+  1440 px and at 200% text, and the link from Now to the "not sent" count of
+  the model on Traffic, on the range the page opens with).
+- **The problem list and its report** (`dash_74_problems.js`,
+  `dash_85_report.js`): `page_browser_problems_tests.rs` (both groups with
+  words for every kind, read from the sources, and an unknown kind shown by
+  its token; the row of the report card that counts the problems and leads to them,
+  with the badges and counts unmoved; the list read only while Doctor is open, with every state of a
+  source and none of them touching the rest of the view; the shown report
+  equal to its link field by field with the reproduction details on, off and
+  too long; an outline that cannot end its code block; the text frozen while
+  the row changes or goes; focus in and back, Escape, copying without the
+  clipboard, and a copy that settles after another report was opened; the fit at 720, 1024 and 1440 px and at 200% text, light and
+  dark; and planted secrets from a request through to the page and the link).
+  `page_problems_tests.rs` holds the fields against
+  `.github/ISSUE_TEMPLATE/bug_report.yml`. No test opens the link.
 - **The Config Models price note** (`dash_72_tab_config.js`):
   `page_browser_config_tests.rs` (one note above the table names the price
   table most prices come from with the payload's date, the refresh command
@@ -149,8 +211,7 @@ banner, no retry signal -- silently mislabeled data.
   group-by) while that read is still running. The server answers the new QUERY
   `db_busy` until the aborted read lets go of its permit. The panel must stay
   in Loading and fill with the new selection within about a second: no red
-  "unavailable: db_busy" card, no "n/a" tab badge, no "query unavailable" in
-  the verdict, and no 10 s wait for a backoff retry.
+  card, no "n/a" tab badge, and no 10 s wait for a backoff retry.
 
 ## 3. Hidden-tab and failure recovery
 
@@ -160,12 +221,11 @@ banner, no retry signal -- silently mislabeled data.
   advances once per interval, not twice).
 - Force an unavailable ledger (stop the source of the usage database, or
   point the daemon at a path it cannot read) while the page polls. Expected:
-  a source that had rendered keeps its last values, dimmed and marked stale
-  (a source that never rendered shows its error card), the pane status line
-  names the not-current source, the verdict line and favicon keep the
-  daemon's verdict (a ledger fault is not a routing fault), and
-  the data age stays visible rather than the last-good numbers reading as
-  current.
+  the usage figures go, and a red card in their section says that the read
+  failed and when the last good one was (Accounts, which has no section for
+  that query, reads "not available" in its traffic cells). No last-good number
+  stays on screen as if it were current, and the verdict line and favicon keep
+  the daemon's verdict (a ledger fault is not a routing fault).
 - Restore the ledger. Recovery returns to live cadence with no duplicate
   timers and no leftover error card.
 
@@ -181,6 +241,14 @@ banner, no retry signal -- silently mislabeled data.
 - A **sparse series draws gaps as BREAKS, never bridged**: produce traffic
   with an idle stretch in the middle of the window and confirm the sparkline
   and segment charts leave a hole instead of interpolating across it.
+- A trend line that is zero throughout (`Served by fallback` with no fallback)
+  runs along the tile's bottom edge with no fill.
+- Open `#now?scope=<entry>` in a new tab: the `All providers` card shows `-`
+  and `not read while scoped` with no share or bar, hovering either reads `not read while
+  scoped to one provider` (a model scope alone reads `one model`), and clicking
+  the card lifts the scope and fills it in. The card is highlighted only while
+  nothing is scoped: a provider scope highlights that provider's card, and
+  `#now?model=<name>` alone highlights none.
 - Reload on Accounts: every meter grows from empty to its value once, in
   about a quarter second; on Now the meters and provider share bars do the
   same the first time Now is shown. A refresh that moves nothing, and
@@ -245,26 +313,53 @@ banner, no retry signal -- silently mislabeled data.
   row's CACHE READ and CACHE WRITE columns read a faint `-` and the
   second's a faint `0`; scoped to a provider with no
   reported write, the Now WRITE tile reads `-` and its note says no cache
-  write was reported.
+  write was reported. Scoped to a provider with no reported read, whatever it
+  wrote, Now's Cache traffic Read figure and Cache hit both read a faint `-`
+  with `no cache read reported` under each, and no read line is drawn; hours
+  with no reported read are gaps in the line. With only zero reads reported,
+  Read is a faint `0` and Cache hit `0%` over `no cache hits yet`.
 - Every cost is one estimated dollar figure, never a word. In a ledger
   copy, give one subscription model some rows with a cache write of unknown
   lifetime and some fully priced rows, give another subscription model only
   rows with a reasoning count and no persisted provider kind, and keep a
-  priced API-key model. On Traffic by model there is one Cost column: the
-  first reads `$<n>*`, its hover saying `leaves out <count> cache-write
+  priced API-key model. On Traffic by model there is one `Estimated cost`
+  column: the first reads `$<n>`, its hover saying `leaves out <count> cache-write
   tokens of unknown lifetime (no price)`; the second reads a faint `-`,
   its hover naming its requests as having no price; the API-key model reads
-  `$<n>` with no star. A screen reader reads a starred figure as `$<n> at
-  API prices` followed by the hover text. `* at API prices` appears once,
-  under the table, and not at all when no figure is starred. Opening the
-  first model's row shows no sentence about unknown-lifetime tokens. The
-  Now Est. cost tile, each provider card and each Accounts `Cost` cell
-  read the same way, with `* at API prices` once per view (on Now, under
-  the tile; on Accounts, under the pools). Sort Traffic by cost: a row
-  whose total is larger sorts after one whose priced cost alone is larger.
+  `$<n>`. A screen reader reads each figure followed by its hover text.
+  Opening the first model's row shows no sentence about unknown-lifetime
+  tokens. The Now `Estimated cost` tile, each provider card and each Accounts
+  `Estimated cost` cell read the same way, whichever credential the dollars
+  came from, and show `some prices missing` beside a dollar figure that leaves
+  something out and `no price` beside a `-` that does: no figure has a star and no line under a tile or a table
+  explains one. Hover the tile's label and both column heads: each says
+  `Estimated at API prices across all credential sources. Actual charges may
+  differ.` On the Now tile a second line of that text names what the figure
+  leaves out. A provider card has no label: hovering its figure says the same,
+  then what the figure leaves out, and a screen reader reads the tile's label
+  as the card's description.
+- Hints on keyboard focus: Tab to a Now tile label with a hint (`Time to first
+  token (p50)`, `Cache hit`, `Estimated cost`), to the red `<n> not sent` line
+  under Now's Requests, to `Not sent` in an opened Traffic row, to the Traffic
+  heads `Error rate`, `Estimated cost` and `Cache hit`, and to the Accounts
+  `Estimated cost` head. A closed Traffic row's `<n> not sent` line is no
+  stop. Each shows its hover text in a box just above it (below it
+  where the top bar leaves too little room), the Now cost label's with what
+  its figure leaves out on a second line, nothing on the page moves, and
+  the box stays inside the window at 720 px and at 200% text. Escape closes
+  it, leaving the label closes it, and a click with the pointer opens none.
+  It stays open, beside its label, across a refresh and while the page
+  scrolls.
+- Forward a client's own credential through a provider: the
+  provider's opened Traffic row lists `Client-provided` under `Cost by
+  credential`, with its dollars, or `-` when it has no price, and one line for
+  each other source present; the lines add up to the row's cost. A row served
+  by configured credentials alone has no such block. Sort Traffic by cost: a
+  row whose total is larger sorts after one whose configured credential's
+  part alone is larger.
   Open `#traffic?sort=traffic-groups.equivalent.desc`: the address becomes
   `sort=traffic-groups.cost.desc` and the table is sorted by cost. Check
-  the star and the faint dash at 4.5:1 in both themes.
+  the faint dash at 4.5:1 in both themes.
 - Check the next item at 720, 1024 and 1440 px wide and at 1440 px with
   200% text, in both the dark and the light theme, and once more with the
   OS reduced-motion preference on (no value animates, nothing is lost).
@@ -276,17 +371,29 @@ banner, no retry signal -- silently mislabeled data.
   the other leaves its `Errors` block out and its `Latency p99` value starts
   at the same x; the one with errors lists one class per row (`Rate limited`
   with its count, then the next), most frequent first, the counts
-  right-aligned in one column. An opened Traffic row lists `TTFT p50`, `TTFT p90`,
+  right-aligned in one column. A row with requests whose client disconnected,
+  that were cancelled or that were never sent to a provider lists each count on
+  its own line under `Not in error rate` (`Not sent`, which says on hover and on
+  keyboard focus what it means, then `Client disconnected` and `Cancelled`); a
+  row with none leaves the block out. The closed row has the same counts under its Requests figure, one
+  line per kind (`3 not sent`, then `1 disconnected` and `2 cancelled`, the first
+  in the failure color and the others muted), and only the figure when all are
+  zero; Now's Requests tile has the same lines under its error line. Those
+  requests count in Requests and not in Error rate, whose header says so on hover; a group with no success and no error reads a faint
+  `-` there and sorts last both ways. On Now, the line under Requests says
+  `no errors` only when something succeeded and every request was sent, and is
+  left out when nothing succeeded or failed. An opened Traffic row lists `TTFT p50`, `TTFT p90`,
   `TTFT p99`, `Latency p50`, `Latency p90` and `Latency p99`, one per line,
   leaving out a percentile never observed, each value with a spaced unit
   (`350 ms`, `1.2 s`); hovering a `TTFT` key shows `over streamed successes`
-  and a `Latency` key `over every request, failures included`, and no line
+  and a `Latency` key `over every request sent to a provider, failures included`, and no line
   under the table repeats either. A `No price` block lists each model, then
   one missing dimension per row (`no configuration key` beside one no key
   prices), then `Set in` and the pricing table. A `Cache write` pair shows only
   for written tokens of unknown lifetime, as `<n> of unknown lifetime
-  (<share>%)`. The Traffic table's columns are Group, Requests, Error rate,
-  Input, Output, Cache read, Cache write, Cost and Cache hit; each token
+  (<share>%)`. The Traffic table's columns are Group, Requests, Estimated
+  cost, Error rate, Input, Output, Cache read, Cache write and Cache hit, the
+  first three in view at 720 px and at 1440 px with 200% text; each token
   column sorts by its number (a `1.2B` row after a `999K` row ascending)
   with an unreported figure last both ways, and at 1024 and 1440 px the
   whole table fits its card. Open `#traffic?sort=traffic-groups.latency.desc`:
@@ -296,9 +403,14 @@ banner, no retry signal -- silently mislabeled data.
   every count ends at one x; on Traffic
   by alias a glob step such as `via alias claude-sonnet*` adds a faint
   `(matches any model name starting with claude-sonnet)` and a plain step
-  adds nothing. On Now, hovering the TIME TO FIRST TOKEN (P50) and CACHE HIT
-  labels shows how each is computed; the line under TTFT is its p90, and
-  under CACHE HIT nothing while there are hits.
+  adds nothing. The counts and shares of the `Alias chain` block cover only the
+  requests that were sent: they and the row's `Not sent` count add up to its
+  Requests, and with none sent each step reads `0 req` and no share. On Now,
+  hovering the TIME TO FIRST TOKEN (P50) and CACHE HIT
+  labels shows how each is computed; the line under TTFT is its p90, under
+  SERVED BY FALLBACK its count and total (`0 of 100 req` at 0%), and
+  under CACHE HIT nothing while there are hits, `no cache hits yet` at a
+  measured 0%, and `no cache read reported` when no request reported one.
 
 ## 5. Doctor tab
 
@@ -306,37 +418,71 @@ banner, no retry signal -- silently mislabeled data.
   "Needs attention" head followed by `1 degraded` in amber (the figure and
   its state word, no dot), the same number as the tab badge, and no separate
   count card above it; the head reads the same way as on Now. When every
-  item shares one state, the rows do not repeat the state word. The doctor checks read as
-  one line, `No check reported a problem.`, not as the large "Every check
-  passed" card. A finding's fix reads under the label `Fix`, as on Now and
+  item shares one state, the rows do not repeat the state word. Findings, when
+  there are any, come next, then one card, `Doctor report`, with one fact
+  per row, and the problem list last. A finding's fix reads under the label `Fix`, as on Now and
   Accounts. Findings sit under their kind's name (Logins, Prices, ...), in
   the same order as the passed checks' kinds, each kind name set in the
   same size and weight as the passed checks' kind names, with no rule under
   it.
-- On a healthy daemon the head reads `Needs attention` with a faint `0` and
-  nothing under it; the "Every check passed" card shows, its
-  title alone. No model-problem line shows while the Models badge is empty.
-- Opening `N checks passed` shows one closed line per kind (Providers,
+- Add a model on an `oauth://codex#<label>` login that is not stored, with no
+  alias naming it, and reload. Within one refresh Now and Doctor list the
+  model's name with `Failed to load: this login is not stored`, the login
+  command under `Fix` and a link to Accounts; the line at the top of the page
+  reads `Degraded` in amber with the same words, never `All routes healthy`.
+  Log in with that command: the item turns into its faint recovered line.
+- On a healthy daemon the head reads `Needs attention` with no figure, over
+  `Nothing needs attention now.`; the card's `Checks` row reads `All <n>
+  checks passed`. No `Model problems` row shows while the Models badge is
+  empty.
+- Opening the `Checks` row (`All <n> checks passed`, or `<n> of <total>
+  checks passed` beside findings) shows one closed line per kind (Providers,
   Config, Logins, Prices, Output limits, ...) with its count. Opening Output
   limits shows every check's name on one left edge: a single check as its
   name, then its sentence beside it, no wider than a line of prose; a
   sentence several checks share said once as a muted sub-heading, the model
   names that share it one per row under it (no comma list, no grid beside
   it; on the `dense` case `no default limit` heads its names); no
-  warning or failure is listed. Opening Prompt cache shows `cache markers` as labelled numbers
-  (lanes evaluated with the window, markers sent with no cache activity,
-  with cache activity, too few turns to judge), a zero faint; on a daemon
-  whose ledger could not answer it reads `unavailable: <class>`. Prices is one
+  warning or failure is listed. Prices is one
   line, `Prices: <n> models checked - See Config`, whose link opens Config
   (where the prices are rows); a failing price check still shows as its own
   finding. Two kinds left
   open stay open across several refreshes.
-- `Lanes since start` heads three rows, `Reachable`, `Degraded` and `Not
+- Under the report, `Problems since routectl started` says when that was. On
+  a fresh daemon it reads `routectl has seen no errors of its own.` and
+  `Known limits 0`; with or without rows, the line under the title says what
+  the list leaves out. Send a
+  Messages request with a web search tool to an `openai-chat` target: within
+  one refresh `Known limits` counts 1, stays closed, and opened shows `A
+  built-in tool was left out` over
+  `openai-compat/non_custom_tool_unrepresentable`. Left open, it stays open
+  across refreshes, and no row of the report card counts it. At 720 px the
+  table scrolls inside its card and the Report buttons stay at its right edge,
+  behind a vertical line; at 1024 px it fits while model names are short, and
+  scrolls for a dated one. Tab to the table: its blue
+  outline is whole. Stop the daemon: the last list stays, dimmed, under
+  `Last read at` and its time, which is not dimmed.
+- With a problem in the list, the report card ends with the row `routectl's
+  own errors`, `<n> entries since start` (`1 entry since start` for one) and
+  `See the list`. Enter on its link scrolls to the list's title, just under the top bar, and focuses it; the address does not change.
+  The Doctor badge and the `Needs attention` count do not include it.
+- Report opens a window over the page with the focus on its title, which has
+  the blue outline when opened by keyboard, and the row's words under it. The
+  title, the words,
+  the notice about GitHub and both buttons stay in view while the text
+  scrolls, also at 200% text. Hovering `Continue to GitHub` shows the address
+  the browser would open. Do NOT click it for this check: opening it already
+  sends the text. Clear `Include reproduction details`: `Steps to reproduce`
+  leaves the text and joins the list `Still to fill in on GitHub`. With an
+  outline too long for the link, the notice and `Copy` stand right under the
+  option without scrolling, and pasting comes first in that list. Close with Escape
+  and with Close: the focus is back on the row's button each time.
+- The card's `Lanes since start` row holds three counts, `Reachable`, `Degraded` and `Not
   used yet`, each with its count in a right-aligned figure column (a zero
-  faint); hovering the block (or a screen reader) gives `from real traffic;
+  faint); hovering the row's name (or a screen reader) gives `from real traffic;
   Doctor sends no test requests`. Right after a restart every lane counts
   under `Not used yet`; a lane whose request succeeds moves to `Reachable`.
-  These counts and the one-line checks all-clear are set in
+  These counts and the checks row are set in
   the page's sans text font, not monospace.
 - Every label and column head on all six views reads in sentence case
   (`Error rate`, `Members`, `Fix`, `Placement`), never in capitals and never
@@ -350,9 +496,9 @@ banner, no retry signal -- silently mislabeled data.
 
 ### Capability writes
 
-- On a healthy daemon capability writes are one line, `Capability writes: no
-  failures since start`. Once any counter is not zero the card shows its
-  three separate counters with `a learned verdict may not survive a
+- On a healthy daemon capability writes are one row of the report card, `No
+  failures since start`. Once any counter is not zero a card of its own in
+  place of the row shows three separate counters with `a learned verdict may not survive a
   restart`. The Doctor tab shows no capability matrix: what each lane has
   learned is on the Models tab.
 
@@ -370,7 +516,7 @@ banner, no retry signal -- silently mislabeled data.
   per row with its count right-aligned, then `Capabilities` with one row per
   capability seen so far and one faint `<n> not yet seen` line for the rest
   (its tooltip lists them). No `Refuses` rows: a refusal is its capability's
-  row reading `refused`. The single-entry model's block has all of these too and leaves out
+  row reading `Refused`. The single-entry model's block has all of these too and leaves out
   only the state its item shows. No row holds two values, a chip or a
   comma list.
 - Log one seat out and open another lane's breaker on that model: its item
@@ -395,21 +541,127 @@ banner, no retry signal -- silently mislabeled data.
   a third nickname on a different upstream, against a learned store holding a
   `broken` row for the shared `<provider>#<upstream>` lane and nothing for the
   other. The shared model's lane names each nickname on its own row and its
-  `Capabilities` rows show the capability as `web search` beside `refused`;
-  the other lane has no `refused` row and no `Refuses` heading on either. A lane with no
+  `Capabilities` rows show the capability as `Web search` beside `Refused`;
+  the other lane has no `Refused` row and no `Refuses` heading on either. A lane with no
   capability cell shows a faint `-` beside `Capabilities`, which a screen
   reader reads as `none`.
 - Seed a learned output ceiling (`ceiling:<n>`) on a lane. Hover that
   capability's row: the tooltip ends in `value ceiling:<n>`; a row for a
   capability whose verdict writes no value ends in `value -`. The row reads
-  the capability and verdict in plain words (`web search` beside
-  `refused`); its tooltip starts with the bare capability key, the one to
-  copy into `force_supported`. The pane gives each lane its own
+  the capability by its plain name and the verdict in plain words
+  (`Web search` beside `Refused`, `Extended thinking` beside `Verified`);
+  a field key with a plain name (`Output limit`, `Temperature`) shows no
+  visible `field` prefix. A field key without one (an override on
+  `field:response_format`, say) is named by the key itself, its underscores
+  spaced and its `field:` prefix kept (`field:response format`), so it
+  still matches the key. Its tooltip starts with the bare capability key, the one
+  to copy into `force_supported`, then the verdict token; for a learned
+  row `evidence <grade>` follows the tokens, and a learned refusal's
+  `value ...` comes after the grade. The pane gives each lane its own
   `Capabilities` rows: one capability per row, the name in one column and
-  its verdict (`works`, `not yet seen`, `refused`, ...) in a second column
+  its words (`Verified`, `Refused`, `Supported by config`, ...) in a second column
   that starts at one left edge. Capabilities with no result yet are not
   rows: one faint `<n> not yet seen` line per lane counts them, its tooltip
   naming them; no comma list, no chip; the refused ones are marked. No row shows an underscore.
+- A learned row reads how strong its evidence is, in sentence case. Seed
+  one negative seen once on an inferred signal: it reads `Suspected (1
+  observation)`. Seed a live F3 negative seen twice: it reads `Possibly
+  ignored`. Each has the note `Does not affect routing` directly under its
+  words (visible text, not only a
+  tooltip), and neither is marked as a capability the lane cannot use. An
+  explicit or probe-confirmed refusal reads `Refused`, marked; where the
+  panel serves a known `refusal_effect`, one note says what happens to a
+  request (its own item below), and otherwise it has none. A confirmed
+  positive reads `Verified`. An override on a capability
+  that also has a learned suspicion reads `Supported by config` or
+  `Unsupported by config` with no note. Check at 720, 1024 and 1440 px, and
+  at 1440 px with 200% text, that each note sits directly under its own words,
+  clearly nearer to them than to the next row, also beside a name that wraps
+  (a long beta flag), and that nothing scrolls sideways.
+- An output limit with routing authority reads as the limit. Seed an
+  explicit `ceiling:8192` on one lane: its row is named `Output limit` and
+  reads `8,192 tokens` (grouped digits, tabular figures), not `Refused`, and
+  is not marked; while its action is `adjust` (tooltip), one note under
+  it reads `Higher limits are normally lowered to 8,192`. Force one capability
+  write to fail (or serve the lane from a loopback address): the tooltip names
+  `route_away` and the note reads `May use fallback above 8,192`.
+  Seed `ceiling:4096` on another: it reads `4,096 tokens` with its note.
+  Seed `ceiling:4095` on a third: it reads `Unusable limit`, with the note
+  `May use fallback when a request sets a limit`, and 4095 is not shown as
+  the visible limit anywhere on the pane; hovering the row, the tooltip
+  still carries the raw stored `value ceiling:4095`. Let the usable and the
+  unusable entries lapse (a re-probe is due): the tooltip names `reprobe`,
+  and each keeps `8,192 tokens` or `Unusable
+  limit` with the note `Due for a re-test` in place of the one it had. A ceiling seen once on an inferred signal reads `Suspected (1
+  observation)` with `Does not affect routing`, never a limit. A learned
+  temperature drop reads `Temperature` beside `Refused`, with `adjust` in its
+  tooltip and the note below; a refused web search keeps `route_away`. A
+  limit row never carries two notes. Check at 720 and 1440 px, light and
+  dark, and at 1440 px with 200% text: each fact on its own row and nothing
+  scrolls sideways.
+- A learned `Refused` row says what happens to a request, as visible text in
+  the note under it. Seed a temperature refusal on a chat lane and an
+  advisor refusal on an Anthropic lane: each reads `Normally removed before
+  sending`. Seed
+  `field:output_config.effort.xhigh` with `shape:high` on an Anthropic lane:
+  `Normally changed before sending`. Seed a web search refusal on the
+  Anthropic lane: `May use fallback when requested`. Seed web search, advisor
+  and a beta flag on the chat lane, whose requests never carry them: each
+  reads `Refused` with no note. Seed a beta flag on an API-key Anthropic lane:
+  `Normally removed before sending`; the same flag on an entry with
+  `credential = "forwarded"`, and `reasoning_replay:codex` on any lane, read
+  `Refused` with no note. Let these refusals lapse: each reads `Due for a
+  re-test` (`reprobe` in the tooltip), the ones that had no note included.
+  Send a request with a temperature and hold its answer: the note on that row
+  goes while the request is in flight; when it is served the row goes too, when
+  the client leaves the note is back, and when it is refused again the row reads
+  `Normally removed before sending`. Tab through the page: focus passes from the
+  list item past these rows, none of them takes it, and the notes are
+  readable without hovering. Check at 720, 1024 and 1440 px, light and dark,
+  and at 1440 px with 200% text.
+- Learning off. Keep the learned rows above (a suspicion seen once, an
+  advisory one, a refusal, a verified row, a usable and an unusable output
+  limit) and an override on one of their capabilities, then set
+  `[capability] enabled = false` and reload the config. Doctor warns
+  `Learning is off. Stored entries are not used or updated. Eligible
+  requests can still be repaired after rejection, within the per-request
+  limit.` On Models each learned row keeps its value (`Suspected (1
+  observation)`, `Possibly ignored`, `Refused`, `Verified`, `8,192 tokens`,
+  `Unusable limit`) and has exactly one note under it, `Stored, not in
+  use`; no `Does not affect routing`, `May use fallback`, `Normally removed`,
+  `Normally changed`, `Due for a re-test` or `Higher limits` text shows anywhere on the pane. The one exception is a learned row on a flag the
+  shipped seed withholds, below. The overridden row, a Bedrock lane's
+  `Withheld by default` rows and a capability whose nicknames disagree get
+  no note. With the model picked and its list item focused, turn learning
+  back on and reload: the stored notes go, the routing and fallback notes
+  return, and the same item stays picked and focused. With learning off and
+  an empty learned store, nothing is marked and the `<n> not yet seen`
+  count is the same as with learning on. Check at 720 and 1440 px.
+- On a Bedrock entry, a beta flag the shipped seed withholds reads
+  `Withheld by default`, never `Refused`; once that lane has learned an
+  actual refusal of the same flag it reads `Refused` with `Normally removed
+  before sending` (learning on).
+- A learned row whose evidence has no force over a flag the shipped seed
+  withholds still shows the default withhold as its value. On a Bedrock
+  lane, seed a suspicion seen once and a live F3 suspicion seen twice of two
+  seeded flags, and an explicit refusal of the third. With learning on, each
+  suspicion reads `Withheld by default`, marked like the seed-only lane's
+  row, with one note `Learned suspicion does not affect routing`; the
+  refusal reads `Refused`, marked, with `Normally removed before sending`. Set `[capability] enabled =
+  false` and reload: both suspicions read `Withheld by default` with
+  `Learned suspicion not in use`, and the refusal reads `Withheld by
+  default` with `Learned refusal not in use`. The tooltip of each of these
+  default rows says `decided by seed`, never `decided by learned`. A
+  suspicion of a non-beta capability on the same lane keeps `Suspected (1
+  observation)` with `Does not affect routing` (or `Stored, not in use` with
+  learning off). `routectl doctor` names both facts in the same cells:
+  `suspected (1 observation)[live] routing unaffected; withheld by
+  default[seed]->withhold` with learning on, `refused[live] not in use;
+  withheld by default[seed]->withhold` with learning off. Check at 720 and
+  1440 px.
+- A plain capability name (`Web search`, `Output limit`) is text, not code,
+  in the accessibility tree; a beta flag or another key with no plain label
+  is shown as its key and set as code.
 - A `verified` row on the same lane must not render as a refused row. Seed
   it with a recognized `evidence_class` (for example `schema_parse`): replay
   skips a `verified` row whose class is missing or unrecognized, so a row
@@ -522,8 +774,10 @@ banner, no retry signal -- silently mislabeled data.
   under its bar, every bar in a pool card ending at the same edge, and
   `Stale, <age> ago` only once the reading is stale. In the dark theme
   the stale meter's fill is plainly dimmer than a fresh one beside it; in
-  the light theme the dim is slighter. A seat with no reading yet says
-  `no reading yet`, never a meter at zero. A window the vendor's latest
+  the light theme the dim is slighter. A seat with no reading since the
+  daemon started says `no reading since restart` on Now and Accounts, never a
+  meter at zero, also when `routectl usage` prints an older one: restart the
+  daemon to see it. A window the vendor's latest
   complete report left out while it still binds keeps its meter and reads
   `From an earlier report` in the same neutral mark as `Stale`, never
   amber or red.
@@ -543,7 +797,7 @@ banner, no retry signal -- silently mislabeled data.
   ranked in <pool>`) and the reason in plain words, the raw token in the
   reason's tooltip. In the `five-seat-pool` case `seat-2` reads `little
   room left in a usage window`, `seat-3` `its usage reading is stale` and
-  `seat-4` `no usage reading yet`; `seat-1` and `seat-5` have no line.
+  `seat-4` `no reading since restart`; `seat-1` and `seat-5` have no line.
   When every model of a pool holds the seat back the same way, one line
   says it without naming them and a model that differs gets its own line,
   `... in <pool> for <model>`; when some models rank it on pace, each model
@@ -552,8 +806,9 @@ banner, no retry signal -- silently mislabeled data.
   API-key or cloud entry no pool ranks shows no placement line at all,
   never `rank 0`.
 - Send a few requests through one pool seat. On Accounts that seat's
-  `Requests` and `Cost` columns show its count and `$<n>*`, with
-  `* at API prices` once under the pools. A configured seat
+  `Requests` and `Estimated cost` columns show its count and `$<n>`, with
+  `some prices missing` under a dollar figure that leaves something out and
+  `no price` under a `-` that does. A configured seat
   that carried nothing reads `no traffic today` across both, never `0`. Send a
   request through an API-key entry: its row shows its own request count and
   cost; an API-key or cloud entry that carried nothing reads `no traffic
@@ -569,6 +824,19 @@ banner, no retry signal -- silently mislabeled data.
   minute the last sweep age appears and hovering `Last sweep` reads `1 sweep
   since restart`; `Last clean sweep` shows only when it differs from the last
   sweep. On a daemon with no credential store both read `Stopped` in amber.
+  Set `[usage] poll = false` and reload: the usage poll reads `Off` with a
+  grey dot and no rows under it, also in a config with no login and also after
+  the first minute, and the refresh job still reads `Running`.
+- Name a login no one has logged in to in an `openai-responses` provider entry
+  on the Codex host, with one model on it and no alias, and reload: Now and
+  Accounts read `failed to load` for it, in the color an `unusable` login has
+  there, and Accounts says under it `not loaded at the last start or reload;
+  routectl's log says why`. A login no model names is not listed. On Now and
+  Doctor the model's item and the line at the top have a `See Accounts` link.
+  With another model loaded on the same login, neither has one. With several
+  models failed on that entry, the line at the top counts them with the reason
+  in brackets, as in `codex-one: 4 models failed to load (this login is not
+  stored)`, without their names, which the item lists.
 - The top bar (the status line, then the six tabs) stays at the top of the
   window as a view scrolls, at 720, 1024 and 1440 px and at 1440 px with
   200% text; Tab through a long view and no focused element hides under it.
@@ -669,7 +937,9 @@ banner, no retry signal -- silently mislabeled data.
 - Select a fix command with the mouse and wait through three polls with
   nothing changing: the selection stays, and Ctrl+C copies the full command.
   The `since <age> ago` text beside it keeps advancing (ages update every
-  poll; only the nodes that changed are replaced).
+  poll; only the nodes that changed are replaced). If the item recovers
+  meanwhile, it turns into its recovered line on the next poll and the
+  selection ends.
 - At 800 px wide the Models list and pane stack and the page does not
   scroll sideways. A cause line's fix command wraps inside its box instead
   of running out of the list, and a click still selects the whole command.
@@ -697,12 +967,14 @@ banner, no retry signal -- silently mislabeled data.
   `^v` while hovered or Tab-focused, without the column shifting. Tab to an
   unsorted header: the focus ring goes round the label and the `^v` hint
   together, never through the hint; a sorted header's `^` or `v` sits inside
-  its ring the same way. On a numeric column (Traffic REQUESTS, COST, ...)
+  its ring the same way. On a numeric column (Traffic Requests, Estimated cost, ...)
   the mark sits before the label, and the label ends on the same right edge
   as the figures under it, at rest, focused and sorted. The space between
   the mark and the label is the same for the `^v` hint as for a sorted
   `^` or `v`, about a word space (the mark never reads as part of the
-  label), at default text and at 200% text.
+  label), at default text and at 200% text. Where the label runs over two
+  lines (Traffic by provider at 1024 px, sorted by cost), the mark stands
+  beside the first line's words, never nearer the heading on its left.
 
 ## UI review cases
 
@@ -718,10 +990,11 @@ signature in headless Chrome:
 | `one-seat` | One seat alone in pool `main`, with two windows and traffic today. |
 | `five-seat-pool` | Five seats in pool `seats`: two carry traffic (one window 95% used), three are idle (a stale reading, a seat never read, a window not started). The three held-back seats each show a placement line with their reason; the other two show none. |
 | `paced-pool` | Six seats in pool `seats`, every one ranked on usage pace (two tied first): no placement line on any seat. Four sit on long entry names (hyphenated, snake_case, with no separator, and ending in an underscore), two of them with long labels (`team_research_west`, `northbound_lab`): each wraps inside the account column, breaking after its separators, with the label never alone on a line and never running past the column. Only the seat labelled `(c)` has a 7 day window: the others read `-` in the `7 days used` column. A second pool `standby` holds one short-named seat, `spare (sp)`: its `5 h used` and `7 days used` columns start at the same x as the first pool's. |
-| `logged-out` | Two seats in pool `seats`, `seat-b (b)` logged out for 40 min: its plain cause, its login fix and an `account_unusable` item on Now. |
+| `logged-out` | Two seats in pool `seats`, `seat-b` logged out for 40 min: its plain cause, its login fix and an `account_unusable` item on Now. |
 | `key-unusable` | The `logged-out` pool, plus a third logged-out seat `seat-c` whose label holds two spaces in a row (`night  shift`), beside the `empty` case's API-key and cloud entries, the `compat` entry's credential unreadable for 15 min. Models: each logged-out seat's cause line offers its login command as code to copy, the `seat-c` one with both spaces kept; the `compat` line shows `Fix` and the correction in words, with nothing to copy. |
+| `named-seats` | Three seats in pool `seats`, two logged out for 40 min. Now, Accounts, Config, Traffic by Seat and the needs-attention items name them alike: `anthropic-laboratory` without its label, which the entry ends in, and `anthropic-lab-west (plant)` with it. At 1440 px each name is one line on Accounts; at 760 px it breaks after a hyphen. |
 | `poll-failing` | One seat whose usage poll has failed for 15 min: a `usage_poll_failing` item on Now. |
-| `dense` | Every view at daily density. Accounts: five seats in pool `seats` (one on a long hyphenated entry name), each with a 5 h and a 7-day window (one 93% used and held back as low on room, one at 100% with an expired login, one window not started, one revoked with stale readings), a second pool `standby` with one short-named seat, beside eight API-key, cloud and local entries. Models: the pool's upstream on seven lanes (the five seats, the `standby` pool's seat and the `relay` entry that forwards the client's credential) reading 2 unusable, 1 retrying, 4 ok; `seat-1`'s lane changed in transit on 12 paths, most first; learned capabilities on three seats in every verdict. Config: 31 models priced from the shipped table with its date, `glm-5` priced in its own block, derived 1 h writes, two local models unpriced. Doctor: about 100 passes over every section, the `cache markers` counts, and warnings and a failure in three sections. Traffic: 10 models on 9 entries (`sonnet` on three seats), each token column ordering them differently, with errors and priced, subscription and unpriced rows. |
+| `dense` | Every view at daily density. Accounts: five seats in pool `seats` (one on a long hyphenated entry name), each with a 5 h and a 7-day window (one 93% used and held back as low on room, one at 100% with an expired login, one window not started, one revoked with stale readings), a second pool `standby` with one short-named seat, beside eight API-key, cloud and local entries. Models: the pool's upstream on seven lanes (the five seats, the `standby` pool's seat and the `relay` entry that forwards the client's credential) reading 2 unusable, 1 retrying, 4 ok; `seat-1`'s lane changed in transit on 12 paths, most first; learned capabilities on three seats in every verdict. Config: 31 models priced from the shipped table with its date, `glm-5` priced in its own block, derived 1 h writes, two local models unpriced. Doctor: about 100 passes over every section, and warnings and a failure in three sections. Traffic: 10 models on 9 entries (`sonnet` on three seats), each token column ordering them differently, with errors and priced, subscription and unpriced rows. |
 
 ### Serving a case to a browser
 

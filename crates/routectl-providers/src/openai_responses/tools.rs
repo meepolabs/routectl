@@ -3,7 +3,9 @@
 //!
 //! `ToolDef::Custom` -> flat Responses shape `{type, name, description?,
 //! parameters, strict?}`. `ToolDef::Other` passes through verbatim so
-//! Anthropic builtins / future shapes ride the egress without code edits.
+//! Anthropic builtins / future shapes ride the egress without code edits,
+//! except an OpenAI Chat freeform tool, whose nested shape the Responses
+//! format does not take: only a Responses client's own is sent.
 //!
 //! Bedrock Mantle receives the function tools alone: a `ToolDef::Other` or a
 //! namespace container may name a server or file it would reach under the
@@ -12,6 +14,11 @@
 //! flat instead.
 //!
 //! tool_choice mapping:
+//!   - a Responses client's object of any other `type` than a mode,
+//!     `function` or `tool` -> as written; left out where the tool it selects
+//!     is, which on Bedrock Mantle is every tool but a function
+//!   - a Responses client's list of allowed tools -> as written, less the
+//!     entries of tools taken off the request
 //!   - `"auto"` / `"required"` / `"none"` -> bare-string passthrough
 //!   - named function (OpenAI object shape, Anthropic-shape, or any
 //!     `{"name"}`-bearing object) -> flat Responses shape
@@ -19,13 +26,19 @@
 //!     nested chat-completions shape is rejected with
 //!     "Unknown parameter: 'tool_choice.function'").
 
+use std::cell::OnceCell;
 use std::collections::BTreeSet;
 
 use serde_json::{Value, json};
 
 use routectl_core::schema::ResponsesNamespaces;
+use routectl_core::tool_def::{
+    AllowedTools, RESPONSES_HOSTED_WEB_SEARCH_TYPES, choice_forbids_calls,
+    choice_names_left_out_freeform, choice_selects, choice_without_entries, declared_outside_tools,
+    declares_tools, demands_a_call_without_tools, holds_freeform, is_chat_freeform_tool,
+};
 use routectl_core::wire_check::{EditKind, EditSite, WireTap, forwards_unknowns};
-use routectl_core::{ChatRequest, CustomTool, ToolDef, sanitize_for_log};
+use routectl_core::{ChatRequest, CustomTool, RequestProvenance, ToolDef, sanitize_for_log};
 
 use super::AuthKind;
 use super::extras::UnknownMemberWithheldTally;
@@ -183,6 +196,17 @@ fn function_tool(c: &CustomTool, members: ToolMembers) -> ResponsesTool {
     }
 }
 
+/// Whether the Responses body for `req` carries `td`. The Bedrock Mantle lane
+/// receives function tools alone; the others receive every tool but a foreign
+/// freeform one.
+pub fn carries_tool(req: &ChatRequest, td: &ToolDef, mantle: bool) -> bool {
+    if mantle {
+        matches!(td, ToolDef::Custom(_))
+    } else {
+        !is_foreign_freeform(req, td)
+    }
+}
+
 /// Translate `req.tools` into the Responses `tools` array for the lane
 /// `auth_kind`. Returns an empty Vec when no tools are configured -- the
 /// parent `ResponsesRequest` skips serializing the field when empty.
@@ -195,7 +219,292 @@ pub(super) fn translate_tools(
     if auth_kind == AuthKind::BedrockMantle {
         return translate_mantle_tools(req, tap, withheld);
     }
+    withhold_chat_freeform_tools(req, tap, withheld);
     translate_first_party_tools(req, ToolMembers::of(req, auth_kind))
+}
+
+/// Whether the body leaves out `req.tool_choice` because it names a freeform
+/// tool the lane does not send, or demands a call and none of the client's
+/// tools is sent. A Responses client's own choice reaches the API-key and
+/// ChatGPT lanes, as its tools do, wherever it declared them.
+pub fn withholds_choice(req: &ChatRequest, mantle: bool) -> bool {
+    let carries = |td: &ToolDef| carries_tool(req, td, mantle);
+    !is_native(req, mantle)
+        && (choice_names_left_out_freeform(req, carries)
+            || (declares_tools(req) && demands_a_call_without_tools(req, carries)))
+}
+
+/// Whether the body states one tool call per reply and offers a tool the model
+/// may call. A Responses client's tools reach the API-key and ChatGPT lanes
+/// wherever it declared them.
+pub fn states_one_call(req: &ChatRequest, mantle: bool) -> bool {
+    let offers_tools = || {
+        req.tools
+            .iter()
+            .flatten()
+            .any(|td| carries_tool(req, td, mantle))
+            || (is_native(req, mantle) && declares_tools(req))
+    };
+    crate::parallel_tools::parallel_calls_allowed(req) == Some(false)
+        && !choice_forbids_calls(req.tool_choice.as_ref())
+        && offers_tools()
+}
+
+/// Whether the lane sends a Responses client its own dialect in full.
+fn is_native(req: &ChatRequest, mantle: bool) -> bool {
+    !mantle && req.routectl_internal.provenance == RequestProvenance::ResponsesIngress
+}
+
+/// The `tool_choice` of the Responses body. One only the Responses format has
+/// ([`is_own_format_choice`]) is sent as its client wrote it where the client's
+/// tools are, and left out where the tool it selects is not; one
+/// [`withholds_choice`] names is left out, recorded on `withheld`. `auto` and
+/// `none` stay without a tool: neither demands one.
+/// TRANSLATION-DROP: lane=openai-responses class=unknown_member_withheld test=a_responses_lane_withholds_and_counts_a_choice_with_its_freeform_tool
+pub(super) fn body_tool_choice(
+    req: &ChatRequest,
+    auth_kind: AuthKind,
+    tap: Option<&WireTap>,
+    withheld: &mut UnknownMemberWithheldTally,
+) -> Option<Value> {
+    let mantle = auth_kind == AuthKind::BedrockMantle;
+    if withholds_choice(req, mantle) {
+        withheld.record();
+        if !req.routectl_internal.background_probe {
+            tracing::warn!(
+                "openai-responses egress: dropping a tool_choice that names a freeform tool or \
+                 demands a call; this lane is not sent the tool"
+            );
+        }
+        if let Some(tap) = tap {
+            declare(
+                tap,
+                choice_edit_site(mantle),
+                "/tool_choice",
+                EditKind::Remove,
+            );
+        }
+        return None;
+    }
+    let choice = req.tool_choice.as_ref()?;
+    let is_own_client = req.routectl_internal.provenance == RequestProvenance::ResponsesIngress;
+    let is_own_format = is_own_client && is_own_format_choice(choice);
+    let declared_by_client = OnceCell::new();
+    let is_lost = |choice: &Value| lost_its_tool(req, choice, &declared_by_client);
+    let is_list = AllowedTools::of(choice).is_some();
+    let sent = if !is_own_format {
+        translate_tool_choice(Some(choice))
+    } else if mantle && selects_another_kind_of_tool(choice)
+        || !mantle && !is_list && is_lost(choice)
+    {
+        withhold_choice_of_unsent_tool()
+    } else if mantle {
+        translate_tool_choice(Some(choice))
+    } else {
+        Some(without_lost_entries(choice, is_lost, tap))
+    };
+    if let Some(tap) = tap
+        && is_own_client
+        && sent.is_none()
+        && choice.is_object()
+    {
+        declare(
+            tap,
+            choice_edit_site(mantle),
+            "/tool_choice",
+            EditKind::Remove,
+        );
+    }
+    sent
+}
+
+const fn choice_edit_site(mantle: bool) -> EditSite {
+    if mantle {
+        EditSite::AuthSurfaceGate
+    } else {
+        EditSite::DialectFieldStrip
+    }
+}
+
+/// Whether `choice` is an object only the Responses format has: one of any
+/// `type` but the modes and the two that name a function, whatever else it
+/// holds. A `custom` one without a name selects nothing.
+fn is_own_format_choice(choice: &Value) -> bool {
+    match choice.get("type").and_then(Value::as_str) {
+        None | Some("auto" | "any" | "required" | "none" | "function" | "tool") => false,
+        Some("custom") => {
+            let name = choice.get("name").and_then(Value::as_str);
+            name.is_some_and(|name| !name.is_empty())
+        }
+        Some(_) => true,
+    }
+}
+
+/// Whether `choice`, one of [`is_own_format_choice`], selects a tool that is
+/// neither a function nor a freeform tool. A list of allowed tools can hold
+/// functions, so it is not one.
+fn selects_another_kind_of_tool(choice: &Value) -> bool {
+    !matches!(
+        choice.get("type").and_then(Value::as_str),
+        Some("custom" | "allowed_tools")
+    )
+}
+
+#[cfg(test)]
+thread_local! {
+    static CLIENT_BODY_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How often this thread parsed a client's body for its declared tools.
+#[cfg(test)]
+pub(super) fn client_body_parses() -> usize {
+    CLIENT_BODY_PARSES.get()
+}
+
+/// Whether the client declared the tool `choice` selects and `req` has it no
+/// more: it was taken off the request before this body. A choice of a tool the
+/// client never declared has lost nothing. `declared_by_client` keeps what
+/// [`client_tools`] read, so one body is parsed once for a whole list.
+fn lost_its_tool(
+    req: &ChatRequest,
+    choice: &Value,
+    declared_by_client: &OnceCell<Vec<Value>>,
+) -> bool {
+    let is_chosen = |tool: &Value| choice_selects(choice, tool);
+    let is_sent = req
+        .tools
+        .iter()
+        .flatten()
+        .any(|td| matches!(td, ToolDef::Other(v) if is_chosen(v)))
+        || declared_outside_tools(req).any(|declared| holds_tool(declared, &is_chosen));
+    !is_sent
+        && declared_by_client
+            .get_or_init(|| client_tools(req))
+            .iter()
+            .any(is_chosen)
+}
+
+/// The top-level tools of the client's own body, which still has those taken
+/// off `req`.
+fn client_tools(req: &ChatRequest) -> Vec<Value> {
+    #[cfg(test)]
+    CLIENT_BODY_PARSES.with(|parses| parses.set(parses.get() + 1));
+    let client = req.routectl_internal.ingress_wire.as_ref();
+    let body = client.and_then(|wire| serde_json::from_slice::<Value>(&wire.bytes).ok());
+    match body.and_then(|mut body| body.get_mut("tools").map(Value::take)) {
+        Some(Value::Array(tools)) => tools,
+        _ => Vec::new(),
+    }
+}
+
+/// `choice` as written, save the entries of an allowed-tools list whose tool
+/// was taken off the request ([`lost_its_tool`]). A list that allowed nothing
+/// else forbids calls, which is counted.
+/// TRANSLATION-DROP: lane=openai-responses class=tool_choice_shape_unrepresentable test=a_list_loses_only_the_entry_of_a_tool_taken_off_before_the_body_is_built
+fn without_lost_entries(
+    choice: &Value,
+    is_lost: impl Fn(&Value) -> bool,
+    tap: Option<&WireTap>,
+) -> Value {
+    let kept = choice_without_entries(choice, |entry| {
+        is_own_format_choice(entry) && is_lost(entry)
+    });
+    if kept.as_ref() != Some(choice)
+        && let Some(tap) = tap
+    {
+        declare(
+            tap,
+            choice_edit_site(false),
+            "/tool_choice",
+            EditKind::Rewrite,
+        );
+    }
+    kept.unwrap_or_else(|| {
+        record_translation_drop(super::LANE, "tool_choice_shape_unrepresentable");
+        tracing::warn!(
+            "openai-responses egress: dropping a list of allowed tools that are all left out"
+        );
+        json!("none")
+    })
+}
+
+/// Whether `declared`, a tool or a namespace container, is or holds a tool
+/// `matches` accepts.
+fn holds_tool(declared: &Value, matches: &impl Fn(&Value) -> bool) -> bool {
+    let members = declared.get("tools").and_then(Value::as_array);
+    matches(declared)
+        || members
+            .into_iter()
+            .flatten()
+            .any(|member| holds_tool(member, matches))
+}
+
+/// Leave out the choice of a tool the body does not carry. A name in it is
+/// that tool's, never a function's.
+/// TRANSLATION-DROP: lane=openai-responses class=tool_choice_shape_unrepresentable test=mantle_leaves_out_and_counts_a_choice_of_a_tool_it_is_not_sent
+fn withhold_choice_of_unsent_tool() -> Option<Value> {
+    let mut tally = ToolChoiceDropTally::default();
+    tally.record_shape_unrepresentable();
+    tally.flush();
+    tracing::warn!(
+        "openai-responses egress: dropping a tool_choice of a tool this lane is not sent"
+    );
+    None
+}
+
+/// Whether the wire `tool_choice` `choice` forces a call: `"required"`, or an
+/// object typed `function`, `custom`, `mcp`, a Responses hosted search, or
+/// `allowed_tools` with `mode: "required"`. Any other type is not known to
+/// force one.
+pub fn is_forcing(choice: &Value) -> bool {
+    match choice.get("type").and_then(Value::as_str) {
+        Some("function" | "custom" | "mcp") => true,
+        Some("allowed_tools") => choice.get("mode").is_some_and(|mode| mode == "required"),
+        Some(kind) => RESPONSES_HOSTED_WEB_SEARCH_TYPES.contains(&kind),
+        None => choice == "required",
+    }
+}
+
+/// Whether `td` is a Chat freeform tool this wire has no shape for. A
+/// Responses client's value is its own dialect's and stays verbatim.
+fn is_foreign_freeform(req: &ChatRequest, td: &ToolDef) -> bool {
+    req.routectl_internal.provenance != RequestProvenance::ResponsesIngress
+        && matches!(td, ToolDef::Other(v) if holds_freeform(v, &is_chat_freeform_tool))
+}
+
+/// Declare the Chat freeform tools [`translate_first_party_tools`] leaves
+/// out, and count and log them unless the client forbade calling them.
+/// TRANSLATION-DROP: lane=openai-responses class=unknown_member_withheld test=the_responses_egress_withholds_counts_and_declares_a_chat_freeform_tool
+fn withhold_chat_freeform_tools(
+    req: &ChatRequest,
+    tap: Option<&WireTap>,
+    withheld: &mut UnknownMemberWithheldTally,
+) {
+    let mut count = 0_usize;
+    for (index, td) in req.tools.iter().flatten().enumerate() {
+        if is_foreign_freeform(req, td) {
+            count += 1;
+            if let Some(tap) = tap {
+                declare(
+                    tap,
+                    EditSite::DialectFieldStrip,
+                    format!("/tools/{index}"),
+                    EditKind::Remove,
+                );
+            }
+        }
+    }
+    if count == 0 || choice_forbids_calls(req.tool_choice.as_ref()) {
+        return;
+    }
+    withheld.record();
+    if !req.routectl_internal.background_probe {
+        tracing::warn!(
+            count,
+            "openai-responses egress: dropping Chat freeform tools; the Responses format does \
+             not take their shape"
+        );
+    }
 }
 
 /// Tools an `additional_tools` input item already declares are omitted:
@@ -211,7 +520,9 @@ fn translate_first_party_tools(req: &ChatRequest, members: ToolMembers) -> Vec<R
     let declared = tools
         .iter()
         .zip(flattened)
-        .filter(|(td, is_member)| !is_member && !inline.declares(td))
+        .filter(|(td, is_member)| {
+            !is_member && !inline.declares(td) && carries_tool(req, td, false)
+        })
         .map(|(td, _)| td);
     for td in declared {
         match td {
@@ -257,7 +568,7 @@ fn translate_mantle_tools(
     let tools = req.tools.as_deref().unwrap_or_default();
     let unmodeled = tools
         .iter()
-        .filter(|td| matches!(td, ToolDef::Other(_)))
+        .filter(|td| !carries_tool(req, td, true))
         .count();
     let containers = req.routectl_internal.responses_namespaces.containers.len();
     let tool_members = withheld_tool_members(req, tools);
@@ -409,7 +720,7 @@ impl ToolChoiceDropTally {
 /// request's tool_choice passes through exactly once, and nothing below it
 /// is fallible, so the flush cannot be skipped by an early `?` the way a
 /// flush placed further out could be.
-pub(super) fn translate_tool_choice(tc: Option<&Value>) -> Option<Value> {
+fn translate_tool_choice(tc: Option<&Value>) -> Option<Value> {
     let mut tally = ToolChoiceDropTally::default();
     let out = translate_tool_choice_tallied(tc, &mut tally);
     tally.flush();
@@ -522,6 +833,10 @@ fn extract_tool_name(map: &serde_json::Map<String, Value>) -> Option<String> {
     }
     None
 }
+
+#[cfg(test)]
+#[path = "own_tool_choice_tests.rs"]
+mod own_tool_choice_tests;
 
 #[cfg(test)]
 mod tool_choice_drop_tests {

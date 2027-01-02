@@ -49,6 +49,13 @@ use routectl_core::tool_def::RESPONSES_FUNCTION_MEMBERS;
     feature = "openai-responses",
     feature = "gemini"
 ))]
+use routectl_core::tool_def::{CHAT_SEARCH_OPTION, offered_chat_search};
+#[cfg(any(
+    feature = "anthropic-api",
+    feature = "openai-compat",
+    feature = "openai-responses",
+    feature = "gemini"
+))]
 use routectl_core::wire_check::WireTap;
 use routectl_core::wire_check::{EditKind, EditSite, EgressKind, forwards_unknowns};
 use routectl_core::{
@@ -215,34 +222,95 @@ pub fn client_extras_for<'a>(
             foreign_keys: Vec::new(),
         };
     };
-    let operator = operator_payload_extras(req);
     let mut kept = Map::new();
     let mut foreign_keys = Vec::new();
     for (key, value) in dispatched {
-        let refused_as_managed = match matching {
-            #[cfg(any(feature = "anthropic-api", feature = "openai-compat"))]
-            MatchingIngress::SameDialect(_) => is_managed_key(egress, key),
-            MatchingIngress::Http(_) => is_managed_key(egress, key),
-            #[cfg(feature = "gemini")]
-            MatchingIngress::LibraryOnly => false,
-        };
-        if refused_as_managed || handled_by_egress.contains(&key.as_str()) {
-            kept.insert(key.clone(), value.clone());
-            continue;
-        }
-        let operator_value = operator.and_then(|o| o.get(key));
-        if operator_value != Some(value) {
+        let kept_value = kept_across_dialects(
+            req,
+            egress,
+            matching,
+            handled_by_egress,
+            (key.as_str(), value),
+        );
+        if kept_value.as_deref() != Some(value) {
             foreign_keys.push(key.as_str());
         }
-        if let Some(v) = operator_value {
-            kept.insert(key.clone(), v.clone());
+        if let Some(v) = kept_value {
+            kept.insert(key.clone(), v.into_owned());
         }
     }
     foreign_keys.sort_unstable();
+    claim_search_option(req, &mut foreign_keys);
     ClientExtras {
         forwardable: Some(Cow::Owned(Value::Object(kept))),
         foreign_keys,
     }
+}
+
+/// `operator` restricted to what `merged` still carries. An operator object
+/// whose every member is gone yields nothing; an operator that configured
+/// an empty object keeps it.
+pub fn retained_operator_value(operator: &Value, merged: &Value) -> Option<Value> {
+    match (operator, merged) {
+        (Value::Object(operator), Value::Object(_)) if operator.is_empty() => {
+            Some(Value::Object(serde_json::Map::new()))
+        }
+        (Value::Object(operator), Value::Object(merged)) => {
+            let kept: serde_json::Map<String, Value> = operator
+                .iter()
+                .filter_map(|(key, value)| {
+                    retained_operator_value(value, merged.get(key)?).map(|v| (key.clone(), v))
+                })
+                .collect();
+            (!kept.is_empty()).then_some(Value::Object(kept))
+        }
+        _ => (operator == merged).then(|| operator.clone()),
+    }
+}
+
+/// The value [`client_extras_for`] keeps for one entry of a request that does
+/// not speak the egress's dialect: the entry's own under a key the egress
+/// handles itself, otherwise the operator's as far as the entry still holds it,
+/// so a config value taken off the request is not sent either.
+#[cfg(any(
+    feature = "anthropic-api",
+    feature = "openai-compat",
+    feature = "gemini"
+))]
+fn kept_across_dialects<'a>(
+    req: &'a ChatRequest,
+    egress: Dialect,
+    matching: MatchingIngress,
+    handled_by_egress: &[&str],
+    (key, value): (&str, &'a Value),
+) -> Option<Cow<'a, Value>> {
+    let refused_as_managed = match matching {
+        #[cfg(any(feature = "anthropic-api", feature = "openai-compat"))]
+        MatchingIngress::SameDialect(_) => is_managed_key(egress, key),
+        MatchingIngress::Http(_) => is_managed_key(egress, key),
+        #[cfg(feature = "gemini")]
+        MatchingIngress::LibraryOnly => false,
+    };
+    if refused_as_managed || handled_by_egress.contains(&key) {
+        return Some(Cow::Borrowed(value));
+    }
+    retained_operator_value(operator_payload_extras(req)?.get(key)?, value).map(Cow::Owned)
+}
+
+/// The `key` entry of what [`client_extras_for`] forwards for an egress that
+/// handles no key itself, borrowed.
+#[cfg(feature = "anthropic-api")]
+pub fn forwardable_extra<'a>(
+    req: &'a ChatRequest,
+    egress: Dialect,
+    matching: MatchingIngress,
+    key: &str,
+) -> Option<Cow<'a, Value>> {
+    let value = req.provider_extras.as_ref()?.get(key)?;
+    if speaks_egress_dialect(req.routectl_internal.provenance, matching) {
+        return Some(Cow::Borrowed(value));
+    }
+    kept_across_dialects(req, egress, matching, &[], (key, value))
 }
 
 /// One top-level extras entry an egress reads into a field it composes
@@ -291,6 +359,46 @@ pub fn readable_extra<'a>(
     ReadableExtra {
         value: operator,
         foreign: operator != Some(dispatched),
+    }
+}
+
+/// Take the Chat search option off `foreign_keys`, and declare it removed, while
+/// the request offers the search it asks for: what becomes of that tool is what
+/// the request is counted for.
+#[cfg(any(
+    feature = "anthropic-api",
+    feature = "openai-compat",
+    feature = "openai-responses",
+    feature = "gemini"
+))]
+pub fn claim_search_option(req: &ChatRequest, foreign_keys: &mut Vec<&str>) {
+    if offered_chat_search(req).is_none() {
+        return;
+    }
+    let before = foreign_keys.len();
+    foreign_keys.retain(|key| *key != CHAT_SEARCH_OPTION);
+    if foreign_keys.len() < before {
+        declare_foreign_keys(crate::wire_declare::tap(req), &[CHAT_SEARCH_OPTION]);
+    }
+}
+
+/// Take the client's Chat search option off `converted`, whose tools hold it in
+/// Claude's form, and declare it removed: `req` is the request it was made
+/// from. An operator's own value under that name stays.
+#[cfg(feature = "anthropic-api")]
+pub fn take_search_option(req: &ChatRequest, converted: &mut ChatRequest) {
+    let is_operators =
+        operator_payload_extras(req).is_some_and(|extras| extras.contains_key(CHAT_SEARCH_OPTION));
+    if offered_chat_search(req).is_none() || is_operators {
+        return;
+    }
+    let extras = converted.provider_extras.as_mut();
+    if extras
+        .and_then(Value::as_object_mut)
+        .and_then(|extras| extras.remove(CHAT_SEARCH_OPTION))
+        .is_some()
+    {
+        declare_foreign_keys(crate::wire_declare::tap(req), &[CHAT_SEARCH_OPTION]);
     }
 }
 
@@ -516,9 +624,10 @@ fn operator_payload_extras(req: &ChatRequest) -> Option<&Map<String, Value>> {
         .as_object()
 }
 
-/// Per-request record that client extras from another ingress dialect were
-/// withheld. A flag, not a count: the `(lane, class)` counters are per
-/// request, and the egress that owns the request's lane flushes it once.
+/// Per-request record that client extras from another ingress dialect, or
+/// tool members the wire has no slot for, were withheld. A flag, not a
+/// count: the `(lane, class)` counters are per request, and the egress that
+/// owns the request's lane flushes it once.
 #[must_use = "a foreign-dialect withhold counts nothing until its lane flushes it"]
 #[derive(Debug, Default)]
 pub struct ForeignDialectExtraTally {
@@ -549,7 +658,7 @@ impl ForeignDialectExtraTally {
         self.keys.iter().any(|k| k == key)
     }
 
-    /// Whether this request withheld any foreign-dialect client extra.
+    /// Whether this request withheld any client extra or tool member.
     pub const fn dropped(&self) -> bool {
         !self.keys.is_empty()
     }

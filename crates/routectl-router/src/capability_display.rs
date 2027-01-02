@@ -6,6 +6,8 @@
 //! [`resolve_display`](crate::capability_precedence::resolve_display), which
 //! picks among these tokens.
 
+use routectl_providers::openai_compat::PARALLEL_TOOL_CALLS_KEY;
+
 /// Display verdict token for an operator route-away override cell. A
 /// PANEL-ONLY token, distinct from the core
 /// [`Verdict`](routectl_core::capability::Verdict) vocabulary: an
@@ -41,6 +43,94 @@ pub const VERDICT_UNREPRESENTABLE: &str = "unrepresentable";
 pub const SOURCE_PIN: &str = "pin";
 /// Source tag: the lane cannot represent the capability on its wire.
 pub const SOURCE_REPRESENTABILITY: &str = "representability";
+
+/// Evidence token: a learned negative still waiting for corroboration. It
+/// routes nothing. PANEL-ONLY, like every token here.
+pub const EVIDENCE_PENDING: &str = "pending";
+/// Evidence token: a corroborated learned negative of the advisory kind,
+/// which is shown but routes nothing until a probe settles it.
+pub const EVIDENCE_ADVISORY: &str = "advisory";
+/// Evidence token: a learned negative with routing authority, acting or
+/// lapsed into a re-probe.
+pub const EVIDENCE_AUTHORITATIVE: &str = "authoritative";
+/// Evidence token: a verified-working learned positive.
+pub const EVIDENCE_VERIFIED: &str = "verified";
+
+/// The field path a ranked effort rewrite folds its levels into; each level
+/// row's path is this path, a dot, and the level token.
+const EFFORT_PATH: &str = "output_config.effort";
+
+/// The plain-language name a surface shows for a capability key in place of
+/// the key itself. Every well-known key, every closed-table field path and
+/// the effort path has an approved sentence-case label. Any other key,
+/// including every beta flag, reads as itself with its underscores spaced and
+/// its namespace prefix kept, so the technical key stays recognisable.
+pub fn capability_label(key: &str) -> String {
+    let approved = match (
+        crate::field_capability::field_capability_path(key),
+        crate::beta_capability::beta_flag_of(key),
+    ) {
+        (Some(path), _) => field_label(path),
+        (None, Some(_)) => None,
+        (None, None) => well_known_label(key),
+    };
+    approved.map_or_else(|| key.replace('_', " "), str::to_string)
+}
+
+fn well_known_label(key: &str) -> Option<&'static str> {
+    use routectl_core::capability::{
+        COMPUTER_USE, FORCED_TOOL_CHOICE, MODEL_ACCESS, PROMPT_CACHING, REASONING_REPLAY,
+        STRUCTURED_OUTPUT, THINKING, WEB_SEARCH,
+    };
+    Some(match key {
+        WEB_SEARCH => "Web search",
+        COMPUTER_USE => "Computer use",
+        STRUCTURED_OUTPUT => "Structured output",
+        PROMPT_CACHING => "Prompt caching",
+        THINKING => "Extended thinking",
+        REASONING_REPLAY => "Reasoning replay",
+        FORCED_TOOL_CHOICE => "Forced tool choice",
+        MODEL_ACCESS => "Model access",
+        _ => return None,
+    })
+}
+
+fn field_label(path: &str) -> Option<&'static str> {
+    if let Some(level) = path
+        .strip_prefix(EFFORT_PATH)
+        .and_then(|rest| rest.strip_prefix('.'))
+    {
+        return effort_level_label(level);
+    }
+    Some(match path {
+        EFFORT_PATH => "Effort level",
+        "max_tokens" => "Output limit",
+        "temperature" => "Temperature",
+        "top_p" => "Top-p",
+        "presence_penalty" => "Presence penalty",
+        "frequency_penalty" => "Frequency penalty",
+        PARALLEL_TOOL_CALLS_KEY => "Parallel tool calls",
+        "searchResult" => "Search result blocks",
+        "thinking.enabled.display" => "Thinking display",
+        "thinking.type.enabled" => "Enabled thinking",
+        "thinking.type.disabled" => "Disabled thinking",
+        "thinking.type.adaptive" => "Adaptive thinking",
+        _ => return None,
+    })
+}
+
+fn effort_level_label(level: &str) -> Option<&'static str> {
+    Some(match level {
+        "minimal" => "Minimal effort",
+        "low" => "Low effort",
+        "medium" => "Medium effort",
+        "high" => "High effort",
+        "xhigh" => "Extra high effort",
+        "max" => "Max effort",
+        "none" => "Effort none",
+        _ => return None,
+    })
+}
 
 #[cfg(test)]
 #[path = "capability_display_tests.rs"]

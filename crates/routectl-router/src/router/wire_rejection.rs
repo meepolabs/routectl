@@ -6,8 +6,8 @@
 //! A rejection is always checked, whatever the sampler decided: the
 //! sampler counts successful attempts only. The classification is held on
 //! [`DispatchMeta`] as a content-free pending record and joined at dispatch
-//! end with what the repair answering it came to (a revert, a beta
-//! withhold, or a field repair of the same path), because that repair runs
+//! end with what the repair answering it came to (a revert, a beta withhold,
+//! a tool removal, or a field repair of the same path), because that repair runs
 //! after the rejection and may never run at all.
 //!
 //! The same settlement says whether the body that went out carries the path
@@ -21,21 +21,25 @@
 //! Reads only. Nothing here changes the request, the error, or the learned
 //! state the repair settles.
 
+use routectl_core::failure_class::classify;
 use routectl_core::wire_check::{
-    AttemptRecord, EgressKind, Lane, LaneClass, Leg, RejectionProvenance, WirePath, WireTap,
+    AttemptRecord, EditSite, EgressKind, IngressDialect, Lane, LaneClass, Leg, RejectionProvenance,
+    WirePath, WireTap,
 };
 use routectl_core::{ChatRequest, Error, sanitize_for_log};
-use serde_json::Value;
+use routectl_providers::anthropic_api::place_of_sent_tool;
+use serde_json::{Map, Value};
 
 use super::class_observe::upstream_facts;
-use super::field_repair::repair_action_is_lossy;
+use super::config_value::refused_setting;
+use super::field_repair::{class_can_name_a_field, repair_action_is_lossy};
 use super::learn_engine::{EffortRank, RejectionSite, SentEffort, ThinkingShape};
 use super::learn_revert::{
     EditAttribution, MatchedEdit, SentSlot, WireRevert, attributable, revert_outcome,
 };
 use super::rejection_parser::{
-    CONVERSE_FIELD_BAG, FieldIdentity, REJECTION_STATUSES, RawPath, RejectedWirePath,
-    rejected_wire_path,
+    CONVERSE_FIELD_BAG, NamedField, REJECTION_STATUSES, RawPath, RejectedWirePath,
+    SEARCH_RESULT_PATH, error_param_path, rejected_wire_path,
 };
 use super::wire_check::{
     SampleCharge, attempt_lane, compare_parsed_request, lend_request_record, parsed_egress,
@@ -62,16 +66,18 @@ pub struct PendingWireRejection {
     /// How many repair records the request held when the rejection
     /// arrived; a repair answering it can only be recorded after.
     repairs_before: usize,
-    /// Whether a beta repair answered the rejection and an attempt served
-    /// without the withheld flags succeeded.
-    beta_repaired: bool,
+    /// Whether the rejection was answered by leaving out beta flags, tools, an
+    /// effort of "none" or Converse's search result block and an attempt without
+    /// them succeeded.
+    repaired_by_leaving_out: bool,
 }
 
 /// Mark the rejection at `position` among `meta`'s pending rejections as
-/// answered by a beta repair whose repaired attempt succeeded.
-pub(super) fn note_beta_repair_succeeded(meta: &mut DispatchMeta, position: usize) {
+/// answered by leaving out beta flags, tools, an effort of "none" or Converse's
+/// search result block, in an attempt that succeeded.
+pub(super) fn note_repaired_by_leaving_out(meta: &mut DispatchMeta, position: usize) {
     if let Some(pending) = meta.wire_rejections.get_mut(position) {
-        pending.beta_repaired = true;
+        pending.repaired_by_leaving_out = true;
     }
 }
 
@@ -102,6 +108,7 @@ impl Router {
             .filter(|status| REJECTION_STATUSES.contains(status))?;
         let rejected = rejected_wire_path(
             target.provider_kind.unwrap_or_default(),
+            target.egress_kind,
             status,
             err.parsed_body(),
         );
@@ -110,15 +117,19 @@ impl Router {
             let record = record?.with_rejection(err);
             let sent = parsed_egress(&record);
             compare_parsed_request(&self.wire_check, lane, &record, sent.as_ref());
-            Some(read_site(
+            let rejected = rejected.map(|named| named.spelled_in(lane.egress(), sent.as_ref()));
+            let config_place = config_place(target, err, rejected.as_ref());
+            let site = read_site(
                 lane,
                 &record,
                 sent.as_ref(),
                 rejected.as_ref(),
+                config_place.as_ref(),
                 pending,
-            ))
+            );
+            Some((site, rejected))
         });
-        let Some(site) = site else {
+        let Some((site, rejected)) = site else {
             self.wire_check.record_incomplete(lane);
             return None;
         };
@@ -131,7 +142,7 @@ impl Router {
         {
             self.warn_edit_rejected(lane, &path, attribution);
         }
-        if site.matched_edit != MatchedEdit::None {
+        if site.matched_edit != MatchedEdit::None || site.config.is_some() {
             meta.wire_reverts.push(WireRevert::declined(pending));
         }
         meta.wire_rejections.push(PendingWireRejection {
@@ -141,7 +152,7 @@ impl Router {
             provenance: site.provenance,
             state_key: sanitize_for_log(&target.state_key),
             repairs_before: meta.field_repairs.len(),
-            beta_repaired: false,
+            repaired_by_leaving_out: false,
         });
         Some(site)
     }
@@ -172,6 +183,7 @@ impl Router {
             .filter(|status| REJECTION_STATUSES.contains(status))?;
         let rejected = rejected_wire_path(
             target.provider_kind.unwrap_or_default(),
+            target.egress_kind,
             status,
             err.parsed_body(),
         );
@@ -180,11 +192,22 @@ impl Router {
         let site = lend_request_record(attempt_req, tap, |record| {
             let record = record?;
             let sent = parsed_egress(&record);
-            Some(RejectionSite {
+            let rejected = rejected.map(|named| named.spelled_in(lane.egress(), sent.as_ref()));
+            let config_place = config_place(target, err, rejected.as_ref());
+            let site = RejectionSite {
                 sent_effort: SentEffort::Unknown,
-                ..read_site(lane, &record, sent.as_ref(), rejected.as_ref(), 0)
-            })
-        })?;
+                ..read_site(
+                    lane,
+                    &record,
+                    sent.as_ref(),
+                    rejected.as_ref(),
+                    config_place.as_ref(),
+                    0,
+                )
+            };
+            Some((site, rejected))
+        });
+        let (site, rejected) = site?;
         if let Some(attribution) = EditAttribution::of(&site.matched_edit, site.provenance)
             .filter(|_| may_name_an_edit(rejected.as_ref()))
         {
@@ -198,17 +221,18 @@ impl Router {
     /// made of it. Called once, when the dispatch has resolved and every
     /// repair record is final.
     ///
-    /// A rejection a revert answered takes the outcome of that revert. One a
-    /// beta repair answered and whose repaired attempt succeeded is lossy:
-    /// the request served lacked a flag the client sent. Every other, a
-    /// declined revert and a failed beta retry included, takes what field
-    /// repair made of it.
+    /// A rejection a revert answered takes the outcome of that revert. One
+    /// answered by leaving out a part ([`note_repaired_by_leaving_out`]), in an
+    /// attempt that succeeded, is lossy: the request served lacked something the
+    /// client sent, or sent its search results as data, which cannot be cited.
+    /// Every other, a declined revert and a failed retry included, takes what
+    /// field repair made of it.
     pub(super) fn emit_wire_rejections(&self, meta: &DispatchMeta) {
         for (position, pending) in meta.wire_rejections.iter().enumerate() {
             let outcome = revert_outcome(position, &meta.wire_reverts)
                 .or_else(|| {
                     pending
-                        .beta_repaired
+                        .repaired_by_leaving_out
                         .then_some(FieldRepairOutcome::RepairedLossy)
                 })
                 .unwrap_or_else(|| field_repair_outcome(pending, &meta.field_repairs));
@@ -223,6 +247,25 @@ impl Router {
     }
 }
 
+/// The place a config value may be read at: the location `rejected` names, as the
+/// body that went out spells it ([`RejectedWirePath::spelled_in`]), else
+/// `error.param`, which a value refusal can carry in words no template covers.
+/// Only the undo of a config value acts on the latter.
+fn config_place(
+    target: &DispatchTarget,
+    err: &Error,
+    rejected: Option<&RejectedWirePath>,
+) -> Option<RawPath> {
+    if let Some(named) = rejected {
+        return (!named.wire.is_coarsened()).then(|| named.locator.clone());
+    }
+    let kind = target.provider_kind?;
+    if !class_can_name_a_field(&classify(err, Some(kind)).class, kind) {
+        return None;
+    }
+    error_param_path(kind, err.parsed_body()?)
+}
+
 /// What the attempt's record says about the location `rejected` names:
 /// where it came from, whether the body that went out carries it, and the
 /// declared edits that put it there. `body` is the record's egress body,
@@ -234,6 +277,7 @@ fn read_site(
     record: &AttemptRecord<'_>,
     body: Option<&Value>,
     rejected: Option<&RejectedWirePath>,
+    config_place: Option<&RawPath>,
     pending: usize,
 ) -> RejectionSite {
     let path = exact_locator(rejected);
@@ -250,7 +294,8 @@ fn read_site(
         .filter(|&carried| carried || absence_is_evidence(rejected));
     let matched_edit = match rejected {
         Some(named) if named.may_name_an_edit && attributable(provenance, in_egress) => {
-            MatchedEdit::among(record.edits(Leg::Request), &named.wire)
+            let path = declared_path(lane, record.canonical(), named);
+            MatchedEdit::among(record.edits(Leg::Request), &path, provenance)
         }
         _ => MatchedEdit::None,
     };
@@ -265,10 +310,33 @@ fn read_site(
             .zip(sent)
             .map(|(path, sent)| SentSlot::at(sent, path))
             .unwrap_or_default(),
+        config: config_place
+            .zip(body)
+            .and_then(|(place, sent)| refused_setting(record.canonical(), sent, place.as_slice())),
         pending,
         sent_effort,
         thinking,
+        is_second_limit: rejected.is_some_and(|named| named.is_second_limit),
+        search_added_include: record
+            .edits(Leg::Request)
+            .iter()
+            .any(|edit| edit.site() == EditSite::SearchSourcesInclude),
     }
+}
+
+/// The path a declared edit names the location `named` by. An upstream counts
+/// the tools it was sent; a declaration on an Anthropic body counts the
+/// client's, which may include tools that were left out.
+fn declared_path(lane: Lane, attempt_req: &ChatRequest, named: &RejectedWirePath) -> WirePath {
+    named
+        .locator
+        .tool_index()
+        .filter(|_| lane.ingress() == IngressDialect::Anthropic)
+        .and_then(|sent| place_of_sent_tool(attempt_req, sent))
+        .map_or_else(
+            || named.wire.clone(),
+            |place| named.locator.with_tool_index(place.client).to_wire(),
+        )
 }
 
 /// Whether the location `rejected` names may be laid to a routectl edit, so
@@ -280,9 +348,9 @@ fn may_name_an_edit(rejected: Option<&RejectedWirePath>) -> bool {
 
 /// The effort level and thinking shape `sent`, the body that went out on an
 /// `egress` lane, carries where that egress spells them: at the root of an
-/// Anthropic Messages body, inside the Converse field bag, and at
-/// `reasoning.effort` on OpenAI Responses (direct or through Mantle), which
-/// has no thinking object.
+/// Anthropic Messages body, inside the Converse field bag, at
+/// `reasoning.effort` on OpenAI Responses and at `reasoning_effort` on OpenAI
+/// Chat (each direct or through Mantle), which have no thinking object.
 /// Every other egress is unknown for both, so nothing downstream acts on a
 /// shape it cannot read.
 pub(super) fn effort_and_thinking(egress: EgressKind, sent: &Value) -> (SentEffort, ThinkingShape) {
@@ -294,14 +362,16 @@ pub(super) fn effort_and_thinking(egress: EgressKind, sent: &Value) -> (SentEffo
                 anthropic_effort_and_thinking(bag)
             }),
         EgressKind::OpenaiResponses | EgressKind::OpenaiResponsesMantle => (
-            sent_effort_of(sent.get("reasoning").and_then(|r| r.get("effort"))),
+            openai_effort_of(sent.get("reasoning").and_then(|r| r.get("effort"))),
             ThinkingShape::NoThinkingObject,
         ),
-        EgressKind::AnthropicApiMantle
-        | EgressKind::OpenaiCompat
-        | EgressKind::OpenaiCompatMantle
-        | EgressKind::Gemini
-        | EgressKind::Local => (SentEffort::Unknown, ThinkingShape::Unknown),
+        EgressKind::OpenaiCompat | EgressKind::OpenaiCompatMantle => (
+            openai_effort_of(sent.get("reasoning_effort")),
+            ThinkingShape::NoThinkingObject,
+        ),
+        EgressKind::AnthropicApiMantle | EgressKind::Gemini | EgressKind::Local => {
+            (SentEffort::Unknown, ThinkingShape::Unknown)
+        }
     }
 }
 
@@ -313,6 +383,18 @@ fn anthropic_effort_and_thinking(fields: &Value) -> (SentEffort, ThinkingShape) 
         sent_effort_of(effort),
         thinking_shape_of(fields.get("thinking")),
     )
+}
+
+/// The effort an OpenAI-format body sent, whose "none" turns reasoning off.
+fn openai_effort_of(effort: Option<&Value>) -> SentEffort {
+    let is_off = effort
+        .and_then(Value::as_str)
+        .is_some_and(routectl_core::ReasoningConfig::is_off_effort);
+    if is_off {
+        SentEffort::Off
+    } else {
+        sent_effort_of(effort)
+    }
 }
 
 /// Where `effort` sits in the effort rank. A value that is not a string is
@@ -420,8 +502,8 @@ fn egress_location(egress: EgressKind, sent: &Value, path: &[String]) -> Option<
 }
 
 /// Where a Converse body carries a root path its root lacks: in
-/// `inferenceConfig` for the fields Converse spells there, else in the field
-/// bag. `Some(true)` when found, `None` otherwise.
+/// `inferenceConfig` for the fields Converse spells there, in a message for a
+/// search result, else in the field bag. `Some(true)` when found, `None` otherwise.
 fn converse_location(sent: &Value, path: &[String]) -> Option<bool> {
     if let Some(spelled) = converse_inference_spelling(path) {
         return sent
@@ -429,12 +511,27 @@ fn converse_location(sent: &Value, path: &[String]) -> Option<bool> {
             .and_then(|config| config.get(spelled))
             .map(|_| true);
     }
+    if path == [SEARCH_RESULT_PATH] && holds_search_result(sent) {
+        return Some(true);
+    }
     let bag = sent.get(CONVERSE_FIELD_BAG)?;
     match walk(bag, path, TagOrKey::Unresolved) {
         Walk::Found(_) => Some(true),
         Walk::Mismatch if carries_tag_value(bag, path) => Some(true),
         _ => None,
     }
+}
+
+/// Whether a message of the Converse body `sent` holds a search result, itself
+/// or in a tool result. Converse names the block without its place.
+fn holds_search_result(sent: &Value) -> bool {
+    fn list(value: Option<&Value>) -> impl Iterator<Item = &Value> {
+        value.and_then(Value::as_array).into_iter().flatten()
+    }
+    let is_one = |block: &Value| block.get(SEARCH_RESULT_PATH).is_some();
+    list(sent.get("messages"))
+        .flat_map(|message| list(message.get("content")))
+        .any(|block| is_one(block) || list(block.pointer("/toolResult/content")).any(is_one))
 }
 
 /// The Converse body object carrying the inference parameters.
@@ -505,13 +602,14 @@ enum TagOrKey {
 /// tagged-union member by its tag (`thinking.enabled.display` for
 /// `{"thinking": {"type": "enabled", "display": ..}}`), so a segment an
 /// object lacks but carries as its own `type` tag is consumed without
-/// descending. A segment the object carries both ways is read per `both`.
+/// descending. A segment the object carries both ways is read per `both`. The
+/// object the path starts at is no union, so its `type` names no segment.
 fn walk<'v>(body: &'v Value, path: &[String], both: TagOrKey) -> Walk<'v> {
     let mut node = body;
     for (at, key) in path.iter().enumerate() {
         node = match node {
             Value::Object(map) => {
-                let tagged = map.get(UNION_TAG).and_then(Value::as_str) == Some(key.as_str());
+                let tagged = at > 0 && is_tag_of(map, key);
                 match (map.get(key), tagged, both) {
                     (Some(_), true, TagOrKey::Unresolved) => return Walk::Ambiguous,
                     (Some(child), _, _) => child,
@@ -537,6 +635,11 @@ fn walk<'v>(body: &'v Value, path: &[String], both: TagOrKey) -> Walk<'v> {
 /// The member a tagged union names its variant by.
 const UNION_TAG: &str = "type";
 
+/// Whether `name` is the variant `map` says it is.
+pub(super) fn is_tag_of(map: &Map<String, Value>, name: &str) -> bool {
+    map.get(UNION_TAG).and_then(Value::as_str) == Some(name)
+}
+
 /// What field repair made of `pending`: the first repair on the same target
 /// for the same field recorded at or after the rejection, compared by field
 /// identity, so the repair of a ranked row (`output_config.effort.<level>`)
@@ -551,15 +654,14 @@ fn field_repair_outcome(
     let Some(field) = pending.field.as_ref() else {
         return FieldRepairOutcome::Unrepaired;
     };
-    let identity = FieldIdentity::folded(field.segments());
+    let named = NamedField::on(pending.lane.egress(), field);
     let repair = repairs
         .get(pending.repairs_before..)
         .unwrap_or_default()
         .iter()
         .find(|repair| {
             let repaired = repair.member_path.as_deref().unwrap_or(repair.field_path);
-            repair.state_key == pending.state_key
-                && FieldIdentity::folded(repaired.split('.')) == identity
+            repair.state_key == pending.state_key && named.is_repaired_at(repaired)
         });
     match repair {
         Some(repair) if repair.repair_succeeded => {

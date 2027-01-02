@@ -5,8 +5,41 @@
 //! Both are driven off hand-built fixtures rather than the captured
 //! corpus: the corpus is per-contributor and gitignored, so a test that
 //! needed it would silently assert nothing on a fresh checkout.
+//!
+//! This binary also owns the unit tests of the shared `common::replay`
+//! helpers, one `replay_harness/<concern>_tests.rs` module per helper
+//! module. The helpers themselves carry no tests, so the other binaries
+//! that declare `mod common` compile and run none of them.
 
 mod common;
+
+#[cfg(test)]
+#[path = "replay_harness/conservation_tests.rs"]
+mod conservation_tests;
+#[cfg(test)]
+#[path = "replay_harness/front_proxy_tests.rs"]
+mod front_proxy_tests;
+#[cfg(test)]
+#[path = "replay_harness/gated_lanes_tests.rs"]
+mod gated_lanes_tests;
+#[cfg(test)]
+#[path = "replay_harness/harness_tests.rs"]
+mod harness_tests;
+#[cfg(test)]
+#[path = "replay_harness/json_diff_tests.rs"]
+mod json_diff_tests;
+#[cfg(test)]
+#[path = "replay_harness/lane_tests.rs"]
+mod lane_tests;
+#[cfg(test)]
+#[path = "replay_harness/loader_tests.rs"]
+mod loader_tests;
+#[cfg(test)]
+#[path = "replay_harness/plant_tests.rs"]
+mod plant_tests;
+#[cfg(test)]
+#[path = "replay_harness/sse_diff_tests.rs"]
+mod sse_diff_tests;
 
 use std::fs;
 use std::path::Path;
@@ -141,12 +174,14 @@ fn pre_adaptive_anthropic_model_replays_under_the_legacy_wire_shape() {
 
 /// The narrowed predicate still catches what it must: the DeepSeek family
 /// depends on a `history_reasoning` value no fixture field pins, and the
-/// skip reason names that missing overlay.
+/// skip reason names that missing overlay and the family entry that
+/// matched, never the captured model name.
 #[test]
-fn deepseek_model_still_skips_naming_the_missing_history_reasoning_overlay() {
-    // Arrange
+fn deepseek_model_still_skips_naming_the_overlay_and_family_but_not_the_model() {
+    // Arrange: a model name carrying a sentinel around the family token.
     let tmp = tempdir().unwrap();
-    let fixture = write_fixture_dir(tmp.path(), "ds", "anthropic", "deepseek-v4");
+    let model = "MODELSENT-DeepSeek-v4-9f1";
+    let fixture = write_fixture_dir(tmp.path(), "ds", "anthropic", model);
 
     // Act
     let skip = enrichment_skip_reason(&fixture);
@@ -158,9 +193,11 @@ fn deepseek_model_still_skips_naming_the_missing_history_reasoning_overlay() {
         "skip reason must name the missing overlay: {reason}"
     );
     assert!(
-        reason.contains("deepseek-v4"),
-        "skip reason must name the model: {reason}"
+        reason.contains("`deepseek` family"),
+        "skip reason must name the matched family entry: {reason}"
     );
+    assert!(!reason.contains("MODELSENT"), "model name leaked: {reason}");
+    assert!(!reason.contains("v4-9f1"), "model name leaked: {reason}");
 }
 
 /// Paired control for the narrowing: `opus-4` as a bare substring used to
@@ -228,12 +265,13 @@ fn each_known_ingress_kind_resolves_to_the_adapter_that_named_it() {
     }
 }
 
-/// Fail closed on a value outside the vocabulary, naming it, rather than
-/// falling back to a default dialect.
+/// Fail closed on a value outside the vocabulary rather than falling back
+/// to a default dialect. The error describes the value by length: an
+/// unrecognized token is not known to be a protocol value.
 #[test]
-fn unknown_ingress_kind_errors_naming_the_value() {
+fn unknown_ingress_kind_errors_by_length_without_echoing_the_value() {
     // Act
-    let err = match ingress_for_kind("gemini") {
+    let err = match ingress_for_kind("KINDSENT-gemini") {
         Err(e) => e,
         Ok(resolved) => panic!(
             "unknown token must fail closed, resolved to `{:?}`",
@@ -242,10 +280,7 @@ fn unknown_ingress_kind_errors_naming_the_value() {
     };
 
     // Assert
-    assert!(
-        err.contains("gemini"),
-        "error must name the offending value: {err}"
-    );
+    assert_eq!(err, "unknown ingress_kind <unrecognized len=15>");
 }
 
 /// The empty value is the meta contract's "unpinned", NOT an unknown
@@ -285,21 +320,20 @@ fn fixture_with_empty_ingress_kind_yields_no_canonical_request() {
 }
 
 /// A fixture carrying an out-of-vocabulary `ingress_kind` fails the
-/// driver rather than being replayed through a guessed dialect.
+/// driver rather than being replayed through a guessed dialect, and the
+/// failure does not echo the value.
 #[test]
-fn fixture_with_unknown_ingress_kind_fails_the_parse_naming_the_value() {
+fn fixture_with_unknown_ingress_kind_fails_the_parse_without_echoing_the_value() {
     // Arrange
     let tmp = tempdir().unwrap();
-    let fixture = write_fixture_dir(tmp.path(), "bogus", "bedrock-ingress", "claude-sonnet-4-5");
+    let fixture = write_fixture_dir(tmp.path(), "bogus", "KINDSENT-ingress", "claude-sonnet-4-5");
 
     // Act
     let err = parse_fixture_canonical(&fixture).expect_err("unknown kind must fail closed");
 
     // Assert
-    assert!(
-        err.contains("bedrock-ingress"),
-        "error must name the offending value: {err}"
-    );
+    assert!(err.contains("unknown ingress_kind"), "{err}");
+    assert!(!err.contains("KINDSENT"), "value leaked: {err}");
 }
 
 // ---------------------------------------------------------------------------
@@ -388,67 +422,59 @@ fn body_diff_returns_none_for_structurally_equal_bodies() {
     assert!(bounded_body_diff(&body, &body.clone(), &[]).is_none());
 }
 
-/// A short scalar is still shown: bounding must not blind the common case
-/// where the value IS the diagnostic (an alias-vs-upstream model string).
+/// A model name is an arbitrary identifier, so even a short one prints by
+/// length only. The location and kind still name the diagnostic.
 #[test]
-fn body_diff_shows_short_scalar_values_in_full() {
+fn body_diff_conceals_a_short_model_name_and_keeps_its_location() {
     // Arrange
-    let actual = json!({"model": "sonnet"});
-    let expected = json!({"model": "claude-sonnet-4-5"});
+    let actual = json!({"model": "mdl-sentinel-a"});
+    let expected = json!({"model": "mdl-sentinel-bb"});
 
     // Act
     let summary = bounded_body_diff(&actual, &expected, &[]).expect("differing bodies report");
 
     // Assert
     assert!(
-        summary.contains("sonnet") && summary.contains("claude-sonnet-4-5"),
-        "a short scalar must remain visible: {summary}"
+        !summary.contains("sentinel"),
+        "a model name leaked: {summary}"
+    );
+    assert_eq!(
+        summary,
+        "1 divergence(s): value mismatch at model: actual=string(len=14), \
+         expected=string(len=15)"
     );
 }
 
-/// On an allowlisted identifier path the length cap is the only gate: an
-/// over-cap value must report length only with NO prefix, while a short
-/// identifier on the same path (control) still renders verbatim, so the
-/// elision follows the cap rather than the path. A raw `Divergence`'s
-/// `Debug` is held to the same cap, while `render_verbose` (control) still
-/// renders the value in full.
+/// A long identifier reports its length only, with no prefix, through the
+/// summary and through a raw `Divergence`'s `Debug`, while `render_verbose`
+/// (control) still renders the value in full, so the concealment follows
+/// the bounded renderer and not the data.
 #[test]
-fn body_diff_elides_an_over_cap_identifier_with_no_prefix_and_keeps_a_short_one() {
-    // Arrange: the over-cap value's distinguishing lead is inside the
-    // first 48 chars, so any prefix-style cap would echo it.
-    let over_cap = format!("LEADING-MARKER-{}", "y".repeat(200));
-    let over = json!({"model": over_cap});
-    let short = json!({"model": "sonnet"});
-    let other = json!({"model": "claude-sonnet-4-5"});
+fn body_diff_and_debug_conceal_a_long_identifier_with_no_prefix() {
+    // Arrange: the distinguishing lead is in the first characters, so any
+    // prefix-style cap would echo it.
+    let long_value = format!("LEADING-MARKER-{}", "y".repeat(200));
+    let over = json!({"model": long_value});
+    let other = json!({"model": "mdl-other"});
 
     // Act
-    let elided = bounded_body_diff(&over, &other, &[]).expect("differing bodies report");
-    let control = bounded_body_diff(&short, &other, &[]).expect("differing bodies report");
+    let summary = bounded_body_diff(&over, &other, &[]).expect("differing bodies report");
     let divergence = diff_all(&over, &other, &[]).remove(0);
     let debugged = format!("{divergence:?}");
     let verbose = divergence.render_verbose();
 
     // Assert
-    assert!(elided.contains("model"), "path preserved: {elided}");
     assert!(
-        elided.contains("value mismatch"),
-        "kind preserved: {elided}"
+        summary.contains("value mismatch at model: actual=string(len=215)"),
+        "location, kind and length survive: {summary}"
     );
     assert!(
-        elided.contains("elided"),
-        "over-cap value not marked: {elided}"
+        !summary.contains("LEADING-MARKER"),
+        "a prefix leaked: {summary}"
     );
     assert!(
-        !elided.contains("LEADING-MARKER"),
-        "a prefix of the over-cap value leaked: {elided}"
-    );
-    assert!(
-        control.contains("\"sonnet\"") && control.contains("claude-sonnet-4-5"),
-        "a short identifier must render in full: {control}"
-    );
-    assert!(
-        debugged.contains("elided") && !debugged.contains("LEADING-MARKER"),
-        "Debug must summarize an over-cap value, not print it: {debugged}"
+        debugged.contains("string(len=215)") && !debugged.contains("LEADING-MARKER"),
+        "Debug must summarize the value, not print it: {debugged}"
     );
     assert!(
         debugged.len() < 200,
@@ -456,7 +482,7 @@ fn body_diff_elides_an_over_cap_identifier_with_no_prefix_and_keeps_a_short_one(
         debugged.len()
     );
     assert!(
-        verbose.contains(&over_cap),
+        verbose.contains(&long_value),
         "control: render_verbose is the full-value path and must print it"
     );
 }
@@ -573,16 +599,13 @@ fn body_diff_never_emits_a_prefix_of_a_long_prompt_value() {
         "a prefix of the prompt leaked: {summary}"
     );
     assert!(
-        summary.contains("elided"),
-        "an over-cap value must be marked elided: {summary}"
+        summary.contains("messages[0].content: actual=string(len="),
+        "the value must be described by length: {summary}"
     );
 }
 
-/// A SHORT prompt value is still content: length is the wrong gate on a
-/// prose-bearing path, so it is elided regardless of size. Paired with
-/// `body_diff_shows_short_scalar_values_in_full`, which proves a short
-/// value on an ALLOWLISTED path (`model`) does still print -- together
-/// they pin that the redaction follows the leaf field, not just length.
+/// A SHORT prompt value is still content: length is never a reason to
+/// print a value, so free-form text is concealed whatever its size.
 #[test]
 fn body_diff_elides_a_short_value_on_a_prompt_bearing_path() {
     // Arrange
@@ -600,10 +623,9 @@ fn body_diff_elides_a_short_value_on_a_prompt_bearing_path() {
     assert!(summary.contains("messages[0].content"), "path preserved");
 }
 
-/// The allowlist must fail CLOSED. An unenumerated leaf field (`note`
-/// here) carries unknown content, and a captured body sweeps
-/// forward-compat keys nobody listed, so anything off the allowlist is
-/// elided rather than printed.
+/// The vocabulary fails CLOSED: a key it does not list at its position
+/// (`note` under `metadata` here) carries unknown content, so neither its
+/// value nor its name prints.
 #[test]
 fn body_diff_never_renders_container_contents() {
     // Arrange
@@ -617,6 +639,51 @@ fn body_diff_never_renders_container_contents() {
     assert!(
         !summary.contains("sensitive-inner-value"),
         "container contents leaked: {summary}"
+    );
+    assert!(
+        !summary.contains("note") && !summary.contains("other"),
+        "a custom key name leaked: {summary}"
+    );
+    assert!(
+        summary.contains("2 divergence(s)") && summary.contains("key mismatch at metadata.<key>"),
+        "both membership divergences keep their count, kind and location: {summary}"
+    );
+}
+
+/// Numbers never print, and a bool prints only where the vocabulary lists
+/// one: off it, a captured scalar reports its type only. Paired with the
+/// top-level `stream` flag, which still renders, so the concealment follows
+/// the position rather than the type.
+#[test]
+fn body_diff_conceals_numbers_and_unlisted_bools() {
+    // Arrange
+    let actual =
+        json!({"metadata": {"account": 7_301_552_918_u64, "opted_in": true}, "stream": true});
+    let expected =
+        json!({"metadata": {"account": 4_406_118_273_u64, "opted_in": false}, "stream": false});
+
+    // Act
+    let summary = bounded_body_diff(&actual, &expected, &[]).expect("differing bodies report");
+
+    // Assert
+    for leaked in ["7301552918", "4406118273"] {
+        assert!(!summary.contains(leaked), "`{leaked}` leaked: {summary}");
+    }
+    assert!(
+        !summary.contains("account") && !summary.contains("opted_in"),
+        "a custom key name leaked: {summary}"
+    );
+    assert!(
+        summary.contains("metadata.<key>: actual=number, expected=number"),
+        "the location and the scalar type survive: {summary}"
+    );
+    assert!(
+        summary.contains("metadata.<key>: actual=bool, expected=bool"),
+        "the location and the scalar type survive: {summary}"
+    );
+    assert!(
+        summary.contains("actual=bool(true), expected=bool(false)"),
+        "control: an allowlisted bool still renders: {summary}"
     );
 }
 

@@ -31,7 +31,7 @@ use crate::oauth::pkce::{Pkce, constant_time_eq};
 use crate::oauth::providers::{self, AuthParams, OAuthFlow};
 use crate::oauth::rate_limit::{Decision, RateLimitTracker};
 use crate::oauth::store::OAuthStore;
-use crate::oauth::types::seat_key;
+use crate::oauth::types::{TokenRecord, seat_key};
 use crate::oauth::{OAuthError, OAuthResult};
 
 /// Knobs the operator can override on the CLI.
@@ -169,10 +169,18 @@ async fn run_browser(
             &redirect_uri,
         )
         .await?;
-    store.write_record(seat, record.clone()).await?;
+    save_login(store, seat, &record).await?;
 
     print_login_success(flow, &record);
     Ok(flow.provider_id().to_string())
+}
+
+/// Store the tokens of a finished sign-in under `seat`.
+async fn save_login(store: &OAuthStore, seat: &str, record: &TokenRecord) -> OAuthResult<()> {
+    store
+        .write_record(seat, record.clone())
+        .await
+        .map_err(|err| OAuthError::LoginNotSaved(Box::new(err)))
 }
 
 struct BoundCallback {
@@ -321,7 +329,7 @@ async fn run_print_url(
             &redirect_uri,
         )
         .await?;
-    store.write_record(seat, record.clone()).await?;
+    save_login(store, seat, &record).await?;
 
     print_login_success(flow, &record);
     Ok(flow.provider_id().to_string())
@@ -381,18 +389,27 @@ fn read_line_from_bufread(reader: impl std::io::BufRead, max_bytes: usize) -> OA
 }
 
 fn print_login_success(flow: &'static dyn OAuthFlow, rec: &crate::oauth::TokenRecord) {
+    println!("{}", login_success_text(flow, rec));
+}
+
+fn login_success_text(flow: &dyn OAuthFlow, rec: &crate::oauth::TokenRecord) -> String {
     let who = rec
         .account
         .email
         .as_deref()
         .or(rec.account.account_id.as_deref())
         .unwrap_or("(no account info)");
-    println!(
-        "Logged in to {} as {who} (provider id: {}). Token expires in {} seconds.",
+    let life = if rec.has_known_life() {
+        let secs = rec.expiry().saturating_sub(rec.obtained_at_unix);
+        format!("expires in {secs} seconds")
+    } else {
+        crate::oauth::TokenRecord::UNKNOWN_LIFE.to_string()
+    };
+    format!(
+        "Logged in to {} as {who} (provider id: {}). Token {life}.",
         flow.display_name(),
         flow.provider_id(),
-        rec.expires_at_unix.saturating_sub(rec.obtained_at_unix)
-    );
+    )
 }
 
 // ---------------- callback handler ----------------
@@ -408,9 +425,17 @@ struct CallbackState {
     rate_limit: std::sync::Mutex<RateLimitTracker>,
 }
 
-#[derive(Debug)]
 struct CallbackResult {
     code: OAuthResult<String>,
+}
+
+impl std::fmt::Debug for CallbackResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CallbackResult")
+            .field("has_code", &self.code.is_ok())
+            .field("error", &self.code.as_ref().err())
+            .finish()
+    }
 }
 
 #[derive(Deserialize)]
@@ -555,6 +580,41 @@ const REJECTED_HTML: &str = r"<!doctype html>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_login_says_how_long_its_token_lives_or_that_it_does_not_know() {
+        const ISSUED: u64 = 1_000_000;
+        for (name, expires_at, life) in [
+            (
+                "a stated life",
+                ISSUED + 200,
+                "Token expires in 200 seconds.",
+            ),
+            (
+                "no usable life",
+                ISSUED,
+                "Token lifetime unknown; assumed to expire in ~1h.",
+            ),
+        ] {
+            let record = serde_json::from_value(serde_json::json!({
+                "access_token": "tok",
+                "refresh_token": "rtok",
+                "expires_at_unix": expires_at,
+                "account": { "email": "a@example.com" },
+                "obtained_at_unix": ISSUED,
+            }))
+            .unwrap();
+            let flow = providers::lookup("xai").unwrap();
+            assert_eq!(
+                login_success_text(flow, &record),
+                format!(
+                    "Logged in to {} as a@example.com (provider id: xai). {life}",
+                    flow.display_name()
+                ),
+                "{name}"
+            );
+        }
+    }
 
     // ----- read_line_from_bufread tests -----
 
@@ -711,6 +771,25 @@ mod tests {
         };
         let code = decode_callback("anthropic", "S", q).unwrap();
         assert_eq!(code, "CODE");
+    }
+
+    #[test]
+    fn callback_result_debug_shows_the_error_but_only_the_presence_of_a_code() {
+        let received = CallbackResult {
+            code: Ok("GOODCODE".into()),
+        };
+        let failed = CallbackResult {
+            code: Err(OAuthError::StateMismatch("anthropic".into())),
+        };
+
+        assert_eq!(
+            format!("{received:?}"),
+            "CallbackResult { has_code: true, error: None }"
+        );
+        assert_eq!(
+            format!("{failed:?}"),
+            r#"CallbackResult { has_code: false, error: Some(StateMismatch("anthropic")) }"#
+        );
     }
 
     #[test]
@@ -941,6 +1020,24 @@ mod tests {
             }
             Ok(cb) => panic!("noise hit terminated the wait ({ctx}): {cb:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_that_cannot_be_stored_says_the_login_was_not_saved() {
+        // Arrange: a folder where the lock file belongs.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("credentials.json");
+        std::fs::create_dir(dir.path().join("credentials.json.lock")).unwrap();
+        let store = OAuthStore::open(&path).await.unwrap();
+        let record = crate::oauth::store::scripted::token_record("tok", 0);
+
+        // Act
+        let failed = save_login(&store, "anthropic", &record).await;
+
+        // Assert
+        assert!(matches!(failed, Err(OAuthError::LoginNotSaved(_))));
+        let text = failed.unwrap_err().to_string();
+        assert!(text.starts_with("the login was not saved: "), "{text}");
     }
 }
 

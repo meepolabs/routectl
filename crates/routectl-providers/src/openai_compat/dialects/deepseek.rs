@@ -11,17 +11,19 @@
 //!   max_tokens > 8192 (high, xhigh or max band) -> "high"
 //! Operator-supplied effort always wins over the derived value.
 
+use std::borrow::Cow;
+
 use serde_json::Value;
 
 use routectl_core::wire_check::{EditKind, EditSite};
-use routectl_core::{ChatRequest, Message, Result};
+use routectl_core::{ChatRequest, Message, RequestProvenance, Result};
 
 use super::super::dialect::ReasoningDialect;
 use super::util::{
-    derive_reasoning_effort, drop_sampling_params, insert_reasoning_effort,
-    lift_delta_reasoning_content, lift_reasoning_content_field, preserve_history_reasoning_content,
+    derive_reasoning_effort, drop_sampling_params, insert_reasoning_effort, lift_reasoning_runs,
+    lift_unshown_reasoning, preserve_history_reasoning_content,
 };
-use super::{Dialect, HistoryReplay};
+use super::{Dialect, HistoryReplay, StreamedReasoning};
 use crate::effort::wire_effort;
 use crate::model_profile::uses_modern_chat_shape;
 
@@ -43,6 +45,11 @@ impl Dialect for DeepSeekDialect {
         true
     }
 
+    fn emitted_effort<'r>(&self, req: &'r ChatRequest) -> Option<Cow<'r, str>> {
+        let effort = derive_reasoning_effort(req)?;
+        wire_effort(&effort).map(|level| Cow::Owned(level.to_string()))
+    }
+
     fn apply_request(
         &self,
         _id: &str,
@@ -58,9 +65,7 @@ impl Dialect for DeepSeekDialect {
         if uses_modern_chat_shape(&req.model) {
             drop_sampling_params(obj, tap);
         }
-        if let Some(effort) = derive_reasoning_effort(req) {
-            insert_reasoning_effort(obj, wire_effort(&effort), tap);
-        }
+        insert_reasoning_effort(obj, self.emitted_effort(req).as_deref(), tap);
         // History-reasoning shaping (strip vs preserve) is owned by
         // the egress runtime in `request::normalize`, gated by the
         // provider's `history_reasoning` knob. Do NOT call
@@ -84,13 +89,23 @@ impl Dialect for DeepSeekDialect {
         Ok(())
     }
 
-    fn apply_response(&self, _id: &str, msg: &mut Message) -> Result<()> {
-        lift_reasoning_content_field(msg, self.format_tag());
+    fn apply_response(
+        &self,
+        _id: &str,
+        msg: &mut Message,
+        client: RequestProvenance,
+    ) -> Result<()> {
+        lift_unshown_reasoning(msg, self.format_tag(), client);
         Ok(())
     }
 
-    fn apply_chunk(&self, id: &str, val: &mut Value, reasoning_index: &mut u32) -> Result<()> {
-        lift_delta_reasoning_content(id, val, self.format_tag(), reasoning_index)
+    fn apply_chunk(
+        &self,
+        id: &str,
+        val: &mut Value,
+        reasoning: &mut StreamedReasoning,
+    ) -> Result<()> {
+        lift_reasoning_runs(id, val, self.format_tag(), reasoning)
     }
 }
 

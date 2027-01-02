@@ -27,6 +27,9 @@
 //! - [`trace_stream_summary`]        -- one-line SSE termination summary (NOT per-chunk)
 //!
 //! Plus 4xx/5xx error bodies via [`debug_upstream_error_body`] at DEBUG.
+//! With prompt redaction on, a line about an error a provider reports shows its
+//! words as their length ([`hidden_error_text`]). The trace of a 200 reply does
+//! so only where the reply reports the error in a known place.
 //!
 //! All four body helpers redact reasoning-replay carry artifacts
 //! (`encrypted_content`, a `type:"thinking"` block's `signature`, a
@@ -65,6 +68,8 @@
 //! prompt. Operators with strict confidentiality requirements should
 //! treat redacted traces as a length-leaking side channel rather
 //! than as fully sanitized output.
+
+use crate::wire_check::{KeyScope, keyword_scope};
 
 /// Maximum number of *characters* (not bytes) emitted into a log
 /// field. Anything past this is silently truncated. 256 chars is
@@ -253,7 +258,7 @@ pub fn sanitize_detail_for_log(s: &str) -> String {
 /// `ROUTECTL_LOG_REDACT_PROMPTS` `OnceLock`.
 pub(crate) fn sanitize_detail_with_flag(s: &str, redact: bool) -> String {
     if redact {
-        format!("<redacted len={}>", s.chars().count())
+        redacted_text(s)
     } else {
         sanitize_for_log(s)
     }
@@ -297,14 +302,13 @@ pub fn extract_upstream_message(body_text: &str) -> String {
         )
 }
 
-/// Redact an upstream error body before it is excerpted, stored, or
-/// logged. An error body can echo request fields back (a validation error
-/// quoting its `input`, say), so a body that parses as JSON within
-/// [`crate::MAX_ERROR_BODY_BYTES`] goes through the same redaction as a
-/// traced body ([`redact_prompts_in`]: credential-named keys and
-/// reasoning artifacts always, prompt content when
-/// `ROUTECTL_LOG_REDACT_PROMPTS` is on) and is re-serialized. Call it
-/// BEFORE truncating: a truncated prefix no longer parses.
+/// The form of an upstream error body that an error carries and a client
+/// reads. A body that parses as JSON within
+/// [`crate::MAX_ERROR_BODY_BYTES`] has its credential-named keys and
+/// reasoning artifacts redacted and is re-serialized. It never depends on
+/// `ROUTECTL_LOG_REDACT_PROMPTS`, so a log line goes through
+/// [`hidden_error_text`] first. Call it BEFORE truncating: a truncated prefix
+/// no longer parses.
 ///
 /// A body that opens like JSON but cannot be redacted (over the cap, or
 /// not parseable) becomes a fixed `(json body, N bytes, not excerpted)`
@@ -315,8 +319,8 @@ pub fn extract_upstream_message(body_text: &str) -> String {
 /// body over the same cap and cannot read an unparseable one either.
 ///
 /// Returned unchanged (borrowed): a body that does not open like JSON, and
-/// a JSON body the redaction left untouched, so clean bodies keep their
-/// original formatting.
+/// a JSON body with no credential-named key that the redaction left
+/// untouched, so clean bodies keep their original formatting.
 pub fn redact_error_body_text(body: &str) -> std::borrow::Cow<'_, str> {
     use std::borrow::Cow;
     match read_error_json_body(body) {
@@ -327,18 +331,254 @@ pub fn redact_error_body_text(body: &str) -> std::borrow::Cow<'_, str> {
 }
 
 /// The [`redact_error_body_text`] result for a `body` already parsed into
-/// `parsed`: `body` itself when redaction changes nothing, else the
-/// re-serialized redacted value.
-pub(crate) fn redact_parsed_error_body<'a>(
+/// `parsed`: `body` itself when it has no credential-named key and redaction
+/// changes nothing, else the re-serialized redacted value. An unchanged value
+/// alone does not clear `body`: JSON text can hold a key more than once, and
+/// `parsed` has only the last one.
+pub fn redact_parsed_error_body<'a>(
     body: &'a str,
     parsed: &serde_json::Value,
 ) -> std::borrow::Cow<'a, str> {
     let mut redacted = parsed.clone();
-    redact_in_place(&mut redacted, redact_enabled());
-    if &redacted == parsed {
+    redact_in_place(&mut redacted, false);
+    if &redacted == parsed && !holds_credential_key(parsed) {
         std::borrow::Cow::Borrowed(body)
     } else {
         std::borrow::Cow::Owned(redacted.to_string())
+    }
+}
+
+/// What a log line shows of `text`, an error a provider wrote, when
+/// `ROUTECTL_LOG_REDACT_PROMPTS` is on; `None` when it is off and the line
+/// shows the text by its own rules.
+///
+/// A JSON body is written anew with every string as its length, except the
+/// members that classify the error (its type, code, field and status) while
+/// they read like a label and stand on the body, its `error` object or a fault
+/// either names. In a body that is a list they stand on the objects directly in
+/// it and on their `error` objects. Any other text is its length.
+#[must_use]
+pub fn hidden_error_text(text: &str) -> Option<String> {
+    redact_enabled().then(|| hide_error_text(text))
+}
+
+/// The flag-free core of [`hidden_error_text`].
+pub(crate) fn hide_error_text(text: &str) -> String {
+    match read_error_json_body(text) {
+        ErrorJsonBody::Parsed(mut value) => {
+            redact_in_place(&mut value, true);
+            hide_error_words(&mut value, ErrorPart::Body);
+            crate::scrub_upstream_value(&mut value);
+            value.to_string()
+        }
+        ErrorJsonBody::Unreadable(marker) => marker,
+        ErrorJsonBody::NotJson if text.trim().is_empty() || is_size_marker(text) => text.to_owned(),
+        ErrorJsonBody::NotJson => html_error_marker(text).unwrap_or_else(|| redacted_text(text)),
+    }
+}
+
+/// [`crate::upstream_text_for_log`] of `text`, or of what
+/// [`hidden_error_text`] leaves of it.
+#[must_use]
+pub fn upstream_words_for_log(text: &str) -> String {
+    crate::upstream_text_for_log(hidden_error_text(text).as_deref().unwrap_or(text))
+}
+
+/// `label`, the type, code or field name a provider gave an error, as a log
+/// line shows it: with `ROUTECTL_LOG_REDACT_PROMPTS` on, one that does not
+/// read like a label is its length.
+#[must_use]
+pub fn upstream_label_for_log(label: &str) -> std::borrow::Cow<'_, str> {
+    if redact_enabled() && !label.is_empty() && !classifies_an_error(label) {
+        redacted_text(label).into()
+    } else {
+        label.into()
+    }
+}
+
+/// The members of an error body that say what kind of error it is.
+const CLASSIFYING_MEMBERS: [&str; 5] = ["type", "__type", "code", "param", "status"];
+
+/// What a DEBUG line shows of `error`, the failed typed read of a member of a
+/// reply. Its text can quote the value, so with `ROUTECTL_LOG_REDACT_PROMPTS`
+/// on the line shows the `defect` instead.
+pub fn failed_read_for_log(
+    error: &serde_json::Error,
+    defect: impl FnOnce() -> crate::ReplyDefect,
+) -> String {
+    if redact_enabled() {
+        defect().to_string()
+    } else {
+        crate::upstream_text_for_log(&error.to_string())
+    }
+}
+
+/// Whether `text` can be an error's type, code, field or status:
+/// [`looks_like_a_label`], and the `#` of an AWS type and the brackets of a
+/// field path.
+fn classifies_an_error(text: &str) -> bool {
+    looks_like_a_label(&text.replace(['#', '[', ']'], "_"))
+}
+
+/// The members of an error that hold the single faults it is made of: a list of
+/// them, or one as an object.
+const FAULT_MEMBERS: [&str; 3] = ["errors", "detail", "details"];
+
+/// Where a value stands in an error, which decides the members whose labels
+/// stay readable.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ErrorPart {
+    /// The whole body.
+    Body,
+    /// An object directly in a body that is a list.
+    ListedBody,
+    /// The `error` object of a body or a reply.
+    Error,
+    /// One of the faults an error names.
+    Fault,
+    /// The `stop_details` of a reply.
+    StopDetails,
+    /// Anything below, an echoed request included. No label stays.
+    Below,
+}
+
+impl ErrorPart {
+    fn keeps_label(self, key: &str) -> bool {
+        match self {
+            Self::Body | Self::ListedBody | Self::Error | Self::Fault => {
+                CLASSIFYING_MEMBERS.contains(&key)
+            }
+            Self::StopDetails => matches!(key, "type" | "category"),
+            Self::Below => false,
+        }
+    }
+
+    /// The part `entry` is, the member `key` of an object that is this part.
+    fn member(self, key: &str, entry: &serde_json::Value) -> Self {
+        match self {
+            Self::Body if key == "error" => Self::of_error(entry),
+            Self::Body | Self::Error if FAULT_MEMBERS.contains(&key) => Self::Fault,
+            Self::ListedBody if key == "error" && entry.is_object() => Self::Fault,
+            _ => Self::Below,
+        }
+    }
+
+    /// The part `entry` is, an element of a list that is this part.
+    fn element(self, entry: &serde_json::Value) -> Self {
+        match self {
+            Self::Body if entry.is_object() => Self::ListedBody,
+            Self::Fault if entry.is_object() => Self::Fault,
+            _ => Self::Below,
+        }
+    }
+
+    /// The part an `error` member is.
+    fn of_error(entry: &serde_json::Value) -> Self {
+        if entry.is_array() {
+            Self::Fault
+        } else {
+            Self::Error
+        }
+    }
+}
+
+/// Hide every string of `v`, which is `part` of an error, but the labels that
+/// part keeps. An object with a name that is not label-shaped goes whole: such
+/// a name is data.
+fn hide_error_words(v: &mut serde_json::Value, part: ErrorPart) {
+    match v {
+        serde_json::Value::String(text) => *text = redacted_text(text),
+        serde_json::Value::Array(elems) => {
+            for elem in elems {
+                let part = part.element(elem);
+                hide_error_words(elem, part);
+            }
+        }
+        serde_json::Value::Object(map) if !map.keys().all(|key| names_a_member(key)) => {
+            *v = redacted_object();
+        }
+        serde_json::Value::Object(map) => {
+            for (key, value) in map.iter_mut() {
+                let stays =
+                    part.keeps_label(key) && value.as_str().is_some_and(classifies_an_error);
+                if !stays {
+                    let below = part.member(key, value);
+                    hide_error_words(value, below);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether `key` can be the name of a member of an error, `@type` included.
+fn names_a_member(key: &str) -> bool {
+    looks_like_a_label(key.strip_prefix('@').unwrap_or(key))
+}
+
+/// Whether `text` is one of the markers that stand for a body and give its
+/// size, which an excerpt carried in place of the body can be.
+fn is_size_marker(text: &str) -> bool {
+    [
+        ("(json body, ", " bytes, not excerpted)"),
+        ("<html error page, ", " bytes>"),
+    ]
+    .iter()
+    .any(|(open, close)| {
+        text.strip_prefix(open)
+            .and_then(|rest| rest.strip_suffix(close))
+            .is_some_and(|size| !size.is_empty() && size.bytes().all(|b| b.is_ascii_digit()))
+    })
+}
+
+/// A reply as its body trace shows it: [`redact_prompts_with_flag`], and with
+/// `enabled` also what a provider says of an error or a refusal in it
+/// ([`hide_errors_in`]) and the pages a Chat reply lists at its top level under
+/// `images` or `web_search`.
+pub(crate) fn redact_reply_with_flag(body: &serde_json::Value, enabled: bool) -> serde_json::Value {
+    let mut reply = redact_prompts_with_flag(body, enabled);
+    if enabled {
+        for key in ["images", "web_search"] {
+            if let Some(pages) = reply.get_mut(key).filter(|pages| pages.is_array()) {
+                redact_page_text(pages);
+            }
+        }
+        if reply.get("type").and_then(serde_json::Value::as_str) == Some("error") {
+            hide_error_words(&mut reply, ErrorPart::Body);
+        }
+        if let Some(faults) = reply.get_mut("errors").filter(|faults| faults.is_array()) {
+            hide_error_words(faults, ErrorPart::Fault);
+        }
+        hide_errors_in(&mut reply);
+    }
+    reply
+}
+
+/// [`hide_error_words`] on every `error` and `stop_details` below `v`, and on
+/// the sentences a Gemini reply gives for how it ended or why it was blocked,
+/// in either spelling. The tools and text
+/// settings a Responses reply repeats are the client's schemas, where `error`
+/// can name a property.
+fn hide_errors_in(v: &mut serde_json::Value) {
+    match v {
+        serde_json::Value::Array(elems) => elems.iter_mut().for_each(hide_errors_in),
+        serde_json::Value::Object(map) => {
+            for (key, value) in map.iter_mut() {
+                match snake_case(key).as_ref() {
+                    "error" => {
+                        let part = ErrorPart::of_error(value);
+                        hide_error_words(value, part);
+                    }
+                    "stop_details" => hide_error_words(value, ErrorPart::StopDetails),
+                    "finish_message" | "block_reason_message" => {
+                        hide_error_words(value, ErrorPart::Below);
+                    }
+                    "tools" | "text" => {}
+                    _ => hide_errors_in(value),
+                }
+            }
+        }
+        _ => {}
     }
 }
 
@@ -612,12 +852,15 @@ pub const MAX_TRACE_BODY_BYTES: usize = 16 * 1024;
 /// slice can land in the middle of a UTF-8 sequence and panic. This
 /// helper walks back to the previous char boundary before slicing.
 fn truncate_json_for_log(body: &serde_json::Value, cap: usize) -> String {
-    let s = serde_json::to_string(body).unwrap_or_default();
-    if s.len() > cap {
-        let end = floor_char_boundary(&s, cap);
-        format!("{}... [truncated at {cap} bytes]", &s[..end])
+    cut_for_log(serde_json::to_string(body).unwrap_or_default(), cap)
+}
+
+fn cut_for_log(text: String, cap: usize) -> String {
+    if text.len() > cap {
+        let end = floor_char_boundary(&text, cap);
+        format!("{}... [truncated at {cap} bytes]", &text[..end])
     } else {
-        s
+        text
     }
 }
 
@@ -851,7 +1094,8 @@ pub fn log_header_trace_status() {
 /// reach a trace body at any level (a security constraint, not a
 /// prompt-privacy preference). The value of any credential-named key
 /// (`authorization_token`, `authorization`, `api_key`, `*_token`, ...)
-/// is likewise ALWAYS redacted at any depth.
+/// is likewise ALWAYS redacted at any depth, and so is the encoded request a
+/// Bedrock token count carries (`invokeModel.body`).
 ///
 /// When `ROUTECTL_LOG_REDACT_PROMPTS=1` is additionally set, the full
 /// walk also replaces known user-content fields with `<redacted len=N>`
@@ -889,11 +1133,16 @@ pub(crate) fn redact_prompts_with_flag(
 }
 
 /// In-place form of [`redact_prompts_with_flag`], for callers that already
-/// own a parsed value they will not reuse unredacted.
+/// own a parsed value they will not reuse unredacted. A body that is one bare
+/// string has no key to judge it by and is redacted whole.
 pub(crate) fn redact_in_place(v: &mut serde_json::Value, enabled: bool) {
     if enabled {
+        if let serde_json::Value::String(text) = v {
+            *v = serde_json::Value::String(redacted_text(text));
+            return;
+        }
         redact_top_level_string_input(v);
-        redact_value(v);
+        redact_value(v, Place::Body);
     } else {
         redact_reasoning_artifacts(v);
     }
@@ -926,6 +1175,7 @@ fn redact_reasoning_artifacts(v: &mut serde_json::Value) {
         serde_json::Value::Object(map) => {
             redact_reasoning_artifact_fields(map);
             redact_credential_fields(map);
+            redact_encoded_request(map);
             for (_, child) in map.iter_mut() {
                 redact_reasoning_artifacts(child);
             }
@@ -976,27 +1226,55 @@ fn redact_credential_fields(map: &mut serde_json::Map<String, serde_json::Value>
     for (key, entry) in map.iter_mut() {
         let lc = key.to_ascii_lowercase();
         if body_key_looks_credential(&lc) {
-            redact_credential_value(entry);
+            redact_whole_value(entry);
         } else if lc == "headers"
             && let serde_json::Value::Object(headers) = entry
         {
             for (name, value) in headers.iter_mut() {
                 if is_redact_header(name) {
-                    redact_credential_value(value);
+                    redact_whole_value(value);
                 }
             }
         }
     }
 }
 
-/// A string credential becomes `<redacted len=N>`; any other value
-/// collapses whole, so a structured credential never exposes its inner
-/// fields.
-fn redact_credential_value(entry: &mut serde_json::Value) {
+/// The request a Bedrock token count carries as base64 under
+/// `invokeModel.body`. No rule can judge the keys inside it, so it shows only
+/// its length, independent of `ROUTECTL_LOG_REDACT_PROMPTS`. A value of any
+/// other form there collapses whole.
+fn redact_encoded_request(map: &mut serde_json::Map<String, serde_json::Value>) {
+    if let Some(body) = map
+        .get_mut("invokeModel")
+        .and_then(|invoke| invoke.get_mut("body"))
+    {
+        redact_whole_value(body);
+    }
+}
+
+/// Whether `v` holds, at any depth, a member whose value a body trace always
+/// hides because of its name, whatever that value is.
+pub fn holds_credential_key(v: &serde_json::Value) -> bool {
+    match v {
+        serde_json::Value::Array(elems) => elems.iter().any(holds_credential_key),
+        serde_json::Value::Object(map) => map.iter().any(|(key, entry)| {
+            let lc = key.to_ascii_lowercase();
+            body_key_looks_credential(&lc)
+                || (lc == "headers"
+                    && entry
+                        .as_object()
+                        .is_some_and(|headers| headers.keys().any(|name| is_redact_header(name))))
+                || holds_credential_key(entry)
+        }),
+        _ => false,
+    }
+}
+
+/// A string becomes `<redacted len=N>`; any other value collapses whole, so
+/// a structured one never exposes its inner fields.
+fn redact_whole_value(entry: &mut serde_json::Value) {
     *entry = match entry {
-        serde_json::Value::String(s) => {
-            serde_json::Value::String(format!("<redacted len={}>", s.chars().count()))
-        }
+        serde_json::Value::String(s) => serde_json::Value::String(redacted_text(s)),
         _ => redacted_object(),
     };
 }
@@ -1036,16 +1314,127 @@ fn redact_reasoning_artifact_fields(map: &mut serde_json::Map<String, serde_json
     }
 }
 
+/// Where a value stands on the way from the root of a body to the JSON
+/// schemas in it. Only a schema at a place where one of the formats holds one
+/// may name a property like a hidden member and stay readable.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// A request, a reply, or an object that wraps one or a part of its
+    /// settings.
+    Body,
+    /// The input or output items of a Responses body, or the one of an event.
+    Items,
+    /// The turns of a `messages` list.
+    Turns,
+    /// The content blocks of a system turn.
+    SystemBlocks,
+    /// A tool, a list of them, or the object that holds a tool's function.
+    Tool,
+    /// The function declarations of a Gemini tool.
+    Declarations,
+    /// A Converse `toolSpec`.
+    ToolSpec,
+    /// The `inputSchema` of a Converse `toolSpec`, a wrapper of the schema.
+    ToolSpecSchema,
+    /// The settings of a structured answer.
+    Format,
+    /// A JSON schema or a list of them.
+    Schema,
+    /// A map from names the client chose to JSON schemas.
+    SchemaNames,
+    /// Anything else. No schema stands below.
+    Data,
+}
+
+impl Place {
+    /// Whether `map`, an object in this place, is of the kind that leads to
+    /// tools: a Responses item that lists them, a system turn, or its block
+    /// that adds them.
+    fn leads_to_tools(self, map: &serde_json::Map<String, serde_json::Value>) -> bool {
+        let label = |key: &str| map.get(key).and_then(serde_json::Value::as_str);
+        match self {
+            Self::Items => matches!(
+                label("type"),
+                Some("additional_tools" | "mcp_list_tools" | "tool_search_output")
+            ),
+            Self::Turns => label("role") == Some("system"),
+            Self::SystemBlocks => label("type") == Some("tool_addition"),
+            _ => false,
+        }
+    }
+
+    /// The place of `entry`, the member `key` of an object in this place.
+    /// `leads_to_tools` is what [`Self::leads_to_tools`] says of the object.
+    fn member(self, key: &str, entry: &serde_json::Value, leads_to_tools: bool) -> Self {
+        match (self, key) {
+            (Self::Body, "tools" | "functions") => Self::Tool,
+            (Self::Body, "input" | "output") if entry.is_array() => Self::Items,
+            (
+                Self::Body,
+                "input"
+                | "converse"
+                | "request"
+                | "response"
+                | "toolConfig"
+                | "additionalModelRequestFields",
+            ) => Self::Body,
+            (
+                Self::Body,
+                "response_format" | "text" | "output_config" | "output_format" | "generationConfig",
+            )
+            | (Self::Format, "format" | "json_schema") => Self::Format,
+            (Self::Body, "item") => Self::Items,
+            (Self::Body, "messages") => Self::Turns,
+            (Self::Turns, "content") if leads_to_tools => Self::SystemBlocks,
+            (Self::Items | Self::SystemBlocks, "tools") if leads_to_tools => Self::Tool,
+            (Self::Tool, "tools" | "function") => Self::Tool,
+            (Self::Tool, "functionDeclarations") => Self::Declarations,
+            (Self::Tool, "toolSpec") => Self::ToolSpec,
+            (Self::ToolSpec, "inputSchema") => Self::ToolSpecSchema,
+            (
+                Self::Tool,
+                "input_schema" | "inputSchema" | "output_schema" | "outputSchema" | "parameters",
+            )
+            | (
+                Self::Declarations,
+                "parameters" | "parametersJsonSchema" | "response" | "responseJsonSchema",
+            )
+            | (Self::ToolSpecSchema, "json")
+            | (Self::Format, "schema" | "responseSchema" | "responseJsonSchema")
+            | (Self::SchemaNames, _) => Self::Schema,
+            (Self::Schema, keyword) => match keyword_scope(keyword) {
+                KeyScope::Schema => Self::Schema,
+                KeyScope::SchemaNames => Self::SchemaNames,
+                _ => Self::Data,
+            },
+            _ => Self::Data,
+        }
+    }
+
+    /// The place of an element of an array in this place.
+    const fn element(self) -> Self {
+        match self {
+            Self::Items
+            | Self::Turns
+            | Self::SystemBlocks
+            | Self::Tool
+            | Self::Declarations
+            | Self::Schema => self,
+            _ => Self::Data,
+        }
+    }
+}
+
 /// Recursive in-place redaction. Key-aware: only known user-content
 /// keys are replaced; structural keys (model, tools, finish_reason,
-/// usage, role, ...) recurse unchanged. Object replacements
-/// (`tool_use.input` for Anthropic shape, `toolUse.input` for Bedrock
-/// Converse shape) are handled before the per-key sweep.
-fn redact_value(v: &mut serde_json::Value) {
+/// usage, role, ...) recurse unchanged. The rules for one kind of block or
+/// item ([`redact_block_fields`]) run before the per-key sweep. `place` is
+/// where `v` stands.
+fn redact_value(v: &mut serde_json::Value, place: Place) {
     match v {
         serde_json::Value::Array(arr) => {
             for elem in arr {
-                redact_value(elem);
+                redact_value(elem, place.element());
             }
         }
         serde_json::Value::Object(map) => {
@@ -1056,31 +1445,14 @@ fn redact_value(v: &mut serde_json::Value) {
             // reasoning redaction. Rules live in one shared helper.
             redact_reasoning_artifact_fields(map);
             redact_credential_fields(map);
+            redact_encoded_request(map);
+            redact_named_members(map, place);
             // Whole-object replacements first.
             //
-            // Anthropic-shape tool_use parts (client, server and MCP tool
-            // calls) carry user-supplied tool inputs; collapse the entire
-            // `input` object to an opaque marker rather than walking it.
-            if matches!(
-                map.get("type").and_then(|t| t.as_str()),
-                Some("tool_use" | "server_tool_use" | "mcp_tool_use")
-            ) && let Some(input) = map.get_mut("input")
-            {
-                *input = redacted_object();
-            }
-            redact_tool_item_fields(map);
-            // Bedrock Converse uses a different wire shape -- the tool
-            // call is `{"toolUse": {"toolUseId":..., "name":...,
-            // "input": <Value>}}` with no `type` key on the parent.
-            // Reach into the toolUse sub-object and redact `input`
-            // there. Same for `toolResult.content[*].json` (a Value
-            // returned from a tool that may carry user-derived data).
-            if let Some(tool_use) = map.get_mut("toolUse")
-                && let Some(obj) = tool_use.as_object_mut()
-                && let Some(input) = obj.get_mut("input")
-            {
-                *input = redacted_object();
-            }
+            redact_blocks(map, place);
+            redact_gemini_tool_payloads(map);
+            // `toolResult.content[*].json` is a value returned from a tool
+            // that may carry user-derived data.
             if let Some(tool_result) = map.get_mut("toolResult")
                 && let Some(obj) = tool_result.as_object_mut()
                 && let Some(content) = obj.get_mut("content")
@@ -1192,36 +1564,36 @@ fn redact_value(v: &mut serde_json::Value) {
             if let Some(client_metadata) = map.get_mut("client_metadata") {
                 *client_metadata = redacted_object();
             }
-            // Anthropic `document` content block: the top-level `title`
-            // leaf is the user-supplied document title, and `context` is
-            // user-written text about the document. Redact REGARDLESS of
-            // length (both are short, so the length-only `data`/`url`
-            // threshold would let them through). The document `source` is
-            // covered by the `data`/`url` arms on recursion.
-            // A `web_search_result` or `search_result` title may carry
-            // prompt-derived or externally supplied text.
-            if matches!(
-                map.get("type").and_then(|t| t.as_str()),
-                Some("document" | "web_search_result" | "search_result")
-            ) {
-                for key in ["title", "context"] {
-                    if let Some(leaf) = map.get_mut(key) {
-                        redact_long_string_leaf(leaf, 0);
+            // The pages a search-backed Chat model lists beside its reply. A
+            // tool schema can name a property the same way and holds no list.
+            if let Some(results) = map.get_mut("search_results")
+                && lists_pages(results)
+            {
+                redact_page_text(results);
+            }
+            // Gemini's search queries, pages and quoted text. No member of
+            // these is modeled here, so each goes whole. Read only on a reply's
+            // candidates: a tool schema can name a property the same way.
+            if let Some(candidates) = map.get_mut("candidates").and_then(|c| c.as_array_mut()) {
+                for candidate in candidates.iter_mut().filter_map(|c| c.as_object_mut()) {
+                    for key in GEMINI_PAGE_METADATA {
+                        if let Some(metadata) = candidate.get_mut(key) {
+                            *metadata = redacted_object();
+                        }
                     }
                 }
             }
             // Bedrock inline image / document source: the `source` object
-            // carries the base64 payload under a `bytes` STRING leaf
-            // (`{"source":{"bytes":"<base64>"}}`). Redact that leaf, but
-            // ONLY when it sits under a `source` object -- a numeric or
-            // short `bytes` field anywhere else (e.g. a length counter)
-            // must stay visible, so this is parent-gated rather than a
-            // blind any-key arm. Long-string-only (same 256-byte
-            // threshold as `data`) to avoid eating short metadata.
+            // carries the base64 payload under a `bytes` leaf
+            // (`{"source":{"bytes":"<base64>"}}`). Redact that leaf at any
+            // length and in any form that can hold text, but ONLY when it
+            // sits under a `source` object -- a `bytes` field anywhere else
+            // (e.g. a length counter) must stay visible, so this is
+            // parent-gated rather than a blind any-key arm.
             if let Some(source) = map.get_mut("source").and_then(|s| s.as_object_mut())
                 && let Some(bytes) = source.get_mut("bytes")
             {
-                redact_long_string_leaf(bytes, 256);
+                redact_text_value(bytes);
             }
             // An Anthropic plain-text document source carries the document
             // text itself under `data`, so no length threshold applies.
@@ -1238,10 +1610,12 @@ fn redact_value(v: &mut serde_json::Value) {
             // redacted_thinking data, reasoning id) were already handled
             // above by `redact_reasoning_artifact_fields`.
             let keys: Vec<String> = map.keys().cloned().collect();
+            let leads_to_tools = place.leads_to_tools(map);
             for k in keys {
                 let Some(entry) = map.get_mut(&k) else {
                     continue;
                 };
+                let below = place.member(&k, entry, leads_to_tools);
                 match k.as_str() {
                     // Always-redact text leaves across all wire shapes.
                     // Covers `{type:"text", text}`, `{type:"input_text",
@@ -1257,7 +1631,7 @@ fn redact_value(v: &mut serde_json::Value) {
                     // reasoning on a message, response or history turn).
                     "text" | "thinking" | "instructions" | "reasoning" | "refusal"
                     | "transcript" | "stdout" | "stderr" | "reasoning_content" => {
-                        redact_string_or_recurse(entry);
+                        redact_text_in(entry, below);
                     }
                     // A tool call's arguments: a JSON-encoded string, or an
                     // already-parsed object from an upstream that sends one.
@@ -1281,7 +1655,7 @@ fn redact_value(v: &mut serde_json::Value) {
                     // `output: {message: ...}` object -- both
                     // structured shapes recurse cleanly.
                     "system" | "content" | "output" => {
-                        redact_string_or_recurse(entry);
+                        redact_text_in(entry, below);
                     }
                     // Image / document source data (base64). Only
                     // redact long strings to avoid eating short MIME
@@ -1294,7 +1668,7 @@ fn redact_value(v: &mut serde_json::Value) {
                         if entry.is_string() {
                             redact_long_string_leaf(entry, 256);
                         } else {
-                            redact_value(entry);
+                            redact_value(entry, below);
                         }
                     }
                     // Upload payload leaf, redacted wherever the key
@@ -1304,30 +1678,31 @@ fn redact_value(v: &mut serde_json::Value) {
                     // the provider-normalized OpenAI Responses
                     // `{type:"input_file", file_data:"data:...base64..."}`.
                     // `file_data` is always an upload payload, never a
-                    // short MIME string (that rides on `media_type` /
-                    // `filename`, which stay visible as structural
-                    // metadata), so redact unconditionally (min_len=0).
+                    // short MIME string (that rides on `media_type`, which
+                    // stays visible as structural metadata), so redact
+                    // unconditionally (min_len=0).
                     // Recurse on non-string values for forward-compat.
                     "file_data" => {
                         if entry.is_string() {
                             redact_long_string_leaf(entry, 0);
                         } else {
-                            redact_value(entry);
+                            redact_value(entry, below);
                         }
                     }
-                    // OpenAI Chat Completions / Responses
-                    // `image_url.url` carries either an `https://...`
-                    // reference (safe) or a `data:image/<mime>;base64,
-                    // <data>` URI (sensitive). Redact only the data
-                    // URI form so plain URLs flow through unchanged.
-                    "url" => {
+                    // Media is named by `url` (Chat `image_url.url`) or by a
+                    // string `*_url` member (Responses `image_url`,
+                    // `file_url`, `audio_url`), in either spelling. Each
+                    // carries either an `https://...` reference (safe) or a
+                    // `data:<mime>;base64,<data>` URI (sensitive). Redact
+                    // only the data URI form so plain URLs flow through
+                    // unchanged.
+                    key if names_an_address(key) => {
                         if let serde_json::Value::String(s) = entry {
-                            if s.starts_with("data:") && s.len() > 256 {
-                                let n = s.chars().count();
-                                *entry = serde_json::Value::String(format!("<redacted len={n}>"));
+                            if is_data_uri(s) && s.len() > 256 {
+                                *entry = serde_json::Value::String(redacted_text(s));
                             }
                         } else {
-                            redact_value(entry);
+                            redact_value(entry, below);
                         }
                     }
                     // Anthropic `metadata.user_id`: a JSON string carrying
@@ -1357,9 +1732,9 @@ fn redact_value(v: &mut serde_json::Value) {
                     //     outgoing body and present as-is on any ingress
                     //     dialect's raw wire body.
                     "user_id" | "session_id" | "prompt_cache_key" | "user" => {
-                        redact_string_or_recurse(entry);
+                        redact_text_in(entry, below);
                     }
-                    _ => redact_value(entry),
+                    _ => redact_value(entry, below),
                 }
             }
         }
@@ -1367,42 +1742,352 @@ fn redact_value(v: &mut serde_json::Value) {
     }
 }
 
-/// Model- or user-written text on tool-call and other typed items whose
-/// keys the per-key sweep in [`redact_value`] does not cover, keyed off the
-/// item's `type` (Responses items, Chat tool calls and reasoning details,
-/// Anthropic result blocks) or its parent key (Gemini parts, which carry no
-/// `type`). Ids, names, statuses and an action's `type` stay visible.
-fn redact_tool_item_fields(map: &mut serde_json::Map<String, serde_json::Value>) {
-    match map.get("type").and_then(serde_json::Value::as_str) {
+/// Whether a member named `key` holds an address, in either spelling.
+fn names_an_address(key: &str) -> bool {
+    let key = snake_case(key);
+    key == "url" || key.ends_with("_url")
+}
+
+/// Whether `s` is a `data:` URI. A URI scheme has no case, and a URL parser
+/// skips the control characters and spaces before it and every tab and line
+/// break.
+fn is_data_uri(s: &str) -> bool {
+    s.trim_start_matches(|c| c <= ' ')
+        .bytes()
+        .filter(|b| !matches!(b, b'\t' | b'\n' | b'\r'))
+        .take(5)
+        .map(|b| b.to_ascii_lowercase())
+        .eq(*b"data:")
+}
+
+/// `key` in snake case, so a member reads the same in either spelling.
+fn snake_case(key: &str) -> std::borrow::Cow<'_, str> {
+    if !key.bytes().any(|b| b.is_ascii_uppercase()) {
+        return std::borrow::Cow::Borrowed(key);
+    }
+    let mut snake = String::with_capacity(key.len() + 4);
+    for c in key.chars() {
+        if c.is_ascii_uppercase() {
+            snake.push('_');
+        }
+        snake.push(c.to_ascii_lowercase());
+    }
+    std::borrow::Cow::Owned(snake)
+}
+
+/// [`redact_block_fields`] on `map`, whose kind is its `type`, and on each
+/// block it holds that is named by its member, as in a Converse body
+/// (`{"document": {..}}`). The schema of a property is no block, whatever the
+/// property's name.
+fn redact_blocks(map: &mut serde_json::Map<String, serde_json::Value>, place: Place) {
+    let kind = map.get("type").and_then(serde_json::Value::as_str);
+    if let Some(kind) = kind.map(|kind| snake_case(kind).into_owned()) {
+        redact_block_fields(map, &kind);
+    }
+    for (key, entry) in map.iter_mut() {
+        if place == Place::SchemaNames && reads_as_a_schema(entry) {
+            continue;
+        }
+        if let Some(block) = entry.as_object_mut() {
+            redact_block_fields(block, &snake_case(key));
+        }
+    }
+}
+
+/// Redact the client- or model-written members of one block or item of
+/// `kind` that the per-key sweep in [`redact_value`] does not cover.
+fn redact_block_fields(map: &mut serde_json::Map<String, serde_json::Value>, kind: &str) {
+    match kind {
+        // The keys of a tool call's input are the model's too, so it goes
+        // whole.
+        "tool_use" | "server_tool_use" | "mcp_tool_use" => {
+            if let Some(input) = map.get_mut("input") {
+                *input = redacted_object();
+            }
+        }
+        "document" => redact_block_texts(map, &["title", "context", "name"]),
+        "file" => {
+            redact_block_texts(map, &["filename", "file_data"]);
+            if let Some(file) = map.get_mut("file") {
+                redact_files(file, &["filename", "file_data"]);
+            }
+        }
+        "input_file" => redact_block_texts(map, &["filename", "file_data"]),
+        // The base64 content of an MCP embedded resource; its `text` is covered
+        // by its key.
+        "resource" => redact_block_texts(map, &["blob"]),
+        "document_url" => redact_block_texts(map, &["document_name"]),
+        "inline_data" | "file_data" => redact_block_texts(map, &["displayName", "display_name"]),
+        // The `source` of a `search_result` is the client's own and stays.
+        "search_result" => redact_block_texts(map, &["title", "context"]),
+        "web_search_result" => redact_block_texts(map, &["title", "context", "url"]),
+        "web_fetch_result" => redact_block_texts(map, &["url"]),
+        _ => redact_tool_item_fields(map, kind),
+    }
+}
+
+/// Redact each of `keys` that can hold text, at any length and in any form.
+fn redact_block_texts(map: &mut serde_json::Map<String, serde_json::Value>, keys: &[&str]) {
+    for key in keys {
+        if let Some(entry) = map.get_mut(*key) {
+            redact_text_value(entry);
+        }
+    }
+}
+
+/// [`redact_block_texts`] on a file or on each of a list. A bare string in
+/// place of one can be its name, so it is hidden.
+fn redact_files(entry: &mut serde_json::Value, keys: &[&str]) {
+    match entry {
+        serde_json::Value::Object(file) => redact_block_texts(file, keys),
+        serde_json::Value::Array(files) => {
+            for file in files {
+                redact_files(file, keys);
+            }
+        }
+        _ => redact_text_value(entry),
+    }
+}
+
+/// [`redact_whole_value`], but for a null, a number or a boolean.
+fn redact_text_value(entry: &mut serde_json::Value) {
+    if entry.is_string() || entry.is_array() || entry.is_object() {
+        redact_whole_value(entry);
+    }
+}
+
+/// Model- or user-written text on tool-call and other items of `kind`
+/// (Responses items, Chat tool calls and reasoning details, Anthropic result
+/// blocks). Ids, names, statuses and an action's `type` stay visible.
+fn redact_tool_item_fields(map: &mut serde_json::Map<String, serde_json::Value>, kind: &str) {
+    match kind {
         // The generic `input` key also names the Responses request's
         // top-level item list, so this is gated on the item `type`.
-        Some("custom_tool_call") => {
+        "custom_tool_call" => {
             if let Some(input) = map.get_mut("input") {
                 redact_tool_payload(input);
             }
         }
-        Some("local_shell_call" | "shell_call") => redact_shell_action(map),
-        Some("custom") => redact_custom_tool_input(map),
-        Some("apply_patch_call") => redact_child_keys(map, "operation", &["diff", "path"]),
-        Some("code_interpreter_call") => redact_code_interpreter_call(map),
-        Some("file_search_call") => redact_keys(map, &["queries"]),
-        Some("computer_call") => redact_computer_actions(map),
-        Some("mcp_call") => redact_keys(map, &["error"]),
-        Some("mcp_approval_response") => redact_keys(map, &["reason"]),
-        Some("reasoning.summary") => redact_keys(map, &["summary"]),
-        Some(kind)
-            if kind.starts_with("text_editor_code_execution_") && kind.ends_with("_result") =>
-        {
+        "local_shell_call" | "shell_call" => redact_shell_action(map),
+        "custom" => redact_custom_tool_input(map),
+        "apply_patch_call" => redact_child_keys(map, "operation", &["diff", "path"]),
+        "code_interpreter_call" => redact_code_interpreter_call(map),
+        "file_search_call" => redact_file_search_call(map),
+        "computer_call" => redact_computer_actions(map),
+        "mcp_call" => redact_keys(map, &["error"]),
+        "mcp_approval_response" => redact_keys(map, &["reason"]),
+        "reasoning.summary" => redact_keys(map, &["summary"]),
+        _ if kind.starts_with("text_editor_code_execution_") && kind.ends_with("_result") => {
             redact_keys(map, &["lines"]);
         }
-        // `url` too: an opened page's address can carry the query.
-        Some("web_search_call") => {
+        // `url` too: an opened page's address can carry the query. So can
+        // the address of a page found, so the source list goes whole.
+        "web_search_call" => {
             redact_child_keys(map, "action", &["query", "queries", "pattern", "url"]);
+            if let Some(sources) = map.get_mut("action").and_then(|a| a.get_mut("sources")) {
+                *sources = redacted_object();
+            }
+            if let Some(results) = map.get_mut("results") {
+                redact_page_text(results);
+            }
         }
-        Some("image_generation_call") => redact_keys(map, &["revised_prompt", "result"]),
+        "response.output_text.annotation.added" => {
+            if let Some(annotation) = map.get_mut("annotation") {
+                redact_page_text(annotation);
+            }
+        }
+        "image_generation_call" => redact_keys(map, &["revised_prompt", "result"]),
         _ => {}
     }
-    redact_gemini_tool_payloads(map);
+}
+
+/// The place a client gives a search, the text a reply quotes and the index
+/// that points at it, the texts a reply stops at and the client's id for its
+/// user, under any parent and in either spelling. Among the names of a schema,
+/// a member that reads as a schema is the client's property of that name: it
+/// stays, but for the values it gives.
+fn redact_named_members(map: &mut serde_json::Map<String, serde_json::Value>, place: Place) {
+    for (key, entry) in map.iter_mut() {
+        if entry.is_null() {
+            continue;
+        }
+        match snake_case(key).as_ref() {
+            "user_location" | "lat_lng" | "web_search_options" | "cited_text"
+            | "encrypted_index" | "citation" | "stop" | "stop_sequence" | "stop_sequences"
+            | "safety_identifier"
+                if place == Place::SchemaNames && reads_as_a_schema(entry) =>
+            {
+                redact_schema_values(entry);
+            }
+            "user_location" | "lat_lng" => redact_place(entry),
+            "search_parameters" => redact_source_countries(entry),
+            "web_search_options" => redact_search_options(entry),
+            "cited_text" | "encrypted_index" => redact_whole_value(entry),
+            "citation" => redact_citation(entry),
+            "stop" | "stop_sequence" | "stop_sequences" | "safety_identifier" => {
+                redact_texts(entry);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Hide a text or each text of a list. An object collapses whole; a value that
+/// can hold no text stays.
+fn redact_texts(entry: &mut serde_json::Value) {
+    match entry {
+        serde_json::Value::Array(elems) => elems.iter_mut().for_each(redact_texts),
+        _ => redact_text_value(entry),
+    }
+}
+
+/// Whether `v` is a JSON schema: it names a JSON type, or refers to or lists
+/// other schemas. Any other form is read as a value.
+fn reads_as_a_schema(v: &serde_json::Value) -> bool {
+    const JSON_TYPES: [&str; 7] = [
+        "string", "number", "integer", "boolean", "object", "array", "null",
+    ];
+    let names_a_type = |kind: &serde_json::Value| {
+        kind.as_str()
+            .is_some_and(|kind| JSON_TYPES.iter().any(|t| t.eq_ignore_ascii_case(kind)))
+    };
+    let by_type = match v.get("type") {
+        Some(serde_json::Value::Array(kinds)) => {
+            !kinds.is_empty() && kinds.iter().all(names_a_type)
+        }
+        Some(kind) => names_a_type(kind),
+        None => false,
+    };
+    by_type
+        || v.get("$ref").is_some_and(serde_json::Value::is_string)
+        || ["anyOf", "oneOf", "allOf"]
+            .iter()
+            .any(|key| v.get(key).is_some_and(serde_json::Value::is_array))
+}
+
+/// Hide the values a schema, or a schema below it, gives for what it
+/// describes.
+fn redact_schema_values(schema: &mut serde_json::Value) {
+    match schema {
+        serde_json::Value::Array(schemas) => schemas.iter_mut().for_each(redact_schema_values),
+        serde_json::Value::Object(map) => {
+            for (keyword, entry) in map.iter_mut() {
+                match keyword.as_str() {
+                    "default" | "examples" | "example" | "enum" | "const" => {
+                        redact_whole_value(entry);
+                    }
+                    _ => match (keyword_scope(keyword), entry) {
+                        (KeyScope::Schema, below) => redact_schema_values(below),
+                        (KeyScope::SchemaNames, serde_json::Value::Object(named)) => {
+                            named.values_mut().for_each(redact_schema_values);
+                        }
+                        _ => {}
+                    },
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A place, whole but for the label that says how exact it is.
+fn redact_place(entry: &mut serde_json::Value) {
+    if entry.is_object() {
+        collapse_keeping_type(entry);
+    } else {
+        redact_whole_value(entry);
+    }
+}
+
+/// The country a client limits each source of a search to.
+fn redact_source_countries(parameters: &mut serde_json::Value) {
+    let sources = parameters
+        .get_mut("sources")
+        .and_then(serde_json::Value::as_array_mut);
+    for source in sources.into_iter().flatten() {
+        if let Some(country) = source.get_mut("country").filter(|c| !c.is_null()) {
+            redact_whole_value(country);
+        }
+    }
+}
+
+/// The Chat option that asks for a search: its size setting and its `type`
+/// stay when they look like a label, its place goes, and any other member goes
+/// with its name.
+fn redact_search_options(entry: &mut serde_json::Value) {
+    let Some(options) = entry.as_object_mut() else {
+        redact_whole_value(entry);
+        return;
+    };
+    let given = options.len();
+    options.retain(|key, value| match snake_case(key).as_ref() {
+        "search_context_size" | "type" => {
+            value.is_null() || value.as_str().is_some_and(looks_like_a_label)
+        }
+        "user_location" => true,
+        _ => false,
+    });
+    if options.len() < given {
+        options.insert("redacted".to_owned(), serde_json::Value::Bool(true));
+    }
+}
+
+/// [`redact_page_text`] on a citation or on each of a list. A value in place
+/// of one goes whole.
+fn redact_citation(entry: &mut serde_json::Value) {
+    match entry {
+        serde_json::Value::Object(_) => redact_page_text(entry),
+        serde_json::Value::Array(elems) => elems.iter_mut().for_each(redact_citation),
+        _ => redact_whole_value(entry),
+    }
+}
+
+/// The members of a Gemini reply's candidate that hold the addresses of pages.
+const GEMINI_PAGE_METADATA: [&str; 3] = [
+    "groundingMetadata",
+    "citationMetadata",
+    "urlContextMetadata",
+];
+
+/// Whether a `search_results` value lists pages, itself or under `results`.
+fn lists_pages(results: &serde_json::Value) -> bool {
+    results.is_array()
+        || results
+            .get("results")
+            .is_some_and(serde_json::Value::is_array)
+}
+
+/// Redact every string under `v` but a `type` and an id that look like a
+/// label: what is left says how many pages or citations there are, of which
+/// kind and at which position.
+fn redact_page_text(v: &mut serde_json::Value) {
+    match v {
+        serde_json::Value::String(_) => redact_long_string_leaf(v, 0),
+        serde_json::Value::Array(elems) => elems.iter_mut().for_each(redact_page_text),
+        serde_json::Value::Object(map) => {
+            for (key, value) in map.iter_mut() {
+                let names_a_label = key == "type" || key == "id" || key.ends_with("_id");
+                if !(names_a_label && value.as_str().is_some_and(looks_like_a_label)) {
+                    redact_page_text(value);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Most characters of an id or a type that stays visible among the pages of a
+/// search.
+const MAX_LABEL_CHARS: usize = 128;
+
+/// Whether `text` can be an id or a type. No address with a path or a query
+/// passes; a bare host name does.
+fn looks_like_a_label(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= MAX_LABEL_CHARS
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
 }
 
 /// A shell call's `action`: the command text, its working directory and
@@ -1434,6 +2119,15 @@ fn redact_code_interpreter_call(map: &mut serde_json::Map<String, serde_json::Va
         for output in outputs.iter_mut().filter_map(|o| o.as_object_mut()) {
             redact_keys(output, &["logs"]);
         }
+    }
+}
+
+/// A file search's `queries`, and the name and the client's own attributes of
+/// each file it found. The found `text` is covered by its key.
+fn redact_file_search_call(map: &mut serde_json::Map<String, serde_json::Value>) {
+    redact_keys(map, &["queries"]);
+    if let Some(results) = map.get_mut("results") {
+        redact_files(results, &["filename", "attributes"]);
     }
 }
 
@@ -1476,9 +2170,11 @@ fn redact_child_keys(
     }
 }
 
-/// Replace `entry` with the opaque marker, keeping its `type` member.
+/// Replace `entry` with the opaque marker, keeping a `type` member that looks
+/// like a label.
 fn collapse_keeping_type(entry: &mut serde_json::Value) {
-    let kind = entry.get("type").cloned();
+    let is_label = |kind: &&serde_json::Value| kind.as_str().is_some_and(looks_like_a_label);
+    let kind = entry.get("type").filter(is_label).cloned();
     *entry = redacted_object();
     if let (Some(kind), Some(obj)) = (kind, entry.as_object_mut()) {
         obj.insert("type".to_owned(), kind);
@@ -1521,13 +2217,17 @@ fn redact_tool_payload(entry: &mut serde_json::Value) {
 /// [`redact_value`], so non-content arrays (model lists,
 /// `anthropic_beta`, tool defs) are never over-redacted.
 fn redact_string_or_recurse(entry: &mut serde_json::Value) {
+    redact_text_in(entry, Place::Data);
+}
+
+/// [`redact_string_or_recurse`] on a value that stands in `place`.
+fn redact_text_in(entry: &mut serde_json::Value, place: Place) {
     match entry {
         serde_json::Value::String(s) => {
-            let n = s.chars().count();
-            *entry = serde_json::Value::String(format!("<redacted len={n}>"));
+            *entry = serde_json::Value::String(redacted_text(s));
         }
-        serde_json::Value::Array(arr) => redact_content_array(arr),
-        _ => redact_value(entry),
+        serde_json::Value::Array(arr) => redact_content_array(arr, place.element()),
+        _ => redact_value(entry, place),
     }
 }
 
@@ -1539,17 +2239,31 @@ fn redact_string_or_recurse(entry: &mut serde_json::Value) {
 /// elements still redact); `Value::Object` elements go through
 /// [`redact_value`] so the existing per-key sweep fires on their inner
 /// `text` / `arguments` / etc. leaves.
-fn redact_content_array(arr: &mut [serde_json::Value]) {
+fn redact_content_array(arr: &mut [serde_json::Value], place: Place) {
     for elem in arr.iter_mut() {
         match elem {
             serde_json::Value::String(s) => {
-                let n = s.chars().count();
-                *elem = serde_json::Value::String(format!("<redacted len={n}>"));
+                *elem = serde_json::Value::String(redacted_text(s));
             }
-            serde_json::Value::Array(inner) => redact_content_array(inner),
-            _ => redact_value(elem),
+            serde_json::Value::Array(inner) => redact_content_array(inner, place.element()),
+            _ => redact_value(elem, place),
         }
     }
+}
+
+/// The marker for `text`, which gives its length in characters. A marker
+/// stays as it is: two rules can cover one string, and the length is that of
+/// the text. Only the exact form written here counts as one, so a text that
+/// reads like a marker and stays holds nothing but a number.
+fn redacted_text(text: &str) -> String {
+    let is_marker = text
+        .strip_prefix("<redacted len=")
+        .and_then(|rest| rest.strip_suffix('>'))
+        .is_some_and(|len| len.parse::<usize>().is_ok_and(|n| n.to_string() == len));
+    if is_marker {
+        return text.to_owned();
+    }
+    format!("<redacted len={}>", text.chars().count())
 }
 
 /// Opaque placeholder for whole-object replacements (tool_use input,
@@ -1561,7 +2275,7 @@ fn redacted_object() -> serde_json::Value {
 /// Collapse a string leaf to `<redacted len=N>` (chars count) when it is
 /// a `Value::String` whose BYTE length is `>= min_len`. `min_len = 0`
 /// redacts EVERY string regardless of length, including the empty string
-/// (document.title, file_data -- guaranteed-payload leaves); a non-zero
+/// (file_data, a guaranteed-payload leaf); a non-zero
 /// threshold (256) redacts only strings of at least that many bytes,
 /// skipping short MIME-type / metadata strings while still catching
 /// base64 payloads (image/document source `data`). No-op on non-string
@@ -1571,8 +2285,7 @@ fn redact_long_string_leaf(entry: &mut serde_json::Value, min_len: usize) {
     if let serde_json::Value::String(s) = entry
         && s.len() >= min_len
     {
-        let n = s.chars().count();
-        *entry = serde_json::Value::String(format!("<redacted len={n}>"));
+        *entry = serde_json::Value::String(redacted_text(s));
     }
 }
 
@@ -1642,7 +2355,7 @@ pub fn trace_upstream_success_body(
     if !body_trace_enabled() {
         return;
     }
-    let mut safe = redact_prompts_in(body);
+    let mut safe = redact_reply_with_flag(body, redact_enabled());
     crate::scrub_upstream_value(&mut safe);
     let truncated = truncate_json_for_log(&safe, trace_body_cap());
     tracing::trace!(
@@ -1661,7 +2374,7 @@ pub fn trace_egress_body(ingress: &str, body: &serde_json::Value) {
     if !body_trace_enabled() {
         return;
     }
-    let safe = redact_prompts_in(body);
+    let safe = redact_reply_with_flag(body, redact_enabled());
     let truncated = truncate_json_for_log(&safe, trace_body_cap());
     tracing::trace!(
         ingress,
@@ -1819,18 +2532,18 @@ const X_RATELIMIT_TOKENS_VISIBLE: &[&str] = &[
 /// trace MUST redact, in either direction. Case-insensitive --
 /// `Authorization`, `AUTHORIZATION`, and `authorization` all match.
 ///
-/// Fail-CLOSED: beyond the fixed [`REDACT_HEADER_NAMES`] set and the
+/// Fail-CLOSED: beyond the fixed `REDACT_HEADER_NAMES` set and the
 /// `x-amz-` prefix rule, any header whose name matches the
-/// credential-shaped pattern in [`header_name_looks_credential`] also
+/// credential-shaped pattern of `header_name_looks_credential` also
 /// redacts, so an unlisted vendor credential (`x-vendor-secret`,
 /// `x-foo-token`, a `-key`-suffixed api key, a `*-jwt-*` / `*-assertion`
 /// identity assertion) never flows verbatim into a trace. Two
 /// visible-allowlists are checked FIRST and win over every redaction rule
-/// -- including the pattern: the non-secret [`X_AMZ_VISIBLE`] signing
+/// -- including the pattern: the non-secret `X_AMZ_VISIBLE` signing
 /// metadata (`x-amz-date`, `x-amz-content-sha256`) and the
-/// [`X_RATELIMIT_TOKENS_VISIBLE`] operational quota headers, both of which
+/// `X_RATELIMIT_TOKENS_VISIBLE` operational quota headers, both of which
 /// stay operator-visible.
-fn is_redact_header(name: &str) -> bool {
+pub fn is_redact_header(name: &str) -> bool {
     let lc = name.to_ascii_lowercase();
     if X_AMZ_VISIBLE.contains(&lc.as_str()) {
         return false;
@@ -2492,19 +3205,42 @@ impl Drop for StreamWithSummary {
 ///
 /// HTML pages from misconfigured proxies / CDN error pages are
 /// collapsed via [`sanitize_upstream_body_with_cap`] so the log
-/// doesn't fill with markup. A JSON error envelope is first run through
-/// [`redact_prompts_in`] so reasoning-replay carry artifacts an upstream
-/// echoes back can never reach a DEBUG body.
+/// doesn't fill with markup. Reasoning-replay carry artifacts an upstream
+/// echoes back never reach a DEBUG body, and with
+/// `ROUTECTL_LOG_REDACT_PROMPTS` on it shows what [`hidden_error_text`]
+/// leaves.
 pub fn debug_upstream_error_body(provider_kind: &str, provider_id: &str, status: u16, body: &str) {
     if !tracing::event_enabled!(tracing::Level::DEBUG) {
         return;
     }
-    let cleaned = clean_upstream_error_body(body);
+    let shown = hidden_error_text(body).map_or_else(
+        || clean_upstream_error_body(body),
+        |hidden| cut_for_log(hidden, MAX_DEBUG_BODY_BYTES),
+    );
+    emit_upstream_error_body(provider_kind, provider_id, status, &shown);
+}
+
+/// [`debug_upstream_error_body`] for `text` routectl wrote in place of a body
+/// it does not show. It holds no words of the provider, so
+/// `ROUTECTL_LOG_REDACT_PROMPTS` leaves it readable.
+pub fn debug_upstream_error_summary(
+    provider_kind: &str,
+    provider_id: &str,
+    status: u16,
+    text: &str,
+) {
+    if tracing::event_enabled!(tracing::Level::DEBUG) {
+        let shown = clean_upstream_error_body(text);
+        emit_upstream_error_body(provider_kind, provider_id, status, &shown);
+    }
+}
+
+fn emit_upstream_error_body(provider_kind: &str, provider_id: &str, status: u16, body: &str) {
     tracing::debug!(
         provider_kind,
         provider = provider_id,
         status,
-        body = %cleaned,
+        body = %body,
         "upstream error body"
     );
 }
@@ -2513,11 +3249,10 @@ pub fn debug_upstream_error_body(provider_kind: &str, provider_id: &str, status:
 ///
 /// A JSON error envelope can echo the request's reasoning-replay carry
 /// artifacts (encrypted_content, a thinking signature, redacted_thinking
-/// data, a reasoning item id). Parseable bodies go through the same
-/// redaction entry point the trace helpers use -- it ALWAYS strips those
-/// artifacts regardless of the prompt-redaction knob -- before serializing
-/// and capping. serde_json escapes control chars, so the forged-log-line
-/// concern is handled by serialization on this path. The JSON test is the
+/// data, a reasoning item id) and credentials. Parseable bodies have them
+/// redacted, whatever the prompt-redaction knob says, before serializing
+/// and capping; the knob's own rule is the caller's. serde_json escapes
+/// control chars, so the forged-log-line concern is handled by serialization on this path. The JSON test is the
 /// shared [`read_error_json_body`] one, so a JSON-looking body that cannot
 /// be redacted renders its fixed marker here too. Non-JSON bodies fall
 /// back to the HTML-collapse + control-char-strip path. Both paths scrub
@@ -2526,7 +3261,7 @@ pub fn debug_upstream_error_body(provider_kind: &str, provider_id: &str, status:
 pub(crate) fn clean_upstream_error_body(body: &str) -> String {
     match read_error_json_body(body) {
         ErrorJsonBody::Parsed(parsed) => {
-            let mut safe = redact_prompts_in(&parsed);
+            let mut safe = redact_prompts_with_flag(&parsed, false);
             crate::scrub_upstream_value(&mut safe);
             truncate_json_for_log(&safe, MAX_DEBUG_BODY_BYTES)
         }

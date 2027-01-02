@@ -15,10 +15,12 @@ use serde_json::{Map, Value};
 use routectl_core::schema::{ChunkChoice, ChunkDelta, UsageDelta};
 use routectl_core::wire_check::IngressDialect;
 use routectl_core::{
-    ChatChunk, Error, OpenAiChatEnvelope, Result, UpstreamMeta, UsageInputSource, sanitize_for_log,
+    ChatChunk, Error, OpenAiChatEnvelope, ReplyDefect, Result, UpstreamMeta, UsageInputSource,
+    sanitize_for_log,
 };
 
 use super::dialect::ReasoningDialect;
+use super::dialects::StreamedReasoning;
 use super::util::build_reasoning_detail;
 
 // ---------------------------------------------------------------------------
@@ -80,6 +82,30 @@ enum IdSlot {
     Minted(String),
 }
 
+/// The error of a tool call whose `id` another call of the stream has.
+fn colliding_id(provider_id: &str, id: &str) -> Error {
+    Error::stream_rejected(
+        format!(
+            "provider `{provider_id}`: streamed tool_call id `{id}` collides \
+             with an id already reserved for a different call; cannot pair safely"
+        ),
+        ReplyDefect::at(
+            "choices[].delta.tool_calls[].id",
+            "already the id of a different call",
+        ),
+    )
+}
+
+/// Parse one SSE data value.
+fn chunk_json(provider_id: &str, data: &str) -> Result<Value> {
+    serde_json::from_str(data).map_err(|e| {
+        Error::stream_rejected(
+            format!("provider `{provider_id}`: SSE JSON: {e}"),
+            ReplyDefect::in_json::<Value>(data.as_bytes(), &e),
+        )
+    })
+}
+
 impl StreamedToolCallIds {
     /// Fill in a stable id on every id-less streamed `tool_call` in
     /// `chunk`, mutating the chunk in place before it is yielded.
@@ -128,10 +154,16 @@ impl StreamedToolCallIds {
                 // cannot silently collapse to 0 and mispair two distinct
                 // id-less calls onto the same synthesized id.
                 let Some(tc_index) = index else {
-                    return Err(Error::Streaming(format!(
-                        "provider `{provider_id}`: id-less streamed tool_call has a \
-                         missing or non-u32 `index`; cannot synthesize a stable id"
-                    )));
+                    return Err(Error::stream_rejected(
+                        format!(
+                            "provider `{provider_id}`: id-less streamed tool_call has a \
+                             missing or non-u32 `index`; cannot synthesize a stable id"
+                        ),
+                        ReplyDefect::at(
+                            "choices[].delta.tool_calls[].index",
+                            "missing or not an index, on a call without an id",
+                        ),
+                    ));
                 };
                 self.apply_missing_id(provider_id, choice_index, tc_index, tc);
             }
@@ -161,10 +193,7 @@ impl StreamedToolCallIds {
             // stream if a different slot already owns it (mispairing risk).
             None => {
                 if self.reserved_by_other(&id, key) {
-                    return Err(Error::Streaming(format!(
-                        "provider `{provider_id}`: streamed tool_call id `{id}` collides \
-                         with an id already reserved for a different call; cannot pair safely"
-                    )));
+                    return Err(colliding_id(provider_id, &id));
                 }
                 self.reserved.insert(id.clone(), Some(key));
                 self.slots.insert(key, IdSlot::Upstream(id));
@@ -183,10 +212,7 @@ impl StreamedToolCallIds {
     /// unchanged.
     fn reserve_wire_id(&mut self, provider_id: &str, id: String) -> Result<()> {
         match self.reserved.get(&id) {
-            Some(Some(_)) => Err(Error::Streaming(format!(
-                "provider `{provider_id}`: streamed tool_call id `{id}` collides \
-                 with an id already reserved for a different call; cannot pair safely"
-            ))),
+            Some(Some(_)) => Err(colliding_id(provider_id, &id)),
             Some(None) => Ok(()),
             None => {
                 self.reserved.insert(id, None);
@@ -287,14 +313,19 @@ fn set_tool_call_id(tool_call: &mut Value, id: &str) {
 ///
 /// `reasoning_index` is a per-stream, monotonically incrementing counter
 /// owned by the streaming caller (see `stream()`); dialects that lift
-/// streamed reasoning thread it into each emitted detail's `index`.
+/// streamed reasoning thread it into each emitted detail's `index`. It is
+/// all this entry point carries between calls: each delta is a block of its
+/// own here, and `stream()` alone joins a run, for the clients it does so for.
 pub fn parse_event(
     id: &str,
     raw: &str,
     dialect: ReasoningDialect,
     reasoning_index: &mut u32,
 ) -> Result<Option<ChatChunk>> {
-    parse_event_capturing(id, raw, dialect, reasoning_index, true)
+    let mut reasoning = StreamedReasoning::starting_at(*reasoning_index);
+    let parsed = parse_event_capturing(id, raw, dialect, &mut reasoning, true);
+    *reasoning_index = reasoning.next_index();
+    parsed
 }
 
 /// [`parse_event`], keeping the chunk, choice and usage members canonical
@@ -303,7 +334,7 @@ pub(crate) fn parse_event_capturing(
     id: &str,
     raw: &str,
     dialect: ReasoningDialect,
-    reasoning_index: &mut u32,
+    reasoning: &mut StreamedReasoning,
     captures: bool,
 ) -> Result<Option<ChatChunk>> {
     let trimmed = raw.trim();
@@ -311,8 +342,7 @@ pub(crate) fn parse_event_capturing(
         return Ok(None);
     }
 
-    let mut val: Value = serde_json::from_str(trimmed)
-        .map_err(|e| Error::Streaming(format!("provider `{id}`: SSE JSON: {e}")))?;
+    let mut val: Value = chunk_json(id, trimmed)?;
 
     // Detect mid-stream error envelope before any normalization. Some
     // upstreams (Azure content filter, OpenRouter overload, NIM auth-wall)
@@ -339,12 +369,14 @@ pub(crate) fn parse_event_capturing(
     lift_chunk_usage_subbags(&mut val);
     let usage_members = split_usage_members(&mut val);
     let usage_members = if captures { usage_members } else { Map::new() };
+    let refused = keep_refusal_text(&mut val);
 
-    apply_chunk_dialect(id, &mut val, dialect, reasoning_index)?;
+    apply_chunk_dialect(id, &mut val, dialect, reasoning)?;
 
     let fingerprint = system_fingerprint_of(&val);
-    let chunk: ChatChunk = serde_json::from_value(val)
-        .map_err(|e| Error::normalize_response(id, format!("chunk deserialize: {e}")))?;
+    let chunk: ChatChunk =
+        routectl_core::read_reply(&val).map_err(|defect| Error::normalize_response(id, defect))?;
+    let chunk = mark_refused(chunk, refused);
 
     Ok(Some(carry_system_fingerprint(
         mark_reported_usage(carry_chunk_members(
@@ -353,6 +385,43 @@ pub(crate) fn parse_event_capturing(
         )),
         fingerprint,
     )))
+}
+
+/// Remove the `refusal` member of every choice's delta that is not a refusal,
+/// and return whether any is one: a non-empty string. A `null` or empty
+/// member, as some upstreams send on every chunk, is not one, and a member
+/// that is not a string would fail the typed parse and with it the stream.
+fn keep_refusal_text(val: &mut Value) -> bool {
+    let choices = val.get_mut("choices").and_then(Value::as_array_mut);
+    let mut refused = false;
+    for choice in choices.into_iter().flatten() {
+        let Some(delta) = choice.get_mut("delta").and_then(Value::as_object_mut) else {
+            continue;
+        };
+        if refusal_text(delta).is_some() {
+            refused = true;
+        } else {
+            delta.remove("refusal");
+        }
+    }
+    refused
+}
+
+/// The refusal text of a choice's `delta`.
+fn refusal_text(delta: &Map<String, Value>) -> Option<&str> {
+    let text = delta.get("refusal")?.as_str()?;
+    (!text.is_empty()).then_some(text)
+}
+
+/// `chunk` with the refusal mark merged into its carrier when `refused`.
+fn mark_refused(mut chunk: ChatChunk, refused: bool) -> ChatChunk {
+    if refused {
+        chunk.upstream_meta = Some(match chunk.upstream_meta.take() {
+            Some(meta) => meta.merge(UpstreamMeta::refusal()),
+            None => UpstreamMeta::refusal(),
+        });
+    }
+    chunk
 }
 
 /// Chunk top-level members the canonical `ChatChunk` serializes. The Chat
@@ -530,6 +599,45 @@ impl StreamedFingerprint {
     }
 }
 
+/// The typed reasoning of every choice of `chunk` that also holds a part of
+/// its answer, taken out into a chunk to send first: a stream render writes a
+/// delta's answer before its reasoning, and the model reasoned before it
+/// answered. `None` when no choice holds both.
+pub(crate) fn take_leading_reasoning(chunk: &mut ChatChunk) -> Option<ChatChunk> {
+    let holds = |text: &Option<String>| text.as_deref().is_some_and(|text| !text.is_empty());
+    let leading: Vec<ChunkChoice> = chunk
+        .choices
+        .iter_mut()
+        .filter(|choice| {
+            let delta = &choice.delta;
+            let answers = holds(&delta.content)
+                || holds(&delta.refusal)
+                || delta
+                    .tool_calls
+                    .as_ref()
+                    .is_some_and(|calls| !calls.is_empty());
+            answers && !delta.reasoning_details.is_empty()
+        })
+        .map(|choice| ChunkChoice {
+            index: choice.index,
+            delta: ChunkDelta {
+                role: choice.delta.role.take(),
+                reasoning: choice.delta.reasoning.take(),
+                reasoning_details: std::mem::take(&mut choice.delta.reasoning_details),
+                ..ChunkDelta::default()
+            },
+            finish_reason: None,
+            matched_stop_sequence: None,
+        })
+        .collect();
+    (!leading.is_empty()).then(|| ChatChunk {
+        id: chunk.id.clone(),
+        model: chunk.model.clone(),
+        choices: leading,
+        ..ChatChunk::default()
+    })
+}
+
 /// An OpenAI-compatible usage object is the event's own report of the
 /// request's input, never a value carried over from an earlier event, so a
 /// chunk whose usage carries a prompt count is marked as reporting it.
@@ -570,11 +678,9 @@ fn detect_error_envelope(id: &str, val: &Value) -> Option<Error> {
         return None;
     }
     let status = crate::http_client::in_band_error_status(val.pointer("/error/code"));
-    let message = val
-        .pointer("/error/message")
-        .and_then(|v| v.as_str())
-        .unwrap_or("upstream error in stream")
-        .to_string();
+    let said = val.pointer("/error/message").and_then(|v| v.as_str());
+    let message = said.unwrap_or("upstream error in stream").to_string();
+    let own_bytes = if said.is_none() { message.len() } else { 0 };
     // Lift the upstream classifier so the mid-stream error surfaces the
     // same `error.type` / `error.code` the non-streaming path carries. The
     // ingress stream-error class reads these to keep the upstream signal
@@ -582,14 +688,10 @@ fn detect_error_envelope(id: &str, val: &Value) -> Option<Error> {
     // error body, matching what the non-stream path surfaces. No new log
     // is emitted here -- the raw frame is never widened onto a log line.
     let (upstream_type, upstream_code) = crate::upstream_error::lift_nested_error_tokens(val);
-    Some(Error::upstream_full(
-        id,
-        status,
-        message,
-        None,
-        upstream_type,
-        upstream_code,
-    ))
+    Some(
+        Error::upstream_full(id, status, message, None, upstream_type, upstream_code)
+            .with_own_words(own_bytes),
+    )
 }
 
 /// Lift OpenAI/DeepSeek usage sub-bags into canonical typed slots and
@@ -618,7 +720,10 @@ fn extract_chunk_usage(
         Err(e) => {
             tracing::debug!(
                 provider = %provider_id,
-                error = %routectl_core::upstream_text_for_log(&e.to_string()),
+                error = %routectl_core::failed_read_for_log(
+                    &e,
+                    || ReplyDefect::in_value::<UsageDelta>(usage)
+                ),
                 "dropping malformed streaming usage object"
             );
             (None, members)
@@ -708,9 +813,9 @@ fn apply_chunk_dialect(
     id: &str,
     val: &mut Value,
     dialect: ReasoningDialect,
-    reasoning_index: &mut u32,
+    reasoning: &mut StreamedReasoning,
 ) -> Result<()> {
-    dialect.as_dyn().apply_chunk(id, val, reasoning_index)
+    dialect.as_dyn().apply_chunk(id, val, reasoning)
 }
 
 // ---------------------------------------------------------------------------
@@ -796,8 +901,7 @@ impl ThinkTagAccumulator {
             return Ok(None);
         }
 
-        let mut val: Value = serde_json::from_str(trimmed)
-            .map_err(|e| Error::Streaming(format!("provider `{provider_id}`: SSE JSON: {e}")))?;
+        let mut val: Value = chunk_json(provider_id, trimmed)?;
 
         // Mid-stream error envelope: short-circuit before the choices
         // guard so a `{"error":{...}}` frame with no choices returns an
@@ -807,6 +911,7 @@ impl ThinkTagAccumulator {
         }
 
         let members = captured_chunk_members(&val, self.captures);
+        let refused = keep_refusal_text(&mut val);
         let chunk_id = val
             .get("id")
             .and_then(|v| v.as_str())
@@ -849,10 +954,17 @@ impl ThinkTagAccumulator {
                 .filter(|v| !v.is_null())
                 .and_then(|v| v.as_array().cloned());
 
+            let refusal = choice_val
+                .get("delta")
+                .and_then(Value::as_object)
+                .and_then(refusal_text)
+                .map(str::to_string);
+
             let (outside_content, inside_reasoning) = self.split_think_tags(&delta_content);
 
             let mut delta = ChunkDelta {
                 role,
+                refusal,
                 tool_calls,
                 ..Default::default()
             };
@@ -892,14 +1004,17 @@ impl ThinkTagAccumulator {
         } else {
             Map::new()
         };
-        let chunk = ChatChunk {
-            id: chunk_id,
-            model,
-            choices: new_choices,
-            usage,
-            opaque_events: Vec::new(),
-            upstream_meta: None,
-        };
+        let chunk = mark_refused(
+            ChatChunk {
+                id: chunk_id,
+                model,
+                choices: new_choices,
+                usage,
+                opaque_events: Vec::new(),
+                upstream_meta: None,
+            },
+            refused,
+        );
         let chunk = mark_reported_usage(carry_chunk_members(
             carry_usage_members(chunk, usage_members),
             members,
@@ -1017,6 +1132,10 @@ fn longest_partial_tag_suffix(s: &str, tag: &str) -> usize {
 #[cfg(test)]
 #[path = "sse_chunk_members_tests.rs"]
 mod chunk_members_tests;
+
+#[cfg(test)]
+#[path = "sse_refusal_tests.rs"]
+mod refusal_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1969,7 +2088,7 @@ mod tests {
 
     /// A mid-stream JSON error envelope (Azure content filter, OpenRouter
     /// overload, NIM auth-wall) must produce `Error::Upstream`, not
-    /// `Error::NormalizeResponse("chunk deserialize: ...")`.
+    /// `Error::NormalizeResponse`.
     #[test]
     fn mid_stream_error_envelope_returns_upstream_error() {
         let raw = json!({
@@ -2593,5 +2712,49 @@ mod tests {
         assert!(error.contains("upstream-sentinel-kept"), "{error}");
         assert!(error.contains("[redacted]"), "{error}");
         assert!(!error.contains("sk-ant-api03-"), "{error}");
+    }
+
+    /// The error of the line about a count that is a text.
+    fn malformed_usage_error() -> String {
+        let mut val = json!({"usage": {"prompt_tokens": "zq some words"}});
+        let events = routectl_testkit::capture_events(|| {
+            extract_chunk_usage("t", &mut val);
+        });
+        let line = events
+            .iter()
+            .find(|e| e.message == "dropping malformed streaming usage object");
+        line.and_then(|e| e.field("error"))
+            .expect("error")
+            .to_owned()
+    }
+
+    #[test]
+    fn malformed_usage_names_the_member_with_prompt_redaction_on() {
+        routectl_testkit::child_process::in_child(
+            module_path!(),
+            "malformed_usage_names_the_member_with_prompt_redaction_on",
+            &[("ROUTECTL_LOG_REDACT_PROMPTS", "1".to_owned())],
+            |_| {
+                assert_eq!(
+                    malformed_usage_error(),
+                    "prompt_tokens: expected u32, found string"
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn malformed_usage_quotes_the_value_with_prompt_redaction_off() {
+        routectl_testkit::child_process::in_child(
+            module_path!(),
+            "malformed_usage_quotes_the_value_with_prompt_redaction_off",
+            &[],
+            |_| {
+                assert_eq!(
+                    malformed_usage_error(),
+                    "invalid type: string \"zq some words\", expected u32"
+                );
+            },
+        );
     }
 }

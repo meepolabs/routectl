@@ -7,8 +7,12 @@
 //! value the client's canonical request still holds ([`revert`]). No learner
 //! reads such a rejection, so nothing is learned and nothing is persisted: a
 //! rejected routectl edit is a routectl bug, not a fact about the upstream.
-//! Two matches name no single edit to undo, and every other site is not
-//! undone.
+//! Several matches name no single edit to undo, unless all are operator extras
+//! that what happened at the rejected location tells apart. Every other site
+//! is not undone.
+//!
+//! A setting of the operator's `payload_extras` is the exception: the field
+//! learners read its refusal first, and [`undo_setting`] answers what they leave.
 //!
 //! An undone edit must leave the request's slot holding exactly what the
 //! client sent at the rejected location, or nothing when the client sent
@@ -17,11 +21,16 @@
 //! location the rejection names is left alone.
 
 use routectl_core::warn_dedup::{CappedWarnSet, WarnDecision};
-use routectl_core::wire_check::{DeclaredEdit, EditSite, Lane, RejectionProvenance, WirePath};
+use routectl_core::wire_check::{
+    DeclaredEdit, EditKind, EditSite, Lane, LaneClass, RejectionProvenance, WirePath,
+};
 use routectl_core::{CacheControl, ChatRequest, SystemContent, ToolDef, sanitize_for_log};
+use routectl_providers::anthropic_api::place_of_sent_tool;
 use serde_json::Value;
 
+use super::field_repair::is_chosen_region;
 use super::learn_engine::RejectionSite;
+use super::rejection_parser::RawPath;
 use super::repair_budget::RepairBudget;
 use super::wire_rejection::locate;
 use super::{DispatchMeta, Router};
@@ -45,11 +54,27 @@ impl MatchedEdit {
     /// declared twice is one edit. A scalar-only rewrite never matches: it
     /// explains a changed scalar client value to the wire check, and a
     /// rejection carries no evidence that the value it names was one.
-    pub(super) fn among(edits: &[DeclaredEdit], path: &WirePath) -> Self {
-        let matching: Vec<&DeclaredEdit> = edits
+    ///
+    /// Operator extras in a map whose keys are masked read alike, so among
+    /// them the edit is the one whose kind is what `provenance` says happened
+    /// at the rejected location itself.
+    pub(super) fn among(
+        edits: &[DeclaredEdit],
+        path: &WirePath,
+        provenance: RejectionProvenance,
+    ) -> Self {
+        let mut matching: Vec<&DeclaredEdit> = edits
             .iter()
             .filter(|edit| !edit.is_scalar_only() && edit.matches(path))
             .collect();
+        if let Some(kind) = kind_behind(provenance)
+            && matching
+                .iter()
+                .all(|edit| edit.site() == EditSite::OperatorPayloadExtras)
+            && matching.iter().any(|edit| edit.kind() == kind)
+        {
+            matching.retain(|edit| edit.kind() == kind);
+        }
         let Some(first) = matching.first() else {
             return Self::None;
         };
@@ -73,6 +98,15 @@ impl MatchedEdit {
             Self::One(edit) => sites.contains(&edit.site()),
             Self::Conflict(matched) => matched.iter().all(|site| sites.contains(site)),
         }
+    }
+}
+
+/// The kind of edit that leaves a location with `provenance`.
+const fn kind_behind(provenance: RejectionProvenance) -> Option<EditKind> {
+    match provenance {
+        RejectionProvenance::RoutectlAdded => Some(EditKind::Add),
+        RejectionProvenance::ClientChanged => Some(EditKind::Rewrite),
+        _ => None,
     }
 }
 
@@ -177,34 +211,69 @@ impl Router {
 /// undoing changes nothing, or the undone slot would not hold exactly what
 /// the client's wire body holds at `locator`.
 ///
-/// Revertible: operator payload extras (the client's canonical extras value
-/// is restored, or the key removed) and cache placement (the placed marker
-/// is removed). Every other site is not.
+/// A tool is at `locator` where the upstream counted it. A tool left out of the
+/// body or of the request shifts that index, so the request's slot and the
+/// client's value are each read at the tool's own place in them.
+///
+/// Revertible: cache placement (the placed marker is removed). A value of the
+/// config is undone by [`undo_setting`]; every other site is not undone.
 pub(super) fn revert(
     edit: &DeclaredEdit,
-    locator: &[String],
+    locator: &RawPath,
     sent: &SentSlot,
     client_req: &ChatRequest,
     attempt_req: &ChatRequest,
 ) -> Option<ChatRequest> {
     let mut candidate = attempt_req.clone();
-    let slot = match edit.site() {
-        EditSite::OperatorPayloadExtras => {
-            let client_value = extras_slot(client_req, locator)?;
-            write_extra(&mut candidate, locator, client_value)?;
-            extras_slot
+    if edit.site() != EditSite::CachePlacement {
+        return None;
+    }
+    let (slot, client) = match locator.tool_index() {
+        Some(sent) => {
+            let place = place_of_sent_tool(attempt_req, sent)?;
+            (
+                locator.with_tool_index(place.canonical),
+                locator.with_tool_index(place.client),
+            )
         }
-        EditSite::CachePlacement => {
-            *cache_marker_mut(&mut candidate, locator)? = None;
-            cache_slot
-        }
-        _ => return None,
+        None => (locator.clone(), locator.clone()),
     };
-    let before = slot(attempt_req, locator)?;
-    let after = slot(&candidate, locator)?;
-    let client_wire = client_wire_value(client_req, locator)?;
+    *cache_marker_mut(&mut candidate, slot.as_slice())? = None;
+    let before = cache_slot(attempt_req, slot.as_slice())?;
+    let after = cache_slot(&candidate, slot.as_slice())?;
+    let client_wire = client_wire_value(client_req, client.as_slice())?;
     let corresponds = before.is_some() && sent.0.as_ref() == Some(&before);
     (corresponds && before != after && after == client_wire).then_some(candidate)
+}
+
+/// `attempt_req` with the config setting at `path` replaced by what the client
+/// set there, or removed, or `None` when that changes nothing or the setting is
+/// a chosen region ([`is_chosen_region`]). On a fidelity
+/// lane, where the client's body and the egress's share their paths, the
+/// client's body must hold exactly the value put back.
+fn undo_setting(
+    path: &[String],
+    client_req: &ChatRequest,
+    attempt_req: &ChatRequest,
+) -> Option<ChatRequest> {
+    if is_chosen_region(attempt_req, path) {
+        return None;
+    }
+    let client_value = extras_slot(client_req, path)?;
+    let internal = &attempt_req.routectl_internal;
+    let is_fidelity = internal
+        .ingress_wire
+        .as_ref()
+        .zip(internal.egress)
+        .is_some_and(|(wire, egress)| {
+            Lane::of(wire.dialect, egress).class() == LaneClass::Fidelity
+        });
+    if is_fidelity && client_wire_value(client_req, path)? != client_value {
+        return None;
+    }
+    let mut candidate = attempt_req.clone();
+    write_extra(&mut candidate, path, client_value.clone())?;
+    (extras_slot(attempt_req, path)? != client_value).then_some(candidate)
 }
 
 /// What the body that went out held at a rejected location: `Some(None)`
@@ -393,42 +462,42 @@ fn set_state(meta: &mut DispatchMeta, rejection: usize, state: RevertState) {
     }
 }
 
-/// One chain target's revert: whether it spent its one revert, and which
-/// rejection the attempt in flight re-sends after it.
+/// One chain target's reverts: whether it spent the one of a declared edit,
+/// which rejection the attempt in flight re-sends after that, and the rejections
+/// answered by undoing a config setting. An undone setting stays off the target,
+/// so its rejection is repaired whenever the target serves the request.
 #[derive(Debug, Default)]
 pub(super) struct TargetRevert {
     attempted: bool,
     awaiting: Option<usize>,
+    settings_undone: Vec<usize>,
 }
 
 impl TargetRevert {
-    /// Undo `edit` on `attempt_req` for the rejection `site` settled, drawing
-    /// one repair from `budget` last. `false` when this target already
-    /// reverted, the revert does not hold, or the budget is spent; nothing is
-    /// changed or charged then.
+    /// Undo the config setting `site` names, else `edit`, on `attempt_req`,
+    /// drawing one repair from `budget` last. `false` when this target already
+    /// reverted an edit, the revert does not hold, or the budget is spent; nothing
+    /// is changed or charged then. Each setting is undone on its own, and at most
+    /// once: the request then holds the client's value, not the config's.
     pub(super) fn try_apply(
         &mut self,
-        edit: &DeclaredEdit,
+        edit: Option<&DeclaredEdit>,
         site: &RejectionSite,
         client_req: &ChatRequest,
         attempt_req: &mut ChatRequest,
         meta: &mut DispatchMeta,
         budget: &mut RepairBudget,
     ) -> bool {
-        if self.attempted {
-            return false;
-        }
-        let Some(locator) = site.locator.as_ref() else {
-            return false;
-        };
         let rejection = site.pending;
-        let Some(mut reverted) = revert(
-            edit,
-            locator.as_slice(),
-            &site.sent,
-            client_req,
-            attempt_req,
-        ) else {
+        let setting = site.setting();
+        let undone = match (setting, edit, &site.locator) {
+            (Some(path), _, _) => undo_setting(path.as_slice(), client_req, attempt_req),
+            (None, Some(edit), Some(locator)) if !self.attempted => {
+                revert(edit, locator, &site.sent, client_req, attempt_req)
+            }
+            _ => None,
+        };
+        let Some(mut reverted) = undone else {
             return false;
         };
         if !budget.draw() {
@@ -437,33 +506,44 @@ impl TargetRevert {
         // Remove one occurrence only: operator extras declare the same masked
         // pattern once per leaf, and the other leaves are still on the retry.
         let declared = &mut reverted.routectl_internal.declared_edits;
-        if let Some(position) = declared.iter().position(|declared| declared == edit) {
+        if let Some(position) = declared.iter().position(|declared| Some(declared) == edit) {
             declared.remove(position);
         }
         *attempt_req = reverted;
-        self.attempted = true;
-        self.awaiting = Some(rejection);
+        if setting.is_some() {
+            self.settings_undone.push(rejection);
+        } else {
+            self.attempted = true;
+            self.awaiting = Some(rejection);
+        }
         set_state(meta, rejection, RevertState::Reverted);
         true
     }
 
-    /// The attempt in flight failed, so a revert it re-sent did not succeed.
+    /// The attempt in flight failed, so an edit's revert it re-sent did not
+    /// succeed.
     pub(super) const fn on_failure(&mut self) {
         self.awaiting = None;
     }
 
-    /// The attempt in flight succeeded, and with it a revert it re-sent.
+    /// The attempt in flight succeeded, and with it a revert it re-sent and every
+    /// undone setting.
     pub(super) fn on_success(&mut self, meta: &mut DispatchMeta) {
-        if let Some(rejection) = self.awaiting.take() {
+        for rejection in self
+            .awaiting
+            .take()
+            .into_iter()
+            .chain(self.settings_undone.drain(..))
+        {
             set_state(meta, rejection, RevertState::Succeeded);
         }
     }
 }
 
-/// Answer a rejection the settlement laid to declared edits: undo the one
-/// edit, or, for several, nothing. `None` when no declared edit explains the
-/// rejection, which leaves it to the learners; otherwise whether the edit
-/// was undone on `attempt_req`.
+/// Answer a rejection the settlement laid to a config setting or to declared
+/// edits: undo the setting, else the one edit, or, for several, nothing. `None`
+/// when neither explains the rejection, which leaves it to the learners;
+/// otherwise whether something was undone on `attempt_req`.
 pub(super) fn answer_declared_edit(
     revert: &mut TargetRevert,
     site: Option<&RejectionSite>,
@@ -473,13 +553,12 @@ pub(super) fn answer_declared_edit(
     budget: &mut RepairBudget,
 ) -> Option<bool> {
     let site = site?;
-    match &site.matched_edit {
-        MatchedEdit::None => None,
-        MatchedEdit::Conflict(_) => Some(false),
-        MatchedEdit::One(edit) => {
-            Some(revert.try_apply(edit, site, client_req, attempt_req, meta, budget))
-        }
-    }
+    let edit = match &site.matched_edit {
+        MatchedEdit::One(edit) => Some(edit),
+        MatchedEdit::None if site.config.is_none() => return None,
+        MatchedEdit::None | MatchedEdit::Conflict(_) => None,
+    };
+    Some(revert.try_apply(edit, site, client_req, attempt_req, meta, budget))
 }
 
 #[cfg(test)]

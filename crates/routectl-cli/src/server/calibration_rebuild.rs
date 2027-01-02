@@ -15,22 +15,19 @@
 //! store across a reload, so re-running the rebuild there would clobber
 //! fresher live samples with older ledger history.
 //!
-//! Like its sibling warms it runs the migrating open itself before its first
-//! query -- the evidence columns exist only after the newest migration, and a
-//! read-only open of a not-yet-migrated file is rejected outright on its schema
-//! version. See the sibling `warm_open` module for why the writer's own open
-//! cannot be relied on for that.
+//! The warm takes the outcome of the one writable open a start makes, which
+//! also upgrades the schema. The read-only open its query uses rejects any other
+//! schema version, so after a failed open the warm is skipped: zero rows would
+//! read as an empty ledger.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use routectl_router::{
     CalibrationLedgerReader, CalibrationLedgerRow, CalibrationRebuildSummary, Router,
 };
-use routectl_usage::{OpenError, open_readonly, read_calibration_samples_since};
-
-use super::warm_open::migrate_before_warm;
+use routectl_usage::{OpenError, UsageDb, open_readonly, read_calibration_samples_since};
 
 /// Upper bound on the number of ledger rows the startup rebuild reads. A
 /// plain compile-time cap (never derived from runtime input) on the boot read;
@@ -126,27 +123,30 @@ fn evidence_row_to_ledger_row(row: routectl_usage::CalibrationSampleRow) -> Cali
 /// One-shot warm of the router's calibration store from the usage ledger at
 /// serve bootstrap.
 ///
-/// Best-effort: a database that cannot be brought to the current schema, or
-/// cannot be read, skips the rebuild and leaves every lane uncorrected --
-/// which is exactly the pre-correction behavior, so it must never fail
-/// bootstrap. Freshness is judged against the clock read here, so a lane whose
-/// newest evidence is already past the reduction's age bound comes back
-/// uncorrected.
-///
-/// Runs the migrating open synchronously first (see the sibling `warm_open`
-/// module): the evidence columns exist only after the newest migration, and the
-/// read-only open the query needs rejects an older schema outright.
+/// Best-effort: a ledger that did not open, or cannot be read, skips the
+/// rebuild and leaves every lane uncorrected -- which is exactly the
+/// pre-correction behavior, so it must never fail bootstrap. A failed open is
+/// logged here at `debug` only; the usage writer reports it at `error`.
+/// Freshness is judged against the clock read here, so a lane whose newest
+/// evidence is already past the reduction's age bound comes back uncorrected.
 ///
 /// Returns the tally it logged, so a caller (today only a test) can assert on
 /// the outcome without a second read path into the private store.
 pub(crate) fn warm_calibration_from_ledger(
-    db_path: &Path,
+    opened: &Result<UsageDb, OpenError>,
     router: &Router,
 ) -> CalibrationRebuildSummary {
-    if !migrate_before_warm(db_path, "calibration", "every lane stays uncorrected") {
-        return CalibrationRebuildSummary::default();
-    }
-    let reader = UsageCalibrationReader::new(db_path.to_path_buf());
+    let ledger = match opened {
+        Ok(ledger) => ledger,
+        Err(error) => {
+            tracing::debug!(
+                error = %error,
+                "usage db did not open; every lane stays uncorrected"
+            );
+            return CalibrationRebuildSummary::default();
+        }
+    };
+    let reader = UsageCalibrationReader::new(ledger.path().to_path_buf());
     let summary =
         router.rebuild_calibration_from_ledger(&reader, SystemTime::now(), REBUILD_ROW_LIMIT);
     emit_rebuild_log(&summary);

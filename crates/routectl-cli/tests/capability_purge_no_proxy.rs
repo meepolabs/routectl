@@ -14,12 +14,11 @@
 //! calls.
 //!
 //! So this binary deliberately contains ONE test and its own minimal helpers.
-//! It does NOT pull in the shared `mod common` harness: that module compiles ~190
-//! of its own tests into every binary that declares it, and every one of them
-//! would then run inside this process with the proxy variables exported -- which
-//! is the very contamination this file exists to escape. A local `file://`
-//! secret-ref helper is a few lines; importing the harness would undo the
-//! isolation.
+//! It does NOT pull in the shared `mod common` harness, so nothing that module
+//! carries, now or later, runs inside this process with the proxy variables
+//! exported -- which is the very contamination this file exists to escape. A
+//! local `file://` secret-ref helper is a few lines; importing the harness would
+//! undo the isolation.
 
 use std::io::Write;
 

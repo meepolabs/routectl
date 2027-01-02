@@ -182,7 +182,7 @@ mod chain {
     /// Wait until both verdicts' rows are on the daemon's ledger and every
     /// confirmation advancement has finished.
     async fn await_both_rows(daemon: &Daemon, db_path: &std::path::Path) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + routectl_usage::test_support::WRITER_HANG_LIMIT;
         while ledger_rows(db_path, DISABLED_PATH) == 0
             || ledger_rows(db_path, MAX_TOKENS_PATH) == 0
             || daemon.confirmations().in_flight() > 0
@@ -247,37 +247,51 @@ mod chain {
         daemon.shutdown().await;
     }
 
-    /// Positive control for the row above: the same daemon and request on a
-    /// LOOPBACK base URL repairs nothing, because a rejection from a local
-    /// hop is not attributable, and the client gets the upstream's 400.
+    /// The same daemon and request on a LOOPBACK base URL: both refused fields
+    /// are repaired for the request at hand and nothing is learned, so the next
+    /// request is sent as asked and repaired again. The row above is the remote
+    /// side.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_loopback_lane_repairs_neither_field_and_returns_the_refusal() {
+    async fn a_loopback_lane_repairs_both_fields_on_every_request_and_learns_neither() {
         // Arrange
         let upstream = two_key_upstream().await;
         let (config, dir) = daemon_config_on(&upstream.uri());
+        let db_path = config.usage.db_path.clone();
         let router = router_over(
             &config,
             AnthropicApiProvider::new(provider_config(upstream.uri())),
         );
         let daemon = spawn_daemon(config, dir, router).await;
+        let converged = [
+            (json!("disabled"), json!(SENT)),
+            (json!("adaptive"), json!(SENT)),
+            (json!("adaptive"), json!(NAMED_LIMIT)),
+        ];
 
-        // Act
-        let status = post_inference(&daemon, &two_key_body()).await;
+        for request in 1..=2 {
+            // Act
+            let status = post_inference(&daemon, &two_key_body()).await;
 
-        // Assert
-        assert_eq!(
-            status,
-            reqwest::StatusCode::BAD_REQUEST,
-            "the refusal reaches the client"
-        );
-        assert_eq!(
-            wire_shapes(&upstream).await,
-            vec![(json!("disabled"), json!(SENT))],
-            "one attempt as sent, no repaired retry",
-        );
-        let counters = daemon.live_router().field_repair_counters();
-        assert_eq!(counters.repair_attempted, 0, "nothing was repaired");
+            // Assert
+            assert_eq!(status, reqwest::StatusCode::OK, "request {request}");
+            assert_eq!(
+                wire_shapes(&upstream).await,
+                vec![converged.clone(); request].concat(),
+                "request {request}: sent as asked, then repaired field by field",
+            );
+        }
+        let live = daemon.live_router();
+        let counters = live.field_repair_counters();
+        assert_eq!(counters.repair_succeeded, 4, "two repairs per request");
         assert_eq!(counters.verdicts_learned, 0, "and nothing learned");
+        assert!(live.learned_capability_snapshot().is_empty());
+        assert_eq!(
+            (
+                ledger_rows(&db_path, DISABLED_PATH),
+                ledger_rows(&db_path, MAX_TOKENS_PATH),
+            ),
+            (0, 0),
+        );
         daemon.shutdown().await;
     }
 
@@ -657,4 +671,7 @@ mod chain {
             daemon.shutdown().await;
         }
     }
+
+    include!("preflight_daemon_local_evidence_tests.rs");
+    include!("preflight_daemon_order_tests.rs");
 }

@@ -1,0 +1,696 @@
+{
+  "cut JSON": {
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=anthropic provider=lane status=400 body=(json body, 36 bytes, not excerpted)": [
+      "Anthropic"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=bedrock-converse provider=lane status=400 body=(json body, 36 bytes, not excerpted)": [
+      "BedrockConverse"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=bedrock-invoke provider=lane status=400 body=(json body, 36 bytes, not excerpted)": [
+      "BedrockInvoke"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=gemini provider=lane status=400 body=(json body, 36 bytes, not excerpted)": [
+      "GeminiKey",
+      "GeminiCloudCode"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=openai-compat provider=lane status=400 body=(json body, 36 bytes, not excerpted)": [
+      "OpenAiCompat"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=openai-responses provider=lane status=400 body=(json body, 36 bytes, not excerpted)": [
+      "OpenAiResponses"
+    ],
+    "Upstream { provider: \"lane\", status: 400, body_excerpt: \"(json body, 36 bytes, not excerpted)\", body_len: 36, retry_after: None, upstream_type: None, upstream_code: None, upstream_request_id: None, upstream_reason: None, scope_row: None }": [
+      "OpenAiCompat",
+      "OpenAiResponses",
+      "Anthropic",
+      "GeminiKey",
+      "GeminiCloudCode",
+      "BedrockInvoke",
+      "BedrockConverse",
+      "onboarding"
+    ],
+    "WARN routectl_providers::bedrock \"bedrock validation error\" provider=lane status=400 body_excerpt=(json body, 36 bytes, not excerpted)": [
+      "BedrockInvoke",
+      "BedrockConverse"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=400 context=anthropic body_excerpt=(json body, 36 bytes, not excerpted)": [
+      "Anthropic"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=400 context=gemini body_excerpt=(json body, 36 bytes, not excerpted)": [
+      "GeminiKey",
+      "GeminiCloudCode"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=400 context=openai-compat body_excerpt=(json body, 36 bytes, not excerpted)": [
+      "OpenAiCompat"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=400 context=openai-responses body_excerpt=(json body, 36 bytes, not excerpted)": [
+      "OpenAiResponses"
+    ]
+  },
+  "denied": {
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=anthropic provider=lane status=403 body=bedrock access denied (AccessDeniedException): missing IAM action bedrock:InvokeModel": [
+      "Anthropic"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=bedrock-converse provider=lane status=403 body=bedrock access denied (AccessDeniedException): missing IAM action bedrock:InvokeModel": [
+      "BedrockConverse"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=bedrock-invoke provider=lane status=403 body=bedrock access denied (AccessDeniedException): missing IAM action bedrock:InvokeModel": [
+      "BedrockInvoke"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=gemini provider=lane status=403 body={\"Message\":\"User: u is not authorized to perform: bedrock:InvokeModel on zq the words of a prompt\",\"__type\":\"AccessDeniedException\"}": [
+      "GeminiKey",
+      "GeminiCloudCode"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=openai-compat provider=lane status=403 body=bedrock access denied (AccessDeniedException): missing IAM action bedrock:InvokeModel": [
+      "OpenAiCompat"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=openai-responses provider=lane status=403 body=bedrock access denied (AccessDeniedException): missing IAM action bedrock:InvokeModel": [
+      "OpenAiResponses"
+    ],
+    "Upstream { provider: \"lane\", status: 403, body_excerpt: \"{\\\"Message\\\":\\\"User: u is not authorized to perform: bedrock:InvokeModel on zq the words of a prompt\\\",\\\"__type\\\":\\\"AccessDeniedException\\\"}\", body_len: 132, retry_after: None, upstream_type: None, upstream_code: None, upstream_request_id: None, upstream_reason: None, scope_row: None }": [
+      "GeminiKey",
+      "GeminiCloudCode",
+      "onboarding"
+    ],
+    "Upstream { provider: \"lane\", status: 403, body_excerpt: \"{\\\"error\\\":{\\\"message\\\":\\\"bedrock access denied (AccessDeniedException): missing IAM action bedrock:InvokeModel\\\"}}\", body_len: 109, retry_after: None, upstream_type: Some(\"AccessDeniedException\"), upstream_code: None, upstream_request_id: None, upstream_reason: None, scope_row: None }": [
+      "OpenAiCompat",
+      "OpenAiResponses",
+      "Anthropic",
+      "BedrockInvoke",
+      "BedrockConverse"
+    ],
+    "WARN routectl_providers::bedrock \"bedrock IAM access denied\" provider=lane status=403 action=Some(\"bedrock:InvokeModel\") principal_present=true body_excerpt=bedrock access denied (AccessDeniedException): missing IAM action bedrock:InvokeModel": [
+      "BedrockInvoke",
+      "BedrockConverse"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream auth failed\" provider=lane status=403 auth_kind=ApiKey context=anthropic body_excerpt=bedrock access denied (AccessDeniedException): missing IAM action bedrock:InvokeModel": [
+      "Anthropic"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream auth failed\" provider=lane status=403 auth_kind=ApiKey context=openai-responses body_excerpt=bedrock access denied (AccessDeniedException): missing IAM action bedrock:InvokeModel": [
+      "OpenAiResponses"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream auth failed\" provider=lane status=403 context=gemini body_excerpt={\"Message\":\"User: u is not authorized to perform: bedrock:InvokeModel on zq the words of a prompt\",\"__type\":\"AccessDeniedException\"}": [
+      "GeminiKey",
+      "GeminiCloudCode"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream auth failed\" provider=lane status=403 context=openai-compat body_excerpt=bedrock access denied (AccessDeniedException): missing IAM action bedrock:InvokeModel": [
+      "OpenAiCompat"
+    ]
+  },
+  "detail list": {
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=anthropic provider=lane status=400 body={\"detail\":[{\"input\":\"zq the words of a prompt\",\"msg\":\"zq the words of a prompt\",\"type\":\"string_too_long\"}]}": [
+      "Anthropic"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=bedrock-converse provider=lane status=400 body={\"detail\":[{\"input\":\"zq the words of a prompt\",\"msg\":\"zq the words of a prompt\",\"type\":\"string_too_long\"}]}": [
+      "BedrockConverse"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=bedrock-invoke provider=lane status=400 body={\"detail\":[{\"input\":\"zq the words of a prompt\",\"msg\":\"zq the words of a prompt\",\"type\":\"string_too_long\"}]}": [
+      "BedrockInvoke"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=gemini provider=lane status=400 body={\"detail\":[{\"input\":\"zq the words of a prompt\",\"msg\":\"zq the words of a prompt\",\"type\":\"string_too_long\"}]}": [
+      "GeminiKey",
+      "GeminiCloudCode"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=openai-compat provider=lane status=400 body={\"detail\":[{\"input\":\"zq the words of a prompt\",\"msg\":\"zq the words of a prompt\",\"type\":\"string_too_long\"}]}": [
+      "OpenAiCompat"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=openai-responses provider=lane status=400 body={\"detail\":[{\"input\":\"zq the words of a prompt\",\"msg\":\"zq the words of a prompt\",\"type\":\"string_too_long\"}]}": [
+      "OpenAiResponses"
+    ],
+    "Upstream { provider: \"lane\", status: 400, body_excerpt: \"{\\\"detail\\\":[{\\\"input\\\":\\\"zq the words of a prompt\\\",\\\"msg\\\":\\\"zq the words of a prompt\\\",\\\"type\\\":\\\"string_too_long\\\"}]}\", body_len: 107, retry_after: None, upstream_type: None, upstream_code: None, upstream_request_id: None, upstream_reason: None, scope_row: None }": [
+      "OpenAiCompat",
+      "OpenAiResponses",
+      "Anthropic",
+      "GeminiKey",
+      "GeminiCloudCode",
+      "BedrockInvoke",
+      "BedrockConverse",
+      "onboarding"
+    ],
+    "WARN routectl_providers::bedrock \"bedrock validation error\" provider=lane status=400 body_excerpt={\"detail\":[{\"input\":\"zq the words of a prompt\",\"msg\":\"zq the words of a prompt\",\"type\":\"string_too_long\"}]}": [
+      "BedrockInvoke",
+      "BedrockConverse"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=400 context=anthropic body_excerpt={\"detail\":[{\"input\":\"zq the words of a prompt\",\"msg\":\"zq the words of a prompt\",\"type\":\"string_too_long\"}]}": [
+      "Anthropic"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=400 context=gemini body_excerpt={\"detail\":[{\"input\":\"zq the words of a prompt\",\"msg\":\"zq the words of a prompt\",\"type\":\"string_too_long\"}]}": [
+      "GeminiKey",
+      "GeminiCloudCode"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=400 context=openai-compat body_excerpt={\"detail\":[{\"input\":\"zq the words of a prompt\",\"msg\":\"zq the words of a prompt\",\"type\":\"string_too_long\"}]}": [
+      "OpenAiCompat"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=400 context=openai-responses body_excerpt={\"detail\":[{\"input\":\"zq the words of a prompt\",\"msg\":\"zq the words of a prompt\",\"type\":\"string_too_long\"}]}": [
+      "OpenAiResponses"
+    ]
+  },
+  "echoed input": {
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=anthropic provider=lane status=400 body={\"detail\":[{\"input\":{\"args\":{\"type\":\"zqcodeword\"},\"code\":\"zqcodeword\",\"note\":\"zq the words of a prompt\",\"param\":\"zqcodeword\",\"status\":\"zqcodeword\",\"type\":\"zqcodeword\"},\"type\":\"missing_field\"}]}": [
+      "Anthropic"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=bedrock-converse provider=lane status=400 body={\"detail\":[{\"input\":{\"args\":{\"type\":\"zqcodeword\"},\"code\":\"zqcodeword\",\"note\":\"zq the words of a prompt\",\"param\":\"zqcodeword\",\"status\":\"zqcodeword\",\"type\":\"zqcodeword\"},\"type\":\"missing_field\"}]}": [
+      "BedrockConverse"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=bedrock-invoke provider=lane status=400 body={\"detail\":[{\"input\":{\"args\":{\"type\":\"zqcodeword\"},\"code\":\"zqcodeword\",\"note\":\"zq the words of a prompt\",\"param\":\"zqcodeword\",\"status\":\"zqcodeword\",\"type\":\"zqcodeword\"},\"type\":\"missing_field\"}]}": [
+      "BedrockInvoke"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=gemini provider=lane status=400 body={\"detail\":[{\"input\":{\"args\":{\"type\":\"zqcodeword\"},\"code\":\"zqcodeword\",\"note\":\"zq the words of a prompt\",\"param\":\"zqcodeword\",\"status\":\"zqcodeword\",\"type\":\"zqcodeword\"},\"type\":\"missing_field\"}]}": [
+      "GeminiKey",
+      "GeminiCloudCode"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=openai-compat provider=lane status=400 body={\"detail\":[{\"input\":{\"args\":{\"type\":\"zqcodeword\"},\"code\":\"zqcodeword\",\"note\":\"zq the words of a prompt\",\"param\":\"zqcodeword\",\"status\":\"zqcodeword\",\"type\":\"zqcodeword\"},\"type\":\"missing_field\"}]}": [
+      "OpenAiCompat"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=openai-responses provider=lane status=400 body={\"detail\":[{\"input\":{\"args\":{\"type\":\"zqcodeword\"},\"code\":\"zqcodeword\",\"note\":\"zq the words of a prompt\",\"param\":\"zqcodeword\",\"status\":\"zqcodeword\",\"type\":\"zqcodeword\"},\"type\":\"missing_field\"}]}": [
+      "OpenAiResponses"
+    ],
+    "Upstream { provider: \"lane\", status: 400, body_excerpt: \"{\\\"detail\\\":[{\\\"input\\\":{\\\"args\\\":{\\\"type\\\":\\\"zqcodeword\\\"},\\\"code\\\":\\\"zqcodeword\\\",\\\"note\\\":\\\"zq the words of a prompt\\\",\\\"param\\\":\\\"zqcodeword\\\",\\\"status\\\":\\\"zqcodeword\\\",\\\"type\\\":\\\"zqcodeword\\\"},\\\"type\\\":\\\"missing_field\\\"}]}\", body_len: 193, retry_after: None, upstream_type: None, upstream_code: None, upstream_request_id: None, upstream_reason: None, scope_row: None }": [
+      "OpenAiCompat",
+      "OpenAiResponses",
+      "Anthropic",
+      "GeminiKey",
+      "GeminiCloudCode",
+      "BedrockInvoke",
+      "BedrockConverse",
+      "onboarding"
+    ],
+    "WARN routectl_providers::bedrock \"bedrock validation error\" provider=lane status=400 body_excerpt={\"detail\":[{\"input\":{\"args\":{\"type\":\"zqcodeword\"},\"code\":\"zqcodeword\",\"note\":\"zq the words of a prompt\",\"param\":\"zqcodeword\",\"status\":\"zqcodeword\",\"type\":\"zqcodeword\"},\"type\":\"missing_field\"}]}": [
+      "BedrockInvoke",
+      "BedrockConverse"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=400 context=anthropic body_excerpt={\"detail\":[{\"input\":{\"args\":{\"type\":\"zqcodeword\"},\"code\":\"zqcodeword\",\"note\":\"zq the words of a prompt\",\"param\":\"zqcodeword\",\"status\":\"zqcodeword\",\"type\":\"zqcodeword\"},\"type\":\"missing_field\"}]}": [
+      "Anthropic"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=400 context=gemini body_excerpt={\"detail\":[{\"input\":{\"args\":{\"type\":\"zqcodeword\"},\"code\":\"zqcodeword\",\"note\":\"zq the words of a prompt\",\"param\":\"zqcodeword\",\"status\":\"zqcodeword\",\"type\":\"zqcodeword\"},\"type\":\"missing_field\"}]}": [
+      "GeminiKey",
+      "GeminiCloudCode"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=400 context=openai-compat body_excerpt={\"detail\":[{\"input\":{\"args\":{\"type\":\"zqcodeword\"},\"code\":\"zqcodeword\",\"note\":\"zq the words of a prompt\",\"param\":\"zqcodeword\",\"status\":\"zqcodeword\",\"type\":\"zqcodeword\"},\"type\":\"missing_field\"}]}": [
+      "OpenAiCompat"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=400 context=openai-responses body_excerpt={\"detail\":[{\"input\":{\"args\":{\"type\":\"zqcodeword\"},\"code\":\"zqcodeword\",\"note\":\"zq the words of a prompt\",\"param\":\"zqcodeword\",\"status\":\"zqcodeword\",\"type\":\"zqcodeword\"},\"type\":\"missing_field\"}]}": [
+      "OpenAiResponses"
+    ]
+  },
+  "error envelope": {
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=anthropic provider=lane status=400 body={\"error\":{\"code\":\"bad_value\",\"message\":\"zq the words of a prompt\",\"param\":\"messages[0].content\",\"status\":\"INVALID_ARGUMENT\",\"type\":\"invalid_request_error\"}}": [
+      "Anthropic"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=bedrock-converse provider=lane status=400 body={\"error\":{\"code\":\"bad_value\",\"message\":\"zq the words of a prompt\",\"param\":\"messages[0].content\",\"status\":\"INVALID_ARGUMENT\",\"type\":\"invalid_request_error\"}}": [
+      "BedrockConverse"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=bedrock-invoke provider=lane status=400 body={\"error\":{\"code\":\"bad_value\",\"message\":\"zq the words of a prompt\",\"param\":\"messages[0].content\",\"status\":\"INVALID_ARGUMENT\",\"type\":\"invalid_request_error\"}}": [
+      "BedrockInvoke"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=gemini provider=lane status=400 body={\"error\":{\"code\":\"bad_value\",\"message\":\"zq the words of a prompt\",\"param\":\"messages[0].content\",\"status\":\"INVALID_ARGUMENT\",\"type\":\"invalid_request_error\"}}": [
+      "GeminiKey",
+      "GeminiCloudCode"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=openai-compat provider=lane status=400 body={\"error\":{\"code\":\"bad_value\",\"message\":\"zq the words of a prompt\",\"param\":\"messages[0].content\",\"status\":\"INVALID_ARGUMENT\",\"type\":\"invalid_request_error\"}}": [
+      "OpenAiCompat"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=openai-responses provider=lane status=400 body={\"error\":{\"code\":\"bad_value\",\"message\":\"zq the words of a prompt\",\"param\":\"messages[0].content\",\"status\":\"INVALID_ARGUMENT\",\"type\":\"invalid_request_error\"}}": [
+      "OpenAiResponses"
+    ],
+    "Upstream { provider: \"lane\", status: 400, body_excerpt: \"{\\\"error\\\":{\\\"code\\\":\\\"bad_value\\\",\\\"message\\\":\\\"zq the words of a prompt\\\",\\\"param\\\":\\\"messages[0].content\\\",\\\"status\\\":\\\"INVALID_ARGUMENT\\\",\\\"type\\\":\\\"invalid_request_error\\\"}}\", body_len: 156, retry_after: None, upstream_type: Some(\"INVALID_ARGUMENT\"), upstream_code: Some(\"bad_value\"), upstream_request_id: None, upstream_reason: None, scope_row: None }": [
+      "GeminiKey",
+      "GeminiCloudCode",
+      "onboarding"
+    ],
+    "Upstream { provider: \"lane\", status: 400, body_excerpt: \"{\\\"error\\\":{\\\"code\\\":\\\"bad_value\\\",\\\"message\\\":\\\"zq the words of a prompt\\\",\\\"param\\\":\\\"messages[0].content\\\",\\\"status\\\":\\\"INVALID_ARGUMENT\\\",\\\"type\\\":\\\"invalid_request_error\\\"}}\", body_len: 156, retry_after: None, upstream_type: Some(\"invalid_request_error\"), upstream_code: Some(\"bad_value\"), upstream_request_id: None, upstream_reason: None, scope_row: None }": [
+      "OpenAiCompat",
+      "OpenAiResponses",
+      "Anthropic",
+      "BedrockInvoke",
+      "BedrockConverse"
+    ],
+    "WARN routectl_providers::bedrock \"bedrock validation error\" provider=lane status=400 body_excerpt={\"error\":{\"code\":\"bad_value\",\"message\":\"zq the words of a prompt\",\"param\":\"messages[0].content\",\"status\":\"INVALID_ARGUMENT\",\"type\":\"invalid_request_error\"}}": [
+      "BedrockInvoke",
+      "BedrockConverse"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=400 context=anthropic body_excerpt=zq the words of a prompt": [
+      "Anthropic"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=400 context=gemini body_excerpt=zq the words of a prompt": [
+      "GeminiKey",
+      "GeminiCloudCode"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=400 context=openai-compat body_excerpt=zq the words of a prompt": [
+      "OpenAiCompat"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=400 context=openai-responses body_excerpt=zq the words of a prompt": [
+      "OpenAiResponses"
+    ]
+  },
+  "error list": {
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=anthropic provider=lane status=400 body={\"errors\":[{\"code\":\"E1\",\"message\":\"zq the words of a prompt\"}]}": [
+      "Anthropic"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=bedrock-converse provider=lane status=400 body={\"errors\":[{\"code\":\"E1\",\"message\":\"zq the words of a prompt\"}]}": [
+      "BedrockConverse"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=bedrock-invoke provider=lane status=400 body={\"errors\":[{\"code\":\"E1\",\"message\":\"zq the words of a prompt\"}]}": [
+      "BedrockInvoke"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=gemini provider=lane status=400 body={\"errors\":[{\"code\":\"E1\",\"message\":\"zq the words of a prompt\"}]}": [
+      "GeminiKey",
+      "GeminiCloudCode"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=openai-compat provider=lane status=400 body={\"errors\":[{\"code\":\"E1\",\"message\":\"zq the words of a prompt\"}]}": [
+      "OpenAiCompat"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=openai-responses provider=lane status=400 body={\"errors\":[{\"code\":\"E1\",\"message\":\"zq the words of a prompt\"}]}": [
+      "OpenAiResponses"
+    ],
+    "Upstream { provider: \"lane\", status: 400, body_excerpt: \"{\\\"errors\\\":[{\\\"code\\\":\\\"E1\\\",\\\"message\\\":\\\"zq the words of a prompt\\\"}]}\", body_len: 63, retry_after: None, upstream_type: None, upstream_code: None, upstream_request_id: None, upstream_reason: None, scope_row: None }": [
+      "OpenAiCompat",
+      "OpenAiResponses",
+      "Anthropic",
+      "GeminiKey",
+      "GeminiCloudCode",
+      "BedrockInvoke",
+      "BedrockConverse",
+      "onboarding"
+    ],
+    "WARN routectl_providers::bedrock \"bedrock validation error\" provider=lane status=400 body_excerpt={\"errors\":[{\"code\":\"E1\",\"message\":\"zq the words of a prompt\"}]}": [
+      "BedrockInvoke",
+      "BedrockConverse"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=400 context=anthropic body_excerpt={\"errors\":[{\"code\":\"E1\",\"message\":\"zq the words of a prompt\"}]}": [
+      "Anthropic"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=400 context=gemini body_excerpt={\"errors\":[{\"code\":\"E1\",\"message\":\"zq the words of a prompt\"}]}": [
+      "GeminiKey",
+      "GeminiCloudCode"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=400 context=openai-compat body_excerpt={\"errors\":[{\"code\":\"E1\",\"message\":\"zq the words of a prompt\"}]}": [
+      "OpenAiCompat"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=400 context=openai-responses body_excerpt={\"errors\":[{\"code\":\"E1\",\"message\":\"zq the words of a prompt\"}]}": [
+      "OpenAiResponses"
+    ]
+  },
+  "flat": {
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=anthropic provider=lane status=400 body={\"__type\":\"com.amazonaws.bedrock#ValidationException\",\"message\":\"zq the words of a prompt\"}": [
+      "Anthropic"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=bedrock-converse provider=lane status=400 body={\"__type\":\"com.amazonaws.bedrock#ValidationException\",\"message\":\"zq the words of a prompt\"}": [
+      "BedrockConverse"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=bedrock-invoke provider=lane status=400 body={\"__type\":\"com.amazonaws.bedrock#ValidationException\",\"message\":\"zq the words of a prompt\"}": [
+      "BedrockInvoke"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=gemini provider=lane status=400 body={\"__type\":\"com.amazonaws.bedrock#ValidationException\",\"message\":\"zq the words of a prompt\"}": [
+      "GeminiKey",
+      "GeminiCloudCode"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=openai-compat provider=lane status=400 body={\"__type\":\"com.amazonaws.bedrock#ValidationException\",\"message\":\"zq the words of a prompt\"}": [
+      "OpenAiCompat"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=openai-responses provider=lane status=400 body={\"__type\":\"com.amazonaws.bedrock#ValidationException\",\"message\":\"zq the words of a prompt\"}": [
+      "OpenAiResponses"
+    ],
+    "Upstream { provider: \"lane\", status: 400, body_excerpt: \"{\\\"__type\\\":\\\"com.amazonaws.bedrock#ValidationException\\\",\\\"message\\\":\\\"zq the words of a prompt\\\"}\", body_len: 91, retry_after: None, upstream_type: None, upstream_code: None, upstream_request_id: None, upstream_reason: None, scope_row: None }": [
+      "GeminiKey",
+      "GeminiCloudCode",
+      "onboarding"
+    ],
+    "Upstream { provider: \"lane\", status: 400, body_excerpt: \"{\\\"__type\\\":\\\"com.amazonaws.bedrock#ValidationException\\\",\\\"message\\\":\\\"zq the words of a prompt\\\"}\", body_len: 91, retry_after: None, upstream_type: Some(\"ValidationException\"), upstream_code: None, upstream_request_id: None, upstream_reason: None, scope_row: None }": [
+      "OpenAiCompat",
+      "OpenAiResponses",
+      "Anthropic",
+      "BedrockInvoke",
+      "BedrockConverse"
+    ],
+    "WARN routectl_providers::bedrock \"bedrock validation error\" provider=lane status=400 body_excerpt={\"__type\":\"com.amazonaws.bedrock#ValidationException\",\"message\":\"zq the words of a prompt\"}": [
+      "BedrockInvoke",
+      "BedrockConverse"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=400 context=anthropic body_excerpt={\"__type\":\"com.amazonaws.bedrock#ValidationException\",\"message\":\"zq the words of a prompt\"}": [
+      "Anthropic"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=400 context=gemini body_excerpt={\"__type\":\"com.amazonaws.bedrock#ValidationException\",\"message\":\"zq the words of a prompt\"}": [
+      "GeminiKey",
+      "GeminiCloudCode"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=400 context=openai-compat body_excerpt={\"__type\":\"com.amazonaws.bedrock#ValidationException\",\"message\":\"zq the words of a prompt\"}": [
+      "OpenAiCompat"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=400 context=openai-responses body_excerpt={\"__type\":\"com.amazonaws.bedrock#ValidationException\",\"message\":\"zq the words of a prompt\"}": [
+      "OpenAiResponses"
+    ]
+  },
+  "flat, upper case": {
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=anthropic provider=lane status=400 body={\"Message\":\"zq the words of a prompt\",\"code\":400}": [
+      "Anthropic"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=bedrock-converse provider=lane status=400 body={\"Message\":\"zq the words of a prompt\",\"code\":400}": [
+      "BedrockConverse"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=bedrock-invoke provider=lane status=400 body={\"Message\":\"zq the words of a prompt\",\"code\":400}": [
+      "BedrockInvoke"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=gemini provider=lane status=400 body={\"Message\":\"zq the words of a prompt\",\"code\":400}": [
+      "GeminiKey",
+      "GeminiCloudCode"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=openai-compat provider=lane status=400 body={\"Message\":\"zq the words of a prompt\",\"code\":400}": [
+      "OpenAiCompat"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=openai-responses provider=lane status=400 body={\"Message\":\"zq the words of a prompt\",\"code\":400}": [
+      "OpenAiResponses"
+    ],
+    "Upstream { provider: \"lane\", status: 400, body_excerpt: \"{\\\"Message\\\":\\\"zq the words of a prompt\\\",\\\"code\\\":400}\", body_len: 49, retry_after: None, upstream_type: None, upstream_code: None, upstream_request_id: None, upstream_reason: None, scope_row: None }": [
+      "OpenAiCompat",
+      "OpenAiResponses",
+      "Anthropic",
+      "GeminiKey",
+      "GeminiCloudCode",
+      "BedrockInvoke",
+      "BedrockConverse",
+      "onboarding"
+    ],
+    "WARN routectl_providers::bedrock \"bedrock validation error\" provider=lane status=400 body_excerpt={\"Message\":\"zq the words of a prompt\",\"code\":400}": [
+      "BedrockInvoke",
+      "BedrockConverse"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=400 context=anthropic body_excerpt={\"Message\":\"zq the words of a prompt\",\"code\":400}": [
+      "Anthropic"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=400 context=gemini body_excerpt={\"Message\":\"zq the words of a prompt\",\"code\":400}": [
+      "GeminiKey",
+      "GeminiCloudCode"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=400 context=openai-compat body_excerpt={\"Message\":\"zq the words of a prompt\",\"code\":400}": [
+      "OpenAiCompat"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=400 context=openai-responses body_excerpt={\"Message\":\"zq the words of a prompt\",\"code\":400}": [
+      "OpenAiResponses"
+    ]
+  },
+  "long echo": {
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=anthropic provider=lane status=400 body={\"echo\":\"zq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a prompt\",\"error\":{\"message\":\"zq the words of a prompt\"}}": [
+      "Anthropic"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=bedrock-converse provider=lane status=400 body={\"echo\":\"zq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a prompt\",\"error\":{\"message\":\"zq the words of a prompt\"}}": [
+      "BedrockConverse"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=bedrock-invoke provider=lane status=400 body={\"echo\":\"zq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a prompt\",\"error\":{\"message\":\"zq the words of a prompt\"}}": [
+      "BedrockInvoke"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=gemini provider=lane status=400 body={\"echo\":\"zq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a prompt\",\"error\":{\"message\":\"zq the words of a prompt\"}}": [
+      "GeminiKey",
+      "GeminiCloudCode"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=openai-compat provider=lane status=400 body={\"echo\":\"zq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a prompt\",\"error\":{\"message\":\"zq the words of a prompt\"}}": [
+      "OpenAiCompat"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=openai-responses provider=lane status=400 body={\"echo\":\"zq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a prompt\",\"error\":{\"message\":\"zq the words of a prompt\"}}": [
+      "OpenAiResponses"
+    ],
+    "Upstream { provider: \"lane\", status: 400, body_excerpt: \"(json body, 271 bytes, not excerpted)\", body_len: 271, retry_after: None, upstream_type: None, upstream_code: None, upstream_request_id: None, upstream_reason: None, scope_row: None }": [
+      "onboarding"
+    ],
+    "Upstream { provider: \"lane\", status: 400, body_excerpt: \"(json body, 527 bytes, not excerpted)\", body_len: 527, retry_after: None, upstream_type: None, upstream_code: None, upstream_request_id: None, upstream_reason: None, scope_row: None }": [
+      "BedrockInvoke",
+      "BedrockConverse"
+    ],
+    "Upstream { provider: \"lane\", status: 400, body_excerpt: \"zq the words of a prompt\", body_len: 24, retry_after: None, upstream_type: None, upstream_code: None, upstream_request_id: None, upstream_reason: None, scope_row: None }": [
+      "Anthropic"
+    ],
+    "Upstream { provider: \"lane\", status: 400, body_excerpt: \"{\\\"echo\\\":\\\"zq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promp... [truncated]\", body_len: 1018, retry_after: None, upstream_type: None, upstream_code: None, upstream_request_id: None, upstream_reason: None, scope_row: None }": [
+      "OpenAiCompat",
+      "OpenAiResponses",
+      "GeminiKey",
+      "GeminiCloudCode"
+    ],
+    "WARN routectl_providers::bedrock \"bedrock validation error\" provider=lane status=400 body_excerpt={\"echo\":\"zq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the ": [
+      "BedrockInvoke",
+      "BedrockConverse"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=400 context=anthropic body_excerpt=zq the words of a prompt": [
+      "Anthropic"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=400 context=gemini body_excerpt=zq the words of a prompt": [
+      "GeminiKey",
+      "GeminiCloudCode"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=400 context=openai-compat body_excerpt=zq the words of a prompt": [
+      "OpenAiCompat"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=400 context=openai-responses body_excerpt=zq the words of a prompt": [
+      "OpenAiResponses"
+    ]
+  },
+  "page": {
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=anthropic provider=lane status=502 body=<html error page, 37 bytes>": [
+      "Anthropic"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=bedrock-converse provider=lane status=502 body=<html error page, 37 bytes>": [
+      "BedrockConverse"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=bedrock-invoke provider=lane status=502 body=<html error page, 37 bytes>": [
+      "BedrockInvoke"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=gemini provider=lane status=502 body=<html error page, 37 bytes>": [
+      "GeminiKey",
+      "GeminiCloudCode"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=openai-compat provider=lane status=502 body=<html error page, 37 bytes>": [
+      "OpenAiCompat"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=openai-responses provider=lane status=502 body=<html error page, 37 bytes>": [
+      "OpenAiResponses"
+    ],
+    "Upstream { provider: \"lane\", status: 502, body_excerpt: \"<html error page, 37 bytes>\", body_len: 27, retry_after: None, upstream_type: None, upstream_code: None, upstream_request_id: None, upstream_reason: None, scope_row: None }": [
+      "OpenAiCompat",
+      "OpenAiResponses",
+      "Anthropic",
+      "GeminiKey",
+      "GeminiCloudCode",
+      "BedrockInvoke",
+      "BedrockConverse",
+      "onboarding"
+    ],
+    "WARN routectl_providers::bedrock \"bedrock upstream 5xx\" provider=lane status=502 body_excerpt=<html error page, 37 bytes>": [
+      "BedrockInvoke",
+      "BedrockConverse"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=502 context=anthropic body_excerpt=<html error page, 37 bytes>": [
+      "Anthropic"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=502 context=gemini body_excerpt=<html error page, 37 bytes>": [
+      "GeminiKey",
+      "GeminiCloudCode"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=502 context=openai-compat body_excerpt=<html error page, 37 bytes>": [
+      "OpenAiCompat"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=502 context=openai-responses body_excerpt=<html error page, 37 bytes>": [
+      "OpenAiResponses"
+    ]
+  },
+  "plain text": {
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=anthropic provider=lane status=400 body=refused: zq the words of a prompt": [
+      "Anthropic"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=bedrock-converse provider=lane status=400 body=refused: zq the words of a prompt": [
+      "BedrockConverse"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=bedrock-invoke provider=lane status=400 body=refused: zq the words of a prompt": [
+      "BedrockInvoke"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=gemini provider=lane status=400 body=refused: zq the words of a prompt": [
+      "GeminiKey",
+      "GeminiCloudCode"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=openai-compat provider=lane status=400 body=refused: zq the words of a prompt": [
+      "OpenAiCompat"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=openai-responses provider=lane status=400 body=refused: zq the words of a prompt": [
+      "OpenAiResponses"
+    ],
+    "Upstream { provider: \"lane\", status: 400, body_excerpt: \"refused: zq the words of a prompt\", body_len: 33, retry_after: None, upstream_type: None, upstream_code: None, upstream_request_id: None, upstream_reason: None, scope_row: None }": [
+      "OpenAiCompat",
+      "OpenAiResponses",
+      "Anthropic",
+      "GeminiKey",
+      "GeminiCloudCode",
+      "BedrockInvoke",
+      "BedrockConverse",
+      "onboarding"
+    ],
+    "WARN routectl_providers::bedrock \"bedrock validation error\" provider=lane status=400 body_excerpt=refused: zq the words of a prompt": [
+      "BedrockInvoke",
+      "BedrockConverse"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=400 context=anthropic body_excerpt=refused: zq the words of a prompt": [
+      "Anthropic"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=400 context=gemini body_excerpt=refused: zq the words of a prompt": [
+      "GeminiKey",
+      "GeminiCloudCode"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=400 context=openai-compat body_excerpt=refused: zq the words of a prompt": [
+      "OpenAiCompat"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=400 context=openai-responses body_excerpt=refused: zq the words of a prompt": [
+      "OpenAiResponses"
+    ]
+  },
+  "repeated key": {
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=anthropic provider=lane status=400 body={\"code\":\"E2\",\"note\":\"<redacted len=3>\"}": [
+      "Anthropic"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=bedrock-converse provider=lane status=400 body={\"code\":\"E2\",\"note\":\"<redacted len=3>\"}": [
+      "BedrockConverse"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=bedrock-invoke provider=lane status=400 body={\"code\":\"E2\",\"note\":\"<redacted len=3>\"}": [
+      "BedrockInvoke"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=gemini provider=lane status=400 body={\"code\":\"E2\",\"note\":\"<redacted len=3>\"}": [
+      "GeminiKey",
+      "GeminiCloudCode"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=openai-compat provider=lane status=400 body={\"code\":\"E2\",\"note\":\"<redacted len=3>\"}": [
+      "OpenAiCompat"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=openai-responses provider=lane status=400 body={\"code\":\"E2\",\"note\":\"<redacted len=3>\"}": [
+      "OpenAiResponses"
+    ],
+    "Upstream { provider: \"lane\", status: 400, body_excerpt: \"{\\\"code\\\":\\\"E2\\\",\\\"note\\\":\\\"<redacted len=3>\\\"}\", body_len: 73, retry_after: None, upstream_type: None, upstream_code: None, upstream_request_id: None, upstream_reason: None, scope_row: None }": [
+      "GeminiKey",
+      "GeminiCloudCode",
+      "onboarding"
+    ],
+    "Upstream { provider: \"lane\", status: 400, body_excerpt: \"{\\\"code\\\":\\\"E2\\\",\\\"note\\\":\\\"<redacted len=3>\\\"}\", body_len: 73, retry_after: None, upstream_type: None, upstream_code: Some(\"E2\"), upstream_request_id: None, upstream_reason: None, scope_row: None }": [
+      "OpenAiCompat",
+      "OpenAiResponses",
+      "Anthropic",
+      "BedrockInvoke",
+      "BedrockConverse"
+    ],
+    "WARN routectl_providers::bedrock \"bedrock validation error\" provider=lane status=400 body_excerpt={\"code\":\"E2\",\"note\":\"zq the words of a prompt\",\"note\":\"<redacted len=3>\"}": [
+      "BedrockInvoke",
+      "BedrockConverse"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=400 context=anthropic body_excerpt={\"code\":\"E2\",\"note\":\"zq the words of a prompt\",\"note\":\"<redacted len=3>\"}": [
+      "Anthropic"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=400 context=gemini body_excerpt={\"code\":\"E2\",\"note\":\"zq the words of a prompt\",\"note\":\"<redacted len=3>\"}": [
+      "GeminiKey",
+      "GeminiCloudCode"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=400 context=openai-compat body_excerpt={\"code\":\"E2\",\"note\":\"zq the words of a prompt\",\"note\":\"<redacted len=3>\"}": [
+      "OpenAiCompat"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=400 context=openai-responses body_excerpt={\"code\":\"E2\",\"note\":\"zq the words of a prompt\",\"note\":\"<redacted len=3>\"}": [
+      "OpenAiResponses"
+    ]
+  },
+  "server error": {
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=anthropic provider=lane status=503 body={\"message\":\"zq the words of a prompt\"}": [
+      "Anthropic"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=bedrock-converse provider=lane status=503 body={\"message\":\"zq the words of a prompt\"}": [
+      "BedrockConverse"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=bedrock-invoke provider=lane status=503 body={\"message\":\"zq the words of a prompt\"}": [
+      "BedrockInvoke"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=gemini provider=lane status=503 body={\"message\":\"zq the words of a prompt\"}": [
+      "GeminiKey",
+      "GeminiCloudCode"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=openai-compat provider=lane status=503 body={\"message\":\"zq the words of a prompt\"}": [
+      "OpenAiCompat"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=openai-responses provider=lane status=503 body={\"message\":\"zq the words of a prompt\"}": [
+      "OpenAiResponses"
+    ],
+    "Upstream { provider: \"lane\", status: 503, body_excerpt: \"{\\\"message\\\":\\\"zq the words of a prompt\\\"}\", body_len: 38, retry_after: None, upstream_type: None, upstream_code: None, upstream_request_id: None, upstream_reason: None, scope_row: None }": [
+      "OpenAiCompat",
+      "OpenAiResponses",
+      "Anthropic",
+      "GeminiKey",
+      "GeminiCloudCode",
+      "BedrockInvoke",
+      "BedrockConverse",
+      "onboarding"
+    ],
+    "WARN routectl_providers::bedrock \"bedrock upstream 5xx\" provider=lane status=503 body_excerpt={\"message\":\"zq the words of a prompt\"}": [
+      "BedrockInvoke",
+      "BedrockConverse"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=503 context=anthropic body_excerpt={\"message\":\"zq the words of a prompt\"}": [
+      "Anthropic"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=503 context=gemini body_excerpt={\"message\":\"zq the words of a prompt\"}": [
+      "GeminiKey",
+      "GeminiCloudCode"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=503 context=openai-compat body_excerpt={\"message\":\"zq the words of a prompt\"}": [
+      "OpenAiCompat"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=503 context=openai-responses body_excerpt={\"message\":\"zq the words of a prompt\"}": [
+      "OpenAiResponses"
+    ]
+  },
+  "string error": {
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=anthropic provider=lane status=400 body={\"code\":\"E0\",\"error\":\"zq the words of a prompt\",\"status\":400}": [
+      "Anthropic"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=bedrock-converse provider=lane status=400 body={\"code\":\"E0\",\"error\":\"zq the words of a prompt\",\"status\":400}": [
+      "BedrockConverse"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=bedrock-invoke provider=lane status=400 body={\"code\":\"E0\",\"error\":\"zq the words of a prompt\",\"status\":400}": [
+      "BedrockInvoke"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=gemini provider=lane status=400 body={\"code\":\"E0\",\"error\":\"zq the words of a prompt\",\"status\":400}": [
+      "GeminiKey",
+      "GeminiCloudCode"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=openai-compat provider=lane status=400 body={\"code\":\"E0\",\"error\":\"zq the words of a prompt\",\"status\":400}": [
+      "OpenAiCompat"
+    ],
+    "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=openai-responses provider=lane status=400 body={\"code\":\"E0\",\"error\":\"zq the words of a prompt\",\"status\":400}": [
+      "OpenAiResponses"
+    ],
+    "Upstream { provider: \"lane\", status: 400, body_excerpt: \"{\\\"code\\\":\\\"E0\\\",\\\"error\\\":\\\"zq the words of a prompt\\\",\\\"status\\\":400}\", body_len: 61, retry_after: None, upstream_type: None, upstream_code: None, upstream_request_id: None, upstream_reason: None, scope_row: None }": [
+      "OpenAiCompat",
+      "OpenAiResponses",
+      "Anthropic",
+      "GeminiKey",
+      "GeminiCloudCode",
+      "BedrockInvoke",
+      "BedrockConverse",
+      "onboarding"
+    ],
+    "WARN routectl_providers::bedrock \"bedrock validation error\" provider=lane status=400 body_excerpt={\"code\":\"E0\",\"error\":\"zq the words of a prompt\",\"status\":400}": [
+      "BedrockInvoke",
+      "BedrockConverse"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=400 context=anthropic body_excerpt={\"code\":\"E0\",\"error\":\"zq the words of a prompt\",\"status\":400}": [
+      "Anthropic"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=400 context=gemini body_excerpt={\"code\":\"E0\",\"error\":\"zq the words of a prompt\",\"status\":400}": [
+      "GeminiKey",
+      "GeminiCloudCode"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=400 context=openai-compat body_excerpt={\"code\":\"E0\",\"error\":\"zq the words of a prompt\",\"status\":400}": [
+      "OpenAiCompat"
+    ],
+    "WARN routectl_providers::upstream_log \"upstream error\" provider=lane status=400 context=openai-responses body_excerpt={\"code\":\"E0\",\"error\":\"zq the words of a prompt\",\"status\":400}": [
+      "OpenAiResponses"
+    ]
+  },
+  "unread member": {
+    "DEBUG routectl_providers::anthropic_api::types_sse \"anthropic SSE event: known tag failed typed deserialize; preserving raw Value\" wire_type=content_block_stop error=invalid type: string \"zq the words of a prompt\", expected u32": [
+      "messages"
+    ],
+    "DEBUG routectl_providers::bedrock::converse::response \"converse: stop_reason=stop_sequence but additionalModelResponseFields.stop_sequence missing or non-string\" provider=lane additional_model_response_fields={\"note\":\"zq the words of a prompt\",\"stop_sequence\":null}": [
+      "converse"
+    ]
+  }
+}

@@ -23,7 +23,9 @@ pub mod eligibility;
 pub mod error;
 pub mod failure_class;
 pub mod failure_scope;
+mod finish_reason;
 pub mod identity;
+pub mod jwt;
 pub mod log_safe;
 mod member_slots;
 mod message_extras;
@@ -35,6 +37,8 @@ pub mod reasoning_envelope;
 pub mod reasoning_format;
 pub mod reasoning_ingest;
 pub mod refusal_reason;
+mod replayed_reasoning;
+mod reply_defect;
 mod request_observation;
 pub(crate) mod reserved;
 pub mod safe_token;
@@ -74,36 +78,40 @@ pub use cache_lifetime::{
 };
 pub use capability::{
     BETA_ACCEPTED, CACHE_HIT, COMPUTER_USE, EVIDENCE_CLASSES, EvidenceSource, FORCED_TOOL_CHOICE,
-    FailurePhase, PROMPT_CACHING, SCHEMA_MISMATCH, SCHEMA_PARSE, SEARCH_ABSENT_FORCED,
-    SEARCH_BLOCKS, STRUCTURED_OUTPUT, SignalTier, THINKING, THINKING_BLOCKS, Verdict, WEB_SEARCH,
-    WELL_KNOWN_CAPABILITY_KEYS, is_known_evidence_class, normalize_capability_key,
+    FailurePhase, PROMPT_CACHING, RECHECK_REFUSED, SCHEMA_MISMATCH, SCHEMA_PARSE,
+    SEARCH_ABSENT_FORCED, SEARCH_BLOCKS, STRUCTURED_OUTPUT, SignalTier, THINKING, THINKING_BLOCKS,
+    Verdict, WEB_SEARCH, WELL_KNOWN_CAPABILITY_KEYS, is_known_evidence_class,
+    normalize_capability_key,
 };
 pub use carrier_projection::{Projectable, RequestPrefix, projection_bytes, write_projection};
 pub use cloud_project::{CloudProjectCache, InMemoryProjectCache};
-pub use content_part::{ContentPart, KnownContentPart};
+pub use content_part::{ContentPart, KnownContentPart, image_file_id};
 pub use context_reduction::{
     ReductionDelta, ReductionOutcome, apply_json_minify, minify_json_whitespace,
 };
 pub use converse_errors::strip_converse_errors_prefix;
 pub use eligibility::EligibilityReason;
-pub use error::{Error, Result};
-pub use failure_class::ReplayAttempt;
+pub use error::{DOCTOR_HINT, Error, Result};
+pub use failure_class::{ReplayAttempt, ReplayRejection};
 pub use failure_scope::{FailureScope, ScopeRow};
+pub use finish_reason::{finish_reason_word, is_refused_or_cut, nearest_openai_finish_reason};
 pub use log_safe::{
     DEFAULT_REDACT_PROMPTS, DEFAULT_TRACE_HEADERS, HDR_MSG_EGRESS, HDR_MSG_INGRESS,
     HDR_MSG_OUTGOING, HDR_MSG_UPSTREAM, LogKnob, LogKnobSource, MAX_PROVIDER_NAME_BYTES,
     MAX_TRACE_BODY_BYTES, REDACT_PROMPTS_ENV, StructuralSummary, TRACE_BODY_BYTES_ENV,
     TRACE_HEADERS_ENV, body_trace_enabled, bound_for_scrub, debug_upstream_error_body,
-    extract_upstream_message, header_trace_enabled, headers_to_json, is_hidden_or_control,
-    log_header_trace_status, log_redaction_status, log_trace_body_cap_status, process_env,
-    redact_error_body_text, redact_prompts_enabled, redact_prompts_in, render_operator_name,
-    render_operator_text, resolve_redact_prompts, resolve_trace_body_bytes, resolve_trace_headers,
+    debug_upstream_error_summary, extract_upstream_message, failed_read_for_log,
+    header_trace_enabled, headers_to_json, hidden_error_text, holds_credential_key,
+    is_hidden_or_control, is_redact_header, log_header_trace_status, log_redaction_status,
+    log_trace_body_cap_status, process_env, redact_error_body_text, redact_parsed_error_body,
+    redact_prompts_enabled, redact_prompts_in, render_operator_name, render_operator_text,
+    resolve_redact_prompts, resolve_trace_body_bytes, resolve_trace_headers,
     sanitize_detail_for_log, sanitize_for_log, sanitize_for_log_with_cap, sanitize_upstream_body,
     sanitize_upstream_body_with_byte_cap, sanitize_upstream_body_with_cap, trace_body_cap,
     trace_egress_body, trace_egress_headers, trace_ingress_body, trace_ingress_headers,
     trace_outgoing_body, trace_outgoing_headers, trace_stream_summary, trace_structural_summary,
     trace_upstream_response_headers, trace_upstream_success_body, upstream_excerpt_for_log,
-    wrap_stream_with_summary,
+    upstream_label_for_log, upstream_words_for_log, wrap_stream_with_summary,
 };
 pub use message_extras::split_message_extras;
 pub use parsed_error_body::{ParsedErrorBody, UpstreamBody, upstream_message_or_excerpt};
@@ -112,13 +120,20 @@ pub use reasoning_dialect::{
     HistoryReasoning as CoreHistoryReasoning, ReasoningDialect as CoreReasoningDialect,
 };
 pub use reasoning_format::{
-    BEDROCK_MANTLE, CODEX_OAUTH, OPENAI_APIKEY, OPENAI_RESPONSES_V1, ReplayScheme, Replayability,
-    is_replayable, is_responses_family, scheme_of,
+    ANTHROPIC_CLAUDE_V1, BEDROCK_MANTLE, CODEX_OAUTH, DEEPSEEK_V1, OPENAI_APIKEY,
+    OPENAI_RESPONSES_V1, ReplayScheme, Replayability, VLLM_REASONING_V1,
+    is_redacted_claude_thinking, is_replayable, is_responses_family, renders_reasoning_format,
+    scheme_of, shown_reasoning_text, signed_claude_thinking,
 };
 pub use reasoning_ingest::normalize_reasoning_detail_payloads;
 pub use refusal_reason::RefusalReason;
+pub use replayed_reasoning::{
+    RemovedReasoning, details_send_reasoning, is_replayed_format, remove_replayed_reasoning,
+    replayed_envelope, sends_encrypted_reasoning, sent_signature,
+};
+pub use reply_defect::{ReplyDefect, ReplyFault, StreamFailureKind, read_reply};
 pub use request_observation::{
-    ObservationSnapshot, RequestObservation, ServedIdentity, SkipCounts, WalkCounts,
+    ObservationSnapshot, RequestObservation, ServedIdentity, SkipCounts, TriedModel, WalkCounts,
 };
 pub use reserved::is_canonical_request_key;
 pub use safe_token::{MAX_SAFE_TOKEN_LEN, is_safe_token};
@@ -127,19 +142,19 @@ pub use schema::{
     Choice, ChunkChoice, ChunkDelta, ForwardedBearer, Message, MessageContent, Reasoning,
     ReasoningConfig, ReasoningDetail, ReasoningDetailKind, RequestProvenance,
     ResponsesCacheBreakpoint, ResponsesInputItemMembers, ResponsesItemMemberEntry,
-    ResponsesPassthroughItem, Role, RoutectlInternal, ThinkingObject, TokenCount, Usage,
-    UsageDelta, leading_system_turn_count,
+    ResponsesPassthroughItem, ResponsesTurnItem, ResponsesTurnItemKind, ResponsesTurnItems, Role,
+    RoutectlInternal, ThinkingObject, TokenCount, Usage, UsageDelta, leading_system_turn_count,
 };
 pub use schema_opaque::OpaqueSseEvent;
 pub use system_content::{SystemBlock, SystemContent};
-pub use token_source::{StaticToken, TokenSource};
+pub use token_source::{AuthRecovery, Credential, CredentialIdentity, StaticToken, TokenSource};
 pub use tool_def::{ChatFunctionForm, CustomTool, ToolDef};
 pub use tool_pairing::{ToolPairingDefect, ToolPairingError, validate_tool_pairing};
 pub use translation_report::{TranslationKey, TranslationReason, TranslationReport};
 pub use upstream_meta::{
     AnthropicUnifiedQuota, CodexQuota, MessageItemKey, MessageItemKeys, OpenAiChatEnvelope,
-    OpeningUsage, OpeningUsageOrigin, ResponsesEnvelope, ResponsesItemMembers, UpstreamMeta,
-    UsageInputSource, renders_unknowns,
+    OpeningUsage, OpeningUsageOrigin, ResponsesEnvelope, ResponsesItemMembers,
+    ResponsesMessageItem, ResponsesMessagePart, UpstreamMeta, UsageInputSource, renders_unknowns,
 };
 pub use upstream_reason::UpstreamReason;
 pub use upstream_scrub::{

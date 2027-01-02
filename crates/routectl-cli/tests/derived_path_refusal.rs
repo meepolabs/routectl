@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use bounded_child::{POLL_INTERVAL, run_to_exit};
 use routectl_router::CURRENT_CONFIG_VERSION;
+use routectl_testkit::reserve_port;
 
 const BIN: &str = env!("CARGO_BIN_EXE_routectl");
 
@@ -100,11 +101,6 @@ fn refusal_failure(fixture: &Fixture, out: &Output, key: &str) -> Option<String>
     (!why.is_empty()).then(|| why.join("; "))
 }
 
-fn free_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
-    listener.local_addr().expect("bound address").port()
-}
-
 fn server_block(port: u16) -> String {
     format!("[server]\nhost = \"127.0.0.1\"\nport = {port}\n")
 }
@@ -118,13 +114,13 @@ fn serve_without_a_config_folder_refuses_the_empty_default_by_key() {
     let failures: Vec<String> = rows
         .iter()
         .filter_map(|(name, extra, key)| {
-            let port = free_port();
+            let port = reserve_port();
             let probe = Fixture::new("");
             let extra = if *extra == "MITM" {
                 format!(
                     "[usage]\ndb_path = \"{}\"\n[mitm]\nlisten_port = {}\n",
                     probe.explicit("usage.db"),
-                    free_port()
+                    reserve_port()
                 )
             } else {
                 String::new()
@@ -184,13 +180,13 @@ fn await_serving(daemon: &mut Daemon, port: u16) {
 /// environment starts and serves.
 #[test]
 fn serve_without_a_config_folder_starts_when_the_keys_are_set() {
-    let port = free_port();
+    let port = reserve_port();
     let probe = Fixture::new("");
     let fixture = Fixture::new(&format!(
         "{}[usage]\ndb_path = \"{}\"\n[mitm]\nlisten_port = {}\ncert_dir = \"{}\"\n",
         server_block(port),
         probe.explicit("usage.db"),
-        free_port(),
+        reserve_port(),
         probe.explicit("certs"),
     ));
     let child = fixture

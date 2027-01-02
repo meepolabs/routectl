@@ -12,7 +12,8 @@ use std::sync::Arc;
 
 use futures::stream::BoxStream;
 use routectl_core::{
-    ChatChunk, ChatResponse, Message, MessageContent, Provider, Result, Role, ToolDef,
+    ChatChunk, ChatResponse, Message, MessageContent, Provider, RequestProvenance,
+    RequestProvenance::OpenaiIngress, Result, Role, ToolDef,
 };
 use serde_json::{Value, json};
 
@@ -22,9 +23,9 @@ use crate::router::RouterOptions;
 
 const ALIAS: &str = "search-alias";
 
-/// A Chat client's forced web search: the Converse egress drops another
-/// dialect's builtin tools, while the Invoke egress sends them.
-fn forced_web_search_request() -> ChatRequest {
+/// A client's forced search with Claude's own tool. Only a Claude model is sent
+/// it, and only from a client of Claude's format.
+fn forced_web_search_request(from: RequestProvenance) -> ChatRequest {
     let mut req = ChatRequest {
         model: ALIAS.into(),
         messages: vec![Message {
@@ -48,8 +49,18 @@ fn forced_web_search_request() -> ChatRequest {
         tool_choice: Some(json!({"type": "any"})),
         ..Default::default()
     };
-    req.routectl_internal.provenance = routectl_core::RequestProvenance::OpenaiIngress;
+    req.routectl_internal.provenance = from;
     req
+}
+
+/// The same request with nothing demanding the search, so a lane that is not
+/// sent the tool still serves it.
+#[cfg(feature = "bedrock")]
+fn offered_web_search_request(from: RequestProvenance) -> ChatRequest {
+    ChatRequest {
+        tool_choice: None,
+        ..forced_web_search_request(from)
+    }
 }
 
 #[cfg(feature = "bedrock")]
@@ -59,6 +70,7 @@ mod bedrock_lanes {
     use crate::router::CapabilityLearnEvent;
     use std::time::{Duration, Instant};
 
+    use routectl_core::RequestProvenance::AnthropicIngress;
     use routectl_core::capability::{
         EvidenceSource, FailurePhase, SignalTier, Verdict, WEB_SEARCH,
     };
@@ -73,6 +85,7 @@ mod bedrock_lanes {
     /// Synthetic wire ids keep every baked catalog prior out of play.
     const WIRE_A: &str = "us.anthropic.zz-withhold-a";
     const WIRE_B: &str = "us.anthropic.zz-withhold-b";
+    const WIRE_NOT_CLAUDE: &str = "us.meta.zz-withhold-c";
 
     fn web_search_rows(router: &Router) -> Vec<crate::learned_capability::LearnedRegistryEntry> {
         router
@@ -111,9 +124,23 @@ cloud = { name = "aws", region = "us-east-1" }
 credential = "aws://chain"
 auth = "aws-sigv4"
 
+[providers.p2]
+format = "bedrock-converse"
+cloud = { name = "aws", region = "us-east-1" }
+credential = "aws://chain"
+auth = "aws-sigv4"
+
 [aliases]
 "search-alias" = ["m1", "m2"]
 "#;
+
+    /// The provider entry whose format sends `shape`.
+    const fn entry_of(shape: BedrockApiShape) -> &'static str {
+        match shape {
+            BedrockApiShape::Converse => "p2",
+            _ => "p1",
+        }
+    }
 
     /// What the mock upstream answers every request with.
     #[derive(Clone, Copy)]
@@ -196,7 +223,7 @@ auth = "aws-sigv4"
                     spec.nickname.to_string(),
                     Arc::new(ResolvedModel::new(
                         spec.nickname,
-                        "p1",
+                        entry_of(spec.shape),
                         Arc::new(provider),
                         spec.wire,
                     )),
@@ -207,9 +234,17 @@ auth = "aws-sigv4"
             Self { router, servers }
         }
 
-        async fn send(&self) -> Dispatched {
+        async fn send(&self, from: RequestProvenance) -> Dispatched {
+            self.dispatch(forced_web_search_request(from)).await
+        }
+
+        async fn send_offered(&self, from: RequestProvenance) -> Dispatched {
+            self.dispatch(offered_web_search_request(from)).await
+        }
+
+        async fn dispatch(&self, req: ChatRequest) -> Dispatched {
             self.router
-                .complete_with_options(forced_web_search_request(), RouterOptions::default())
+                .complete_with_options(req, RouterOptions::default())
                 .await
         }
 
@@ -271,12 +306,12 @@ auth = "aws-sigv4"
         }
     }
 
-    fn lane_key(wire: &str) -> String {
-        format!("p1#{wire}")
+    fn lane_key(shape: BedrockApiShape, wire: &str) -> String {
+        format!("{}#{wire}", entry_of(shape))
     }
 
     #[tokio::test]
-    async fn forced_web_search_the_converse_lane_withheld_mints_no_suspected_absence() {
+    async fn forced_web_search_the_converse_lane_withholds_is_refused_and_teaches_nothing() {
         // Arrange
         let lanes = Lanes::start(&[lane(
             "m1",
@@ -287,16 +322,19 @@ auth = "aws-sigv4"
         .await;
 
         // Act: twice, so an inferred suspicion would be corroborated.
-        let first = lanes.send().await;
-        let second = lanes.send().await;
+        let first = lanes.send(OpenaiIngress).await;
+        let second = lanes.send(OpenaiIngress).await;
 
         // Assert
-        assert!(first.result.is_ok(), "{:?}", first.result.err());
-        assert!(second.result.is_ok(), "{:?}", second.result.err());
-        assert_eq!(
-            lanes.wire_tool_types(0).await,
-            vec![Vec::<String>::new(), Vec::new()],
-            "the Converse egress kept web search off the wire",
+        for refused in [&first, &second] {
+            assert!(matches!(
+                refused.result,
+                Err(Error::CapabilityUnsupportedEverywhere { .. })
+            ));
+        }
+        assert!(
+            lanes.wire_tool_types(0).await.is_empty(),
+            "nothing was sent"
         );
         for dispatched in [&first, &second] {
             assert!(
@@ -323,8 +361,8 @@ auth = "aws-sigv4"
             Lanes::start(&[lane("m1", WIRE_A, BedrockApiShape::Invoke, Answer::Success)]).await;
 
         // Act
-        lanes.send().await;
-        let second = lanes.send().await;
+        lanes.send(AnthropicIngress).await;
+        let second = lanes.send(AnthropicIngress).await;
 
         // Assert
         assert_eq!(
@@ -342,7 +380,10 @@ auth = "aws-sigv4"
             .filter(|ev| ev.capability_key == WEB_SEARCH)
             .collect();
         assert_eq!(observed.len(), 1, "the corroborated suspicion acts");
-        assert_eq!(observed[0].state_key, lane_key(WIRE_A));
+        assert_eq!(
+            observed[0].state_key,
+            lane_key(BedrockApiShape::Invoke, WIRE_A)
+        );
         let rows = web_search_rows(&lanes.router);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].verdict, Verdict::LearnedBroken(FailurePhase::F3));
@@ -360,7 +401,7 @@ auth = "aws-sigv4"
         .await;
 
         // Act
-        let dispatched = lanes.send().await;
+        let dispatched = lanes.send_offered(OpenaiIngress).await;
 
         // Assert
         assert!(dispatched.result.is_err());
@@ -375,12 +416,13 @@ auth = "aws-sigv4"
 
     #[tokio::test]
     async fn a_sibling_lane_that_sent_web_search_still_learns_after_a_withholding_lane() {
-        // Arrange: the Converse lane withholds the tool and is rejected;
+        // Arrange: the Converse lane is no Claude model, so it withholds the
+        // tool and is rejected;
         // the Invoke lane sends it and is rejected naming it.
         let lanes = Lanes::start(&[
             lane(
                 "m1",
-                WIRE_A,
+                WIRE_NOT_CLAUDE,
                 BedrockApiShape::Converse,
                 Answer::WebSearchRejection,
             ),
@@ -394,7 +436,7 @@ auth = "aws-sigv4"
         .await;
 
         // Act
-        let dispatched = lanes.send().await;
+        let dispatched = lanes.send_offered(AnthropicIngress).await;
 
         // Assert
         assert_eq!(lanes.wire_tool_types(0).await, vec![Vec::<String>::new()]);
@@ -404,14 +446,17 @@ auth = "aws-sigv4"
         );
         let learned = web_search_learns(&dispatched);
         assert_eq!(learned.len(), 1, "{learned:?}");
-        assert_eq!(learned[0].state_key, lane_key(WIRE_B));
+        assert_eq!(
+            learned[0].state_key,
+            lane_key(BedrockApiShape::Invoke, WIRE_B)
+        );
         let rows = web_search_rows(&lanes.router);
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].state_key, lane_key(WIRE_B));
+        assert_eq!(rows[0].state_key, lane_key(BedrockApiShape::Invoke, WIRE_B));
     }
     /// A lapsed web-search negative on `wire`'s lane, so the chain filter
     /// admits the next request to re-probe it.
-    fn seed_lapsed_web_search_negative(router: &Router, wire: &str) {
+    fn seed_lapsed_web_search_negative(router: &Router, shape: BedrockApiShape, wire: &str) {
         let now = Instant::now();
         let lapsed = now
             .checked_sub(Duration::from_secs(1))
@@ -419,7 +464,7 @@ auth = "aws-sigv4"
         router.learned_capabilities.import_entries(vec![
             crate::learned_capability::ExportedEntry {
                 provider_kind: "bedrock".into(),
-                state_key: lane_key(wire),
+                state_key: lane_key(shape, wire),
                 feature_key: WEB_SEARCH.into(),
                 verdict: crate::learned_capability::EntryVerdict::Negative,
                 signal: SignalTier::SelfIdentifying,
@@ -455,10 +500,10 @@ auth = "aws-sigv4"
             Answer::Success,
         )])
         .await;
-        seed_lapsed_web_search_negative(&lanes.router, WIRE_A);
+        seed_lapsed_web_search_negative(&lanes.router, BedrockApiShape::Converse, WIRE_A);
 
         // Act
-        let dispatched = lanes.send().await;
+        let dispatched = lanes.send_offered(OpenaiIngress).await;
 
         // Assert
         assert!(dispatched.result.is_ok(), "{:?}", dispatched.result.err());
@@ -489,10 +534,10 @@ auth = "aws-sigv4"
         // Arrange
         let lanes =
             Lanes::start(&[lane("m1", WIRE_A, BedrockApiShape::Invoke, Answer::Success)]).await;
-        seed_lapsed_web_search_negative(&lanes.router, WIRE_A);
+        seed_lapsed_web_search_negative(&lanes.router, BedrockApiShape::Invoke, WIRE_A);
 
         // Act
-        let dispatched = lanes.send().await;
+        let dispatched = lanes.send(AnthropicIngress).await;
 
         // Assert
         assert!(dispatched.result.is_ok(), "{:?}", dispatched.result.err());
@@ -502,7 +547,10 @@ auth = "aws-sigv4"
         );
         let cleared = web_search_clears(&dispatched);
         assert_eq!(cleared.len(), 1, "{cleared:?}");
-        assert_eq!(cleared[0].state_key, lane_key(WIRE_A));
+        assert_eq!(
+            cleared[0].state_key,
+            lane_key(BedrockApiShape::Invoke, WIRE_A)
+        );
         assert!(
             web_search_rows(&lanes.router)
                 .iter()
@@ -596,10 +644,16 @@ async fn a_local_error_naming_the_tool_never_teaches() {
 
         // Act
         let complete = router
-            .complete_with_options(forced_web_search_request(), RouterOptions::default())
+            .complete_with_options(
+                forced_web_search_request(OpenaiIngress),
+                RouterOptions::default(),
+            )
             .await;
         let stream = router
-            .stream_with_options(forced_web_search_request(), RouterOptions::default())
+            .stream_with_options(
+                forced_web_search_request(OpenaiIngress),
+                RouterOptions::default(),
+            )
             .await;
 
         // Assert

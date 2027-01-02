@@ -186,12 +186,10 @@ fn lookups_answer_for_listed_accounts_only() {
     assert_eq!(identities.get("anthropic#gone"), None);
 }
 
-/// A ledger row with no seat belongs to an account only where the account
-/// is its entry's own: an `env://` key and a cloud credential with no key
-/// reference map their entry to `#<entry>`; an `oauth://` entry, a
-/// forwarded entry and an entry no model dispatches on map nothing.
+/// A cloud credential with no key reference is its entry's own account, and an
+/// entry no model dispatches on lists none.
 #[test]
-fn entry_accounts_map_each_own_credential_entry_to_its_account() {
+fn a_cloud_entry_is_listed_as_its_own_account_and_an_unrouted_entry_is_not() {
     // Arrange
     let mut config = mixed_config(["a-direct", "b-pooled", "c-plain", "d-keyed"]);
     config.providers.insert(
@@ -211,22 +209,19 @@ fn entry_accounts_map_each_own_credential_entry_to_its_account() {
         "idle".into(),
         ProviderEntry::anthropic_api("env://ROUTECTL_ACCOUNT_IDENTITY_IDLE_KEY"),
     );
-    let identities = AccountIdentities::from_config(&config);
-    assert!(
-        identities.contains("anthropic#work") && identities.contains("anthropic"),
-        "positive control: the OAuth logins are listed accounts"
-    );
 
     // Act
-    let entries = identities.entry_accounts();
+    let identities = AccountIdentities::from_config(&config);
 
     // Assert
-    let expected: std::collections::BTreeMap<String, String> = [
-        ("cloud".to_string(), "#cloud".to_string()),
-        ("keyed".to_string(), "#keyed".to_string()),
-    ]
-    .into();
-    assert_eq!(entries, expected);
+    assert_eq!(
+        identities.get("#cloud"),
+        Some(&AccountIdentity {
+            provider_entry: "cloud".into(),
+            login_label: None,
+        })
+    );
+    assert!(!identities.contains("#idle"));
 }
 
 /// Each entry resolves to the account a built target on it carries, by the
@@ -271,4 +266,142 @@ async fn account_of_entry_names_the_account_a_built_target_on_it_carries() {
         "a pooled login entry"
     );
     assert_eq!(AccountIdentities::account_of_entry(&config, "gone"), None);
+}
+
+/// The label is drawn unless the entry already ends in it: exactly, and as a
+/// whole piece of the name.
+///
+/// Mutation checks: compare without regard to case -> red (`different case`);
+/// take any suffix for a whole piece -> red (`no separator`); drop one
+/// separator from the list -> red (its row); drop the equality arm -> red
+/// (`label equal to the entry`); drop the empty-label arm -> red (`empty
+/// label`).
+#[test]
+fn display_name_leaves_out_a_label_the_entry_already_ends_in() {
+    let rows: [(&str, &str, Option<&str>, &str); 19] = [
+        ("label equal to the entry", "home", Some("home"), "home"),
+        ("after a hyphen", "lab-home", Some("home"), "lab-home"),
+        ("after an underscore", "lab_home", Some("home"), "lab_home"),
+        ("after a dot", "lab.home", Some("home"), "lab.home"),
+        (
+            "a label with a separator of its own",
+            "lab-home-west",
+            Some("home-west"),
+            "lab-home-west",
+        ),
+        ("no separator", "workhome", Some("home"), "workhome (home)"),
+        ("after a space", "lab home", Some("home"), "lab home (home)"),
+        (
+            "label at the start",
+            "home-lab",
+            Some("home"),
+            "home-lab (home)",
+        ),
+        (
+            "different case",
+            "lab-Home",
+            Some("home"),
+            "lab-Home (home)",
+        ),
+        ("no label", "lab-home", None, "lab-home"),
+        ("empty label", "lab", Some(""), "lab"),
+        (
+            "label longer than the entry",
+            "lab",
+            Some("my-lab"),
+            "lab (my-lab)",
+        ),
+        (
+            "non-ASCII, same",
+            "lab-\u{e9}t\u{e9}",
+            Some("\u{e9}t\u{e9}"),
+            "lab-\u{e9}t\u{e9}",
+        ),
+        (
+            "non-ASCII, no separator",
+            "\u{e9}t\u{e9}",
+            Some("t\u{e9}"),
+            "\u{e9}t\u{e9} (t\u{e9})",
+        ),
+        (
+            "non-ASCII, label longer in bytes",
+            "a",
+            Some("\u{e9}t\u{e9}"),
+            "a (\u{e9}t\u{e9})",
+        ),
+        (
+            "an entry that reads like an entry and its label",
+            "lab (home)",
+            None,
+            r#""lab (home)""#,
+        ),
+        (
+            "the same with a label of its own",
+            "lab (home)",
+            Some("west"),
+            r#""lab (home)" (west)"#,
+        ),
+        (
+            "an entry that starts with a quote mark",
+            r#""lab""#,
+            None,
+            r#""\"lab\"""#,
+        ),
+        (
+            "a bracket with no space before it",
+            "lab(home)",
+            None,
+            "lab(home)",
+        ),
+    ];
+    for (name, entry, label, expected) in rows {
+        let identity = AccountIdentity {
+            provider_entry: entry.into(),
+            login_label: label.map(str::to_string),
+        };
+
+        assert_eq!(identity.display_name(), expected, "{name}");
+    }
+}
+
+/// Two accounts never read the same, on a config that comes as close as its
+/// free-text names allow: one entry spelled like another's entry and label,
+/// and two whose quote marks and labels would meet without the escapes.
+///
+/// Mutation checks: draw every entry as it is -> red (the first pair); wrap
+/// an odd entry in quote marks without escaping it -> red (the second).
+#[test]
+fn two_accounts_never_share_a_display_name() {
+    let pairs = [
+        [
+            ("lab (home)", "oauth://anthropic"),
+            ("lab", "oauth://anthropic#home"),
+        ],
+        [
+            (r#"""#, r#"oauth://anthropic#" (a"#),
+            (r#""" ("#, "oauth://anthropic#a"),
+        ],
+    ];
+    for pair in pairs {
+        // Arrange
+        let mut config = Config::default();
+        for (index, (entry, uri)) in pair.into_iter().enumerate() {
+            config.providers.insert(entry.into(), oauth_entry(uri));
+            config.models.insert(
+                format!("m-{index}"),
+                ModelEntry::new(entry, "claude-opus-4-7"),
+            );
+        }
+
+        // Act
+        let identities = AccountIdentities::from_config(&config);
+        let names: std::collections::BTreeSet<String> = identities
+            .iter()
+            .map(|(_, identity)| identity.display_name())
+            .collect();
+
+        // Assert
+        assert_eq!(identities.iter().count(), 2, "control: {pair:?}");
+        assert_eq!(names.len(), 2, "{pair:?}: {names:?}");
+    }
 }

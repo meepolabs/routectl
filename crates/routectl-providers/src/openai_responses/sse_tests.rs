@@ -1000,8 +1000,7 @@ fn sse_response_cancelled_yields_upstream_error() {
 
 /// Pin (finding #3): a `response.completed` event that carries no
 /// `response` field must surface as `Err::Upstream` rather than
-/// silently producing an empty-output completion chunk. The previous
-/// `unwrap_or_default_resp()` call papered over the missing field.
+/// silently producing an empty-output completion chunk.
 #[test]
 fn sse_response_completed_without_response_field_yields_upstream_error() {
     // Arrange: `response.completed` with no `response` key.

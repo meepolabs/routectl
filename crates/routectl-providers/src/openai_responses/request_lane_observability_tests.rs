@@ -159,6 +159,55 @@ fn sse_reasoning_round_trips_through_canonical_to_replay_request() {
     assert_eq!(reasoning["encrypted_content"], "sig_xyz");
 }
 
+#[test]
+fn several_signed_reasoning_items_of_one_turn_replay_in_order_on_every_lane() {
+    for cfg in [cfg(), cfg_api_key(), cfg_bedrock_mantle()] {
+        // Arrange: two items this lane issued, a foreign one between them.
+        let lane_tag = crate::openai_responses::lane_format_tag(cfg.auth_kind);
+        let detail = |id: &str, format: &str, kind, payload| ReasoningDetail {
+            id: Some(id.into()),
+            ..responses_detail(kind, format, payload)
+        };
+        let summary = |id, text| {
+            let payload = json!({"text": text});
+            detail(id, lane_tag, ReasoningDetailKind::Summary, payload)
+        };
+        let signature = |id, format, sig| {
+            let payload = json!({"encrypted_content": sig});
+            detail(id, format, ReasoningDetailKind::Encrypted, payload)
+        };
+        let mut assistant = assistant_text("answer");
+        assistant.reasoning_details = vec![
+            summary("rs_1", "step one"),
+            signature("rs_1", lane_tag, "sig-one"),
+            signature("rs_foreign", "anthropic-claude-v1", "sig-foreign"),
+            summary("rs_2", "step two"),
+            signature("rs_2", lane_tag, "sig-two"),
+        ];
+        let req = req_with(vec![user_text("ping"), assistant]);
+
+        // Act
+        let v = translate_to_json(&cfg, &req);
+
+        // Assert
+        assert_eq!(
+            v["input"].as_array().expect("input array")[1..],
+            [
+                json!({"type": "reasoning", "id": "rs_1",
+                       "summary": [{"type": "summary_text", "text": "step one"}],
+                       "encrypted_content": "sig-one"}),
+                json!({"type": "reasoning", "id": "rs_2",
+                       "summary": [{"type": "summary_text", "text": "step two"}],
+                       "encrypted_content": "sig-two"}),
+                json!({"type": "message", "role": "assistant",
+                       "content": [{"type": "output_text", "text": "answer"}]}),
+            ],
+            "{:?}",
+            cfg.auth_kind
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // v0.8 max_tokens contract: forward what the caller sent, inject nothing
 // ---------------------------------------------------------------------------
@@ -466,9 +515,9 @@ fn no_sampling_warn_when_no_sampling_field_set() {
 }
 
 // ---------------------------------------------------------------------------
-// parallel_tool_calls: a Responses client's boolean is its own field and is
-// forwarded; any other carrier is pinned `true`. The body and the declared
-// edit come from one resolver, so each row checks both.
+// parallel_tool_calls: a client's boolean is forwarded whatever its format;
+// without one the field is pinned `true`. The body and the declared edit come
+// from one resolver, so each row checks both.
 // ---------------------------------------------------------------------------
 
 /// One `parallel_tool_calls` case: what the request carried under which
@@ -482,7 +531,7 @@ struct ParallelRow {
 }
 
 #[test]
-fn parallel_tool_calls_body_and_declaration_follow_provenance() {
+fn parallel_tool_calls_body_and_declaration_follow_the_client_choice() {
     use routectl_core::RequestProvenance as P;
     use routectl_core::wire_check::{EditKind, EditSite};
 
@@ -523,11 +572,11 @@ fn parallel_tool_calls_body_and_declaration_follow_provenance() {
             Some(EditKind::Rewrite),
         ),
         row(
-            "chat false pinned",
+            "chat false forwarded",
             P::OpenaiIngress,
             Some(json!(false)),
-            true,
-            Some(EditKind::Rewrite),
+            false,
+            None,
         ),
         row(
             "chat true unchanged",

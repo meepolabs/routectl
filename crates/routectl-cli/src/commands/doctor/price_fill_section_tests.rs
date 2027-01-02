@@ -437,13 +437,7 @@ async fn the_doctor_renders_no_table_string_beyond_prices_and_date() {
     .unwrap();
 
     // Act
-    let context = gather_context_no_network(
-        &config_path,
-        GatherSources::Disk,
-        &[],
-        &crate::local_time::LocalZone::utc(),
-    )
-    .await;
+    let context = gather_context_no_network(&config_path, GatherSources::Disk, &[]).await;
     let report = build_report_no_network(&context);
     let text = render_human(&report).join("\n");
     let json = serde_json::to_string(&report).unwrap();
@@ -585,6 +579,7 @@ fn each_knobs_row_names_model_config_learned_or_default() {
         learned_ceiling("masked#up-masked-provider", 8_192, now, live),
     ];
     let source = CapabilityMatrixSource::Available {
+        refusal_answers: LearnedRefusalAnswers::default(),
         entries,
         now,
         now_ms: 1_000,

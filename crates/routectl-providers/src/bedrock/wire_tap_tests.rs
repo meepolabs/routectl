@@ -231,3 +231,325 @@ async fn count_tokens_deposits_the_body_its_envelope_carries() {
         );
     }
 }
+
+/// Count the tokens of one Invoke request and compare the traced line with
+/// the bytes the upstream received.
+fn assert_count_trace_gives_only_the_length() {
+    const PROMPT: &str = "PLANTED-PROMPT-7c1e";
+    const TOKEN: &str = "PLANTED-TOKEN-55ab";
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let (provider, bodies, _server) = lane(BedrockApiShape::Invoke, Call::Count).await;
+        let (mut req, _tap) = tapped_request();
+        req.messages = vec![routectl_core::test_utils::user_msg(PROMPT)].into();
+        req.tools = Some(vec![routectl_core::ToolDef::Other(serde_json::json!({
+            "type": "web_search_20250305", "name": "web_search", "access_token": TOKEN}))]);
+
+        let ((), events) = routectl_testkit::with_capture(send(&provider, Call::Count, req)).await;
+
+        let wire = bodies
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let carried = carried_body(BedrockApiShape::Invoke, &wire[0]);
+        let carried = String::from_utf8(carried).expect("JSON text");
+        assert!(carried.contains(PROMPT), "control: {carried}");
+        assert!(carried.contains(TOKEN), "control: {carried}");
+        let envelope: serde_json::Value = serde_json::from_slice(&wire[0]).expect("envelope");
+        let encoded = envelope["input"]["invokeModel"]["body"]
+            .as_str()
+            .expect("encoded body");
+        let traced: Vec<_> = events
+            .iter()
+            .filter(|e| e.message == "outgoing request body")
+            .filter_map(|e| e.field("body"))
+            .collect();
+        let expected = format!(
+            r#"{{"input":{{"invokeModel":{{"body":"<redacted len={}>"}}}}}}"#,
+            encoded.len()
+        );
+        assert_eq!(traced, [expected.as_str()]);
+        let all = format!("{events:?}");
+        for hidden in [PROMPT, TOKEN, encoded] {
+            assert!(!all.contains(hidden), "{hidden}: {all}");
+        }
+    });
+}
+
+#[test]
+fn invoke_count_trace_gives_a_length_with_prompt_redaction_on() {
+    routectl_testkit::child_process::in_child(
+        module_path!(),
+        "invoke_count_trace_gives_a_length_with_prompt_redaction_on",
+        &[("ROUTECTL_LOG_REDACT_PROMPTS", "1".to_owned())],
+        |_| assert_count_trace_gives_only_the_length(),
+    );
+}
+
+#[test]
+fn invoke_count_trace_gives_a_length_with_prompt_redaction_off() {
+    routectl_testkit::child_process::in_child(
+        module_path!(),
+        "invoke_count_trace_gives_a_length_with_prompt_redaction_off",
+        &[],
+        |_| assert_count_trace_gives_only_the_length(),
+    );
+}
+
+/// One Converse request with every kind of block that names itself by its
+/// member, as a client sends it.
+fn converse_request_with_documents() -> ChatRequest {
+    let (mut req, _tap) = tapped_request();
+    req.temperature = Some(0.5);
+    req.messages = serde_json::from_value::<Vec<routectl_core::Message>>(json!([
+        {"role": "user", "content": [
+            {"type": "text", "text": "PLANTED-TEXT"},
+            {"type": "document", "title": "PLANTED-TITLE",
+                "source": {"type": "text", "media_type": "text/plain", "data": "PLANTED-DATA"}},
+            {"type": "document", "title": "PLANTED-CITED", "citations": {"enabled": true},
+                "source": {"type": "text", "media_type": "text/plain", "data": "PLANTED-BODY"}},
+            {"type": "image",
+                "source": {"type": "base64", "media_type": "image/png", "data": "UExBTlRFRA=="}},
+            {"type": "search_result", "title": "PLANTED-RESULT",
+                "source": "https://example.com/kb", "citations": {"enabled": true},
+                "content": [{"type": "text", "text": "PLANTED-FOUND"}]},
+        ]},
+        {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "toolu_1", "name": "lookup", "input": {"q": "PLANTED-ARG"}}]},
+        {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "toolu_1", "is_error": false, "content": [
+                {"type": "document", "title": "PLANTED-ANSWER", "source": {
+                    "type": "text", "media_type": "text/plain", "data": "PLANTED-OUTPUT"}}]}]},
+        {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "toolu_2", "name": "lookup", "input": {"q": "PLANTED-NEXT"}}]},
+        {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "toolu_2", "content": [
+                {"type": "search_result", "title": "PLANTED-HOURS",
+                    "source": "https://example.com/hours", "citations": {"enabled": true},
+                    "content": [{"type": "text", "text": "PLANTED-OPEN"},
+                                {"type": "text", "text": "PLANTED-CLOSED"}]},
+                {"type": "search_result", "title": "PLANTED-Caf\u{e9}",
+                    "source": "https://example.com/menu", "citations": {"enabled": true},
+                    "content": [{"type": "text", "text": "PLANTED-\u{6771}\u{4eac}"}]}]}]},
+    ]))
+    .expect("messages")
+    .into();
+    req.tools = Some(
+        serde_json::from_value(json!([{"type": "function", "function": {"name": "lookup",
+            "description": "find", "parameters": {"type": "object",
+                "properties": {"document": {"type": "object", "title": "shown"}}}}}]))
+        .expect("tools"),
+    );
+    req
+}
+
+/// The body the upstream received and the traced one, for each send site.
+fn sent_and_traced_converse_bodies() -> Vec<(Call, serde_json::Value, String)> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    [Call::Complete, Call::Stream, Call::Count]
+        .into_iter()
+        .map(|call| {
+            runtime.block_on(async {
+                let (provider, bodies, _server) = lane(BedrockApiShape::Converse, call).await;
+                let req = converse_request_with_documents();
+                let ((), events) = routectl_testkit::with_capture(send(&provider, call, req)).await;
+                let wire = bodies
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone();
+                let traced: Vec<_> = events
+                    .iter()
+                    .filter(|e| e.message == "outgoing request body")
+                    .filter_map(|e| e.field("body"))
+                    .collect();
+                assert_eq!(traced.len(), 1, "{call:?}: {events:?}");
+                let sent = serde_json::from_slice(&wire[0]).expect("JSON body");
+                (call, sent, traced[0].to_owned())
+            })
+        })
+        .collect()
+}
+
+/// The converse part of a body or of the envelope of a token count.
+fn converse_part(body: &serde_json::Value) -> &serde_json::Value {
+    body.pointer("/input/converse").unwrap_or(body)
+}
+
+#[test]
+fn converse_trace_hides_documents_and_search_results_with_prompt_redaction_on() {
+    routectl_testkit::child_process::in_child(
+        module_path!(),
+        "converse_trace_hides_documents_and_search_results_with_prompt_redaction_on",
+        &[("ROUTECTL_LOG_REDACT_PROMPTS", "1".to_owned())],
+        |_| {
+            for (call, sent, traced) in sent_and_traced_converse_bodies() {
+                let traced: serde_json::Value = serde_json::from_str(&traced).expect("JSON line");
+                let mut expected = converse_part(&sent).clone();
+                let turn = "/messages/0/content";
+                let found = "/messages/4/content/0/toolResult/content";
+                for pointer in [
+                    format!("{turn}/0/text"),
+                    format!("{turn}/1/document/name"),
+                    format!("{turn}/1/document/source/bytes"),
+                    format!("{turn}/2/document/name"),
+                    format!("{turn}/2/document/source/text"),
+                    format!("{turn}/3/image/source/bytes"),
+                    format!("{turn}/4/searchResult/title"),
+                    format!("{turn}/4/searchResult/content/0/text"),
+                    "/messages/2/content/0/toolResult/content/0/document/name".to_owned(),
+                    "/messages/2/content/0/toolResult/content/0/document/source/bytes".to_owned(),
+                    format!("{found}/0/searchResult/title"),
+                    format!("{found}/0/searchResult/content/0/text"),
+                    format!("{found}/0/searchResult/content/1/text"),
+                    format!("{found}/1/searchResult/title"),
+                    format!("{found}/1/searchResult/content/0/text"),
+                ] {
+                    let leaf = expected
+                        .pointer_mut(&pointer)
+                        .unwrap_or_else(|| panic!("{pointer}: {sent}"));
+                    let len = leaf.as_str().expect("text leaf").chars().count();
+                    *leaf = json!(format!("<redacted len={len}>"));
+                }
+                for pointer in [
+                    format!("{turn}/2/document/citations"),
+                    format!("{turn}/4/searchResult/citations"),
+                    format!("{found}/0/searchResult/citations"),
+                    format!("{found}/1/searchResult/citations"),
+                    "/messages/1/content/0/toolUse/input".to_owned(),
+                    "/messages/3/content/0/toolUse/input".to_owned(),
+                ] {
+                    *expected
+                        .pointer_mut(&pointer)
+                        .unwrap_or_else(|| panic!("{pointer}: {sent}")) = json!({"redacted": true});
+                }
+                assert_eq!(*converse_part(&traced), expected, "{call:?}");
+
+                let shown = |pointer: &str| converse_part(&traced).pointer(pointer).cloned();
+                for (pointer, value) in [
+                    ("/messages/0/content/1/document/format", json!("txt")),
+                    ("/messages/0/content/3/image/format", json!("png")),
+                    (
+                        "/messages/0/content/4/searchResult/source",
+                        json!("https://example.com/kb"),
+                    ),
+                    ("/messages/1/content/0/toolUse/name", json!("lookup")),
+                    ("/messages/1/content/0/toolUse/toolUseId", json!("toolu_1")),
+                    ("/messages/2/content/0/toolResult/status", json!("success")),
+                    (
+                        "/messages/4/content/0/toolResult/content/0/searchResult/source",
+                        json!("https://example.com/hours"),
+                    ),
+                    (
+                        "/messages/4/content/0/toolResult/content/1/searchResult/source",
+                        json!("https://example.com/menu"),
+                    ),
+                    (
+                        "/toolConfig/tools/0/toolSpec/inputSchema/json/properties/document/title",
+                        json!("shown"),
+                    ),
+                ] {
+                    assert_eq!(shown(pointer), Some(value), "{call:?} {pointer}: {traced}");
+                }
+                if !matches!(call, Call::Count) {
+                    assert_eq!(
+                        shown("/inferenceConfig"),
+                        Some(json!({"maxTokens": 16, "temperature": 0.5})),
+                        "{call:?}: {traced}"
+                    );
+                }
+            }
+        },
+    );
+}
+
+#[test]
+fn converse_trace_gives_the_sent_body_with_prompt_redaction_off() {
+    routectl_testkit::child_process::in_child(
+        module_path!(),
+        "converse_trace_gives_the_sent_body_with_prompt_redaction_off",
+        &[],
+        |_| {
+            for (call, sent, traced) in sent_and_traced_converse_bodies() {
+                assert!(traced.contains("PLANTED-TITLE"), "{call:?}: {traced}");
+                assert_eq!(traced, sent.to_string(), "{call:?}");
+            }
+        },
+    );
+}
+
+/// A client's search result goes out as the block Converse has for one, as a
+/// message block and in either form a tool result arrives in, whole, streamed
+/// and counted.
+#[tokio::test]
+async fn a_search_result_reaches_converse_as_its_own_block_on_every_call() {
+    let found = json!({"type": "search_result", "source": "https://example.com/a",
+        "title": "Caf\u{e9} hours", "citations": {"enabled": true},
+        "content": [{"type": "text", "text": "Open daily."}, {"type": "text", "text": "\u{6771}"}]});
+    let want = json!({"searchResult": {"source": "https://example.com/a",
+        "title": "Caf\u{e9} hours", "citations": {"enabled": true},
+        "content": [{"text": "Open daily."}, {"text": "\u{6771}"}]}});
+    let ask = json!({"role": "user", "content": "hi"});
+    let call = json!({"role": "assistant", "content": [
+        {"type": "tool_use", "id": "t1", "name": "look", "input": {}}]});
+    let answer = |content: serde_json::Value| {
+        json!({"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": content}]})
+    };
+    let in_result = "/messages/2/content/0/toolResult/content/0";
+    let rows = [
+        (
+            "message block",
+            json!([{"role": "user", "content": [found]}]),
+            "/messages/0/content/0",
+        ),
+        (
+            "raw tool result list",
+            json!([ask, call, answer(json!([found]))]),
+            in_result,
+        ),
+        (
+            "raw tool result object",
+            json!([ask, call, answer(found.clone())]),
+            in_result,
+        ),
+        (
+            "tool message of parts",
+            json!([ask, call, {"role": "tool", "tool_call_id": "t1", "content": [found]}]),
+            in_result,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, messages, at) in rows {
+        for call in [Call::Complete, Call::Stream, Call::Count] {
+            let (provider, bodies, _server) = lane(BedrockApiShape::Converse, call).await;
+            let (mut req, _tap) = tapped_request();
+            req.messages = serde_json::from_value::<Vec<routectl_core::Message>>(messages.clone())
+                .expect("messages parse")
+                .into();
+
+            send(&provider, call, req).await;
+
+            let wire = bodies
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            let body: serde_json::Value = match call {
+                Call::Count => {
+                    serde_json::from_slice(&carried_body(BedrockApiShape::Converse, &wire[0]))
+                }
+                Call::Complete | Call::Stream => serde_json::from_slice(&wire[0]),
+            }
+            .expect("JSON body");
+            if body.pointer(at) != Some(&want) {
+                wrong.push(format!("{name}, {call:?}: {}", body["messages"]));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

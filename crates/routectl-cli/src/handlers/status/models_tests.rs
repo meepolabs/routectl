@@ -8,11 +8,12 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::server::test_support::drain_usage_writer_strict;
 use arc_swap::ArcSwap;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use futures::stream::BoxStream;
-use routectl_core::capability::{FailurePhase, Verdict};
+use routectl_core::capability::{EvidenceSource, FailurePhase, SignalTier, Verdict};
 use routectl_core::wire_check::WirePath;
 use routectl_core::{
     ChatChunk, ChatRequest, ChatResponse, Choice, EligibilityReason, Error, ForwardedBearer,
@@ -23,10 +24,11 @@ use routectl_router::wire_check_state::{
     CheckOutcome, TRANSIT_LANE_CAP, TRANSIT_PATH_CAP, WireCheckState,
 };
 use routectl_router::{
-    BetaSeedScope, CURRENT_CONFIG_VERSION, Config, OverrideRegistry, ProviderEntry, ResolvedModel,
-    Router, StateKey,
+    BetaSeedScope, CURRENT_CONFIG_VERSION, Config, LearnedRegistryEntry, OverrideRegistry,
+    ProviderEntry, ResolvedModel, Router, StateKey,
 };
-use routectl_usage::{CHANNEL_CAPACITY, Outcome, UsageWriter};
+use routectl_usage::test_support::start_writer;
+use routectl_usage::{CHANNEL_CAPACITY, Outcome};
 use serde_json::Value;
 use tower::ServiceExt;
 
@@ -34,7 +36,9 @@ use routectl_router::runtime_state::{CircuitPhase, ProviderGateStatus};
 
 use super::fixture::{learned_entry, populated_models, resolved_lanes};
 use super::*;
-use crate::handlers::status::panel_fixtures::{FIXTURE_NOW_MS, fixture_config, fixture_targets};
+use crate::handlers::status::panel_fixtures::{
+    FIXTURE_NOW_MS, fixture_config, fixture_targets, present,
+};
 use crate::handlers::status::production_source::production_source;
 use crate::handlers::status::{DaemonMeta, status_router};
 use crate::handlers::usage_capture::{UsageCapture, build_usage_draft};
@@ -313,7 +317,7 @@ fn ledger_router() -> Router {
 async fn served_ledger_identity(router: &Router, req: ChatRequest) -> (String, String) {
     let dir = tempfile::tempdir().expect("ledger dir");
     let db_path = dir.path().join("usage.db");
-    let (handle, writer) = UsageWriter::start(db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (handle, writer) = start_writer(db_path.clone(), CHANNEL_CAPACITY, 0);
     let dispatched = router
         .complete_with_options(req.clone(), Default::default())
         .await;
@@ -334,7 +338,7 @@ async fn served_ledger_identity(router: &Router, req: ChatRequest) -> (String, S
     capture.observe_response(&resp);
     capture.finalize(Outcome::Ok);
     drop(capture);
-    writer.shutdown();
+    drain_usage_writer_strict(writer).await;
     let db = routectl_usage::open_readonly(&db_path).expect("open ledger");
     db.conn()
         .query_row(
@@ -417,6 +421,7 @@ fn refusals_are_the_cells_the_shared_resolver_shows_as_learned_unsupported() {
         credentials: BTreeMap::new(),
         lanes: resolved_lanes(&config, &entries, now),
         transit: WireCheckState::default().transit_snapshot(),
+        learning_enabled: true,
     });
     let json = serde_json::to_value(&panel).expect("panel serializes");
 
@@ -440,12 +445,14 @@ fn refusals_are_the_cells_the_shared_resolver_shows_as_learned_unsupported() {
         "an override outranks the learned negative"
     );
     let overrides = OverrideRegistry::build(&config);
+    let refusal_answers = routectl_router::LearnedRefusalAnswers::at_start(&config, &entries, now);
     let sources = CellSources {
         config: &config,
         overrides: &overrides,
         learned: LearnedSnapshot {
             entries: &entries,
             now: Some((now, FIXTURE_NOW_MS)),
+            refusal_answers: &refusal_answers,
             seed_clears: &[],
         },
         beta_seed: BetaSeedScope::EMPTY,
@@ -478,6 +485,557 @@ fn refusals_are_the_cells_the_shared_resolver_shows_as_learned_unsupported() {
                 assert_eq!(listed["action"].as_str(), resolved.action());
             }
         }
+    }
+}
+
+/// Each learned state's capability cell carries its evidence token beside
+/// the unchanged verdict, polarity, source, layer and action, and `refusals`
+/// still lists every learned negative shown, unconfirmed suspicions
+/// included. A cell the override decides grades no evidence.
+///
+/// Mutation check: set `evidence: None` in `capability_cell` -> red.
+#[test]
+fn capability_cells_grade_learned_evidence_and_refusals_keep_suspicions() {
+    // Arrange
+    let now = Instant::now();
+    let config = fixture_config();
+    let glm = "compat#glm-5";
+    let negative = |cap: &str, tier, observations, source| LearnedRegistryEntry {
+        signal_tier: tier,
+        observations,
+        source,
+        phase: FailurePhase::F3,
+        ..learned_entry(
+            glm,
+            cap.to_string(),
+            Verdict::LearnedBroken(FailurePhase::F3),
+            now,
+        )
+    };
+    let entries = vec![
+        negative("web_search", SignalTier::Inferred, 1, EvidenceSource::Live),
+        negative(
+            "computer_use",
+            SignalTier::Inferred,
+            2,
+            EvidenceSource::Live,
+        ),
+        negative(
+            "prompt_caching",
+            SignalTier::Inferred,
+            2,
+            EvidenceSource::Probe,
+        ),
+        learned_entry(
+            glm,
+            "thinking".to_string(),
+            Verdict::LearnedBroken(FailurePhase::F1),
+            now,
+        ),
+        learned_entry(
+            glm,
+            "forced_tool_choice".to_string(),
+            Verdict::VerifiedWorking,
+            now,
+        ),
+        learned_entry(
+            "anthropic#claude-sonnet-4-5",
+            "structured_output".to_string(),
+            Verdict::LearnedBroken(FailurePhase::F1),
+            now,
+        ),
+    ];
+
+    // Act
+    let panel = models_panel(ModelInputs {
+        now_ms: FIXTURE_NOW_MS,
+        targets: fixture_targets(),
+        credentials: BTreeMap::new(),
+        lanes: resolved_lanes(&config, &entries, now),
+        transit: WireCheckState::default().transit_snapshot(),
+        learning_enabled: true,
+    });
+    let json = serde_json::to_value(&panel).expect("panel serializes");
+
+    // Assert
+    let capability = |lane: &str, cap: &str| -> Value {
+        let row = json["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .find(|row| row["lane"] == lane)
+            .expect("lane row");
+        let cell = row["capabilities"]
+            .as_array()
+            .expect("capabilities")
+            .iter()
+            .find(|c| c["capability"] == cap)
+            .expect("capability cell");
+        serde_json::json!([
+            cell["verdict"],
+            cell["supported"],
+            cell["source"],
+            cell["layer"],
+            cell["action"],
+            present(cell, "evidence"),
+        ])
+    };
+    let got = [
+        ("pending", capability(glm, "web_search")),
+        ("advisory", capability(glm, "computer_use")),
+        ("probe-confirmed", capability(glm, "prompt_caching")),
+        ("explicit", capability(glm, "thinking")),
+        ("verified", capability(glm, "forced_tool_choice")),
+        (
+            "override over learned",
+            capability("anthropic#claude-sonnet-4-5", "structured_output"),
+        ),
+    ];
+    let want = [
+        (
+            "pending",
+            serde_json::json!(["broken", false, "live", "learned", "none", "pending"]),
+        ),
+        (
+            "advisory",
+            serde_json::json!(["broken", false, "live", "learned", "none", "advisory"]),
+        ),
+        (
+            "probe-confirmed",
+            serde_json::json!([
+                "broken",
+                false,
+                "probe",
+                "learned",
+                "route_away",
+                "authoritative"
+            ]),
+        ),
+        (
+            "explicit",
+            serde_json::json!([
+                "broken",
+                false,
+                "live",
+                "learned",
+                "route_away",
+                "authoritative"
+            ]),
+        ),
+        (
+            "verified",
+            serde_json::json!(["verified", true, "live", "learned", "allow", "verified"]),
+        ),
+        (
+            "override over learned",
+            serde_json::json!([
+                "forced_supported",
+                true,
+                "override",
+                "override",
+                "allow",
+                null
+            ]),
+        ),
+    ];
+    assert_eq!(got, want);
+    let mut refused: Vec<&str> = json["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .find(|row| row["lane"] == glm)
+        .expect("glm row")["refusals"]
+        .as_array()
+        .expect("refusals")
+        .iter()
+        .map(|r| r["capability"].as_str().expect("capability"))
+        .collect();
+    refused.sort_unstable();
+    assert_eq!(
+        refused,
+        ["computer_use", "prompt_caching", "thinking", "web_search"]
+    );
+}
+
+/// The `max_tokens` cell's `(ceiling, ceiling_usable, verdict, action)` on
+/// each fixture lane, plus every cell's label against the router's label
+/// map, with `capability` still the technical key.
+///
+/// Mutation checks: replace the `learned_ceiling_is_usable` call in
+/// `LearnedCeiling::of` with `true` -> red on the 4095 row; fill `label`
+/// with the raw key -> red on the label sweep.
+#[test]
+fn the_populated_ceilings_read_usable_at_and_above_the_floor_and_cells_carry_labels() {
+    // Arrange
+    let json = populated_models();
+    let ceiling = super::super::health::fixture::field_key("max_tokens");
+
+    // Act
+    let mut cells = 0;
+    let mut got = Vec::new();
+    for row in rows(&json) {
+        for cell in row["capabilities"].as_array().expect("capabilities") {
+            let key = cell["capability"].as_str().expect("capability");
+            assert_eq!(
+                cell["label"],
+                routectl_router::capability_label(key),
+                "{key}"
+            );
+            cells += 1;
+            if key == ceiling {
+                got.push(serde_json::json!([
+                    row["lane"],
+                    cell["ceiling"],
+                    cell["ceiling_usable"],
+                    cell["verdict"],
+                    cell["action"],
+                ]));
+            }
+        }
+    }
+
+    // Assert
+    assert!(cells > 3, "positive control: the sweep read the cells");
+    assert_eq!(
+        got,
+        [
+            serde_json::json!([
+                "claude-seat#claude-sonnet-4-5",
+                4_095,
+                false,
+                "broken",
+                "route_away"
+            ]),
+            serde_json::json!(["compat#glm-5", 4_096, true, "broken", "adjust"]),
+            serde_json::json!([
+                "anthropic#claude-sonnet-4-5",
+                32_000,
+                true,
+                "broken",
+                "adjust"
+            ]),
+        ]
+    );
+    let output_limit = rows(&json)
+        .iter()
+        .flat_map(|row| row["capabilities"].as_array().expect("capabilities"))
+        .find(|cell| cell["capability"] == ceiling.as_str())
+        .expect("a ceiling cell");
+    assert_eq!(output_limit["label"], "Output limit");
+}
+
+/// A ceiling below the routing floor reads unusable and a larger one
+/// usable; a drop and a shape cell carry neither field, and a cell no
+/// learned entry backs carries neither either.
+///
+/// Mutation check: replace the `learned_ceiling_is_usable` call in
+/// `LearnedCeiling::of` with `true` -> red on the 1000 row.
+#[test]
+fn capability_cells_carry_the_ceiling_and_whether_routing_acts_on_it() {
+    // Arrange
+    let now = Instant::now();
+    let config = fixture_config();
+    let field = super::super::health::fixture::field_key;
+    let entry = |lane: &str, key: String, value| LearnedRegistryEntry {
+        value,
+        ..learned_entry(lane, key, Verdict::LearnedBroken(FailurePhase::F1), now)
+    };
+    let glm = "compat#glm-5";
+    let sonnet = "anthropic#claude-sonnet-4-5";
+    let entries = vec![
+        entry(
+            sonnet,
+            field("max_tokens"),
+            Some(routectl_router::VerdictValue::Ceiling(8_192)),
+        ),
+        entry(
+            glm,
+            field("max_tokens"),
+            Some(routectl_router::VerdictValue::Ceiling(1_000)),
+        ),
+        entry(glm, field("temperature"), None),
+        entry(
+            glm,
+            field("output_config.effort.xhigh"),
+            Some(routectl_router::VerdictValue::Shape("high")),
+        ),
+    ];
+
+    // Act
+    let panel = models_panel(ModelInputs {
+        now_ms: FIXTURE_NOW_MS,
+        targets: fixture_targets(),
+        credentials: BTreeMap::new(),
+        lanes: resolved_lanes(&config, &entries, now),
+        transit: WireCheckState::default().transit_snapshot(),
+        learning_enabled: true,
+    });
+    let json = serde_json::to_value(&panel).expect("panel serializes");
+
+    // Assert
+    let wire = |lane: &str, key: &str| -> Value {
+        let cell = json["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .find(|r| r["lane"] == lane)
+            .unwrap_or_else(|| panic!("no row {lane}"))["capabilities"]
+            .as_array()
+            .expect("capabilities")
+            .iter()
+            .find(|c| c["capability"] == key)
+            .unwrap_or_else(|| panic!("{lane} {key} cell"))
+            .clone();
+        serde_json::json!([
+            present(&cell, "ceiling"),
+            present(&cell, "ceiling_usable"),
+            cell["verdict"],
+            cell["action"]
+        ])
+    };
+    let got = [
+        ("8192", wire(sonnet, &field("max_tokens"))),
+        ("1000", wire(glm, &field("max_tokens"))),
+        ("drop", wire(glm, &field("temperature"))),
+        ("shape", wire(glm, &field("output_config.effort.xhigh"))),
+        ("no entry", wire(glm, "web_search")),
+    ];
+    let want = [
+        ("8192", serde_json::json!([8_192, true, "broken", "adjust"])),
+        (
+            "1000",
+            serde_json::json!([1_000, false, "broken", "route_away"]),
+        ),
+        ("drop", serde_json::json!([null, null, "broken", "adjust"])),
+        (
+            "shape",
+            serde_json::json!([null, null, "broken", "route_away"]),
+        ),
+        (
+            "no entry",
+            serde_json::json!([null, null, "unknown", "none"]),
+        ),
+    ];
+    assert_eq!(got, want);
+}
+
+/// Each capability cell says what the learned refusal behind it does to a
+/// request, or that it is due for a re-test, and carries a null where the router
+/// confirms nothing: a capability the lane is never sent, a refusal no request
+/// looks up, a suspicion, a cell no learned entry backs, any cell while learning
+/// is off, and a cell whose nicknames differ.
+///
+/// Mutation checks: fill `refusal_effect` with `None` in `capability_cell` ->
+/// red on the rows with an effect; take the first nickname's effect in
+/// `LaneCell::refusal_effect` -> red on the nicknames that differ.
+#[test]
+fn capability_cells_say_what_a_refusal_does_and_null_where_nothing_is_confirmed() {
+    // Arrange
+    let now = Instant::now();
+    let field = super::super::health::fixture::field_key;
+    let flag =
+        routectl_router::beta_capability_key("some-flag-2026-01-01").expect("a well-formed flag");
+    let glm = "compat#glm-5";
+    let sonnet = "anthropic#claude-sonnet-4-5";
+    let entry = |lane: &str, key: &str, value| LearnedRegistryEntry {
+        value,
+        ..learned_entry(
+            lane,
+            key.to_string(),
+            Verdict::LearnedBroken(FailurePhase::F1),
+            now,
+        )
+    };
+    let limit = Some(routectl_router::VerdictValue::Ceiling(8_192));
+    let entries = vec![
+        entry(glm, &field("temperature"), None),
+        entry(sonnet, &field("max_tokens"), limit),
+        entry(glm, &field("max_tokens"), None),
+        entry(glm, "web_search", None),
+        entry(sonnet, "web_search", None),
+        entry(glm, "tool_changes", None),
+        entry(sonnet, "tool_changes", None),
+        entry(sonnet, &flag, None),
+        entry(glm, &flag, None),
+        entry(glm, "reasoning_replay:codex", None),
+        LearnedRegistryEntry {
+            expires_at: now.checked_sub(Duration::from_secs(1)).expect("a lapse"),
+            ..entry(glm, &field("top_p"), None)
+        },
+        LearnedRegistryEntry {
+            expires_at: now.checked_sub(Duration::from_secs(1)).expect("a lapse"),
+            ..entry(sonnet, "file_search", None)
+        },
+        LearnedRegistryEntry {
+            signal_tier: SignalTier::Inferred,
+            observations: 1,
+            ..entry(glm, "forced_tool_choice", None)
+        },
+    ];
+    let wire = |config: &Config, lane: &str, key: &str| -> Value {
+        let panel = models_panel(ModelInputs {
+            now_ms: FIXTURE_NOW_MS,
+            targets: fixture_targets(),
+            credentials: BTreeMap::new(),
+            lanes: resolved_lanes(config, &entries, now),
+            transit: WireCheckState::default().transit_snapshot(),
+            learning_enabled: config.capability.enabled,
+        });
+        let json = serde_json::to_value(&panel).expect("panel serializes");
+        let cell = json["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .find(|r| r["lane"] == lane)
+            .unwrap_or_else(|| panic!("no row {lane}"))["capabilities"]
+            .as_array()
+            .expect("capabilities")
+            .iter()
+            .find(|c| c["capability"] == key)
+            .unwrap_or_else(|| panic!("{lane} {key} cell"))
+            .clone();
+        serde_json::json!([cell["action"], present(&cell, "refusal_effect")])
+    };
+    let on = fixture_config();
+    let mut off = fixture_config();
+    off.capability.enabled = false;
+    let mut split = fixture_config();
+    split
+        .models
+        .insert("sonnet-two".into(), split.models["sonnet"].clone());
+    split.capability.overrides.insert(
+        "anthropic:sonnet-two".into(),
+        toml::from_str("force_supported = [\"web_search\", \"file_search\"]")
+            .expect("an override entry"),
+    );
+    let temperature = field("temperature");
+    let max_tokens = field("max_tokens");
+    let top_p = field("top_p");
+    let cases = [
+        (
+            "a dropped field",
+            &on,
+            glm,
+            temperature.as_str(),
+            "adjust",
+            Some("removed"),
+        ),
+        (
+            "a lowered limit",
+            &on,
+            sonnet,
+            &max_tokens,
+            "adjust",
+            Some("changed"),
+        ),
+        (
+            "no stored limit",
+            &on,
+            glm,
+            &max_tokens,
+            "route_away",
+            Some("may_move"),
+        ),
+        (
+            "a refused tool",
+            &on,
+            sonnet,
+            "web_search",
+            "route_away",
+            Some("may_move"),
+        ),
+        (
+            "a tool the lane is never sent",
+            &on,
+            glm,
+            "web_search",
+            "route_away",
+            None,
+        ),
+        (
+            "a strip",
+            &on,
+            sonnet,
+            "tool_changes",
+            "strip",
+            Some("removed"),
+        ),
+        (
+            "a strip of what the lane is never sent",
+            &on,
+            glm,
+            "tool_changes",
+            "strip",
+            None,
+        ),
+        (
+            "a beta flag on a lane with no slot for one",
+            &on,
+            glm,
+            &flag,
+            "withhold",
+            None,
+        ),
+        (
+            "a beta flag",
+            &on,
+            sonnet,
+            &flag,
+            "withhold",
+            Some("removed"),
+        ),
+        (
+            "a key no request yields",
+            &on,
+            glm,
+            "reasoning_replay:codex",
+            "route_away",
+            None,
+        ),
+        ("a due setting", &on, glm, &top_p, "reprobe", Some("due")),
+        (
+            "a due tool",
+            &on,
+            sonnet,
+            "file_search",
+            "reprobe",
+            Some("due"),
+        ),
+        ("due with learning off", &off, glm, &top_p, "none", None),
+        (
+            "due for one nickname, forced for the other",
+            &split,
+            sonnet,
+            "file_search",
+            "mixed",
+            None,
+        ),
+        ("a suspicion", &on, glm, "forced_tool_choice", "none", None),
+        (
+            "no learned entry",
+            &on,
+            glm,
+            "structured_output",
+            "none",
+            None,
+        ),
+        ("learning off", &off, glm, &temperature, "none", None),
+        (
+            "nicknames that differ",
+            &split,
+            sonnet,
+            "web_search",
+            "mixed",
+            None,
+        ),
+    ];
+
+    for (name, config, lane, key, action, effect) in cases {
+        // Act
+        let got = wire(config, lane, key);
+
+        // Assert
+        assert_eq!(got, serde_json::json!([action, effect]), "{name}");
     }
 }
 
@@ -519,6 +1077,7 @@ fn transit_reads_unmeasured_for_an_unsampled_lane_and_bounds_its_paths() {
         credentials: BTreeMap::new(),
         lanes: Vec::new(),
         transit,
+        learning_enabled: true,
     });
     let json = serde_json::to_value(&panel).expect("panel serializes");
     let find = |lane: &str| {
@@ -794,6 +1353,7 @@ fn the_populated_fixture_carries_every_row_field_and_the_start_stamp() {
         json["data"]["started_ms"],
         super::fixture::FIXTURE_STARTED_MS
     );
+    assert_eq!(json["data"]["learning_enabled"], true);
     let mut want = [
         "lane",
         "provider",
@@ -892,11 +1452,119 @@ async fn the_aggregate_member_serializes_the_standalone_payload() {
     );
 }
 
+// ------------------------------------------------------- the learning switch
+
+/// A one-lane config, with `[capability] enabled = {enabled}` appended when
+/// `enabled` is given and the block left out (the default) otherwise.
+fn learning_config(enabled: Option<bool>) -> Config {
+    let block = enabled.map_or_else(String::new, |on| format!("[capability]\nenabled = {on}\n"));
+    toml::from_str(&format!(
+        "version = {CURRENT_CONFIG_VERSION}\n\
+         [providers.api]\nformat = \"openai-chat\"\nbase_url = \"https://api.example.invalid/v1\"\n\
+         credential = \"env://MODELS_LEARNING_TEST_KEY\"\nauth = \"bearer\"\n\
+         [models.alpha]\nprovider = \"api\"\nupstream = \"shared\"\n{block}"
+    ))
+    .expect("fixture config parses")
+}
+
+/// `learning_enabled` on the standalone payload and on the `/status`
+/// aggregate member, which must agree.
+async fn served_learning_flags(state: &Arc<StatusState>) -> (Value, Value) {
+    let standalone = get(state, "/status/models").await;
+    let aggregate = get(state, "/status").await;
+    (
+        standalone["data"]["learning_enabled"].clone(),
+        aggregate["panels"]["models"]["data"]["learning_enabled"].clone(),
+    )
+}
+
+/// The served panel reports the served config's learning switch: on by
+/// default, off for `[capability] enabled = false`, on when set on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_panel_reports_the_served_learning_switch() {
+    let cases: [(&str, Option<bool>, bool); 3] = [
+        ("default", None, true),
+        ("disabled", Some(false), false),
+        ("enabled", Some(true), true),
+    ];
+    for (name, enabled, want) in cases {
+        // Arrange
+        let state = status_state(Router::new(Arc::new(learning_config(enabled))));
+
+        // Act
+        let (standalone, member) = served_learning_flags(&state).await;
+
+        // Assert
+        assert_eq!(standalone, Value::Bool(want), "{name}");
+        assert_eq!(member, standalone, "{name}: aggregate member");
+    }
+}
+
+/// The flag follows the router the daemon serves: each swap to a router
+/// over a config with the switch flipped reads the new value on the next
+/// read, off then on then off again, on both the standalone payload and
+/// the aggregate member.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_learning_flag_follows_a_router_swap_on_the_next_read() {
+    // Arrange
+    let served = Arc::new(ArcSwap::from_pointee(Router::new(Arc::new(
+        learning_config(Some(false)),
+    ))));
+    let app = AppState::for_test(Arc::clone(&served));
+    let state = Arc::new(StatusState::from_app(&app, None, DaemonMeta::for_test()));
+    assert_eq!(
+        served_learning_flags(&state).await,
+        (Value::Bool(false), Value::Bool(false)),
+        "premise: off"
+    );
+
+    for want in [true, false] {
+        // Act
+        served.store(Arc::new(Router::new(Arc::new(learning_config(Some(want))))));
+        let read = served_learning_flags(&state).await;
+
+        // Assert
+        assert_eq!(
+            read,
+            (Value::Bool(want), Value::Bool(want)),
+            "after swap to {want}"
+        );
+    }
+}
+
+/// The test fixture reads the flag from the config it is given, so callers
+/// that build a learning-off config get a learning-off panel.
+#[test]
+fn the_fixture_reads_the_learning_switch_from_its_config() {
+    for (name, enabled) in [("enabled", true), ("disabled", false)] {
+        let mut config = fixture_config();
+        config.capability.enabled = enabled;
+
+        let panel = super::fixture::models_panel_of(
+            &config,
+            fixture_targets(),
+            BTreeMap::new(),
+            FIXTURE_NOW_MS,
+        );
+
+        let json = serde_json::to_value(&panel).expect("panel serializes");
+        assert_eq!(json["data"]["learning_enabled"], enabled, "{name}");
+    }
+}
+
 // ------------------------------------------------- a lapsed breaker cooldown
+
+/// Far longer than the gap between the failure and the first endpoint read,
+/// so that read sees the breaker still inside its window.
+const LAPSE_COOLDOWN: Duration = Duration::from_hours(1);
 
 /// A lane whose breaker opened and whose cooldown has since lapsed, with no
 /// request succeeding on it, has not served anything since it failed: its
 /// row does not read `ok`.
+///
+/// The breaker dates its window with the monotonic clock, which a paused
+/// tokio clock does not move, so the window is lapsed by re-opening the
+/// breaker with a zero cooldown.
 #[tokio::test]
 async fn a_lane_past_its_cooldown_without_a_success_does_not_read_ok() {
     // Arrange
@@ -904,7 +1572,8 @@ async fn a_lane_past_its_cooldown_without_a_success_does_not_read_ok() {
         "version = {CURRENT_CONFIG_VERSION}\n[retry]\nmax_attempts = 1\n\n\
          [providers.hop]\nformat = \"openai-chat\"\nbase_url = \"https://hop.example.invalid/v1\"\n\
          credential = \"env://MODELS_LAPSE_TEST_KEY\"\nauth = \"bearer\"\n\
-         circuit_failures = 1\ncircuit_cooldown_ms = 100\n"
+         circuit_failures = 1\ncircuit_cooldown_ms = {}\n",
+        LAPSE_COOLDOWN.as_millis()
     ))
     .expect("fixture config parses");
     let failing: Arc<dyn Provider> = Arc::new(ServerError);
@@ -917,14 +1586,19 @@ async fn a_lane_past_its_cooldown_without_a_success_does_not_read_ok() {
         .complete_with_options(request("lapse"), Default::default())
         .await;
     assert!(dispatched.result.is_err(), "premise: the request fails");
-    let state = status_state(router);
+    let served = Arc::new(ArcSwap::from_pointee(router));
+    let app = AppState::for_test(Arc::clone(&served));
+    let state = Arc::new(StatusState::from_app(&app, None, DaemonMeta::for_test()));
     let open = get(&state, "/status/models").await;
     assert_eq!(
         row(&open, "hop#up-lapse")["state"],
         "breaker_open",
         "premise"
     );
-    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    assert!(
+        served.load().force_open_breaker("lapse", Duration::ZERO),
+        "premise: the lane has a breaker slot"
+    );
 
     // Act
     let lapsed = get(&state, "/status/models").await;
@@ -934,4 +1608,53 @@ async fn a_lane_past_its_cooldown_without_a_success_does_not_read_ok() {
     assert_ne!(lane["state"], "ok", "no request has succeeded: {lane}");
     assert_eq!(lane["state"], "breaker_retrying", "{lane}");
     assert!(lane["since_ms"].is_i64(), "dated from the opening: {lane}");
+}
+
+/// An open or retrying breaker row is dated from the circuit's first
+/// opening, not from its latest re-opening or from the read. The fixture
+/// gate opened first five minutes before the read and last re-opened
+/// twenty seconds before it.
+#[test]
+fn a_breaker_row_is_dated_from_the_first_opening() {
+    // Arrange
+    let targets: Vec<RouteTargetStatus> = fixture_targets()
+        .into_iter()
+        .filter_map(|target| {
+            let gate = match target.state_key.as_str() {
+                "sonnet" => gate_of(None, CircuitPhase::HalfOpenReady, false),
+                "glm" => gate_of(
+                    Some(EligibilityReason::BreakerOpen),
+                    CircuitPhase::Open,
+                    false,
+                ),
+                _ => return None,
+            };
+            Some(RouteTargetStatus { gate, ..target })
+        })
+        .collect();
+    let first_opened_ms = FIXTURE_NOW_MS - 300_000;
+    let reopened_ms = FIXTURE_NOW_MS - 20_000;
+
+    // Act
+    let panel = models_panel(ModelInputs {
+        now_ms: FIXTURE_NOW_MS,
+        targets,
+        credentials: BTreeMap::new(),
+        lanes: Vec::new(),
+        transit: WireCheckState::default().transit_snapshot(),
+        learning_enabled: true,
+    });
+
+    // Assert
+    let json = serde_json::json!({ "data": panel });
+    for (lane, state) in [
+        ("compat#glm-5", "breaker_open"),
+        ("anthropic#claude-sonnet-4-5", "breaker_retrying"),
+    ] {
+        let row = row(&json, lane);
+        assert_eq!(row["state"], state, "{row}");
+        assert_eq!(row["since_ms"], first_opened_ms, "{row}");
+        assert_ne!(row["since_ms"], reopened_ms, "not the re-opening: {row}");
+        assert_ne!(row["since_ms"], FIXTURE_NOW_MS, "not the read: {row}");
+    }
 }

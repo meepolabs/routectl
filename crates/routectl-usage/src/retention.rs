@@ -69,7 +69,7 @@ pub fn prune_capability_events(
     Ok(PruneOutcome::Pruned { deleted })
 }
 
-/// Delete `ledger_gaps` rows recorded before the retention cutoff.
+/// Delete `ledger_gaps` rows whose `ts_ms` predates the retention cutoff.
 ///
 /// Uses the same window as [`prune`]: a gap row only qualifies the request
 /// rows of its window, so once those rows are gone the gap row has nothing

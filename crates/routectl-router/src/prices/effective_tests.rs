@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
+#[cfg(feature = "bedrock")]
+use super::prices_test_support::shipped_id;
 use super::prices_test_support::{bytes, table};
 use super::*;
 use crate::config::Config;
@@ -369,8 +371,8 @@ fn shipped_bedrock_input(upstream: &str) -> f64 {
 fn a_managed_surface_claude_target_derives_the_1h_write_from_the_bedrock_row() {
     let config: Config = toml::from_str(MANTLE_CONFIG).expect("config parses");
     let shipped = shipped_table().expect("shipped table parses");
-    let claude = "anthropic.claude-opus-5-5";
-    let gpt = "openai.gpt-5.6-sol";
+    let claude = shipped_id("amazon-bedrock", "anthropic.claude-");
+    let gpt = shipped_id("amazon-bedrock", "openai.gpt-");
     let rows = [
         (
             "mantle-messages",
@@ -420,9 +422,13 @@ fn a_removed_managed_surface_provider_prices_as_unknown() {
         (
             "mantle-messages",
             "anthropic-api",
-            "anthropic.claude-opus-5-5",
+            shipped_id("amazon-bedrock", "anthropic.claude-"),
         ),
-        ("mantle-responses", "openai-responses", "openai.gpt-5.6-sol"),
+        (
+            "mantle-responses",
+            "openai-responses",
+            shipped_id("amazon-bedrock", "openai.gpt-"),
+        ),
     ];
     for (provider, kind, upstream) in rows {
         let row = |provider| PriceSubject {
@@ -614,6 +620,85 @@ fn a_renamed_away_provider_prices_through_its_persisted_kind() {
         let got = effective_pricing(&config(), &subject, None, Some(&shipped))
             .and_then(|(pricing, _)| pricing.input_per_mtok);
         assert_eq!(got, expected, "{name}");
+    }
+}
+
+/// `UPSTREAM` at a distinct input price per table provider, so the figure
+/// names the provider that answered: `anthropic` 4, the gateway's host 20.
+fn table_naming_its_provider() -> PriceTable {
+    parse_and_validate(&bytes(&table(json!([
+        { "id": "anthropic", "models": [model_row(UPSTREAM, &input_only(4.0))] },
+        { "id": "gateway", "api_host": "https://gateway.example/v1",
+          "models": [model_row(UPSTREAM, &input_only(20.0))] },
+    ]))))
+    .expect("fixture table parses")
+}
+
+/// The input price of a usage row served by `provider` on `UPSTREAM`.
+fn row_input_price(config: &Config, provider: &str, persisted_kind: Option<&str>) -> Option<f64> {
+    let row = PriceSubject {
+        model: None,
+        provider,
+        upstream: UPSTREAM,
+        persisted_kind,
+    };
+    effective_pricing(config, &row, None, Some(&table_naming_its_provider()))
+        .and_then(|(pricing, _)| pricing.input_per_mtok)
+}
+
+/// A usage row whose provider name now belongs to an entry of another kind
+/// prices as if its own entry were gone: through the kind it recorded, or
+/// not at all when that kind has no vendor table of its own.
+#[test]
+fn a_provider_name_reused_by_another_kind_prices_through_the_persisted_kind() {
+    let config = config_with(
+        r#"
+[providers.unlisted]
+format = "openai-chat"
+base_url = "https://unlisted.example/v1"
+credential = "env://C"
+auth = "bearer"
+"#,
+    );
+    let rows = [
+        (
+            "anthropic row, name now a listed gateway",
+            "gateway",
+            "anthropic-api",
+            Some(4.0),
+        ),
+        (
+            "anthropic row, name now an unlisted gateway",
+            "unlisted",
+            "anthropic-api",
+            Some(4.0),
+        ),
+        (
+            "gateway row, name now an anthropic entry",
+            "claude",
+            "openai-compat",
+            None,
+        ),
+    ];
+    let got = rows
+        .map(|(name, provider, kind, _)| (name, row_input_price(&config, provider, Some(kind))));
+    assert_eq!(got, rows.map(|(name, _, _, expected)| (name, expected)));
+}
+
+/// The gateway's price is reachable only through its entry's base URL, so
+/// these rows price at all only when the entry is used.
+#[test]
+fn a_row_of_the_entrys_kind_or_of_no_recorded_kind_prices_through_the_entry() {
+    let rows = [
+        ("same kind", Some("openai-compat")),
+        ("no recorded kind", None),
+    ];
+    for (name, kind) in rows {
+        assert_eq!(
+            row_input_price(&config(), "gateway", kind),
+            Some(20.0),
+            "{name}"
+        );
     }
 }
 

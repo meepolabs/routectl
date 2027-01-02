@@ -81,7 +81,15 @@
 #                      would leave --out compared against a path the same
 #                      caller chose, which confines nothing.
 
-#   --work             parent for the run workspace. Default: mktemp.
+#   --work             parent for the run workspace, created if absent; the
+#                      run makes its own 0700 directory in it. Default: the
+#                      system temp dir. On a managed-login lane the
+#                      workspace holds the run's login file, with a live
+#                      access token. The run removes that file as it exits,
+#                      under --keep too, but a SIGKILL skips the removal: the
+#                      file then stays until someone deletes it, unless its
+#                      filesystem goes with the capture cell, as the cell's
+#                      own /tmp does and its /scratch does not.
 #   --timeout          seconds to wait for /health. Default 20.
 #   --keep             keep the run workspace (trace log included) for
 #                      debugging instead of removing it on exit.
@@ -203,6 +211,9 @@
 #      "This driver" is the scripts/drivers/<name>.sh the command after
 #      `--` runs (directly or behind `env NAME=VALUE ...`), and the run
 #      record must name the same driver; anything else is checked
+#   1  the run would have exited 0, but a file that holds a credential could
+#      not be removed from the run workspace; also a step of this script that
+#      failed and has no code of its own. stderr says which
 #   2  usage error (unknown flag, missing lane config, no driver command,
 #      a mode/config mismatch, an expected-ingress dialect outside the
 #      vocabulary, or a `--out` this script refuses to write to)
@@ -237,7 +248,9 @@
 # client_result.json naming the step codes, the exit code, and any artifact
 # that could not be produced (usage.json among them whenever the daemon had
 # to be killed or did not exit 0, since a request it dropped is in neither
-# count). A run that never became healthy leaves none.
+# count). A run that never became healthy leaves none. A run stopped by a
+# signal takes the same snapshots, after ending the client, and also leaves
+# `stopped_trace.log`, the end of the daemon's trace.
 # The exit codes above are unaffected by it. Layout: docs/DEVELOPMENT.md
 # "Per-cell evidence". Give each cell its own `--out`: a second run into the
 # same landing root replaces the first run's evidence.
@@ -584,11 +597,12 @@ esac
 # malformed one refuses the run by name. The file is written owner-only
 # (0600), never logged, never on argv, and removed by `cleanup` with the
 # workspace (even under --keep). That removal runs from the exit trap,
-# which SIGKILL skips. Inside the capture cell that costs nothing: the
-# workspace is on the cell's /tmp tmpfs, which is discarded with the cell
-# (the capture-cell wrapper's THE CELL LOGIN). A run of this script
-# directly on a host that is SIGKILLed leaves the 0600 file in its mktemp
-# workspace until someone deletes it.
+# which SIGKILL skips. Inside the capture cell that costs nothing in the
+# default workspace: it is on the cell's /tmp tmpfs, which is discarded with
+# the cell (the capture-cell wrapper's THE CELL LOGIN). With `--work` on the
+# cell's host mount (/scratch), and in any run of this script directly on a
+# host, a SIGKILLed run leaves the 0600 file in its workspace until someone
+# deletes it.
 CELL_LOGIN_TOKEN_VAR="ROUTECTL_DRIVER_ANTHROPIC_API_KEY"
 CELL_LOGIN_EXPIRY_VAR="ROUTECTL_DRIVER_ANTHROPIC_EXPIRES_AT"
 CELL_LOGIN_SEAT="anthropic"
@@ -677,6 +691,8 @@ confine_out_under "$EVIDENCE_DIR" "$OUT_ROOT"
   die "could not remove the previous evidence at $EVIDENCE_DIR" 2
 CELL_EVIDENCE="$ROOT/scripts/drivers/lib/cell_evidence.py"
 [ -r "$CELL_EVIDENCE" ] || die "cell evidence writer not found at $CELL_EVIDENCE" 2
+KEPT_TRACE="$ROOT/scripts/drivers/lib/kept_trace.py"
+[ -r "$KEPT_TRACE" ] || die "stopped-run trace writer not found at $KEPT_TRACE" 2
 CASE_TURNS="$(python3 "$VALIDATE_CASE" --turns "$CASE_FILE" | wc -l | tr -d ' ')"
 
 
@@ -730,6 +746,122 @@ RIG_RC=""
 RIG_SKIPPED=""
 HEALTH_SNAPSHOT="not fetched"
 USAGE_SNAPSHOT="not fetched"
+
+# The daemon's own view of the cell, read while it is still up and before
+# any exit -- a failed driver is exactly the cell whose health rows matter.
+# Each fetch is bounded in time and size and lands through a temp file, so a
+# hung or oversized endpoint costs at most the cap and never leaves a
+# partial snapshot. A failure is recorded (client_result.json names the
+# missing file) and never fatal. Serving /status/health is also what makes
+# the daemon emit the fidelity line the cleanup trap extracts.
+SNAPSHOT_MAX_BYTES=8388608
+SNAPSHOT_FETCH_SECONDS=10
+fetch_snapshot() {
+  local path="$1" dest="$EVIDENCE_DIR/$2" tmp code curl_rc=0
+  tmp="$EVIDENCE_DIR/.$2.tmp"
+  code="$(curl -sS -m "$SNAPSHOT_FETCH_SECONDS" --max-filesize "$SNAPSHOT_MAX_BYTES" -o "$tmp" \
+    -w '%{http_code}' "$BASE_URL$path" 2>/dev/null)" || curl_rc=$?
+  # A transfer curl aborted (time or size cap) can still report 200 and
+  # leave a partial body, so its own status gates before the HTTP code.
+  if [ "$curl_rc" != 0 ]; then
+    rm -f "$tmp"
+    printf 'curl exit %s\n' "$curl_rc"
+  elif [ "$code" != 200 ] || [ ! -s "$tmp" ]; then
+    rm -f "$tmp"
+    printf 'http %s\n' "$code"
+  elif mv "$tmp" "$dest"; then
+    printf 'ok\n'
+  else
+    rm -f "$tmp"
+    printf 'write failed\n'
+  fi
+}
+
+# The daemon writes a request's `request finished` trace line before it
+# queues the request's usage row, and its usage writer persists that row
+# later, so a snapshot taken at once can miss the cell's last requests.
+# Wait (bounded) until the usage total equals the trace's count. A miss is
+# only a warning here: finalize compares the complete trace with the
+# snapshot after the daemon stops and names usage.json missing if they
+# still differ.
+USAGE_SETTLE_CAP_SECONDS=10
+take_snapshots() {
+  HEALTH_SNAPSHOT="$(fetch_snapshot /status/health health.json)" ||
+    HEALTH_SNAPSHOT="fetch failed"
+  timeout --kill-after=5s "$((USAGE_SETTLE_CAP_SECONDS + 5))s" \
+    python3 "$CELL_EVIDENCE" settle --trace "$TRACE" --url "$BASE_URL" \
+    --cap-seconds "$USAGE_SETTLE_CAP_SECONDS" ||
+    echo "capture_driver: WARN the usage snapshot is taken unsettled" >&2
+  USAGE_SNAPSHOT="$(fetch_snapshot '/status/usage?window=all' usage.json)" ||
+    USAGE_SNAPSHOT="fetch failed"
+}
+
+# A run stopped by a signal. The driven client can ignore SIGTERM, so every
+# process group still descended from it gets SIGTERM, a short grace, then
+# SIGKILL (a driver can put its client in a session of its own). A process
+# that detached itself is not found; in a cell it ends with the cell. Only
+# then are the snapshots taken, because the daemon finishes the client's open
+# requests once their connections close. The caps are shorter than on the normal
+# path: with the daemon stop, the evidence write and the kept trace they
+# must all fit the grace the caller allows before SIGKILL
+# (test_run.py in scripts/wire_watch/tests adds them up).
+CLIENT_PID=""
+CLIENT_STOP_GRACE_POLLS=20
+STOP_SNAPSHOT_FETCH_SECONDS=5
+STOP_USAGE_SETTLE_CAP_SECONDS=5
+STOP_EVIDENCE_WRITE_SECONDS=45
+client_groups() {
+  ps -eo pid=,ppid=,pgid= | awk -v root="$CLIENT_PID" -v self="$$" '
+    { parent[$1] = $2; group[$1] = $3 }
+    END {
+      for (pid in parent) {
+        up = pid
+        for (n = 0; n < 64 && up != root && (up in parent); n++) up = parent[up]
+        if (up == root && group[pid] != group[self]) seen[group[pid]] = 1
+      }
+      for (g in seen) print g
+    }'
+}
+signal_client() {
+  local group
+  # The pid itself too: a client still short of its setsid leads no group.
+  kill "-$1" "$CLIENT_PID" 2>/dev/null || true
+  for group in $2; do
+    kill "-$1" -- "-$group" 2>/dev/null || true
+  done
+}
+stop_client() {
+  [ -n "$CLIENT_PID" ] || return 0
+  local i=0 groups
+  # Its own group is named outright, so a failed listing still ends that.
+  groups="$CLIENT_PID $(client_groups)" || groups="$CLIENT_PID"
+  signal_client TERM "$groups"
+  while [ "$i" -lt "$CLIENT_STOP_GRACE_POLLS" ] && kill -0 "$CLIENT_PID" 2>/dev/null; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  signal_client KILL "$groups"
+  CLIENT_PID=""
+}
+snapshot_stopped_run() {
+  [ "$EVIDENCE_ACTIVE" = 1 ] && [ "$USAGE_SNAPSHOT" = "not fetched" ] || return 0
+  [ -n "$DAEMON_PID" ] && kill -0 "$DAEMON_PID" 2>/dev/null || return 0
+  SNAPSHOT_FETCH_SECONDS="$STOP_SNAPSHOT_FETCH_SECONDS"
+  USAGE_SETTLE_CAP_SECONDS="$STOP_USAGE_SETTLE_CAP_SECONDS"
+  take_snapshots
+}
+
+# Keep a stopped run's trace beside its evidence: what the client was
+# waiting on is in the trace and nowhere else.
+TRACE_KEEP_SECONDS=10
+TRACE_KEEP_KILL_AFTER_SECONDS=2
+keep_stopped_trace() {
+  [ "$EVIDENCE_ACTIVE" = 1 ] || return 0
+  timeout --kill-after="${TRACE_KEEP_KILL_AFTER_SECONDS}s" "${TRACE_KEEP_SECONDS}s" \
+    python3 "$KEPT_TRACE" --dir "$EVIDENCE_DIR" --trace "$TRACE" \
+    --aws-config "$DAEMON_AWS_CONFIG" ||
+    echo "capture_driver: could not keep the stopped run's trace" >&2
+}
 
 # Write the trace-derived evidence and the client result. Runs from the
 # cleanup trap, after the daemon is stopped (so the trace is complete) and
@@ -827,22 +959,35 @@ stop_daemon() {
 # same as its first trap change on the EXIT path, and a re-entry that still
 # got through returns at once. Every step it runs is time-bounded, so ignoring
 # signals cannot wedge the runner.
+#
+# No failed step ends it early, a message that cannot be written to stderr
+# included: that is what `set +e` and the ignored PIPE are for. The exit code is
+# the run's own, with two exceptions: 9 for a daemon that is still alive, and 1
+# in place of 0 when a file that holds a credential could not be removed.
 CLEANUP_STARTED=0
 cleanup() {
   local rc=$?
-  trap '' INT TERM HUP
+  set +e
+  trap '' INT TERM HUP PIPE
   [ "$CLEANUP_STARTED" = 0 ] || return 0
   CLEANUP_STARTED=1
   [ $# -eq 0 ] || rc="$1"
   trap - EXIT
+  if [ $# -gt 0 ]; then
+    EVIDENCE_WRITE_SECONDS="$STOP_EVIDENCE_WRITE_SECONDS"
+    stop_client
+    snapshot_stopped_run
+  fi
   # Survival overrides whatever status brought the run here: a daemon still
   # holding its port and writing its trace is the fault the caller must see.
   stop_daemon || rc=9
   finalize_evidence "$rc"
+  [ $# -eq 0 ] || keep_stopped_trace
   # The login file holds a live access token, so it never outlives the run,
   # not even in a workspace kept for debugging. SIGKILL skips this trap;
-  # see THE CELL LOGIN for what that leaves on a host run.
-  rm -f "$CELL_LOGIN"
+  # see THE CELL LOGIN for where that leaves the file. The same goes for
+  # the environment listings of a run stopped while it made them.
+  rm -f "$CELL_LOGIN" "$RUN"/env-dump.* "$RUN"/env-names.* || [ "$rc" != 0 ] || rc=1
   if [ "$KEEP" = 1 ]; then
     echo "capture_driver: run workspace kept at $RUN" >&2
   else
@@ -1169,10 +1314,12 @@ is_upstream_credential_name() {
 # it cannot represent as a variable (one carrying `-` or `.`) yet still
 # passes it to every child, so a shell-side `unset` cannot reach it. The
 # removal is therefore `env -u` at exec time, which works on any name. A
-# failed enumeration stops the driver rather than running it unstripped.
+# failed enumeration stops the driver rather than running it unstripped. The
+# dump holds the credentials, so it is made in the workspace, where cleanup
+# removes it even under --keep, and is gone before the client starts.
 upstream_credential_unset_args() {
   local entry name dump
-  dump="$(mktemp)" || return 1
+  dump="$(mktemp "$RUN/env-dump.XXXXXX")" || return 1
   if ! env -0 >"$dump"; then
     rm -f "$dump"
     return 1
@@ -1186,17 +1333,24 @@ upstream_credential_unset_args() {
   rm -f "$dump"
 }
 
+# The client runs in the background, in a session of its own, and the runner
+# waits for it: bash holds a trap back until a FOREGROUND command ends, so a
+# client that hangs would hold back the cleanup until the runner is killed.
+# Its own process group is what lets stop_client end the client's children
+# and leave the daemon up for the snapshots. A background subshell ignores
+# INT and QUIT, so both are set back first.
 driver_rc=0
 (
-  cd "$RUN_WORK"
+  trap - INT QUIT
   credential_unsets=()
-  unset_list="$(mktemp)" || die "could not enumerate the driver environment; refusing to drive with upstream credentials in reach" 4
+  unset_list="$(mktemp "$RUN/env-names.XXXXXX")" || die "could not enumerate the driver environment; refusing to drive with upstream credentials in reach" 4
   upstream_credential_unset_args >"$unset_list" ||
     { rm -f "$unset_list"; die "could not enumerate the driver environment; refusing to drive with upstream credentials in reach" 4; }
   while IFS= read -r -d '' name; do
     credential_unsets+=(-u "$name")
   done <"$unset_list"
   rm -f "$unset_list"
+  cd "$RUN_WORK"
   # The proxy carriers exist only in front-proxy mode: a base-url driver
   # that saw them could route through a listener this run never started,
   # and the drivers' own mode check treats their presence as intent. The
@@ -1220,58 +1374,18 @@ driver_rc=0
   ROUTECTL_FIXTURE_CONNECTION_MODE="$CONNECTION_MODE" \
   ROUTECTL_FIXTURE_WIRE_PATTERN="$WIRE_PATTERN" \
   ROUTECTL_FIXTURE_EXPECTED_INGRESS="$EXPECTED_INGRESS" \
-    exec env ${credential_unsets[@]+"${credential_unsets[@]}"} -- "$@"
-) >"$RUN/driver.log" 2>&1 || driver_rc=$?
+    exec setsid env ${credential_unsets[@]+"${credential_unsets[@]}"} -- "$@"
+) >"$RUN/driver.log" 2>&1 </dev/null &
+CLIENT_PID=$!
+wait "$CLIENT_PID" || driver_rc=$?
+CLIENT_PID=""
 DRIVER_RC="$driver_rc"
 
 # ---------------------------------------------------------------------
 # Snapshots
 # ---------------------------------------------------------------------
 
-# The daemon's own view of the cell, read while it is still up and before
-# any exit -- a failed driver is exactly the cell whose health rows matter.
-# Each fetch is bounded in time and size and lands through a temp file, so a
-# hung or oversized endpoint costs at most the cap and never leaves a
-# partial snapshot. A failure is recorded (client_result.json names the
-# missing file) and never fatal. Serving /status/health is also what makes
-# the daemon emit the fidelity line the cleanup trap extracts.
-SNAPSHOT_MAX_BYTES=8388608
-fetch_snapshot() {
-  local path="$1" dest="$EVIDENCE_DIR/$2" tmp code curl_rc=0
-  tmp="$EVIDENCE_DIR/.$2.tmp"
-  code="$(curl -sS -m 10 --max-filesize "$SNAPSHOT_MAX_BYTES" -o "$tmp" \
-    -w '%{http_code}' "$BASE_URL$path" 2>/dev/null)" || curl_rc=$?
-  # A transfer curl aborted (time or size cap) can still report 200 and
-  # leave a partial body, so its own status gates before the HTTP code.
-  if [ "$curl_rc" != 0 ]; then
-    rm -f "$tmp"
-    printf 'curl exit %s\n' "$curl_rc"
-  elif [ "$code" != 200 ] || [ ! -s "$tmp" ]; then
-    rm -f "$tmp"
-    printf 'http %s\n' "$code"
-  elif mv "$tmp" "$dest"; then
-    printf 'ok\n'
-  else
-    rm -f "$tmp"
-    printf 'write failed\n'
-  fi
-}
-HEALTH_SNAPSHOT="$(fetch_snapshot /status/health health.json)" ||
-  HEALTH_SNAPSHOT="fetch failed"
-# The daemon writes a request's `request finished` trace line before it
-# queues the request's usage row, and its usage writer persists that row
-# later, so a snapshot taken at once can miss the cell's last requests.
-# Wait (bounded) until the usage total equals the trace's count. A miss is
-# only a warning here: finalize compares the complete trace with the
-# snapshot after the daemon stops and names usage.json missing if they
-# still differ.
-USAGE_SETTLE_CAP_SECONDS=10
-timeout --kill-after=5s "$((USAGE_SETTLE_CAP_SECONDS + 5))s" \
-  python3 "$CELL_EVIDENCE" settle --trace "$TRACE" --url "$BASE_URL" \
-  --cap-seconds "$USAGE_SETTLE_CAP_SECONDS" ||
-  echo "capture_driver: WARN the usage snapshot is taken unsettled" >&2
-USAGE_SNAPSHOT="$(fetch_snapshot '/status/usage?window=all' usage.json)" ||
-  USAGE_SNAPSHOT="fetch failed"
+take_snapshots
 
 if [ "$driver_rc" != 0 ]; then
   echo "capture_driver: driver command exited $driver_rc" >&2
@@ -1362,8 +1476,9 @@ fi
 # Bounded: an unread trace leaves the list empty, which never matches, so
 # the rig runs.
 traced_dialects=""
+TRACED_DIALECTS_SECONDS=20
 if [ "$applies_rc" = 4 ]; then
-  traced_dialects="$(timeout --kill-after=5s "${EVIDENCE_WRITE_SECONDS}s" \
+  traced_dialects="$(timeout --kill-after=5s "${TRACED_DIALECTS_SECONDS}s" \
     python3 "$CELL_EVIDENCE" extract-lines ingress "$TRACE" | sort -u)" || traced_dialects=""
 fi
 if [ "$applies_rc" = 4 ] && [ "$traced_dialects" = "$EXPECTED_INGRESS" ]; then
@@ -1372,6 +1487,8 @@ if [ "$applies_rc" = 4 ] && [ "$traced_dialects" = "$EXPECTED_INGRESS" ]; then
   exit 0
 fi
 
+# In the background and waited for, like the client: a signal ends it at
+# once instead of waiting for it.
 rig_rc=0
 ROUTECTL_FIXTURE_CASE_ID="$CASE_ID" \
 ROUTECTL_FIXTURE_CONFIG_SHA="$CONFIG_SHA" \
@@ -1382,10 +1499,13 @@ ROUTECTL_FIXTURE_CLIENT_BINARY_VERSION="$CLIENT_BINARY_VERSION" \
 ROUTECTL_FIXTURE_DRIVER="$DRIVER_NAME" \
 ROUTECTL_FIXTURE_CONFIG_VARIANT="$LANE" \
 ROUTECTL_FIXTURE_CLIENT_CONFIG_SHA="$CLIENT_CONFIG_SHA" \
-  bash "$RIG" --driver-mode --force \
+  setsid bash "$RIG" --driver-mode --force \
     --log "$TRACE" \
     --out "$DRIVER_OUT" \
-    --allow-unsafe-out || rig_rc=$?
+    --allow-unsafe-out </dev/null &
+CLIENT_PID=$!
+wait "$CLIENT_PID" || rig_rc=$?
+CLIENT_PID=""
 RIG_RC="$rig_rc"
 
 # The mapping is explicit rather than a blanket non-zero -> 5, because the

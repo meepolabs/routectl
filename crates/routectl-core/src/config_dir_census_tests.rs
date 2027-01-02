@@ -1,15 +1,20 @@
 //! No production source outside the two owners builds a config folder on its
 //! own: the literals `"XDG_CONFIG_HOME"`, `"APPDATA"` and `"USERPROFILE"`, a
 //! `".config` literal followed by `"`, `/` or an escaped backslash, and the
-//! `dirs::` crate path appear nowhere else under `crates/*/src`. `*_tests.rs`
-//! files are skipped, and so is every inline test module: a `#[cfg(test)]`
-//! line immediately followed by `mod <ident> {` (optionally `pub` or
-//! `pub(...)`), through the line whose `}` balances that brace. Scanning
-//! resumes after it, and a module that never closes panics. A
-//! `#[cfg(test)] use` line skips nothing. The balance ignores braces inside
-//! `//` comments, `/* */` comments (nested too), string literals (an escaped
-//! quote does not end one), `r#"` and `br#"` raw strings, and char literals,
-//! escaped or multi-byte.
+//! `dirs::` crate path appear nowhere under `crates/*/src` except in the two
+//! owners and the one test fixture named below. `*_tests.rs` files are
+//! skipped, and so is every inline test module: a `#[cfg(test)]` line
+//! immediately followed by `mod <ident> {` (optionally `pub` or `pub(...)`),
+//! through the line whose `}` balances that brace. Scanning resumes after it,
+//! and a module that never closes panics. A `#[cfg(test)] use` line skips
+//! nothing. The balance ignores braces inside `//` comments, `/* */` comments
+//! (nested too), string literals (an escaped quote does not end one), `r#"`
+//! and `br#"` raw strings, and char literals, escaped or multi-byte.
+//!
+//! One test fixture is allowed beside the owners: the shared test runner in
+//! `routectl-testkit` sets a scratch config home for the child processes it
+//! spawns and checks that a child sees it. It resolves no folder for
+//! production use, and the allowance names that one file, nothing else.
 
 use std::path::{Path, PathBuf};
 
@@ -21,10 +26,16 @@ const NEEDLES: &[&str] = &[
 ];
 const DOT_CONFIG: &str = "\".config";
 const DOT_CONFIG_FOLLOWERS: &[&[u8]] = &[b"\"", b"/", b"\\\\"];
+/// The production resolvers. Each entry is a path relative to the walked
+/// `crates` directory, matched whole.
 const OWNERS: &[&str] = &[
     "routectl-core/src/config_dir.rs",
     "routectl-cli/src/config_folder.rs",
 ];
+/// A test fixture, not a third production resolver: it sets scratch config
+/// homes for test child processes and verifies a child sees them. Each entry
+/// is a path relative to the walked `crates` directory, matched whole.
+const TEST_FIXTURES: &[&str] = &["routectl-testkit/src/child_process.rs"];
 /// The walk reached 544 files on 2026-10-24
 /// (`rg --files crates/*/src -g '*.rs' -g '!*_tests.rs' | wc -l`); the floor
 /// only catches a walk that silently stopped early.
@@ -169,6 +180,27 @@ fn offending(rel: &str, text: &str) -> Vec<usize> {
     hits
 }
 
+/// Whether `path`, relative to `crates`, is exactly one of `entries`.
+fn is_listed(entries: &[&str], crates: &Path, path: &Path) -> bool {
+    path.strip_prefix(crates)
+        .is_ok_and(|rel| entries.iter().any(|entry| rel == Path::new(entry)))
+}
+
+/// Whether `path`, relative to `crates`, is exactly an `OWNERS` entry.
+fn is_owner(crates: &Path, path: &Path) -> bool {
+    is_listed(OWNERS, crates, path)
+}
+
+/// Whether `path`, relative to `crates`, is exactly a `TEST_FIXTURES` entry.
+fn is_test_fixture(crates: &Path, path: &Path) -> bool {
+    is_listed(TEST_FIXTURES, crates, path)
+}
+
+/// Whether the walk skips `path`: an owner or a test fixture, matched whole.
+fn is_exempt(crates: &Path, path: &Path) -> bool {
+    is_owner(crates, path) || is_test_fixture(crates, path)
+}
+
 fn production_sources(dir: &Path, out: &mut Vec<PathBuf>) {
     for path in std::fs::read_dir(dir)
         .unwrap()
@@ -195,10 +227,7 @@ fn only_the_owners_build_a_config_folder() {
         }
     }
     let mut hits = Vec::new();
-    for path in files
-        .iter()
-        .filter(|path| !OWNERS.iter().any(|owner| path.ends_with(owner)))
-    {
+    for path in files.iter().filter(|path| !is_exempt(crates, path)) {
         let rel = path.display().to_string();
         let text = std::fs::read_to_string(path).unwrap();
         let lines: Vec<&str> = text.lines().collect();
@@ -218,6 +247,110 @@ fn only_the_owners_build_a_config_folder() {
         "config folder built outside {OWNERS:?}:\n{}",
         hits.join("\n")
     );
+}
+
+#[test]
+fn only_the_exact_fixture_path_is_allowed() {
+    let crates = Path::new("/repo/crates");
+    let rows = [
+        (
+            "the fixture itself",
+            "/repo/crates/routectl-testkit/src/child_process.rs",
+            true,
+        ),
+        (
+            "a nested lookalike",
+            "/repo/crates/other/src/routectl-testkit/src/child_process.rs",
+            false,
+        ),
+        (
+            "another testkit file",
+            "/repo/crates/routectl-testkit/src/lib.rs",
+            false,
+        ),
+        (
+            "outside the crates directory",
+            "/elsewhere/routectl-testkit/src/child_process.rs",
+            false,
+        ),
+    ];
+    for (name, path, expected) in rows {
+        assert_eq!(
+            is_test_fixture(crates, Path::new(path)),
+            expected,
+            "row {name}"
+        );
+    }
+}
+
+#[test]
+fn only_exact_owner_and_fixture_paths_are_exempt() {
+    let crates = Path::new("/repo/crates");
+    // (row, path, is an owner, is a test fixture)
+    let rows = [
+        (
+            "the core owner",
+            "/repo/crates/routectl-core/src/config_dir.rs",
+            true,
+            false,
+        ),
+        (
+            "the cli owner",
+            "/repo/crates/routectl-cli/src/config_folder.rs",
+            true,
+            false,
+        ),
+        (
+            "the test fixture",
+            "/repo/crates/routectl-testkit/src/child_process.rs",
+            false,
+            true,
+        ),
+        (
+            "a nested core owner lookalike",
+            "/repo/crates/other/src/routectl-core/src/config_dir.rs",
+            false,
+            false,
+        ),
+        (
+            "a nested cli owner lookalike",
+            "/repo/crates/other/src/routectl-cli/src/config_folder.rs",
+            false,
+            false,
+        ),
+        (
+            "a nested fixture lookalike",
+            "/repo/crates/other/src/routectl-testkit/src/child_process.rs",
+            false,
+            false,
+        ),
+        (
+            "an owner outside the crates directory",
+            "/elsewhere/routectl-core/src/config_dir.rs",
+            false,
+            false,
+        ),
+        (
+            "an unrelated file",
+            "/repo/crates/routectl-core/src/lib.rs",
+            false,
+            false,
+        ),
+    ];
+    for (name, path, owner, fixture) in rows {
+        let path = Path::new(path);
+        assert_eq!(is_owner(crates, path), owner, "row {name}: owner");
+        assert_eq!(
+            is_test_fixture(crates, path),
+            fixture,
+            "row {name}: fixture"
+        );
+        assert_eq!(
+            is_exempt(crates, path),
+            owner || fixture,
+            "row {name}: exempt"
+        );
+    }
 }
 
 /// A test module whose first line hides a `}` inside `hidden`, then holds a

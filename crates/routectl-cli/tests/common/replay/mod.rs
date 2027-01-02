@@ -6,7 +6,26 @@
 //! per-contributor, gitignored, populated by
 //! `scripts/capture_fixtures.sh`, and REPORT-ONLY; and
 //! driver-generated fixtures, the only ones eligible for gating. The
-//! repo ships the harness, never the live-box data.
+//! repo ships the harness, never the live-box data. Live-box captures
+//! are read only by ignored diagnostics run by exact name.
+//!
+//! Everything those diagnostics print is bounded, because a test log is
+//! not a confidential sink. A captured key, header name or provider /
+//! ingress kind prints only when a closed vocabulary lists it (protocol
+//! keys in [`vocabulary`], kinds in [`lane`], a short list of standard
+//! header names). A complete value prints only when it is a listed
+//! protocol enum at a recognized location (a message role at
+//! `messages[i].role`, not the same word inside metadata); the `stream`
+//! flag is a boolean and prints as one at the body root. Anything else
+//! prints as a placeholder with its length. Errors print as their class,
+//! never their text. A fixture directory in the private root prints by
+//! position and length only, as `<fixture #k len=N>` (k its position in
+//! the sorted walk), whatever its name; a committed driver fixture prints
+//! its `<case_id>__<driver>__<config_variant>` key ([`loader::NameForm`],
+//! [`loader::fixture_label`]). The private root prints as
+//! `tests/fixtures/captured`, never as an absolute path
+//! ([`harness::private_root_label`]). Display never feeds comparison:
+//! paths, keys and kinds are compared and counted by their raw values.
 //!
 //! For the per-fixture directory layout and the `meta.json` schema,
 //! see [`docs/REPLAY-FIXTURES.md`](../../../../../../docs/REPLAY-FIXTURES.md).
@@ -27,9 +46,13 @@
 //!   table (which ingress-vs-outgoing divergences are explained
 //!   routectl transforms).
 //! - [`sse_diff`] -- SSE event-sequence parser + comparator.
+//! - [`vocabulary`] -- the closed protocol vocabulary that decides which
+//!   key names and values the bounded divergence reporter may print.
 //! - [`gated_lanes`] -- the plain-text gated-lane list + its
 //!   fail-closed reader.
 //! - [`harness`] -- shared scaffolding (the two fixture-root locators,
+//!   the private-corpus loader and the UNAVAILABLE / UNUSABLE /
+//!   DIFFERENCE / pass outcome every private-corpus diagnostic ends in,
 //!   header-vec to `HeaderMap` bridge, per-fixture outcome enum,
 //!   `meta.ingress_kind` adapter lookup, residual enrichment skip)
 //!   used by the `replay_egress.rs` / `replay_ingress.rs` test drivers.
@@ -45,6 +68,7 @@ pub mod lane;
 pub mod loader;
 pub mod plant;
 pub mod sse_diff;
+pub mod vocabulary;
 
 pub use conservation::{
     BaselineEntry, BaselineError, ConservationRun, CorpusSlice, ExceptionHits, GatedLanes,
@@ -62,13 +86,15 @@ pub use gated_lanes::{
     read_gated_lanes, read_gated_lanes_at,
 };
 pub use harness::{
-    ENRICHMENT_DEPENDENT_MODELS, FixtureOutcome, ReplayTally, bounded_body_diff, divergence_count,
-    diverges_only_in_messages, driver_root, enrichment_skip_reason, headers_from_pairs,
-    ingress_for_kind, load_local_corpus, local_root, parse_fixture_canonical,
-    system_turn_lift_skip_reason, unpinned_ingress_skip_reason,
+    CorpusCounts, CorpusUnavailable, DiagnosticOutcome, ENRICHMENT_DEPENDENT_MODELS,
+    FixtureOutcome, MalformedHeader, ReplayTally, bounded_body_diff, divergence_count,
+    diverges_only_in_messages, driver_root, enrichment_skip_reason, error_class,
+    headers_from_pairs, ingress_for_kind, json_error_class, load_private_corpus, local_root,
+    malformed_header_note, parse_fixture_canonical, system_turn_lift_skip_reason,
+    unpinned_ingress_skip_reason,
 };
 pub use json_diff::{
-    DEFAULT_HEADER_ALLOW_SKIP, Divergence, DivergenceKind, assert_headers_equal,
+    DEFAULT_HEADER_ALLOW_SKIP, Divergence, DivergenceKind, Segment, assert_headers_equal,
     assert_json_equal_structural_verbose, diff_all,
 };
 pub use lane::{
@@ -76,18 +102,19 @@ pub use lane::{
     ExceptionKind, INGRESS_IDS, LaneClass, LaneError, LaneKey, MCP_TOOL_RENAME_ID, SymbolError,
     ToolIdentityError, Transform, all_exceptions, class_for_dialects,
     egress_lane_from_fixture_kind, egress_lane_from_token, exceptions_for_lane,
-    in_band_system_turns, ingress_dialect, lane_class, mcp_tool_rename_explained,
-    normalize_ingress_for_lane, normalize_ingress_for_pair, resolve_egress, resolve_site_symbol,
-    system_turns_were_lifted, tool_identity_preserved, unexplained, unexplained_for_fixture,
-    workspace_root,
+    in_band_system_turns, ingress_dialect, ingress_kind_label, lane_class,
+    mcp_tool_rename_explained, normalize_ingress_for_lane, normalize_ingress_for_pair,
+    provider_kind_label, resolve_egress, resolve_site_symbol, system_turns_were_lifted,
+    tool_identity_preserved, unexplained, unexplained_for_fixture, workspace_root,
 };
 pub use loader::{
     FIXTURE_SCHEMA_VERSION, Fixture, FixtureClient, FixtureMeta, LoadedCorpus, ReplayError,
-    discover_driver_fixtures, discover_fixtures, load_fixture,
+    discover_driver_fixtures, discover_fixtures, fixture_label, load_fixture,
 };
 pub use plant::{
     current_meta, make_conserved, plant_driver_case, plant_driver_case_with_ingress, plant_fixture,
-    plant_unloadable_driver_case, write_required_files,
+    plant_fixture_with_bodies, plant_unloadable_driver_case, write_required_files,
+    write_response_bodies,
 };
 pub use sse_diff::{ParseError, SseEventCmp, assert_sse_equal, parse_sse_events};
 

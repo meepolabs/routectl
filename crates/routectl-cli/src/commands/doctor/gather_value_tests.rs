@@ -82,3 +82,46 @@ fn a_replayed_ceiling_row_reaches_the_matrix_carrying_its_ceiling() {
     );
     assert_eq!(entry(&entries, "web_search").value, None);
 }
+
+/// The doctor reads every row at its real age, whatever the machine's uptime.
+#[cfg(target_os = "linux")]
+#[test]
+fn rows_older_than_the_machines_start_reach_the_matrix_at_their_age() {
+    use crate::server::held_clock::{HeldClock, with_held_clock};
+    use std::time::Duration;
+    with_held_clock(
+        module_path!(),
+        "rows_older_than_the_machines_start_reach_the_matrix_at_their_age",
+        &[],
+        || {
+            let _clock = HeldClock::hold_with_uptime(Duration::from_hours(1));
+            let ages = [("web_search", 10), ("computer_use", 100)];
+            let events = ages.map(|(capability, hours)| CapabilityEvent {
+                ts: now_ms() - hours * 3_600_000,
+                upstream_token: None,
+                ..broken(capability, "")
+            });
+            let (_dir, path) = seeded_ledger(&events);
+
+            let CapabilityMatrixSource::Available { entries, now, .. } = gather_capability_matrix(
+                &config(&path),
+                false,
+                routectl_router::BetaSeedScope::EMPTY,
+            ) else {
+                panic!("the replay left entries resident");
+            };
+
+            let read = ages.map(|(capability, _)| {
+                let entry = entry(&entries, capability);
+                (now.duration_since(entry.last_seen), now >= entry.expires_at)
+            });
+            assert_eq!(
+                read,
+                [
+                    (Duration::from_hours(10), false),
+                    (Duration::from_hours(100), true),
+                ]
+            );
+        },
+    );
+}

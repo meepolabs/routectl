@@ -406,18 +406,19 @@ fn both_client_facing_state_writes_are_gated_on_the_same_predicate() {
     // exists: a write added later without the gate is invisible to a behavioral
     // test that happens not to drive its shape. Both the complete() and stream()
     // cache paths must consult the predicate, and the quota mutation must consult
-    // it in the client boundary.
+    // it in the client boundary. The two paths also gate the count of reply
+    // blocks a client is not sent.
     //
-    // Counted rather than merely `contains`-checked: this file's two cache paths
-    // need TWO gates, and a single one would satisfy a containment check while
+    // Counted rather than merely `contains`-checked: this file's two paths
+    // need TWO gates each, and a single one would satisfy a containment check while
     // leaving the other path writing on probe traffic.
     const MOD_SRC: &str = include_str!("mod.rs");
     const CLIENT_SRC: &str = include_str!("client.rs");
 
     let cache_gates = MOD_SRC.matches("is_client_traffic(&req)").count();
     assert_eq!(
-        cache_gates, 2,
-        "the complete() and stream() cache paths each need their own gate; found \
+        cache_gates, 4,
+        "the complete() and stream() cache and loss paths each need their own gate; found \
          {cache_gates}",
     );
     assert!(

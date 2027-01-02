@@ -6,17 +6,16 @@ use std::path::{Path, PathBuf};
 use routectl_auth::LocalProbe;
 use routectl_auth::oauth::credentials_default_path;
 use routectl_auth::oauth::types::{TokenRecord, seat_key, unix_now};
-use routectl_auth::{CredentialRef, SecretRef, SecretScheme, default_secret_dir};
+use routectl_auth::{CredentialRef, SecretRef, SecretScheme, UnreadableLogins, default_secret_dir};
 use routectl_auth::{OAuthError, OAuthStore};
 use routectl_core::ProbeOutcome;
 use routectl_router::{
     BetaSeedScope, CapabilityEventRow, CapabilityRebuildSummary, Config, EffectiveView,
     FROZEN_CATALOG_VERSION, FROZEN_OVERLAY_REVISION, FillSource, LearnedCapabilityRegistry,
-    LearnedFills, LearnedLaneProjection, MatrixReplaySummary, ModelCell, ProviderEntry,
-    ReplayTombstone, StateKey, derive_effective_view, rebuild_capabilities_with_values,
+    LearnedFills, LearnedLaneProjection, LearnedRefusalAnswers, MatrixReplaySummary, ModelCell,
+    ProviderEntry, StateKey, derive_effective_view, rebuild_capabilities_with_values,
 };
 
-use crate::commands::doctor_panels::compute_would_trim_panel;
 use crate::commands::parse_error_redaction::redact_config_load_error;
 use crate::commands::pricing::{
     CacheWriteSpellingConflict, PriceSnapshot, cache_write_spelling_conflicts, default_price_book,
@@ -25,14 +24,12 @@ use crate::commands::pricing::{
 use crate::commands::probe::{PROBE_DEADLINE, oauth_entry_outcome, own_seat_probe, probe_all};
 use crate::commands::rerun::chosen_config_path;
 use crate::config_folder::LegacyConfigDir;
-use crate::local_time::LocalZone;
 use crate::server::CompositeStore;
 use crate::server::ledger_reader::{
     BoundaryOutcome, LedgerCapabilityReader, SliceReader, classify_boundary,
 };
 
-use super::cache_section::{gather_cache_ignore, read_budget};
-use super::served::{GatherSources, GatheredLayers, served_layers};
+use super::served::{GatherSources, GatheredLayers, served_layers, setting_of};
 use super::{
     CapabilityInputs, CapabilityMatrixSource, DoctorContext, KnobRow, LEFTOVER_CATALOG_FILES,
     LEGACY_FOLDER_NAME_CAP, LegacyFolder, MatrixOrigin, PricingRow,
@@ -46,10 +43,9 @@ use super::{
 pub(super) async fn gather_context(
     config_path: &Path,
     legacy_dirs: &[LegacyConfigDir],
-    zone: &LocalZone,
 ) -> DoctorContext {
     let credentials = credentials_default_path().ok();
-    gather_context_at(config_path, legacy_dirs, zone, credentials.as_deref()).await
+    gather_context_at(config_path, legacy_dirs, credentials.as_deref()).await
 }
 
 /// [`gather_context`] with the oauth credential store read from
@@ -58,17 +54,11 @@ pub(super) async fn gather_context(
 pub(super) async fn gather_context_at(
     config_path: &Path,
     legacy_dirs: &[LegacyConfigDir],
-    zone: &LocalZone,
     credentials: Option<&Path>,
 ) -> DoctorContext {
-    let ctx = gather_context_no_network_at(
-        config_path,
-        GatherSources::Disk,
-        legacy_dirs,
-        zone,
-        credentials,
-    )
-    .await;
+    let ctx =
+        gather_context_no_network_at(config_path, GatherSources::Disk, legacy_dirs, credentials)
+            .await;
     let probe_results = gather_probe_results(&ctx.config, ctx.seat_snapshot(), ctx.now_unix).await;
     DoctorContext {
         probe_results,
@@ -80,8 +70,8 @@ pub(super) async fn gather_context_at(
 /// any upstream dial: `probe_results` is left empty and
 /// [`gather_probe_results`] (the only caller of `CompositeStore`/`probe_all`)
 /// is never reached. Everything else -- the config layer, auth via
-/// `probe_local` (no network, no refresh), secret presence checks, the orphan
-/// scan, the would-trim panel and the cache-ignore report -- is retained.
+/// `probe_local` (no network, no refresh), secret presence checks and the
+/// orphan scan -- is retained.
 ///
 /// `sources` decides where the config and learned layer come from:
 /// [`GatherSources::Disk`] loads them through [`disk_layers`];
@@ -94,24 +84,13 @@ pub(super) async fn gather_context_at(
 /// `legacy_dirs` are the old config folders to list, usually
 /// [`crate::config_folder::legacy_config_dirs_from_env`]; the gather itself
 /// reads no environment variable for them.
-///
-/// `zone` is the caller's one zone load for this command or request; the
-/// would-trim panel resolves its local window in it.
 pub async fn gather_context_no_network(
     config_path: &Path,
     sources: GatherSources,
     legacy_dirs: &[LegacyConfigDir],
-    zone: &LocalZone,
 ) -> DoctorContext {
     let credentials = credentials_default_path().ok();
-    gather_context_no_network_at(
-        config_path,
-        sources,
-        legacy_dirs,
-        zone,
-        credentials.as_deref(),
-    )
-    .await
+    gather_context_no_network_at(config_path, sources, legacy_dirs, credentials.as_deref()).await
 }
 
 /// [`gather_context_no_network`] with the oauth credential store read from
@@ -121,11 +100,9 @@ async fn gather_context_no_network_at(
     config_path: &Path,
     sources: GatherSources,
     legacy_dirs: &[LegacyConfigDir],
-    zone: &LocalZone,
     credentials: Option<&Path>,
 ) -> DoctorContext {
     let raw_config = std::fs::read_to_string(config_path).ok();
-    let ledger_read_budget = read_budget(&sources);
     let layers = match sources {
         GatherSources::Disk => disk_layers(config_path),
         GatherSources::Served(inputs) => served_layers(inputs),
@@ -141,7 +118,6 @@ async fn gather_context_no_network_at(
         parked_seats,
         unusable_seats,
         prices,
-        usage_db_path,
     } = layers;
 
     let view = derive_effective_view(&config, prices.refreshed(), prices.shipped());
@@ -158,14 +134,6 @@ async fn gather_context_no_network_at(
     let secret_checks = gather_secret_checks(&config, seat_snapshot, now_unix);
     let orphan_secrets = gather_orphan_secrets(&config);
     let orphan_seats = gather_orphan_seats(&config, &seats);
-    let now = time::OffsetDateTime::now_utc();
-    let would_trim = compute_would_trim_panel(&config, zone, now, ledger_read_budget);
-    let cache_ignore = gather_cache_ignore(
-        &usage_db_path,
-        &config,
-        ledger_read_budget,
-        crate::local_time::unix_ms(now),
-    );
     let legacy_folders = legacy_dirs
         .iter()
         .map(|legacy| gather_legacy_folder(legacy, config_path))
@@ -187,8 +155,6 @@ async fn gather_context_no_network_at(
         orphan_secrets,
         orphan_seats,
         probe_results: Vec::new(),
-        would_trim,
-        cache_ignore,
         now_unix,
         login_config: chosen_config_path(config_path).map(Path::to_path_buf),
         binary_version: env!("CARGO_PKG_VERSION"),
@@ -298,7 +264,6 @@ pub(super) fn disk_layers(config_path: &Path) -> GatheredLayers {
         routectl_router::shipped_beta_seed_scope(),
     );
 
-    let usage_db_path = config.usage.db_path.clone();
     GatheredLayers {
         config,
         config_parse_error,
@@ -310,7 +275,6 @@ pub(super) fn disk_layers(config_path: &Path) -> GatheredLayers {
         parked_seats: Vec::new(),
         unusable_seats: Vec::new(),
         prices: PriceSnapshot::pin(&default_price_book()),
-        usage_db_path,
     }
 }
 
@@ -364,9 +328,8 @@ fn learned_fills(config: &Config, learned: &CapabilityMatrixSource) -> LearnedFi
 /// `effective_pricing` against the tables the usage report reads.
 ///
 /// A managed-OAuth provider is classified as a subscription BEFORE any price
-/// decides anything, matching the order the usage report classifies a row in:
-/// a subscription is billed by seat, so its resolved prices are only the
-/// basis of its API-equivalent value, never its bill.
+/// decides anything: a subscription is billed by seat, so its resolved prices
+/// are only the basis of its API-equivalent value, never its bill.
 pub(super) fn derive_pricing_rows(config: &Config, view: &EffectiveView) -> Vec<PricingRow> {
     view.models
         .iter()
@@ -421,9 +384,13 @@ pub(super) fn gather_capability_matrix(
         FROZEN_OVERLAY_REVISION,
     ) {
         BoundaryOutcome::Replay(tombstone) => {
-            let reader = LedgerCapabilityReader::new(config.usage.db_path.clone(), tombstone);
+            let reader = LedgerCapabilityReader::new(
+                config.usage.db_path.clone(),
+                tombstone,
+                &config.providers,
+            );
             match reader.try_read_events() {
-                Ok(rows) => replay_matrix_slice(config, &reader, tombstone, rows, beta_seed),
+                Ok(rows) => replay_matrix_slice(config, &reader, rows, beta_seed),
                 Err(failure) => CapabilityMatrixSource::Unavailable(failure.as_str()),
             }
         }
@@ -441,15 +408,15 @@ pub(super) fn gather_capability_matrix(
 /// and the seed-clear markers the replay recorded either way. Each resident
 /// row carries the value its identity's latest replayed row restored: the
 /// replay retires an entry whose value changed, so that is the resident
-/// lifecycle's value.
+/// lifecycle's value. What a field refusal does is what a daemon started on this
+/// ledger would do.
 fn replay_matrix_slice(
     config: &Config,
     reader: &LedgerCapabilityReader,
-    tombstone: ReplayTombstone,
     rows: Vec<CapabilityEventRow>,
     beta_seed: BetaSeedScope,
 ) -> CapabilityMatrixSource {
-    let slice = SliceReader::new(tombstone, rows);
+    let slice = SliceReader::new(reader, rows);
     let registry = LearnedCapabilityRegistry::from_capability_config(&config.capability);
     registry.set_seed_scope(beta_seed);
     let (summary, values) = rebuild_capabilities_with_values(&slice, &registry, &config.providers);
@@ -466,9 +433,11 @@ fn replay_matrix_slice(
             seed_clears,
         }
     } else {
+        let now = reader.now();
         CapabilityMatrixSource::Available {
+            refusal_answers: LearnedRefusalAnswers::at_start(config, &entries, now),
             entries,
-            now: reader.now(),
+            now,
             now_ms: reader.now_ms(),
             replay: Some(replay),
             seed_clears,
@@ -542,7 +511,7 @@ async fn gather_probe_results(
 /// store could not be opened (`store_error` is set).
 pub(super) fn seat_snapshot<'a>(
     seats: &'a [(String, TokenRecord)],
-    store_error: Option<&String>,
+    store_error: Option<&StoreOpenError>,
 ) -> Option<&'a [(String, TokenRecord)]> {
     store_error.is_none().then_some(seats)
 }
@@ -551,15 +520,15 @@ pub(super) fn seat_snapshot<'a>(
 /// store at `credentials`, the credentials file (`None` when there is no
 /// config folder to hold one). Read-only: `probe_all_local` performs no
 /// network or refresh and `list` no writes. A store that fails to OPEN
-/// (schema mismatch, corrupted file, no config folder) returns a sanitized,
-/// path-free error string (see [`sanitize_store_open_error`]) rather than
-/// being masked as an absent store; probes then read `StoreUnavailable`.
+/// (schema mismatch, corrupted file, no config folder) returns why (see
+/// [`StoreOpenError`]) rather than being masked as an absent store; probes
+/// then read `StoreUnavailable`.
 async fn gather_auth_at(
     credentials: Option<&Path>,
 ) -> (
     Vec<(&'static str, LocalProbe)>,
     Vec<(String, TokenRecord)>,
-    Option<String>,
+    Option<StoreOpenError>,
 ) {
     let ids = routectl_auth::oauth::known_provider_ids();
     let opened = match credentials {
@@ -576,37 +545,27 @@ async fn gather_auth_at(
                 .map(|id| (*id, LocalProbe::StoreUnavailable))
                 .collect(),
             Vec::new(),
-            Some(sanitize_store_open_error(&e)),
+            Some(StoreOpenError::of(&e, credentials)),
         ),
     }
 }
 
-/// Map an OAuth-store OPEN failure to a path-free message. Multiple
-/// [`OAuthError`] variants embed the FULL credentials-store path in their
-/// Display -- `SchemaMismatch`/`CorruptedFile` carry a `path` field, and every
-/// `Io` open failure interpolates the path mid-message (`open <path>: ...`,
-/// `credentials file <path> has permissions ...`). The doctor auth section
-/// prints this verbatim, disclosing a filesystem path. Keep only the failure
-/// CLASS and the store basename (`credentials.json`); never forward a variant's
-/// raw Display. The enum is `#[non_exhaustive]`, so the catch-all is itself a
-/// path-free class message rather than a passthrough -- fail-safe against a
-/// future path-bearing variant.
-pub fn sanitize_store_open_error(err: &OAuthError) -> String {
-    const STORE_BASENAME: &str = "credentials.json";
-    match err {
-        OAuthError::SchemaMismatch {
-            found, expected, ..
-        } => format!(
-            "credentials store schema is v{found}; this binary expects v{expected}; \
-             upgrade routectl or delete {STORE_BASENAME} and re-run `routectl login`"
-        ),
-        OAuthError::CorruptedFile { .. } => {
-            format!("oauth credentials file ({STORE_BASENAME}) is corrupted")
+/// Why the credential store failed to open.
+pub(super) struct StoreOpenError {
+    pub(super) cause: UnreadableLogins,
+    /// The class of the failure, with no path: findings are serialized.
+    pub(super) class: String,
+    /// The file, for the terminal output alone; `None` with no config folder.
+    pub(super) file: Option<PathBuf>,
+}
+
+impl StoreOpenError {
+    pub(super) fn of(err: &OAuthError, file: Option<&Path>) -> Self {
+        Self {
+            cause: err.unreadable_logins(),
+            class: err.store_open_class(),
+            file: file.map(Path::to_path_buf),
         }
-        OAuthError::Io(_) => {
-            format!("oauth credentials file ({STORE_BASENAME}) could not be read")
-        }
-        _ => format!("oauth credentials store ({STORE_BASENAME}) could not be opened"),
     }
 }
 
@@ -615,6 +574,8 @@ pub fn sanitize_store_open_error(err: &OAuthError) -> String {
 /// value, an env var name, or a full `file://` / `literal:` ref string.
 pub(super) struct SecretCheck {
     pub(super) provider: String,
+    /// The setting of the entry that holds the reference.
+    pub(super) setting: &'static str,
     pub(super) scheme: &'static str,
     pub(super) presence: SecretPresence,
     pub(super) oauth_id: Option<String>,
@@ -735,6 +696,7 @@ pub(super) fn gather_secret_checks(
             let (oauth_id, oauth_label) = oauth.unzip();
             out.push(SecretCheck {
                 provider: name.clone(),
+                setting: setting_of(entry, uri),
                 scheme,
                 presence,
                 oauth_id,

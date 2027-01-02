@@ -16,6 +16,7 @@ fn status_warn(status: u16, body: &str) -> CapturedEvent {
             &UpstreamBody::new(body),
             false,
             &AccessDeniedDetail::default(),
+            false,
         );
     });
     let warns: Vec<CapturedEvent> = events

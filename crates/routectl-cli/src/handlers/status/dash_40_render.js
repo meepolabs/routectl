@@ -48,6 +48,9 @@
       return setInvalidPayload(name);
     }
     if (hasUnavailable) {
+      if (env.unavailable === BUSY_CODE && isQuerySource(name) && SOURCES[name].data !== null) {
+        return setBusyOverFigures(name);
+      }
       return setUnavailable(name, env.unavailable, null);
     }
     var data = env.data;
@@ -93,6 +96,40 @@
     renderSourceChanged(name);
   }
 
+  // A usage source whose database stayed busy past the page's short retries
+  // keeps the figures it holds: they are stale, and the code says why, so the
+  // section can. Without figures the same answer is an unavailable source.
+  function setBusyOverFigures(name) {
+    setSource(name, {
+      state: 'stale',
+      code: BUSY_CODE,
+      badge: dimmedBadge(SOURCES[name].badge)
+    });
+    renderSourceChanged(name);
+  }
+
+  // Whether this source's own reads found its database busy past the limit.
+  // Every other answer or failure of those reads clears or replaces the code.
+  function isBusySource(rec) {
+    return rec.code === BUSY_CODE && (rec.state === 'stale' || rec.state === 'unavailable');
+  }
+
+  // Whether the page says so over kept figures. While the status reads fail
+  // the top bar names that failure, so the message is left out until one
+  // succeeds. Without figures it is all the section has, so it stays
+  // (stateCard).
+  function saysBusy(rec) {
+    return isBusySource(rec) && !isStatusFailing;
+  }
+
+  // A new selection or view has not met the busy database yet: kept figures
+  // stay stale without the reason, and a source with none waits again.
+  function endBusyReason(name) {
+    var rec = SOURCES[name];
+    if (!isBusySource(rec)) { return; }
+    setSource(name, { state: rec.data === null ? 'loading' : 'stale', code: null });
+  }
+
   function setIncompatible(name, received) {
     setSource(name, {
       state: 'incompatible',
@@ -103,9 +140,11 @@
     renderSourceChanged(name);
   }
 
-  // A failed background refresh (503, timeout, network) never closes what the
+  // A failed background refresh (503, timeout, network, a database still busy
+  // after the short retries) never closes what the
   // source last rendered: a source holding a payload keeps it and its DOM,
-  // marked stale (the section dims, the status line says since when), and
+  // marked stale (the section dims, and its head or the view's status line
+  // says since when), and
   // its badge keeps its last number, dimmed: amber on a badge means a
   // problem, and old data is not one. A source with nothing rendered yet has
   // nothing to keep, so it shows the transport error state and no badge:
@@ -146,11 +185,17 @@
   // the kind it left behind is never read.
   var aggregateFailureKind = null;
 
+  // Whether the last finished aggregate round failed on transport. A good
+  // round clears it before its panels are drawn: every view reads one of
+  // them, so the view open then is drawn again.
+  var isStatusFailing = false;
+
   // A failed round puts up no banner: the verdict strip's note names the
-  // failure (an overload, a timeout, no answer), and the view's status line
-  // says since when its figures are kept.
+  // failure (an overload, a timeout, no answer), and the view's status line,
+  // or the head of a section of usage figures, says since when they are kept.
   function markTransport(kind) {
     aggregateFailureKind = kind;
+    isStatusFailing = true;
     GET_SOURCES.forEach(function (n) { markSourceTransport(n); });
   }
 
@@ -266,8 +311,9 @@
   // argument as HTML, and every text on this page is wire data.
   //
   // A refresh unit holding a non-collapsed text selection is left exactly as
-  // it is (morphGate); it catches up on the first refresh after the selection
-  // collapses. Page and table scroll positions are put back after the morph.
+  // it is (morphGate), unless it is an attention item that recovered; it
+  // catches up on the first refresh after the selection collapses. Page and
+  // table scroll positions are put back after the morph.
   // With `marksChanges`, a figure whose value moved on a kept node is marked.
   // An entrance (a bar fill growing, an attention item sliding in) plays on
   // the paint that first draws its node, never again (settleEntrances).
@@ -283,18 +329,21 @@
     });
     settleEntrances(parent);
     restoreScroll(parent, scroll);
+    syncHint();
   }
 
   // The morph's per-node veto: carry a kept disclosure's open state and mark a
   // changed value first, then refuse to touch a held unit paired with its own
   // rebuild, so neither its text nor its place changes under the selection. A
   // held unit paired with a different section (or with none) is morphed: its
-  // section left.
+  // section left. So is an active attention item that recovered: its card
+  // would contradict the verdict for as long as the selection stands.
   function morphGate(held, marksChanges) {
     return function (oldNode, freshNode) {
       keepOpenState(oldNode, freshNode);
       if (marksChanges) { markChangedValue(oldNode, freshNode); }
-      return !(held.indexOf(oldNode) >= 0 && sameRefreshUnit(oldNode, freshNode));
+      return !(held.indexOf(oldNode) >= 0 && sameRefreshUnit(oldNode, freshNode) &&
+        !isRecovery(oldNode, freshNode));
     };
   }
 
@@ -423,8 +472,8 @@
   }
 
   // safeSection's node, and whether it is a card drawn in the builder's place.
-  function guardedContent(rec, build, failedText) {
-    var pending = stateCard(rec, failedText);
+  function guardedContent(rec, build, failedText, retryingText) {
+    var pending = stateCard(rec, failedText, retryingText);
     if (pending) { return { node: pending, isCard: true }; }
     try {
       var node = build(rec);
@@ -453,7 +502,12 @@
   // draws in its place (a state card or a builder fault) still says which
   // reading is missing; a successful build draws its own head instead.
   // A section that passes `failedText` leads its failed-read card with that
-  // plain sentence, the technical code under it.
+  // plain sentence, the technical code under it; `retryingText` is as in
+  // stateCard.
+  // Kept figures of a usage QUERY say in the section's own head that they are
+  // stale (sayStale); a view's other sources leave that to its status line.
+  // While a busy database is the reason, a message under that head says so
+  // (saysBusy, sayBusy).
   //
   // A section whose source has had no answer yet, under another such
   // section, is built hidden: the loading card above cannot know the height
@@ -462,7 +516,7 @@
   // state of its own is drawn.
   var SECTION_SOURCE_ATTR = 'data-source';
 
-  function viewSection(name, build, title, failedText) {
+  function viewSection(name, build, title, failedText, retryingText) {
     var rec = SOURCES[name];
     var wrap = document.createElement('div');
     wrap.className = 'view-section';
@@ -476,24 +530,67 @@
     }
     if (rec.state === 'stale') { wrap.classList.add('section--stale'); }
     if (PENDING_SOURCES[name]) { wrap.classList.add('section--pending'); }
-    var content = guardedContent(rec, build, failedText);
+    var content = guardedContent(rec, build, failedText, retryingText);
     if (title && content.isCard) { wrap.appendChild(sectionHead(title, null)); }
     wrap.appendChild(content.node);
+    var keepsFigures = rec.state === 'stale' && !content.isCard;
+    if (keepsFigures && isQuerySource(name) && !saidOnStatusLine(rec)) { sayStale(wrap, rec); }
+    if (keepsFigures && saysBusy(rec)) { sayBusy(wrap, rec); }
     return wrap;
   }
 
+  function isQuerySource(name) { return QUERY_SOURCES.indexOf(name) >= 0; }
+
+  // Put the stale words into the section's first head, in the place of its
+  // hint, so no line comes or goes. A section with no head is showing a card
+  // that speaks for itself.
+  function sayStale(wrap, rec) {
+    var head = wrap.querySelector('.card-head');
+    if (!head) { return; }
+    var note = head.querySelector('.card-hint');
+    if (!note) {
+      note = document.createElement('span');
+      head.appendChild(note);
+    }
+    note.className = 'card-hint stale-note';
+    note.textContent = notCurrentText('stale', rec.liveAt);
+  }
+
+  // Put the busy message between the section's first head and its figures.
+  function sayBusy(wrap, rec) {
+    var head = wrap.querySelector('.card-head');
+    if (head) { head.parentNode.insertBefore(busyMessage(rec), head.nextSibling); }
+  }
+
+  // The most two sources' last answers lie apart while both are being
+  // refreshed: a QUERY is asked again each round and may take its whole budget.
+  var SAME_OUTAGE_MS = BASE_MS + QUERY_TIMEOUT_MS;
+
+  // Whether the view's status line says the same of `rec`: its own source went
+  // stale too, and was last read at about the same time, or its words would
+  // read the same. Figures that are older or newer than that carry their own
+  // time.
+  function saidOnStatusLine(rec) {
+    var primary = SOURCES[viewFor(activeTab).sources[0]];
+    if (isQuerySource(primary.name) || effectiveState(primary) !== 'stale') { return false; }
+    return Math.abs(primary.liveAt - rec.liveAt) <= SAME_OUTAGE_MS ||
+      notCurrentText('stale', primary.liveAt) === notCurrentText('stale', rec.liveAt);
+  }
+
   // The pane's status line reports a source that WAS live and is not now, and
-  // nothing else. A live source says nothing here: the verdict strip already
-  // carries the as_of age of the visible tab's data, and repeating it per pane
-  // would show the same fact twice. A source loading or never live says
-  // nothing here either: its section cards say it, and the pending dim and
-  // aria-busy mark a selection still on its way, so the line never comes and
-  // goes above a view that is waiting.
+  // nothing else. A usage QUERY is never reported here: its section says it in
+  // its head or on its card, and a line above the view would push the controls
+  // over that section down and back. A live source says nothing here: the
+  // verdict strip already carries the as_of age of the visible tab's data, and
+  // repeating it per pane would show the same fact twice. A source loading or
+  // never live says nothing here either: its section cards say it, and the
+  // pending dim and aria-busy mark a selection still on its way, so the line
+  // never comes and goes above a view that is waiting.
   function renderSectionStatus(status, rec) {
     if (!status) { return; }
     var state = effectiveState(rec);
     status.replaceChildren();
-    if (!rec.liveAt) { return; }
+    if (!rec.liveAt || isQuerySource(rec.name)) { return; }
     if (state === 'stale' || state === 'dead') {
       status.appendChild(makeLiveDot());
       status.appendChild(document.createTextNode(notCurrentText(state, rec.liveAt)));
@@ -505,7 +602,7 @@
     }
   }
 
-  // A stale source still shows what it last read, so its line says when
+  // A stale source still shows what it last read, so its words say when
   // that was; a dead one shows nothing.
   function notCurrentText(state, liveAt) {
     var success = liveAt ? 'last success at ' + clockText(liveAt.getTime(), Date.now()) : null;
@@ -527,18 +624,21 @@
   // source is live. Every buildX starts by consulting this, so no tab has to
   // reinvent its loading / empty / failure shapes. `failedText`, when given,
   // leads the card of a read that failed; without it the card leads with
-  // FAILED_READ_TEXT.
-  function stateCard(rec, failedText) {
+  // FAILED_READ_TEXT. `retryingText`, when given, is the whole lead of that
+  // card while the page still retries.
+  function stateCard(rec, failedText, retryingText) {
     var state = rec.state;
     if (state === 'loading') { return skeletonCard(); }
-    if (state === 'unavailable') { return failedReadCard(failedText, rec, rec.code); }
+    if (state === 'unavailable' && isBusySource(rec)) { return busyMessage(rec); }
+    if (state === 'unavailable') { return failedReadCard(failedText, retryingText, rec, rec.code); }
     if (state === 'incompatible') { return incompatibleCard(rec.code); }
     if (state === 'invalid_payload') { return invalidPayloadCard(); }
-    if (state === 'dead') { return failedReadCard(failedText, rec, 'transport failure'); }
+    if (state === 'dead') { return failedReadCard(failedText, retryingText, rec, 'transport failure'); }
     return null;
   }
 
   var FAILED_READ_TEXT = 'Not answering';
+  var BUSY_READ_TEXT = 'The usage database is still busy; retrying';
 
   // The one wording for a payload the page could not draw, on the card and
   // on the section's status line alike.
@@ -553,12 +653,13 @@
 
   // The plain sentence, what happens next, and the time of the source's last
   // good read when it had one, above the technical code, which stays as a
-  // faint second line. A failing read backs off rather than keeping the 5 s
+  // small second line. A failing read backs off rather than keeping the 5 s
   // cadence, so the card promises a retry, not its interval; a page that
   // stopped polling promises none.
-  function failedReadCard(failedText, rec, code) {
-    var lead = (failedText || FAILED_READ_TEXT) + (terminal ? '; polling has stopped' : '; retrying');
-    if (rec.liveAt) { lead += ' - last good read ' + clockText(rec.liveAt.getTime(), Date.now()); }
+  function failedReadCard(failedText, retryingText, rec, code) {
+    var failed = failedText || FAILED_READ_TEXT;
+    var lead = terminal ? failed + '; polling has stopped' : (retryingText || failed + '; retrying');
+    lead += lastGoodReadText(rec);
     var codeLine = document.createElement('span');
     codeLine.className = 'unavailable-code';
     codeLine.textContent = String(code);
@@ -567,6 +668,22 @@
     div.appendChild(document.createTextNode(lead));
     div.appendChild(codeLine);
     return div;
+  }
+
+  // A database that stayed busy past the page's short retries: a wait, not a
+  // failure, so it has the warning look. The words say all of it, so the code
+  // is the tooltip, not a line under them. Over kept figures the section's
+  // head says when they were read; standing alone the message does.
+  function busyMessage(rec) {
+    var div = document.createElement('div');
+    div.className = 'busy-msg';
+    div.title = rec.code;
+    div.textContent = BUSY_READ_TEXT + (rec.data === null ? lastGoodReadText(rec) : '');
+    return div;
+  }
+
+  function lastGoodReadText(rec) {
+    return rec.liveAt ? ' - last good read ' + clockText(rec.liveAt.getTime(), Date.now()) : '';
   }
 
   function skeletonCard() {

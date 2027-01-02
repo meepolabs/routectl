@@ -1,6 +1,8 @@
 //! Shared unit-test fixtures for the OAuth store module.
 
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Mutex as StdMutex;
 
 use async_trait::async_trait;
@@ -20,7 +22,7 @@ pub(super) use crate::oauth::{OAuthError, OAuthResult};
 pub(super) use crate::{SecretRef, SecretStore};
 
 pub(super) use super::scripted::ScriptedRefresh;
-pub(super) use super::{LocalProbe, OAuthStore, OpenOutcome};
+pub(super) use super::{LocalProbe, OAuthStore, OpenOutcome, TokenCache};
 
 pub(super) fn rec_at(expires_at: u64) -> TokenRecord {
     rec_named("tok-abc", expires_at)
@@ -181,7 +183,7 @@ impl OAuthFlow for CountingFlow {
     async fn refresh_token(
         &self,
         _http: &reqwest::Client,
-        _refresh_token: &str,
+        _spent: &TokenRecord,
     ) -> OAuthResult<TokenRecord> {
         *self.calls.lock().unwrap() += 1;
         // Concurrency gauge: record entry BEFORE yielding so a
@@ -210,7 +212,16 @@ impl OAuthFlow for CountingFlow {
         }
         match self.outcome.lock().unwrap().clone() {
             ScriptedRefresh::Mint(at) => Ok(rec_named(&at, unix_now() + 3600)),
+            ScriptedRefresh::MintWithAccount(at, account) => {
+                let mut rec = rec_named(&at, unix_now() + 3600);
+                rec.account.account_id = Some(account);
+                Ok(rec)
+            }
+            minted @ ScriptedRefresh::MintPair { .. } => minted.to_result(),
             ScriptedRefresh::RefreshExpired => Err(OAuthError::RefreshExpired("anthropic".into())),
+            ScriptedRefresh::NoToken => Err(OAuthError::TokenEndpoint(
+                "token response missing access_token".into(),
+            )),
             ScriptedRefresh::Transient => {
                 Err(OAuthError::Network("simulated upstream outage".into()))
             }
@@ -222,7 +233,8 @@ impl OAuthFlow for CountingFlow {
 }
 
 /// Build an `OAuthStore` whose refresh path goes through `flow`.
-/// Loads any existing credentials at `path` so callers can seed a
+/// It keeps running, as the one of `serve`. Loads any existing credentials at
+/// `path` so callers can seed a
 /// record via `write_record` before flipping the flow on.
 pub(super) async fn open_with_flow<P: Into<PathBuf>>(
     path: P,
@@ -246,20 +258,28 @@ pub(super) async fn open_with_flow_and_reload_gate<P: Into<PathBuf>>(
     // intentionally omitted. If a future test path leaks into a
     // real HTTP call, mirror the chain from `OAuthStore::open()`.
     let http = reqwest::Client::builder().build().unwrap();
-    OAuthStore {
+    let store = OAuthStore {
         inner: Arc::new(Inner {
             path,
-            file: RwLock::new(cf),
+            file: Arc::new(RwLock::new(TokenCache::new(cf))),
             load_error: std::sync::RwLock::new(None),
+            last_read_error: std::sync::RwLock::default(),
             http,
             refresh_locks: std::sync::Mutex::new(BTreeMap::new()),
             reload_gen: std::sync::atomic::AtomicU64::new(0),
             refresh_cooldowns: std::sync::Mutex::new(BTreeMap::new()),
+            adopted_seats: std::sync::Mutex::default(),
+            unsaved: super::unsaved::UnsavedLogins::default(),
+            under_way: super::under_way::UnderWay::default(),
             refresh_flow: Some(flow),
             now_override: std::sync::atomic::AtomicU64::new(0),
+            lock_wait_override_ms: std::sync::atomic::AtomicU64::new(0),
+            requires_request_record: std::sync::atomic::AtomicBool::new(false),
             reload_read_gate,
         }),
-    }
+    };
+    store.keep_running();
+    store
 }
 
 // ---- probe_local ----
@@ -311,14 +331,21 @@ pub(super) fn write_creds_0600(path: &Path, bytes: &[u8]) {
     }
 }
 
-/// Helper: seed a near-expiry record on disk, then open a store whose
-/// refresh path is the injected counting fake. Returns the store.
+#[cfg(unix)]
+pub(super) fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// Helper: seed a record on disk whose token is too close to its expiry to
+/// be sent, then open a store whose refresh path is the injected counting
+/// fake. Returns the store.
 pub(super) async fn seed_near_expiry_with_flow(
     path: &std::path::Path,
     flow: Arc<dyn OAuthFlow>,
 ) -> OAuthStore {
     let seed = OAuthStore::open(path).await.unwrap();
-    seed.write_record("anthropic", rec_at(unix_now() + 10))
+    seed.write_record("anthropic", rec_at(unix_now() + 5))
         .await
         .unwrap();
     drop(seed);
@@ -418,8 +445,9 @@ impl OAuthFlow for ParkedFlow {
     async fn refresh_token(
         &self,
         _http: &reqwest::Client,
-        refresh_token: &str,
+        spent: &TokenRecord,
     ) -> OAuthResult<TokenRecord> {
+        let refresh_token = spent.refresh_token.expose();
         if refresh_token == self.park_on {
             self.gate.park().await;
         }
@@ -429,4 +457,69 @@ impl OAuthFlow for ParkedFlow {
             unix_now() + 3600,
         ))
     }
+}
+
+/// How long a second process may take to say that it is ready.
+pub(super) const TO_START: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// A second process that runs one test of this binary, which calls
+/// [`say_and_wait_to_go_on`]. Dropping it kills the process.
+pub(super) struct SecondProcess(Child);
+
+impl SecondProcess {
+    /// Run `test`, its full path below the crate, with `path` in the variable
+    /// `env`, and return once it says `ready`.
+    pub(super) fn start(test: &str, env: &str, path: &Path, ready: &'static str) -> Self {
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args([test, "--exact", "--nocapture"])
+            .env(env, path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Dropped, and with it the child ended, when it says nothing.
+        let mut process = Self(child);
+        let mut stdout = process.0.stdout.take().unwrap();
+        let (says, heard) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut said = Vec::new();
+            let mut byte = [0];
+            while !said.ends_with(ready.as_bytes()) && matches!(stdout.read(&mut byte), Ok(1)) {
+                said.push(byte[0]);
+            }
+            let _ = says.send((said.ends_with(ready.as_bytes()), stdout));
+        });
+        let (is_ready, stdout) = heard
+            .recv_timeout(TO_START)
+            .expect("the second process says in time that it is ready");
+        assert!(is_ready, "the second process ended before it was ready");
+        process.0.stdout = Some(stdout);
+        process
+    }
+
+    /// Let it go on, and wait until it ends.
+    pub(super) fn finish(mut self) -> ExitStatus {
+        drop(self.0.stdin.take());
+        self.0.wait().unwrap()
+    }
+}
+
+impl Drop for SecondProcess {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// In the second process: say `ready`, then wait until stdin closes, which it
+/// does with the first process, or for `limit` at most.
+pub(super) fn say_and_wait_to_go_on(ready: &str, limit: std::time::Duration) {
+    print!("{ready}");
+    std::io::stdout().flush().unwrap();
+    let (closed, stdin_closed) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = std::io::stdin().read_to_end(&mut Vec::new());
+        let _ = closed.send(());
+    });
+    let _ = stdin_closed.recv_timeout(limit);
 }

@@ -107,6 +107,19 @@ class IdentityHeaderTests(RunCase):
                       self.header(built))
 
 
+    def test_a_schema_2_run_json_renders_with_its_recorded_facts(self) -> None:
+        shutil.copyfile(os.path.join(rc.TESTDATA, "run-schema2.json"), os.path.join(self.run_dir, "run.json"))
+
+        built = report.build(self.run_dir, rc.PATHS, report.context(rc.PATHS, None), GENERATED)
+
+        text = built.files[report.REPORT_MD]
+        self.assertNotIn("`run.json` refused", text)
+        self.assertIn("Commit: 0123456789abcdef0123456789abcdef01234567", self.header(built))
+        self.assertIn("Cell time limit: 600 s", self.header(built))
+        self.assertEqual(len(built.results), 3)
+        self.assertEqual(table_rows(text, "Use per lane")["openai-responses"][3], "2")
+
+
 class PaidRoot:
     """A temp root: byte copies of cells.tsv, models.tsv,
     model_sources.tsv and paid_lanes.tsv, the real drivers dir, and

@@ -25,8 +25,9 @@ mod ceiling_fill {
     const TOML: &str = "[retry]\nmax_attempts = 1\ninitial_backoff_ms = 0\njitter_ms = 0\n\n\
          [providers.p0]\nformat = \"anthropic-messages\"\nbase_url = \"https://api.anthropic.com\"\ncredential = \"literal:k\"\nauth = \"x-api-key\"\n";
 
-    /// The captured refusal, naming `limit` in place of [`NAMED_LIMIT`].
-    fn messages_ceiling_rejection(limit: u32) -> Error {
+    /// The captured refusal, naming `limit` in place of [`NAMED_LIMIT`] and
+    /// echoing `sent` in place of [`FILLED`].
+    fn messages_ceiling_rejection(sent: u64, limit: u32) -> Error {
         let fixture: serde_json::Value =
             serde_json::from_str(MESSAGES_CEILING_FIXTURE).expect("the fixture is JSON");
         let body = fixture["body"]
@@ -34,10 +35,15 @@ mod ceiling_fill {
             .expect("the fixture carries its body");
         let named = NAMED_LIMIT.to_string();
         assert_eq!(body.matches(&named).count(), 1, "premise: named once");
+        let echoed = format!("max_tokens: {FILLED} >");
+        assert_eq!(body.matches(&echoed).count(), 1, "premise: echoed once");
+        let body = body
+            .replace(&named, &limit.to_string())
+            .replace(&echoed, &format!("max_tokens: {sent} >"));
         Error::upstream_with_body(
             "fill-seat",
             400,
-            routectl_core::UpstreamBody::new(body.replace(&named, &limit.to_string())),
+            routectl_core::UpstreamBody::new(body),
             None,
             Some("invalid_request_error".to_string()),
             None,
@@ -53,10 +59,11 @@ mod ceiling_fill {
         egress_edits: Vec<routectl_core::wire_check::DeclaredEdit>,
     }
 
-    /// A seat that refuses every body whose `max_tokens` is above its
-    /// limit, naming that limit, and serves the rest.
+    /// A seat that refuses every body whose `max_tokens` is above its limit
+    /// for that attempt, naming that limit, and serves the rest. Attempts past
+    /// the last limit keep it.
     struct FillSeat {
-        limit: u32,
+        limits: Vec<u32>,
         attempts: Mutex<Vec<Attempt>>,
     }
 
@@ -66,8 +73,12 @@ mod ceiling_fill {
         }
 
         fn with_limit(limit: u32) -> Arc<Self> {
+            Self::with_limits(vec![limit])
+        }
+
+        fn with_limits(limits: Vec<u32>) -> Arc<Self> {
             Arc::new(Self {
-                limit,
+                limits,
                 attempts: Mutex::new(Vec::new()),
             })
         }
@@ -114,16 +125,18 @@ mod ceiling_fill {
             if let Some(tap) = req.routectl_internal.wire_tap.as_ref() {
                 tap.deposit(serde_json::to_vec(&body).expect("serialize").into());
             }
+            let position = self.attempts.lock().len();
+            let limit = self.limits[position.min(self.limits.len() - 1)];
             let above = body["max_tokens"]
                 .as_u64()
-                .is_some_and(|sent| sent > u64::from(self.limit));
+                .filter(|sent| *sent > u64::from(limit));
             self.attempts.lock().push(Attempt {
                 req: req.clone(),
                 body,
                 egress_edits,
             });
-            if above {
-                return Err(messages_ceiling_rejection(self.limit));
+            if let Some(sent) = above {
+                return Err(messages_ceiling_rejection(sent, limit));
             }
             Ok(())
         }
@@ -205,10 +218,11 @@ mod ceiling_fill {
 
     /// With no client limit, two requests go out at the configured fill, a
     /// learned ceiling lowers it from the second request on, and a limit
-    /// below the floor never does.
+    /// below the floor is not learned, so it lowers each request only once
+    /// refused.
     ///
-    /// Mutation check: compare the ceiling with `0 <` in place of the floor
-    /// in `FieldSurface::clamp_lowers` -> red on the "below the floor" row.
+    /// Mutation check: compare the ceiling with the floor in
+    /// `FieldSurface::clamp_lowers` -> red on the "below the floor" row.
     #[tokio::test]
     async fn the_fill_is_the_configured_value_lowered_by_a_learned_ceiling_to_the_floor() {
         use super::super::MIN_LEARNED_OUTPUT_CEILING as FLOOR;
@@ -232,10 +246,10 @@ mod ceiling_fill {
                 vec![64_000, FLOOR, FLOOR],
             ),
             (
-                "a limit below the floor never lowers it",
+                "a limit below the floor is not learned",
                 64_000,
                 FLOOR - 1,
-                vec![64_000, 64_000],
+                vec![64_000, FLOOR - 1, 64_000, FLOOR - 1],
             ),
         ];
 
@@ -249,6 +263,51 @@ mod ceiling_fill {
             let expected: Vec<serde_json::Value> = sent.into_iter().map(|v| json!(v)).collect();
             assert_eq!(seat.sent_limits(), expected, "{name}");
             assert_eq!(seat.client_limits().iter().flatten().count(), 0, "{name}");
+        }
+    }
+
+    /// The limit routectl filled in is lowered as often as it is refused,
+    /// within one request and after the learned one was applied, and never
+    /// becomes a limit of the client's.
+    #[tokio::test]
+    async fn a_refused_fill_is_lowered_again_by_the_next_limit_named() {
+        const LOWER: u32 = 64_000;
+        let rows = [
+            ("in one request", vec![NAMED_LIMIT, LOWER], 1),
+            (
+                "after it was learned",
+                vec![NAMED_LIMIT, NAMED_LIMIT, LOWER],
+                2,
+            ),
+        ];
+        for (name, limits, requests) in rows {
+            let seat = FillSeat::with_limits(limits);
+            let router = fill_router(&seat);
+            for _ in 1..requests {
+                serve_and_acknowledge(&router).await;
+            }
+
+            let done = router
+                .complete_with_options(unlimited_req(None), RouterOptions::new())
+                .await;
+
+            assert!(done.result.is_ok(), "{name}");
+            let sent = seat.sent_limits();
+            assert_eq!(sent.last(), Some(&json!(LOWER)), "{name}");
+            assert_eq!(sent[sent.len() - 2], json!(NAMED_LIMIT), "{name}");
+            assert_eq!(seat.client_limits().iter().flatten().count(), 0, "{name}");
+            assert_eq!(router.field_repair_counters().repair_lossy, 0, "{name}");
+            let learned: Vec<_> = done
+                .meta
+                .learned_capabilities
+                .iter()
+                .map(|event| event.value)
+                .collect();
+            assert_eq!(
+                learned,
+                [Some(crate::VerdictValue::Ceiling(LOWER))],
+                "{name}"
+            );
         }
     }
 

@@ -8,7 +8,8 @@
   //            only when one of ITS sources lands, so a dead QUERY degrades
   //            the query-backed views and leaves the GET-backed ones alone.
   //            The FIRST entry is the view's primary source: it drives the
-  //            freshness line, the tab badge (unless `badge` names another
+  //            freshness line (a QUERY's own section says it instead), the
+  //            tab badge (unless `badge` names another
   //            source) and the whole-view state card, so a multi-source view
   //            names the source that owns its subject first (Traffic leads
   //            with the QUERY its usage cards read; the routing sections
@@ -64,7 +65,7 @@
     {
       id: 'doctor',
       label: 'Doctor',
-      sources: ['attention', 'doctor', 'models'],
+      sources: ['attention', 'doctor', 'models', PROBLEMS_SOURCE],
       badge: 'attention',
       span: 'current state',
       build: buildDoctorView
@@ -123,13 +124,29 @@
   }
 
   // What needs attention, from the daemon's list (the same items Now shows),
-  // how many model problems the Models view lists, then the doctor report's
-  // own checks and counters.
+  // what the doctor report found, then one card with a fact per row: the
+  // report's own, how many model problems the Models view lists and how many
+  // errors of routectl's own the list at the end holds. Each of those rows
+  // reads its own source, so a failed read costs its row and not the card.
   function buildDoctorView() {
     var stack = tabStack();
     stack.appendChild(viewSection('attention', doctorAttentionSection, 'Needs attention'));
-    stack.appendChild(viewSection('models', doctorModelProblemsSection, 'Model problems'));
-    stack.appendChild(viewSection('doctor', buildDoctor, DOCTOR_REPORT_TITLE));
+    if (hasDoctorFindings()) {
+      stack.appendChild(viewSection('doctor', doctorFindingsSection, FINDINGS_TITLE));
+    }
+    var rows = [
+      viewSection('doctor', doctorReportRows),
+      viewSection('models', doctorModelProblemsSection, MODEL_PROBLEMS_TITLE)
+    ];
+    if (listsProblems()) {
+      rows.push(viewSection(PROBLEMS_SOURCE, problemsPointer, OWN_ERRORS_TITLE));
+    }
+    stack.appendChild(doctorReportCard(rows));
+    if (hasWriteFailures(readableDoctor())) {
+      stack.appendChild(viewSection('doctor', doctorWriteFailures, CAP_WRITES_TITLE));
+    }
+    stack.appendChild(viewSection(PROBLEMS_SOURCE, problemsSection, PROBLEMS_TITLE,
+      'The problem list did not answer'));
     return stack;
   }
 

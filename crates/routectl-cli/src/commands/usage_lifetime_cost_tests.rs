@@ -94,31 +94,34 @@ fn lifetime_config(api_key_ref: &str, pricing: PricingConfig) -> Config {
     config
 }
 
-fn insert_lifetime_row(db: &UsageDb, writes: &WriteCase) {
+fn insert_lifetime_row(db: &UsageDb, writes: &WriteCase, served_by: ServedBy) {
     db.conn()
         .execute(
             "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
              requested_model, alias, model, provider, upstream, provider_kind, \
              stream, outcome, latency_ms, tool_count, msg_count, attempt_count, \
              fallback_count, input_tokens, output_tokens, cache_write_tokens, \
-             cache_write_lifetimes) \
+             cache_write_lifetimes, operation, seat) \
              VALUES (1000, 1000, 'r', 'anthropic', 'req-model', 'al', ?1, ?2, ?3, \
-             'anthropic-api', 0, 'ok', 10, 0, 0, 1, 0, 1000000, 1000000, ?4, ?5)",
+             'anthropic-api', 0, 'ok', 10, 0, 0, 1, 0, 1000000, 1000000, ?4, ?5, \
+             'inference', ?6)",
             rusqlite::params![
                 LIFETIME_MODEL,
                 LIFETIME_PROVIDER,
                 LIFETIME_UPSTREAM,
                 writes.total,
                 writes.split,
+                served_by.seat(),
             ],
         )
         .expect("insert lifetime row");
 }
 
-/// The verdict for a one-row ledger written as `writes`, priced under `config`.
-fn lifetime_verdict(writes: &WriteCase, config: &Config) -> RowCost {
+/// The verdict for a one-row ledger written as `writes` and served with the
+/// `served_by` credential, priced under `config`.
+fn lifetime_verdict(writes: &WriteCase, config: &Config, served_by: ServedBy) -> RowCost {
     let (_dir, _path, db) = temp_db();
-    insert_lifetime_row(&db, writes);
+    insert_lifetime_row(&db, writes, served_by);
     let rows = routectl_usage::aggregate_with_cache_lifetimes(&db, 0, i64::MAX).expect("aggregate");
     assert_eq!(rows.len(), 1, "the fixture folds to one fine row");
     cost_for_row(config, &no_prices(), &rows[0])
@@ -144,7 +147,7 @@ fn a_priced_lifetime_prices_the_row() {
     let config = lifetime_config("env://LT_KEY", lifetime_rates(true));
 
     // Act
-    let verdict = lifetime_verdict(&SPLIT_30M, &config);
+    let verdict = lifetime_verdict(&SPLIT_30M, &config, ServedBy::Key);
 
     // Assert
     assert_priced(verdict, LIFETIME_WITH_30M_USD, "30m priced");
@@ -156,8 +159,8 @@ fn a_used_lifetime_with_no_price_leaves_the_row_unpriced() {
     let config = lifetime_config("env://LT_KEY", lifetime_rates(false));
 
     // Act
-    let unpriced = lifetime_verdict(&SPLIT_30M, &config);
-    let control = lifetime_verdict(&SPLIT_5M, &config);
+    let unpriced = lifetime_verdict(&SPLIT_30M, &config, ServedBy::Key);
+    let control = lifetime_verdict(&SPLIT_5M, &config, ServedBy::Key);
 
     // Assert: the same config prices a row whose lifetime it covers.
     assert_eq!(unpriced, RowCost::Unpriced(labels(&["cache write 30m"])));
@@ -194,7 +197,7 @@ fn writes_with_no_reported_lifetime_price_only_the_rest_of_the_row() {
     ];
     for (name, writes, expected) in cases {
         // Act
-        let verdict = lifetime_verdict(&writes, &config);
+        let verdict = lifetime_verdict(&writes, &config, ServedBy::Key);
 
         // Assert
         assert_priced_part(verdict, expected, name);
@@ -207,7 +210,7 @@ fn a_split_above_its_total_leaves_the_row_unpriced() {
     let config = lifetime_config("env://LT_KEY", lifetime_rates(true));
 
     // Act
-    let verdict = lifetime_verdict(&SPLIT_ABOVE_TOTAL, &config);
+    let verdict = lifetime_verdict(&SPLIT_ABOVE_TOTAL, &config, ServedBy::Key);
 
     // Assert
     assert_eq!(
@@ -222,8 +225,8 @@ fn a_subscription_with_unknown_lifetime_writes_values_only_the_rest() {
     let config = lifetime_config("oauth://anthropic", lifetime_rates(true));
 
     // Act
-    let unknown = lifetime_verdict(&PARTIAL_SPLIT, &config);
-    let control = lifetime_verdict(&SPLIT_30M, &config);
+    let unknown = lifetime_verdict(&PARTIAL_SPLIT, &config, ServedBy::Login);
+    let control = lifetime_verdict(&SPLIT_30M, &config, ServedBy::Login);
 
     // Assert: the covered value, still naming the gap; a fully split row
     // names none.
@@ -260,23 +263,24 @@ fn covered_rates(with_input: bool) -> PricingConfig {
     }
 }
 
-fn insert_covered_row(db: &UsageDb, split: &str, total: i64) {
+fn insert_covered_row(db: &UsageDb, split: &str, total: i64, served_by: ServedBy) {
     db.conn()
         .execute(
             "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
              requested_model, alias, model, provider, upstream, provider_kind, \
              stream, outcome, latency_ms, tool_count, msg_count, attempt_count, \
              fallback_count, input_tokens, output_tokens, cache_read, \
-             cache_write_tokens, cache_write_lifetimes) \
+             cache_write_tokens, cache_write_lifetimes, operation, seat) \
              VALUES (1000, 1000, 'r', 'anthropic', 'req-model', 'al', ?1, ?2, ?3, \
              'anthropic-api', 0, 'ok', 10, 0, 0, 1, 0, 1000000, 1000000, 1000000, \
-             ?4, ?5)",
+             ?4, ?5, 'inference', ?6)",
             rusqlite::params![
                 LIFETIME_MODEL,
                 LIFETIME_PROVIDER,
                 LIFETIME_UPSTREAM,
                 total,
                 split,
+                served_by.seat(),
             ],
         )
         .expect("insert covered row");
@@ -288,15 +292,79 @@ fn covered_outcome(
     config: &Config,
     split: &str,
     total: i64,
+    served_by: ServedBy,
 ) -> (RowCost, routectl_usage::QueryMetrics) {
     let (_dir, _path, mut db) = temp_db();
-    insert_covered_row(&db, split, total);
+    insert_covered_row(&db, split, total, served_by);
     let rows = routectl_usage::aggregate_with_cache_lifetimes(&db, 0, i64::MAX).expect("aggregate");
     assert_eq!(rows.len(), 1, "the fixture folds to one fine row");
     let verdict = cost_for_row(config, &no_prices(), &rows[0]);
     let mut groups = priced_query(&mut db, config, GroupDim::Model, None).groups;
     assert_eq!(groups.len(), 1, "one model group");
     (verdict, groups.remove(0).metrics)
+}
+
+/// The recorded source alone picks the cost verdict, whatever credential the
+/// provider holds now. The amount and the labels are the same for every
+/// source, and a row with no source has neither.
+#[test]
+fn the_recorded_source_alone_picks_the_cost_verdict() {
+    use CredentialSource::{ClientProvided, ConfiguredCredential, ManagedLogin, Unknown};
+    let gap = || labels(&[UNKNOWN_LIFETIME_LABEL]);
+    let both = || labels(&[UNKNOWN_LIFETIME_LABEL, "input"]);
+    // 3.00 + 15.00 + 0.30 + 7445 x 6.00 / 1M.
+    let full = 18.344_67;
+    // (name, written tokens, input is priced, amount, missing labels)
+    let prices = [
+        ("whole", 7445, true, Some(full), Vec::new()),
+        (
+            "covered part",
+            COVERED_TOTAL,
+            true,
+            Some(COVERED_USD),
+            gap(),
+        ),
+        ("none", COVERED_TOTAL, false, None, both()),
+    ];
+    for (name, total, with_input, usd, missing) in prices {
+        let (_dir, _path, db) = temp_db();
+        insert_covered_row(&db, COVERED_SPLIT, total, ServedBy::Key);
+        let row = routectl_usage::aggregate_with_cache_lifetimes(&db, 0, i64::MAX)
+            .expect("aggregate")
+            .remove(0);
+        let configured = match usd {
+            Some(usd) if missing.is_empty() => RowCost::Priced(usd),
+            Some(usd) => RowCost::PricedPart(usd, missing.clone()),
+            None => RowCost::Unpriced(missing.clone()),
+        };
+        let expected = [
+            (Some(ConfiguredCredential), configured),
+            (
+                Some(ManagedLogin),
+                RowCost::Subscription(usd, missing.clone()),
+            ),
+            (
+                Some(ClientProvided),
+                RowCost::Estimated(usd, missing.clone()),
+            ),
+            (Some(Unknown), RowCost::Estimated(usd, missing.clone())),
+            (None, RowCost::NoUsage),
+        ];
+        for key_ref in ["env://LT_KEY", "oauth://anthropic", "forwarded"] {
+            let config = lifetime_config(key_ref, covered_rates(with_input));
+            for (source, verdict) in &expected {
+                let mut row = row.clone();
+                row.key.source = *source;
+
+                // Act + Assert
+                assert_eq!(
+                    &cost_for_row(&config, &no_prices(), &row),
+                    verdict,
+                    "{name}: {source:?} under {key_ref}"
+                );
+            }
+        }
+    }
 }
 
 fn assert_usd(actual: Option<f64>, expected: f64, name: &str) {
@@ -310,7 +378,7 @@ fn an_api_key_row_prices_its_covered_part_and_reads_partial() {
     let config = lifetime_config("env://LT_KEY", covered_rates(true));
 
     // Act
-    let (verdict, metrics) = covered_outcome(&config, COVERED_SPLIT, COVERED_TOTAL);
+    let (verdict, metrics) = covered_outcome(&config, COVERED_SPLIT, COVERED_TOTAL, ServedBy::Key);
 
     // Assert: the 1-hour part and every other dimension priced, the
     // remainder named and never priced.
@@ -331,7 +399,7 @@ fn a_covered_split_row_with_another_missing_rate_is_wholly_unpriced() {
     let config = lifetime_config("env://LT_KEY", covered_rates(false));
 
     // Act
-    let (verdict, metrics) = covered_outcome(&config, COVERED_SPLIT, COVERED_TOTAL);
+    let (verdict, metrics) = covered_outcome(&config, COVERED_SPLIT, COVERED_TOTAL, ServedBy::Key);
 
     // Assert
     assert_eq!(
@@ -348,7 +416,7 @@ fn a_split_above_its_total_is_unpriced_in_the_grouped_query() {
     let config = lifetime_config("env://LT_KEY", covered_rates(true));
 
     // Act: the split reports more than the row's total.
-    let (verdict, metrics) = covered_outcome(&config, COVERED_SPLIT, 7000);
+    let (verdict, metrics) = covered_outcome(&config, COVERED_SPLIT, 7000, ServedBy::Key);
 
     // Assert
     assert_eq!(
@@ -365,9 +433,10 @@ fn a_subscription_row_values_its_covered_part_as_the_equivalent() {
     let config = lifetime_config("oauth://anthropic", covered_rates(true));
 
     // Act
-    let (verdict, metrics) = covered_outcome(&config, COVERED_SPLIT, COVERED_TOTAL);
+    let (verdict, metrics) =
+        covered_outcome(&config, COVERED_SPLIT, COVERED_TOTAL, ServedBy::Login);
 
-    // Assert: real spend stays absent; the equivalent is the covered value.
+    // Assert: `cost_usd` stays absent; the equivalent is the covered value.
     let RowCost::Subscription(equivalent, missing) = verdict else {
         panic!("expected a subscription verdict, got {verdict:?}");
     };
@@ -388,7 +457,7 @@ fn a_fully_split_row_reads_priced() {
     let config = lifetime_config("env://LT_KEY", covered_rates(true));
 
     // Act
-    let (verdict, metrics) = covered_outcome(&config, COVERED_SPLIT, 7445);
+    let (verdict, metrics) = covered_outcome(&config, COVERED_SPLIT, 7445, ServedBy::Key);
 
     // Assert: 3.00 + 15.00 + 0.30 + 7445 x 6.00 / 1M, every write priced.
     let full = 18.344_67;
@@ -409,9 +478,9 @@ fn a_row_whose_only_use_is_unknown_lifetime_writes_stays_unpriced() {
             "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
              requested_model, alias, model, provider, upstream, provider_kind, \
              stream, outcome, latency_ms, tool_count, msg_count, attempt_count, \
-             fallback_count, cache_write_tokens) \
+             fallback_count, cache_write_tokens, operation) \
              VALUES (1000, 1000, 'r', 'anthropic', 'req-model', 'al', ?1, ?2, ?3, \
-             'anthropic-api', 0, 'ok', 10, 0, 0, 1, 0, 500)",
+             'anthropic-api', 0, 'ok', 10, 0, 0, 1, 0, 500, 'inference')",
             rusqlite::params![LIFETIME_MODEL, LIFETIME_PROVIDER, LIFETIME_UPSTREAM],
         )
         .expect("insert writes-only row");
@@ -434,7 +503,7 @@ fn a_split_whose_only_entry_is_zero_prices_no_writes_and_counts_the_whole_total_
     let config = lifetime_config("env://LT_KEY", covered_rates(true));
 
     // Act
-    let (verdict, metrics) = covered_outcome(&config, r#"{"3600":0}"#, 500);
+    let (verdict, metrics) = covered_outcome(&config, r#"{"3600":0}"#, 500, ServedBy::Key);
 
     // Assert: 3.00 + 15.00 + 0.30, no write priced, all 500 unknown.
     let base = 18.30;
@@ -448,9 +517,14 @@ fn a_split_whose_only_entry_is_zero_prices_no_writes_and_counts_the_whole_total_
 
 /// The covered-split row (at ts 1000) queried over two 5 s buckets, so it
 /// lands in the first and the second sees no traffic.
-fn covered_bucketed(config: &Config, split: &str, total: i64) -> routectl_usage::QueryResult {
+fn covered_bucketed(
+    config: &Config,
+    split: &str,
+    total: i64,
+    served_by: ServedBy,
+) -> routectl_usage::QueryResult {
     let (_dir, _path, mut db) = temp_db();
-    insert_covered_row(&db, split, total);
+    insert_covered_row(&db, split, total, served_by);
     let bucket = BucketSpec {
         width_ms: 5_000,
         count: 2,
@@ -458,8 +532,8 @@ fn covered_bucketed(config: &Config, split: &str, total: i64) -> routectl_usage:
     priced_query(&mut db, config, GroupDim::Model, Some(bucket))
 }
 
-/// The cost channel a case reads: the real cost for an API-key row, the
-/// equivalent for a subscription row.
+/// The cost field a case reads: `cost_usd` for an API-key row, the equivalent
+/// for a subscription row.
 fn case_amount(metrics: &routectl_usage::QueryMetrics, subscription: bool) -> Option<f64> {
     if subscription {
         metrics.equivalent_cost_usd
@@ -500,9 +574,14 @@ fn a_bucketed_query_reads_a_covered_split_partial_on_the_group_the_totals_and_it
         // Arrange
         let config = lifetime_config(key_ref, covered_rates(true));
         let subscription = key_ref.starts_with("oauth://");
+        let served_by = if subscription {
+            ServedBy::Login
+        } else {
+            ServedBy::Key
+        };
 
         // Act
-        let result = covered_bucketed(&config, COVERED_SPLIT, total);
+        let result = covered_bucketed(&config, COVERED_SPLIT, total, served_by);
 
         // Assert: the group, the totals and the row's bucket agree; the
         // bucket that saw no traffic stays empty.
@@ -574,17 +653,29 @@ type MarkRow = (&'static str, &'static str, &'static str);
 
 /// One covered-split-shaped row served as `model` by `provider`.
 fn insert_mark_row(db: &UsageDb, model: &str, provider: &str, split: &str) {
+    let served_by = if provider == MARK_SUBSCRIPTION {
+        ServedBy::Login
+    } else {
+        ServedBy::Key
+    };
     db.conn()
         .execute(
             "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
              requested_model, alias, model, provider, upstream, provider_kind, \
              stream, outcome, latency_ms, tool_count, msg_count, attempt_count, \
              fallback_count, input_tokens, output_tokens, cache_read, \
-             cache_write_tokens, cache_write_lifetimes) \
+             cache_write_tokens, cache_write_lifetimes, operation, seat) \
              VALUES (1000, 1000, ?1, 'anthropic', 'req-model', 'al', ?1, ?2, ?3, \
              'anthropic-api', 0, 'ok', 10, 0, 0, 1, 0, 1000000, 1000000, 1000000, \
-             ?4, ?5)",
-            rusqlite::params![model, provider, LIFETIME_UPSTREAM, COVERED_TOTAL, split],
+             ?4, ?5, 'inference', ?6)",
+            rusqlite::params![
+                model,
+                provider,
+                LIFETIME_UPSTREAM,
+                COVERED_TOTAL,
+                split,
+                served_by.seat(),
+            ],
         )
         .expect("insert mark row");
 }
@@ -600,8 +691,7 @@ fn rendered_mark_report(models: &[MarkRow]) -> String {
         &mut db,
         &mark_config(),
         &no_prices(),
-        "t".into(),
-        window_bounds(&zone(), WindowFlag::All, fixed_now()),
+        report_window("t", window_bounds(&zone(), WindowFlag::All, fixed_now())),
         Some(GroupDim::Model),
         true,
     )
@@ -642,7 +732,7 @@ fn the_report_marks_a_subtotal_on_its_group_rows_and_on_the_total_row() {
     let sub_part = ("sub-part", MARK_SUBSCRIPTION, COVERED_SPLIT);
     let sub_full = ("sub-full", MARK_SUBSCRIPTION, FULL_SPLIT);
     // (name, ledger, row label, cost cell)
-    let cases: [(&str, &[MarkRow], &str, &str); 9] = [
+    let cases: [(&str, &[MarkRow], &str, &str); 10] = [
         (
             "api key group: priced subtotal",
             &[key_part, key_full],
@@ -680,16 +770,22 @@ fn the_report_marks_a_subtotal_on_its_group_rows_and_on_the_total_row() {
             "n/a (sub ~$36.74 partial)",
         ),
         (
-            "mixed total: both figures subtotals",
+            "mixed total: both amounts subtotals",
             &[key_part, sub_part],
             "total",
-            "$18.34 partial (+sub ~$18.34 partial)",
+            "$18.34 (+sub ~$18.34) partial",
         ),
         (
-            "mixed total: a complete equivalent beside real spend is still partial spend",
+            "mixed total: a gap in one source marks the row",
+            &[key_part, sub_full],
+            "total",
+            "$18.34 (+sub ~$18.40) partial",
+        ),
+        (
+            "mixed total: fully priced (control)",
             &[key_full, sub_full],
             "total",
-            "$18.40 partial (+sub ~$18.40)",
+            "$18.40 (+sub ~$18.40)",
         ),
         (
             "api key total: complete (control)",

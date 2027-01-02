@@ -159,7 +159,9 @@ fn request(tools: bool, observation: &RequestObservation) -> ChatRequest {
         ..Default::default()
     };
     if tools {
-        req.tools = Some(vec![ToolDef::Other(json!({ "type": SEARCH }))]);
+        req.tools = Some(vec![ToolDef::Other(
+            json!({ "type": "web_search_20250305", "name": SEARCH }),
+        )]);
     }
     req.routectl_internal.observation = Some(observation.clone());
     req

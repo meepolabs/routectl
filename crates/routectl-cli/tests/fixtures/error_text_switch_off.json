@@ -1,0 +1,682 @@
+{
+  "anthropic-api, first event": {
+    "client": "403 {\"error\":{\"message\":\"upstream error (HTTP 403)\",\"type\":\"permission_error\"},\"type\":\"error\"}",
+    "about_the_error": [
+      "WARN routectl_router::router::dispatch_loop \"chain exhausted; no fallback target available; request will fail\" provider=anthropic-api model=anthropic-api state_key=anthropic-api error=Upstream { provider: \"anthropic-api\", status: 403, body_excerpt: \"permission_error: zq the words of a prompt\", body_len: 42, retry_after: None, upstream_type: Some(\"permission_error\"), upstream_code: None, upstream_request_id: None, upstream_reason: None, scope_row: None } returned_class=auth returned_status=Some(403) returned_from=this_attempt",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream error sanitized in HTTP response\" provider=anthropic-api status=403 upstream_type=Some(\"permission_error\")",
+      "DEBUG routectl_router::router::dispatch \"router failure class decision\" provider=anthropic-api model=anthropic-api surface=stream status=Some(403) upstream_type=permission_error original_class=auth effective_class=auth matched_by=status fallback=true retry_cap=0 hard_retry_cap=1 debit=false is_probe=false is_forwarded=false",
+      "DEBUG routectl_router::router::dispatch_loop \"retry decision\" provider=anthropic-api state_key=anthropic-api surface=stream attempt=1 status=Some(403) upstream_type=Some(\"permission_error\") retry_after_ms=None breaker_effect=none same_provider_retry=false preserved_upstream_error=true"
+    ],
+    "order": [
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "DEBUG routectl_router::router::dispatch_loop \"cache_auto_decision\"",
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "TRACE routectl_providers::anthropic_api::sse \"anthropic SSE state opened: opaque-capture caps active\"",
+      "DEBUG routectl_router::router::stream_commit \"stream first-activity: upstream response headers received\"",
+      "DEBUG routectl_providers::anthropic_api \"anthropic-api stream: SSE parse error; aborting before post-stream cache drain\"",
+      "TRACE routectl_core::log_safe \"stream summary\"",
+      "DEBUG routectl_router::router::dispatch \"router failure class decision\"",
+      "DEBUG routectl_router::router::dispatch_loop \"retry decision\"",
+      "WARN routectl_router::router::dispatch_loop \"chain exhausted; no fallback target available; request will fail\"",
+      "DEBUG routectl_router::router::field_preflight \"envelope-field pre-flight decision\"",
+      "DEBUG routectl_cli::handlers::usage_capture \"cache=0/0 (0%)\"",
+      "INFO routectl_cli::handlers::request_finished_log \"request finished\"",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream error sanitized in HTTP response\""
+    ]
+  },
+  "anthropic-api, mid-stream": {
+    "client": "200 data: {\"message\":{\"content\":[],\"id\":\"msg_1\",\"model\":\"anthropic-api\",\"role\":\"assistant\",\"stop_reason\":null,\"stop_sequence\":null,\"type\":\"message\",\"usage\":{\"input_tokens\":3,\"output_tokens\":0}},\"type\":\"message_start\"}\nevent: message_start\n\ndata: {\"content_block\":{\"text\":\"\",\"type\":\"text\"},\"index\":0,\"type\":\"content_block_start\"}\nevent: content_block_start\n\ndata: {\"delta\":{\"text\":\"checking both\",\"type\":\"text_delta\"},\"index\":0,\"type\":\"content_block_delta\"}\nevent: content_block_delta\n\ndata: {\"error\":{\"message\":\"upstream stream error (HTTP 403)\",\"type\":\"permission_error\"},\"type\":\"error\"}\nevent: error\n\n",
+    "about_the_error": [
+      "WARN routectl_cli::handlers::ingress_handle \"upstream stream error -- emitting terminal error event\" kind=provider_error detail=upstream stream error (HTTP 403) class=StreamErrorClass { anthropic_type: \"permission_error\", openai_type: \"permission_error\", openai_code: \"permission_error\" }"
+    ],
+    "order": [
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "DEBUG routectl_router::router::dispatch_loop \"cache_auto_decision\"",
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "TRACE routectl_providers::anthropic_api::sse \"anthropic SSE state opened: opaque-capture caps active\"",
+      "DEBUG routectl_router::router::stream_commit \"stream first-activity: upstream response headers received\"",
+      "DEBUG routectl_router::router::field_preflight \"envelope-field pre-flight decision\"",
+      "DEBUG routectl_providers::anthropic_api \"anthropic-api stream: SSE parse error; aborting before post-stream cache drain\"",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream stream error -- emitting terminal error event\"",
+      "TRACE routectl_core::log_safe \"stream summary\"",
+      "DEBUG routectl_cli::handlers::usage_capture \"cache=0/0 (0%)\"",
+      "INFO routectl_cli::handlers::request_finished_log \"request finished\"",
+      "TRACE routectl_core::log_safe \"stream summary\""
+    ]
+  },
+  "anthropic-api, refusal with a long message": {
+    "client": "400 {\"error\":{\"message\":\"upstream error (HTTP 400)\",\"type\":\"api_error\"},\"type\":\"error\"}",
+    "about_the_error": [
+      "WARN routectl_providers::upstream_log \"upstream error\" provider=anthropic-api status=400 context=anthropic body_excerpt=zq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of ",
+      "WARN routectl_router::router::dispatch_loop \"chain exhausted; no fallback target available; request will fail\" provider=anthropic-api model=anthropic-api state_key=anthropic-api error=Upstream { provider: \"anthropic-api\", status: 400, body_excerpt: \"zq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a prompt\", body_len: 288, retry_after: None, upstream_type: None, upstream_code: None, upstream_request_id: None, upstream_reason: None, scope_row: None } returned_class=bad_request returned_status=Some(400) returned_from=this_attempt",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream error sanitized in HTTP response\" provider=anthropic-api status=400 upstream_type=None",
+      "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=anthropic provider=anthropic-api status=400 body={\"echo\":{\"content\":\"zq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a prompt\"},\"error\":{\"message\":\"zq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a prompt\"}}",
+      "DEBUG routectl_router::router::dispatch \"router failure class decision\" provider=anthropic-api model=anthropic-api surface=complete status=Some(400) upstream_type= original_class=bad_request effective_class=bad_request matched_by=status fallback=true retry_cap=0 hard_retry_cap=1 debit=false is_probe=false is_forwarded=false",
+      "DEBUG routectl_router::router::dispatch_loop \"retry decision\" provider=anthropic-api state_key=anthropic-api surface=complete attempt=1 status=Some(400) upstream_type=None retry_after_ms=None breaker_effect=none same_provider_retry=false preserved_upstream_error=true"
+    ],
+    "order": [
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "DEBUG routectl_router::router::dispatch_loop \"cache_auto_decision\"",
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "DEBUG routectl_core::log_safe \"upstream error body\"",
+      "WARN routectl_providers::upstream_log \"upstream error\"",
+      "DEBUG routectl_router::router::dispatch \"router failure class decision\"",
+      "DEBUG routectl_router::router::dispatch_loop \"retry decision\"",
+      "WARN routectl_router::router::dispatch_loop \"chain exhausted; no fallback target available; request will fail\"",
+      "INFO routectl_router::router::walk_state \"walk summary\"",
+      "DEBUG routectl_router::router::field_preflight \"envelope-field pre-flight decision\"",
+      "DEBUG routectl_cli::handlers::usage_capture \"cache=0/0 (0%)\"",
+      "INFO routectl_cli::handlers::request_finished_log \"request finished\"",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream error sanitized in HTTP response\""
+    ]
+  },
+  "anthropic-api, refusal with a short message": {
+    "client": "400 {\"error\":{\"message\":\"upstream error (HTTP 400)\",\"type\":\"api_error\"},\"type\":\"error\"}",
+    "about_the_error": [
+      "WARN routectl_providers::upstream_log \"upstream error\" provider=anthropic-api status=400 context=anthropic body_excerpt=zq the words of a prompt",
+      "WARN routectl_router::router::dispatch_loop \"chain exhausted; no fallback target available; request will fail\" provider=anthropic-api model=anthropic-api state_key=anthropic-api error=Upstream { provider: \"anthropic-api\", status: 400, body_excerpt: \"zq the words of a prompt\", body_len: 24, retry_after: None, upstream_type: None, upstream_code: None, upstream_request_id: None, upstream_reason: None, scope_row: None } returned_class=bad_request returned_status=Some(400) returned_from=this_attempt",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream error sanitized in HTTP response\" provider=anthropic-api status=400 upstream_type=None",
+      "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=anthropic provider=anthropic-api status=400 body={\"error\":{\"message\":\"zq the words of a prompt\"},\"input\":{\"content\":\"zq the words of a prompt\"}}",
+      "DEBUG routectl_router::router::dispatch \"router failure class decision\" provider=anthropic-api model=anthropic-api surface=complete status=Some(400) upstream_type= original_class=bad_request effective_class=bad_request matched_by=status fallback=true retry_cap=0 hard_retry_cap=1 debit=false is_probe=false is_forwarded=false",
+      "DEBUG routectl_router::router::dispatch_loop \"retry decision\" provider=anthropic-api state_key=anthropic-api surface=complete attempt=1 status=Some(400) upstream_type=None retry_after_ms=None breaker_effect=none same_provider_retry=false preserved_upstream_error=true"
+    ],
+    "order": [
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "DEBUG routectl_router::router::dispatch_loop \"cache_auto_decision\"",
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "DEBUG routectl_core::log_safe \"upstream error body\"",
+      "WARN routectl_providers::upstream_log \"upstream error\"",
+      "DEBUG routectl_router::router::dispatch \"router failure class decision\"",
+      "DEBUG routectl_router::router::dispatch_loop \"retry decision\"",
+      "WARN routectl_router::router::dispatch_loop \"chain exhausted; no fallback target available; request will fail\"",
+      "INFO routectl_router::router::walk_state \"walk summary\"",
+      "DEBUG routectl_router::router::field_preflight \"envelope-field pre-flight decision\"",
+      "DEBUG routectl_cli::handlers::usage_capture \"cache=0/0 (0%)\"",
+      "INFO routectl_cli::handlers::request_finished_log \"request finished\"",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream error sanitized in HTTP response\""
+    ]
+  },
+  "chat, first event": {
+    "client": "503 {\"error\":{\"message\":\"upstream error (HTTP 503)\",\"type\":\"overloaded_error\"},\"type\":\"error\"}",
+    "about_the_error": [
+      "WARN routectl_router::router::dispatch_loop \"chain exhausted; no fallback target available; request will fail\" provider=chat model=chat state_key=chat error=Upstream { provider: \"chat\", status: 503, body_excerpt: \"zq the words of a prompt\", body_len: 24, retry_after: None, upstream_type: Some(\"busy_error\"), upstream_code: Some(\"503\"), upstream_request_id: None, upstream_reason: None, scope_row: None } returned_class=server_error returned_status=Some(503) returned_from=this_attempt",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream error sanitized in HTTP response\" provider=chat status=503 upstream_type=Some(\"busy_error\")",
+      "DEBUG routectl_router::router::dispatch \"router failure class decision\" provider=chat model=chat surface=stream status=Some(503) upstream_type=busy_error original_class=server_error effective_class=server_error matched_by=status fallback=true retry_cap=1 hard_retry_cap=1 debit=true is_probe=false is_forwarded=false",
+      "DEBUG routectl_router::router::dispatch_loop \"retry decision\" provider=chat state_key=chat surface=stream attempt=1 status=Some(503) upstream_type=Some(\"busy_error\") retry_after_ms=None breaker_effect=none same_provider_retry=false preserved_upstream_error=true"
+    ],
+    "order": [
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "DEBUG routectl_router::router::dispatch_loop \"cache_auto_decision\"",
+      "DEBUG routectl_providers::openai_compat \"POST chat/completions (stream)\"",
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "DEBUG routectl_router::router::stream_commit \"stream first-activity: upstream response headers received\"",
+      "TRACE routectl_core::log_safe \"stream summary\"",
+      "DEBUG routectl_router::router::dispatch \"router failure class decision\"",
+      "DEBUG routectl_router::router::dispatch_loop \"retry decision\"",
+      "WARN routectl_router::router::dispatch_loop \"chain exhausted; no fallback target available; request will fail\"",
+      "DEBUG routectl_router::router::field_preflight \"envelope-field pre-flight decision\"",
+      "DEBUG routectl_cli::handlers::usage_capture \"cache=0/0 (0%)\"",
+      "INFO routectl_cli::handlers::request_finished_log \"request finished\"",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream error sanitized in HTTP response\""
+    ]
+  },
+  "chat, mid-stream": {
+    "client": "200 data: {\"message\":{\"content\":[],\"id\":\"c1\",\"model\":\"chat\",\"role\":\"assistant\",\"stop_reason\":null,\"stop_sequence\":null,\"type\":\"message\",\"usage\":{\"input_tokens\":22,\"output_tokens\":0}},\"type\":\"message_start\"}\nevent: message_start\n\ndata: {\"content_block\":{\"text\":\"\",\"type\":\"text\"},\"index\":0,\"type\":\"content_block_start\"}\nevent: content_block_start\n\ndata: {\"delta\":{\"text\":\"hello\",\"type\":\"text_delta\"},\"index\":0,\"type\":\"content_block_delta\"}\nevent: content_block_delta\n\ndata: {\"error\":{\"message\":\"upstream stream error (HTTP 503)\",\"type\":\"overloaded_error\"},\"type\":\"error\"}\nevent: error\n\n",
+    "about_the_error": [
+      "WARN routectl_cli::handlers::ingress_handle \"upstream stream error -- emitting terminal error event\" kind=provider_error detail=upstream stream error (HTTP 503) class=StreamErrorClass { anthropic_type: \"overloaded_error\", openai_type: \"busy_error\", openai_code: \"503\" }"
+    ],
+    "order": [
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "DEBUG routectl_router::router::dispatch_loop \"cache_auto_decision\"",
+      "DEBUG routectl_providers::openai_compat \"POST chat/completions (stream)\"",
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "DEBUG routectl_router::router::stream_commit \"stream first-activity: upstream response headers received\"",
+      "DEBUG routectl_router::router::field_preflight \"envelope-field pre-flight decision\"",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream stream error -- emitting terminal error event\"",
+      "TRACE routectl_core::log_safe \"stream summary\"",
+      "DEBUG routectl_cli::handlers::usage_capture \"cache=0/0 (0%)\"",
+      "INFO routectl_cli::handlers::request_finished_log \"request finished\"",
+      "TRACE routectl_core::log_safe \"stream summary\""
+    ]
+  },
+  "chat, refusal with a long message": {
+    "client": "400 {\"error\":{\"message\":\"upstream error (HTTP 400): zq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a prompt\",\"type\":\"api_error\"},\"type\":\"error\"}",
+    "about_the_error": [
+      "WARN routectl_providers::upstream_log \"upstream error\" provider=chat status=400 context=openai-compat body_excerpt=zq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of ",
+      "WARN routectl_router::router::dispatch_loop \"chain exhausted; no fallback target available; request will fail\" provider=chat model=chat state_key=chat error=Upstream { provider: \"chat\", status: 400, body_excerpt: \"{\\\"echo\\\":{\\\"content\\\":\\\"zq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words... [truncated]\", body_len: 1294, retry_after: None, upstream_type: None, upstream_code: None, upstream_request_id: None, upstream_reason: None, scope_row: None } returned_class=bad_request returned_status=Some(400) returned_from=this_attempt",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream error sanitized in HTTP response\" provider=chat status=400 upstream_type=None",
+      "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=openai-compat provider=chat status=400 body={\"echo\":{\"content\":\"zq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a prompt\"},\"error\":{\"message\":\"zq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a prompt\"}}",
+      "DEBUG routectl_router::router::dispatch \"router failure class decision\" provider=chat model=chat surface=complete status=Some(400) upstream_type= original_class=bad_request effective_class=bad_request matched_by=status fallback=true retry_cap=0 hard_retry_cap=1 debit=false is_probe=false is_forwarded=false",
+      "DEBUG routectl_router::router::dispatch_loop \"retry decision\" provider=chat state_key=chat surface=complete attempt=1 status=Some(400) upstream_type=None retry_after_ms=None breaker_effect=none same_provider_retry=false preserved_upstream_error=true"
+    ],
+    "order": [
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "DEBUG routectl_router::router::dispatch_loop \"cache_auto_decision\"",
+      "DEBUG routectl_providers::openai_compat \"POST chat/completions\"",
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "WARN routectl_providers::upstream_log \"upstream error\"",
+      "DEBUG routectl_core::log_safe \"upstream error body\"",
+      "DEBUG routectl_router::router::dispatch \"router failure class decision\"",
+      "DEBUG routectl_router::router::dispatch_loop \"retry decision\"",
+      "WARN routectl_router::router::dispatch_loop \"chain exhausted; no fallback target available; request will fail\"",
+      "INFO routectl_router::router::walk_state \"walk summary\"",
+      "DEBUG routectl_router::router::field_preflight \"envelope-field pre-flight decision\"",
+      "DEBUG routectl_cli::handlers::usage_capture \"cache=0/0 (0%)\"",
+      "INFO routectl_cli::handlers::request_finished_log \"request finished\"",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream error sanitized in HTTP response\""
+    ]
+  },
+  "chat, refusal with a short message": {
+    "client": "400 {\"error\":{\"message\":\"upstream error (HTTP 400): zq the words of a prompt\",\"type\":\"api_error\"},\"type\":\"error\"}",
+    "about_the_error": [
+      "WARN routectl_providers::upstream_log \"upstream error\" provider=chat status=400 context=openai-compat body_excerpt=zq the words of a prompt",
+      "WARN routectl_router::router::dispatch_loop \"chain exhausted; no fallback target available; request will fail\" provider=chat model=chat state_key=chat error=Upstream { provider: \"chat\", status: 400, body_excerpt: \"{\\\"error\\\":{\\\"message\\\":\\\"zq the words of a prompt\\\"},\\\"input\\\":{\\\"content\\\":\\\"zq the words of a prompt\\\"}}\", body_len: 95, retry_after: None, upstream_type: None, upstream_code: None, upstream_request_id: None, upstream_reason: None, scope_row: None } returned_class=bad_request returned_status=Some(400) returned_from=this_attempt",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream error sanitized in HTTP response\" provider=chat status=400 upstream_type=None",
+      "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=openai-compat provider=chat status=400 body={\"error\":{\"message\":\"zq the words of a prompt\"},\"input\":{\"content\":\"zq the words of a prompt\"}}",
+      "DEBUG routectl_router::router::dispatch \"router failure class decision\" provider=chat model=chat surface=complete status=Some(400) upstream_type= original_class=bad_request effective_class=bad_request matched_by=status fallback=true retry_cap=0 hard_retry_cap=1 debit=false is_probe=false is_forwarded=false",
+      "DEBUG routectl_router::router::dispatch_loop \"retry decision\" provider=chat state_key=chat surface=complete attempt=1 status=Some(400) upstream_type=None retry_after_ms=None breaker_effect=none same_provider_retry=false preserved_upstream_error=true"
+    ],
+    "order": [
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "DEBUG routectl_router::router::dispatch_loop \"cache_auto_decision\"",
+      "DEBUG routectl_providers::openai_compat \"POST chat/completions\"",
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "WARN routectl_providers::upstream_log \"upstream error\"",
+      "DEBUG routectl_core::log_safe \"upstream error body\"",
+      "DEBUG routectl_router::router::dispatch \"router failure class decision\"",
+      "DEBUG routectl_router::router::dispatch_loop \"retry decision\"",
+      "WARN routectl_router::router::dispatch_loop \"chain exhausted; no fallback target available; request will fail\"",
+      "INFO routectl_router::router::walk_state \"walk summary\"",
+      "DEBUG routectl_router::router::field_preflight \"envelope-field pre-flight decision\"",
+      "DEBUG routectl_cli::handlers::usage_capture \"cache=0/0 (0%)\"",
+      "INFO routectl_cli::handlers::request_finished_log \"request finished\"",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream error sanitized in HTTP response\""
+    ]
+  },
+  "chat, whole reply": {
+    "client": "200 {\"content\":[{\"text\":\"ok\",\"type\":\"text\"}],\"id\":\"c\",\"model\":\"chat\",\"role\":\"assistant\",\"stop_reason\":\"error\",\"stop_sequence\":null,\"type\":\"message\"}",
+    "about_the_error": [
+      "TRACE routectl_core::log_safe \"upstream success body\" provider_kind=openai-compat provider=chat body={\"choices\":[{\"error\":{\"code\":502,\"message\":\"zq the words of a prompt\"},\"finish_reason\":\"error\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"id\":\"c\",\"model\":\"m\"}",
+      "TRACE routectl_core::log_safe \"egress response body\" ingress=anthropic body={\"content\":[{\"text\":\"ok\",\"type\":\"text\"}],\"id\":\"c\",\"model\":\"chat\",\"role\":\"assistant\",\"stop_reason\":\"error\",\"stop_sequence\":null,\"type\":\"message\"}"
+    ],
+    "order": [
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "DEBUG routectl_router::router::dispatch_loop \"cache_auto_decision\"",
+      "DEBUG routectl_providers::openai_compat \"POST chat/completions\"",
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "TRACE routectl_core::log_safe \"upstream success body\"",
+      "DEBUG routectl_router::router::field_preflight \"envelope-field pre-flight decision\"",
+      "TRACE routectl_core::log_safe \"egress response body\"",
+      "DEBUG routectl_cli::handlers::usage_capture \"cache=0/0 (0%)\"",
+      "INFO routectl_cli::handlers::request_finished_log \"request finished\""
+    ]
+  },
+  "chat, worded labels": {
+    "client": "418 {\"error\":{\"message\":\"upstream error (HTTP 418): m\",\"type\":\"api_error\"},\"type\":\"error\"}",
+    "about_the_error": [
+      "WARN routectl_providers::upstream_log \"upstream error\" provider=chat status=418 context=openai-compat body_excerpt=m",
+      "WARN routectl_router::router::dispatch_loop \"chain exhausted; no fallback target available; request will fail\" provider=chat model=chat state_key=chat error=Upstream { provider: \"chat\", status: 418, body_excerpt: \"{\\\"error\\\":{\\\"code\\\":\\\"zq the words of a prompt\\\",\\\"message\\\":\\\"m\\\",\\\"type\\\":\\\"zq the words of a prompt\\\"}}\", body_len: 93, retry_after: None, upstream_type: Some(\"zq the words of a prompt\"), upstream_code: Some(\"zq the words of a prompt\"), upstream_request_id: None, upstream_reason: None, scope_row: None } returned_class=bad_request returned_status=Some(418) returned_from=this_attempt",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream error sanitized in HTTP response\" provider=chat status=418 upstream_type=Some(\"zq the words of a prompt\")",
+      "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=openai-compat provider=chat status=418 body={\"error\":{\"code\":\"zq the words of a prompt\",\"message\":\"m\",\"type\":\"zq the words of a prompt\"}}",
+      "DEBUG routectl_router::router::dispatch \"router failure class decision\" provider=chat model=chat surface=complete status=Some(418) upstream_type=zq the words of a prompt original_class=bad_request effective_class=bad_request matched_by=status fallback=true retry_cap=0 hard_retry_cap=1 debit=false is_probe=false is_forwarded=false",
+      "DEBUG routectl_router::router::dispatch_loop \"retry decision\" provider=chat state_key=chat surface=complete attempt=1 status=Some(418) upstream_type=Some(\"zq the words of a prompt\") retry_after_ms=None breaker_effect=none same_provider_retry=false preserved_upstream_error=true"
+    ],
+    "order": [
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "DEBUG routectl_router::router::dispatch_loop \"cache_auto_decision\"",
+      "DEBUG routectl_providers::openai_compat \"POST chat/completions\"",
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "WARN routectl_providers::upstream_log \"upstream error\"",
+      "DEBUG routectl_core::log_safe \"upstream error body\"",
+      "DEBUG routectl_router::router::dispatch \"router failure class decision\"",
+      "DEBUG routectl_router::router::dispatch_loop \"retry decision\"",
+      "WARN routectl_router::router::dispatch_loop \"chain exhausted; no fallback target available; request will fail\"",
+      "DEBUG routectl_router::router::field_preflight \"envelope-field pre-flight decision\"",
+      "DEBUG routectl_cli::handlers::usage_capture \"cache=0/0 (0%)\"",
+      "INFO routectl_cli::handlers::request_finished_log \"request finished\"",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream error sanitized in HTTP response\""
+    ]
+  },
+  "converse, first event": {
+    "client": "403 {\"error\":{\"message\":\"upstream error (HTTP 403)\",\"type\":\"permission_error\"},\"type\":\"error\"}",
+    "about_the_error": [
+      "WARN routectl_providers::bedrock::frame \"zq the words of a prompt\" provider=bedrock:p event_type=accessDeniedException",
+      "WARN routectl_router::router::dispatch_loop \"chain exhausted; no fallback target available; request will fail\" provider=converse model=converse state_key=converse error=Upstream { provider: \"bedrock:p\", status: 403, body_excerpt: \"zq the words of a prompt\", body_len: 24, retry_after: None, upstream_type: None, upstream_code: None, upstream_request_id: None, upstream_reason: None, scope_row: None } returned_class=auth returned_status=Some(403) returned_from=this_attempt",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream error sanitized in HTTP response\" provider=bedrock:p status=403 upstream_type=None",
+      "DEBUG routectl_router::router::dispatch \"router failure class decision\" provider=converse model=converse surface=stream status=Some(403) upstream_type= original_class=auth effective_class=auth matched_by=status fallback=true retry_cap=0 hard_retry_cap=1 debit=false is_probe=false is_forwarded=false",
+      "DEBUG routectl_router::router::dispatch_loop \"retry decision\" provider=converse state_key=converse surface=stream attempt=1 status=Some(403) upstream_type=None retry_after_ms=None breaker_effect=none same_provider_retry=false preserved_upstream_error=true"
+    ],
+    "order": [
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "DEBUG routectl_router::router::dispatch_loop \"cache_auto_decision\"",
+      "TRACE routectl_providers::bedrock::betas \"bedrock final anthropic_beta set\"",
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "DEBUG routectl_providers::bedrock::signing \"applying bedrock auth\"",
+      "DEBUG routectl_router::router::stream_commit \"stream first-activity: upstream response headers received\"",
+      "WARN routectl_providers::bedrock::frame \"zq the words of a prompt\"",
+      "TRACE routectl_core::log_safe \"stream summary\"",
+      "DEBUG routectl_router::router::dispatch \"router failure class decision\"",
+      "DEBUG routectl_router::router::dispatch_loop \"retry decision\"",
+      "WARN routectl_router::router::dispatch_loop \"chain exhausted; no fallback target available; request will fail\"",
+      "DEBUG routectl_router::router::field_preflight \"envelope-field pre-flight decision\"",
+      "DEBUG routectl_cli::handlers::usage_capture \"cache=0/0 (0%)\"",
+      "INFO routectl_cli::handlers::request_finished_log \"request finished\"",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream error sanitized in HTTP response\""
+    ]
+  },
+  "converse, mid-stream": {
+    "client": "200 data: {\"message\":{\"content\":[],\"id\":\"msg_new\",\"model\":\"converse\",\"role\":\"assistant\",\"stop_reason\":null,\"stop_sequence\":null,\"type\":\"message\",\"usage\":{\"input_tokens\":23,\"output_tokens\":0}},\"type\":\"message_start\"}\nevent: message_start\n\ndata: {\"content_block\":{\"text\":\"\",\"type\":\"text\"},\"index\":0,\"type\":\"content_block_start\"}\nevent: content_block_start\n\ndata: {\"delta\":{\"text\":\"hello\",\"type\":\"text_delta\"},\"index\":0,\"type\":\"content_block_delta\"}\nevent: content_block_delta\n\ndata: {\"error\":{\"message\":\"upstream stream error (HTTP 403)\",\"type\":\"permission_error\"},\"type\":\"error\"}\nevent: error\n\n",
+    "about_the_error": [
+      "WARN routectl_providers::bedrock::frame \"zq the words of a prompt\" provider=bedrock:p event_type=accessDeniedException",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream stream error -- emitting terminal error event\" kind=provider_error detail=upstream stream error (HTTP 403) class=StreamErrorClass { anthropic_type: \"permission_error\", openai_type: \"permission_error\", openai_code: \"permission_error\" }"
+    ],
+    "order": [
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "DEBUG routectl_router::router::dispatch_loop \"cache_auto_decision\"",
+      "TRACE routectl_providers::bedrock::betas \"bedrock final anthropic_beta set\"",
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "DEBUG routectl_providers::bedrock::signing \"applying bedrock auth\"",
+      "DEBUG routectl_router::router::stream_commit \"stream first-activity: upstream response headers received\"",
+      "DEBUG routectl_router::router::field_preflight \"envelope-field pre-flight decision\"",
+      "WARN routectl_providers::bedrock::frame \"zq the words of a prompt\"",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream stream error -- emitting terminal error event\"",
+      "TRACE routectl_core::log_safe \"stream summary\"",
+      "DEBUG routectl_cli::handlers::usage_capture \"cache=0/0 (0%)\"",
+      "INFO routectl_cli::handlers::request_finished_log \"request finished\"",
+      "TRACE routectl_core::log_safe \"stream summary\""
+    ]
+  },
+  "converse, refusal with a long message": {
+    "client": "400 {\"error\":{\"message\":\"upstream error (HTTP 400)\",\"type\":\"api_error\"},\"type\":\"error\"}",
+    "about_the_error": [
+      "WARN routectl_providers::bedrock \"bedrock validation error\" provider=bedrock:p status=400 body_excerpt={\"echo\":{\"content\":\"zq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a pr",
+      "WARN routectl_router::router::dispatch_loop \"chain exhausted; no fallback target available; request will fail\" provider=converse model=converse state_key=converse error=Upstream { provider: \"bedrock:p\", status: 400, body_excerpt: \"(json body, 527 bytes, not excerpted)\", body_len: 527, retry_after: None, upstream_type: None, upstream_code: None, upstream_request_id: None, upstream_reason: None, scope_row: None } returned_class=bad_request returned_status=Some(400) returned_from=this_attempt",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream error sanitized in HTTP response\" provider=bedrock:p status=400 upstream_type=None",
+      "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=bedrock-converse provider=bedrock:p status=400 body={\"echo\":{\"content\":\"zq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a prompt\"},\"error\":{\"message\":\"zq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a prompt\"}}",
+      "DEBUG routectl_router::router::dispatch \"router failure class decision\" provider=converse model=converse surface=complete status=Some(400) upstream_type= original_class=bad_request effective_class=bad_request matched_by=status fallback=true retry_cap=0 hard_retry_cap=1 debit=false is_probe=false is_forwarded=false",
+      "DEBUG routectl_router::router::dispatch_loop \"retry decision\" provider=converse state_key=converse surface=complete attempt=1 status=Some(400) upstream_type=None retry_after_ms=None breaker_effect=none same_provider_retry=false preserved_upstream_error=true"
+    ],
+    "order": [
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "DEBUG routectl_router::router::dispatch_loop \"cache_auto_decision\"",
+      "TRACE routectl_providers::bedrock::betas \"bedrock final anthropic_beta set\"",
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "DEBUG routectl_providers::bedrock::signing \"applying bedrock auth\"",
+      "WARN routectl_providers::bedrock \"bedrock upstream error-type header unusable\"",
+      "WARN routectl_providers::bedrock \"bedrock validation error\"",
+      "DEBUG routectl_core::log_safe \"upstream error body\"",
+      "DEBUG routectl_router::router::dispatch \"router failure class decision\"",
+      "DEBUG routectl_router::router::dispatch_loop \"retry decision\"",
+      "WARN routectl_router::router::dispatch_loop \"chain exhausted; no fallback target available; request will fail\"",
+      "INFO routectl_router::router::walk_state \"walk summary\"",
+      "DEBUG routectl_router::router::field_preflight \"envelope-field pre-flight decision\"",
+      "DEBUG routectl_cli::handlers::usage_capture \"cache=0/0 (0%)\"",
+      "INFO routectl_cli::handlers::request_finished_log \"request finished\"",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream error sanitized in HTTP response\""
+    ]
+  },
+  "converse, refusal with a short message": {
+    "client": "400 {\"error\":{\"message\":\"upstream error (HTTP 400): zq the words of a prompt\",\"type\":\"api_error\"},\"type\":\"error\"}",
+    "about_the_error": [
+      "WARN routectl_providers::bedrock \"bedrock validation error\" provider=bedrock:p status=400 body_excerpt={\"error\":{\"message\":\"zq the words of a prompt\"},\"input\":{\"content\":\"zq the words of a prompt\"}}",
+      "WARN routectl_router::router::dispatch_loop \"chain exhausted; no fallback target available; request will fail\" provider=converse model=converse state_key=converse error=Upstream { provider: \"bedrock:p\", status: 400, body_excerpt: \"{\\\"error\\\":{\\\"message\\\":\\\"zq the words of a prompt\\\"},\\\"input\\\":{\\\"content\\\":\\\"zq the words of a prompt\\\"}}\", body_len: 95, retry_after: None, upstream_type: None, upstream_code: None, upstream_request_id: None, upstream_reason: None, scope_row: None } returned_class=bad_request returned_status=Some(400) returned_from=this_attempt",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream error sanitized in HTTP response\" provider=bedrock:p status=400 upstream_type=None",
+      "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=bedrock-converse provider=bedrock:p status=400 body={\"error\":{\"message\":\"zq the words of a prompt\"},\"input\":{\"content\":\"zq the words of a prompt\"}}",
+      "DEBUG routectl_router::router::dispatch \"router failure class decision\" provider=converse model=converse surface=complete status=Some(400) upstream_type= original_class=bad_request effective_class=bad_request matched_by=status fallback=true retry_cap=0 hard_retry_cap=1 debit=false is_probe=false is_forwarded=false",
+      "DEBUG routectl_router::router::dispatch_loop \"retry decision\" provider=converse state_key=converse surface=complete attempt=1 status=Some(400) upstream_type=None retry_after_ms=None breaker_effect=none same_provider_retry=false preserved_upstream_error=true"
+    ],
+    "order": [
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "DEBUG routectl_router::router::dispatch_loop \"cache_auto_decision\"",
+      "TRACE routectl_providers::bedrock::betas \"bedrock final anthropic_beta set\"",
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "DEBUG routectl_providers::bedrock::signing \"applying bedrock auth\"",
+      "WARN routectl_providers::bedrock \"bedrock upstream error-type header unusable\"",
+      "WARN routectl_providers::bedrock \"bedrock validation error\"",
+      "DEBUG routectl_core::log_safe \"upstream error body\"",
+      "DEBUG routectl_router::router::dispatch \"router failure class decision\"",
+      "DEBUG routectl_router::router::dispatch_loop \"retry decision\"",
+      "WARN routectl_router::router::dispatch_loop \"chain exhausted; no fallback target available; request will fail\"",
+      "INFO routectl_router::router::walk_state \"walk summary\"",
+      "DEBUG routectl_router::router::field_preflight \"envelope-field pre-flight decision\"",
+      "DEBUG routectl_cli::handlers::usage_capture \"cache=0/0 (0%)\"",
+      "INFO routectl_cli::handlers::request_finished_log \"request finished\"",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream error sanitized in HTTP response\""
+    ]
+  },
+  "gemini, first event": {
+    "client": "503 {\"error\":{\"message\":\"upstream error (HTTP 503)\",\"type\":\"overloaded_error\"},\"type\":\"error\"}",
+    "about_the_error": [
+      "WARN routectl_router::router::dispatch_loop \"chain exhausted; no fallback target available; request will fail\" provider=gemini model=gemini state_key=gemini error=Upstream { provider: \"gemini\", status: 503, body_excerpt: \"zq the words of a prompt\", body_len: 24, retry_after: None, upstream_type: Some(\"UNAVAILABLE\"), upstream_code: Some(\"503\"), upstream_request_id: None, upstream_reason: None, scope_row: None } returned_class=server_error returned_status=Some(503) returned_from=this_attempt",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream error sanitized in HTTP response\" provider=gemini status=503 upstream_type=Some(\"UNAVAILABLE\")",
+      "DEBUG routectl_router::router::dispatch \"router failure class decision\" provider=gemini model=gemini surface=stream status=Some(503) upstream_type=UNAVAILABLE original_class=server_error effective_class=server_error matched_by=status fallback=true retry_cap=1 hard_retry_cap=1 debit=true is_probe=false is_forwarded=false",
+      "DEBUG routectl_router::router::dispatch_loop \"retry decision\" provider=gemini state_key=gemini surface=stream attempt=1 status=Some(503) upstream_type=Some(\"UNAVAILABLE\") retry_after_ms=None breaker_effect=none same_provider_retry=false preserved_upstream_error=true"
+    ],
+    "order": [
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "DEBUG routectl_router::router::dispatch_loop \"cache_auto_decision\"",
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "DEBUG routectl_router::router::stream_commit \"stream first-activity: upstream response headers received\"",
+      "TRACE routectl_core::log_safe \"stream summary\"",
+      "DEBUG routectl_router::router::dispatch \"router failure class decision\"",
+      "DEBUG routectl_router::router::dispatch_loop \"retry decision\"",
+      "WARN routectl_router::router::dispatch_loop \"chain exhausted; no fallback target available; request will fail\"",
+      "DEBUG routectl_router::router::field_preflight \"envelope-field pre-flight decision\"",
+      "DEBUG routectl_cli::handlers::usage_capture \"cache=0/0 (0%)\"",
+      "INFO routectl_cli::handlers::request_finished_log \"request finished\"",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream error sanitized in HTTP response\""
+    ]
+  },
+  "gemini, mid-stream": {
+    "client": "200 data: {\"message\":{\"content\":[],\"id\":\"msg_new\",\"model\":\"gemini\",\"role\":\"assistant\",\"stop_reason\":null,\"stop_sequence\":null,\"type\":\"message\",\"usage\":{\"input_tokens\":23,\"output_tokens\":0}},\"type\":\"message_start\"}\nevent: message_start\n\ndata: {\"content_block\":{\"text\":\"\",\"type\":\"text\"},\"index\":0,\"type\":\"content_block_start\"}\nevent: content_block_start\n\ndata: {\"delta\":{\"text\":\"hello\",\"type\":\"text_delta\"},\"index\":0,\"type\":\"content_block_delta\"}\nevent: content_block_delta\n\ndata: {\"error\":{\"message\":\"upstream stream error (HTTP 503)\",\"type\":\"overloaded_error\"},\"type\":\"error\"}\nevent: error\n\n",
+    "about_the_error": [
+      "WARN routectl_cli::handlers::ingress_handle \"upstream stream error -- emitting terminal error event\" kind=provider_error detail=upstream stream error (HTTP 503) class=StreamErrorClass { anthropic_type: \"overloaded_error\", openai_type: \"UNAVAILABLE\", openai_code: \"503\" }"
+    ],
+    "order": [
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "DEBUG routectl_router::router::dispatch_loop \"cache_auto_decision\"",
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "DEBUG routectl_router::router::stream_commit \"stream first-activity: upstream response headers received\"",
+      "DEBUG routectl_router::router::field_preflight \"envelope-field pre-flight decision\"",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream stream error -- emitting terminal error event\"",
+      "TRACE routectl_core::log_safe \"stream summary\"",
+      "DEBUG routectl_cli::handlers::usage_capture \"cache=0/0 (0%)\"",
+      "INFO routectl_cli::handlers::request_finished_log \"request finished\"",
+      "TRACE routectl_core::log_safe \"stream summary\""
+    ]
+  },
+  "gemini, refusal with a long message": {
+    "client": "400 {\"error\":{\"message\":\"upstream error (HTTP 400): zq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a prompt\",\"type\":\"api_error\"},\"type\":\"error\"}",
+    "about_the_error": [
+      "WARN routectl_providers::upstream_log \"upstream error\" provider=gemini status=400 context=gemini body_excerpt=zq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of ",
+      "WARN routectl_router::router::dispatch_loop \"chain exhausted; no fallback target available; request will fail\" provider=gemini model=gemini state_key=gemini error=Upstream { provider: \"gemini\", status: 400, body_excerpt: \"{\\\"echo\\\":{\\\"content\\\":\\\"zq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words... [truncated]\", body_len: 1294, retry_after: None, upstream_type: None, upstream_code: None, upstream_request_id: None, upstream_reason: None, scope_row: None } returned_class=bad_request returned_status=Some(400) returned_from=this_attempt",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream error sanitized in HTTP response\" provider=gemini status=400 upstream_type=None",
+      "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=gemini provider=gemini status=400 body={\"echo\":{\"content\":\"zq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a prompt\"},\"error\":{\"message\":\"zq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a prompt\"}}",
+      "DEBUG routectl_router::router::dispatch \"router failure class decision\" provider=gemini model=gemini surface=complete status=Some(400) upstream_type= original_class=bad_request effective_class=bad_request matched_by=status fallback=true retry_cap=0 hard_retry_cap=1 debit=false is_probe=false is_forwarded=false",
+      "DEBUG routectl_router::router::dispatch_loop \"retry decision\" provider=gemini state_key=gemini surface=complete attempt=1 status=Some(400) upstream_type=None retry_after_ms=None breaker_effect=none same_provider_retry=false preserved_upstream_error=true"
+    ],
+    "order": [
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "DEBUG routectl_router::router::dispatch_loop \"cache_auto_decision\"",
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "DEBUG routectl_core::log_safe \"upstream error body\"",
+      "WARN routectl_providers::upstream_log \"upstream error\"",
+      "DEBUG routectl_router::router::dispatch \"router failure class decision\"",
+      "DEBUG routectl_router::router::dispatch_loop \"retry decision\"",
+      "WARN routectl_router::router::dispatch_loop \"chain exhausted; no fallback target available; request will fail\"",
+      "INFO routectl_router::router::walk_state \"walk summary\"",
+      "DEBUG routectl_router::router::field_preflight \"envelope-field pre-flight decision\"",
+      "DEBUG routectl_cli::handlers::usage_capture \"cache=0/0 (0%)\"",
+      "INFO routectl_cli::handlers::request_finished_log \"request finished\"",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream error sanitized in HTTP response\""
+    ]
+  },
+  "gemini, refusal with a short message": {
+    "client": "400 {\"error\":{\"message\":\"upstream error (HTTP 400): zq the words of a prompt\",\"type\":\"api_error\"},\"type\":\"error\"}",
+    "about_the_error": [
+      "WARN routectl_providers::upstream_log \"upstream error\" provider=gemini status=400 context=gemini body_excerpt=zq the words of a prompt",
+      "WARN routectl_router::router::dispatch_loop \"chain exhausted; no fallback target available; request will fail\" provider=gemini model=gemini state_key=gemini error=Upstream { provider: \"gemini\", status: 400, body_excerpt: \"{\\\"error\\\":{\\\"message\\\":\\\"zq the words of a prompt\\\"},\\\"input\\\":{\\\"content\\\":\\\"zq the words of a prompt\\\"}}\", body_len: 95, retry_after: None, upstream_type: None, upstream_code: None, upstream_request_id: None, upstream_reason: None, scope_row: None } returned_class=bad_request returned_status=Some(400) returned_from=this_attempt",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream error sanitized in HTTP response\" provider=gemini status=400 upstream_type=None",
+      "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=gemini provider=gemini status=400 body={\"error\":{\"message\":\"zq the words of a prompt\"},\"input\":{\"content\":\"zq the words of a prompt\"}}",
+      "DEBUG routectl_router::router::dispatch \"router failure class decision\" provider=gemini model=gemini surface=complete status=Some(400) upstream_type= original_class=bad_request effective_class=bad_request matched_by=status fallback=true retry_cap=0 hard_retry_cap=1 debit=false is_probe=false is_forwarded=false",
+      "DEBUG routectl_router::router::dispatch_loop \"retry decision\" provider=gemini state_key=gemini surface=complete attempt=1 status=Some(400) upstream_type=None retry_after_ms=None breaker_effect=none same_provider_retry=false preserved_upstream_error=true"
+    ],
+    "order": [
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "DEBUG routectl_router::router::dispatch_loop \"cache_auto_decision\"",
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "DEBUG routectl_core::log_safe \"upstream error body\"",
+      "WARN routectl_providers::upstream_log \"upstream error\"",
+      "DEBUG routectl_router::router::dispatch \"router failure class decision\"",
+      "DEBUG routectl_router::router::dispatch_loop \"retry decision\"",
+      "WARN routectl_router::router::dispatch_loop \"chain exhausted; no fallback target available; request will fail\"",
+      "INFO routectl_router::router::walk_state \"walk summary\"",
+      "DEBUG routectl_router::router::field_preflight \"envelope-field pre-flight decision\"",
+      "DEBUG routectl_cli::handlers::usage_capture \"cache=0/0 (0%)\"",
+      "INFO routectl_cli::handlers::request_finished_log \"request finished\"",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream error sanitized in HTTP response\""
+    ]
+  },
+  "invoke, first event": {
+    "client": "403 {\"error\":{\"message\":\"upstream error (HTTP 403)\",\"type\":\"permission_error\"},\"type\":\"error\"}",
+    "about_the_error": [
+      "WARN routectl_providers::bedrock::eventstream \"zq the words of a prompt\" provider=bedrock:p event_type=permission_error",
+      "WARN routectl_router::router::dispatch_loop \"chain exhausted; no fallback target available; request will fail\" provider=invoke model=invoke state_key=invoke error=Upstream { provider: \"bedrock:p\", status: 403, body_excerpt: \"permission_error: zq the words of a prompt\", body_len: 42, retry_after: None, upstream_type: None, upstream_code: None, upstream_request_id: None, upstream_reason: None, scope_row: None } returned_class=auth returned_status=Some(403) returned_from=this_attempt",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream error sanitized in HTTP response\" provider=bedrock:p status=403 upstream_type=None",
+      "DEBUG routectl_router::router::dispatch \"router failure class decision\" provider=invoke model=invoke surface=stream status=Some(403) upstream_type= original_class=auth effective_class=auth matched_by=status fallback=true retry_cap=0 hard_retry_cap=1 debit=false is_probe=false is_forwarded=false",
+      "DEBUG routectl_router::router::dispatch_loop \"retry decision\" provider=invoke state_key=invoke surface=stream attempt=1 status=Some(403) upstream_type=None retry_after_ms=None breaker_effect=none same_provider_retry=false preserved_upstream_error=true"
+    ],
+    "order": [
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "DEBUG routectl_router::router::dispatch_loop \"cache_auto_decision\"",
+      "TRACE routectl_providers::bedrock::betas \"bedrock final anthropic_beta set\"",
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "DEBUG routectl_providers::bedrock::signing \"applying bedrock auth\"",
+      "DEBUG routectl_router::router::stream_commit \"stream first-activity: upstream response headers received\"",
+      "WARN routectl_providers::bedrock::eventstream \"zq the words of a prompt\"",
+      "TRACE routectl_core::log_safe \"stream summary\"",
+      "DEBUG routectl_router::router::dispatch \"router failure class decision\"",
+      "DEBUG routectl_router::router::dispatch_loop \"retry decision\"",
+      "WARN routectl_router::router::dispatch_loop \"chain exhausted; no fallback target available; request will fail\"",
+      "DEBUG routectl_router::router::field_preflight \"envelope-field pre-flight decision\"",
+      "DEBUG routectl_cli::handlers::usage_capture \"cache=0/0 (0%)\"",
+      "INFO routectl_cli::handlers::request_finished_log \"request finished\"",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream error sanitized in HTTP response\""
+    ]
+  },
+  "invoke, mid-stream": {
+    "client": "200 data: {\"message\":{\"content\":[],\"id\":\"msg_1\",\"model\":\"invoke\",\"role\":\"assistant\",\"stop_reason\":null,\"stop_sequence\":null,\"type\":\"message\",\"usage\":{\"input_tokens\":3,\"output_tokens\":0}},\"type\":\"message_start\"}\nevent: message_start\n\ndata: {\"content_block\":{\"text\":\"\",\"type\":\"text\"},\"index\":0,\"type\":\"content_block_start\"}\nevent: content_block_start\n\ndata: {\"delta\":{\"text\":\"checking both\",\"type\":\"text_delta\"},\"index\":0,\"type\":\"content_block_delta\"}\nevent: content_block_delta\n\ndata: {\"error\":{\"message\":\"upstream stream error (HTTP 403)\",\"type\":\"permission_error\"},\"type\":\"error\"}\nevent: error\n\n",
+    "about_the_error": [
+      "WARN routectl_providers::bedrock::eventstream \"zq the words of a prompt\" provider=bedrock:p event_type=permission_error",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream stream error -- emitting terminal error event\" kind=provider_error detail=upstream stream error (HTTP 403) class=StreamErrorClass { anthropic_type: \"permission_error\", openai_type: \"permission_error\", openai_code: \"permission_error\" }"
+    ],
+    "order": [
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "DEBUG routectl_router::router::dispatch_loop \"cache_auto_decision\"",
+      "TRACE routectl_providers::bedrock::betas \"bedrock final anthropic_beta set\"",
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "DEBUG routectl_providers::bedrock::signing \"applying bedrock auth\"",
+      "DEBUG routectl_router::router::stream_commit \"stream first-activity: upstream response headers received\"",
+      "DEBUG routectl_router::router::field_preflight \"envelope-field pre-flight decision\"",
+      "WARN routectl_providers::bedrock::eventstream \"zq the words of a prompt\"",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream stream error -- emitting terminal error event\"",
+      "TRACE routectl_core::log_safe \"stream summary\"",
+      "DEBUG routectl_cli::handlers::usage_capture \"cache=0/0 (0%)\"",
+      "INFO routectl_cli::handlers::request_finished_log \"request finished\"",
+      "TRACE routectl_core::log_safe \"stream summary\""
+    ]
+  },
+  "invoke, refusal with a long message": {
+    "client": "400 {\"error\":{\"message\":\"upstream error (HTTP 400)\",\"type\":\"api_error\"},\"type\":\"error\"}",
+    "about_the_error": [
+      "WARN routectl_providers::bedrock \"bedrock validation error\" provider=bedrock:p status=400 body_excerpt={\"echo\":{\"content\":\"zq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a pr",
+      "WARN routectl_router::router::dispatch_loop \"chain exhausted; no fallback target available; request will fail\" provider=invoke model=invoke state_key=invoke error=Upstream { provider: \"bedrock:p\", status: 400, body_excerpt: \"(json body, 527 bytes, not excerpted)\", body_len: 527, retry_after: None, upstream_type: None, upstream_code: None, upstream_request_id: None, upstream_reason: None, scope_row: None } returned_class=bad_request returned_status=Some(400) returned_from=this_attempt",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream error sanitized in HTTP response\" provider=bedrock:p status=400 upstream_type=None",
+      "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=bedrock-invoke provider=bedrock:p status=400 body={\"echo\":{\"content\":\"zq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a prompt\"},\"error\":{\"message\":\"zq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a prompt\"}}",
+      "DEBUG routectl_router::router::dispatch \"router failure class decision\" provider=invoke model=invoke surface=complete status=Some(400) upstream_type= original_class=bad_request effective_class=bad_request matched_by=status fallback=true retry_cap=0 hard_retry_cap=1 debit=false is_probe=false is_forwarded=false",
+      "DEBUG routectl_router::router::dispatch_loop \"retry decision\" provider=invoke state_key=invoke surface=complete attempt=1 status=Some(400) upstream_type=None retry_after_ms=None breaker_effect=none same_provider_retry=false preserved_upstream_error=true"
+    ],
+    "order": [
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "DEBUG routectl_router::router::dispatch_loop \"cache_auto_decision\"",
+      "TRACE routectl_providers::bedrock::betas \"bedrock final anthropic_beta set\"",
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "DEBUG routectl_providers::bedrock::signing \"applying bedrock auth\"",
+      "WARN routectl_providers::bedrock \"bedrock upstream error-type header unusable\"",
+      "WARN routectl_providers::bedrock \"bedrock validation error\"",
+      "DEBUG routectl_core::log_safe \"upstream error body\"",
+      "DEBUG routectl_router::router::dispatch \"router failure class decision\"",
+      "DEBUG routectl_router::router::dispatch_loop \"retry decision\"",
+      "WARN routectl_router::router::dispatch_loop \"chain exhausted; no fallback target available; request will fail\"",
+      "INFO routectl_router::router::walk_state \"walk summary\"",
+      "DEBUG routectl_router::router::field_preflight \"envelope-field pre-flight decision\"",
+      "DEBUG routectl_cli::handlers::usage_capture \"cache=0/0 (0%)\"",
+      "INFO routectl_cli::handlers::request_finished_log \"request finished\"",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream error sanitized in HTTP response\""
+    ]
+  },
+  "invoke, refusal with a short message": {
+    "client": "400 {\"error\":{\"message\":\"upstream error (HTTP 400): zq the words of a prompt\",\"type\":\"api_error\"},\"type\":\"error\"}",
+    "about_the_error": [
+      "WARN routectl_providers::bedrock \"bedrock validation error\" provider=bedrock:p status=400 body_excerpt={\"error\":{\"message\":\"zq the words of a prompt\"},\"input\":{\"content\":\"zq the words of a prompt\"}}",
+      "WARN routectl_router::router::dispatch_loop \"chain exhausted; no fallback target available; request will fail\" provider=invoke model=invoke state_key=invoke error=Upstream { provider: \"bedrock:p\", status: 400, body_excerpt: \"{\\\"error\\\":{\\\"message\\\":\\\"zq the words of a prompt\\\"},\\\"input\\\":{\\\"content\\\":\\\"zq the words of a prompt\\\"}}\", body_len: 95, retry_after: None, upstream_type: None, upstream_code: None, upstream_request_id: None, upstream_reason: None, scope_row: None } returned_class=bad_request returned_status=Some(400) returned_from=this_attempt",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream error sanitized in HTTP response\" provider=bedrock:p status=400 upstream_type=None",
+      "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=bedrock-invoke provider=bedrock:p status=400 body={\"error\":{\"message\":\"zq the words of a prompt\"},\"input\":{\"content\":\"zq the words of a prompt\"}}",
+      "DEBUG routectl_router::router::dispatch \"router failure class decision\" provider=invoke model=invoke surface=complete status=Some(400) upstream_type= original_class=bad_request effective_class=bad_request matched_by=status fallback=true retry_cap=0 hard_retry_cap=1 debit=false is_probe=false is_forwarded=false",
+      "DEBUG routectl_router::router::dispatch_loop \"retry decision\" provider=invoke state_key=invoke surface=complete attempt=1 status=Some(400) upstream_type=None retry_after_ms=None breaker_effect=none same_provider_retry=false preserved_upstream_error=true"
+    ],
+    "order": [
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "DEBUG routectl_router::router::dispatch_loop \"cache_auto_decision\"",
+      "TRACE routectl_providers::bedrock::betas \"bedrock final anthropic_beta set\"",
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "DEBUG routectl_providers::bedrock::signing \"applying bedrock auth\"",
+      "WARN routectl_providers::bedrock \"bedrock upstream error-type header unusable\"",
+      "WARN routectl_providers::bedrock \"bedrock validation error\"",
+      "DEBUG routectl_core::log_safe \"upstream error body\"",
+      "DEBUG routectl_router::router::dispatch \"router failure class decision\"",
+      "DEBUG routectl_router::router::dispatch_loop \"retry decision\"",
+      "WARN routectl_router::router::dispatch_loop \"chain exhausted; no fallback target available; request will fail\"",
+      "INFO routectl_router::router::walk_state \"walk summary\"",
+      "DEBUG routectl_router::router::field_preflight \"envelope-field pre-flight decision\"",
+      "DEBUG routectl_cli::handlers::usage_capture \"cache=0/0 (0%)\"",
+      "INFO routectl_cli::handlers::request_finished_log \"request finished\"",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream error sanitized in HTTP response\""
+    ]
+  },
+  "responses, first event": {
+    "client": "502 {\"error\":{\"message\":\"upstream error (HTTP 0)\",\"type\":\"api_error\"},\"type\":\"error\"}",
+    "about_the_error": [
+      "WARN routectl_router::router::dispatch_loop \"chain exhausted; no fallback target available; request will fail\" provider=responses model=responses state_key=responses error=Upstream { provider: \"responses\", status: 0, body_excerpt: \"zq the words of a prompt\", body_len: 24, retry_after: None, upstream_type: None, upstream_code: Some(\"server_error\"), upstream_request_id: None, upstream_reason: None, scope_row: None } returned_class=network_error returned_status=Some(0) returned_from=this_attempt",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream error sanitized in HTTP response\" provider=responses status=0 upstream_type=None",
+      "DEBUG routectl_router::router::dispatch \"router failure class decision\" provider=responses model=responses surface=stream status=Some(0) upstream_type= original_class=network_error effective_class=network_error matched_by=status fallback=true retry_cap=1 hard_retry_cap=1 debit=true is_probe=false is_forwarded=false",
+      "DEBUG routectl_router::router::dispatch_loop \"retry decision\" provider=responses state_key=responses surface=stream attempt=1 status=Some(0) upstream_type=None retry_after_ms=None breaker_effect=none same_provider_retry=false preserved_upstream_error=true"
+    ],
+    "order": [
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "DEBUG routectl_router::router::dispatch_loop \"cache_auto_decision\"",
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "DEBUG routectl_router::router::stream_commit \"stream first-activity: upstream response headers received\"",
+      "TRACE routectl_core::log_safe \"stream summary\"",
+      "DEBUG routectl_router::router::dispatch \"router failure class decision\"",
+      "DEBUG routectl_router::router::dispatch_loop \"retry decision\"",
+      "WARN routectl_router::router::dispatch_loop \"chain exhausted; no fallback target available; request will fail\"",
+      "DEBUG routectl_router::router::field_preflight \"envelope-field pre-flight decision\"",
+      "DEBUG routectl_cli::handlers::usage_capture \"cache=0/0 (0%)\"",
+      "INFO routectl_cli::handlers::request_finished_log \"request finished\"",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream error sanitized in HTTP response\""
+    ]
+  },
+  "responses, input too long": {
+    "client": "200 data: {\"message\":{\"content\":[],\"id\":\"r\",\"model\":\"responses\",\"role\":\"assistant\",\"stop_reason\":null,\"stop_sequence\":null,\"type\":\"message\",\"usage\":{\"input_tokens\":23,\"output_tokens\":0}},\"type\":\"message_start\"}\nevent: message_start\n\ndata: {\"content_block\":{\"text\":\"\",\"type\":\"text\"},\"index\":0,\"type\":\"content_block_start\"}\nevent: content_block_start\n\ndata: {\"delta\":{\"text\":\"hello\",\"type\":\"text_delta\"},\"index\":0,\"type\":\"content_block_delta\"}\nevent: content_block_delta\n\ndata: {\"error\":{\"message\":\"upstream stream error (HTTP 400): zq the words of a prompt\",\"type\":\"api_error\"},\"type\":\"error\"}\nevent: error\n\n",
+    "about_the_error": [
+      "WARN routectl_cli::handlers::ingress_handle \"upstream stream error -- emitting terminal error event\" kind=provider_error detail=upstream stream error (HTTP 400): zq the words of a prompt class=StreamErrorClass { anthropic_type: \"api_error\", openai_type: \"api_error\", openai_code: \"context_length_exceeded\" }"
+    ],
+    "order": [
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "DEBUG routectl_router::router::dispatch_loop \"cache_auto_decision\"",
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "DEBUG routectl_router::router::stream_commit \"stream first-activity: upstream response headers received\"",
+      "DEBUG routectl_router::router::field_preflight \"envelope-field pre-flight decision\"",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream stream error -- emitting terminal error event\"",
+      "TRACE routectl_core::log_safe \"stream summary\"",
+      "DEBUG routectl_cli::handlers::usage_capture \"cache=0/0 (0%)\"",
+      "INFO routectl_cli::handlers::request_finished_log \"request finished\"",
+      "TRACE routectl_core::log_safe \"stream summary\""
+    ]
+  },
+  "responses, mid-stream": {
+    "client": "200 data: {\"message\":{\"content\":[],\"id\":\"r\",\"model\":\"responses\",\"role\":\"assistant\",\"stop_reason\":null,\"stop_sequence\":null,\"type\":\"message\",\"usage\":{\"input_tokens\":23,\"output_tokens\":0}},\"type\":\"message_start\"}\nevent: message_start\n\ndata: {\"content_block\":{\"text\":\"\",\"type\":\"text\"},\"index\":0,\"type\":\"content_block_start\"}\nevent: content_block_start\n\ndata: {\"delta\":{\"text\":\"hello\",\"type\":\"text_delta\"},\"index\":0,\"type\":\"content_block_delta\"}\nevent: content_block_delta\n\ndata: {\"error\":{\"message\":\"upstream stream error (HTTP 0)\",\"type\":\"api_error\"},\"type\":\"error\"}\nevent: error\n\n",
+    "about_the_error": [
+      "WARN routectl_cli::handlers::ingress_handle \"upstream stream error -- emitting terminal error event\" kind=provider_error detail=upstream stream error (HTTP 0) class=StreamErrorClass { anthropic_type: \"api_error\", openai_type: \"api_error\", openai_code: \"server_error\" }"
+    ],
+    "order": [
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "DEBUG routectl_router::router::dispatch_loop \"cache_auto_decision\"",
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "DEBUG routectl_router::router::stream_commit \"stream first-activity: upstream response headers received\"",
+      "DEBUG routectl_router::router::field_preflight \"envelope-field pre-flight decision\"",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream stream error -- emitting terminal error event\"",
+      "TRACE routectl_core::log_safe \"stream summary\"",
+      "DEBUG routectl_cli::handlers::usage_capture \"cache=0/0 (0%)\"",
+      "INFO routectl_cli::handlers::request_finished_log \"request finished\"",
+      "TRACE routectl_core::log_safe \"stream summary\""
+    ]
+  },
+  "responses, refusal with a long message": {
+    "client": "400 {\"error\":{\"message\":\"upstream error (HTTP 400): zq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a prompt\",\"type\":\"api_error\"},\"type\":\"error\"}",
+    "about_the_error": [
+      "WARN routectl_providers::upstream_log \"upstream error\" provider=responses status=400 context=openai-responses body_excerpt=zq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of ",
+      "WARN routectl_router::router::dispatch_loop \"chain exhausted; no fallback target available; request will fail\" provider=responses model=responses state_key=responses error=Upstream { provider: \"responses\", status: 400, body_excerpt: \"{\\\"echo\\\":{\\\"content\\\":\\\"zq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words... [truncated]\", body_len: 1294, retry_after: None, upstream_type: None, upstream_code: None, upstream_request_id: None, upstream_reason: None, scope_row: None } returned_class=bad_request returned_status=Some(400) returned_from=this_attempt",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream error sanitized in HTTP response\" provider=responses status=400 upstream_type=None",
+      "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=openai-responses provider=responses status=400 body={\"echo\":{\"content\":\"zq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a prompt\"},\"error\":{\"message\":\"zq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a promptzq the words of a prompt\"}}",
+      "DEBUG routectl_router::router::dispatch \"router failure class decision\" provider=responses model=responses surface=complete status=Some(400) upstream_type= original_class=bad_request effective_class=bad_request matched_by=status fallback=true retry_cap=0 hard_retry_cap=1 debit=false is_probe=false is_forwarded=false",
+      "DEBUG routectl_router::router::dispatch_loop \"retry decision\" provider=responses state_key=responses surface=complete attempt=1 status=Some(400) upstream_type=None retry_after_ms=None breaker_effect=none same_provider_retry=false preserved_upstream_error=true"
+    ],
+    "order": [
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "DEBUG routectl_router::router::dispatch_loop \"cache_auto_decision\"",
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "WARN routectl_providers::upstream_log \"upstream error\"",
+      "DEBUG routectl_core::log_safe \"upstream error body\"",
+      "DEBUG routectl_router::router::dispatch \"router failure class decision\"",
+      "DEBUG routectl_router::router::dispatch_loop \"retry decision\"",
+      "WARN routectl_router::router::dispatch_loop \"chain exhausted; no fallback target available; request will fail\"",
+      "INFO routectl_router::router::walk_state \"walk summary\"",
+      "DEBUG routectl_router::router::field_preflight \"envelope-field pre-flight decision\"",
+      "DEBUG routectl_cli::handlers::usage_capture \"cache=0/0 (0%)\"",
+      "INFO routectl_cli::handlers::request_finished_log \"request finished\"",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream error sanitized in HTTP response\""
+    ]
+  },
+  "responses, refusal with a short message": {
+    "client": "400 {\"error\":{\"message\":\"upstream error (HTTP 400): zq the words of a prompt\",\"type\":\"api_error\"},\"type\":\"error\"}",
+    "about_the_error": [
+      "WARN routectl_providers::upstream_log \"upstream error\" provider=responses status=400 context=openai-responses body_excerpt=zq the words of a prompt",
+      "WARN routectl_router::router::dispatch_loop \"chain exhausted; no fallback target available; request will fail\" provider=responses model=responses state_key=responses error=Upstream { provider: \"responses\", status: 400, body_excerpt: \"{\\\"error\\\":{\\\"message\\\":\\\"zq the words of a prompt\\\"},\\\"input\\\":{\\\"content\\\":\\\"zq the words of a prompt\\\"}}\", body_len: 95, retry_after: None, upstream_type: None, upstream_code: None, upstream_request_id: None, upstream_reason: None, scope_row: None } returned_class=bad_request returned_status=Some(400) returned_from=this_attempt",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream error sanitized in HTTP response\" provider=responses status=400 upstream_type=None",
+      "DEBUG routectl_core::log_safe \"upstream error body\" provider_kind=openai-responses provider=responses status=400 body={\"error\":{\"message\":\"zq the words of a prompt\"},\"input\":{\"content\":\"zq the words of a prompt\"}}",
+      "DEBUG routectl_router::router::dispatch \"router failure class decision\" provider=responses model=responses surface=complete status=Some(400) upstream_type= original_class=bad_request effective_class=bad_request matched_by=status fallback=true retry_cap=0 hard_retry_cap=1 debit=false is_probe=false is_forwarded=false",
+      "DEBUG routectl_router::router::dispatch_loop \"retry decision\" provider=responses state_key=responses surface=complete attempt=1 status=Some(400) upstream_type=None retry_after_ms=None breaker_effect=none same_provider_retry=false preserved_upstream_error=true"
+    ],
+    "order": [
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "DEBUG routectl_router::router::dispatch_loop \"cache_auto_decision\"",
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "WARN routectl_providers::upstream_log \"upstream error\"",
+      "DEBUG routectl_core::log_safe \"upstream error body\"",
+      "DEBUG routectl_router::router::dispatch \"router failure class decision\"",
+      "DEBUG routectl_router::router::dispatch_loop \"retry decision\"",
+      "WARN routectl_router::router::dispatch_loop \"chain exhausted; no fallback target available; request will fail\"",
+      "INFO routectl_router::router::walk_state \"walk summary\"",
+      "DEBUG routectl_router::router::field_preflight \"envelope-field pre-flight decision\"",
+      "DEBUG routectl_cli::handlers::usage_capture \"cache=0/0 (0%)\"",
+      "INFO routectl_cli::handlers::request_finished_log \"request finished\"",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream error sanitized in HTTP response\""
+    ]
+  },
+  "responses, whole reply": {
+    "client": "502 {\"error\":{\"message\":\"upstream error (HTTP 0)\",\"type\":\"api_error\"},\"type\":\"error\"}",
+    "about_the_error": [
+      "WARN routectl_router::router::dispatch_loop \"chain exhausted; no fallback target available; request will fail\" provider=responses model=responses state_key=responses error=Upstream { provider: \"responses\", status: 0, body_excerpt: \"zq the words of a prompt\", body_len: 24, retry_after: None, upstream_type: None, upstream_code: Some(\"server_error\"), upstream_request_id: None, upstream_reason: None, scope_row: None } returned_class=network_error returned_status=Some(0) returned_from=this_attempt",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream error sanitized in HTTP response\" provider=responses status=0 upstream_type=None",
+      "TRACE routectl_core::log_safe \"upstream success body\" provider_kind=openai-responses provider=responses body={\"error\":{\"code\":\"server_error\",\"message\":\"zq the words of a prompt\"},\"id\":\"r\",\"output\":[],\"status\":\"failed\"}",
+      "DEBUG routectl_router::router::dispatch \"router failure class decision\" provider=responses model=responses surface=complete status=Some(0) upstream_type= original_class=network_error effective_class=network_error matched_by=status fallback=true retry_cap=1 hard_retry_cap=1 debit=true is_probe=false is_forwarded=false",
+      "DEBUG routectl_router::router::dispatch_loop \"retry decision\" provider=responses state_key=responses surface=complete attempt=1 status=Some(0) upstream_type=None retry_after_ms=None breaker_effect=none same_provider_retry=false preserved_upstream_error=true"
+    ],
+    "order": [
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "DEBUG routectl_router::router::dispatch_loop \"cache_auto_decision\"",
+      "TRACE routectl_core::log_safe \"structural summary\"",
+      "TRACE routectl_core::log_safe \"upstream success body\"",
+      "WARN routectl_providers::openai_responses \"openai-responses non-success terminal event\"",
+      "DEBUG routectl_router::router::dispatch \"router failure class decision\"",
+      "DEBUG routectl_router::router::dispatch_loop \"retry decision\"",
+      "WARN routectl_router::router::dispatch_loop \"chain exhausted; no fallback target available; request will fail\"",
+      "DEBUG routectl_router::router::field_preflight \"envelope-field pre-flight decision\"",
+      "DEBUG routectl_cli::handlers::usage_capture \"cache=0/0 (0%)\"",
+      "INFO routectl_cli::handlers::request_finished_log \"request finished\"",
+      "WARN routectl_cli::handlers::ingress_handle \"upstream error sanitized in HTTP response\""
+    ]
+  }
+}

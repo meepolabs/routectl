@@ -57,7 +57,7 @@ printf 'not an elf file\n' >"$tmp/not-elf"
 # nothing about the checker.
 assert_needed() {
     local path="$1" lib="$2"
-    if readelf -d -W "$path" | grep -qF "Shared library: [$lib]"; then
+    if readelf -d -W "$path" | grep -F "Shared library: [$lib]" >/dev/null; then
         echo "PASS: fixture $(basename "$path") has NEEDED $lib"
     else
         echo "FAIL: fixture $(basename "$path") lacks NEEDED $lib"
@@ -67,7 +67,7 @@ assert_needed() {
 
 assert_pass() {
     local desc="$1" path="$2" out
-    if out="$(bash "$CHECKER" "$path" 2>&1)" && printf '%s' "$out" | grep -q 'release-linkage: PASS'; then
+    if out="$(bash "$CHECKER" "$path" 2>&1)" && grep -q 'release-linkage: PASS' <<<"$out"; then
         echo "PASS: accepted -- $desc"
     else
         echo "FAIL: expected PASS -- $desc"
@@ -85,7 +85,7 @@ assert_reject() {
         echo "FAIL: expected exit $want_rc, got $rc -- $desc"
         printf '%s\n' "$out"
         fails=$((fails + 1))
-    elif ! printf '%s' "$out" | grep -qF "$expect"; then
+    elif ! grep -qF "$expect" <<<"$out"; then
         echo "FAIL: rejected for the WRONG reason (no '$expect') -- $desc"
         printf '%s\n' "$out"
         fails=$((fails + 1))
@@ -117,7 +117,7 @@ assert_reject "missing file" "$tmp/absent" 2 \
 
 out="$(bash "$CHECKER" 2>&1)"
 rc=$?
-if [[ "$rc" -eq 2 ]] && printf '%s' "$out" | grep -qF 'usage:'; then
+if [[ "$rc" -eq 2 ]] && grep -qF 'usage:' <<<"$out"; then
     echo "PASS: rejected -- no argument"
 else
     echo "FAIL: expected usage error (exit 2) with no argument, got $rc"
@@ -128,7 +128,7 @@ fi
 mkdir "$tmp/empty-path"
 out="$(PATH="$tmp/empty-path" "$BASH" "$CHECKER" "$tmp/libc-only" 2>&1)"
 rc=$?
-if [[ "$rc" -eq 2 ]] && printf '%s' "$out" | grep -qF 'readelf not found'; then
+if [[ "$rc" -eq 2 ]] && grep -qF 'readelf not found' <<<"$out"; then
     echo "PASS: rejected -- readelf missing from PATH"
 else
     echo "FAIL: expected exit 2 when readelf is missing, got $rc"

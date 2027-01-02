@@ -10,25 +10,25 @@
 //! stamp sits the last REJECTED reload (its redacted class and instant), which
 //! the doctor panel reads while no later load has superseded it, the health
 //! of each background seat driver (the refresh and the usage poll), which the
-//! health panel reads, the refresh driver's current per-account failures,
-//! and the usage poll's read-only state.
+//! health panel reads, the store of the managed logins, read here only for
+//! the refreshes that fail, and the usage poll's read-only state.
 //!
 //! Same enforcement shape as [`super::router_view`]: the `Arc<DaemonMeta>`
 //! is PRIVATE to [`DaemonMetaHandle`], so a panel module holding a handle can
 //! call only its read methods -- it can never name the inner field and so can
-//! never reach the stamp writer, the driver's health writer or the refresh
-//! failure record's writer.
+//! never reach the stamp writer, the driver's health writer or the login
+//! store.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, OnceLock};
 
+use crate::commands::doctor::UnreadableFile;
 use parking_lot::Mutex;
+use routectl_auth::{OAuthStore, RenewalFailure};
 
 use crate::server::reload_failure::{ReloadFailure, ReloadFailureSnapshot};
-use crate::server::seat_driver::{
-    RefreshFailure, RefreshFailures, SeatDriverHealth, SeatDriverHealthSnapshot,
-};
+use crate::server::seat_driver::{SeatDriverHealth, SeatDriverHealthSnapshot};
 use crate::server::usage_poll::UsagePollState;
 
 /// Epoch-ms sentinel for "no config load has been stamped yet". Never
@@ -45,8 +45,9 @@ pub struct DaemonMeta {
     last_reload_failure: Mutex<Option<(ReloadFailure, i64)>>,
     /// The background refresh driver's health, written by the driver task.
     seat_driver: Arc<SeatDriverHealth>,
-    /// The refresh driver's current per-account failures, written by its job.
-    refresh_failures: Arc<RefreshFailures>,
+    /// The managed logins, installed when their background jobs are spawned;
+    /// unset on a daemon with no credential store.
+    login_store: OnceLock<Arc<OAuthStore>>,
     /// The background usage poll driver's health, written by its task.
     usage_poll_driver: Arc<SeatDriverHealth>,
     /// The usage poll's state, installed when the poll is spawned; unset on
@@ -63,7 +64,7 @@ impl DaemonMeta {
             config_loaded_at_ms: AtomicI64::new(UNSTAMPED),
             last_reload_failure: Mutex::new(None),
             seat_driver: Arc::default(),
-            refresh_failures: Arc::default(),
+            login_store: OnceLock::new(),
             usage_poll_driver: Arc::default(),
             usage_poll_state: OnceLock::new(),
         }
@@ -74,9 +75,27 @@ impl DaemonMeta {
         Arc::clone(&self.seat_driver)
     }
 
-    /// The refresh driver's failure record, shared with its job.
-    pub(crate) fn refresh_failures(&self) -> Arc<RefreshFailures> {
-        Arc::clone(&self.refresh_failures)
+    /// Publish the store of the managed logins. A daemon has one for its
+    /// lifetime, so a later install changes nothing.
+    pub(crate) fn install_login_store(&self, store: Arc<OAuthStore>) {
+        let _ = self.login_store.set(store);
+    }
+
+    /// Every stored login whose token refresh fails now, by credential
+    /// account. Empty on a daemon with no credential store.
+    pub(super) fn renewal_failures(&self) -> BTreeMap<String, RenewalFailure> {
+        self.login_store
+            .get()
+            .map_or_else(BTreeMap::new, |store| store.renewal_failures())
+    }
+
+    /// The file with the stored logins, if the last read of it failed.
+    pub(super) fn unreadable_file(&self) -> Option<UnreadableFile> {
+        let store = self.login_store.get()?;
+        Some(UnreadableFile {
+            cause: store.unreadable_logins()?,
+            was_read_before: store.has_read_its_file(),
+        })
     }
 
     /// The background usage poll driver's health, shared with its task.
@@ -151,12 +170,6 @@ impl DaemonMetaHandle {
         self.inner.usage_poll_driver.snapshot()
     }
 
-    /// One read of the refresh driver's current failures, keyed by
-    /// credential account. Empty on a daemon that runs no refresh driver.
-    pub fn refresh_failures(&self) -> BTreeMap<String, RefreshFailure> {
-        self.inner.refresh_failures.snapshot()
-    }
-
     /// The usage poll's read-only state, or `None` on a daemon that runs no
     /// poll.
     pub(crate) fn usage_poll_state(&self) -> Option<&UsagePollState> {
@@ -199,6 +212,45 @@ impl DaemonMeta {
         let meta = Arc::new(Self::new("127.0.0.1:0".to_string()));
         meta.stamp_config_loaded();
         meta
+    }
+
+    /// Give this daemon a store of `logins` in which the refresh of each has
+    /// just had no answer.
+    pub async fn install_failing_logins_for_tests(&self, logins: &[&str]) {
+        use routectl_auth::oauth::testing::{ScriptedRefresh, ScriptedRefreshFlow};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("credentials.json");
+        let expires_at = routectl_auth::oauth::unix_now() + 60;
+        let records: serde_json::Map<String, serde_json::Value> = logins
+            .iter()
+            .map(|login| {
+                let record = serde_json::json!({
+                    "access_token": "tok-synthetic", "refresh_token": "rtok-synthetic",
+                    "token_type": "Bearer", "expires_at_unix": expires_at, "scopes": [],
+                    "account": {"email": null, "account_id": null},
+                    "obtained_at_unix": expires_at - 3600,
+                });
+                ((*login).to_string(), record)
+            })
+            .collect();
+        let doc = serde_json::json!({"schema_version": 1, "providers": records});
+        std::fs::write(&path, doc.to_string()).expect("write the credentials file");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+        }
+        let flow = Arc::new(ScriptedRefreshFlow::new(ScriptedRefresh::Transient));
+        let store = OAuthStore::open_with_scripted_refresh_for_tests(&path, flow)
+            .await
+            .expect("open the scripted store");
+        for login in logins {
+            let (provider, label) = login
+                .split_once('#')
+                .map_or((*login, None), |(provider, label)| (provider, Some(label)));
+            let _ = store.refresh_if_due(provider, label).await;
+        }
+        self.install_login_store(Arc::new(store));
     }
 }
 
@@ -286,7 +338,7 @@ mod tests {
         let meta = Arc::new(DaemonMeta::new("127.0.0.1:9000".to_string()));
         let handle = DaemonMetaHandle::new(meta.clone());
         meta.stamp_config_loaded();
-        meta.record_reload_failure(ReloadFailure::BoundaryNotDurable);
+        meta.record_reload_failure(ReloadFailure::RouterBuildFailed);
         let recorded_at = meta
             .last_reload_failure
             .lock()
@@ -298,27 +350,10 @@ mod tests {
         assert_eq!(
             snapshot,
             Some(ReloadFailureSnapshot {
-                class: ReloadFailure::BoundaryNotDurable,
+                class: ReloadFailure::RouterBuildFailed,
                 age_ms: 7_000,
             })
         );
-    }
-
-    #[test]
-    fn the_handle_reads_the_refresh_failures_the_job_records() {
-        let meta = Arc::new(DaemonMeta::new("127.0.0.1:9000".to_string()));
-        let handle = DaemonMetaHandle::new(meta.clone());
-        assert!(handle.refresh_failures().is_empty());
-
-        meta.refresh_failures()
-            .record_failure_for_tests("anthropic#a", 0, "transient");
-
-        let failures = handle.refresh_failures();
-        assert_eq!(
-            failures.keys().map(String::as_str).collect::<Vec<_>>(),
-            ["anthropic#a"]
-        );
-        assert_eq!(failures["anthropic#a"].token, "transient");
     }
 
     #[test]

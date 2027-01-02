@@ -49,7 +49,7 @@
   // superseded request is only an optimization: an answer already on its way,
   // or a fetch that never honours the signal, is stopped here.
   var AGGREGATE_FETCH = 'aggregate';
-  var FETCH_SOURCES = [AGGREGATE_FETCH].concat(QUERY_SOURCES);
+  var FETCH_SOURCES = [AGGREGATE_FETCH, PROBLEMS_SOURCE].concat(QUERY_SOURCES);
   var FETCH_EPOCHS = {};
   FETCH_SOURCES.forEach(function (name) { FETCH_EPOCHS[name] = 0; });
 
@@ -66,8 +66,9 @@
   // The state key the page wants `source` answered for right now. A QUERY
   // source is wanted only while the active view issues it, and then for the
   // body it would send; a GET source asks for one fixed URL, so its key is
-  // its own name.
+  // its own name, and the problem list is wanted only while a view shows it.
   function wantedFetchKey(source) {
+    if (source === PROBLEMS_SOURCE) { return wantsProblems() ? source : null; }
     if (QUERY_SOURCES.indexOf(source) < 0) { return source; }
     var body = queryBodyFor(activeTab);
     return (body && querySourceFor(activeTab) === source) ? queryBodyKey(body) : null;
@@ -77,12 +78,12 @@
   // them is worth waiting for.
   function invalidateEveryFetch() {
     FETCH_SOURCES.forEach(function (name) { FETCH_EPOCHS[name] += 1; });
-    [aggregateCtrl, queryCtrl].forEach(function (ctrl) {
+    [aggregateCtrl, queryCtrl, problemsCtrl].forEach(function (ctrl) {
       if (ctrl) { ctrl.abort(); }
     });
     aggregateCtrl = null;
-    queryCtrl = null;
-    queryCtrlSource = null;
+    holdQueryRead(null, null, false);
+    problemsCtrl = null;
   }
 
   // ---- QUERY transport -------------------------------------------------
@@ -90,11 +91,15 @@
   // QUERY carries its OWN backoff state. A failing aggregate must never be
   // slowed by a failing QUERY and vice versa: the GET loop's healthy 5s
   // cadence is the page's liveness signal, so it stays 5s no matter how
-  // badly the ledger aggregate is doing.
+  // badly the ledger aggregate is doing. Its waits, and the problem list's,
+  // are measured on performance.now(): the system clock can be set back, and
+  // a due time read from it would then be that much further away.
   var queryBackoffIndex = -1;      // -1 = follow the GET cadence; 0..n = index
   var queryTimer = null;
+  var queryDueAtMs = 0;            // when the ladder's armed try falls due
   var queryCtrl = null;            // in-flight controller, for single-flight
   var queryCtrlSource = null;      // the query source queryCtrl was issued for
+  var queryCtrlIsClick = false;    // queryCtrl is a read Refresh asked for
   // The body key a 400/405 refused, PER QUERY SOURCE. Overview and Usage
   // request different shapes against the same endpoint, so a refusal of one
   // shape says nothing about the other; keying by source keeps a rejected
@@ -108,21 +113,23 @@
   // this interval is not fetched again the instant its round lands.
   var queryLastAttemptKey = null;
   var queryLastAttemptAtMs = 0;
-  // The server holds its one read permit until an aborted read notices the
-  // cancel, so the QUERY that superseded the page's own aborted read can meet
-  // `db_busy` from that abandoned read: that answer is retried on the short
-  // schedule below, never rendered as an outage. Provenance is tracked by
-  // selection revision: every selection change (queryInputChanged) moves
-  // querySelectionRevision, an abort records the revision it happened at, and
-  // only a round issued at that same revision can have been superseded by it.
-  // A view switch away from a query view aborts with no successor, and the
-  // switch back moves the revision, so a busy answer met then is the ledger's
-  // own and takes the backoff ladder. Reset to -1 once a later QUERY gets an
-  // answer it renders.
-  var querySelectionRevision = 0;
-  var queryOwnAbortRevision = -1;
-  var queryBusyRetryIndex = -1;    // -1 = no short busy retry armed
-  var SUPERSEDED_BUSY_RETRY_MS = [150, 300, 600];
+  // The server reads for one QUERY at a time and answers `db_busy` at once
+  // while it does, so another open page, or an aborted read that has not let
+  // go yet, is enough to meet one. The same round is then asked again on
+  // BUSY_RETRY_MS, and every BUSY_STEADY_RETRY_MS after that, outside the
+  // backoff ladder. BUSY_LIMIT_MS after the first busy answer the database is
+  // a problem to show: one read may take 10 s (the server's budget), so by
+  // then more than one has held it. From there the source is `isBusySource`,
+  // its reads follow the ladder, and Refresh asks at once (askBusyDatabase).
+  // The count belongs to one selection: queryInputChanged and any other answer
+  // end it.
+  var BUSY_CODE = 'db_busy';
+  var BUSY_RETRY_MS = [150, 300, 600];
+  var BUSY_STEADY_RETRY_MS = 1000;
+  var BUSY_LIMIT_MS = 15000;
+  var queryBusySinceMs = null;     // first busy answer in a row, null = none
+  var queryBusyRetries = 0;        // retries armed since then
+  var queryBusyRetryArmed = false; // queryTimer holds the next one
 
   // The transport-level unavailable codes a 200 QUERY can carry. These are
   // the SAME failure families the HTTP-level arms cover (a busy or
@@ -213,24 +220,39 @@
   // can never repaint the new one (it is dropped at the ticket check below
   // rather than rendered). Never reuses a consumed Request; the body is
   // stringified per logical key.
-  function queryStatus(source, body) {
-    if (queryCtrl) { queryCtrl.abort(); queryOwnAbortRevision = querySelectionRevision; }
+  function queryStatus(source, body, isClick) {
+    dropQueryRead();
     var ticket = issueFetchTicket(source, queryBodyKey(body));
     var ctrl = new AbortController();
-    queryCtrl = ctrl;
-    queryCtrlSource = source;
+    holdQueryRead(ctrl, source, isClick);
     var init = {
       method: 'QUERY',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
     };
     return safeRequest('/status/query', init, ctrl, QUERY_TIMEOUT_MS).then(function (out) {
-      if (queryCtrl === ctrl) { queryCtrl = null; queryCtrlSource = null; }
+      if (queryCtrl === ctrl) { holdQueryRead(null, null, false); }
       // A newer request for this source was issued, or the operator has left
       // the selection (or the view) this response describes.
       if (!fetchTicketIsCurrent(ticket)) { return { stale: true }; }
       return out;
     });
+  }
+
+  // The one place the in-flight QUERY changes: Refresh is blocked while it is
+  // a read a click asked for, so the button follows every way such a read can
+  // end or be replaced.
+  function holdQueryRead(ctrl, source, isClick) {
+    queryCtrl = ctrl;
+    queryCtrlSource = source;
+    queryCtrlIsClick = isClick;
+    syncRefreshBtn();
+  }
+
+  function dropQueryRead() {
+    if (!queryCtrl) { return; }
+    queryCtrl.abort();
+    holdQueryRead(null, null, false);
   }
 
   // Run one QUERY round for the active tab and re-arm the QUERY-only
@@ -242,9 +264,13 @@
   // supersede a hung request -- exactly the case the ticket check exists
   // for -- so callers that must NOT supersede (the 5s nudge) check
   // queryInFlight() instead.
-  function queryRound() {
+  //
+  // `clickedAtMs` is set for a round the operator asked for (askBusyDatabase):
+  // when it fails, the page's own schedule goes on as it was.
+  function queryRound(clickedAtMs) {
     var body = queryBodyFor(activeTab);
     var source = querySourceFor(activeTab);
+    queryBusyRetryArmed = false;
     if (terminal || !body || !source) { return Promise.resolve(); }
     var key = queryBodyKey(body);
     if (queryRejectedKeyBySource[source] === key) {
@@ -253,48 +279,76 @@
       return Promise.resolve();
     }
     queryLastAttemptKey = key;
-    queryLastAttemptAtMs = Date.now();
-    var revision = querySelectionRevision;
-    return queryStatus(source, body).then(function (out) {
+    queryLastAttemptAtMs = performance.now();
+    return queryStatus(source, body, !!clickedAtMs).then(function (out) {
       if (!out || out.stale) { return; }
-      if (retrySupersededBusy(out, revision)) { return; }
-      queryOwnAbortRevision = -1;
-      queryBusyRetryIndex = -1;
-      scheduleNextQuery(applyQueryOutcome(source, out, key));
+      if (isBusyAnswer(out)) {
+        if (retryBusy(source)) { return; }
+      } else {
+        endBusyCount();
+      }
+      scheduleNextQuery(applyQueryOutcome(source, out, key), clickedAtMs);
       noteLedgerProviders(source, body);
     }).catch(function () {
       // A render throw must not wedge the QUERY loop; treat it as a failed
       // round and keep the GET loop untouched.
-      scheduleNextQuery(false);
+      scheduleNextQuery(false, clickedAtMs);
     });
   }
 
-  // A short busy retry counts as in flight: it is the same selection's round,
-  // still waiting for the permit its aborted predecessor holds.
+  // The operator's Refresh while the active view says the database is busy:
+  // ask now rather than at the ladder's next step. A read already out, or a
+  // short retry about to send one, is left to answer. The ladder's own try is
+  // disarmed meanwhile, so that it cannot abort this read.
+  function askBusyDatabase() {
+    var source = querySourceFor(activeTab);
+    if (!source || !isBusySource(SOURCES[source]) || queryInFlight()) { return; }
+    clearTimeout(queryTimer);
+    queryRound(performance.now());
+  }
+
+  // An armed busy retry counts as in flight: it is the same selection's
+  // round, still waiting for the database.
   function queryInFlight() {
-    return queryCtrl !== null || queryBusyRetryIndex >= 0;
+    return queryCtrl !== null || queryBusyRetryArmed;
   }
 
   // Whether `source`'s own request is out: issued and not yet answered, or
-  // waiting on a short busy retry for the active view's round.
+  // waiting on a busy retry for the active view's round.
   function queryInFlightFor(source) {
     if (queryCtrl !== null) { return queryCtrlSource === source; }
-    return queryBusyRetryIndex >= 0 && querySourceFor(activeTab) === source;
+    return queryBusyRetryArmed && querySourceFor(activeTab) === source;
   }
 
-  // A `db_busy` answer to a QUERY issued at the selection revision the page
-  // aborted its own previous read at. The panel stays in its loading state and
-  // the same round is retried on SUPERSEDED_BUSY_RETRY_MS, outside the backoff
-  // ladder. Returns false, leaving the answer to the normal path, for any
-  // other outcome, for a busy gate the page did not cause, and once the short
-  // schedule is spent.
-  function retrySupersededBusy(out, revision) {
-    if (queryOwnAbortRevision !== revision || out.kind !== 'ok' || !out.json) { return false; }
-    if (out.json.unavailable !== 'db_busy') { return false; }
-    if (queryBusyRetryIndex + 1 >= SUPERSEDED_BUSY_RETRY_MS.length) { return false; }
-    queryBusyRetryIndex += 1;
+  function isBusyAnswer(out) {
+    return out.kind === 'ok' && !!out.json && out.json.unavailable === BUSY_CODE;
+  }
+
+  function endBusyCount() {
+    queryBusySinceMs = null;
+    queryBusyRetries = 0;
+    queryBusyRetryArmed = false;
+  }
+
+  // Ask again after a busy answer. The BUSY_RETRY_MS steps change nothing on
+  // screen; past them the figures `source` holds are marked stale, and a
+  // source with none keeps its loading form. Returns false, leaving the
+  // answer to be shown and backed off, once the limit has passed; the short
+  // steps are always taken first, however slowly their answers came.
+  function retryBusy(source) {
+    var now = performance.now();
+    if (queryBusySinceMs === null) { queryBusySinceMs = now; }
+    var isShortStep = queryBusyRetries < BUSY_RETRY_MS.length;
+    if (!isShortStep) {
+      if (now - queryBusySinceMs >= BUSY_LIMIT_MS) { return false; }
+      var rec = SOURCES[source];
+      if (rec.data !== null && rec.state !== 'stale') { markSourceTransport(source); }
+    }
     clearTimeout(queryTimer);
-    queryTimer = setTimeout(queryRound, SUPERSEDED_BUSY_RETRY_MS[queryBusyRetryIndex]);
+    queryTimer = setTimeout(queryRound,
+      isShortStep ? BUSY_RETRY_MS[queryBusyRetries] : BUSY_STEADY_RETRY_MS);
+    queryBusyRetries += 1;
+    queryBusyRetryArmed = true;
     return true;
   }
 
@@ -308,7 +362,7 @@
     var body = queryBodyFor(activeTab);
     if (!body) { return false; }
     if (queryLastAttemptKey !== queryBodyKey(body)) { return true; }
-    return (Date.now() - queryLastAttemptAtMs) >= BASE_MS;
+    return (performance.now() - queryLastAttemptAtMs) >= BASE_MS;
   }
 
   // Map a QUERY outcome onto the query source record the round was issued for.
@@ -338,19 +392,33 @@
     var rec = SOURCES[source];
     // A retryable data-source failure that arrived over a 200. A malformed
     // payload is NOT one: the source answered, so it earns no backoff.
-    return !(rec.state === 'unavailable' && QUERY_RETRY_CODES[rec.code]);
+    return !(isBusySource(rec) || (rec.state === 'unavailable' && QUERY_RETRY_CODES[rec.code]));
   }
 
-  function scheduleNextQuery(ok) {
+  function scheduleNextQuery(ok, clickedAtMs) {
     clearTimeout(queryTimer);
     if (terminal || !queryBodyFor(activeTab)) { return; }
+    if (!ok && clickedAtMs) { resumeQueryLadder(clickedAtMs); return; }
     queryBackoffIndex = ok ? -1 : Math.min(queryBackoffIndex + 1, BACKOFF_STEPS_MS.length - 1);
     // A healthy QUERY rides the GET cadence -- runRound nudges it once per
     // 5s round -- so it arms NO timer of its own here; a second timer would
     // double-fire it against that nudge. A failing one owns its own clock
     // and backs off on it, without ever touching the GET schedule.
     if (queryBackoffIndex < 0) { return; }
-    queryTimer = setTimeout(queryRound, BACKOFF_STEPS_MS[queryBackoffIndex]);
+    armQueryLadder(performance.now() + BACKOFF_STEPS_MS[queryBackoffIndex]);
+  }
+
+  function armQueryLadder(dueAtMs) {
+    queryDueAtMs = dueAtMs;
+    queryTimer = setTimeout(queryRound, Math.max(0, dueAtMs - performance.now()));
+  }
+
+  // A read the operator asked for failed. The ladder keeps its step and its
+  // due time; a try that fell due while that read was out comes one step
+  // after the click.
+  function resumeQueryLadder(clickedAtMs) {
+    var isStillDue = queryDueAtMs > performance.now();
+    armQueryLadder(isStillDue ? queryDueAtMs : clickedAtMs + BACKOFF_STEPS_MS[queryBackoffIndex]);
   }
 
   // The aggregate failed on transport. A healthy QUERY is only re-requested
@@ -364,13 +432,15 @@
   // body for the selection, or a body the daemon refused) is left as it is,
   // since no recovery would clear the mark. A source whose own request is
   // still out is left to that request: its answer, or its own failure, is
-  // the verdict on it. The first good round's nudge refetches.
+  // the verdict on it. A source whose own reads found the database busy keeps
+  // that reason: this failure says nothing about it, and it is not current
+  // already. The first good round's nudge refetches.
   function markQuerySourcesTransport() {
     var issued = querySourceFor(activeTab);
     QUERY_SOURCES.forEach(function (name) {
       var body = queryBodyForSource(name);
       if (!body || queryRejectedKeyBySource[name] === queryBodyKey(body)) { return; }
-      if (queryInFlightFor(name)) { return; }
+      if (queryInFlightFor(name) || isBusySource(SOURCES[name])) { return; }
       if (name !== issued && SOURCES[name].data === null) { return; }
       markSourceTransport(name);
     });
@@ -403,28 +473,21 @@
   }
 
   // Every input that changes what the QUERY asks for funnels through here:
-  // it aborts the in-flight request (queryStatus supersedes it), clears any
+  // it aborts the in-flight request, also when the new selection sends none
+  // (a view without a QUERY, or a shape the daemon refused), clears any
   // stale deterministic-refusal marker, and refreshes immediately. It leaves
   // the query source records alone: resetMovedQuerySources has already
   // dropped the payload of every source whose request key moved, and a
   // source whose key did not move still holds the answer for this same
   // request, so a failed refresh of it reads as stale, not as a first failure.
   function queryInputChanged() {
-    querySelectionRevision += 1;
-    var body = queryBodyFor(activeTab);
-    if (!body) {
-      clearTimeout(queryTimer);
-      // No view issues a QUERY now, so wantedFetchKey drops whatever the
-      // aborted request still returns.
-      if (queryCtrl) {
-        queryCtrl.abort();
-        queryCtrl = null;
-        queryCtrlSource = null;
-        queryOwnAbortRevision = querySelectionRevision;
-      }
-      queryBusyRetryIndex = -1;
-      return;
-    }
+    endBusyCount();
+    QUERY_SOURCES.forEach(endBusyReason);
+    dropQueryRead();
+    clearTimeout(queryTimer);
+    // With no view issuing a QUERY, wantedFetchKey drops whatever the aborted
+    // request still returns.
+    if (!queryBodyFor(activeTab)) { return; }
     // Each source's refusal marker is checked against ITS OWN shape, not the
     // active tab's: the shapes can go stale on different tab switches,
     // and clearing only the active one would leave the inactive source
@@ -440,9 +503,7 @@
         delete queryRejectedKeyBySource[tabSource];
       }
     });
-    clearTimeout(queryTimer);
     queryBackoffIndex = -1;
-    queryBusyRetryIndex = -1;
     queryRound();
   }
 
@@ -457,12 +518,14 @@
       if (res && res.terminal) { updateFavicon(); return; }
       scheduleNext(!!(res && res.ok));
       updateFavicon();
+      problemsRound();
     }).catch(function () {
       // A bug in rendering must not wedge the loop; treat as a failed
       // round and keep polling with backoff.
       running = false;
       scheduleNext(false);
       updateFavicon();
+      problemsRound();
     });
   }
 
@@ -479,11 +542,14 @@
   }
 
   // Immediately kick a fresh aggregate round (the operator clicked
-  // Refresh). Shares the single-in-flight / terminal gate; the Refresh
-  // button is additionally disabled during backoff (see syncRefreshBtn), so
-  // a manual click is an edge trigger with no queue and no backoff reset.
+  // Refresh). A click on a blocked button (isRefreshBlocked) still arrives
+  // here and does nothing, so a manual click is an edge trigger with no queue
+  // and no backoff reset.
+  // A usage read that failed waits for its own next try, save one the page
+  // says is waiting on a busy database: that is asked again beside the round.
   function kickRefresh() {
-    if (terminal || running) { return; }
+    if (isRefreshBlocked()) { return; }
+    askBusyDatabase();
     clearTimeout(timer);
     tick();
   }
@@ -508,6 +574,7 @@
         markQuerySourcesTransport();
         return { ok: false };
       }
+      isStatusFailing = false;
       // Each panel renders under its OWN error boundary: one malformed
       // same-version payload marks THAT source invalid_payload and leaves the
       // others -- and the round's 5s cadence -- untouched. Without this,
@@ -527,4 +594,61 @@
       if (queryBackoffIndex < 0 && !queryInFlight() && queryNudgeDue()) { queryRound(); }
       return { ok: true };
     });
+  }
+
+  // ---- the problem list ------------------------------------------------
+
+  // `/status/problems` rides the poll loop: every finished aggregate round
+  // asks for it, whatever that round's outcome, and so does opening its view.
+  // On load it waits for the first round, so that it never lands before the
+  // sections drawn above it.
+  // Its failures mark its own source alone and space out its own reads on the
+  // shared ladder; no other source and no other schedule hears of them.
+  var problemsCtrl = null;         // in-flight controller, for single-flight
+  var problemsBackoffIndex = -1;
+  var problemsDueAtMs = 0;         // no read before this instant
+  // The server's code for a list it could not read names a database, and none
+  // is read for this one, so the page shows a code of its own.
+  var PROBLEMS_UNAVAILABLE = 'problems_unavailable';
+
+  function wantsProblems() {
+    return viewFor(activeTab).sources.indexOf(PROBLEMS_SOURCE) >= 0;
+  }
+
+  function problemsRound() {
+    if (terminal || problemsCtrl || !wantsProblems() || performance.now() < problemsDueAtMs) { return; }
+    var ctrl = new AbortController();
+    problemsCtrl = ctrl;
+    var ticket = issueFetchTicket(PROBLEMS_SOURCE, PROBLEMS_SOURCE);
+    fetchStatus('/status/problems', ctrl).then(function (out) {
+      if (problemsCtrl === ctrl) { problemsCtrl = null; }
+      if (!fetchTicketIsCurrent(ticket)) { return; }
+      if (out.kind === 'forbidden') { enterTerminal(); return; }
+      noteProblemsRound(applyProblemsOutcome(out));
+    });
+  }
+
+  // Returns whether the list was served, live or not readable by this page.
+  function applyProblemsOutcome(out) {
+    if (out.kind !== 'ok') {
+      markSourceTransport(PROBLEMS_SOURCE);
+      return false;
+    }
+    renderPanelGuarded(PROBLEMS_SOURCE, problemsEnvelope(out.json));
+    return SOURCES[PROBLEMS_SOURCE].state !== 'unavailable';
+  }
+
+  function problemsEnvelope(env) {
+    if (!env || !env.unavailable) { return env; }
+    return {
+      schema_version: env.schema_version,
+      as_of: env.as_of,
+      data: env.data,
+      unavailable: PROBLEMS_UNAVAILABLE
+    };
+  }
+
+  function noteProblemsRound(ok) {
+    problemsBackoffIndex = ok ? -1 : Math.min(problemsBackoffIndex + 1, BACKOFF_STEPS_MS.length - 1);
+    problemsDueAtMs = ok ? 0 : performance.now() + BACKOFF_STEPS_MS[problemsBackoffIndex];
   }

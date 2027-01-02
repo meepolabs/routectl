@@ -166,11 +166,11 @@ async fn the_served_no_network_report_carries_the_tuning_section() {
     let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", tmp.path());
     let config_path = tmp.path().join("config.toml");
     let config = every_tier_config();
-    let usage_db_path = config.usage.db_path.clone();
     let inputs = ServedInputs::new(
         Arc::new(config),
         ResidentLearned {
             entries: Vec::new(),
+            refusal_answers: routectl_router::LearnedRefusalAnswers::default(),
             seed_clears: Vec::new(),
             now: Instant::now(),
             now_ms: 1_000,
@@ -181,16 +181,10 @@ async fn the_served_no_network_report_carries_the_tuning_section() {
             loaded_rows: 0,
         },
         super::ServedPrices::Pinned(crate::commands::pricing::PriceSnapshot::default()),
-        usage_db_path,
     );
 
-    let context = gather_context_no_network(
-        &config_path,
-        GatherSources::Served(Box::new(inputs)),
-        &[],
-        &crate::local_time::LocalZone::utc(),
-    )
-    .await;
+    let context =
+        gather_context_no_network(&config_path, GatherSources::Served(Box::new(inputs)), &[]).await;
     let report = build_report_no_network(&context);
 
     let names: Vec<&str> = tuning_findings(&report.findings)

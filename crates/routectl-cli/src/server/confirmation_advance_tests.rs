@@ -10,6 +10,7 @@
 
 use super::*;
 use crate::server::test_support::drain_usage_writer_strict;
+use routectl_usage::test_support::start_writer;
 
 use routectl_router::{
     Config, ModelEntry, ProviderEntry, Router, field_verdict_event_stamps_for_tests,
@@ -21,7 +22,7 @@ use routectl_usage::{CHANNEL_CAPACITY, CapabilityEvent, UsageHandle, UsageWriter
 use tempfile::TempDir;
 
 /// How long a wait may take before the test fails rather than hangs.
-const WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+const WAIT: std::time::Duration = routectl_usage::test_support::WRITER_HANG_LIMIT;
 
 /// The lane and field this file plants on.
 /// The `[models]` nickname the fixture configures.
@@ -120,8 +121,7 @@ fn field_event() -> CapabilityEvent {
 fn live_writer() -> (TempDir, UsageHandle, UsageWriter) {
     let dir = TempDir::new().expect("tempdir");
     let path = dir.path().join("usage.db");
-    drop(routectl_usage::open(&path).expect("migrating open"));
-    let (handle, writer) = UsageWriter::start(path, CHANNEL_CAPACITY, 0);
+    let (handle, writer) = start_writer(path, CHANNEL_CAPACITY, 0);
     (dir, handle, writer)
 }
 
@@ -494,7 +494,7 @@ impl ParkedWriter {
     fn release(mut self) -> (UsageWriter, TempDir) {
         let rx = self.rx.take().expect("release consumes the fixture once");
         let path = self.dir.path().join("usage.db");
-        drop(routectl_usage::open(&path).expect("migrating open"));
+        routectl_usage::test_support::prepare_ledger(&path);
         let writer = UsageWriter::start_over_channel(path, 0, rx, Arc::clone(&self.counters));
         (writer, self.dir)
     }

@@ -43,8 +43,10 @@
 # REFUSES, writing nothing, when: the dialect is unknown; no line for that
 # request id and dialect exists; two lines disagree; the body carries a cap
 # or elision marker (`[truncated at`, `... [truncated]`,
-# `(json body, N bytes, not excerpted)`, `<html error page, N bytes>`) --
-# a capped body is not the envelope; the fixture already exists without
+# `(json body, N bytes, not excerpted)`, `<html error page, N bytes>`) or a
+# redaction marker (`<redacted len=N>` or `{"redacted": true}` as a whole
+# value, which routectl logs in place of one it hides) --
+# such a body is not the envelope; the fixture already exists without
 # --force; or `scrub-fixture.sh --check` finds residual personal data.
 # The scrub gate runs on the staged file, so what it scans is byte-for-byte
 # what lands.
@@ -162,6 +164,7 @@ FIELDS = re.compile(
 TYPE_RE = re.compile(r'(?<![A-Za-z0-9_])upstream_type="([^"\\]*)"')
 JSON_ELIDED = re.compile(r"\(json body, \d+ bytes, not excerpted\)")
 HTML_ELIDED = re.compile(r"<html error page, \d+ bytes>")
+REDACTED_TEXT = re.compile(r"<redacted len=\d+>")
 
 
 def refuse(reason):
@@ -182,6 +185,19 @@ def body_record(line):
     return m.group(1), int(m.group(2)), m.group(3)
 
 
+# Whole values only: a provider's own message can quote either form.
+def redaction_marker_in(value):
+    if isinstance(value, str):
+        return "a `<redacted len=N>` marker" if REDACTED_TEXT.fullmatch(value) else None
+    if isinstance(value, dict):
+        if len(value) == 1 and value.get("redacted") is True:
+            return "a `{\"redacted\": true}` marker"
+        value = list(value.values())
+    if isinstance(value, list):
+        return next(filter(None, map(redaction_marker_in, value)), None)
+    return None
+
+
 def marker_in(body):
     if "[truncated at " in body:
         return "a `[truncated at N bytes]` cap marker"
@@ -191,7 +207,11 @@ def marker_in(body):
         return "a `(json body, N bytes, not excerpted)` marker"
     if HTML_ELIDED.search(body):
         return "an `<html error page, N bytes>` marker"
-    return None
+    try:
+        value = json.loads(body)
+    except ValueError:
+        value = body
+    return redaction_marker_in(value)
 
 
 def lifted_type(lines, start):

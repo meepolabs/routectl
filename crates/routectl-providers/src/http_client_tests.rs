@@ -613,3 +613,182 @@ fn user_agent_validity_matches_whether_the_client_builds() {
         assert_eq!(super::is_valid_user_agent(user_agent), builds, "{label}");
     }
 }
+
+/// What the log shows of `url` for an entry whose `base_url` is `base`.
+fn shown(url: &str, base: Option<&str>) -> String {
+    super::loggable_url(&reqwest::Url::parse(url).unwrap(), base)
+}
+
+#[test]
+fn a_logged_url_masks_exactly_the_configured_path() {
+    let host = "https://h.example:8443";
+    // (base path, request path, shown path)
+    let rows = [
+        ("no path", "", "/v1/messages", "/v1/messages"),
+        ("bare slash", "/", "/v1/messages", "/v1/messages"),
+        (
+            "public path",
+            "/v1",
+            "/v1/chat/completions",
+            "/[redacted]/chat/completions",
+        ),
+        (
+            "two segments",
+            "/openai/v1",
+            "/openai/v1/responses",
+            "/[redacted]/responses",
+        ),
+        (
+            "trailing slash",
+            "/s3cret/",
+            "/s3cret/v1/messages",
+            "/[redacted]/v1/messages",
+        ),
+        (
+            "percent-encoded",
+            "/a%2Fb",
+            "/a%2Fb/v1/messages",
+            "/[redacted]/v1/messages",
+        ),
+        (
+            "also starts the request path",
+            "/v1",
+            "/v1/v1/messages",
+            "/[redacted]/v1/messages",
+        ),
+        ("nothing appended", "/s3cret", "/s3cret", "/[redacted]"),
+        (
+            "only part of a segment",
+            "/v1",
+            "/v1beta/models",
+            "/[redacted]",
+        ),
+        ("another path", "/s3cret", "/elsewhere", "/[redacted]"),
+    ];
+    for (name, base, path, expected) in rows {
+        let base = format!("{host}{base}");
+        assert_eq!(
+            shown(&format!("{host}{path}"), Some(&base)),
+            format!("{host}{expected}"),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        shown("https://h.example/a/b", Some("not a url")),
+        "https://h.example/[redacted]"
+    );
+    assert_eq!(
+        shown("https://h.example/a/b", None),
+        "https://h.example/a/b"
+    );
+}
+
+#[test]
+fn a_logged_url_never_shows_user_info_a_query_or_a_fragment() {
+    let url =
+        "https://PLANTEDUSER:PLANTEDPASS@h.example/v1/messages?PLANTEDQUERY=1#PLANTEDFRAGMENT";
+    for base in [None, Some("https://PLANTEDUSER:PLANTEDPASS@h.example")] {
+        assert_eq!(shown(url, base), "https://h.example/v1/messages");
+    }
+}
+
+#[test]
+fn a_logged_url_is_ascii_and_length_capped() {
+    let long = format!("https://h.example/{}", "a".repeat(5000));
+    assert_eq!(shown(&long, None).len(), "https://h.example".len() + 256);
+    assert_eq!(
+        shown("https://h.example/caf\u{e9}\u{1b}[31m", None),
+        "https://h.example/caf%C3%A9%1B[31m"
+    );
+}
+
+/// Serve one raw answer to every connection, or none and close.
+async fn answering_raw(answer: &'static [u8]) -> std::net::SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut request = [0u8; 4096];
+            let _ = tokio::io::AsyncReadExt::read(&mut stream, &mut request).await;
+            let _ = tokio::io::AsyncWriteExt::write_all(&mut stream, answer).await;
+        }
+    });
+    addr
+}
+
+/// Finds no host name, so a lookup fails without asking the machine's resolver.
+struct NoNameFound;
+
+impl reqwest::dns::Resolve for NoNameFound {
+    fn resolve(&self, _: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        Box::pin(std::future::ready(Err("no such host".into())))
+    }
+}
+
+#[tokio::test]
+async fn an_unsent_request_names_its_reason_in_fixed_words() {
+    // Arrange: a bound socket that does not listen refuses connections, and
+    // one that listens without answering lets a request time out.
+    let refusing = tokio::net::TcpSocket::new_v4().unwrap();
+    refusing.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let front =
+        routectl_testkit::tls_front::TlsFront::start("localhost", silent.local_addr().unwrap())
+            .await;
+    let rows = [
+        (
+            format!("http://{}", refusing.local_addr().unwrap()),
+            "connection refused",
+        ),
+        (
+            format!("http://{}", silent.local_addr().unwrap()),
+            "timed out",
+        ),
+        ("http://name.invalid".to_string(), "name not found"),
+        (
+            format!("http://{}", answering_raw(b"").await),
+            "connection closed",
+        ),
+        (
+            format!("https://{}", answering_raw(b"").await),
+            "TLS handshake failed",
+        ),
+        (
+            format!(
+                "https://{}",
+                answering_raw(b"HTTP/1.1 400 Bad\r\n\r\n").await
+            ),
+            "TLS handshake failed",
+        ),
+        (
+            format!("https://localhost:{}", front.addr.port()),
+            "TLS handshake failed",
+        ),
+        (
+            format!("http://{}", answering_raw(b"not http\r\n\r\n").await),
+            "request failed",
+        ),
+    ];
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .dns_resolver(std::sync::Arc::new(NoNameFound))
+        .resolve("localhost", front.addr)
+        .timeout(std::time::Duration::from_secs(2))
+        .build()
+        .unwrap();
+    for (origin, reason) in rows {
+        // Act
+        let err = client
+            .get(format!("{origin}/a/b?PLANTEDQUERY=1"))
+            .send()
+            .await
+            .expect_err("nothing answers");
+
+        // Assert
+        assert_eq!(
+            super::unreachable_text(Some("team"), None, &err),
+            format!("could not reach {origin}/a/b (provider: team): {reason}"),
+            "{err:?}"
+        );
+    }
+}

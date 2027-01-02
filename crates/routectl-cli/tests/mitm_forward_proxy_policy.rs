@@ -149,6 +149,7 @@ fn credential_request() -> ForwardRequest {
         raw_path_and_query: "/v1/messages".to_string(),
         headers,
         body: reqwest::Body::from(BODY_SENTINEL),
+        provider: None,
     }
 }
 

@@ -194,6 +194,13 @@ pub(super) fn take_start_members(
     }
 }
 
+/// Whether `opaque_events` holds the stop of a known upstream block.
+pub(super) fn carries_block_stop(opaque_events: &[OpaqueSseEvent]) -> bool {
+    opaque_events.iter().any(|event| {
+        matches!(event, OpaqueSseEvent::KnownEventExtras { event_type, .. } if event_type == CONTENT_BLOCK_STOP)
+    })
+}
+
 /// Add each carried member to `target` that the render did not write.
 pub(super) fn merge_carried(target: &mut Map<String, Value>, carried: &Map<String, Value>) {
     for (key, value) in carried {

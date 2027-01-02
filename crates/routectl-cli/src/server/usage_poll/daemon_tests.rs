@@ -1,7 +1,8 @@
 //! The usage poll in the assembled daemon: with a credential store both
 //! background drivers run and report their own health, a restart starts
 //! every seat at `no_reading` whatever history the ledger holds, and the
-//! poll's usage handle is released before the writer drains, so graceful
+//! usage handle in the router the poll holds is released before the writer
+//! drains, so graceful
 //! shutdown still drains rather than waiting out its deadline. Without a
 //! store neither driver runs.
 //!
@@ -18,13 +19,14 @@ use arc_swap::ArcSwap;
 use routectl_auth::{MemoryStore, SecretStore};
 use routectl_router::{CURRENT_CONFIG_VERSION, Config, ObservationStamp, ReportState, Router};
 use routectl_testkit::with_capture;
+use routectl_usage::test_support::{drain_writer, start_writer};
 use routectl_usage::{
-    AccountReadingRow, AccountReadingSource, AccountReadingWindow, UsageWriter, WindowLengthClass,
-    WindowStarted,
+    AccountReadingRow, AccountReadingSource, AccountReadingWindow, WindowLengthClass, WindowStarted,
 };
 use serde_json::Value;
 use tokio::net::TcpListener;
 
+use crate::server::CompositeStore;
 use crate::server::serve::{DaemonTestSeams, serve_on_listener_with_injected_router};
 
 const SEAT: &str = "anthropic#a";
@@ -46,7 +48,7 @@ fn config(usage_db: &Path) -> Config {
 async fn seed_history(usage_db: &Path) {
     let path = usage_db.to_path_buf();
     tokio::task::spawn_blocking(move || {
-        let (handle, writer) = UsageWriter::start(path, 4, 0);
+        let (handle, writer) = start_writer(path, 4, 0);
         let now_ms = super::rig::now_ms();
         let window = |window_secs, length_class| AccountReadingWindow {
             window_secs,
@@ -56,22 +58,24 @@ async fn seed_history(usage_db: &Path) {
             reset_ms: Some(now_ms + 3_600_000),
             started: WindowStarted::Yes,
         };
-        handle.try_send_account_readings(vec![
-            AccountReadingRow {
-                ts_ms: now_ms,
-                account: SEAT.into(),
-                source: AccountReadingSource::Poll,
-                window: Some(window(18_000, WindowLengthClass::Short)),
-            },
-            AccountReadingRow {
-                ts_ms: now_ms,
-                account: SEAT.into(),
-                source: AccountReadingSource::Poll,
-                window: Some(window(604_800, WindowLengthClass::Long)),
-            },
-        ]);
+        handle
+            .try_send_account_readings(vec![
+                AccountReadingRow {
+                    ts_ms: now_ms,
+                    account: SEAT.into(),
+                    source: AccountReadingSource::Poll,
+                    window: Some(window(18_000, WindowLengthClass::Short)),
+                },
+                AccountReadingRow {
+                    ts_ms: now_ms,
+                    account: SEAT.into(),
+                    source: AccountReadingSource::Poll,
+                    window: Some(window(604_800, WindowLengthClass::Long)),
+                },
+            ])
+            .expect("queued");
         drop(handle);
-        writer.shutdown();
+        drain_writer(writer);
     })
     .await
     .expect("the seeding writer drains");
@@ -97,7 +101,7 @@ struct Daemon {
 
 /// Where the daemon's credentials come from.
 enum Credentials {
-    /// The routectl-managed store, opened by the daemon itself at this file.
+    /// The routectl-managed store, at this file.
     ManagedAt(PathBuf),
     /// A caller-supplied resolver: the daemon has no managed store.
     Injected(Arc<dyn SecretStore>),
@@ -106,8 +110,11 @@ enum Credentials {
 impl Daemon {
     /// Serve `config` over `credentials`.
     async fn spawn(config: Config, credentials: Credentials) -> Self {
-        let (secrets, credentials_path) = match credentials {
-            Credentials::ManagedAt(path) => (None, Some(path)),
+        let (secrets, managed_store) = match credentials {
+            Credentials::ManagedAt(path) => {
+                let store = CompositeStore::open_at(path).await.expect("open the store");
+                (None, Some(store))
+            }
             Credentials::Injected(store) => (Some(store), None),
         };
         let listener = TcpListener::bind("127.0.0.1:0")
@@ -124,7 +131,7 @@ impl Daemon {
             DaemonTestSeams {
                 router_observer: Some(observer_tx),
                 shutdown: Some(shutdown),
-                credentials_path,
+                managed_store,
                 ..DaemonTestSeams::default()
             },
         ));
@@ -172,7 +179,7 @@ impl Daemon {
 /// A daemon over a credential store and a ledger holding the seat's earlier
 /// poll history: both drivers run with their own health, the restarted
 /// meter holds no reading for the seat, and shutdown drains the writer with
-/// the poll's handle already released.
+/// every usage handle already released.
 #[tokio::test]
 async fn with_a_store_both_drivers_run_a_restart_reads_no_reading_and_the_writer_drains() {
     // Arrange
@@ -206,7 +213,7 @@ async fn with_a_store_both_drivers_run_a_restart_reads_no_reading_and_the_writer
     let (health, reading) = outcome;
 
     // Assert
-    assert_eq!(health["schema_version"], 9);
+    assert_eq!(health["schema_version"], 10);
     assert_eq!(health["data"]["seat_driver"]["running"], true);
     assert_eq!(health["data"]["usage_poll_driver"]["running"], true);
     assert_eq!(reading.report, ReportState::NoReading);

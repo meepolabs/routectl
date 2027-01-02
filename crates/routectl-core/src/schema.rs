@@ -24,6 +24,18 @@ use crate::content_part::ContentPart;
 use crate::system_content::SystemContent;
 use crate::tool_def::ToolDef;
 
+/// Read a `null` member as an absent one, for a member whose type has no
+/// `null` of its own. Goes with `#[serde(default)]` on every such member of
+/// the Chat reply types: some hosts write `null` where others leave the
+/// member out.
+fn null_as_default<'de, D, T>(deserializer: D) -> std::result::Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Option::<T>::deserialize(deserializer).map(Option::unwrap_or_default)
+}
+
 /// Deserialize the OpenAI `stop` field, which the spec allows as EITHER
 /// a bare string (`"###"`) OR an array of strings (`["A","B"]`). serde's
 /// derive only accepts the array shape, so a bare string would fail and
@@ -261,9 +273,11 @@ impl ChatReasoningKey {
 
 /// One preserved Responses `input[]` item plus the number of MODELED
 /// (non-passthrough) input items that preceded it in the inbound array.
-/// The Responses egress splices each entry back in after that many
-/// modeled egress items so a preserved codex-only item keeps its
-/// original conversation position instead of being shoved to the tail.
+/// With the entry's rank among the preserved items this gives the item's
+/// index in the client's `input[]`. The Responses egress splices each entry
+/// back in at that place among the items it emits, so a preserved
+/// codex-only item keeps its original conversation position instead of
+/// being shoved to the tail.
 #[derive(Debug, Clone)]
 pub struct ResponsesPassthroughItem {
     /// Count of modeled input items that appeared before this one in the
@@ -379,6 +393,57 @@ pub struct ResponsesItemMemberEntry {
     pub members: Map<String, Value>,
 }
 
+/// The client `input[]` items one canonical message was built from, in the
+/// client's order. An assistant turn folds its reasoning, message and call
+/// items into separate fields that keep no order between them; the
+/// Responses egress reads the order here. The identities let a reader tell
+/// which items are still there after the message changed.
+#[derive(Debug, Clone)]
+pub struct ResponsesTurnItems {
+    /// Role of the message the items were folded into.
+    pub role: Role,
+    /// The items, by ascending `index`. An item that left nothing in the
+    /// message (a `reasoning` item with no content) is absent.
+    pub items: Vec<ResponsesTurnItem>,
+}
+
+/// One client `input[]` item held by a canonical message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResponsesTurnItem {
+    /// Position of the item in the client's `input[]`.
+    pub index: usize,
+    /// What the item is, and how to find it in the message.
+    pub kind: ResponsesTurnItemKind,
+}
+
+/// The kind and identity of a [`ResponsesTurnItem`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResponsesTurnItemKind {
+    /// A `message` item: the message's content.
+    Message,
+    /// A `function_call_output` item: the message's content. Canonical holds
+    /// a list of one plain text as text and an empty list as null, so only
+    /// `is_list` tells them from a string.
+    ToolOutput {
+        /// Whether the client sent `output` as a list.
+        is_list: bool,
+    },
+    /// A `reasoning` item: `details` consecutive `reasoning_details`
+    /// entries, each carrying `id`.
+    Reasoning {
+        /// The item's `id`.
+        id: Option<String>,
+        /// How many entries the item became.
+        details: usize,
+    },
+    /// A `function_call` item: the `tool_calls` entry with this `id`, empty
+    /// when the client sent none.
+    FunctionCall {
+        /// The entry's `id`.
+        call_id: String,
+    },
+}
+
 /// One per-block Responses `prompt_cache_breakpoint` the client sent,
 /// recorded by the Responses ingress so a same-dialect Responses egress can
 /// put it back on the `input_text` part it came from. The canonical content
@@ -429,16 +494,17 @@ pub struct ResponsesCacheBreakpoint {
 /// fields (`claude_code_headers`, `stainless_headers`,
 /// `responses_input_passthrough`, `responses_cache_breakpoints`,
 /// `responses_namespaces`, `responses_developer_turns`,
-/// `responses_item_members`, `inbound_session_key`,
+/// `responses_item_members`, `responses_item_order`,
+/// `responses_thinking_left_out`, `inbound_session_key`,
 /// `inbound_session_key_derived`, `forwarded_bearer`, `provenance`, `anthropic_thinking_display`,
 /// `anthropic_thinking`, `chat_reasoning_keys`, `chat_reasoning_value_conflict`,
-/// `chat_message_indices`), which
+/// `chat_message_indices`, `chat_search_offered`), which
 /// egresses read and re-emit deliberately rather than by serialization.
-/// The same holds for the per-request `withheld_betas` the router sets, the
-/// per-attempt
+/// The same holds for `withheld_betas` and `search_results_as_json`, which the
+/// router sets, the per-attempt
 /// `translation_report`, `beta_assembly` and `wire_tap` slots, which only
 /// providers write into, the wire-check carriage (`ingress_wire`, `declared_edits`),
-/// and the per-request `observation` slot.
+/// the egress-local `claude_search_at`, and the per-request `observation` slot.
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct RoutectlInternal {
@@ -509,13 +575,21 @@ pub struct RoutectlInternal {
     /// sent none, filling it from [`Self::max_output_tokens`]. Set by the
     /// router per target; false on an egress that forwards omission.
     pub fills_max_tokens: bool,
+    /// The client turned reasoning off, and the "none" that says so was
+    /// replaced by a level or left out because the target refuses it. The
+    /// egress then adds nothing that asks for reasoning.
+    pub reasoning_off_repaired: bool,
 
-    /// Whether this attempt's egress composes the canonical
-    /// `reasoning.effort` into an Anthropic `output_config.effort`, which
-    /// ships it in Anthropic's range (`minimal` as `low`). Set by the router
-    /// per target; false on an egress that ships the canonical effort as it
-    /// is, and for a caller that never sets it.
-    pub composes_anthropic_effort: bool,
+    /// The `budget_tokens` in [`Self::anthropic_thinking`] was composed by the
+    /// router for this attempt's output limit, so it follows that limit when
+    /// it is lowered. False for a budget the client sent and for one raised to
+    /// a minimum the target named. Starts false on every target.
+    pub thinking_budget_composed: bool,
+
+    /// The egress this attempt is sent with, for a reader that must know what
+    /// its body will carry. Set by the router per target; `None` before a
+    /// target is chosen, and for a caller that never sets it.
+    pub egress: Option<crate::wire_check::EgressKind>,
 
     /// Operator-configured `anthropic-beta` flags composed by the
     /// dispatch layer from provider `header_extras["anthropic-beta"]`
@@ -591,6 +665,14 @@ pub struct RoutectlInternal {
     /// consumer is client traffic and is counted.
     pub background_probe: bool,
 
+    /// Whether the caller logs a 429 of this attempt itself, once it knows
+    /// if another target served the request. The egress then writes its own
+    /// line for status 429 at DEBUG instead of WARN; every other status is
+    /// unaffected. The router's fallback walk sets it on each attempt.
+    /// Default `false`: a caller that does not report the 429 keeps the
+    /// egress's WARN.
+    pub caller_logs_rate_limit: bool,
+
     /// Which ingress dialect produced this canonical request. Set by the
     /// ingress adapter at parse time; defaults to `Library` for consumers
     /// that build a `ChatRequest` directly (no ingress in the loop).
@@ -607,9 +689,10 @@ pub struct RoutectlInternal {
     /// on replay. This is the item-level analogue of
     /// `ContentPart::Other`, which preserves unmodeled CONTENT blocks.
     ///
-    /// Preserve-and-passthrough only: ONLY the Responses egress reads
-    /// this, and it forwards the raw JSON verbatim -- no cross-dialect
-    /// translation. Every other egress ignores the field, so a
+    /// Preserve-and-passthrough only: ONLY the Responses egress sends
+    /// these, the raw JSON verbatim -- no cross-dialect translation. Every
+    /// other egress reads the field only to count the freeform tools, calls
+    /// and results it leaves out ([`crate::tool_def::FreeformLoss`]), so a
     /// codex-only kind never corrupts a non-Responses upstream body.
     /// Each entry carries the count of MODELED input items that preceded
     /// it inbound (`modeled_prefix`), so the egress splices it back into
@@ -649,6 +732,19 @@ pub struct RoutectlInternal {
     /// library consumers and for every non-Responses ingress.
     pub responses_item_members: ResponsesInputItemMembers,
 
+    /// The client `input[]` items each entry of `ChatRequest.messages` was
+    /// built from, recorded by the OpenAI Responses ingress, one entry per
+    /// message. Only the Responses egress reads it, to emit each turn's
+    /// items in the client's order and a listed tool output as a list; it
+    /// ignores a record that no longer matches the messages. Empty for
+    /// library consumers and for every non-Responses ingress.
+    pub responses_item_order: Vec<ResponsesTurnItems>,
+
+    /// The OpenAI Responses ingress left Claude thinking out of the client's
+    /// history because a web search stood before it in its turn. Read once,
+    /// before dispatch, to count the loss on the request's `observation`.
+    pub responses_thinking_left_out: bool,
+
     /// INBOUND per-conversation key captured by EVERY ingress dialect from
     /// a HEADER candidate first, a BODY candidate second. The Anthropic
     /// ingress reads the `x-claude-code-session-id` header, falling back to
@@ -664,12 +760,10 @@ pub struct RoutectlInternal {
     ///
     /// This is the CANONICAL inbound session identity: both the usage
     /// ledger's `UsageRecord.session_id` column (`build_usage_draft` reads
-    /// this field directly) and the K-estimator's per-session sample store
-    /// (`record_k_sample`) key on this SAME value. A session identified
-    /// only via a body fallback (no header) therefore still gets a durable
-    /// ledger row and survives a K-store rebuild after a restart -- there
-    /// is no separate, header-only derivation to drift out of sync with
-    /// this one.
+    /// this field directly) and the router's sticky pin key on this SAME
+    /// value. A session identified only via a body fallback (no header)
+    /// therefore still gets a durable ledger row -- there is no separate,
+    /// header-only derivation to drift out of sync with this one.
     ///
     /// CAVEAT for every consumer: the field carries NO provenance, and not
     /// every source means the same thing. A header-derived key is a real
@@ -749,6 +843,11 @@ pub struct RoutectlInternal {
     /// bump; the empty default allocates nothing.
     pub withheld_betas: std::sync::Arc<[String]>,
 
+    /// Whether the Bedrock Converse egress sends the search results inside
+    /// tool results as JSON data instead of its own block for them. Set by the
+    /// router on one attempt, for a target that refuses the block.
+    pub search_results_as_json: bool,
+
     /// Slot where an egress records the tools it withheld or refused to
     /// translate on this attempt; the router reads it after the call. `None`
     /// means nobody is listening and the egress records nothing.
@@ -806,6 +905,18 @@ pub struct RoutectlInternal {
     /// Empty for every other ingress and for library consumers; it no longer
     /// describes `messages` once its length differs.
     pub chat_message_indices: Vec<usize>,
+
+    /// Whether routectl added a hosted web search to [`ChatRequest::tools`] for
+    /// the Chat client's search option. Kept here because the client can write
+    /// any tool, one that looks the same included. Set only by
+    /// [`crate::tool_def::offer_chat_search`].
+    pub chat_search_offered: bool,
+
+    /// The index in [`ChatRequest::tools`] of the web search routectl wrote in
+    /// Claude's form in place of the client's. An index, because the client can
+    /// write a tool that reads the same. Set only by the anthropic-api egress,
+    /// on its own copy of the request; the router never carries it.
+    pub claude_search_at: Option<usize>,
 }
 
 /// What an Anthropic client sent as `thinking`, in the three states a
@@ -1009,7 +1120,11 @@ pub struct Message {
 
     /// Echoed reasoning from a prior assistant turn (typed-blocks shape).
     /// Anthropic tool-use loops require these to be passed back unmodified.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "null_as_default",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub reasoning_details: Vec<ReasoningDetail>,
 
     /// Optional author name (OpenAI function/tool naming).
@@ -1025,8 +1140,8 @@ pub struct Message {
     /// OpenAI safety-refusal string. Returned on `choices[].message.refusal`
     /// alongside `content: null` when the model declines; canonical had no
     /// slot, so the client saw an empty assistant turn with no signal.
-    /// Request-side this is always `None` (skip_serializing_if omits it,
-    /// no wire change on outbound requests).
+    /// On a request it holds the refusal of an earlier assistant turn the
+    /// client sent back, and is `None` on every other message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refusal: Option<String>,
 
@@ -1134,7 +1249,7 @@ pub struct ReasoningConfig {
 
 impl ReasoningConfig {
     /// Effort token that turns reasoning off.
-    const OFF_EFFORT: &'static str = "none";
+    pub const OFF_EFFORT: &'static str = "none";
 
     /// Whether this config asks for reasoning to be off: `enabled` is
     /// `Some(false)` or `effort` is `"none"`. An explicit `"none"` effort
@@ -1142,6 +1257,17 @@ impl ReasoningConfig {
     #[must_use]
     pub fn is_off(&self) -> bool {
         self.enabled == Some(false) || self.effort.as_deref().is_some_and(Self::is_off_effort)
+    }
+
+    /// Whether this config asks for reasoning: it is not off
+    /// ([`Self::is_off`], so an explicit `enabled: false` or a `"none"`
+    /// effort wins over every other field), and it sets `enabled: true`, a
+    /// budget, or an effort. A config carrying none of those asks for
+    /// nothing.
+    #[must_use]
+    pub fn requests_reasoning(&self) -> bool {
+        !self.is_off()
+            && (self.enabled == Some(true) || self.max_tokens.is_some() || self.effort.is_some())
     }
 
     /// Whether a bare effort token means reasoning off. Exact,
@@ -1160,13 +1286,13 @@ impl ReasoningConfig {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ChatResponse {
     /// Upstream response id (empty when the upstream omitted it).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub id: String,
     /// Model that produced the response (empty when omitted).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub model: String,
     /// Unix creation timestamp (zero when omitted).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub created: i64,
     /// Completion choices.
     pub choices: Vec<Choice>,
@@ -1203,7 +1329,7 @@ pub struct ChatResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Choice {
     /// Zero-based choice index.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub index: u32,
     /// The assistant message for this choice.
     pub message: Message,
@@ -1235,13 +1361,13 @@ pub struct Choice {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Usage {
     /// Tokens in the prompt.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub prompt_tokens: u32,
     /// Tokens generated in the completion.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub completion_tokens: u32,
     /// Sum of prompt and completion tokens.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub total_tokens: u32,
     /// Reasoning tokens billed, when the upstream reports them separately.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1395,13 +1521,13 @@ pub struct TokenCount {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ChatChunk {
     /// Upstream chunk id (empty when omitted).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub id: String,
     /// Model that produced the chunk (empty when omitted).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub model: String,
     /// Per-choice deltas carried by this chunk.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub choices: Vec<ChunkChoice>,
     /// Streaming usage update. Anthropic emits cache stats in
     /// `message_delta` events; routectl surfaces them here so OpenAI-SSE
@@ -1435,9 +1561,12 @@ pub struct ChatChunk {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChunkChoice {
     /// Zero-based choice index this delta applies to.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub index: u32,
-    /// The incremental delta for this choice.
+    /// The incremental delta for this choice. Empty when the wire has none:
+    /// Azure OpenAI's asynchronous content filter sends its annotations, and
+    /// a `content_filter` finish, on a choice without `delta`.
+    #[serde(default, deserialize_with = "null_as_default")]
     pub delta: ChunkDelta,
     /// Why generation stopped, on the terminal chunk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1459,12 +1588,21 @@ pub struct ChunkDelta {
     /// Incremental text content.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content: Option<String>,
+    /// Incremental refusal text, the streamed counterpart of
+    /// [`Message::refusal`]. Text a client is shown, not the evidence signal:
+    /// that is `UpstreamMeta::refused`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<String>,
     /// Upstream `reasoning_content` is coalesced here by the SSE chunk
     /// preprocessor; see `coalesce_reasoning_content` in openai_compat/sse.rs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<String>,
     /// Incremental typed reasoning blocks.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "null_as_default",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub reasoning_details: Vec<ReasoningDetail>,
     /// Incremental assistant tool-call requests, passed through verbatim.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1828,8 +1966,7 @@ mod tests {
         assert_eq!(out["refusal"], "I can't help with that.");
     }
 
-    /// On the request side `refusal` is `None` and skip_serializing_if
-    /// omits it -- no wire change on outbound messages.
+    /// A message with no refusal serializes without the member.
     #[test]
     fn message_refusal_absent_is_omitted_on_serialize() {
         let msg = Message {
@@ -2047,6 +2184,25 @@ mod tests {
             !wire.contains("stainless_headers"),
             "carrier field name leaked to the wire: {wire}"
         );
+    }
+
+    /// No request body can quiet an egress's rate-limit line: the carrier is
+    /// skipped by serde, so a body naming it leaves the flag at its default.
+    #[test]
+    fn a_request_body_cannot_set_caller_logs_rate_limit() {
+        for named in [
+            json!({"routectl_internal": {"caller_logs_rate_limit": true}}),
+            json!({"caller_logs_rate_limit": true}),
+        ] {
+            let mut body = json!({"model": "gpt-4o", "messages": []});
+            body.as_object_mut()
+                .unwrap()
+                .extend(named.as_object().unwrap().clone());
+
+            let req: ChatRequest = serde_json::from_value(body).unwrap();
+
+            assert!(!req.routectl_internal.caller_logs_rate_limit, "{named}");
+        }
     }
 
     /// Debug of the newtype alone prints a fixed placeholder and never
@@ -2296,3 +2452,7 @@ mod thinking_tests;
 #[cfg(test)]
 #[path = "schema_thinking_object_tests.rs"]
 mod thinking_object_tests;
+
+#[cfg(test)]
+#[path = "schema_null_member_tests.rs"]
+mod null_member_tests;

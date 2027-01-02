@@ -5,10 +5,10 @@
 //!
 //! [`UsagePollJob`] is a [`SeatJob`]: the seat driver acquires each seat's
 //! credential generation before `run` reads its token, and `apply` lands the
-//! outcome under that generation. `apply` writes three things and nothing
-//! else: the poll schedule, the account meter (through
-//! `Router::observe_polled_usage`, accepted bodies only) and the reading
-//! history (accepted readings only). Eligibility, the breaker, credential
+//! outcome under that generation. `apply` writes two things and nothing
+//! else: the poll schedule and the account meter (through
+//! `Router::observe_polled_usage`, accepted bodies only), which reports each
+//! accepted reading to the reading history as it does a response's. Eligibility, the breaker, credential
 //! marks and the token are never touched, whatever the endpoint answered.
 //! A credentials reload between the token read and `apply` supersedes the
 //! poll, since the router learns of a re-login only after the store does.
@@ -25,9 +25,6 @@ mod client;
 pub(super) use self::client::build_failure as client_build_failure;
 #[cfg(any(test, feature = "test-utils"))]
 pub use self::client::network_fence::{FenceProbe, probe_production_client};
-mod history;
-#[cfg(test)]
-pub use self::history::rows as history_rows_for_tests;
 mod schedule;
 
 use std::collections::BTreeSet;
@@ -41,7 +38,6 @@ use routectl_core::sanitize_for_log;
 use routectl_router::{
     AcceptedReading, Config, ObservationStamp, PolledUsageRejection, Router, UsageVendor,
 };
-use routectl_usage::UsageHandle;
 
 use arc_swap::ArcSwap;
 use tokio::sync::watch;
@@ -50,6 +46,7 @@ use tokio::task::JoinHandle;
 use self::client::{FetchResult, SeatCredential, UsagePollClient, usage_user_agent};
 use self::schedule::{PollOutcome, PollSchedule, RandomJitter, SeatCandidate};
 use crate::handlers::status::DaemonMeta;
+use crate::server::reading_history::epoch_ms;
 use crate::server::seat_driver::{
     ConfiguredUserAgent, ManagedSeat, SeatJob, SeatVerdict, accounts_awaiting_login, managed_seats,
     run_seat_driver,
@@ -215,7 +212,7 @@ pub(super) enum PollAttempt {
 }
 
 pub(super) enum AttemptResult {
-    /// No token outside the refresh lead window; nothing was sent.
+    /// No token, or one due for renewal; nothing was sent.
     TokenNotReady,
     /// A Codex login with no recorded ChatGPT account id; nothing was sent.
     NoAccountId,
@@ -226,7 +223,6 @@ pub(super) enum AttemptResult {
 pub struct UsagePollJob {
     store: Arc<OAuthStore>,
     client: UsagePollClient,
-    usage: UsageHandle,
     state: UsagePollState,
     /// The published router, read before a token is read and again when a
     /// result lands, to see the current `[usage] poll` switch.
@@ -237,15 +233,10 @@ impl UsagePollJob {
     /// The production job. Building it resolves no vendor client identity:
     /// the Codex identity headers are read per request, so they reflect
     /// whatever the provider factory installed before the first poll.
-    pub fn new(
-        store: Arc<OAuthStore>,
-        usage: UsageHandle,
-        live_router: Arc<ArcSwap<Router>>,
-    ) -> reqwest::Result<Self> {
+    pub fn new(store: Arc<OAuthStore>, live_router: Arc<ArcSwap<Router>>) -> reqwest::Result<Self> {
         Ok(Self::with_parts(
             store,
             UsagePollClient::new()?,
-            usage,
             UsagePollState::new(RandomJitter::from_os(), Arc::new(SystemClock)),
             live_router,
         ))
@@ -254,14 +245,12 @@ impl UsagePollJob {
     const fn with_parts(
         store: Arc<OAuthStore>,
         client: UsagePollClient,
-        usage: UsageHandle,
         state: UsagePollState,
         live_router: Arc<ArcSwap<Router>>,
     ) -> Self {
         Self {
             store,
             client,
-            usage,
             state,
             live_router,
         }
@@ -273,7 +262,6 @@ impl UsagePollJob {
     }
 
     fn land_body(
-        &self,
         router: &Router,
         seat: &ManagedSeat,
         vendor: UsageVendor,
@@ -281,12 +269,7 @@ impl UsagePollJob {
         generation: u64,
     ) -> PollOutcome {
         match router.observe_polled_usage(&seat.account, vendor, body, generation) {
-            Ok(accepted) => {
-                let outcome = accepted_outcome(&accepted);
-                self.usage
-                    .try_send_account_readings(history::rows(&seat.account, &accepted));
-                outcome
-            }
+            Ok(accepted) => accepted_outcome(&accepted),
             // A seat dropped from the config, or a re-login, while the poll
             // was in flight: the body describes nothing current.
             Err(PolledUsageRejection::NotAdmitted | PolledUsageRejection::Superseded) => {
@@ -338,7 +321,7 @@ impl SeatJob for UsagePollJob {
                     .iter()
                     .find(|reading| reading.account == seat.account)
                     .and_then(|reading| reading.last_accepted)
-                    .map(|last| history::epoch_ms(last.observed_at)),
+                    .map(|last| epoch_ms(last.observed_at)),
             })
             .collect();
         let now_ms = self.state.clock.now_ms();
@@ -406,7 +389,7 @@ impl SeatJob for UsagePollJob {
                 AttemptResult::TokenNotReady => PollOutcome::TokenNotReady,
                 AttemptResult::NoAccountId => PollOutcome::Auth,
                 AttemptResult::Fetched(FetchResult::Ok(body)) => {
-                    self.land_body(router, seat, vendor, &body, generation)
+                    Self::land_body(router, seat, vendor, &body, generation)
                 }
                 AttemptResult::Fetched(failure) => failure_outcome(&failure),
             }
@@ -435,12 +418,11 @@ impl SeatJob for UsagePollJob {
 /// process if no configured one was installed before it.
 pub(super) fn spawn_usage_poll_driver(
     store: &Arc<OAuthStore>,
-    usage: &UsageHandle,
     router_swap: &Arc<ArcSwap<Router>>,
     shutdown: &watch::Receiver<()>,
     daemon_meta: &DaemonMeta,
 ) -> Option<JoinHandle<()>> {
-    let job = match UsagePollJob::new(Arc::clone(store), usage.clone(), Arc::clone(router_swap)) {
+    let job = match UsagePollJob::new(Arc::clone(store), Arc::clone(router_swap)) {
         Ok(job) => job,
         Err(error) => {
             tracing::error!(

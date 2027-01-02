@@ -250,6 +250,49 @@ fn tool_result_with_only_text_parts_still_collapses_to_a_string() {
 }
 
 #[test]
+fn successful_tool_results_of_one_user_turn_ship_in_order_ahead_of_its_text() {
+    let tool_result = |id: &str, content: Value| {
+        ContentPart::Known(KnownContentPart::ToolResult {
+            tool_use_id: id.into(),
+            content,
+            is_error: Some(false),
+            cache_control: None,
+            extras: serde_json::Map::new(),
+        })
+    };
+    for cfg in [cfg(), cfg_api_key(), cfg_bedrock_mantle()] {
+        // Arrange
+        let req = req_with(vec![
+            user_text("run both"),
+            user_parts(vec![
+                tool_result(
+                    "call_a",
+                    json!([{"type": "text", "text": "one"}, {"type": "text", "text": "two"}]),
+                ),
+                tool_result("call_b", json!("three")),
+                text_part("now compare them"),
+            ]),
+        ]);
+
+        // Act
+        let v = translate_to_json(&cfg, &req);
+
+        // Assert: text-only result blocks collapse to one string.
+        assert_eq!(
+            v["input"].as_array().expect("input array")[1..],
+            [
+                json!({"type": "function_call_output", "call_id": "call_a", "output": "one\ntwo"}),
+                json!({"type": "function_call_output", "call_id": "call_b", "output": "three"}),
+                json!({"type": "message", "role": "user",
+                       "content": [{"type": "input_text", "text": "now compare them"}]}),
+            ],
+            "{:?}",
+            cfg.auth_kind
+        );
+    }
+}
+
+#[test]
 fn an_absent_or_empty_tool_output_id_reaches_the_body_as_an_empty_call_id() {
     let tool_result_part = ContentPart::Known(KnownContentPart::ToolResult {
         tool_use_id: String::new(),

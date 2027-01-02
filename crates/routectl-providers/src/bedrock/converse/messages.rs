@@ -23,7 +23,7 @@
 //! Anthropic-shape tool_result document, and the canonical tool_result
 //! document (`document_to_tool_result`) -- and all three route their
 //! `document.name` through `sanitize_document_name` and their citations
-//! lift through `translate_document_citations`, with the two tool_result
+//! lift through `translate_citations`, with the two tool_result
 //! paths sharing `tool_result_document_value` for the emitted wire value.
 //! Single enforcement points, so a document cannot behave differently
 //! depending on which carrier it arrived in.
@@ -72,6 +72,7 @@ use routectl_core::{
 use crate::anthropic_api::parts::strip_text_after_tool_use;
 use crate::bounded_diagnostics::BoundedLogSample;
 use crate::later_turn_placement::{LaterTurnPlacement, TurnShape};
+use crate::search_results::{SearchResult, SearchResultForm};
 use crate::translation_drop_metrics::{record_translation_drop, record_translation_lane_seen};
 
 use super::request::ClientFingerprintStripTally;
@@ -79,8 +80,8 @@ use super::system::{LaterTurnText, later_turn_text};
 use super::types::{
     CachePoint, ConverseCitationsConfig, ConverseContentBlock, ConverseDocument,
     ConverseDocumentSource, ConverseImage, ConverseImageSource, ConverseMessage,
-    ConverseRequestReasoningBlock, ConverseRequestReasoningText, ConverseToolResult,
-    ConverseToolResultContent, ConverseToolUse,
+    ConverseRequestReasoningBlock, ConverseRequestReasoningText, ConverseSearchResult,
+    ConverseSearchResultText, ConverseToolResult, ConverseToolResultContent, ConverseToolUse,
 };
 
 /// Translate every message in `req.messages` into a `ConverseMessage`.
@@ -100,19 +101,26 @@ use super::types::{
 /// A `CitationsDropTally` threads through every document-bearing path so
 /// malformed `citations` values across the whole request collapse into one
 /// aggregated WARN instead of one per document (see
-/// `translate_document_citations`). A `ReasoningSkipTally` threads through
+/// `translate_citations`). A `ReasoningSkipTally` threads through
 /// the assistant path for the same reason, collapsing unsigned-reasoning
 /// skips across every turn into one aggregated DEBUG line.
+///
+/// `search_results_as_json` sends every search result inside a tool result as
+/// JSON data instead of Converse's own block.
 ///
 /// A `developer` turn's billing/attribution withhold records into the
 /// caller's `fingerprint` tally, which the caller flushes once per request.
 pub(super) fn build_messages_counted(
     id: &str,
     messages: &[Message],
+    search_results_as_json: bool,
     placement: &mut SystemTurnPlacement,
     fingerprint: &mut ClientFingerprintStripTally,
 ) -> Result<Vec<ConverseMessage>> {
-    let mut tally = CitationsDropTally::new(id);
+    let mut tally = CitationsDropTally {
+        search_results: SearchResultForm::new(search_results_as_json),
+        ..CitationsDropTally::new(id)
+    };
     let mut reasoning = ReasoningSkipTally::new(id);
     let mut content_drops = ContentDropTally::default();
     let translated = translate_messages(
@@ -132,6 +140,12 @@ pub(super) fn build_messages_counted(
     translated
 }
 
+/// Count a request refused before its messages are built toward this lane's
+/// request volume, as [`build_messages_counted`] counts every other one.
+pub(super) fn count_refused_request(id: &str) {
+    ReasoningSkipTally::new(id).flush();
+}
+
 /// Test-only shim: drive [`build_messages_counted`] without threading a
 /// fingerprint tally, for tests asserting message SHAPE only.
 #[cfg(test)]
@@ -139,6 +153,7 @@ pub(super) fn build_messages(id: &str, messages: &[Message]) -> Result<Vec<Conve
     build_messages_counted(
         id,
         messages,
+        false,
         &mut SystemTurnPlacement::default(),
         &mut ClientFingerprintStripTally::default(),
     )
@@ -153,6 +168,7 @@ fn translate_messages(
     placement: &mut SystemTurnPlacement,
     fingerprint: &mut ClientFingerprintStripTally,
 ) -> Result<Vec<ConverseMessage>> {
+    crate::tool_result_blocks::refuse_images_by_file_id(id, messages)?;
     let mut out: Vec<ConverseMessage> = Vec::with_capacity(messages.len());
     let leading = routectl_core::leading_system_turn_count(messages);
     for (i, msg) in messages.iter().enumerate() {
@@ -586,7 +602,7 @@ fn message_content_has_tool_use(content: &MessageContent) -> bool {
 /// The text the Converse egress sends for `typed`, or `None` when it sends
 /// none: a text detail in the Anthropic format with a signature carries
 /// [`reasoning_detail_text`], and any thinking part, which rides with its
-/// signature as sent, carries its own text.
+/// signature unless that is empty, carries its own text.
 pub(super) fn sent_reasoning_text(
     typed: crate::plaintext_reasoning::TypedReasoning<'_>,
 ) -> Option<&str> {
@@ -889,7 +905,11 @@ fn content_blocks_from_parts(
     content_drops: &mut ContentDropTally,
 ) -> Result<Vec<ConverseContentBlock>> {
     let mut out: Vec<ConverseContentBlock> = Vec::with_capacity(parts.len());
-    for p in parts {
+    // The request entry declares and counts what this leaves out.
+    for p in parts
+        .iter()
+        .filter(|p| !crate::hosted_search::is_own_block(p))
+    {
         if let Some(block) = translate_content_part(id, p, tally, content_drops)? {
             let cc = p.cache_control().cloned();
             out.push(block);
@@ -920,6 +940,11 @@ fn translate_content_part(
 ) -> Result<Option<ConverseContentBlock>> {
     match p {
         ContentPart::Known(k) => translate_known_part(id, k, tally, content_drops),
+        ContentPart::Other { .. } if let Some(found) = tally.search_results.of_message_block(p) => {
+            Ok(Some(ConverseContentBlock::SearchResult {
+                search_result: converse_search_result(&found, tally),
+            }))
+        }
         // Re-wrap the catchall as the AWS single-key union -- the exact
         // inverse of the response decoder's tag/extras split -- so an
         // unmodeled Converse block preserved on a prior response turn
@@ -1012,8 +1037,13 @@ fn translate_known_part(
             is_error,
             ..
         } => {
-            let mut result_content =
-                translate_tool_result_content(id, content, tally, content_drops)?;
+            let mut result_content = match tally
+                .search_results
+                .of_tool_result_block(content, *is_error)
+            {
+                Some(found) => search_results_to_tool_result(&found, tally),
+                None => translate_tool_result_content(id, content, tally, content_drops)?,
+            };
             ensure_min_tool_result_content(&mut result_content);
             Ok(Some(ConverseContentBlock::ToolResult {
                 tool_result: ConverseToolResult {
@@ -1028,14 +1058,14 @@ fn translate_known_part(
             signature,
             extras: _,
         } => {
-            // The signature rides verbatim, absent or empty included: the
-            // wire member is optional, so whether an unsigned replay is
-            // acceptable is the upstream's call, not this translator's.
+            // A model that does not sign its thinking can refuse the optional
+            // member even when it is empty, so an empty one is left out.
+            // Whether an unsigned replay is acceptable is the upstream's call.
             Ok(Some(ConverseContentBlock::ReasoningContent {
                 reasoning_content: ConverseRequestReasoningBlock::ReasoningText {
                     reasoning_text: ConverseRequestReasoningText {
                         text: thinking.clone(),
-                        signature: signature.clone(),
+                        signature: signature.clone().filter(|s| !s.is_empty()),
                     },
                 },
             }))
@@ -1383,7 +1413,7 @@ fn translate_document(
         );
         return Ok(None);
     };
-    let citations = translate_document_citations(citations, tally);
+    let citations = translate_citations(citations, tally);
     let name = sanitize_document_name(title);
     Ok(Some(ConverseContentBlock::Document {
         document: ConverseDocument {
@@ -1395,7 +1425,7 @@ fn translate_document(
     }))
 }
 
-/// Lift a canonical document `citations` value onto the AWS
+/// Lift a canonical document or search result `citations` value onto the AWS
 /// `CitationsConfig` shape. The canonical field is an opaque `Value`
 /// carrying Anthropic's `{enabled: bool}` object verbatim, and AWS's
 /// `CitationsConfig` has exactly the same single member, so this is a bool
@@ -1415,7 +1445,7 @@ fn translate_document(
 /// carry an unbounded number of document elements (a raw tool_result
 /// content array is an opaque `Value`), so a per-document WARN is a
 /// log-volume amplifier driven by request content.
-fn translate_document_citations(
+fn translate_citations(
     citations: Option<&Value>,
     tally: &mut CitationsDropTally<'_>,
 ) -> Option<bool> {
@@ -1430,7 +1460,38 @@ fn translate_document_citations(
     }
 }
 
-/// Per-request counter of documents whose `citations` value was
+/// `found` as Converse's `searchResult` member, its `citations` read as a
+/// document's are.
+fn converse_search_result(
+    found: &SearchResult<'_>,
+    tally: &mut CitationsDropTally<'_>,
+) -> ConverseSearchResult {
+    let text = |text: &&str| ConverseSearchResultText {
+        text: (*text).to_string(),
+    };
+    ConverseSearchResult {
+        source: found.source.to_string(),
+        title: found.title.to_string(),
+        content: found.texts.iter().map(text).collect(),
+        citations: translate_citations(found.citations, tally)
+            .map(|enabled| ConverseCitationsConfig { enabled }),
+    }
+}
+
+fn search_results_to_tool_result(
+    found: &[SearchResult<'_>],
+    tally: &mut CitationsDropTally<'_>,
+) -> Vec<ConverseToolResultContent> {
+    found
+        .iter()
+        .map(|found| ConverseToolResultContent::SearchResult {
+            search_result: converse_search_result(found, tally),
+        })
+        .collect()
+}
+
+/// Per-request state of the `citations` settings: the form each search result
+/// goes out in, and the counter of documents and search results whose value was
 /// unrecognized and therefore dropped. Threaded through every
 /// document-bearing translation path (message content, canonical
 /// tool_result Parts, and the raw Anthropic-shape tool_result content
@@ -1441,6 +1502,7 @@ fn translate_document_citations(
 struct CitationsDropTally<'a> {
     provider: &'a str,
     dropped: usize,
+    search_results: SearchResultForm,
 }
 
 impl<'a> CitationsDropTally<'a> {
@@ -1448,6 +1510,7 @@ impl<'a> CitationsDropTally<'a> {
         Self {
             provider,
             dropped: 0,
+            search_results: SearchResultForm::new(false),
         }
     }
 
@@ -1455,7 +1518,7 @@ impl<'a> CitationsDropTally<'a> {
         self.dropped += 1;
         tracing::debug!(
             provider = self.provider,
-            "dropping unrecognized document citations value on Converse egress; \
+            "dropping unrecognized citations value on Converse egress; \
              expected an object with a boolean `enabled` member"
         );
     }
@@ -1467,7 +1530,7 @@ impl<'a> CitationsDropTally<'a> {
             tracing::warn!(
                 provider = self.provider,
                 dropped_count = self.dropped,
-                "dropping unrecognized document citations value on Converse egress; \
+                "dropping unrecognized citations value on Converse egress; \
                  expected an object with a boolean `enabled` member"
             );
         }
@@ -1744,10 +1807,13 @@ fn build_tool_message(
         crate::tool_id::sanitize_tool_id(msg.tool_call_id.as_deref().unwrap_or("")).into_owned();
     let mut content = match &msg.content {
         MessageContent::Text(t) => vec![ConverseToolResultContent::Text { text: t.clone() }],
-        MessageContent::Parts(parts) => parts
-            .iter()
-            .map(|p| translate_part_for_tool_result(id, p, tally, content_drops))
-            .collect::<Result<Vec<_>>>()?,
+        MessageContent::Parts(parts) => match tally.search_results.of_tool_message(parts) {
+            Some(found) => search_results_to_tool_result(&found, tally),
+            None => parts
+                .iter()
+                .map(|p| translate_part_for_tool_result(id, p, tally, content_drops))
+                .collect::<Result<Vec<_>>>()?,
+        },
         MessageContent::Null => Vec::new(),
     };
     // AWS Converse requires at least 1 element in toolResult.content.
@@ -2027,7 +2093,7 @@ fn document_to_tool_result(
 /// Anthropic-shape array path. Both emit the same members as
 /// `ConverseDocument`, the source member comes from the same
 /// `document_source` choice, and citations lift through the same
-/// `translate_document_citations` mapping the message-content path uses, so
+/// `translate_citations` mapping the message-content path uses, so
 /// a document behaves identically wherever it appears.
 fn tool_result_document_value(
     format: String,
@@ -2037,7 +2103,7 @@ fn tool_result_document_value(
     citations: Option<&Value>,
     tally: &mut CitationsDropTally<'_>,
 ) -> Value {
-    let citations = translate_document_citations(citations, tally);
+    let citations = translate_citations(citations, tally);
     let source = match document_source(kind, data, citations.is_some()) {
         ConverseDocumentSource::Bytes(bytes) => json!({"bytes": bytes}),
         ConverseDocumentSource::Text(text) => json!({"text": text}),
@@ -3875,7 +3941,7 @@ mod tests {
             "a malformed citations value must not be guessed at: {document}"
         );
         assert!(
-            logs_contain("dropping unrecognized document citations value"),
+            logs_contain("dropping unrecognized citations value"),
             "the dropped citations config must be observable in the logs"
         );
     }
@@ -3902,8 +3968,7 @@ mod tests {
             .iter()
             .filter(|e| {
                 e.level == tracing::Level::WARN
-                    && e.message
-                        .contains("dropping unrecognized document citations value")
+                    && e.message.contains("dropping unrecognized citations value")
             })
             .collect();
         assert_eq!(
@@ -3975,8 +4040,7 @@ mod tests {
             .iter()
             .filter(|e| {
                 e.level == tracing::Level::WARN
-                    && e.message
-                        .contains("dropping unrecognized document citations value")
+                    && e.message.contains("dropping unrecognized citations value")
             })
             .collect();
         assert_eq!(
@@ -4023,8 +4087,7 @@ mod tests {
             .iter()
             .filter(|e| {
                 e.level == tracing::Level::WARN
-                    && e.message
-                        .contains("dropping unrecognized document citations value")
+                    && e.message.contains("dropping unrecognized citations value")
             })
             .collect();
         assert_eq!(
@@ -4199,7 +4262,7 @@ mod tests {
             "a malformed citations value must not be guessed at: {document}"
         );
         assert!(
-            logs_contain("dropping unrecognized document citations value"),
+            logs_contain("dropping unrecognized citations value"),
             "the dropped citations config must be observable in the logs"
         );
     }

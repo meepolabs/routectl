@@ -3,12 +3,9 @@
 // lane contract. `include!`d into `request_tests.rs`; all top-level imports
 // live there, so do not add `use` lines here.
 //
-// Holds the `store` lane pair -- `store_false_hardcoded_for_chatgpt_oauth` /
-// `store_provider_extras_override_ignored_for_chatgpt_oauth` (ChatgptOauth, via
-// `cfg()`) against `store_true_does_not_force_encrypted_reasoning_include`
-// (ApiKey, via `cfg_api_key()`). Those lanes must stay together and adjacent:
-// split apart, the negative assertions go vacuous and stop pinning the lane
-// gate they exist for.
+// Holds the `store` override cases, one per auth surface: `cfg()`
+// (ChatgptOauth), `cfg_api_key()` and `cfg_bedrock_mantle()`. Each surface
+// needs its own case.
 
 // ---------------------------------------------------------------------------
 // extras.rs -- reasoning + provider_extras
@@ -292,139 +289,106 @@ fn reasoning_context_only_still_emits_reasoning_object() {
     );
 }
 
+/// Thinking turned off goes out as `{"effort": "none"}` alone, whatever level,
+/// budget or sub-key sits beside it, whoever wrote it, and with no default
+/// summary.
 #[test]
-fn reasoning_explicit_disable_omits_even_with_remainder() {
-    // Arrange: canonical enabled:false wins -- reasoning is omitted even
-    // though a summary rode along in provider_extras.
-    let mut req = req_with(vec![user_text("ping")]);
-    req.reasoning = Some(ReasoningConfig {
-        effort: None,
-        max_tokens: None,
+fn reasoning_turned_off_is_sent_as_none_alone() {
+    use routectl_core::RequestProvenance as From;
+    let config = |enabled, effort: Option<&str>, max_tokens| ReasoningConfig {
+        effort: effort.map(str::to_string),
+        max_tokens,
         exclude: None,
-        enabled: Some(false),
-    });
-    req.provider_extras = Some(json!({"reasoning": {"summary": "concise"}}));
+        enabled,
+    };
+    let summary = json!({"reasoning": {"summary": "concise"}});
+    let context = json!({"reasoning": {"context": "all_turns"}});
+    let alone = json!({"effort": "none"});
+    let rows = [
+        (
+            "disabled",
+            config(Some(false), None, None),
+            None,
+            From::AnthropicIngress,
+            &alone,
+        ),
+        (
+            "level",
+            config(Some(false), Some("high"), None),
+            None,
+            From::OpenaiIngress,
+            &alone,
+        ),
+        (
+            "budget",
+            config(Some(false), None, Some(8192)),
+            None,
+            From::OpenaiIngress,
+            &alone,
+        ),
+        (
+            "zero budget",
+            config(None, None, Some(0)),
+            None,
+            From::OpenaiIngress,
+            &alone,
+        ),
+        (
+            "none",
+            config(None, Some("none"), None),
+            None,
+            From::OpenaiIngress,
+            &alone,
+        ),
+        (
+            "overlay",
+            config(Some(false), None, None),
+            Some(&summary),
+            From::OpenaiIngress,
+            &alone,
+        ),
+        (
+            "none beside a budget and an overlay",
+            config(None, Some("none"), Some(8192)),
+            Some(&context),
+            From::Library,
+            &alone,
+        ),
+        (
+            "a Responses client",
+            config(None, Some("none"), None),
+            None,
+            From::ResponsesIngress,
+            &alone,
+        ),
+        (
+            "a Responses client's summary",
+            config(None, Some("none"), None),
+            Some(&summary),
+            From::ResponsesIngress,
+            &alone,
+        ),
+        (
+            "a Responses client's context",
+            config(None, Some("none"), None),
+            Some(&context),
+            From::ResponsesIngress,
+            &alone,
+        ),
+    ];
+    for (name, reasoning, extras, from, want) in rows {
+        // Arrange
+        let mut req = req_with(vec![user_text("ping")]);
+        req.reasoning = Some(reasoning);
+        req.provider_extras = extras.cloned();
+        req.routectl_internal.provenance = from;
 
-    // Act
-    let v = translate_to_json(&cfg(), &req);
+        // Act
+        let v = translate_to_json(&cfg(), &req);
 
-    // Assert
-    assert!(v.get("reasoning").is_none());
-}
-
-#[test]
-fn reasoning_explicit_disable_omits_even_with_explicit_effort() {
-    // Arrange: enabled:false paired with an explicit effort. The disable
-    // wins unconditionally -- a computed effort must NOT resurrect the
-    // reasoning object.
-    let mut req = req_with(vec![user_text("ping")]);
-    req.reasoning = Some(ReasoningConfig {
-        effort: Some("high".into()),
-        max_tokens: None,
-        exclude: None,
-        enabled: Some(false),
-    });
-
-    // Act
-    let v = translate_to_json(&cfg(), &req);
-
-    // Assert
-    assert!(
-        v.get("reasoning").is_none(),
-        "enabled:false must omit reasoning even with an explicit effort; got: {v}"
-    );
-}
-
-#[test]
-fn reasoning_explicit_disable_omits_even_with_budget() {
-    // Arrange: enabled:false paired with a budget (which would otherwise map
-    // to an effort band). The disable still wins and omits reasoning.
-    let mut req = req_with(vec![user_text("ping")]);
-    req.reasoning = Some(ReasoningConfig {
-        effort: None,
-        max_tokens: Some(8192),
-        exclude: None,
-        enabled: Some(false),
-    });
-
-    // Act
-    let v = translate_to_json(&cfg(), &req);
-
-    // Assert
-    assert!(
-        v.get("reasoning").is_none(),
-        "enabled:false must omit reasoning even with a budget; got: {v}"
-    );
-}
-
-#[test]
-fn reasoning_explicit_disable_omits_even_with_context_overlay() {
-    // Arrange: enabled:false paired with a context overlay (a Responses
-    // sub-key riding in provider_extras). The disable beats the overlay.
-    let mut req = req_with(vec![user_text("ping")]);
-    req.reasoning = Some(ReasoningConfig {
-        effort: Some("medium".into()),
-        max_tokens: None,
-        exclude: None,
-        enabled: Some(false),
-    });
-    req.provider_extras = Some(json!({"reasoning": {"context": "all_turns"}}));
-
-    // Act
-    let v = translate_to_json(&cfg(), &req);
-
-    // Assert
-    assert!(
-        v.get("reasoning").is_none(),
-        "enabled:false must omit reasoning even with an effort + overlay; got: {v}"
-    );
-}
-
-#[test]
-fn reasoning_none_effort_omits_reasoning_object() {
-    // Arrange: effort "none" is reasoning-OFF. It must NOT clamp to a
-    // positive level -- the Responses API has no disable token, so omitting
-    // the reasoning object entirely is the disable form.
-    let mut req = req_with(vec![user_text("ping")]);
-    req.reasoning = Some(ReasoningConfig {
-        effort: Some("none".into()),
-        max_tokens: None,
-        exclude: None,
-        enabled: None,
-    });
-
-    // Act
-    let v = translate_to_json(&cfg(), &req);
-
-    // Assert
-    assert!(
-        v.get("reasoning").is_none(),
-        "effort:none must omit reasoning entirely, not emit a positive effort; got: {v}"
-    );
-}
-
-#[test]
-fn reasoning_none_effort_beats_budget_and_overlay() {
-    // Arrange: effort "none" paired with a budget (which would otherwise map
-    // to an effort band) and a summary overlay (which would otherwise force a
-    // reasoning object into existence). The explicit OFF wins over both.
-    let mut req = req_with(vec![user_text("ping")]);
-    req.reasoning = Some(ReasoningConfig {
-        effort: Some("none".into()),
-        max_tokens: Some(8192),
-        exclude: None,
-        enabled: None,
-    });
-    req.provider_extras = Some(json!({"reasoning": {"summary": "concise"}}));
-
-    // Act
-    let v = translate_to_json(&cfg(), &req);
-
-    // Assert
-    assert!(
-        v.get("reasoning").is_none(),
-        "effort:none must beat a budget and an overlay; got: {v}"
-    );
+        // Assert
+        assert_eq!(v.get("reasoning"), Some(want), "{name}: {v}");
+    }
 }
 
 #[test]
@@ -598,21 +562,66 @@ fn store_false_forces_encrypted_reasoning_include() {
 }
 
 #[test]
-fn store_true_does_not_force_encrypted_reasoning_include() {
-    // Arrange: api-key path with an explicit store=true override (server
-    // retains reasoning, so no include is needed).
+fn store_true_on_the_api_key_lane_is_ignored_logged_and_keeps_the_encrypted_include() {
+    // Arrange
     let mut req = req_with(vec![user_text("ping")]);
     req.provider_extras = Some(json!({"store": true}));
 
     // Act
-    let v = translate_to_json(&cfg_api_key(), &req);
+    let mut v = Value::Null;
+    let events = routectl_testkit::capture_events(|| {
+        v = translate_to_json(&cfg_api_key(), &req);
+    });
 
-    // Assert: store honored, include NOT force-added.
-    assert_eq!(v["store"], json!(true));
-    assert!(
-        v.get("include").is_none(),
-        "include must not be forced when store is true; got: {v}"
-    );
+    // Assert
+    assert_eq!(v["store"], json!(false), "got: {v}");
+    assert_eq!(v["include"], json!(["reasoning.encrypted_content"]));
+    let ignored = events
+        .iter()
+        .filter(|e| {
+            e.level == tracing::Level::DEBUG && e.message.contains("ignoring provider_extras.store")
+        })
+        .count();
+    assert_eq!(ignored, 1, "{events:?}");
+}
+
+/// The log line for an ignored `store` holds the boolean asked for, or the
+/// JSON type of anything else, never the value.
+#[test]
+fn an_ignored_store_logs_its_boolean_or_only_its_json_type() {
+    const PAYLOAD: &str = "synthetic-payload";
+    let rows = [
+        ("true", json!(true), "true"),
+        ("false", json!(false), "false"),
+        ("null", Value::Null, "null"),
+        ("number", json!(42_424_242), "number"),
+        ("string", json!(PAYLOAD), "string"),
+        ("array", json!([PAYLOAD]), "array"),
+        ("object", json!({PAYLOAD: PAYLOAD}), "object"),
+    ];
+    for (name, store, logged) in rows {
+        // Arrange
+        let mut req = req_with(vec![user_text("ping")]);
+        req.provider_extras = Some(json!({"store": store}));
+
+        // Act
+        let events = routectl_testkit::capture_events(|| {
+            translate_to_json(&cfg_api_key(), &req);
+        });
+
+        // Assert
+        let ignored: Vec<_> = events
+            .iter()
+            .filter(|e| e.message.contains("ignoring provider_extras.store"))
+            .collect();
+        assert_eq!(ignored.len(), 1, "{name}: {events:?}");
+        assert_eq!(ignored[0].field("requested"), Some(logged), "{name}");
+        let all = format!("{events:?}");
+        assert!(
+            !all.contains(PAYLOAD) && !all.contains("42424242"),
+            "{name}: {all}"
+        );
+    }
 }
 
 /// The store guard reads the FINAL merged `provider_extras`. The router
@@ -621,7 +630,7 @@ fn store_true_does_not_force_encrypted_reasoning_include() {
 /// merged path (the origin the config-time provider-level reject cannot
 /// see) must still be forced inert on the mantle lane. Pins BOTH that the
 /// store flag stays false AND that the encrypted-reasoning include still
-/// fires (store=false keeps `finalize_reasoning_include` active).
+/// fires.
 #[test]
 fn store_true_via_merged_extras_is_inert_on_mantle_lane() {
     // Arrange: simulate the merged dispatch value carrying store=true.
@@ -1306,8 +1315,8 @@ fn a_breakpoint_on_a_kept_text_only_system_turn_reattaches() {
 
 /// A text-only system turn after the leading run rides `input[]` in place,
 /// so it holds an ordinal: a breakpoint recorded on it reattaches, and so
-/// does one on the user turn after it. The leading turn is lifted into
-/// `instructions` and holds none.
+/// does one on the user turn after it. The ingress lifted the leading turn
+/// into the system, so it holds none.
 #[test]
 fn a_breakpoint_on_a_later_system_turn_reattaches() {
     // Arrange
@@ -1315,17 +1324,14 @@ fn a_breakpoint_on_a_later_system_turn_reattaches() {
         role: Role::System,
         ..user_text("later rule")
     };
-    let leading = Message {
-        role: Role::System,
-        ..user_text("lead")
-    };
-    let req = req_with_breakpoints(
-        vec![leading, user_text("alpha"), later, user_text("beta")],
+    let mut req = req_with_breakpoints(
+        vec![user_text("alpha"), later, user_text("beta")],
         vec![
             recorded_breakpoint(Some(1), "later rule", "/input/2/content/0"),
             recorded_breakpoint(Some(2), "beta", "/input/3/content/0"),
         ],
     );
+    req.system = Some(SystemContent::Text("lead".into()));
 
     // Act
     let wire = crate::translation_drop_metrics::assert_lane_ran_uncounted(

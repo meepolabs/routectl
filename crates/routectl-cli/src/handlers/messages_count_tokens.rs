@@ -109,6 +109,8 @@ pub async fn count_tokens(
         state.usage.clone(),
         adapter.id().to_string(),
         &mut req,
+        Arc::clone(&state.unread_cache_writes),
+        Arc::clone(&state.problems),
     );
     // `count_tokens_with_meta`, not `count_tokens`: this walk can settle an
     // envelope-field verdict, and a settlement's event row has to reach the

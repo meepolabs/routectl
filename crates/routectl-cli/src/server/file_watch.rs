@@ -1,11 +1,14 @@
 //! Filesystem-watch wiring for routectl's hot-reload path.
 //!
 //! Watches the parent directories of `config.toml` and
-//! `credentials.json` (passed in as `WatchTarget`s), debounces a burst of fs events into a single
-//! delivery via `notify-debouncer-full`, routes events back to the
-//! reload coordinator by exact-basename match against each target,
-//! and emits one `ReloadRequest` per target whose final-name event
-//! survives the debounce.
+//! `credentials.json` (passed in as `WatchTarget`s), debounces fs
+//! events via `notify-debouncer-full`, routes each delivered batch back
+//! to the reload coordinator by exact-basename match against each
+//! target, and emits at most one `ReloadRequest` per target per batch.
+//! The debouncer expires each event on its own timestamp at a fixed
+//! tick, so one burst of writes can arrive as more than one batch and
+//! produce more than one request for the same target; reload is
+//! idempotent (see below), so the extra request costs one re-read.
 //!
 //! Why parent directories: the writers go through the tempfile +
 //! fsync + rename-into-place pattern (see
@@ -17,8 +20,10 @@
 //! ever, since a not-yet-existent file's parent directory already
 //! exists.
 //!
-//! Self-write filter: NONE. Reload is idempotent (load -> parse ->
-//! write-lock-overwrite + Arc swap). At worst a self-triggered fs
+//! Self-write filter: NONE. The store tells its own last write from other
+//! changes by content, and that decides only whether refresh pauses end
+//! (`OAuthStore::reload_after_file_event`). Reload is idempotent
+//! (load -> parse -> write-lock-overwrite + Arc swap). At worst a self-triggered fs
 //! event causes one redundant parse + Arc::store, which converges
 //! atomically (a follow-up event arriving mid-handle is processed
 //! after the first finishes). Counter / hash filters add race
@@ -40,9 +45,12 @@ pub enum ReloadRequest {
     /// Re-read + re-parse `config.toml`, validate, rebuild the
     /// `Router`, and atomically `ArcSwap` it into `AppState`.
     Config,
-    /// Re-read `credentials.json` into the in-memory `OAuthStore`
-    /// cache. No Router rebuild required.
+    /// `credentials.json` changed: re-read it into the in-memory
+    /// `OAuthStore` cache. No Router rebuild required.
     Credentials,
+    /// The same re-read on a `SIGHUP`, which ends every refresh pause
+    /// whoever wrote the file last.
+    CredentialsOnSignal,
 }
 
 /// A single file the watcher should track. The parent directory of
@@ -64,19 +72,18 @@ impl WatchTarget {
             Self::Config(p) | Self::Credentials(p) => p,
         }
     }
-
-    const fn to_request(&self) -> ReloadRequest {
-        match self {
-            Self::Config(_) => ReloadRequest::Config,
-            Self::Credentials(_) => ReloadRequest::Credentials,
-        }
-    }
 }
 
-/// Debounce window for `notify-debouncer-full`. 250 ms is wide enough
-/// to coalesce a tempfile + rename burst (the production write
-/// pattern) into one delivery and narrow enough that an interactive
-/// `routectl login` is reflected in the daemon within human time.
+/// Debounce timeout for `notify-debouncer-full`: an event is delivered
+/// once it is at least this old, checked every quarter of it (the
+/// default tick). The window is per event, not a quiet period over a
+/// burst, so it does not guarantee one delivery per burst. A tempfile
+/// renamed into place is the exception the writers rely on: the
+/// debouncer moves the tempfile's queue onto the target, so the
+/// target's reload-matching events leave in one batch, and the handler
+/// dedupes per batch.
+/// 250 ms keeps an interactive `routectl login` reflected in the
+/// daemon within human time.
 const DEBOUNCE_MS: u64 = 250;
 
 /// Spawn the file-watch task. The returned `JoinHandle` resolves when
@@ -185,10 +192,10 @@ pub fn spawn_watcher(
                         return;
                     };
                     process_batch(batch, &targets, &tx).await;
-                    // Drain any other batches that arrived before
-                    // we awoke so the per-batch dedupe can
-                    // coalesce a tempfile + rename pair into a
-                    // single delivery.
+                    // Handle any other batches already queued. Each
+                    // batch is deduplicated on its own, so two
+                    // queued batches that both match a target still
+                    // send two requests.
                     while let Ok(extra) = raw_rx.try_recv() {
                         process_batch(extra, &targets, &tx).await;
                     }
@@ -269,9 +276,9 @@ async fn handle_event_batch(
                     }
                     continue;
                 }
-                match target.to_request() {
-                    ReloadRequest::Config => emit_config = true,
-                    ReloadRequest::Credentials => emit_credentials = true,
+                match target {
+                    WatchTarget::Config(_) => emit_config = true,
+                    WatchTarget::Credentials(_) => emit_credentials = true,
                 }
             }
         }
@@ -355,13 +362,12 @@ mod tests {
     use std::time::Duration as StdDuration;
     use tempfile::tempdir;
 
-    /// Settle delay between arming the watcher and mutating its target.
-    /// `notify-debouncer-full` registers the inotify watch synchronously
-    /// but the inotify thread needs a moment to enter its read loop;
-    /// without this, the first mutation can race ahead and the test
-    /// observes no event. 100 ms is well below the debounce window
-    /// (`DEBOUNCE_MS = 250`) so it does not artificially extend the
-    /// runtime of negative-path tests.
+    /// Delay between arming the watcher and mutating its target. It is
+    /// not what makes the watch live: on Linux, `debouncer.watch()`
+    /// returns only after notify's event-loop thread has added the
+    /// inotify watch, and the kernel queues events from then on. 100 ms
+    /// is below the debounce timeout (`DEBOUNCE_MS = 250`) so it does
+    /// not noticeably extend the runtime of negative-path tests.
     const SETTLE_MS: u64 = 100;
 
     /// Wait for at most `max_wait` for a single ReloadRequest to
@@ -392,6 +398,18 @@ mod tests {
             }
         }
         out
+    }
+
+    /// Write `contents` to a tempfile in `target`'s directory and rename
+    /// it onto `target`, the pattern of
+    /// `routectl_auth::atomic_write::write_0600_atomic`.
+    fn rename_into_place(target: &std::path::Path, contents: &[u8]) {
+        let tmp = tempfile::Builder::new()
+            .prefix(".rename.tmp.")
+            .tempfile_in(target.parent().expect("target has a parent"))
+            .unwrap();
+        std::fs::write(tmp.path(), contents).unwrap();
+        tmp.persist(target).unwrap();
     }
 
     #[tokio::test]
@@ -449,34 +467,68 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rapid_consecutive_writes_coalesce_to_one_reload() {
-        // Arrange
+    async fn config_write_burst_delivers_only_config_requests() {
+        // Arrange: watch both targets in one directory so a burst on
+        // config.toml that were routed to the wrong target would show
+        // up as a Credentials request.
         let dir = tempdir().unwrap();
-        let target = dir.path().join("config.toml");
-        std::fs::write(&target, b"# initial\n").unwrap();
+        let config = dir.path().join("config.toml");
+        let credentials = dir.path().join("credentials.json");
+        std::fs::write(&config, b"# initial\n").unwrap();
+        std::fs::write(&credentials, b"{}").unwrap();
 
-        let (tx, mut rx) = mpsc::channel::<ReloadRequest>(8);
+        let (tx, mut rx) = mpsc::channel::<ReloadRequest>(16);
         let (_shutdown_tx, shutdown_rx) = watch::channel(());
-        let _handle =
-            spawn_watcher(vec![WatchTarget::Config(target.clone())], tx, shutdown_rx).unwrap();
+        let _handle = spawn_watcher(
+            vec![
+                WatchTarget::Config(config.clone()),
+                WatchTarget::Credentials(credentials.clone()),
+            ],
+            tx,
+            shutdown_rx,
+        )
+        .unwrap();
 
-        tokio::time::sleep(StdDuration::from_millis(SETTLE_MS)).await;
+        // Readiness through the real path: a credentials.json update must
+        // come back as Credentials before the burst starts. It is renamed
+        // into place rather than written: a plain write over a non-empty
+        // file can surface as two data events (truncate, then write), and
+        // two data events can expire in different debouncer ticks and send
+        // a second Credentials after this point. A rename delivers every
+        // reload-matching event for the target in one batch (see
+        // rename_into_place_emits_one_reload), so this one Credentials is
+        // the readiness update's only request, and any later Credentials
+        // fails the routing assertion below instead of passing as setup
+        // traffic.
+        rename_into_place(&credentials, br#"{"ready":true}"#);
+        let ready = wait_for_one(&mut rx, StdDuration::from_secs(3)).await;
+        assert_eq!(
+            ready,
+            Some(ReloadRequest::Credentials),
+            "readiness update must be delivered before the burst",
+        );
+        assert!(
+            matches!(rx.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
+            "readiness update must not have queued a second request",
+        );
 
-        // Act: three writes well within the 250ms debounce window.
-        std::fs::write(&target, b"# v1\n").unwrap();
-        std::fs::write(&target, b"# v2\n").unwrap();
-        std::fs::write(&target, b"# v3\n").unwrap();
+        // Act
+        std::fs::write(&config, b"# v1\n").unwrap();
+        std::fs::write(&config, b"# v2\n").unwrap();
+        std::fs::write(&config, b"# v3\n").unwrap();
 
-        // Assert: exactly one reload request (debounce coalesces
-        // the burst). Allow a generous 3s for the first event;
-        // then assert nothing else within an additional quiet
-        // window.
+        // Assert: at least one Config arrives, and nothing but Config.
+        // The count is not pinned: the handler dedupes per delivered
+        // batch, and a burst can be split across batches. Only the two
+        // watched basenames can produce a request, and nothing touches
+        // credentials.json after the readiness update, so a Credentials
+        // here means misrouting or a second readiness request.
         let first = wait_for_one(&mut rx, StdDuration::from_secs(3)).await;
         assert_eq!(first, Some(ReloadRequest::Config));
-        let extras = drain_quiet_window(&mut rx, StdDuration::from_millis(500)).await;
+        let rest = drain_quiet_window(&mut rx, StdDuration::from_millis(500)).await;
         assert!(
-            extras.is_empty(),
-            "expected debounce to coalesce to one event; saw extras: {extras:?}",
+            rest.iter().all(|r| *r == ReloadRequest::Config),
+            "a config.toml burst must only produce Config requests; got {rest:?}",
         );
     }
 
@@ -487,7 +539,20 @@ mod tests {
         // the watched basename. The watcher must see the final
         // post-rename state and emit exactly one ReloadRequest
         // even though the temp path is also under the watched
-        // parent.
+        // parent. Exactly one holds across batches here, unlike a
+        // burst of plain writes, because every reload-matching event
+        // for the target is delivered in one batch and the handler
+        // dedupes per batch. At the rename the debouncer moves the
+        // tempfile's queue onto the target. While the tempfile's
+        // Create is still queued, data writes after it are dropped and
+        // the Create is the only matching event. If the Create has
+        // already expired, the rename event goes to the front of the
+        // target's queue, ahead of any retained data write; events
+        // expire front first, so those behind it leave in the same
+        // batch. Retargeted Access events are filtered by the handler.
+        // This assumes Linux inotify delivers the rename pair in order
+        // without overflow and nothing else touches the target during
+        // the test.
         let dir = tempdir().unwrap();
         let target = dir.path().join("credentials.json");
         std::fs::write(&target, b"{}").unwrap();
@@ -503,16 +568,8 @@ mod tests {
 
         tokio::time::sleep(StdDuration::from_millis(SETTLE_MS)).await;
 
-        // Act: tempfile + persist (atomic rename). NamedTempFile
-        // in the same parent dir mirrors `write_to_temp` /
-        // `atomic_rename` in oauth/file_io.rs.
-        let tmp = tempfile::Builder::new()
-            .prefix(".credentials.tmp.")
-            .suffix(".json")
-            .tempfile_in(dir.path())
-            .unwrap();
-        std::fs::write(tmp.path(), br#"{"schema_version":1,"providers":{}}"#).unwrap();
-        tmp.persist(&target).unwrap();
+        // Act
+        rename_into_place(&target, br#"{"schema_version":1,"providers":{}}"#);
 
         // Assert: exactly one ReloadRequest::Credentials arrives.
         let first = wait_for_one(&mut rx, StdDuration::from_secs(3)).await;
@@ -630,14 +687,137 @@ mod tests {
         batch: Vec<DebouncedEvent>,
         targets: Vec<WatchTarget>,
     ) -> Vec<CapturedEvent> {
-        let (tx, _rx) = mpsc::channel::<ReloadRequest>(8);
+        drive_handle_event_batch_keeping_requests(batch, targets).0
+    }
+
+    /// Like `drive_handle_event_batch`, but also returns every
+    /// `ReloadRequest` the batch sent, in send order. The channel is
+    /// sized well above any fabricated batch so a handler that sends
+    /// once per matching event still completes instead of blocking.
+    fn drive_handle_event_batch_keeping_requests(
+        batch: Vec<DebouncedEvent>,
+        targets: Vec<WatchTarget>,
+    ) -> (Vec<CapturedEvent>, Vec<ReloadRequest>) {
+        let (tx, mut rx) = mpsc::channel::<ReloadRequest>(64);
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("current_thread runtime");
-        capture_events(|| {
+        let events = capture_events(|| {
             rt.block_on(handle_event_batch(batch, &targets, &tx));
-        })
+        });
+        drop(tx);
+        let mut requests = Vec::new();
+        while let Ok(req) = rx.try_recv() {
+            requests.push(req);
+        }
+        (events, requests)
+    }
+
+    /// Synthetic handler input: reload-matching event kinds repeated for
+    /// one basename. A real debounced batch was not observed to carry
+    /// more than one data event per path; this batch stresses the
+    /// handler's per-batch dedupe, not the debouncer.
+    fn repeated_matching_events(path: &std::path::Path) -> Vec<DebouncedEvent> {
+        use notify::event::{CreateKind, DataChange, ModifyKind, RenameMode};
+        vec![
+            make_event(EventKind::Modify(ModifyKind::Data(DataChange::Any)), path),
+            make_event(EventKind::Modify(ModifyKind::Data(DataChange::Any)), path),
+            make_event(EventKind::Create(CreateKind::File), path),
+            make_event(EventKind::Modify(ModifyKind::Data(DataChange::Any)), path),
+            make_event(EventKind::Modify(ModifyKind::Name(RenameMode::To)), path),
+        ]
+    }
+
+    /// Events that share the watched directory but must never map to a
+    /// reload: close-after-write and metadata changes on both watched
+    /// basenames, and data writes to sibling basenames (including a
+    /// tempfile name that embeds a watched basename).
+    fn noise_events(
+        config: &std::path::Path,
+        credentials: &std::path::Path,
+    ) -> Vec<DebouncedEvent> {
+        use notify::event::{AccessKind, AccessMode, DataChange, MetadataKind, ModifyKind};
+        let dir = config.parent().expect("fixture path has a parent");
+        vec![
+            make_event(
+                EventKind::Access(AccessKind::Close(AccessMode::Write)),
+                config,
+            ),
+            make_event(
+                EventKind::Access(AccessKind::Close(AccessMode::Write)),
+                credentials,
+            ),
+            make_event(
+                EventKind::Modify(ModifyKind::Metadata(MetadataKind::Permissions)),
+                config,
+            ),
+            make_event(
+                EventKind::Modify(ModifyKind::Metadata(MetadataKind::WriteTime)),
+                credentials,
+            ),
+            make_event(
+                EventKind::Modify(ModifyKind::Data(DataChange::Any)),
+                &dir.join("notes.txt"),
+            ),
+            make_event(
+                EventKind::Modify(ModifyKind::Data(DataChange::Any)),
+                &dir.join(".config.toml.tmp.x1"),
+            ),
+            make_event(
+                EventKind::Create(notify::event::CreateKind::File),
+                &dir.join(".credentials.json.routectl.tmp.aZ09bY"),
+            ),
+        ]
+    }
+
+    #[test]
+    fn one_batch_sends_at_most_one_request_per_matched_kind() {
+        let dir = std::path::PathBuf::from("/tmp/routectl-test");
+        let config = dir.join("config.toml");
+        let credentials = dir.join("credentials.json");
+        let config_burst = repeated_matching_events(&config);
+        let credentials_burst = repeated_matching_events(&credentials);
+        let noise = noise_events(&config, &credentials);
+
+        let cases: Vec<(&str, Vec<DebouncedEvent>, Vec<ReloadRequest>)> = vec![
+            (
+                "repeated config events with noise",
+                [noise.clone(), config_burst.clone()].concat(),
+                vec![ReloadRequest::Config],
+            ),
+            (
+                "repeated credentials events with noise",
+                [credentials_burst.clone(), noise.clone()].concat(),
+                vec![ReloadRequest::Credentials],
+            ),
+            (
+                "repeated config and credentials events interleaved with noise",
+                [
+                    credentials_burst.clone(),
+                    noise.clone(),
+                    config_burst,
+                    credentials_burst,
+                ]
+                .concat(),
+                vec![ReloadRequest::Config, ReloadRequest::Credentials],
+            ),
+            ("noise only", noise, vec![]),
+        ];
+
+        for (name, batch, expected) in cases {
+            // Arrange
+            let targets = vec![
+                WatchTarget::Config(config.clone()),
+                WatchTarget::Credentials(credentials.clone()),
+            ];
+
+            // Act
+            let (_, requests) = drive_handle_event_batch_keeping_requests(batch, targets);
+
+            // Assert
+            assert_eq!(requests, expected, "case: {name}");
+        }
     }
 
     #[test]

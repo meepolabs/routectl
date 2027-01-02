@@ -87,13 +87,20 @@ use super::types::{AnthropicContent, AnthropicMessage, AnthropicRole, ContentBlo
 ///   there is no dialect-default concept for this egress, so Auto means
 ///   strip, which is real-Anthropic-safe. Only explicit `Preserve`
 ///   changes behavior.
+/// - Leave out every search block made here from another provider's reply
+///   (`hosted_search::is_own_block`), under every policy: Claude refuses the
+///   request for one. Each lane declares and counts them at its own entry.
 /// - When stripping leaves a message with no content blocks AND no
 ///   `reasoning_details` AND no `tool_calls`, drop the whole message.
 ///   Anthropic's wire spec rejects `content: []`; emitting the empty
 ///   message would just trade one 400 for another. The
 ///   `build_assistant_content` path still fills the wire content array
 ///   from `reasoning_details` / `tool_calls` when those are present,
-///   so we keep the message in that case. Preserve never strips, so
+///   so we keep the message in that case. An assistant turn that arrived
+///   as reasoning alone, none of it in a form this wire sends (another
+///   provider's details, or plain text), is dropped by the same rule; one
+///   that arrived with nothing at all is the client's own and is kept.
+///   Preserve never strips, so
 ///   this drop path does not run under Preserve. One exception: a message
 ///   whose nearest preceding turn that reaches the wire is a `Role::System`
 ///   turn the lift did not consume is KEPT, since a wire `system` turn must
@@ -128,7 +135,7 @@ use super::types::{AnthropicContent, AnthropicMessage, AnthropicRole, ContentBlo
 /// a clone.
 #[cfg(test)]
 pub(super) fn normalize_replay_invariants<'a>(
-    id: &str,
+    id: &'a str,
     req: &'a ChatRequest,
     history_reasoning: CoreHistoryReasoning,
     system_turns: SystemTurnPolicy,
@@ -144,12 +151,15 @@ pub(super) struct ReplayKept<'a> {
     /// The index in `req.messages` of each kept message; `None` when nothing
     /// was removed, so each message keeps its own index.
     pub(super) source_indices: Option<Vec<usize>>,
+    /// The reasoning details of the turns dropped whole, for the walk over
+    /// the kept messages to add to and report.
+    pub(super) skips: ReasoningSkipTally<'a>,
 }
 
 /// [`normalize_replay_invariants`], also naming where each kept message
 /// stood in `req.messages`.
 pub(super) fn normalize_replay_invariants_tracked<'a>(
-    id: &str,
+    id: &'a str,
     req: &'a ChatRequest,
     history_reasoning: CoreHistoryReasoning,
     system_turns: SystemTurnPolicy,
@@ -189,13 +199,16 @@ pub(super) fn normalize_replay_invariants_tracked<'a>(
     // prefix-changing, retirable only by a canary showing the unstripped
     // history accepted, and no canary samples this site yet.
     let needs_rebuild = req.messages.iter().any(|m| {
-        (strip_unsigned && message_has_unsigned_thinking(m))
+        (strip_unsigned && (message_has_unsigned_thinking(m) || holds_only_unsent_reasoning(m)))
             || message_has_omitted_envelope(m, envelopes)
+            || message_has_own_search_block(m)
     });
+    let mut skips = ReasoningSkipTally::new(id);
     if !needs_rebuild {
         return Ok(ReplayKept {
             messages: Cow::Borrowed(&req.messages),
             source_indices: None,
+            skips,
         });
     }
 
@@ -236,20 +249,28 @@ pub(super) fn normalize_replay_invariants_tracked<'a>(
         let drop = if rebuilt.envelopes_omitted {
             droppable && !matches!(msg.role, Role::Tool)
         } else {
-            matches!(msg.content, MessageContent::Parts(_)) && droppable
+            let was_emptied = matches!(msg.content, MessageContent::Parts(_))
+                || (strip_unsigned && holds_only_unsent_reasoning(msg));
+            was_emptied && droppable
         };
         if drop {
+            for detail in &rebuilt.message.reasoning_details {
+                skips.record(i, detail);
+            }
             dropped_turn_count += 1;
             dropped_turn_indices.push(i);
             let site = if rebuilt.unsigned_stripped > 0 {
                 routectl_core::wire_check::EditSite::SignatureStrip
+            } else if message_has_own_search_block(msg) {
+                routectl_core::wire_check::EditSite::DialectFieldStrip
             } else {
                 routectl_core::wire_check::EditSite::HistoryReasoningStrip
             };
+            let client = crate::wire_declare::client_message_index(req, i).unwrap_or(i);
             super::wire_edits::declare(
                 tap,
                 site,
-                format!("/messages/{i}"),
+                format!("/messages/{client}"),
                 routectl_core::wire_check::EditKind::Remove,
             );
             continue;
@@ -300,6 +321,7 @@ pub(super) fn normalize_replay_invariants_tracked<'a>(
     Ok(ReplayKept {
         messages: Cow::Owned(out),
         source_indices: Some(source_indices),
+        skips,
     })
 }
 
@@ -313,10 +335,10 @@ struct RebuiltMessage {
     content_empty: bool,
 }
 
-/// Remove from `msg` the unsigned thinking blocks (when `strip_unsigned`)
-/// and every `redacted_thinking` block or `Encrypted` reasoning detail
-/// whose data the target omits, declaring each removed content block at
-/// its client index.
+/// Remove from `msg` the search blocks made here, which the lane entry
+/// declares, and, declaring each at its client index, the unsigned thinking
+/// blocks (when `strip_unsigned`) and every `redacted_thinking` block or
+/// `Encrypted` reasoning detail whose data the target omits.
 fn rebuild_message(
     index: usize,
     msg: &Message,
@@ -338,6 +360,9 @@ fn rebuild_message(
             }
             let mut kept: Vec<ContentPart> = Vec::with_capacity(parts.len());
             for (block, part) in parts.iter().enumerate() {
+                if crate::hosted_search::is_own_block(part) {
+                    continue;
+                }
                 if strip_unsigned && is_unsigned_thinking_part(part) {
                     unsigned_stripped += 1;
                 } else if omits_envelope_part(part, envelopes) {
@@ -504,6 +529,33 @@ fn message_has_unsigned_thinking(msg: &Message) -> bool {
     } else {
         false
     }
+}
+
+/// Whether `msg` is an assistant turn of reasoning alone, none of which this
+/// wire sends: typed details with no Anthropic block form, or plain text. A
+/// turn that came with no reasoning either was empty when it arrived.
+fn holds_only_unsent_reasoning(msg: &Message) -> bool {
+    let has_no_content = match &msg.content {
+        MessageContent::Null => true,
+        MessageContent::Text(text) => text.is_empty(),
+        MessageContent::Parts(parts) => parts.is_empty(),
+    };
+    let has_reasoning = !msg.reasoning_details.is_empty()
+        || msg
+            .reasoning
+            .as_deref()
+            .is_some_and(|text| !text.is_empty());
+    matches!(msg.role, Role::Assistant)
+        && has_no_content
+        && has_reasoning
+        && msg.tool_calls.as_ref().is_none_or(Vec::is_empty)
+        && !message_has_emittable_reasoning(msg)
+}
+
+/// Whether `msg` holds a search block made here from another provider's reply.
+fn message_has_own_search_block(msg: &Message) -> bool {
+    matches!(&msg.content, MessageContent::Parts(parts)
+        if parts.iter().any(crate::hosted_search::is_own_block))
 }
 
 /// Whether the turn about to be appended to `out` follows a system turn that
@@ -766,7 +818,7 @@ fn translate_known_part(k: &KnownContentPart, carriers: Carriers) -> ContentBloc
             // back to empty. Multi-turn callers should always set this;
             // build_assistant_content errors when reasoning_details lack
             // a signature.
-            signature: signature.clone().unwrap_or_default(),
+            signature: Some(signature.clone().unwrap_or_default()),
             cache_control: None,
             extras,
         },
@@ -789,7 +841,7 @@ fn translate_known_part(k: &KnownContentPart, carriers: Carriers) -> ContentBloc
 /// foreign format tag is a cross-provider replay; the backstop is a
 /// predicate-drift alarm), so one attempt legitimately emits more than
 /// one line. Retries and fallback attempts each build their own tally.
-struct ReasoningSkipTally<'a> {
+pub(super) struct ReasoningSkipTally<'a> {
     provider: &'a str,
     unsigned_count: usize,
     unsigned_turns: usize,
@@ -815,6 +867,24 @@ impl<'a> ReasoningSkipTally<'a> {
             format_count: 0,
             format_values: BoundedLogSample::new(),
             backstop_count: 0,
+        }
+    }
+
+    /// Record `detail`, which [`is_anthropic_emittable_detail`] refused, under
+    /// the reason it is skipped for: a format that is not
+    /// `anthropic-claude-v1`, or that format with no signature. A summary and
+    /// an unrecognized kind are never a wire block, so neither is recorded.
+    fn record(&mut self, message_index: usize, detail: &ReasoningDetail) {
+        match detail.kind {
+            ReasoningDetailKind::Text | ReasoningDetailKind::Encrypted
+                if detail.format.as_deref() != Some(super::ANTHROPIC_FORMAT) =>
+            {
+                self.record_format(detail.format.as_deref());
+            }
+            ReasoningDetailKind::Text => self.record_unsigned(message_index, detail.index),
+            ReasoningDetailKind::Encrypted
+            | ReasoningDetailKind::Summary
+            | ReasoningDetailKind::Other(_) => {}
         }
     }
 
@@ -1084,28 +1154,7 @@ fn emit_reasoning_blocks(
     let mut blocks: Vec<ContentBlock> = Vec::with_capacity(sorted.len());
     for detail in &sorted {
         if !is_anthropic_emittable_detail(detail) {
-            // Not emittable: categorize for the aggregated WARNs so
-            // operators can distinguish a foreign-format drop from an
-            // unsigned drop. A non-anthropic-claude-v1 format is a format
-            // skip; a Text detail with the right format but an empty
-            // signature is an unsigned skip; Summary details are silently
-            // non-emittable (never a wire block).
-            match detail.kind {
-                ReasoningDetailKind::Text | ReasoningDetailKind::Encrypted
-                    if detail.format.as_deref() != Some(super::ANTHROPIC_FORMAT) =>
-                {
-                    skips.record_format(detail.format.as_deref());
-                }
-                ReasoningDetailKind::Text => {
-                    skips.record_unsigned(message_index, detail.index);
-                }
-                // Summary and an unrecognized kind (Other) are never
-                // emittable here (see `is_anthropic_emittable_detail`),
-                // so neither is worth a tally category of its own.
-                ReasoningDetailKind::Encrypted
-                | ReasoningDetailKind::Summary
-                | ReasoningDetailKind::Other(_) => {}
-            }
+            skips.record(message_index, detail);
             continue;
         }
         match detail.kind {
@@ -1118,7 +1167,7 @@ fn emit_reasoning_blocks(
                     .unwrap_or("");
                 blocks.push(ContentBlock::Thinking {
                     thinking,
-                    signature: signature.to_string(),
+                    signature: Some(signature.to_string()),
                     cache_control: None,
                     extras: serde_json::Map::new(),
                 });
@@ -1372,9 +1421,9 @@ fn ensure_min_tool_result_content(content: Value) -> Value {
 /// tool results separated by an assistant or system turn stay in separate
 /// messages and nothing is reordered across the boundary.
 ///
-/// The reasoning-skip and system-turn tallies, by contrast, are owned
-/// HERE: this walk is their only feeder, so a wider owner would spread
-/// the flush over call sites that never fill it. Every fallible step lives
+/// The reasoning-skip and system-turn tallies, by contrast, are flushed
+/// HERE. `skips` arrives holding what the turns dropped whole before this
+/// walk lost, so one attempt still reports each category once. Every fallible step lives
 /// in `translate_messages_threaded`, so no `?` can return past the flush
 /// -- the single-emission guarantee is structural rather than a discipline
 /// each early return has to remember.
@@ -1389,7 +1438,7 @@ fn ensure_min_tool_result_content(content: Value) -> Value {
 /// earlier pass removed some (`None`: nothing was removed); every edit the
 /// walk declares names the client's index through it.
 pub(super) fn translate_messages(
-    id: &str,
+    mut skips: ReasoningSkipTally<'_>,
     messages: &[Message],
     source_indices: Option<&[usize]>,
     policy: SystemTurnPolicy,
@@ -1397,12 +1446,19 @@ pub(super) fn translate_messages(
     tap: Option<&routectl_core::wire_check::WireTap>,
     carriers: Carriers,
 ) -> Result<TranslatedMessages> {
-    let mut skips = ReasoningSkipTally::new(id);
+    let id = skips.provider;
+    let client = ClientIndices(source_indices);
     let mut system_turns = SystemTurnTally::new(id);
     let mut wire = WireMessages::for_tap(messages.len(), tap, carriers);
     wire.unplaceable_in_place = policy.relocated_after();
-    let out =
-        translate_messages_threaded(id, messages, wire, policy, &mut skips, &mut system_turns);
+    let out = translate_messages_threaded(
+        client,
+        messages,
+        wire,
+        policy,
+        &mut skips,
+        &mut system_turns,
+    );
     // The THIRD withhold site on this lane, sharing the caller's tally so a
     // request stripping here and on a canonical surface still counts once.
     // A request can reach both this and the legacy lift (a leading run lifted,
@@ -1415,7 +1471,6 @@ pub(super) fn translate_messages(
     system_turns.flush();
     let (wire, ledger) = out?;
     ledger.verify(id, wire.messages.len())?;
-    let client = ClientIndices(source_indices);
     declare_dropped_system_turns(tap, client, &system_turns);
     declare_carried_system_turns(tap, client, &system_turns.carried_turns, &wire.carry_edits);
     declare_joined_member_rewrites(tap, client, &wire.joined_member_rewrites);
@@ -1603,7 +1658,7 @@ pub(super) fn translate_messages_untallied(
 ) -> Result<Vec<AnthropicMessage>> {
     let mut fingerprint = super::request::ClientFingerprintStripTally::default();
     translate_messages(
-        id,
+        ReasoningSkipTally::new(id),
         messages,
         None,
         policy,
@@ -1947,13 +2002,14 @@ impl MessageLedger {
 /// every `?` in the translation so its caller can flush the tallies
 /// unconditionally.
 fn translate_messages_threaded(
-    id: &str,
+    client: ClientIndices<'_>,
     messages: &[Message],
     mut wire: WireMessages,
     policy: SystemTurnPolicy,
     skips: &mut ReasoningSkipTally<'_>,
     system_turns: &mut SystemTurnTally<'_>,
 ) -> Result<(WireMessages, MessageLedger)> {
+    let id = skips.provider;
     let carriers = wire.carriers;
     let mut ledger = MessageLedger {
         consumed: messages.len(),
@@ -2000,7 +2056,7 @@ fn translate_messages_threaded(
                     i,
                     AnthropicMessage {
                         role: AnthropicRole::Assistant,
-                        content: build_assistant_content(id, i, msg, carriers, skips)?,
+                        content: build_assistant_content(id, client.of(i), msg, carriers, skips)?,
                         extras: carriers.message(msg),
                     },
                     &mut ledger,

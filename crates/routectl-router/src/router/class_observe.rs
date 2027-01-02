@@ -41,8 +41,9 @@ impl DispatchSurface {
 
     /// Whether a fallbackable upstream health error (429, 5xx, status 0)
     /// walks to the next target or ends the request. Health fallback is
-    /// reserved for the message surfaces; an attempt whose deadline expired
-    /// walks on every surface regardless of this row.
+    /// reserved for the message surfaces; an attempt whose deadline expired,
+    /// whose reply was refused or whose stored login failed for now walks on
+    /// every surface regardless of this row.
     pub(super) const fn health_error_walks(self) -> bool {
         match self {
             Self::Complete | Self::Stream => true,
@@ -59,10 +60,10 @@ impl DispatchSurface {
         }
     }
 
-    /// Whether a committed attempt records a breaker success. A stream
-    /// commits at first content, which proves only a half-open probe; a
-    /// healthy breaker's failure count must keep accumulating mid-stream
-    /// errors, so the stream tail settles it instead.
+    /// Whether a committed attempt records a breaker success. A stream's
+    /// commit proves only a half-open probe; a healthy breaker's failure count
+    /// must keep accumulating mid-stream errors, so the stream tail settles it
+    /// instead.
     pub(super) const fn records_success_on_commit(self) -> bool {
         match self {
             Self::Complete | Self::CountTokens => true,
@@ -72,7 +73,7 @@ impl DispatchSurface {
 
     /// Whether each attempt is shaped as a message dispatch: the pairing
     /// refusal, the model-rename declaration, the prefix-epoch observation,
-    /// context reduction, auto-cache placement, the would-trim advisory, the
+    /// context reduction, auto-cache placement, the calibration estimate, the
     /// translation report and the reasoning-drop warning. A count projects
     /// the request onto a count body and takes none of them.
     pub(super) const fn shapes_message(self) -> bool {
@@ -82,10 +83,10 @@ impl DispatchSurface {
         }
     }
 
-    /// Whether an error the walk recovered from or routed past (an auth
-    /// refresh, a learner repair, a strip route-away) is held as the walk's
-    /// last error. A count's exhaustion names why no seat counted instead.
-    pub(super) const fn holds_recovered_errors(self) -> bool {
+    /// Whether the refusal of a target whose strip was rolled back is recorded
+    /// as one of the walk's errors. A count's exhaustion names why no seat
+    /// counted instead.
+    pub(super) const fn records_strip_refusals(self) -> bool {
         match self {
             Self::Complete | Self::Stream => true,
             Self::CountTokens => false,
@@ -96,6 +97,15 @@ impl DispatchSurface {
     /// or ends the request. A parked or unusable credential walks on every
     /// surface.
     pub(super) const fn gate_refusal_walks(self) -> bool {
+        match self {
+            Self::Complete | Self::Stream => true,
+            Self::CountTokens => false,
+        }
+    }
+
+    /// Whether a request counts for the request limits of the models it
+    /// tried. A token count is no turn of a conversation, so it does not.
+    pub(super) const fn counts_for_request_limit(self) -> bool {
         match self {
             Self::Complete | Self::Stream => true,
             Self::CountTokens => false,
@@ -185,6 +195,7 @@ pub(super) const fn class_label(class: &FailureClass) -> &'static str {
         FailureClass::Timeout => "timeout",
         FailureClass::NetworkError => "network_error",
         FailureClass::Overloaded => "overloaded",
+        FailureClass::RefusedReply => "refused_reply",
         FailureClass::FeatureUnsupported { .. } => "feature_unsupported",
         FailureClass::Unknown => "unknown",
         _ => "unknown",

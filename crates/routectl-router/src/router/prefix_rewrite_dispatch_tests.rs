@@ -373,7 +373,7 @@ async fn the_line_carries_only_a_hashed_session_key_lengths_and_the_epoch() {
     assert_ne!(
         line.field("session_key_hash"),
         Some(
-            crate::context_trim::fnv1a_hash(RAW_SESSION_KEY.as_bytes())
+            crate::fingerprint::fnv1a_hash(RAW_SESSION_KEY.as_bytes())
                 .to_string()
                 .as_str()
         ),

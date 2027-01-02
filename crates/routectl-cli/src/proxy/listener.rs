@@ -29,6 +29,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::Url;
+use routectl_core::sanitize_for_log;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, watch};
@@ -36,9 +37,10 @@ use tokio_rustls::TlsAcceptor;
 
 use super::ca;
 use super::forward::{DEFAULT_MAX_CONCURRENT_STREAMS, ForwardState, STREAM_IDLE_WINDOW};
-use super::metrics::{Leg, PathClass, ProxyMetrics, ResultClass, WarnOnce};
+use super::metrics::{Leg, PathClass, ProxyMetrics, ResultClass, VendorRefusals, WarnOnce};
 use super::mitm::handle_mitm_connection;
 use super::pin::{MITM_HOST, MITM_UPSTREAM_ORIGIN};
+use crate::nodelay::send_at_once;
 
 /// Upper bound on the size of a CONNECT request's request-line + header
 /// block this listener will buffer while looking for the terminating
@@ -180,6 +182,12 @@ async fn read_connect_target(stream: &mut TcpStream) -> io::Result<Option<Connec
     Ok(Some(parse_connect_request(&buf)))
 }
 
+/// The CONNECT host as a log line shows it: the part after the last `@`, with
+/// control characters filtered and the length capped.
+fn loggable_host(host: &str) -> String {
+    sanitize_for_log(host.rsplit_once('@').map_or(host, |(_, host)| host))
+}
+
 async fn respond_connect_established(stream: &mut TcpStream) -> io::Result<()> {
     stream
         .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
@@ -227,7 +235,7 @@ async fn run_blind_tunnel(
         Err(error) => {
             tracing::debug!(
                 target: "routectl_cli::proxy::listener",
-                host = %host,
+                host = %loggable_host(&host),
                 port,
                 %error,
                 "blind tunnel ended with an I/O error"
@@ -343,7 +351,7 @@ async fn handle_connection(
         Err(error) => {
             tracing::warn!(
                 target: "routectl_cli::proxy::listener",
-                host = %target.host,
+                host = %loggable_host(&target.host),
                 port = target.port,
                 %error,
                 "blind-tunnel target unreachable"
@@ -357,6 +365,7 @@ async fn handle_connection(
             return;
         }
     };
+    send_at_once(&upstream);
 
     if let Err(error) = respond_connect_established(&mut stream).await {
         tracing::debug!(
@@ -413,6 +422,7 @@ async fn run_listener(
             accepted = listener.accept() => {
                 match accepted {
                     Ok((stream, peer)) => {
+                        send_at_once(&stream);
                         let acceptor = acceptor.clone();
                         let ctx = Arc::clone(&ctx);
                         let connection_semaphore = Arc::clone(&connection_semaphore);
@@ -533,8 +543,8 @@ impl ProxyListenerConfig {
 
 /// Shared, per-connection-reusable state for the MITM proxy: the CONNECT
 /// authority it decrypts, the forwarding machinery both split legs reuse
-/// ([`ForwardState`]), the observability counters and warn-dedup helper,
-/// the two fixed destinations a request can be dispatched to --
+/// ([`ForwardState`]), the observability counters, the warn-dedup helper,
+/// the vendor refusal count, the two fixed destinations a request can be dispatched to --
 /// `upstream_origin` (the real Anthropic origin, for the
 /// catch-all/control-plane leg) and `reinject_base` (routectl's own
 /// loopback listener, for the inference leg's re-inject) -- and the seam
@@ -546,6 +556,7 @@ pub struct MitmCtx {
     forward_state: ForwardState,
     metrics: Arc<ProxyMetrics>,
     warn_once: Arc<WarnOnce>,
+    vendor_refusals: VendorRefusals,
     upstream_origin: Url,
     reinject_base: Url,
     /// The per-process value `split::handle_request` stamps onto the seam
@@ -573,6 +584,10 @@ impl MitmCtx {
         &self.warn_once
     }
 
+    pub(crate) const fn vendor_refusals(&self) -> &VendorRefusals {
+        &self.vendor_refusals
+    }
+
     /// Where every forwarded (non-reinjected) request goes.
     pub(crate) const fn upstream_origin(&self) -> &Url {
         &self.upstream_origin
@@ -596,6 +611,7 @@ impl MitmCtx {
             forward_state: ForwardState::new(8, Duration::from_secs(30)).unwrap(),
             metrics: Arc::new(ProxyMetrics::new()),
             warn_once: Arc::new(WarnOnce::new()),
+            vendor_refusals: VendorRefusals::default(),
             upstream_origin,
             reinject_base,
             seam_nonce: Arc::new(crate::ingress::MitmSeamNonce::generate()),
@@ -651,6 +667,7 @@ pub async fn build_and_bind(
         forward_state,
         metrics,
         warn_once,
+        vendor_refusals: VendorRefusals::default(),
         upstream_origin,
         reinject_base,
         seam_nonce: config.seam_nonce,
@@ -679,6 +696,22 @@ pub fn spawn(
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(run_listener(listener, acceptor, ctx, shutdown))
 }
+
+#[cfg(test)]
+#[path = "vendor_refusal_tests.rs"]
+mod vendor_refusal_tests;
+
+#[cfg(test)]
+#[path = "unreachable_vendor_tests.rs"]
+mod unreachable_vendor_tests;
+
+#[cfg(test)]
+#[path = "connect_host_log_tests.rs"]
+mod connect_host_log_tests;
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "listener_nodelay_tests.rs"]
+mod listener_nodelay_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1377,11 +1410,29 @@ mod tests {
         let proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let proxy_addr = proxy_listener.local_addr().unwrap();
         let (_shutdown_tx, shutdown_rx) = watch::channel(());
-        tokio::spawn(run_listener(proxy_listener, acceptor, ctx, shutdown_rx));
+        tokio::spawn(run_listener(
+            proxy_listener,
+            acceptor,
+            Arc::clone(&ctx),
+            shutdown_rx,
+        ));
+        let holders_before_the_accept = Arc::strong_count(&ctx);
 
         let mut stalled = TcpStream::connect(proxy_addr).await.unwrap();
         stalled.write_all(b"CONNECT api.anthropic").await.unwrap();
         // Never send the CRLFCRLF terminator.
+
+        // The paused clock jumps to the next timer whenever the runtime is
+        // idle, also past a connection not accepted yet. A task that yields
+        // keeps it from being idle until the connection holds the context.
+        let waiting_since = std::time::Instant::now();
+        while Arc::strong_count(&ctx) == holders_before_the_accept {
+            assert!(
+                waiting_since.elapsed() < Duration::from_mins(1),
+                "the listener never accepted the connection"
+            );
+            tokio::task::yield_now().await;
+        }
 
         let mut buf = [0u8; 1];
         let n = tokio::time::timeout(Duration::from_secs(30), stalled.read(&mut buf))

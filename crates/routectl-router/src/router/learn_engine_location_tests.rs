@@ -91,8 +91,8 @@ fn carries_display(req: &ChatRequest) -> bool {
     req.routectl_internal.anthropic_thinking_display.is_some()
 }
 
-fn carry_web_search(req: &mut ChatRequest) {
-    req.tools = Some(vec![ToolDef::Other(json!({"type": "web_search"}))]);
+fn carry_computer_use(req: &mut ChatRequest) {
+    req.tools = Some(vec![ToolDef::Other(json!({"type": "computer_use"}))]);
 }
 
 // ---------------------------------------------------------------------------
@@ -158,8 +158,8 @@ fn unchanged(_: &ChatRequest, client: Value) -> Value {
     client
 }
 
-fn web_search_tool(_: &ChatRequest, mut client: Value) -> Value {
-    client["tools"] = json!([{"type": "web_search"}]);
+fn computer_use_tool(_: &ChatRequest, mut client: Value) -> Value {
+    client["tools"] = json!([{"type": "computer_use"}]);
     client
 }
 
@@ -317,8 +317,8 @@ fn site_rows() -> Vec<SiteRow> {
             name: "a capability named in error.param, which is no body key",
             provider_block: OPENAI_COMPAT,
             dialect: IngressDialect::Chat,
-            sent: Some(web_search_tool),
-            err: || openai_rejection("web_search"),
+            sent: Some(computer_use_tool),
+            err: || openai_rejection("computer_use"),
             in_egress: Some(false),
         },
         SiteRow {

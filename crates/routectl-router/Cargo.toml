@@ -26,8 +26,10 @@ bedrock = ["routectl-providers/bedrock"]
 # NEVER compiled into a release build: a hand-built status row in production
 # would be a fabricated status report, and the type is `#[non_exhaustive]`
 # precisely so no foreign crate can assemble one. Also turns on the core
-# wire-tap drop hook the router's synthetic-loss seam installs.
-"test-utils" = ["routectl-core/test-utils"]
+# wire-tap drop hook the router's synthetic-loss seam installs, and the
+# providers' test seams (a test cookie-jar path among them), which add no
+# provider: the router always enables providers' `anthropic-api`.
+"test-utils" = ["routectl-core/test-utils", "routectl-providers/test-utils"]
 # Compiles the live learned-capability smoke, which calls the real
 # openai-compat provider named by ROUTECTL_LIVE_BASE_URL /
 # ROUTECTL_LIVE_API_KEY. The feature alone runs nothing: the target is
@@ -62,6 +64,9 @@ parking_lot = "0.12"
 strsim = "0.11"
 lru.workspace = true
 url.workspace = true
+# Digest of a provider entry's address, which the usage database may hold where
+# the address itself, possibly with a secret in its path, may not.
+sha2.workspace = true
 uuid.workspace = true
 tempfile = "3"
 fd-lock = "4"
@@ -89,6 +94,9 @@ routectl-router = { path = ".", default-features = false, features = ["test-util
 # mock origin) for the router's integration tests. Default features stay OFF
 # for the same unification reason as the self dev-dependency above.
 routectl-providers = { workspace = true, default-features = false, features = ["test-utils"] }
+# The auth crate's test-only `oauth://test-loopback` login, which a config on a
+# loopback upstream may name. Test and bench builds only, as above.
+routectl-auth = { workspace = true, features = ["test-utils"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "test-util"] }
 serial_test = "3"
 # Decodes the request body a Bedrock CountTokens envelope carries base64-wrapped.

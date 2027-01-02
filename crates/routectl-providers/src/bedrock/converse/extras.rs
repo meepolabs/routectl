@@ -20,7 +20,7 @@ use routectl_core::wire_check::{EditKind, EditSite, EgressKind};
 
 use crate::anthropic_api::request::{
     AnthropicFormat, DroppedFormatKeys, build_output_config, client_sent_output_config_effort,
-    compose_thinking, is_active_thinking_type,
+    compose_thinking, is_active_thinking_type, peek_thinking,
 };
 use crate::anthropic_api::types::WireThinking;
 use crate::managed_keys::{
@@ -200,12 +200,13 @@ fn insert_provider_extras(
     foreign: &mut ForeignDialectExtraTally,
 ) -> ProviderExtrasPolicyActions {
     let mut actions = ProviderExtrasPolicyActions::default();
-    let client_extras = client_extras_for(
+    let mut client_extras = client_extras_for(
         req,
         Dialect::BedrockConverse,
         MatchingIngress::Http(RequestProvenance::AnthropicIngress),
         &[crate::bedrock::CLIENT_FINGERPRINT_METADATA_KEY],
     );
+    crate::parallel_tools::claim_foreign_key(req, &mut client_extras.foreign_keys);
     foreign.record(&client_extras.foreign_keys);
     crate::managed_keys::declare_foreign_keys(
         crate::anthropic_api::wire_edits::tap_of(req),
@@ -472,7 +473,7 @@ fn operator_member(req: &ChatRequest, key: &str, value: &Value) -> Option<Value>
         .as_deref()?
         .get(key)?;
     let merged = req.provider_extras.as_ref()?.get(key)?;
-    crate::operator_extras::retained_operator_value(operator, merged)
+    crate::managed_keys::retained_operator_value(operator, merged)
 }
 
 fn declare_bag_member(tap: Option<&routectl_core::wire_check::WireTap>, key: &str, kind: EditKind) {
@@ -541,6 +542,25 @@ fn output_config_effort(req: &ChatRequest, thinking: Option<&WireThinking>) -> O
     }
     crate::effort::wire_effort(effort)
         .map(|level| crate::effort::anthropic_effort_level(level).to_string())
+}
+
+/// The `output_config.effort` the bag carries for `req` on `model_id`: none on
+/// a model whose id names another vendor, which takes no Anthropic field, and
+/// none where a composed effort goes with thinking a forced tool choice strips.
+///
+/// The forced choice is read as `emitted_thinking_type` reads it. Logs nothing.
+pub fn emitted_effort(model_id: &str, req: &ChatRequest) -> Option<String> {
+    if anthropic_family(model_id) == AnthropicFamily::No {
+        return None;
+    }
+    let thinking = peek_thinking(req);
+    let effort = output_config_effort(req, thinking.as_ref())?;
+    let is_stripped = thinking
+        .as_ref()
+        .and_then(WireThinking::thinking_type)
+        .is_some_and(is_active_thinking_type)
+        && crate::anthropic_api::emitted_thinking_type(req).is_none();
+    (!is_stripped || client_sent_output_config_effort(req)).then_some(effort)
 }
 
 /// The canonical `anthropic_beta` (header-lifted by the Anthropic ingress,

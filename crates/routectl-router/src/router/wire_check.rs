@@ -11,7 +11,8 @@
 use std::sync::Arc;
 
 use routectl_core::wire_check::{
-    AttemptRecord, DeclaredEdit, DiffOutcome, IngressDialect, Lane, LaneClass, Leg, WireTap, diff,
+    AttemptRecord, DeclaredEdit, DiffOutcome, EditKind, IngressDialect, Lane, LaneClass, Leg,
+    WireTap, diff,
 };
 use routectl_core::{ChatRequest, RequestObservation};
 use serde_json::Value;
@@ -262,7 +263,16 @@ pub(super) fn compare_parsed_request(
                 state.record_incomplete(lane);
                 return;
             };
-            diff(&received, sent, LaneClass::Fidelity, edits)
+            if lane.ingress() == IngressDialect::Chat && loses_chat_limit(&received, sent) {
+                let edits: Vec<DeclaredEdit> = edits
+                    .iter()
+                    .filter(|edit| !moves_chat_limit_away(edit, edits))
+                    .cloned()
+                    .collect();
+                diff(&received, sent, LaneClass::Fidelity, &edits)
+            } else {
+                diff(&received, sent, LaneClass::Fidelity, edits)
+            }
         }
         LaneClass::Translation => record
             .canonical()
@@ -280,15 +290,51 @@ pub(super) fn compare_parsed_request(
     );
     count_wire_losses(
         record.canonical().routectl_internal.observation.as_ref(),
+        lane,
+        Leg::Request,
         &outcome,
     );
 }
 
-/// Add `outcome`'s findings to a request's observation slot, one per
-/// finding, as [`WireCheckState::record_compared`] adds them to the loss
-/// counters.
-pub(super) fn count_wire_losses(observation: Option<&RequestObservation>, outcome: &DiffOutcome) {
+/// The two pointers a Chat body carries its output limit at.
+const CHAT_LIMIT_POINTERS: [&str; 2] = ["/max_tokens", "/max_completion_tokens"];
+
+/// Whether `sent` has no output limit though `received`, the Chat client's
+/// body, has one.
+fn loses_chat_limit(received: &Value, sent: &Value) -> bool {
+    let carries = |body: &Value| {
+        CHAT_LIMIT_POINTERS
+            .iter()
+            .any(|pointer| body.pointer(pointer).is_some())
+    };
+    carries(received) && !carries(sent)
+}
+
+/// Whether `edit` is the removing half of a move of the output limit: declared
+/// gone from one Chat name where `edits` also declare it added under the other.
+/// Such a half explains nothing in a body that carries neither name, where a
+/// removal declared alone, of a second name beside the one kept, still does.
+fn moves_chat_limit_away(edit: &DeclaredEdit, edits: &[DeclaredEdit]) -> bool {
+    let is_limit = |edit: &DeclaredEdit| CHAT_LIMIT_POINTERS.contains(&edit.path());
+    edit.kind() == EditKind::Remove
+        && is_limit(edit)
+        && edits.iter().any(|added| {
+            added.kind() == EditKind::Add && is_limit(added) && added.path() != edit.path()
+        })
+}
+
+/// Add `outcome`'s findings, made on `leg` of `lane`, to a request's
+/// observation slot: their number, one per finding, as
+/// [`WireCheckState::record_compared`] adds them to the loss counters, and
+/// what they are.
+pub(super) fn count_wire_losses(
+    observation: Option<&RequestObservation>,
+    lane: Lane,
+    leg: Leg,
+    outcome: &DiffOutcome,
+) {
     if let Some(observation) = observation {
+        observation.note_wire_changes(lane, leg, &outcome.findings);
         observation.add_wire_losses(u64::try_from(outcome.findings.len()).unwrap_or(u64::MAX));
     }
 }

@@ -53,13 +53,18 @@ impl RepairSink for ScriptedSink {
     fn canary_retry(&mut self, _: NamedRejection) -> bool {
         self.0.canary
     }
-    fn remove_member(&mut self, _: &super::RawPath, _: SignalTier) -> bool {
+    fn remove_member(
+        &mut self,
+        _: &super::RawPath,
+        _: super::super::field_repair::MemberOwner,
+        _: SignalTier,
+    ) -> bool {
         self.0.field
     }
     fn withhold_betas(&mut self, _: Vec<String>) -> bool {
         self.0.beta
     }
-    fn strip_tool_changes(&mut self) -> bool {
+    fn leave_out(&mut self, _: super::LeftOut) -> bool {
         self.0.beta
     }
 }
@@ -190,6 +195,11 @@ fn the_arbitration_order_decides_every_contested_rejection() {
             withheld_betas: &[],
             beta_assembly: None,
             carries_tool_changes: false,
+            sent_search: &[],
+            optional_search: &[],
+            account_refused_model: false,
+            carries_refused_member: false,
+            sends_search_results: false,
         };
 
         // Act
@@ -221,10 +231,13 @@ fn the_field_row_proposer_reads_the_sent_effort_off_the_site() {
     );
     let class = effective(FailureClass::BadRequest);
     let site = |sent_effort| RejectionSite {
+        is_second_limit: false,
+        search_added_include: false,
         provenance: routectl_core::wire_check::RejectionProvenance::ClientUnchanged,
         in_egress: Some(true),
         matched_edit: super::MatchedEdit::None,
         locator: None,
+        config: None,
         sent: super::SentSlot::default(),
         pending: 0,
         sent_effort,
@@ -252,10 +265,15 @@ fn the_field_row_proposer_reads_the_sent_effort_off_the_site() {
             withheld_betas: &[],
             beta_assembly: None,
             carries_tool_changes: false,
+            sent_search: &[],
+            optional_search: &[],
+            account_refused_model: false,
+            carries_refused_member: false,
+            sends_search_results: false,
         };
 
         // Act
-        let proposed = FieldRowProposer.propose(&input);
+        let proposed = FieldRowProposer.propose(&input).proposal();
 
         // Assert
         let row = proposed.map(|proposal| match proposal {
@@ -265,6 +283,9 @@ fn the_field_row_proposer_reads_the_sent_effort_off_the_site() {
         assert_eq!(row, expected, "{name}");
     }
 }
+
+#[path = "learn_engine_reading_tests.rs"]
+mod learn_engine_reading_tests;
 
 #[path = "learn_engine_surface_tests.rs"]
 mod learn_engine_surface_tests;

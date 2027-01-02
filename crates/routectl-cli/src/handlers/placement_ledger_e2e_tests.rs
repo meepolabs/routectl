@@ -14,12 +14,13 @@ use serde_json::Value;
 use super::opening_rig::*;
 use crate::ingress::anthropic::AnthropicIngress;
 use crate::server::AppState;
+use routectl_usage::test_support::start_writer;
 
 const SEATS: [&str; 3] = ["seat-a", "seat-b", "seat-c"];
 const LONG: Duration = Duration::from_mins(10);
 
 fn account(seat: &str) -> String {
-    format!("pool-seat#{seat}")
+    format!("test-loopback#{seat}")
 }
 
 fn rfc3339_in(from_now: Duration) -> String {
@@ -128,8 +129,7 @@ impl Rig {
         router.publish_probe_incarnation();
         let dir = tempfile::tempdir().expect("ledger dir");
         let path = dir.path().join("usage.db");
-        let (usage, writer) =
-            routectl_usage::UsageWriter::start(path.clone(), routectl_usage::CHANNEL_CAPACITY, 0);
+        let (usage, writer) = start_writer(path.clone(), routectl_usage::CHANNEL_CAPACITY, 0);
         let state = AppState::for_test_with_salt(
             Arc::new(ArcSwap::from_pointee(router)),
             usage.clone(),
@@ -174,7 +174,7 @@ impl Rig {
         request_id: &str,
         path: &str,
     ) -> (Option<String>, Option<String>) {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + routectl_usage::test_support::WRITER_HANG_LIMIT;
         while self.usage.counters().persisted() < rows {
             assert!(Instant::now() < deadline, "{rows} usage rows never landed");
             tokio::time::sleep(Duration::from_millis(10)).await;

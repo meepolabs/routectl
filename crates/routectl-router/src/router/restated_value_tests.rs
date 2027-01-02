@@ -35,6 +35,23 @@ impl CapabilityLedgerReader for Ledger {
     }
 }
 
+/// Rows mapped onto a clock so far ahead that none has a time on this one.
+struct AheadLedger(Ledger);
+
+impl CapabilityLedgerReader for AheadLedger {
+    fn tombstone(&self) -> Option<ReplayTombstone> {
+        self.0.tombstone()
+    }
+
+    fn read_events(&self) -> Vec<CapabilityEventRow> {
+        self.0.read_events()
+    }
+
+    fn clock_lead(&self) -> std::time::Duration {
+        std::time::Duration::MAX
+    }
+}
+
 fn field_key(path: &str) -> String {
     crate::field_capability::field_capability_key(path).expect("a qualified path")
 }
@@ -142,8 +159,8 @@ fn a_restatement_never_carries_a_value_recorded_for_another_incarnation() {
 /// holds one for their identity at their own incarnation: the repair row
 /// decides whether a value is carried at all, never the store.
 ///
-/// Mutation check: drop the `value_slot_for_capability` gate in
-/// `with_restated_value` -> red on both rows.
+/// Mutation check: answer true for every row in
+/// `RecordedLearnedEntry::writes_value` -> red on both rows.
 #[test]
 fn drop_and_catalog_rows_restate_without_a_value_even_when_one_is_planted() {
     let router = router_with_three_verdicts();
@@ -248,8 +265,8 @@ fn a_surface_snapshot_row_never_shows_a_value_recorded_for_a_later_incarnation()
 /// Drop rows and catalog rows reach the surface with no value even when the
 /// store holds one for their identity at their own incarnation.
 ///
-/// Mutation check: drop the `value_slot_for_capability` gate in
-/// `with_restated_value` -> red on both rows.
+/// Mutation check: answer true for every row in
+/// `RecordedLearnedEntry::writes_value` -> red on both rows.
 #[test]
 fn drop_and_catalog_rows_reach_the_surface_snapshot_without_a_value() {
     let router = router_with_three_verdicts();
@@ -274,6 +291,31 @@ fn drop_and_catalog_rows_reach_the_surface_snapshot_without_a_value() {
 
         assert_eq!(row.value, None, "{capability}");
     }
+}
+
+/// Only a row whose repair writes a value asks the value store for one, so a
+/// snapshot of dropped fields and catalog keys never locks it.
+///
+/// Mutation check: drop the `writes_value` check in `with_restated_value` ->
+/// red on both counts.
+#[test]
+fn a_surface_snapshot_reads_the_value_store_only_for_a_row_that_writes_a_value() {
+    let router = router_with_three_verdicts();
+    let rows_and_value_reads = || {
+        let before = router.field_verdicts.value_reads();
+        let rows = router.learned_capability_snapshot().len();
+        (rows, router.field_verdicts.value_reads() - before)
+    };
+
+    let with_the_rewrite = rows_and_value_reads();
+    assert!(router.learned_capabilities.remove_keyed(
+        LANE,
+        &field_key(crate::router::field_repair::TEST_REWRITE_PATH),
+        KIND,
+    ));
+    let without_it = rows_and_value_reads();
+
+    assert_eq!([with_the_rewrite, without_it], [(3, 1), (2, 0)]);
 }
 
 // ---------------------------------------------------------------------------
@@ -316,4 +358,54 @@ fn a_restated_field_verdict_holds_the_store_value_in_its_entry_slot() {
     assert_eq!(restated_field.entry.value, stored_field);
     assert_eq!(restated_field.into_entry().value, stored_field);
     assert_eq!(restated_catalog.entry.value, None);
+}
+
+/// What a replay leaves of a rewrite refusal that expired long ago:
+/// its value and canary state, on a clock that can hold the refusal's time or
+/// on one that began after it.
+#[test]
+fn an_expired_refusal_keeps_its_value_and_canary_only_with_its_entry() {
+    const COUNTED: &str = r#"
+[providers.counted]
+format = "anthropic-messages"
+base_url = "https://counted.example.test"
+credential = "literal:k"
+auth = "x-api-key"
+"#;
+    let capability = field_key(crate::router::field_repair::TEST_REWRITE_PATH);
+    let left = |lane: &str, kind: &str, is_ahead: bool| {
+        let config = format!("{ALPHA}{COUNTED}");
+        let router = Router::new(Arc::new(toml::from_str(&config).expect("valid test toml")));
+        let mut row = broken(1, &capability, Some(format!("shape:{MEMBER}")));
+        row.state_key = lane.to_string();
+        row.provider_kind = kind.to_string();
+        let summary = if is_ahead {
+            router.rebuild_learned_from_ledger(&AheadLedger(Ledger(vec![row])))
+        } else {
+            row.observed_at -= std::time::Duration::from_hours(1000);
+            router.rebuild_learned_from_ledger(&Ledger(vec![row]))
+        };
+        assert_eq!(summary.replayed_negative, 1, "premise: the row replayed");
+        let key = FieldVerdictKey::from_capability_key(
+            crate::state_key::StateKey::parse(lane).expect("a lane"),
+            capability.clone(),
+            kind.to_string(),
+        );
+        (
+            router.learned_capabilities.recorded_snapshot().len(),
+            router.field_verdicts.values_held_for_tests(&key),
+            router.field_verdicts.canaries().snapshot(&key),
+        )
+    };
+
+    let ordinary = left(LANE, KIND, false);
+    assert_eq!(ordinary.0, 1);
+    assert_eq!(ordinary.1, Some(VerdictValue::Shape(MEMBER)));
+    assert!(ordinary.2.is_some());
+    assert_eq!(left(LANE, KIND, true), ordinary);
+
+    let counted = ("counted#claude-sonnet-4-5", "anthropic-api");
+    let held = left(counted.0, counted.1, false);
+    assert_eq!((held.0, held.1), (1, Some(VerdictValue::Shape(MEMBER))));
+    assert_eq!(left(counted.0, counted.1, true), (0, None, None));
 }

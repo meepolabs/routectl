@@ -231,11 +231,11 @@ fn a_chat_client_parallel_tool_calls_still_folds_into_the_anthropic_tool_choice(
 
 #[test]
 fn a_foreign_client_key_is_dropped_while_an_operator_payload_extra_forwards_on_converse() {
-    // Arrange -- the router merged the operator's `top_k` and a Chat client's
-    // `top_k` and `store` into one bag; the client won `top_k`.
+    // Arrange -- the router merged the operator's `top_k` over a Chat client's
+    // extras, `store` among them.
     let mut req = request(
         RequestProvenance::OpenaiIngress,
-        json!({"top_k": 99, "store": true}),
+        json!({"top_k": 40, "store": true}),
     );
     req.routectl_internal.operator_payload_extras = Some(Arc::new(json!({"top_k": 40})));
     let egress = &egresses()[2];

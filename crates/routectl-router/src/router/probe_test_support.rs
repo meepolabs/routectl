@@ -603,6 +603,7 @@ pub(super) enum AckAnswer {
 pub(super) struct RecordingClearAck {
     pub(super) answer: AckAnswer,
     pub(super) seen: parking_lot::Mutex<Vec<super::CapabilityClearedEvent>>,
+    pub(super) refused: parking_lot::Mutex<Vec<super::FieldRecheckRefusedEvent>>,
 }
 
 impl RecordingClearAck {
@@ -610,7 +611,18 @@ impl RecordingClearAck {
         Arc::new(Self {
             answer,
             seen: parking_lot::Mutex::new(Vec::new()),
+            refused: parking_lot::Mutex::new(Vec::new()),
         })
+    }
+}
+
+impl RecordingClearAck {
+    async fn answer(answer: AckAnswer) -> bool {
+        match answer {
+            AckAnswer::Durable => true,
+            AckAnswer::Refused => false,
+            AckAnswer::Silent => std::future::pending().await,
+        }
     }
 }
 
@@ -618,10 +630,19 @@ impl RecordingClearAck {
 impl super::ProbeClearAcknowledgement for RecordingClearAck {
     async fn acknowledge_clear(&self, cleared: super::CapabilityClearedEvent) -> bool {
         self.seen.lock().push(cleared);
-        match self.answer {
-            AckAnswer::Durable => true,
-            AckAnswer::Refused => false,
-            AckAnswer::Silent => std::future::pending().await,
-        }
+        Self::answer(self.answer).await
+    }
+
+    /// Records the clear at admission, as a writer queues its row there.
+    fn admit_clear(
+        &self,
+        cleared: super::CapabilityClearedEvent,
+    ) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + '_>>> {
+        self.seen.lock().push(cleared);
+        Some(Box::pin(Self::answer(self.answer)))
+    }
+
+    fn admit_refusal(&self, refused: super::FieldRecheckRefusedEvent) {
+        self.refused.lock().push(refused);
     }
 }

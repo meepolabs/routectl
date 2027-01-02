@@ -8,9 +8,9 @@ no state, no filesystem or network access, no randomness -- because two
 captures of the same case are only comparable if this server answers the
 same way both times.
 
-`python3` is already an image dependency the drivers run against, so this
-script needs no image change: any driver that wants an MCP wire pattern
-hands a client `--mcp-config` pointing at this file directly.
+`python3`, already in the image, is all this script needs. Each driver
+points its client at this file through that client's own MCP configuration
+(lib/mcp.sh); a client may need an MCP package of its own, as hermes does.
 
 Wire framing: one JSON-RPC object per line on stdin, one JSON-RPC object
 per line on stdout, per the MCP stdio transport. A notification (no

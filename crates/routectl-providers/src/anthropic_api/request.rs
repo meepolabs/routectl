@@ -26,6 +26,8 @@
 //!   defer_loading, strict, optional type_tag); ToolDef::Other ->
 //!   AnthropicTool::Builtin (passthrough Value), except the OpenAI
 //!   Responses hosted-MCP and hosted web search tools, which are withheld.
+//!   Off the Mantle lane a Responses client's hosted web search is first
+//!   converted to Claude's own (`hosted_search`), and ships.
 //! - Top-level cache_control and anthropic_beta are set on the body.
 //! - cache_control::validate runs before serialization
 //!   unconditionally (release builds too): it protects direct /
@@ -44,13 +46,14 @@ use std::borrow::Cow;
 use serde_json::Value;
 
 use routectl_core::cache_control::{self, BreakpointPosition};
+use routectl_core::tool_def::{FreeformLoss, choice_forbids_calls, declares_tools};
 use routectl_core::wire_check::{EditKind, EditSite, EgressKind, WireTap};
 use routectl_core::{
     ChatRequest, ContentPart, CoreHistoryReasoning, Error, Message, MessageContent, Result, Role,
     TranslationKey, TranslationReason,
 };
 
-use crate::managed_keys::{Dialect, MatchingIngress, client_extras_for};
+use crate::managed_keys::{Dialect, client_extras_for};
 
 // `ReasoningDetail` and `ReasoningDetailKind` are referenced by the inline
 // test modules below via `use super::*;`; the orchestrator code does not use
@@ -65,8 +68,8 @@ use super::types::{
 
 // Primitives used only by the orchestrator below.
 use super::extras::{
-    ThinkingStrip, merge_provider_extras, reconcile_output_config_effort, resolve_max_tokens,
-    shipped_thinking,
+    MESSAGES_INGRESS, ThinkingStrip, merge_provider_extras, reconcile_output_config_effort,
+    resolve_max_tokens, shipped_thinking,
 };
 pub(crate) use super::messages::WireOrigins;
 pub(crate) use super::messages::sent_reasoning_text;
@@ -75,8 +78,9 @@ use super::messages::{
 };
 use super::tools::{
     apply_parallel_tool_use, declare_parallel_tool_calls_consumed, parallel_tool_calls_extra,
-    translate_tool_choice_withholding_hosted_tools, translate_tools,
+    translate_tool_choice_withholding_tools, translate_tools, withholds_freeform_choice,
 };
+use crate::allowed_tools::{ListConversion, convert_list};
 
 // Re-exports for callers outside this module. The Bedrock egress reuses
 // the canonical-side Anthropic-shape primitives via
@@ -90,7 +94,7 @@ use super::carriers::Carriers;
 pub(crate) use super::extras::build_thinking;
 pub(crate) use super::extras::{build_output_config, is_active_thinking_type};
 #[cfg(feature = "bedrock")]
-pub(crate) use super::extras::{client_sent_output_config_effort, compose_thinking};
+pub(crate) use super::extras::{client_sent_output_config_effort, compose_thinking, peek_thinking};
 pub(crate) use super::system::translate_system;
 use super::system::translate_system_carrying;
 // The billing-aware lift is used by BOTH the anthropic-api orchestrator
@@ -118,9 +122,11 @@ use super::extras::effort_ratio;
 // system turns. The two system-field surfaces are exclusive in one assembly
 // today -- the lift runs only when no canonical system survives -- but the
 // class is counted per request, not per branch.
-pub(crate) use super::tools::HostedToolWithholdTally;
 #[cfg(feature = "bedrock")]
-pub(crate) use super::tools::{RESPONSES_HOSTED_MCP_TYPE, translate_builtin_tools};
+pub(crate) use super::tools::{
+    RESPONSES_HOSTED_MCP_TYPE, speaks_builtins, translate_builtin_tools,
+};
+pub(crate) use super::tools::{ToolWithholdTally, carries_tool, withholds_choice};
 pub(crate) use crate::managed_keys::ForeignDialectExtraTally;
 pub(crate) use crate::translation_drop_metrics::ClientFingerprintStripTally;
 
@@ -131,7 +137,7 @@ pub(crate) use crate::translation_drop_metrics::ClientFingerprintStripTally;
 /// of it. Takes the request so a background probe records nothing -- see
 /// `super::probe_aware_metrics`.
 /// TRANSLATION-DROP: policy-action class=hosted_mcp_tool_withheld test=an_anthropic_request_carrying_a_hosted_mcp_tool_counts_one_policy_action
-fn flush_hosted_mcp_withheld(hosted: &HostedToolWithholdTally, req: &ChatRequest) {
+fn flush_hosted_mcp_withheld(hosted: &ToolWithholdTally, req: &ChatRequest) {
     if !(hosted.mcp_withheld() && super::is_client_traffic(req)) {
         return;
     }
@@ -153,24 +159,48 @@ fn flush_hosted_mcp_withheld(hosted: &HostedToolWithholdTally, req: &ChatRequest
 /// upstream would refuse the whole request. A background probe records
 /// nothing.
 /// TRANSLATION-DROP: lane=anthropic class=hosted_web_search_unrepresentable test=an_anthropic_request_carrying_the_hosted_web_search_counts_one_drop
-fn flush_hosted_web_search_withheld(hosted: &HostedToolWithholdTally, req: &ChatRequest) {
+fn flush_hosted_web_search_withheld(hosted: &ToolWithholdTally, req: &ChatRequest) {
     if hosted.web_search_withheld() && super::is_client_traffic(req) {
         crate::translation_drop_metrics::record_translation_drop(
             super::LANE,
             "hosted_web_search_unrepresentable",
         );
-        report_hosted_web_search_withheld(hosted, req);
+        report_tools_withheld(hosted.web_search_keys(), req);
     }
 }
 
-/// Record each withheld hosted web search type on the attempt's translation
-/// report, under the capability key the router derives from the same type.
-pub(crate) fn report_hosted_web_search_withheld(
-    hosted: &HostedToolWithholdTally,
-    req: &ChatRequest,
-) {
+/// Count this request's freeform tool withhold on the anthropic lane. The
+/// Anthropic Messages format has no free-text tool. A background probe records
+/// nothing.
+/// TRANSLATION-DROP: lane=anthropic class=freeform_tool_unrepresentable test=an_anthropic_shaped_freeform_withhold_counts_once_on_its_own_lane
+fn flush_freeform_withheld(hosted: &ToolWithholdTally, req: &ChatRequest) {
+    if hosted.freeform_withheld() && super::is_client_traffic(req) {
+        crate::translation_drop_metrics::record_translation_drop(
+            super::LANE,
+            "freeform_tool_unrepresentable",
+        );
+    }
+}
+
+/// Count this request's withheld tools that are no functions on the anthropic
+/// lane, and report them: its client's format is not Anthropic's. A background
+/// probe records nothing.
+/// TRANSLATION-DROP: lane=anthropic class=builtin_tool_unrepresentable test=the_loss_is_counted_reported_and_logged_once_and_each_tool_is_declared
+fn flush_builtin_withheld(hosted: &ToolWithholdTally, req: &ChatRequest) {
+    if hosted.builtin_withheld() && super::is_client_traffic(req) {
+        crate::translation_drop_metrics::record_translation_drop(
+            super::LANE,
+            "builtin_tool_unrepresentable",
+        );
+        report_tools_withheld(hosted.builtin_keys(), req);
+    }
+}
+
+/// Record each withheld tool type on the attempt's translation report, under
+/// the capability key the router derives from the same type.
+pub(crate) fn report_tools_withheld(keys: &[TranslationKey], req: &ChatRequest) {
     if let Some(report) = req.routectl_internal.translation_report.as_ref() {
-        for key in hosted.web_search_keys() {
+        for key in keys {
             report.record(TranslationReason::HostedToolWithheld(key.clone()));
         }
     }
@@ -306,6 +336,42 @@ fn count_plaintext_reasoning(id: &str, req: &ChatRequest) {
             provider = id,
             "anthropic-api egress: plain-text history reasoning dropped; the Messages API \
              replays only signed thinking blocks",
+        );
+    }
+}
+
+/// Declare the search blocks an earlier OpenAI reply was converted to left out
+/// of the body and count the request once on the anthropic lane when it holds
+/// one: Claude refuses a search result without its own encrypted copy. Bedrock
+/// Mantle Anthropic counts here too. Takes the request so a background probe
+/// records nothing.
+/// TRANSLATION-DROP: lane=anthropic class=foreign_search_result test=converted_search_blocks_are_declared_and_counted_once_on_every_claude_lane
+fn count_own_search_blocks(id: &str, req: &ChatRequest) {
+    if crate::hosted_search::declare_own_blocks_left_out(req) && super::is_client_traffic(req) {
+        crate::translation_drop_metrics::record_translation_drop(
+            super::LANE,
+            "foreign_search_result",
+        );
+        tracing::debug!(
+            provider = id,
+            "anthropic-api egress: dropping search blocks converted from another provider's reply",
+        );
+    }
+}
+
+/// Count this request once on the anthropic lane when its hosted search held a
+/// setting Claude's search tool has none for. Takes the request so a
+/// background probe records nothing.
+/// TRANSLATION-DROP: lane=anthropic class=search_setting_unsupported test=a_search_setting_claude_has_none_for_counts_once
+fn count_search_setting(id: &str, req: &ChatRequest) {
+    if super::is_client_traffic(req) {
+        crate::translation_drop_metrics::record_translation_drop(
+            super::LANE,
+            "search_setting_unsupported",
+        );
+        tracing::debug!(
+            provider = id,
+            "anthropic-api egress: dropping a web search setting Claude's search tool has none for",
         );
     }
 }
@@ -1100,6 +1166,10 @@ const fn anthropic_tool_cache_control(t: &AnthropicTool) -> Option<&routectl_cor
 /// `foreign` for client extras withheld because
 /// another ingress dialect sent them.
 ///
+/// The caller reports the controls its finished body lacks
+/// ([`crate::withheld_capability::report_withheld`]): a seam may still remove
+/// one.
+///
 /// Also returns the index in `req.messages` each wire message started from,
 /// for a seam that edits the assembled `messages` and declares the edit where
 /// the client's body holds it.
@@ -1117,13 +1187,14 @@ pub(crate) fn normalize_deferring_format_key_warn(
     forward_system_turns: bool,
     cloak_relocates_system: bool,
     fingerprint: &mut ClientFingerprintStripTally,
-    hosted: &mut HostedToolWithholdTally,
+    hosted: &mut ToolWithholdTally,
     response_format: &mut ResponseFormatTally,
     foreign: &mut ForeignDialectExtraTally,
     system_parts: &mut SystemPartDropTally,
     marker_members: MarkerMembers<'_>,
     tool_media: &mut ToolResultMediaTally,
 ) -> Result<(Value, DeferredOutputConfigDiagnostics, WireOrigins)> {
+    let req = &*crate::history_refusal::refusals_as_text(req);
     // The canonical sampling knobs have no Anthropic Messages home and are
     // gated out of the provider_extras merge as canonical keys; log once at
     // DEBUG (an expected transform). Bedrock-Invoke delegates body construction here,
@@ -1132,6 +1203,7 @@ pub(crate) fn normalize_deferring_format_key_warn(
     // Mantle and Bedrock Invoke share this assembly and send the same wire
     // dialect, so the direct kind decides for all three.
     account_carried_members(req, foreign);
+    crate::tool_result_blocks::refuse_images_by_file_id(id, &req.messages)?;
 
     // Prefer canonical req.system; fall back to lifting Role::System
     // messages for direct callers that bypass an ingress.
@@ -1234,7 +1306,7 @@ pub(crate) fn normalize_deferring_format_key_warn(
     let source_indices = replay.source_indices.as_deref();
     let walked_policy = system_turns.through(source_indices);
     let translated = translate_messages(
-        id,
+        replay.skips,
         &messages,
         source_indices,
         walked_policy,
@@ -1296,10 +1368,15 @@ pub(crate) fn normalize_deferring_format_key_warn(
     // field and the tools list. The Anthropic-shape `{"type":"none"}`
     // object form passes through above and Anthropic suppresses tool
     // use server-side, so it doesn't need the extra strip.
-    let suppress_tools = matches!(
-        req.tool_choice.as_ref(),
-        Some(Value::String(s)) if s == "none"
-    );
+    let suppress_tools = super::tools::choice_suppresses_tools(req.tool_choice.as_ref());
+    let choice = req.tool_choice.as_ref();
+    let freeform = FreeformLoss {
+        tool_choice: withholds_freeform_choice(req),
+        ..FreeformLoss::of(req, !choice_forbids_calls(choice), |td| {
+            carries_tool(req, td)
+        })
+    };
+    hosted.note_freeform(freeform.reported(req));
     let has_tools = req.tools.as_ref().is_some_and(|t| !t.is_empty());
     let tools = if suppress_tools {
         None
@@ -1308,7 +1385,7 @@ pub(crate) fn normalize_deferring_format_key_warn(
         // removal stays a declared `/tools/<i>` edit.
         req.tools
             .as_ref()
-            .map(|ts| translate_tools(ts, hosted, tap, carriers))
+            .map(|_| translate_tools(req, hosted, tap, carriers))
     };
 
     let thinking_type = thinking
@@ -1330,8 +1407,9 @@ pub(crate) fn normalize_deferring_format_key_warn(
     let has_wire_tools = tools.as_ref().is_some_and(|t| !t.is_empty());
     let tool_choice = apply_parallel_tool_use(
         id,
-        translate_tool_choice_withholding_hosted_tools(
-            req.tool_choice.as_ref(),
+        translate_tool_choice_withholding_tools(
+            req,
+            freeform.tool_choice,
             has_tools,
             has_wire_tools,
             hosted,
@@ -1342,7 +1420,7 @@ pub(crate) fn normalize_deferring_format_key_warn(
     );
     // A choice left over once the withholds emptied the list has no tool to
     // select, so it is withheld with them.
-    let tool_choice = if has_tools && !suppress_tools && !has_wire_tools {
+    let tool_choice = if declares_tools(req) && !suppress_tools && !has_wire_tools {
         if tool_choice.is_some() {
             super::wire_edits::declare(
                 tap,
@@ -1390,14 +1468,7 @@ pub(crate) fn normalize_deferring_format_key_warn(
         marker_members.tally,
     );
 
-    let client_extras = client_extras_for(
-        req,
-        Dialect::AnthropicApi,
-        // Mantle and Bedrock Invoke share this assembly and send the same
-        // wire dialect, so the direct kind decides for all three.
-        MatchingIngress::SameDialect(EgressKind::AnthropicApi),
-        &[],
-    );
+    let client_extras = client_extras_for(req, Dialect::AnthropicApi, MESSAGES_INGRESS, &[]);
     foreign.record(&client_extras.foreign_keys);
     crate::managed_keys::declare_foreign_keys(tap, &client_extras.foreign_keys);
     merge_provider_extras(id, &mut body, client_extras.forwardable.as_deref());
@@ -1641,9 +1712,38 @@ pub(crate) fn normalize_for_lane(
     if super::is_client_traffic(req) {
         crate::translation_drop_metrics::record_translation_lane_seen(super::LANE);
     }
+    crate::tool_calls::refuse_past_freeform_calls(id, &req.messages)?;
     count_plaintext_reasoning(id, req);
+    count_own_search_blocks(id, req);
+    let egress = if mantle_lane {
+        EgressKind::AnthropicApiMantle
+    } else {
+        EgressKind::AnthropicApi
+    };
+    let listed = convert_list(egress, &req.model, req);
+    if let Some(listed) = &listed {
+        count_allowed_list(id, listed);
+    }
+    let req = listed.as_ref().map_or(req, |listed| &listed.request);
+    let converted = if mantle_lane {
+        None
+    } else {
+        crate::hosted_search::convert_for_claude(req).map(|(mut converted, lost_setting)| {
+            crate::managed_keys::take_search_option(req, &mut converted);
+            (converted, lost_setting)
+        })
+    };
+    let req = match &converted {
+        Some((converted, lost_setting)) => {
+            if *lost_setting {
+                count_search_setting(id, converted);
+            }
+            converted
+        }
+        None => req,
+    };
     let mut fingerprint = ClientFingerprintStripTally::default();
-    let mut hosted = HostedToolWithholdTally::default();
+    let mut hosted = ToolWithholdTally::default();
     let mut response_format = ResponseFormatTally::default();
     let mut foreign = ForeignDialectExtraTally::default();
     let mut system_parts = SystemPartDropTally::default();
@@ -1677,6 +1777,8 @@ pub(crate) fn normalize_for_lane(
     flush_fingerprint_tally(&fingerprint, req);
     flush_hosted_mcp_withheld(&hosted, req);
     flush_hosted_web_search_withheld(&hosted, req);
+    flush_freeform_withheld(&hosted, req);
+    flush_builtin_withheld(&hosted, req);
     flush_response_format_tally(&response_format, req);
     flush_foreign_dialect_tally(&foreign, id, req);
     flush_system_part_tally(&system_parts, id, req);
@@ -1692,7 +1794,29 @@ pub(crate) fn normalize_for_lane(
         refuse_unforwardable_mantle_media(id, &body)?;
     }
     deferred.warn(id);
+    crate::withheld_capability::report_withheld(
+        req,
+        crate::withheld_capability::ShippedControls::anthropic_shape(&body),
+    );
     Ok((body, origins))
+}
+
+/// Declare the client's list of allowed tools rewritten or removed, and count
+/// it once when the choice sent in its place says less.
+/// TRANSLATION-DROP: lane=anthropic class=tool_choice_shape_unrepresentable test=a_list_that_demands_nothing_or_allows_nothing_that_is_sent_is_counted_once
+fn count_allowed_list(provider_id: &str, listed: &ListConversion) {
+    let req = &listed.request;
+    let is_lossy = listed.account(EditSite::DialectFieldStrip);
+    if is_lossy && super::is_client_traffic(req) {
+        crate::translation_drop_metrics::record_translation_drop(
+            super::LANE,
+            "tool_choice_shape_unrepresentable",
+        );
+        tracing::debug!(
+            provider = %provider_id,
+            "anthropic-api egress: dropping a list of allowed tools; this format has none",
+        );
+    }
 }
 
 /// Replace the `metadata` of a Bedrock Mantle body with the operator's own

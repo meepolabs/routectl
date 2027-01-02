@@ -29,7 +29,7 @@
 //!    [`Router::finalize_learned_capability_purge`] remove the entry and release
 //!    the lease. Any other outcome goes to
 //!    [`Router::abandon_learned_capability_purge`], which releases the lease and
-//!    leaves the entry exactly as it was.
+//!    removes nothing.
 //!
 //! Reporting success before that commit is the failure this shape exists to
 //! prevent: the operator would be told the verdict is gone while the ledger
@@ -38,6 +38,8 @@
 //! re-inserting on failure is the other wrong answer -- it has to reconstruct
 //! the entry from a capture, and any drift in that reconstruction is itself a
 //! silent mutation.
+
+use routectl_core::capability::MODEL_ACCESS;
 
 use super::{CapabilityClearedEvent, Router};
 use crate::learned_capability::{PurgeLease, PurgePreparation};
@@ -83,6 +85,13 @@ impl ReservedPurge {
         self.lease.incarnation()
     }
 
+    /// Whether the entry is kept in memory only. No ledger row describes it,
+    /// so the caller finalizes at once and commits no settlement.
+    #[must_use]
+    pub fn is_memory_only(&self) -> bool {
+        self.capability_key == MODEL_ACCESS
+    }
+
     /// The `cleared` settlement to commit durably before finalizing.
     pub fn settlement(&self) -> CapabilityClearedEvent {
         CapabilityClearedEvent {
@@ -123,8 +132,8 @@ impl ReservedSeedLift {
         self.lease.generation()
     }
 
-    /// The incarnation the lift's clear is submitted at: zero, because no
-    /// version of the key is resident to supersede.
+    /// The incarnation the lift's clear is submitted at: one reserved for it,
+    /// because no version of the key is resident.
     pub const fn generation_incarnation(&self) -> u64 {
         self.lease.incarnation()
     }
@@ -164,8 +173,10 @@ pub enum PurgeOutcome {
     /// The entry is held for now: another purge holds its lease, an admitted
     /// re-probe has not settled, or a reload boundary is still undecided.
     Busy,
-    /// The request arrived through a superseded Router, whose registry the
-    /// published Router no longer reads.
+    /// The purge was refused for the Router generation it arrived through.
+    /// Retained compatibility vocabulary with no current producer in the
+    /// daemon: no learned key is catalog-scoped, so a purge through a
+    /// superseded Router is reserved like any other.
     Stale,
 }
 
@@ -250,13 +261,14 @@ impl Router {
 
     /// Finalize a reserved purge: remove the entry and release the lease.
     ///
-    /// Called ONLY after the reservation's settlement has durably committed, so
-    /// from this instant the registry and the ledger agree. Emits the single
+    /// Called ONLY after the reservation's settlement has durably committed (or
+    /// at once for a [`ReservedPurge::is_memory_only`] entry), so from this
+    /// instant the registry and the ledger agree. Emits the single
     /// content-free audit record for the completed action -- after the commit, so
     /// the log cannot claim a removal the ledger never recorded.
     ///
-    /// Returns whether an entry was removed; `false` would mean the entry
-    /// vanished under an open lease, which nothing can currently do.
+    /// Returns whether an entry was removed; `false` when its provider entry got
+    /// another address meanwhile, which removed it.
     ///
     /// A removed field-namespace key also drops its canary/quorum state, the
     /// same reset `FieldRepairGuard::clear` performs -- otherwise a later
@@ -290,17 +302,20 @@ impl Router {
     /// Called ONLY after the lift's settlement has durably committed, so the
     /// marker and the ledger agree from this instant on. Emits the same
     /// content-free `purge` audit record as a learned purge, with
-    /// `removed = false` (nothing was resident) and `seed_lifted = true`.
-    pub fn finalize_seed_lift(&self, reserved: Box<ReservedSeedLift>) {
-        self.learned_capabilities.finalize_seed_lift(reserved.lease);
+    /// `removed = false` (nothing was resident) and whether the seed was
+    /// lifted, which it returns: a provider entry that got another address
+    /// after the reservation keeps the seed.
+    pub fn finalize_seed_lift(&self, reserved: Box<ReservedSeedLift>) -> bool {
+        let seed_lifted = self.learned_capabilities.finalize_seed_lift(reserved.lease);
         tracing::info!(
             event = "purge",
             state_key = %routectl_core::sanitize_for_log(&reserved.state_key),
             capability_key = %routectl_core::sanitize_for_log(&reserved.capability_key),
             removed = false,
-            seed_lifted = true,
+            seed_lifted,
             "operator purged a learned-capability entry",
         );
+        seed_lifted
     }
 
     /// Release a reserved seed lift WITHOUT recording a marker: the durable
@@ -338,7 +353,8 @@ impl Router {
     }
 
     /// Release a reserved purge WITHOUT removing anything: the durable clear did
-    /// not commit, so the entry stays exactly as it was and keeps acting.
+    /// not commit. The entry keeps acting, unless its provider entry got another
+    /// address meanwhile, which removed it.
     ///
     /// There is nothing to put back -- the reservation never removed it -- which
     /// is why this path cannot restore the entry wrongly.
@@ -348,7 +364,8 @@ impl Router {
             event = "purge_abandoned",
             state_key = %routectl_core::sanitize_for_log(&reserved.state_key),
             capability_key = %routectl_core::sanitize_for_log(&reserved.capability_key),
-            "operator purge did not persist its clear; the entry is unchanged and still acting",
+            "operator purge did not persist its clear and removed nothing; check the usage \
+             database, then retry if still needed",
         );
     }
 }

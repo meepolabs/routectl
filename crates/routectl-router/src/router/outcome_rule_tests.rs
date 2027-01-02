@@ -388,6 +388,7 @@ fn same_target_retry_table() {
             native_class: &class,
             class: &class,
             native_capability_typed: false,
+            account_refused_model: false,
             is_probe: row.is_probe,
             surface: row.surface,
             deadline_fired: false,

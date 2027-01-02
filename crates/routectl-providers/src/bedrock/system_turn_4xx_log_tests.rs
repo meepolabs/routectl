@@ -102,25 +102,27 @@ async fn complete_events(
 
 #[tokio::test]
 async fn an_invoke_4xx_on_a_body_with_a_system_turn_logs_the_count_and_beta() {
-    let events = complete_events(
-        400,
-        BedrockApiShape::Invoke,
-        request(
-            true,
-            &[routectl_core::identity::anthropic::MID_CONVERSATION_SYSTEM_BETA],
-        ),
-    )
-    .await;
+    for status in [400, 404] {
+        let events = complete_events(
+            status,
+            BedrockApiShape::Invoke,
+            request(
+                true,
+                &[routectl_core::identity::anthropic::MID_CONVERSATION_SYSTEM_BETA],
+            ),
+        )
+        .await;
 
-    let lines = logged(&events);
-    assert_eq!(lines.len(), 1, "{events:?}");
-    assert_eq!(lines[0].level, tracing::Level::WARN);
-    assert_eq!(lines[0].field("status"), Some("400"));
-    assert_eq!(lines[0].field(COUNT_FIELD), Some("1"));
-    assert_eq!(
-        lines[0].field("has_mid_conversation_system_beta"),
-        Some("true")
-    );
+        let lines = logged(&events);
+        assert_eq!(lines.len(), 1, "{status}: {events:?}");
+        assert_eq!(lines[0].level, tracing::Level::WARN);
+        assert_eq!(lines[0].field("status"), Some(status.to_string().as_str()));
+        assert_eq!(lines[0].field(COUNT_FIELD), Some("1"));
+        assert_eq!(
+            lines[0].field("has_mid_conversation_system_beta"),
+            Some("true")
+        );
+    }
 }
 
 #[tokio::test]
@@ -142,10 +144,11 @@ async fn an_invoke_stream_4xx_on_a_body_with_a_system_turn_logs_the_count() {
 
 #[tokio::test]
 async fn the_system_turn_4xx_line_is_silent_without_both_conditions() {
-    let rows: [(&str, u16, BedrockApiShape, bool); 4] = [
+    let rows: [(&str, u16, BedrockApiShape, bool); 5] = [
         ("4xx, no system turn", 400, BedrockApiShape::Invoke, false),
         ("2xx with a system turn", 200, BedrockApiShape::Invoke, true),
         ("5xx with a system turn", 500, BedrockApiShape::Invoke, true),
+        ("429 with a system turn", 429, BedrockApiShape::Invoke, true),
         ("converse 4xx", 400, BedrockApiShape::Converse, true),
     ];
     for (name, status, shape, with_turn) in rows {

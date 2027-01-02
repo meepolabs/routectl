@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use routectl_auth::oauth::types::TokenRecord;
 use routectl_auth::{LocalProbe, SecretRef};
-use routectl_router::prices::shipped_table;
+use routectl_router::prices::PriceTable;
 use routectl_router::{
     Config, DoctorReport, LearnedRegistryEntry, MatrixWarm, derive_effective_view,
 };
@@ -16,11 +16,11 @@ use super::gather::{
     SecretCheck, SecretPresence, derive_knob_rows, derive_pricing_rows, oauth_presence,
     scheme_label,
 };
+use super::served::setting_of;
 use super::{
     CapabilityInputs, CapabilityMatrixSource, DoctorContext, MatrixOrigin, NO_NETWORK_SECTIONS,
     build_report_over,
 };
-use crate::cache_ignore::CacheIgnoreReport;
 
 /// What an offline report is built from.
 pub struct OfflineInputs {
@@ -32,24 +32,32 @@ pub struct OfflineInputs {
     pub seats: Vec<(String, bool)>,
     /// The `[providers]` entries whose own secret reference does not resolve.
     pub unresolved: Vec<&'static str>,
-    pub cache_ignore: CacheIgnoreReport,
+    /// The managed secret files no provider references.
+    pub orphan_secrets: Vec<String>,
     /// The resident learned entries, read at `now`.
     pub learned: Vec<LearnedRegistryEntry>,
     pub now: (Instant, i64),
+    /// The table in the shipped table's place.
+    pub prices: PriceTable,
 }
 
-/// The no-network report over `inputs`, priced against the shipped table,
-/// with the config's version as a running daemon accepted it.
+/// The no-network report over `inputs`, priced against their own table, with
+/// the config's version as a running daemon accepted it.
 pub fn offline_report(inputs: OfflineInputs) -> DoctorReport {
     let (now, now_ms) = inputs.now;
     let matrix = CapabilityMatrixSource::Available {
+        refusal_answers: routectl_router::LearnedRefusalAnswers::at_start(
+            &inputs.config,
+            &inputs.learned,
+            now,
+        ),
         entries: inputs.learned,
         now,
         now_ms,
         replay: None,
         seed_clears: Vec::new(),
     };
-    let view = derive_effective_view(&inputs.config, None, shipped_table());
+    let view = derive_effective_view(&inputs.config, None, Some(&inputs.prices));
     let seats: Vec<(String, TokenRecord)> = inputs
         .seats
         .into_iter()
@@ -64,11 +72,9 @@ pub fn offline_report(inputs: OfflineInputs) -> DoctorReport {
         probes: inputs.probes,
         seats,
         auth_store_error: None,
-        orphan_secrets: Vec::new(),
+        orphan_secrets: inputs.orphan_secrets,
         orphan_seats: Vec::new(),
         probe_results: Vec::new(),
-        would_trim: None,
-        cache_ignore: inputs.cache_ignore,
         now_unix,
         login_config: None,
         binary_version: env!("CARGO_PKG_VERSION"),
@@ -121,6 +127,7 @@ fn secret_checks(
             let (oauth_id, oauth_label) = oauth.unzip();
             out.push(SecretCheck {
                 provider: name.clone(),
+                setting: setting_of(entry, uri),
                 scheme: scheme_label(uri),
                 presence,
                 oauth_id,

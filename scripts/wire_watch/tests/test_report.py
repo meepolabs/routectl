@@ -77,6 +77,7 @@ from test_evidence import _rust_struct_fields  # noqa: E402
 from report_cells import CellPlan, plant  # noqa: E402
 
 import cells_record  # noqa: E402
+import kept_trace  # noqa: E402  (drivers/lib is on the path through evidence)
 import classify  # noqa: E402
 import evidence  # noqa: E402
 import matrix  # noqa: E402
@@ -84,6 +85,8 @@ import legs  # noqa: E402
 import mdtext  # noqa: E402
 import refusal  # noqa: E402
 import report  # noqa: E402
+import set_apart  # noqa: E402
+import traffic  # noqa: E402
 import ledger  # noqa: E402
 from ledger import CellState, Outcome, RunStop, Tokens  # noqa: E402
 
@@ -102,7 +105,7 @@ LEARNED_ROW = {
     "state_key": "mock#planted-upstream", "capability_key": "web_search", "verdict": "broken",
     "signal_tier": "self-identifying", "observations": 1, "phase": "f1", "source": "live",
     "last_seen_ms": 1, "action": "route_away", "layer": "learned", "overrode_layer": None,
-    "age_ms": 0, "expires_at_ms": 2, "value": None,
+    "age_ms": 0, "expires_at_ms": 2, "value": None, "ceiling": None, "ceiling_usable": None,
 }
 
 DETAIL_STRINGS = os.path.join(rc.REPO, "crates", "routectl-providers", "tests", "fixtures",
@@ -375,7 +378,7 @@ class RingOverflowTests(RunCase):
             ("two-classes-short", RING_LANE, [("missing", 300), ("changed", 40)],
              [("missing", 100), ("changed", 28)], [("changed", 12), ("missing", 200)]),
             ("lane-from-the-counter", other_lane, [("added", 9)], [], [("added", 9)]),
-            ("count-at-the-bound", RING_LANE, [("missing", classify.COUNT_MAX)], [],
+            ("count-at-the-bound", RING_LANE, [("missing", traffic.COUNT_MAX)], [],
              [("missing", 2**32)]),
         ]
         for name, counter_lane, counters, retained, expected in cases:
@@ -457,7 +460,7 @@ class RingOverflowTests(RunCase):
                 built = self.build([plant("request-leg-plant", health=health)])
                 result = built.results[0]
                 cell = next(k for k in report.compare_run(None, None, built.results,
-                                                          report.set_apart_rule(rc.PATHS)).cells.cells
+                                                          set_apart.classifier).cells.cells
                             if k.cell == result.entry.spec.id)
                 overflow_new = [i for i in cell.new if i.key.leg == classify.LEG_UNKNOWN]
                 overflow_apart = [i for i in cell.apart if i.key.leg == classify.LEG_UNKNOWN]
@@ -539,10 +542,8 @@ class FindingTests(RunCase):
         plan = plant("clean-control", health=self.learned_rows("verified", "broken"))
 
         result = self.one(plan)
-        read = evidence.read_cell(os.path.join(self.run_dir, "cells", plan.cell_id))
 
-        assert isinstance(read, evidence.CellEvidence), read
-        self.assertEqual(classify._rows(read).learned, 1)
+        self.assertEqual([v.verdict for v in result.learned], ["broken"])
         self.assertEqual(result.outcome, Outcome.FINDING)
 
     def test_a_nonzero_parser_unlocalized_counter_is_a_finding(self) -> None:
@@ -1025,7 +1026,7 @@ class HostileTextTests(RunCase):
         text = self.build([self.excerpt_cell(CAP_BOUNDARY_WWW)]).files[report.REPORT_MD]
 
         row = next(line for line in text.splitlines() if "upstream 403" in line)
-        self.assertIn(" www" + mdtext.TRUNCATED + " |", row)
+        self.assertIn(" www" + mdtext.TRUNCATED + "; the session was answered anyway", row)
         self.assertNotRegex(row, r"www[.:@]")
 
     def report_literals(self) -> List[str]:
@@ -1334,6 +1335,10 @@ class PublishTests(RunCase):
 
     def test_publishes_three_files(self) -> None:
         led = rc.build_run(self.run_dir, [plant("clean-control"), plant("request-leg-plant")])
+        kept = b"a kept trace line\n"
+        for entry in led.entries:
+            kept_trace.write_private(os.path.join(self.run_dir, "cells", entry.spec.id, evidence.EVIDENCE_DIRNAME,
+                                                  kept_trace.KEPT_NAME), kept)
 
         done = subprocess.run([sys.executable, "-I", os.path.join(rc.WIRE_WATCH, "report.py"),
                                "--report-dir", self.run_dir], capture_output=True, text=True, check=False)
@@ -1342,6 +1347,8 @@ class PublishTests(RunCase):
         published = done.stdout.strip()
         self.assertRegex(os.path.basename(published), r"^report-\d{8}T\d{6}Z$")
         self.assertEqual(sorted(os.listdir(published)), ["cells.jsonl", "report.md", "run.json"])
+        for name in os.listdir(published):
+            self.assertNotIn(kept.strip(), self.read(os.path.join(published, name)), name)
         cells = cells_record.load(self.read(os.path.join(published, "cells.jsonl")).decode("ascii"))
         self.assertEqual([r.id for r in cells.records], [e.spec.id for e in led.entries])
 
@@ -1440,6 +1447,34 @@ class PublishTests(RunCase):
                 self.assertEqual(code, report.EXIT_INCOMPLETE)
                 self.assertEqual(os.listdir(published), [report.REPORT_MD])
                 self.assertIn(problem, self.read(os.path.join(published, report.REPORT_MD)).decode("ascii"))
+
+    def add_run_json_key(self, key: str) -> None:
+        path = os.path.join(self.run_dir, report.RUN_JSON)
+        doc = json.loads(self.read(path))
+        doc[key] = 1
+        with open(path, "w", encoding="ascii") as handle:
+            json.dump(doc, handle)
+
+    def test_the_text_a_run_json_is_refused_with_is_scrub_checked(self) -> None:
+        planted = "sk-" + "ant-api03-" + "Q" * 40
+        for name, key, expected in (("plain", "extrakey", report.EXIT_INCOMPLETE),
+                                    ("key-shaped", planted, report.EXIT_PUBLISH)):
+            with self.subTest(name):
+                self.fresh()
+                rc.build_run(self.run_dir, [plant("clean-control")])
+                self.add_run_json_key(key)
+
+                with self.assertLogs(report.LOG, "INFO") as logs, mock.patch("builtins.print") as printed:
+                    code = report.main(["--report-dir", self.run_dir])
+
+                self.assertEqual(code, expected)
+                self.assertNotIn(key, "\n".join(logs.output))
+                self.assertEqual(printed.called, expected == report.EXIT_INCOMPLETE)
+                if printed.called:
+                    text = self.read(os.path.join(printed.call_args.args[0], report.REPORT_MD)).decode("ascii")
+                    self.assertIn(key, text)
+                else:
+                    self.assertEqual([n for n in os.listdir(self.run_dir) if n.startswith((".report-", "report-"))], [])
 
     def test_main_exits_incomplete_for_an_incomplete_run(self) -> None:
         rc.build_run(self.run_dir, [plant("clean-control", health_status="http 500")])
@@ -1596,6 +1631,7 @@ class WeldTests(unittest.TestCase):
         cases = [
             ("UsagePanel", sorted(data), "usage.rs"),
             ("UsageTotals", sorted(data["totals"]), "usage.rs"),
+            ("UsageGroup", sorted(data["groups"][0]), "usage.rs"),
             ("WindowObservation", sorted(data["observation"]), "usage_health.rs"),
         ]
         for struct, keys, source in cases:
@@ -1617,6 +1653,21 @@ class WeldTests(unittest.TestCase):
         labels = _rust_labels(source, "RefusalReason", "as_str")
 
         self.assertEqual(list(classify.REFUSAL_REASONS), labels)
+
+    def test_check_outcomes_match_the_daemon(self) -> None:
+        source = os.path.join(rc.REPO, "crates", "routectl-router", "src", "wire_check_state.rs")
+
+        self.assertEqual(sorted(classify.CHECK_OUTCOMES), sorted(_rust_labels(source, "CheckOutcome", "label")))
+
+    def test_the_longest_key_the_daemon_learns_is_readable(self) -> None:
+        source = os.path.join(rc.REPO, "crates", "routectl-router", "src", "field_capability.rs")
+        with open(source, encoding="utf-8") as handle:
+            text = handle.read()
+        prefix = re.search(r'const FIELD_CAPABILITY_PREFIX: &str = "([^"]+)";', text)
+        cap = re.search(r"const MAX_FIELD_PATH_BYTES: usize = (\d+);", text)
+        assert prefix is not None and cap is not None
+
+        self.assertTrue(classify.is_learned_text(prefix.group(1) + "x" * int(cap.group(1))))
 
     def test_legs_match_the_daemon(self) -> None:
         self.assertEqual(list(classify.LEGS), _rust_labels(os.path.join(CORE_WIRE_CHECK, "lane.rs"), "Leg"))

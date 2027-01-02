@@ -5,11 +5,14 @@
 //! warm-rebuild property that makes the purge durable.
 
 use super::*;
+use routectl_usage::test_support::start_writer;
 
 use arc_swap::ArcSwap;
 use axum::http::Request as HttpRequest;
 use axum::routing::post;
-use routectl_core::capability::{THINKING, WEB_SEARCH};
+use routectl_core::capability::{
+    EvidenceSource, FailurePhase, MODEL_ACCESS, SignalTier, THINKING, WEB_SEARCH,
+};
 use routectl_router::{
     CapabilityEventRow as ReplayRow, CapabilityLedgerReader, Config, ModelEntry, ProviderEntry,
     ReplayTombstone, Router,
@@ -73,6 +76,8 @@ struct Fixture {
     usage: routectl_usage::UsageHandle,
     writer: UsageWriter,
     ledger: std::path::PathBuf,
+    /// The one the route hands its settlements to.
+    settlements: Arc<crate::server::purge_settlement::SettlementTracker>,
 }
 
 impl Fixture {
@@ -104,6 +109,7 @@ impl Fixture {
         ledger: std::path::PathBuf,
     ) -> Self {
         let router = Arc::new(ArcSwap::from_pointee(router));
+        let settlements = Arc::new(crate::server::purge_settlement::SettlementTracker::new().0);
         let state = Arc::new(AppState {
             router: Arc::clone(&router),
             usage: usage.clone(),
@@ -112,9 +118,9 @@ impl Fixture {
             )),
             mitm_seam_nonce: Arc::new(crate::ingress::MitmSeamNonce::generate()),
             cc_pin_drift: crate::server::cc_pin_drift::CcPinDriftGuard::new(),
-            purge_settlements: std::sync::Arc::new(
-                crate::server::purge_settlement::SettlementTracker::new().0,
-            ),
+            unread_cache_writes: std::sync::Arc::default(),
+            problems: std::sync::Arc::default(),
+            purge_settlements: Arc::clone(&settlements),
             confirmation_advances: std::sync::Arc::new(
                 crate::server::confirmation_advance::ConfirmationTracker::new(),
             ),
@@ -133,6 +139,7 @@ impl Fixture {
             usage,
             writer,
             ledger,
+            settlements,
         }
     }
 
@@ -142,7 +149,7 @@ impl Fixture {
         let ledger = crate::test_usage_dir::usage_dir().join("usage.db");
         // A real writer is started and immediately shut down so the fixture owns
         // one, but the handle the route uses is the genuinely-closed one.
-        let (_live, writer) = UsageWriter::start(ledger.clone(), CHANNEL_CAPACITY, 0);
+        let (_live, writer) = start_writer(ledger.clone(), CHANNEL_CAPACITY, 0);
         Self::with_usage(routectl_usage::handle_with_closed_channel(), writer, ledger)
     }
 
@@ -157,7 +164,7 @@ impl Fixture {
         tokio::sync::mpsc::Receiver<routectl_usage::WriterMessage>,
     ) {
         let ledger = crate::test_usage_dir::usage_dir().join("usage.db");
-        let (_live, writer) = UsageWriter::start(ledger.clone(), CHANNEL_CAPACITY, 0);
+        let (_live, writer) = start_writer(ledger.clone(), CHANNEL_CAPACITY, 0);
         let (tx, rx) = tokio::sync::mpsc::channel::<routectl_usage::WriterMessage>(capacity);
         (
             Self::with_usage(routectl_usage::handle_over_channel(tx), writer, ledger),
@@ -173,7 +180,7 @@ impl Fixture {
     /// whether or not the route persisted anything.
     fn new() -> Self {
         let ledger = crate::test_usage_dir::usage_dir().join("usage.db");
-        let (usage, writer) = UsageWriter::start(ledger.clone(), CHANNEL_CAPACITY, 0);
+        let (usage, writer) = start_writer(ledger.clone(), CHANNEL_CAPACITY, 0);
         Self::with_usage(usage, writer, ledger)
     }
 
@@ -263,9 +270,32 @@ impl Fixture {
         std::mem::forget(held);
     }
 
-    /// Whether a fresh same-key observation is admitted by the registry -- the
-    /// after-release half of the lease contract.
-    fn same_key_learn_admitted(&self, state_key: &str, capability: &str) -> bool {
+    /// What the registry answers to a rejection on a live request that teaches
+    /// it `capability` on `state_key`.
+    fn learn(
+        &self,
+        state_key: &str,
+        capability: &str,
+    ) -> routectl_router::GenerationOutcome<impl std::fmt::Debug + use<>> {
+        self.router.load().observe_learned_capability(
+            routectl_router::LearnKey {
+                state_key,
+                feature_key_raw: capability,
+                provider_kind: ANTHROPIC_API,
+            },
+            routectl_router::NegativeEvidence {
+                tier: SignalTier::SelfIdentifying,
+                phase: FailurePhase::F1,
+                source: EvidenceSource::Live,
+                evidence_class: None,
+            },
+            Instant::now(),
+        )
+    }
+
+    /// Whether a replay of the ledger admits the key's negative. A replay does
+    /// not ask for the lease.
+    fn replay_is_admitted(&self, state_key: &str, capability: &str) -> bool {
         let live = self.router.load();
         let reader = PlantedLedger::negative(&live, state_key, capability);
         live.rebuild_learned_from_ledger(&reader).replayed_negative == 1
@@ -318,16 +348,56 @@ impl Fixture {
 /// Waiting is what makes the concurrency tests deterministic -- asserting on a
 /// lease before the first purge has taken it would be a race dressed as a test.
 async fn await_admitted_batch(rx: &mut tokio::sync::mpsc::Receiver<routectl_usage::WriterMessage>) {
-    let waited = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await;
-    assert!(
-        waited.is_ok(),
-        "the purge under test must admit its batch, or the lease it is supposed to hold was \
-         never taken and every concurrency assertion below is vacuous",
-    );
     // The message is deliberately RETAINED rather than answered: its receipt
     // resolves only when the sender goes, so holding it keeps the first purge in
     // flight with its lease open.
-    std::mem::forget(waited);
+    std::mem::forget(admitted_batch(rx).await);
+}
+
+/// [`await_admitted_batch`], returning the batch. Dropping it fails the purge.
+async fn admitted_batch(
+    rx: &mut tokio::sync::mpsc::Receiver<routectl_usage::WriterMessage>,
+) -> routectl_usage::WriterMessage {
+    let waited = tokio::time::timeout(std::time::Duration::from_mins(1), rx.recv()).await;
+    waited.ok().flatten().expect(
+        "the purge under test must admit its batch, or the lease it is supposed to hold was \
+         never taken and every concurrency assertion below is vacuous",
+    )
+}
+
+/// Have a real writer commit `batch`, which a purge awaits.
+async fn commit(batch: routectl_usage::WriterMessage) {
+    let ledger = crate::test_usage_dir::usage_dir().join("usage.db");
+    routectl_usage::test_support::prepare_ledger(&ledger);
+    let (tx, rx) = tokio::sync::mpsc::channel(1);
+    assert!(tx.try_send(batch).is_ok(), "an empty channel takes it");
+    drop(tx);
+    let writer = UsageWriter::start_over_channel(ledger, 0, rx, Arc::default());
+    drain_usage_writer_strict(writer).await;
+}
+
+/// Send `purge` and have its client leave while the purge awaits its commit,
+/// which it does for as long as the returned batch is held.
+async fn leave_during_the_commit(
+    purge: impl Future<Output = (StatusCode, serde_json::Value)> + Send + 'static,
+    rx: &mut tokio::sync::mpsc::Receiver<routectl_usage::WriterMessage>,
+) -> routectl_usage::WriterMessage {
+    let mut client = tokio::spawn(purge);
+    let batch = admitted_batch(rx).await;
+    // A paused clock moves only once no task can go on, so the timeout passes
+    // when the purge has nothing left to do but wait.
+    tokio::time::pause();
+    let answered = tokio::time::timeout(std::time::Duration::from_millis(150), &mut client).await;
+    tokio::time::resume();
+    assert!(
+        answered.is_err(),
+        "premise: the purge must still be awaiting its commit, which is what makes this the \
+         cancellation case",
+    );
+    client.abort();
+    let left = client.await.expect_err("the client left");
+    assert!(left.is_cancelled(), "{left}");
+    batch
 }
 
 /// Drive one request at `app` and return the status plus the parsed body.
@@ -511,18 +581,12 @@ async fn a_cancelled_client_leaves_the_settlement_to_the_daemon() {
     // key is refused as busy rather than admitted. The entry is untouched either
     // way, which is the property an operator depends on.
     let _guard = ();
-    let (fixture, _rx) = Fixture::with_owned_channel(4);
+    let (fixture, mut rx) = Fixture::with_owned_channel(4);
     fixture.plant_negative(LANE, WEB_SEARCH);
 
-    // Drive the request and drop the future before it can be answered: nothing
-    // consumes `_rx`, so the commit never resolves.
-    let pending = fixture.call(loopback_peer(), &body_for(LANE, WEB_SEARCH));
-    let cancelled = tokio::time::timeout(std::time::Duration::from_millis(150), pending).await;
-    assert!(
-        cancelled.is_err(),
-        "premise: the purge must still be awaiting its commit, which is what makes this the \
-         cancellation case",
-    );
+    // Nothing answers the batch, so the commit never resolves.
+    let purge = fixture.call(loopback_peer(), &body_for(LANE, WEB_SEARCH));
+    let _batch = leave_during_the_commit(purge, &mut rx).await;
 
     assert!(
         fixture.resident(LANE, WEB_SEARCH),
@@ -712,23 +776,41 @@ async fn a_same_key_learn_is_blocked_during_a_purge_and_proceeds_after_release()
     // The lease's whole point: while it is open the key's state is immovable, so
     // the capture cannot go stale. Once released, legitimate learning resumes --
     // a lease that leaked would silently stop the daemon from ever relearning.
-    let (fixture, _rx) = Fixture::with_owned_channel(4);
+    let (fixture, mut rx) = Fixture::with_owned_channel(4);
     fixture.plant_negative(LANE, WEB_SEARCH);
 
-    let pending = fixture.call(loopback_peer(), &body_for(LANE, WEB_SEARCH));
-    let cancelled = tokio::time::timeout(std::time::Duration::from_millis(150), pending).await;
+    let purge = fixture.call(loopback_peer(), &body_for(LANE, WEB_SEARCH));
+    let batch = leave_during_the_commit(purge, &mut rx).await;
+
+    let during = fixture.learn(LANE, WEB_SEARCH);
     assert!(
-        cancelled.is_err(),
-        "premise: the purge must still be awaiting its receipt, which is what makes this the \
-         cancellation case",
+        during.is_reserved(),
+        "while the purge awaits its commit the lease must refuse a same-key observation; got \
+         {during:?}",
+    );
+    assert!(
+        fixture.replay_is_admitted(LANE, WEB_SEARCH),
+        "a replay of the ledger must be admitted although the client of a purge left",
     );
 
-    // After the abandoned lease releases, the same key admits a fresh learn.
+    commit(batch).await;
+    fixture
+        .settlements
+        .close_and_wait(std::time::Duration::from_mins(1))
+        .await;
+    assert_eq!(fixture.settlements.in_flight(), 0, "the purge settles");
     assert!(
-        fixture.same_key_learn_admitted(LANE, WEB_SEARCH),
-        "once the lease is released the registry must admit a legitimate same-key observation \
-         again, or a cancelled purge would permanently freeze the key",
+        !fixture.resident(LANE, WEB_SEARCH),
+        "premise: the purge removed the entry, so what is learned next is new",
     );
+
+    let after = fixture.learn(LANE, WEB_SEARCH);
+    assert!(
+        matches!(after, routectl_router::GenerationOutcome::Applied { .. }),
+        "once the lease is released the registry must admit a legitimate same-key observation \
+         again, or a cancelled purge would permanently freeze the key; got {after:?}",
+    );
+    assert!(fixture.resident(LANE, WEB_SEARCH), "and it is learned");
 }
 
 #[tokio::test]
@@ -773,6 +855,61 @@ async fn a_purge_persists_exactly_one_cleared_settlement_row() {
         "a removal must reach the ledger as exactly one cleared row, or the \
          warm rebuild resurrects the negative on the next boot"
     );
+}
+
+/// A model restriction is kept in memory only, so removing it is the whole
+/// purge: no row, and no need of a working ledger.
+#[tokio::test]
+async fn a_purged_model_restriction_is_removed_and_reported_without_a_ledger_row() {
+    const MODEL_LANE: &str = "codex#gpt-x";
+    for (writer, ledger_is_live) in [("live", true), ("closed", false)] {
+        // Arrange
+        let ledger = crate::test_usage_dir::usage_dir().join("usage.db");
+        let (live, task) = start_writer(ledger.clone(), CHANNEL_CAPACITY, 0);
+        let usage = if ledger_is_live {
+            live
+        } else {
+            routectl_usage::handle_with_closed_channel()
+        };
+        let mut config = Config::default();
+        config.providers.insert(
+            "codex".into(),
+            ProviderEntry::openai_responses("oauth://codex"),
+        );
+        let fixture = Fixture::with_router(Router::new(Arc::new(config)), usage, task, ledger);
+        let planted = fixture.router.load().observe_learned_capability(
+            routectl_router::LearnKey {
+                state_key: MODEL_LANE,
+                feature_key_raw: MODEL_ACCESS,
+                provider_kind: "openai-responses",
+            },
+            routectl_router::NegativeEvidence {
+                tier: SignalTier::SelfIdentifying,
+                phase: FailurePhase::F2,
+                source: EvidenceSource::Live,
+                evidence_class: None,
+            },
+            Instant::now(),
+        );
+        assert!(planted.value().is_some(), "premise: planted");
+        let body = body_for(MODEL_LANE, MODEL_ACCESS);
+
+        // Act
+        let (status, first) = fixture.call(loopback_peer(), &body).await;
+        let resident = fixture.resident(MODEL_LANE, MODEL_ACCESS);
+        let (_, second) = fixture.call(loopback_peer(), &body).await;
+
+        // Assert
+        assert_eq!(status, StatusCode::OK, "{writer}");
+        assert_eq!(first["purged"], true, "{writer}");
+        assert_eq!(first["state_key"], MODEL_LANE, "{writer}");
+        assert_eq!(first["capability_key"], MODEL_ACCESS, "{writer}");
+        assert!(!resident, "{writer}");
+        assert_eq!(second["purged"], false, "{writer}: nothing left to purge");
+        if ledger_is_live {
+            assert_eq!(fixture.persisted_cleared_rows().await, 0, "{writer}");
+        }
+    }
 }
 
 #[tokio::test]
@@ -1994,9 +2131,8 @@ fn wire_shape_key() -> String {
 #[tokio::test]
 async fn a_busy_first_attempt_retries_against_the_settled_boundary_and_succeeds() {
     let fixture = Fixture::new();
-    // A CATALOG-INDEPENDENT key: settling the boundary below evicts every
-    // catalog-scoped entry, so a `web_search` fixture would vanish for a reason
-    // unrelated to the retry and the test would pass on the wrong evidence.
+    // Settling the boundary below evicts no entry, so the planted key is still
+    // resident when the retry runs and the purge it answers is a real removal.
     let key = wire_shape_key();
     fixture.plant_negative(LANE, &key);
     // A pending boundary makes the FIRST reservation refuse (a purge yields to an
@@ -2067,18 +2203,16 @@ async fn repeated_busy_refusals_exhaust_the_bound_and_report_it_distinguishably(
         StatusCode::CONFLICT,
         "exhausted retries must report a conflict, never a success",
     );
-    assert!(
-        matches!(
-            body["error"]["code"].as_str(),
-            Some(PURGE_STALE | PURGE_BUSY)
-        ),
-        "and must name the refusal distinguishably from an absent key -- telling an operator \\
-         the entry is gone is the answer a refusal must never give; body {body}",
-    );
     assert_eq!(
-        body["purged"].as_bool(),
-        None,
-        "a refusal carries no purge verdict at all",
+        body["error"]["code"].as_str(),
+        Some(PURGE_BUSY),
+        "and must name the busy refusal, distinct from both an absent key and a stale \
+         registry -- telling an operator the entry is gone is the answer a refusal must never \
+         give; body {body}",
+    );
+    assert!(
+        body.get("purged").is_none(),
+        "a refusal carries no purge verdict at all; body {body}",
     );
     assert!(
         fixture.resident(LANE, WEB_SEARCH),
@@ -2204,7 +2338,7 @@ fn bedrock_router() -> Router {
 
 fn bedrock_fixture() -> Fixture {
     let ledger = crate::test_usage_dir::usage_dir().join("usage.db");
-    let (usage, writer) = UsageWriter::start(ledger.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(ledger.clone(), CHANNEL_CAPACITY, 0);
     Fixture::with_router(bedrock_router(), usage, writer, ledger)
 }
 
@@ -2311,6 +2445,7 @@ async fn a_seed_lift_commits_one_cleared_row_and_survives_a_restart() {
     let reader = crate::server::ledger_reader::LedgerCapabilityReader::new(
         ledger,
         ReplayTombstone::new(0, rebooted.catalog_version(), rebooted.overlay_revision()),
+        &std::collections::BTreeMap::new(),
     );
     let _ = rebooted.rebuild_learned_from_ledger(&reader);
     assert!(
@@ -2396,7 +2531,7 @@ async fn a_seed_lift_that_cannot_commit_refuses_and_records_no_marker() {
     let rows: [(&str, RefusingFixture); 3] = [
         ("unavailable writer", || {
             let ledger = crate::test_usage_dir::usage_dir().join("usage.db");
-            let (_live, writer) = UsageWriter::start(ledger.clone(), CHANNEL_CAPACITY, 0);
+            let (_live, writer) = start_writer(ledger.clone(), CHANNEL_CAPACITY, 0);
             let usage = routectl_usage::handle_with_closed_channel();
             (
                 Fixture::with_router(bedrock_router(), usage, writer, ledger),
@@ -2405,7 +2540,7 @@ async fn a_seed_lift_that_cannot_commit_refuses_and_records_no_marker() {
         }),
         ("full channel", || {
             let ledger = crate::test_usage_dir::usage_dir().join("usage.db");
-            let (_live, writer) = UsageWriter::start(ledger.clone(), CHANNEL_CAPACITY, 0);
+            let (_live, writer) = start_writer(ledger.clone(), CHANNEL_CAPACITY, 0);
             let (tx, rx) = tokio::sync::mpsc::channel::<routectl_usage::WriterMessage>(1);
             std::mem::forget(rx);
             let usage = routectl_usage::handle_over_channel(tx);

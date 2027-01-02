@@ -35,6 +35,7 @@ fn decided_429(is_probe: bool, policy: &RetryPolicy) -> Disposition {
         native_class: &class,
         class: &class,
         native_capability_typed: false,
+        account_refused_model: false,
         is_probe,
         surface: DispatchSurface::Complete,
         deadline_fired: false,

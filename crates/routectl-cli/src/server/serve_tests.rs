@@ -1,6 +1,7 @@
 use super::*;
 use crate::server::build_router_from_config;
 use crate::server::test_support::isolate_usage_db;
+use routectl_usage::test_support::prepare_ledger;
 
 #[test]
 fn cache_policy_banner_reflects_both_switches() {
@@ -234,6 +235,7 @@ async fn shutdown_trigger_starts_graceful_shutdown_and_serve_returns() {
         .expect("bind ephemeral loopback port");
     let mut config = Config::default();
     let _usage_dir = isolate_usage_db(&mut config);
+    prepare_ledger(&config.usage.db_path);
     let (trigger, server) = spawn_with_shutdown_trigger(Arc::new(config), listener);
 
     // Act: request shutdown. No readiness wait is needed: the oneshot holds the
@@ -281,6 +283,7 @@ async fn mitm_start_failure_degrades_and_server_keeps_serving() {
     let bad_cert_dir = tempfile::NamedTempFile::new().expect("temp file to stand in for cert_dir");
     let mut config = Config::default();
     let _usage_dir = isolate_usage_db(&mut config);
+    prepare_ledger(&config.usage.db_path);
     config.mitm = Some(MitmConfig {
         listen_port: 0,
         cert_dir: bad_cert_dir.path().to_path_buf(),
@@ -1086,10 +1089,9 @@ fn rusqlite_count(path: &std::path::Path) -> i64 {
 // ---- Boot order: a refused boot never touches the ledger ----
 
 /// A boot the public-bind invariant is going to refuse must be refused BEFORE
-/// the ledger-reading warms run and before the usage writer starts. Pinned on
-/// the ledger FILE: every warm performs a migrating open, and the writer opens
-/// it too, so any of them running would materialize the file -- its absence is
-/// the only observable that survives the refusal's early return.
+/// the start opens the ledger. Pinned on the ledger FILE: that one open, which
+/// the warms and the usage writer share, would create it -- its absence is the
+/// only observable that survives the refusal's early return.
 #[tokio::test]
 async fn a_refused_public_bind_never_opens_the_usage_ledger() {
     // Arrange: a token-less config on a non-loopback bind, with a usage path
@@ -1199,16 +1201,6 @@ fn sample_usage_record(request_id: &str) -> routectl_usage::UsageRecord {
         quota_reset: None,
         quota_extras: None,
         extra: None,
-        would_trim_tokens: None,
-        would_trim_break_even_k: None,
-        would_trim_k_floor: None,
-        would_trim_shadow_misfire: None,
-        would_trim_dedup_tokens: None,
-        would_trim_supersession_tokens: None,
-        would_trim_path_units: None,
-        would_trim_path_extractable: None,
-        would_trim_recorder_version: None,
-        would_trim_context_fraction: None,
         calib_estimated_tokens: None,
         calib_prompt_tokens: None,
         reduction_decision: None,
@@ -1242,7 +1234,7 @@ fn sample_usage_record(request_id: &str) -> routectl_usage::UsageRecord {
 }
 
 /// The capability warm needs the writer's `UsageHandle` to enqueue its
-/// fail-closed boot tombstone, so `build_usage_writer` must run strictly
+/// fail-closed boot tombstone, so `start_usage_writer` must run strictly
 /// before `warm_capability_registry_from_ledger` in the boot sequence. This
 /// pins that ordering structurally against the source text -- a reorder that
 /// moved the warm ahead of the writer would compile (the warm only borrows
@@ -1251,14 +1243,33 @@ fn sample_usage_record(request_id: &str) -> routectl_usage::UsageRecord {
 fn the_usage_writer_starts_before_the_capability_warm() {
     let src = include_str!("serve.rs");
     let writer_at = src
-        .find("build_usage_writer(&config)")
-        .expect("build_usage_writer call present");
+        .find("start_usage_writer(&config")
+        .expect("start_usage_writer call present");
     let warm_at = src
         .find("warm_capability_registry_from_ledger(")
         .expect("warm_capability_registry_from_ledger call present");
     assert!(
         writer_at < warm_at,
-        "build_usage_writer must run before warm_capability_registry_from_ledger"
+        "start_usage_writer must run before warm_capability_registry_from_ledger"
+    );
+}
+
+/// The calibration warm must finish before the usage writer starts its one-time
+/// steps and prunes on the same file. The two orders differ only in a race,
+/// which no assertion on a booted daemon can settle, so this pins the call order
+/// in the source text.
+#[test]
+fn the_calibration_warm_runs_before_the_usage_writer_starts() {
+    let src = without_comments(include_str!("serve.rs"));
+    let warm_at = src
+        .find("warm_calibration_from_ledger(")
+        .expect("warm_calibration_from_ledger call present");
+    let writer_at = src
+        .find("start_usage_writer(&config")
+        .expect("start_usage_writer call present");
+    assert!(
+        warm_at < writer_at,
+        "warm_calibration_from_ledger must run before start_usage_writer"
     );
 }
 

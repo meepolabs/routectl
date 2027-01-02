@@ -46,7 +46,7 @@ fn fixture_row(account: &str) -> Value {
 /// The fixture's rows grouped as the page groups them: each pool sorted,
 /// with its usable count from the health fixture, then the rows in no pool,
 /// whose head says they have no usage windows. A seat in two pools is a row
-/// in each; the names read "provider_entry (login_label)".
+/// in each; the names read as the daemon sends them.
 ///
 /// Mutation check: name a row by `row.provider_entry` alone in acctHead ->
 /// red (the labeled seat reads `claude-seat`).
@@ -87,8 +87,8 @@ fn page_browser_accounts_lists_every_credential_by_pool() {
 
 /// A logged-out seat says so in plain words with the daemon's cause, and its
 /// fix is the daemon's command in a focusable code element; a parked login
-/// shows the daemon's park cause, and an unbuilt cloud entry says it has no
-/// router state rather than nothing.
+/// shows the daemon's park cause, and a cloud entry that was not loaded says
+/// so and where the reason is, rather than nothing.
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_accounts_row_shows_the_login_cause_and_a_focusable_fix() {
@@ -114,7 +114,7 @@ fn page_browser_accounts_row_shows_the_login_cause_and_a_focusable_fix() {
     assert_eq!(out["codex_cause"], codex["credential"]["cause"], "{out:#}");
     assert_eq!(out["api_key_login"], "usable", "{out:#}");
     assert_eq!(
-        out["cloud_cause"], "provider failed to build; no router state",
+        out["cloud_cause"], "not loaded at the last start or reload; routectl's log says why",
         "{out:#}"
     );
 }
@@ -820,46 +820,60 @@ fn page_browser_accounts_a_payload_not_grouped_by_seat_is_never_read_as_traffic(
 }
 
 /// Each account's traffic cells draw its cost as the one estimated figure,
-/// by the same table of rows the Now tile is checked against, and the view
-/// says what the star means once, only while a line carries it.
+/// by the same table of rows the Now tile is checked against. Whatever the
+/// sources, the column's head carries the one explanation and no star or
+/// note is left anywhere on the view. A dollar figure that leaves something
+/// out shows "some prices missing" with it, a dash that does "no price", and
+/// no other figure shows either. The cell is spoken as its figure alone,
+/// whose hidden text says what is left out.
 ///
-/// Mutation checks: acctCostNode handed the priced cost alone -> red
-/// (subscription only reads `-`); acctApiPriceNote drawn unconditionally ->
-/// red (priced only counts one note).
+/// Mutation checks: estimatedCost summing `cost_usd` and
+/// `equivalent_cost_usd` -> red (configured credential only); a star
+/// appended to the figure -> red; drop pricesMissingNote in acctCostNode ->
+/// red; `aria-hidden` dropped in pricesMissingNote -> red; one word for both in pricesMissingNote -> red; the cost head built
+/// without its title -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_accounts_traffic_cost_is_one_estimated_figure() {
-    use super::browser_tiles::{assert_cost_figure, cost_rows, cost_scenario};
+    use super::browser_tiles::{
+        assert_cost_figure, assert_cost_label, assert_no_old_cost_mark, cost_rows, cost_scenario,
+    };
     let rows = cost_rows();
 
     let out = cost_scenario(
         "accounts-traffic-cost-rows",
         "accounts",
         ACCOUNTS_DRIVER,
-        ACCOUNTS_BUDGET_MS * 2,
+        ACCOUNTS_BUDGET_MS * 3,
     );
 
     let seen = out.as_array().expect("one observation per row");
     assert_eq!(seen.len(), rows.len(), "{out:#}");
     for (row, obs) in rows.iter().zip(seen) {
         assert_cost_figure(&obs["seat"]["cost"], row, "the seat line");
-        let notes = obs["star_notes"].as_u64().expect("a count");
-        assert_eq!(notes, u64::from(row.star), "{}: {obs:#}", row.name);
+        let cells = text(&obs["seat"]["text"], "the traffic cells");
+        row.assert_note(cells, &obs["seat"]);
+        assert_eq!(
+            obs["seat"]["cost_cell_name"], row.spoken,
+            "{}: the visible word is spoken too: {obs:#}",
+            row.name
+        );
+        assert_cost_label(&obs["label"], row.name);
+        assert_no_old_cost_mark(&obs["old_marks"], row.name);
     }
 }
 
-/// A priced API-key line keeps its dollar figure with no star, beside a
-/// subscription seat's starred one.
+/// A configured credential's line and a managed login's read alike, each a
+/// plain dollar figure.
 ///
 /// Mutation check: drop the `$` mark in estimatedCostFigure -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
-fn page_browser_accounts_traffic_cost_marks_only_api_price_value() {
+fn page_browser_accounts_traffic_cost_reads_alike_for_every_credential() {
     let out = accounts_scenario("accounts-traffic");
 
-    assert_eq!(out["seat"]["cost"]["shown"], "$1.23*", "{out:#}");
+    assert_eq!(out["seat"]["cost"]["shown"], "$1.23", "{out:#}");
     assert_eq!(out["api_key"]["cost"]["shown"], "$0.500", "{out:#}");
-    assert_eq!(out["api_key"]["cost"]["star"], false, "{out:#}");
     assert_eq!(out["compat"]["cost"]["shown"], "$0.250", "{out:#}");
 }
 
@@ -1213,5 +1227,68 @@ fn page_browser_accounts_a_window_reported_twice_is_a_malformed_payload() {
         assert_eq!(seen["rows"], 0, "{case}: {out:#}");
         assert_eq!(seen["error_cards"], 1, "{case}: {out:#}");
         assert_eq!(seen["jobs"], true, "{case}: {out:#}");
+    }
+}
+
+/// A running poll driver whose poll the config switches off reads "Off" in
+/// the neutral color, with no account configured to say so; one that is not
+/// running still reads "Stopped" in amber. The refresh driver beside it
+/// keeps its own state (control). With sweeps already counted, the job that
+/// is off shows its name and "Off" alone; the stopped one keeps its rows.
+///
+/// Mutation checks: pass `false` for the switch in accountsDriverSection ->
+/// red ("Running"); test the switch before `running` in acctDriverBlock ->
+/// red (the stopped driver reads "Off"); draw the rows in every state ->
+/// red (the job that is off lists its last sweep).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_accounts_a_switched_off_poll_reads_off_and_a_stopped_one_stopped() {
+    let seen = |running: bool, theme: &'static str| {
+        let set = format!("window.routectlPollRunning = {running};");
+        let snippets: &'static [&'static str] =
+            Box::leak(vec![&*Box::leak(set.into_boxed_str()), ACCOUNTS_DRIVER].into_boxed_slice());
+        browser::run_scenario_with(
+            &browser::Scenario {
+                name: "accounts-poll-switched-off",
+                hash: "accounts",
+                snippets,
+                budget_ms: ACCOUNTS_BUDGET_MS,
+            },
+            &[theme],
+        )
+        .result
+    };
+    for theme in [
+        "--blink-settings=preferredColorScheme=0",
+        "--blink-settings=preferredColorScheme=1",
+    ] {
+        let (off, stopped) = (seen(true, theme), seen(false, theme));
+
+        assert_eq!(off["poll"]["state"], "Off", "{off:#}");
+        assert_eq!(off["poll"]["dot"], off["poll"]["neutral"], "{off:#}");
+        assert_eq!(
+            off["poll"]["state_color"], off["refresh"]["state_color"],
+            "{off:#}"
+        );
+        assert_eq!(off["refresh"]["state"], "Running", "{off:#}");
+        assert_ne!(off["refresh"]["dot"], off["poll"]["neutral"], "{off:#}");
+        assert_eq!(off["poll"]["shown"], "Usage pollOff", "{off:#}");
+        assert_eq!(
+            stopped["poll"]["keys"],
+            json!([
+                "Last sweep",
+                "Last clean sweep",
+                "Retryable failures",
+                "Permanent failures"
+            ]),
+            "{stopped:#}"
+        );
+        assert_eq!(
+            stopped["poll"]["sweep_title"], "2 sweeps since restart",
+            "{stopped:#}"
+        );
+        assert_eq!(stopped["poll"]["state"], "Stopped", "{stopped:#}");
+        assert_eq!(stopped["poll"]["stopped_class"], true, "{stopped:#}");
+        assert_ne!(stopped["poll"]["dot"], off["poll"]["dot"], "{stopped:#}");
     }
 }

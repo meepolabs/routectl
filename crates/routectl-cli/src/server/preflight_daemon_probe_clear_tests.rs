@@ -237,7 +237,7 @@ async fn a_resolved_recheck_writes_one_cleared_row_and_a_warm_rebuild_keeps_it_c
 /// state a previous session leaves behind. Through a writer of its own that is
 /// drained before returning, so the daemon's boot warm is the only reader.
 async fn seed_recheck_negative_before_boot(config: &Arc<Config>) {
-    let (usage, writer) = routectl_usage::UsageWriter::start(
+    let (usage, writer) = routectl_usage::test_support::start_writer(
         config.usage.db_path.clone(),
         routectl_usage::CHANNEL_CAPACITY,
         0,

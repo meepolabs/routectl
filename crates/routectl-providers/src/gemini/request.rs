@@ -15,7 +15,11 @@ use std::collections::HashMap;
 use serde_json::Value;
 
 use routectl_core::cache_control::{BreakpointPosition, CacheBreakpointSource};
-use routectl_core::wire_check::EgressKind;
+use routectl_core::tool_def::{
+    AllowedTools, FreeformLoss, choice_forbids_calls, choice_names_left_out_freeform,
+    demands_a_call_without_tools, holds_freeform_tool, is_hosted_search_tool,
+};
+use routectl_core::wire_check::{EditKind, EditSite, EgressKind};
 use routectl_core::{ChatRequest, ReasoningDetail, RefusalReason, Result, sanitize_for_log};
 use routectl_core::{ContentPart, KnownContentPart, Message, MessageContent, Role, ToolDef};
 
@@ -74,11 +78,14 @@ struct GeminiDropTally {
     unknown_content_block_unrepresentable: bool,
     tool_call_no_function_object: bool,
     tool_def_unnamed: bool,
+    freeform_tool_unrepresentable: bool,
+    hosted_web_search_unrepresentable: bool,
     response_format_unrepresentable: bool,
     schema_keyword_unsupported: bool,
     reasoning_effort_unrecognized: bool,
     system_part_unrepresentable: bool,
     tool_result_media_unrepresentable: bool,
+    tool_choice_shape_unrepresentable: bool,
 }
 
 impl GeminiDropTally {
@@ -133,6 +140,14 @@ impl GeminiDropTally {
             ),
             (self.tool_def_unnamed, "tool_def_unnamed"),
             (
+                self.freeform_tool_unrepresentable,
+                "freeform_tool_unrepresentable",
+            ),
+            (
+                self.hosted_web_search_unrepresentable,
+                "hosted_web_search_unrepresentable",
+            ),
+            (
                 self.response_format_unrepresentable,
                 "response_format_unrepresentable",
             ),
@@ -151,6 +166,10 @@ impl GeminiDropTally {
             (
                 self.tool_result_media_unrepresentable,
                 "tool_result_media_unrepresentable",
+            ),
+            (
+                self.tool_choice_shape_unrepresentable,
+                "tool_choice_shape_unrepresentable",
             ),
         ] {
             if fired {
@@ -178,13 +197,18 @@ pub fn translate(provider_id: &str, req: &ChatRequest) -> Result<GenerateContent
 /// withholding it and then failing -- counts exactly once. The ingress-extras
 /// withhold is reported there too, for the same reason.
 pub(super) fn provider_body(provider_id: &str, req: &ChatRequest) -> Result<Value> {
+    let req = &*crate::history_refusal::refusals_as_text(req);
     let _observation = crate::translation_drop_metrics::ObservationScope::enter(req);
-    let client_extras = client_extras_for(
+    // The empty tally counts the refused request toward the lane's volume.
+    crate::tool_calls::refuse_past_freeform_calls(provider_id, &req.messages)
+        .inspect_err(|_| GeminiDropTally::default().flush(provider_id))?;
+    let mut client_extras = client_extras_for(
         req,
         Dialect::Gemini,
         MatchingIngress::LibraryOnly,
         &[CLIENT_METADATA_KEY],
     );
+    crate::parallel_tools::claim_foreign_key(req, &mut client_extras.foreign_keys);
     let mut fingerprint = ClientFingerprintStripTally::default();
     let body = assemble_provider_body(
         provider_id,
@@ -196,7 +220,32 @@ pub(super) fn provider_body(provider_id: &str, req: &ChatRequest) -> Result<Valu
     report_withheld_ingress_extras(provider_id, &client_extras.foreign_keys);
     declare_foreign_keys(crate::wire_declare::tap(req), &client_extras.foreign_keys);
     withhold_foreign_carried_members(provider_id, req);
+    if let Ok(body) = body.as_ref() {
+        count_one_call_loss(provider_id, req, body);
+        crate::withheld_capability::report_withheld(
+            req,
+            crate::withheld_capability::ShippedControls::gemini(body),
+        );
+    }
     body
+}
+
+/// Declare the client's parallel-calls choice removed, which routectl does
+/// not carry to Gemini, and count it once when the client asked for one tool
+/// call at a time and the model may call a tool. The request goes out as it
+/// would without the choice.
+/// TRANSLATION-DROP: lane=gemini class=one_tool_call_not_carried test=a_one_call_request_goes_out_unchanged_and_counts_once_where_it_is_not_carried
+fn count_one_call_loss(provider_id: &str, req: &ChatRequest, body: &Value) {
+    let mode = body.pointer("/toolConfig/functionCallingConfig/mode");
+    let callable = body.get("tools").is_some() && mode.and_then(Value::as_str) != Some("NONE");
+    if crate::parallel_tools::account_uncarried_choice(req, Some(body), callable) {
+        record_translation_drop(LANE, "one_tool_call_not_carried");
+        tracing::debug!(
+            provider = %provider_id,
+            "gemini egress: the client's one-tool-call-at-a-time setting was not sent; the \
+             reply may hold several calls",
+        );
+    }
 }
 
 /// Withhold the members an HTTP client carried on its messages, parts, tools
@@ -381,6 +430,7 @@ fn build_body(
         HONORED_SAMPLING_FIELDS,
     );
     note_dropped_system_parts(provider_id, req, tally);
+    crate::tool_result_blocks::refuse_images_by_file_id(provider_id, &req.messages)?;
     let mut placement = SystemTurnPlacement::default();
     let contents = build_contents(provider_id, req, tally, &mut placement, fingerprint);
     // Built before the contents result is unwrapped, so a request whose
@@ -1342,12 +1392,110 @@ fn inject_skip_signature_sentinel(model: &str, parts: &mut [Part]) {
     }
 }
 
+/// The function name an unmodeled tool declares, or `""`: the only thing a
+/// Gemini declaration can be built from.
+fn unmodeled_tool_name(tool: &Value) -> &str {
+    tool.get("name").and_then(Value::as_str).unwrap_or_default()
+}
+
+/// Whether a Gemini body carries a declaration for `td`.
+pub fn carries_tool(td: &ToolDef) -> bool {
+    match td {
+        ToolDef::Custom(_) => true,
+        ToolDef::Other(v) => {
+            !holds_freeform_tool(v)
+                && !is_hosted_search_tool(v)
+                && !unmodeled_tool_name(v).is_empty()
+        }
+    }
+}
+
+/// Note and log this request's freeform tools: a function declaration takes
+/// JSON arguments and has no member for a grammar, so none is sent.
+/// TRANSLATION-DROP: lane=gemini class=freeform_tool_unrepresentable test=a_gemini_freeform_withhold_counts_once
+fn note_freeform_loss(
+    provider_id: &str,
+    req: &ChatRequest,
+    tally: &mut GeminiDropTally,
+) -> FreeformLoss {
+    let loss = FreeformLoss::of(req, !forbids_calls(req), carries_tool);
+    let reported = loss.reported(req);
+    tally.freeform_tool_unrepresentable = reported.any();
+    crate::withheld_capability::warn_freeform_loss(provider_id, reported);
+    loss
+}
+
+/// Whether the client forbade tool calls, which [`build_tool_config`] turns
+/// into `NONE`.
+fn forbids_calls(req: &ChatRequest) -> bool {
+    choice_forbids_calls(req.tool_choice.as_ref())
+}
+
+/// The function names the client's list of allowed tools leaves callable, each
+/// once.
+fn allowed_names<'t>(list: &AllowedTools<'_>, tools: &'t [ToolDef]) -> Vec<&'t str> {
+    let mut names: Vec<&str> = Vec::new();
+    for td in list.allowed(tools).filter(|td| carries_tool(td)) {
+        let name = match td {
+            ToolDef::Custom(c) => c.name.as_str(),
+            ToolDef::Other(v) => unmodeled_tool_name(v),
+        };
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// Note, log and declare a list of allowed tools this body does not carry as
+/// one: Gemini takes the names only beside a demand for a call.
+/// TRANSLATION-DROP: lane=gemini class=tool_choice_shape_unrepresentable test=gemini_gets_the_names_a_required_list_allows
+fn note_list_loss(provider_id: &str, req: &ChatRequest, tally: &mut GeminiDropTally) {
+    let Some(list) = req.tool_choice.as_ref().and_then(AllowedTools::of) else {
+        return;
+    };
+    let tools = req.tools.as_deref().unwrap_or_default();
+    if list.is_required() && !allowed_names(&list, tools).is_empty() {
+        return;
+    }
+    tally.tool_choice_shape_unrepresentable = true;
+    tracing::debug!(
+        provider = %provider_id,
+        "gemini egress: dropping a list of allowed tools; it is taken only with a demand for a \
+         call to one that is sent",
+    );
+    if let Some(tap) = crate::wire_declare::tap(req) {
+        let is_removed = !list.is_well_formed() || !tools.iter().any(carries_tool);
+        let kind = if is_removed {
+            EditKind::Remove
+        } else {
+            EditKind::Rewrite
+        };
+        crate::wire_declare::declare(tap, EditSite::DialectFieldStrip, "/tool_choice", kind);
+    }
+}
+
+/// Whether the Gemini body leaves out `req.tool_choice` because it names a
+/// freeform tool, demands a call and no declaration is sent, or is a list that
+/// demands a call and allows none of them.
+pub fn withholds_choice(req: &ChatRequest) -> bool {
+    let tools = req.tools.as_deref().unwrap_or_default();
+    let list = req.tool_choice.as_ref().and_then(AllowedTools::of);
+    if list.is_some_and(|list| list.is_required() && allowed_names(&list, tools).is_empty()) {
+        return true;
+    }
+    choice_names_left_out_freeform(req, carries_tool)
+        || demands_a_call_without_tools(req, carries_tool)
+}
+
 fn build_tools_and_config(
     provider_id: &str,
     req: &ChatRequest,
     tally: &mut GeminiDropTally,
     budget: &mut SchemaBudget,
 ) -> Result<(Option<Vec<GeminiTool>>, Option<ToolConfig>)> {
+    let freeform = note_freeform_loss(provider_id, req, tally);
+    note_list_loss(provider_id, req, tally);
     let tool_defs = match &req.tools {
         Some(t) if !t.is_empty() => t,
         _ => return Ok((None, None)),
@@ -1369,11 +1517,23 @@ fn build_tools_and_config(
                     parameters,
                 });
             }
+            ToolDef::Other(v) if holds_freeform_tool(v) => {}
+            // A search the provider runs. Declared by its `name`, it would be a
+            // function the client never offered and cannot answer.
+            // TRANSLATION-DROP: lane=gemini class=hosted_web_search_unrepresentable test=a_gemini_hosted_web_search_withhold_counts_once
+            ToolDef::Other(v) if is_hosted_search_tool(v) => {
+                tally.hosted_web_search_unrepresentable = true;
+                tracing::debug!(
+                    provider = %provider_id,
+                    "gemini egress: hosted web search tool withheld; this format has no form \
+                     for it",
+                );
+            }
             ToolDef::Other(v) => {
                 // An unmodeled kind with a top-level `name` becomes a
                 // declaration from its top-level members; a Chat function
                 // never reaches here (it parses to `Custom`).
-                let name = v.get("name").and_then(Value::as_str).unwrap_or_default();
+                let name = unmodeled_tool_name(v);
                 // Cross-dialect translation lane: an OpenAI-shaped hosted-tool
                 // declaration reaching the Gemini egress. Gemini's
                 // `functionDeclarations` models only caller-executed functions
@@ -1385,7 +1545,7 @@ fn build_tools_and_config(
                 // pending this lane's own wire evidence.
                 // TRANSLATION-DROP: lane=gemini class=tool_def_unnamed test=unnamed_tool_def_drop_bumps_the_counter_once_per_request
                 if name.is_empty() {
-                    // Hosted / unknown tool shape (web_search, file_search,
+                    // Hosted / unknown tool shape (file_search,
                     // codex namespaces) carries no usable function name. Gemini
                     // rejects unknown tool shapes, so forwarding verbatim would
                     // turn a silent drop into a loud 400; an empty-named
@@ -1425,15 +1585,16 @@ fn build_tools_and_config(
     // names no `functionDeclarations`, so dropping the forcing keeps the rest
     // of the request working where forwarding would fail it outright. Not
     // separately counted -- the declaration drop that emptied the list is
-    // already counted as `tool_def_unnamed`, and counting the consequence
-    // again would double-report one loss.
+    // already counted as `tool_def_unnamed`, or for freeform and search tools
+    // under their own classes, and counting the consequence again
+    // would double-report one loss.
     if declarations.is_empty() {
         // No usable declarations survive (e.g. every ToolDef was a nameless
         // hosted-tool shape). Emitting a `toolConfig` with no `tools` makes
         // Gemini reject the request ("Function calling config is set without
         // function_declarations"), so omit BOTH. Warn only when a tool_choice
         // was set, since that is the intent being dropped.
-        if req.tool_choice.is_some() {
+        if req.tool_choice.is_some() && !freeform.tool_choice && !forbids_calls(req) {
             tracing::warn!(
                 provider = %provider_id,
                 "gemini: no tool declarations survived; dropping tool_choice \
@@ -1445,7 +1606,16 @@ fn build_tools_and_config(
 
     // Reconcile the choice against the declarations that actually survived.
     let surviving_names: Vec<&str> = declarations.iter().map(|d| d.name.as_str()).collect();
-    let tool_config = build_tool_config(provider_id, req.tool_choice.as_ref(), &surviving_names);
+    let auto = Value::from("auto");
+    let choice = if freeform.tool_choice {
+        Some(&auto)
+    } else {
+        req.tool_choice.as_ref()
+    };
+    let tool_config = match choice.and_then(AllowedTools::of) {
+        Some(list) => list_config(&list, tool_defs),
+        None => build_tool_config(provider_id, choice, &surviving_names),
+    };
     let tools = Some(vec![GeminiTool {
         function_declarations: declarations,
     }]);
@@ -1491,6 +1661,28 @@ fn clean_caller_schema(
     }
 }
 
+/// The `toolConfig` for a list of allowed tools; `None` for a list that is not
+/// well formed.
+fn list_config(list: &AllowedTools<'_>, tools: &[ToolDef]) -> Option<ToolConfig> {
+    if !list.is_well_formed() {
+        return None;
+    }
+    let names = allowed_names(list, tools);
+    let mode = match (names.is_empty(), list.is_required()) {
+        (true, _) => "NONE",
+        (false, true) => "ANY",
+        (false, false) => "AUTO",
+    };
+    let allowed_function_names =
+        (mode == "ANY").then(|| names.into_iter().map(str::to_string).collect());
+    Some(ToolConfig {
+        function_calling_config: FunctionCallingConfig {
+            mode: mode.to_string(),
+            allowed_function_names,
+        },
+    })
+}
+
 fn build_tool_config(
     provider_id: &str,
     tool_choice: Option<&Value>,
@@ -1506,7 +1698,9 @@ fn build_tool_config(
         }
     } else if let Some(obj) = choice.as_object() {
         // {type:"function", function:{name}} shape
-        if obj.get("type").and_then(Value::as_str) == Some("function") {
+        if choice_forbids_calls(Some(choice)) {
+            "NONE"
+        } else if obj.get("type").and_then(Value::as_str) == Some("function") {
             "ANY"
         } else {
             "AUTO"
@@ -2711,7 +2905,7 @@ mod tests {
     fn nameless_other_tool_is_skipped_with_warn_not_emitted() {
         use routectl_core::ToolDef;
         // Arrange: a hosted-tool shape carrying no usable function name.
-        let req = req_with_tools(vec![ToolDef::Other(json!({"type": "web_search"}))]);
+        let req = req_with_tools(vec![ToolDef::Other(json!({"type": "file_search"}))]);
 
         // Act
         let body = translate("gemini:test", &req).expect("translate ok");
@@ -2768,11 +2962,6 @@ mod tests {
                 "anthropic builtin",
                 json!({"type": "bash_20250124", "name": "bash"}),
                 json!({"name": "bash"}),
-            ),
-            (
-                "responses freeform custom tool",
-                json!({"type": "custom", "name": "apply_patch", "description": "edit files"}),
-                json!({"name": "apply_patch", "description": "edit files"}),
             ),
             (
                 "top-level parameters",

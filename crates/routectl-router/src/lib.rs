@@ -10,16 +10,8 @@
 //! validation, the model price tables,
 //! the OAuth activation inventory, and the `doctor` report shapes.
 
-/// Test-only global allocator: lets a test assert that a hot-path predicate
-/// allocates nothing on its short-circuit path. Only compiled into the lib
-/// test binary, never into the shipped library.
-#[cfg(test)]
-#[global_allocator]
-static ALLOC_PROBE: alloc_probe::ProbeAllocator = alloc_probe::ProbeAllocator;
-
 pub(crate) mod activation;
-#[cfg(test)]
-pub(crate) mod alloc_probe;
+pub(crate) mod alias_walk;
 pub(crate) mod beta_capability;
 pub(crate) mod beta_seed;
 pub(crate) mod calibration;
@@ -38,8 +30,8 @@ pub(crate) mod config_error;
 pub(crate) mod config_locate;
 pub(crate) mod config_path;
 pub(crate) mod config_write;
-pub(crate) mod context_trim;
-pub(crate) mod cost_gate;
+#[cfg(test)]
+pub(crate) mod cookie_jar_test_support;
 pub(crate) mod doctor;
 pub(crate) mod factory;
 pub(crate) mod feature_keys;
@@ -47,28 +39,33 @@ pub(crate) mod field_canary;
 pub(crate) mod field_capability;
 pub(crate) mod field_verdict;
 pub(crate) mod field_verdict_value;
+pub(crate) mod fingerprint;
 pub(crate) mod glob;
-pub(crate) mod k_estimator;
 #[cfg(test)]
 #[path = "key_literal_scan_tests.rs"]
 pub(crate) mod key_literal_scan;
 pub(crate) mod learned_capability;
 pub(crate) mod learned_replay;
+pub(crate) mod load_failure;
 pub(crate) mod log_hash;
 pub(crate) mod override_registry;
 pub mod pool_build;
 pub mod prices;
 pub(crate) mod probe_scheduler;
 pub(crate) mod quota;
+pub(crate) mod request_limit;
 pub(crate) mod resolved;
 pub mod router;
 pub mod runtime_state;
 pub mod schema_gen;
+#[cfg(all(test, feature = "openai-responses"))]
+mod search_choice_tests;
 pub mod seat_naming;
 pub(crate) mod seat_pool;
 pub(crate) mod state_key;
 #[cfg(test)]
 pub(crate) mod test_secret;
+pub(crate) mod token_estimate;
 pub mod wire_check_env;
 pub mod wire_check_state;
 
@@ -89,15 +86,17 @@ pub use beta_seed::{
 pub use calibration::{CalibrationLedgerReader, CalibrationLedgerRow, CalibrationRebuildSummary};
 pub use capability_detect::{CapabilityObservation, DetectorContext, ObservationDirection, detect};
 pub use capability_display::{
+    EVIDENCE_ADVISORY, EVIDENCE_AUTHORITATIVE, EVIDENCE_PENDING, EVIDENCE_VERIFIED,
     FORCED_SUPPORTED, FORCED_UNSUPPORTED, SOURCE_LIVE, SOURCE_OVERRIDE, SOURCE_PIN, SOURCE_PROBE,
-    SOURCE_REPRESENTABILITY, SOURCE_SEED, VERDICT_MIXED, VERDICT_UNREPRESENTABLE,
+    SOURCE_REPRESENTABILITY, SOURCE_SEED, VERDICT_MIXED, VERDICT_UNREPRESENTABLE, capability_label,
 };
 pub use capability_matcher::resolve_requested_capability;
+pub use capability_owner::address_digests;
 pub use capability_precedence::{
-    ACTION_ALLOW, ACTION_DROP, ACTION_MIXED, ACTION_NONE, ACTION_REPROBE, ACTION_ROUTE_AWAY,
-    ACTION_STRIP, ACTION_WITHHOLD, CellContext, DisplayInputs, Layer, LearnedInput, OpenCell,
-    Resolution, Routing, SeedCell, Stage, Wire, operator_pins_capability, resolve_display,
-    resolve_open, resolve_operator,
+    ACTION_ADJUST, ACTION_ALLOW, ACTION_DROP, ACTION_MIXED, ACTION_NONE, ACTION_REPROBE,
+    ACTION_ROUTE_AWAY, ACTION_STRIP, ACTION_WITHHOLD, CellContext, DisplayInputs, Layer,
+    LearnedInput, OpenCell, RefusalEffect, Resolution, Routing, SeedCell, Stage, Wire,
+    operator_pins_capability, resolve_display, resolve_open, resolve_operator,
 };
 pub use capability_rebuild::{
     CapabilityEventRow, CapabilityLedgerReader, CapabilityRebuildSummary, FROZEN_CATALOG_VERSION,
@@ -109,36 +108,29 @@ pub use config::{
     AliasValue, Auth, BreakerThreshold, CONFIG_PROVIDER_KINDS, CONFIG_VERSION_REMEDIATION,
     CURRENT_CONFIG_VERSION, CacheCapability, CacheConfig, CapabilityConfig, Cloud, Config,
     ConfigVersionError, Format, HistoryReasoning, MitmConfig, ModelEntry, OverrideEntry, PoolEntry,
-    PricingConfig, ProviderEntry, ProviderRuntimePolicy, RawConfigPreflightError, ReasoningDialect,
-    ReductionConfig, Resolved, ResolvedTuning, RetiredKeysError, RetryPolicy, ServerAuth,
-    ServerConfig, TuningSource, UsageConfig, VersionTooNewError, WindowGateConfig, is_bare_key,
-    is_config_provider_kind, preflight_config_version, preflight_raw_config, resolve_tuning,
-    retired_key_message,
+    PricingConfig, ProviderEntry, ProviderRuntimePolicy, QUOTED_NAME_PLACEHOLDER,
+    RawConfigPreflightError, ReasoningDialect, ReductionConfig, Resolved, ResolvedTuning,
+    RetiredKeysError, RetryPolicy, ServerAuth, ServerConfig, TuningSource, UsageConfig,
+    VersionTooNewError, WindowGateConfig, is_bare_key, is_config_provider_kind,
+    preflight_config_version, preflight_raw_config, resolve_tuning, retired_key_message,
 };
 pub use config_effective::{
     AliasChain, ClassPolicyCell, ClassPolicySource, EffectiveView, FillCeiling, FillSource,
     ModelCell, PoolCell, PoolMemberCell, PriceDimension, PriceTableDates, ProviderCell, TuningRow,
     TuningTargetKind, derive_effective_view,
 };
-pub use config_error::parse_config;
+pub use config_error::{
+    REJECTED_VALUE_TABLE, WITHHELD_KEY, is_rejected_value, is_showable_key, parse_config,
+    split_unknown_name,
+};
 pub use config_locate::locate_dotted_path;
 pub use config_path::{PathError, PathShape, validate_config_path};
 pub use config_write::{ConfigCreateError, write_config_new};
 pub use config_write::{ConfigWriteError, EditOutcome, EditResult, edit_config_toml};
-pub use context_trim::{
-    BYTES_PER_TOKEN_ESTIMATE, ElisionMark, NearLosslessMarks, RequestEstimate,
-    SteadyStateTrimParams, SteadyStateTrimPlan, collect_near_lossless_marks, estimate_meter_tokens,
-    estimate_request, estimate_total_tokens, near_lossless_candidate, propose_steady_state_trim,
-    trimmed_prefix_fingerprint,
-};
-pub use cost_gate::{
-    CacheRules, GateDecision, KeepReason, PrefixReductionCandidate, break_even_k, cache_rules,
-    evaluate,
-};
 pub use doctor::{
-    CacheMarkersPanel, CapabilityMatrixPanel, DoctorPanels, DoctorReport, Finding,
-    MatrixAvailability, MatrixCell, MatrixLane, MatrixNicknameAction, MatrixReplaySummary,
-    MatrixSource, MatrixWarm, ProbeOutcome, Status, WouldTrimPanel, overall_exit,
+    CapabilityMatrixPanel, DoctorPanels, DoctorReport, Finding, MatrixAvailability, MatrixCell,
+    MatrixLane, MatrixNicknameAction, MatrixReplaySummary, MatrixSource, MatrixWarm, ProbeOutcome,
+    Status, overall_exit,
 };
 #[cfg(feature = "bedrock")]
 pub use factory::validate_aws_regions;
@@ -149,35 +141,32 @@ pub use factory::{
     auth_reserved_header_warnings, build_provider, build_provider_with_options,
     build_resolved_models, build_resolved_models_reported, cloudcode_host_warnings,
     cloudcode_model_warnings, codex_identity_warnings, collect_config_validation,
-    configured_codex_version, pool_member_refusals, resolve_model_provider, resolved_codex_version,
-    validate_alias_chain_targets, validate_alias_patterns, validate_class_policy,
-    validate_codex_version, validate_managed_anthropic_credential, validate_mitm_config,
-    validate_pools,
+    configured_codex_version, payload_extras_warnings, pool_member_refusals,
+    resolve_model_provider, resolved_codex_version, validate_alias_chain_targets,
+    validate_alias_patterns, validate_class_policy, validate_codex_version,
+    validate_managed_anthropic_credential, validate_mitm_config, validate_pools,
 };
 pub use field_canary::CanaryOutcome;
 pub use field_capability::capability_key_is_field_verdict;
 pub use field_verdict_value::VerdictValue;
 pub use glob::{AliasPattern, PrefixIndex};
-pub use k_estimator::{
-    Confidence, EstimateSource, K_SESSION_CAPACITY, KEstimate, KEstimator, KQuery, KSessionKey,
-    KSessionStore, KSessionWindow, LedgerBackedK, LedgerReader, LedgerSampleRow, Sample,
-    ShadowOutcome, ShadowStore, rebuild_into,
-};
 pub use learned_capability::{
     BoundaryCut, BoundaryReceipt, BoundarySettlement, GenerationOutcome, LearnKey,
     LearnedCapabilityRegistry, LearnedRegistryEntry, NegativeEvidence, NegativeState,
     RECHECK_BACKSTOP, RecordedLearnedEntry, SeedClearMarker, negative_lapsed,
 };
+pub use load_failure::{LoadFailureCause, ModelLoadFailure};
 pub use override_registry::{
     OverrideRegistry, OverrideRow, OverrideVerdict, validate_capability_overrides,
 };
-pub use pool_build::{PoolPlaceholder, PoolReport};
+pub use pool_build::{KnownPoolMembers, PoolPlaceholder, PoolReport};
 pub use probe_scheduler::ProbeSchedulerSnapshot;
 #[cfg(any(test, feature = "test-utils"))]
 pub use quota::codex_headers::codex_header_fractions_for_tests;
 pub use quota::freshness::ObservationStamp;
 pub use quota::meter::ReportState;
 pub use quota::reading::{LengthClass, ReadingSource, Started};
+pub use quota::recorder::ReadingRecorder;
 pub use quota::reduce::RejectionReason;
 pub use quota::store::RejectionTotals;
 pub use quota::usage_body::{BodyError, MAX_USAGE_BODY_BYTES, UsageVendor};
@@ -186,17 +175,20 @@ pub use quota::view::{
     STALE_AFTER,
 };
 pub use quota::window::Billing;
+pub use request_limit::{RequestLimitPlace, RequestLimitStatus};
 pub use resolved::ResolvedModel;
 pub use router::{
     ALIAS_MAX_RECURSION_DEPTH, AccountIdentities, AccountIdentity, ActingFieldVerdict,
-    AttemptOpening, CanaryPosture, CapabilityPersistenceHealth, DispatchMeta, Dispatched,
-    DispatchedStream, FidelitySnapshot, FieldPreflight, FieldPreflightAuthorizationRecord,
-    FieldRepairCounters, FieldVerdictStatus, LaneBudgetExhaustions, LaneLossyRepairs, LearnedFills,
-    LearnedLaneProjection, LiveSampleSink, OpeningLane, PLACEMENT_RULE, PlacementBirths,
+    AnsweredCapabilities, AttemptOpening, CanaryPosture, CapabilityPersistenceHealth, DispatchMeta,
+    Dispatched, DispatchedStream, FidelitySnapshot, FieldPreflight,
+    FieldPreflightAuthorizationRecord, FieldRepairCounters, FieldVerdictStatus,
+    LaneBudgetExhaustions, LaneLossyRepairs, LearnedFills, LearnedLaneProjection,
+    LearnedRefusalAnswers, LiveSampleSink, OpeningLane, PLACEMENT_RULE, PlacementBirths,
     PlacementEvent, PlacementMoves, PlacementRecord, PlacementStatus, PolledUsageRejection,
     PoolEligibility, PoolPlacement, PreflightBlockedReason, ProbeClearAcknowledgement,
-    ResolvedLearnedLane, ResponseCheck, Router, RouterOptions, SeatPlacement, StreamEvidence,
-    acting_field_verdicts, class_debits,
+    RefusalAnswer, RequestEdit, ResolvedLearnedLane, ResponseCheck, Router, RouterOptions,
+    SeatPlacement, StreamEvidence, acting_field_verdicts, class_debits, dispatch_carries_out,
+    learned_ceiling_is_usable,
 };
 pub use router::{AliasStep, AliasStepKind, alias_steps, resolve_alias_value};
 #[cfg(any(test, feature = "test-utils"))]
@@ -211,3 +203,7 @@ pub use router::{
     TEST_REWRITE_PATH,
 };
 pub use state_key::StateKey;
+pub use token_estimate::{
+    BYTES_PER_TOKEN_ESTIMATE, RequestEstimate, estimate_meter_tokens, estimate_request,
+    estimate_total_tokens,
+};

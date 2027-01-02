@@ -22,12 +22,12 @@ use crate::quota::view::AccountReading;
 use crate::resolved::ResolvedModel;
 use crate::runtime_state::{AccountCredential, ProviderGateStatus};
 
-const ACCOUNT: &str = "anthropic#a";
+pub(super) const ACCOUNT: &str = "anthropic#a";
 const STATE_KEY: &str = "m-a";
 
 /// One model on entry `p-a` authenticating as the OAuth seat `anthropic#a`,
 /// so the seat is both a configured meter account and a credential account.
-fn router() -> Router {
+pub(super) fn router() -> Router {
     let mut config = Config::default();
     config.providers.insert(
         "p-a".into(),
@@ -54,7 +54,7 @@ fn router() -> Router {
     router
 }
 
-fn rfc3339_in(offset: Duration) -> String {
+pub(super) fn rfc3339_in(offset: Duration) -> String {
     OffsetDateTime::from(SystemTime::now() + offset)
         .format(&Rfc3339)
         .expect("a formattable instant")
@@ -62,7 +62,7 @@ fn rfc3339_in(offset: Duration) -> String {
 
 /// An Anthropic usage body running the 5-hour window at `percent`, resetting
 /// at `resets_at`.
-fn anthropic_running(percent: u32, resets_at: &str) -> Vec<u8> {
+pub(super) fn anthropic_running(percent: u32, resets_at: &str) -> Vec<u8> {
     format!(
         r#"{{"five_hour": {{"utilization": {percent}, "resets_at": "{resets_at}"}}, "seven_day": null}}"#
     )
@@ -383,10 +383,32 @@ fn an_idle_body_over_a_window_still_running_is_refused_and_keeps_the_reading() {
     );
 }
 
-/// Records, for every WARN, whether the credential account map was free.
-struct LockProbe {
+/// Records, for every event at one level, whether the credential account map
+/// was free.
+pub(in crate::router) struct LockProbe {
+    level: tracing::Level,
     accounts: Arc<parking_lot::Mutex<super::super::credential_park::CredentialAccounts>>,
-    free_at_warn: Arc<std::sync::Mutex<Vec<bool>>>,
+    free_at_event: Arc<std::sync::Mutex<Vec<bool>>>,
+}
+
+impl LockProbe {
+    /// What `act` logs at `level` on `router`: per event, whether the map was
+    /// free.
+    pub(in crate::router) fn during<R>(
+        level: tracing::Level,
+        router: &Router,
+        act: impl FnOnce() -> R,
+    ) -> (R, Vec<bool>) {
+        let free_at_event = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let probe = Self {
+            level,
+            accounts: Arc::clone(&router.credential_accounts),
+            free_at_event: Arc::clone(&free_at_event),
+        };
+        let out = routectl_testkit::with_subscriber(probe, act);
+        let free = free_at_event.lock().expect("probe lock").clone();
+        (out, free)
+    }
 }
 
 impl tracing::Subscriber for LockProbe {
@@ -407,9 +429,9 @@ impl tracing::Subscriber for LockProbe {
     fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
 
     fn event(&self, event: &tracing::Event<'_>) {
-        if *event.metadata().level() == tracing::Level::WARN {
+        if *event.metadata().level() == self.level {
             let is_free = self.accounts.try_lock().is_some();
-            self.free_at_warn.lock().expect("probe lock").push(is_free);
+            self.free_at_event.lock().expect("probe lock").push(is_free);
         }
     }
 
@@ -438,25 +460,16 @@ fn a_refused_poll_warns_with_the_credential_account_map_released() {
                 generation,
             )
             .expect("accepted");
-        let free_at_warn = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let probe = LockProbe {
-            accounts: Arc::clone(&router.credential_accounts),
-            free_at_warn: Arc::clone(&free_at_warn),
-        };
-        // A second live dispatch keeps callsite registration off the
-        // single-dispatch fast path, which another thread could otherwise
-        // resolve as never-interested before this probe is installed.
-        let _keepalive = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
 
         // Act
-        let result = tracing::subscriber::with_default(probe, || {
+        let (result, free_at_warn) = LockProbe::during(tracing::Level::WARN, &router, || {
             router.observe_polled_usage(ACCOUNT, UsageVendor::Anthropic, &refused, generation)
         });
 
         // Assert
         assert!(result.is_err(), "row: {name}: {result:?}");
         assert_eq!(
-            *free_at_warn.lock().expect("probe lock"),
+            free_at_warn,
             vec![true],
             "row: {name}: one WARN, written with the map released"
         );

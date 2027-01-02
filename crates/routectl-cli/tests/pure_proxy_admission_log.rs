@@ -25,7 +25,7 @@ use routectl_cli::ingress::anthropic::AnthropicIngress;
 use routectl_cli::server::AppState;
 use routectl_router::{ActivationState, Config, MitmConfig, Router};
 use routectl_testkit::{CapturedEvent, with_capture};
-use routectl_usage::UsageWriter;
+use routectl_usage::test_support::start_writer;
 
 /// The forwarded token. Distinctive so any leak into a log field, the log
 /// message, or the client response is unmistakable.
@@ -50,13 +50,15 @@ fn forwarded_app_state() -> (Arc<AppState>, tempfile::TempDir) {
     // enabled=false: the admission-rejection path never writes a usage row,
     // but the handle must be constructible. Drop the owning writer; the
     // handle stays usable (accepts-and-drops once the channel closes).
-    let (usage, _writer) = UsageWriter::start(dir.path().join("usage.db"), 128, 0);
+    let (usage, _writer) = start_writer(dir.path().join("usage.db"), 128, 0);
     let state = Arc::new(AppState {
         router: Arc::new(ArcSwap::from_pointee(router)),
         usage,
         activation: Arc::new(ArcSwap::from_pointee(ActivationState::default())),
         mitm_seam_nonce: Arc::new(MitmSeamNonce::generate()),
         cc_pin_drift: routectl_cli::server::cc_pin_drift::CcPinDriftGuard::new(),
+        unread_cache_writes: std::sync::Arc::default(),
+        problems: std::sync::Arc::default(),
         purge_settlements: std::sync::Arc::new(
             routectl_cli::server::purge_settlement::SettlementTracker::new().0,
         ),

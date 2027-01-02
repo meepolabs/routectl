@@ -88,22 +88,35 @@ pub fn lift_nested_status_tokens(v: &Value) -> (Option<String>, Option<String>) 
 /// response, an invalid upstream protocol result: it maps to a 502
 /// `Error::upstream`, which classifies as a ServerError (debits the
 /// breaker, retries/fallbacks) like any other upstream protocol failure.
-/// Otherwise the buffered bytes are parsed once.
+///
+/// Otherwise the buffered bytes are parsed once. A body that is not JSON is
+/// `Error::NormalizeResponse`: the reply is refused, so the request moves on
+/// to the next target, and the client gets a 502 when there is none.
 #[cfg(feature = "anthropic-api")]
 pub fn map_success_body(
     provider_id: &str,
-    status: u16,
     bytes: &[u8],
     hit_cap: bool,
 ) -> routectl_core::Result<Value> {
     if hit_cap {
-        return Err(Error::upstream(
+        return Err(Error::upstream_own(
             provider_id,
             502,
             crate::http_client::body_cap_exceeded_message(),
         ));
     }
-    serde_json::from_slice(bytes).map_err(|e| Error::upstream(provider_id, status, e.to_string()))
+    reply_json(provider_id, bytes)
+}
+
+/// Parse the whole body of a success reply.
+#[cfg(any(feature = "anthropic-api", feature = "openai-compat"))]
+pub fn reply_json(provider_id: &str, bytes: &[u8]) -> routectl_core::Result<Value> {
+    serde_json::from_slice(bytes).map_err(|e| {
+        Error::normalize_response(
+            provider_id,
+            routectl_core::ReplyDefect::in_json::<Value>(bytes, &e),
+        )
+    })
 }
 
 /// The error shape a credential row is recorded in: which status, which
@@ -414,13 +427,27 @@ fn any_string_leaf_names_principal(value: &Value) -> bool {
     }
 }
 
+/// The flat rejection NVIDIA NIM answers, read strictly: an unknown key or a
+/// repeated key fails the parse.
+#[cfg(feature = "openai-compat")]
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StrictFlatRejection {
+    code: u16,
+    message: String,
+    #[serde(rename = "type")]
+    _kind: String,
+}
+
 /// Which text the built error carries as its body.
 pub enum CarriedBody {
     /// The upstream body as read, with its parse.
     Original,
-    /// A lane-built replacement (a scrubbed message, the fixed cap message).
+    /// An excerpt of the upstream body the lane cut or scrubbed.
     Replacement(String),
-    /// A built body that already holds its parse.
+    /// Text routectl wrote (the fixed cap message, an access-denied summary).
+    Own(String),
+    /// A body built from text routectl wrote, with its parse.
     #[cfg(any(
         feature = "anthropic-api",
         feature = "bedrock",
@@ -439,6 +466,7 @@ pub struct UpstreamErrorRead {
     request_id: Option<String>,
     aws_backed: bool,
     credential_lane: Option<CredentialLane>,
+    caller_logs_rate_limit: bool,
     #[cfg(any(
         feature = "anthropic-api",
         feature = "bedrock",
@@ -519,6 +547,7 @@ impl UpstreamErrorRead {
             request_id: crate::upstream_request_id::parse_upstream_request_id(headers),
             aws_backed: false,
             credential_lane: None,
+            caller_logs_rate_limit: false,
             #[cfg(any(
                 feature = "anthropic-api",
                 feature = "bedrock",
@@ -582,6 +611,22 @@ impl UpstreamErrorRead {
     pub const fn credential_lane(mut self, lane: Option<CredentialLane>) -> Self {
         self.credential_lane = lane;
         self
+    }
+
+    /// Carry the failed request's
+    /// [`routectl_core::RoutectlInternal::caller_logs_rate_limit`] to the
+    /// lane's failure line.
+    // The anthropic-api lane hands the flag to its line directly.
+    #[cfg_attr(feature = "anthropic-api", allow(dead_code))]
+    #[must_use]
+    pub const fn caller_logs_rate_limit(mut self, caller_logs: bool) -> Self {
+        self.caller_logs_rate_limit = caller_logs;
+        self
+    }
+
+    #[cfg_attr(feature = "anthropic-api", allow(dead_code))]
+    pub const fn is_rate_limit_logged_by_caller(&self) -> bool {
+        self.caller_logs_rate_limit
     }
 
     pub const fn status(&self) -> u16 {
@@ -786,11 +831,35 @@ impl UpstreamErrorRead {
             CarriedBody::Built(UpstreamBody::error_envelope(
                 &self.access_denied_client_message(),
             ))
+        } else if self.hit_cap || self.needs_access_denied_scrub() {
+            CarriedBody::Own(client_message)
         } else if client_message == self.text() {
             CarriedBody::Original
         } else {
             CarriedBody::Replacement(client_message)
         }
+    }
+
+    /// The raw `message` of a body that is exactly the flat rejection
+    /// `{"code":<status>,"message":"..","type":".."}`, for
+    /// [`Error::with_client_detail`]. `None` for a 403 or an AWS-backed seat,
+    /// whose flat bodies have their own handling, and for any other shape.
+    /// The carried parse keeps the last of a repeated key, so a strict read
+    /// of the same in-cap text must agree with it.
+    #[cfg(feature = "openai-compat")]
+    pub fn flat_rejection_message(&self) -> Option<String> {
+        if self.hit_cap || self.aws_backed || self.status == 403 {
+            return None;
+        }
+        let members = self.parsed()?.value().as_object()?;
+        let code = members.get("code")?.as_u64()?;
+        let message = members.get("message")?.as_str()?;
+        members.get("type")?.as_str()?;
+        if members.len() != 3 || code != u64::from(self.status) || message.trim().is_empty() {
+            return None;
+        }
+        let strict = serde_json::from_str::<StrictFlatRejection>(self.text()).ok()?;
+        (strict.code == self.status && strict.message == message).then_some(strict.message)
     }
 
     /// Client message for a body without a native envelope, treated as a
@@ -825,19 +894,25 @@ impl UpstreamErrorRead {
     /// and marked `... [truncated]`. Never cut at a log excerpt cap, so the
     /// log scrub sees each credential whole before the field cap applies;
     /// the client message keeps its own, shorter excerpt.
+    ///
+    /// With `ROUTECTL_LOG_REDACT_PROMPTS` on, the `error` object, or the
+    /// whole body without one, as [`routectl_core::hidden_error_text`] shows
+    /// it: its type, code, field and status, and lengths.
     pub fn upstream_log_text(&self) -> String {
+        if routectl_core::redact_prompts_enabled() {
+            let envelope = self
+                .parsed()
+                .and_then(|parsed| parsed.value().get("error"))
+                .filter(|error| error.is_object())
+                .map(|error| serde_json::json!({ "error": error }).to_string());
+            let text = envelope.as_deref().unwrap_or_else(|| self.text());
+            return routectl_core::hidden_error_text(text).unwrap_or_default();
+        }
         if let Some(message) = self.parsed().and_then(ParsedErrorBody::error_message) {
             return message.to_string();
         }
         let redacted = match self.parsed().map(ParsedErrorBody::value) {
-            Some(parsed) => {
-                let redacted = routectl_core::redact_prompts_in(parsed);
-                if &redacted == parsed {
-                    std::borrow::Cow::Borrowed(self.text())
-                } else {
-                    std::borrow::Cow::Owned(redacted.to_string())
-                }
-            }
+            Some(parsed) => routectl_core::redact_parsed_error_body(self.text(), parsed),
             None => routectl_core::redact_error_body_text(self.text()),
         };
         routectl_core::sanitize_upstream_body_with_cap(
@@ -846,19 +921,30 @@ impl UpstreamErrorRead {
         )
     }
 
-    /// The upstream body for the DEBUG log: a 403 needing the access-denied
-    /// scrub ([`Self::needs_access_denied_scrub`]) collapses to the rendered
-    /// access-denied string so no ARN or account id reaches the log.
-    #[cfg(any(feature = "openai-compat", feature = "openai-responses"))]
-    pub fn debug_body(&self) -> String {
-        if self.is_native_envelope() && !self.needs_access_denied_scrub() {
-            self.text().to_string()
+    /// Log the DEBUG `upstream error body` line: the body, or with
+    /// `is_denied`, for a 403 whose body names principals, routectl's
+    /// access-denied summary so no ARN or account id reaches the log.
+    #[cfg(any(
+        feature = "anthropic-api",
+        feature = "bedrock",
+        feature = "openai-compat",
+        feature = "openai-responses"
+    ))]
+    pub fn log_debug_body(&self, provider_kind: &str, provider_id: &str, is_denied: bool) {
+        if is_denied {
+            routectl_core::debug_upstream_error_summary(
+                provider_kind,
+                provider_id,
+                self.status,
+                &self.access_denied_client_message(),
+            );
         } else {
-            crate::aws_error::sanitized_debug_body(
+            routectl_core::debug_upstream_error_body(
+                provider_kind,
+                provider_id,
                 self.status,
                 self.text(),
-                &self.access_denied_detail(),
-            )
+            );
         }
     }
 
@@ -897,9 +983,10 @@ impl UpstreamErrorRead {
         let scope_row = self.scope_row();
         #[cfg(not(feature = "anthropic-api"))]
         let scope_row = None;
+        let is_own = !matches!(carried, CarriedBody::Original | CarriedBody::Replacement(_));
         let body = match carried {
             CarriedBody::Original => self.body,
-            CarriedBody::Replacement(text) => UpstreamBody::new(text),
+            CarriedBody::Own(text) | CarriedBody::Replacement(text) => UpstreamBody::new(text),
             #[cfg(any(
                 feature = "anthropic-api",
                 feature = "bedrock",
@@ -908,6 +995,7 @@ impl UpstreamErrorRead {
             ))]
             CarriedBody::Built(body) => body,
         };
+        let own_bytes = if is_own { body.text().len() } else { 0 };
         Error::upstream_with_body(
             provider_id,
             self.status,
@@ -919,6 +1007,7 @@ impl UpstreamErrorRead {
         .with_upstream_request_id(self.request_id)
         .with_upstream_reason(reason)
         .with_scope_row(scope_row)
+        .with_own_words(own_bytes)
     }
 }
 

@@ -1244,19 +1244,21 @@ fn page_browser_models_the_models_sit_in_a_card() {
 }
 
 /// A capability row reads plain words for the capability and verdict
-/// tokens the panel sends: a verdict in the word map reads as its words
-/// (`broken` -> `refused`, `unknown` -> `not yet seen`), and any other token
-/// reads as itself with its underscores spaced: a non-string token reads as
-/// its string, and a prefixed token (a `field` path, a `beta` flag) keeps
-/// its prefix. The raw tokens stay at the head of the row's tooltip, and a
+/// tokens the panel sends, in sentence case: a verdict in the word map reads
+/// as its words (`broken` -> `Refused`, `unknown` -> `Not yet seen`), and
+/// any other verdict token reads as itself with its underscores spaced and
+/// its first letter capitalized; a capability reads as the panel's label,
+/// and a cell without one (these injected cells) reads as its key with its
+/// underscores spaced: a non-string token reads as its string, and a
+/// prefixed token (a `field` path, a `beta` flag) keeps its prefix. The raw tokens stay at the head of the row's tooltip, and a
 /// refusal keeps its own mark and, in its tooltip, the value it applies.
 /// A tooltip leaves out a routing action of `none`. No chip is drawn
 /// anywhere on the view.
 ///
 /// Mutation checks: drop the underscore replacement
 /// from modelsSpacedToken -> red (the unknown token keeps its underscores);
-/// drop `broken` from MODELS_VERDICT_WORDS -> red (`web search` reads
-/// `broken`); drop `String` from modelsSpacedToken -> red (no `7` row);
+/// drop `broken` from MODELS_VERDICT_WORDS and the evidence words -> red
+/// (`web search` reads `Broken`); drop `String` from modelsSpacedToken -> red (no `7` row);
 /// strip a leading `<word>:` in modelsSpacedToken -> red (the prefixed rows
 /// lose their prefix); pass `false` for `isUnsupported` in modelsRefusalRow
 /// -> red (the refusal is unmarked).
@@ -1296,25 +1298,25 @@ fn page_browser_models_capability_rows_read_plain_words() {
         (
             "an unknown token",
             "next gen tool",
-            "half known",
+            "Half known",
             "next_gen_tool - half_known".to_owned(),
         ),
         (
             "a non-string token",
             "7",
-            "works",
+            "Works",
             "7 - verified".to_owned(),
         ),
         (
             "a field path",
             field_name.as_str(),
-            "works",
+            "Works",
             format!("{field_token} - verified"),
         ),
         (
             "a beta flag",
             beta_key.as_str(),
-            "maybe ignored",
+            "Maybe ignored",
             format!("{beta_key} - suspect"),
         ),
     ] {
@@ -1332,15 +1334,15 @@ fn page_browser_models_capability_rows_read_plain_words() {
                 .is_some_and(|t| t.starts_with("web_search - broken"))
         })
         .unwrap_or_else(|| panic!("the web_search refusal row: {caps:#?}"));
-    assert_eq!(refusal["name"], "web search", "{refusal:#}");
-    assert_eq!(refusal["verdict"], "refused", "{refusal:#}");
+    assert_eq!(refusal["name"], "Web search", "{refusal:#}");
+    assert_eq!(refusal["verdict"], "Refused", "{refusal:#}");
     assert_eq!(refusal["unsupported"], true, "{refusal:#}");
     for c in &caps {
         for part in ["name", "verdict"] {
             let text = c[part].as_str().expect("row text");
             assert!(!text.contains('_'), "a raw token on a row: {c:#}");
-            assert_ne!(text, "unknown", "an unknown result reads raw: {c:#}");
-            assert_ne!(text, "not yet seen", "an unseen capability is a row: {c:#}");
+            assert_ne!(text, "Unknown", "an unknown result reads raw: {c:#}");
+            assert_ne!(text, "Not yet seen", "an unseen capability is a row: {c:#}");
         }
     }
     assert_eq!(result["chips"], 0, "no chip on the view: {result:#}");
@@ -1350,15 +1352,16 @@ const CAPS_EXTRA: &str = "window.routectlModels = { extraCapabilities: [\
      { capability: 'a_much_longer_capability_name', verdict: 'verified' },\
      { capability: 'x', verdict: 'broken' }] };";
 
-/// The seven capabilities each lane is sent, in the populated fixture.
+/// The seven capabilities each lane is sent, in the populated fixture, by
+/// key.
 const SEVEN_CAPABILITIES: [&str; 7] = [
-    "web search",
-    "computer use",
-    "structured output",
-    "prompt caching",
+    "web_search",
+    "computer_use",
+    "structured_output",
+    "prompt_caching",
     "thinking",
-    "reasoning replay",
-    "forced tool choice",
+    "reasoning_replay",
+    "forced_tool_choice",
 ];
 
 /// The capability keys a lane's `N not yet seen` line stands for, from its
@@ -1380,15 +1383,30 @@ fn unseen_keys(lane: &Value) -> Vec<String> {
 /// capability name is words, so it is in the UI sans; a field path is
 /// copied, so it is in monospace. No chip draws and no comma joins
 /// capabilities. Positive control: the names differ in length (the
-/// longest is three times the shortest), and a lane lists changed fields.
+/// longest is three times the shortest), a lane lists changed fields, and
+/// the comma counter counts a comma-joined value with or without a space
+/// and not a grouped figure.
 ///
 /// Mutation checks: drop the `modelsIsUnseen` skip in modelsLaneRows -> red
 /// (a capability counted twice); drop the modelsUnseenRow line and draw
-/// every cell as a row (the old form) -> red (a `not yet seen` row).
+/// every cell as a row (the old form) -> red (a `not yet seen` row); count
+/// only commas followed by a space in joiningCommas -> red (the no-space
+/// control).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_models_capabilities_are_one_aligned_row_each_per_lane() {
     let result = populated("models-caps", &[CAPS_EXTRA, MODELS_DRIVER]);
+
+    assert_eq!(
+        result["comma_controls"],
+        json!({
+            "search,thinking": 1,
+            "web search, thinking": 1,
+            "4,096 tokens": 0,
+            "1,234,567": 0,
+        }),
+        "positive control: the comma counter"
+    );
 
     let lanes = result["lanes"].as_array().expect("lane blocks");
     assert!(lanes.len() >= 3, "several lanes: {result:#}");
@@ -1411,7 +1429,7 @@ fn page_browser_models_capabilities_are_one_aligned_row_each_per_lane() {
         let unseen = unseen_keys(lane);
         saw_unseen |= !unseen.is_empty();
         assert!(
-            rows.iter().all(|r| r["value"] != "not yet seen"),
+            rows.iter().all(|r| r["value"] != "Not yet seen"),
             "an unseen capability drawn as its own row: {lane:#}"
         );
         let lines = lane["unseen"].as_array().expect("the unseen lines");
@@ -1424,8 +1442,9 @@ fn page_browser_models_capabilities_are_one_aligned_row_each_per_lane() {
             );
         }
         for cap in SEVEN_CAPABILITIES {
-            let counted = usize::from(names.contains(&cap))
-                + usize::from(unseen.contains(&cap.replace(' ', "_")));
+            let label = routectl_router::capability_label(cap);
+            let counted = usize::from(names.contains(&label.as_str()))
+                + usize::from(unseen.iter().any(|k| k == cap));
             assert_eq!(
                 counted, 1,
                 "`{cap}` once, as a row or in the line: {lane:#}"
@@ -2140,7 +2159,7 @@ fn page_browser_models_five_lanes_one_lane_and_one_broken_lane() {
         "no refuses heading in the opened panel: {refused_pt:#}"
     );
     assert!(
-        strs(&refused_pt["groups"]["Capabilities"]).contains(&"web search refused"),
+        strs(&refused_pt["groups"]["Capabilities"]).contains(&"Web search Refused"),
         "positive control: the refusal is its capability's row: {refused_pt:#}"
     );
 
@@ -2653,26 +2672,48 @@ fn page_browser_models_list_and_pane_sit_side_by_side_or_stack() {
 /// name cell and one value cell with at most one element in it. Every lane
 /// accounts for its seven capabilities, each seen one a row and the rest
 /// one counted line, and no lane draws a `Refuses` group; a refused
-/// capability is its own row, marked `refused`. Positive control: a planted
-/// lane with a comma-joined row and a row of two value elements is reported
-/// twice.
+/// capability is its own row, marked `Refused`. The dense seats carry every
+/// grade of learned evidence on well-known keys: the third seat's
+/// unconfirmed and advisory suspicions read `Suspected (1 observation)` and
+/// `Possibly ignored`, each followed by its own `Does not affect routing`
+/// note, and its probe-confirmed refusal reads `Refused`; the second
+/// seat's suspicion under the operator's override reads the override's
+/// words with no note. The three refusals a request can look up each add their
+/// own `May use fallback when requested`, and no other note is drawn. Positive
+/// control:
+/// a planted lane with a comma-joined row, one joined with no space, a row
+/// extending `Stored, not in use` into a comma list and a row of two value
+/// elements is reported four times, and its rows that are exactly `Stored,
+/// not in use` or the grouped figure `1,234,567 tokens` are not.
 ///
-/// Mutation check: draw a lane's refusals as one row of comma-joined
-/// capability names in modelsLaneRows -> red (a comma).
+/// Mutation checks: draw a lane's refusals as one row of comma-joined
+/// capability names in modelsLaneRows -> red (a comma); drop the note
+/// in modelsLaneRows -> red (no note); count only commas followed by a
+/// space in joiningCommas -> red (the no-space row goes unreported).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_models_pane_has_no_comma_list_or_chip_row() {
     let out = case_named(UiCase::Dense, "models-one-per-row", &[MODELS_DRIVER]);
 
     let control = strs(&out["control"]);
-    assert_eq!(control.len(), 2, "positive control: {out:#}");
-    assert!(control[0].starts_with("comma: "), "{out:#}");
-    assert!(control[1].starts_with("values: "), "{out:#}");
+    assert_eq!(
+        control,
+        [
+            "comma: web search, thinking",
+            "comma: search,thinking",
+            "comma: Stored, not in use, thinking",
+            "values: worksrefused",
+        ],
+        "positive control: {out:#}"
+    );
     let panes = out["panes"].as_array().expect("panes");
     assert!(panes.len() >= 10, "every dense model picked: {out:#}");
     let mut saw_refusal = false;
+    let mut notes: Vec<&str> = Vec::new();
+    let mut seat_caps = std::collections::BTreeMap::new();
     for pane in panes {
         assert_eq!(pane["faults"], json!([]), "{pane:#}");
+        notes.extend(strs(&pane["notes"]));
         assert!(pane["rows"].as_u64() >= Some(4), "{pane:#}");
         for lane in pane["lanes"].as_array().expect("lanes") {
             let caps = strs(&lane["groups"]["Capabilities"]);
@@ -2687,10 +2728,35 @@ fn page_browser_models_pane_has_no_comma_list_or_chip_row() {
                 .sum();
             assert_eq!(seen + unseen, 7, "seven capabilities: {lane:#}");
             assert!(lane["groups"]["Refuses"].is_null(), "{lane:#}");
-            saw_refusal |= caps.iter().any(|c| c.ends_with(" refused"));
+            saw_refusal |= caps.iter().any(|c| c.ends_with(" Refused"));
+            if let Some(label) = lane["label"].as_str().filter(|l| l.starts_with("seat-")) {
+                seat_caps.insert(label.to_owned(), caps.clone());
+            }
         }
     }
     assert!(saw_refusal, "positive control: a refused row: {out:#}");
+    assert_eq!(
+        notes,
+        [
+            MAY_MOVE_NOTE,
+            MAY_MOVE_NOTE,
+            ROUTING_NOTE,
+            MAY_MOVE_NOTE,
+            ROUTING_NOTE
+        ],
+        "one note under each refused or suspected row: {out:#}"
+    );
+    for (seat, row) in [
+        ("seat-3", "Web search Suspected (1 observation)"),
+        ("seat-3", "Extended thinking Possibly ignored"),
+        ("seat-3", "Structured output Refused"),
+        ("seat-2", "Computer use Unsupported by config"),
+    ] {
+        assert!(
+            seat_caps.get(seat).is_some_and(|caps| caps.contains(&row)),
+            "{seat}: `{row}`: {seat_caps:#?}"
+        );
+    }
 }
 
 /// A lane with two nicknames draws one link per row: the first row named
@@ -2801,5 +2867,2178 @@ fn page_browser_models_a_held_enter_or_space_picks_and_announces_once() {
             press["held"], held,
             "{case}: key downs, then key up: {press:#}"
         );
+    }
+}
+
+// ---- evidence words --------------------------------------------------------
+
+/// The populated fixture's compat lane and its model.
+const GLM_LANE: &str = "compat#glm-5";
+const GLM_MODEL: &str = "glm-5";
+
+/// The populated fixture's API-key sonnet lane, where the fixture config
+/// forces `structured_output` on and `computer_use` off.
+const SONNET_LANE: &str = "anthropic#claude-sonnet-4-5";
+const SONNET_MODEL: &str = "claude-sonnet-4-5";
+
+/// The populated fixture's Bedrock model, the kind the shipped beta seed
+/// applies to.
+const BED_MODEL: &str = "anthropic.claude-test-v1:0";
+
+const ROUTING_NOTE: &str = "Does not affect routing";
+
+/// The evidence words checked at these sizes.
+const EVIDENCE_SETUPS: [(&str, &str); 2] = [
+    ("720 px", "--window-size=720,987"),
+    ("1440 px", "--window-size=1440,987"),
+];
+
+fn bed_lane() -> String {
+    format!("bed#{BED_MODEL}")
+}
+
+/// The learned grades a negative can carry, by how the registry entry reads.
+#[derive(Clone, Copy)]
+enum Grade {
+    /// Seen once on an inferred signal: waiting for corroboration.
+    Pending,
+    /// A corroborated live F3 negative: shown, routes nothing.
+    Advisory,
+    /// A corroborated negative a probe confirmed.
+    ProbeConfirmed,
+    /// An explicit rejection.
+    Explicit,
+}
+
+fn learned_negative(
+    lane: &str,
+    key: &str,
+    grade: Grade,
+    now: std::time::Instant,
+) -> routectl_router::LearnedRegistryEntry {
+    use routectl_core::capability::{EvidenceSource, FailurePhase, SignalTier, Verdict};
+    let (phase, tier, observations, source) = match grade {
+        Grade::Pending => (
+            FailurePhase::F1,
+            SignalTier::Inferred,
+            1,
+            EvidenceSource::Live,
+        ),
+        Grade::Advisory => (
+            FailurePhase::F3,
+            SignalTier::Inferred,
+            2,
+            EvidenceSource::Live,
+        ),
+        Grade::ProbeConfirmed => (
+            FailurePhase::F3,
+            SignalTier::Inferred,
+            2,
+            EvidenceSource::Probe,
+        ),
+        Grade::Explicit => (
+            FailurePhase::F1,
+            SignalTier::SelfIdentifying,
+            3,
+            EvidenceSource::Live,
+        ),
+    };
+    routectl_router::LearnedRegistryEntry {
+        signal_tier: tier,
+        observations,
+        source,
+        phase,
+        ..learned_entry(lane, key.to_owned(), Verdict::LearnedBroken(phase), now)
+    }
+}
+
+fn learned_positive(
+    lane: &str,
+    key: &str,
+    now: std::time::Instant,
+) -> routectl_router::LearnedRegistryEntry {
+    learned_entry(
+        lane,
+        key.to_owned(),
+        routectl_core::capability::Verdict::VerifiedWorking,
+        now,
+    )
+}
+
+use crate::handlers::status::models::fixture::learned_entry;
+
+/// The models panel's rows over the populated fixture's config and targets
+/// (its Bedrock model given its learned lane, so it has a row), with
+/// `entries` resident and the shipped beta seed in force, built through
+/// the lane-cell resolver and the panel's own projection.
+fn built_rows(entries: &[routectl_router::LearnedRegistryEntry], now: std::time::Instant) -> Value {
+    built_rows_over(
+        crate::handlers::status::panel_fixtures::fixture_config(),
+        entries,
+        now,
+    )
+}
+
+/// [`built_rows`] over `config` in place of the fixture's own.
+fn built_rows_over(
+    config: routectl_router::Config,
+    entries: &[routectl_router::LearnedRegistryEntry],
+    now: std::time::Instant,
+) -> Value {
+    built_panel_over(config, entries, now)["rows"].clone()
+}
+
+/// The whole models panel [`built_rows_over`] takes its rows from.
+fn built_panel_over(
+    config: routectl_router::Config,
+    entries: &[routectl_router::LearnedRegistryEntry],
+    now: std::time::Instant,
+) -> Value {
+    use crate::handlers::status::models::{ModelInputs, models_panel};
+    use crate::handlers::status::panel_fixtures::fixture_targets;
+    use crate::lane_cell::{CellSources, LearnedSnapshot, lane_metas, resolve_lanes};
+    let overrides = routectl_router::OverrideRegistry::build(&config);
+    let seed = routectl_router::shipped_beta_seed_scope();
+    let refusal_answers = routectl_router::LearnedRefusalAnswers::at_start(&config, entries, now);
+    let sources = CellSources {
+        config: &config,
+        overrides: &overrides,
+        learned: LearnedSnapshot {
+            entries,
+            now: Some((now, FIXTURE_NOW_MS)),
+            refusal_answers: &refusal_answers,
+            seed_clears: &[],
+        },
+        beta_seed: seed,
+    };
+    let metas = lane_metas(&config, entries);
+    let columns = crate::commands::doctor::capability_columns(seed, &metas, entries, &overrides);
+    let targets = fixture_targets()
+        .into_iter()
+        .map(|target| {
+            if target.upstream == BED_MODEL {
+                routectl_router::router::RouteTargetStatus {
+                    learned_lane: routectl_router::StateKey::parse(&bed_lane()),
+                    ..target
+                }
+            } else {
+                target
+            }
+        })
+        .collect();
+    let panel = models_panel(ModelInputs {
+        now_ms: FIXTURE_NOW_MS,
+        targets,
+        credentials: std::collections::BTreeMap::new(),
+        lanes: resolve_lanes(&metas, &columns, &sources),
+        transit: routectl_router::wire_check_state::WireCheckState::default().transit_snapshot(),
+        learning_enabled: config.capability.enabled,
+    });
+    serde_json::to_value(panel).expect("the models panel serializes")
+}
+
+/// The driver input serving `rounds` of built rows, the swap scenarios
+/// picking `model`.
+fn built_input(rounds: &[Value], model: &str) -> &'static str {
+    Box::leak(
+        format!(
+            "window.routectlModels = {{ builtRounds: {}, evidenceModel: {} }};",
+            Value::from(rounds.to_vec()),
+            Value::from(model)
+        )
+        .into_boxed_str(),
+    )
+}
+
+fn evidence_run(name: &'static str, input: &'static str, window: &str) -> Value {
+    populated_with(
+        name,
+        Box::leak(vec![input, MODELS_DRIVER].into_boxed_slice()),
+        &[window],
+    )
+}
+
+/// The rows of the lane labelled `label` in a view the evidence scenarios
+/// read.
+fn lane_rows<'a>(view: &'a Value, label: &str) -> &'a Vec<Value> {
+    view["lanes"]
+        .as_array()
+        .expect("lanes")
+        .iter()
+        .find(|l| l["label"] == label)
+        .unwrap_or_else(|| panic!("no `{label}` lane: {view:#}"))["rows"]
+        .as_array()
+        .expect("rows")
+}
+
+/// The capability row named `name` among `rows`, and the row after it.
+fn cap_and_next<'a>(rows: &'a [Value], name: &str) -> (&'a Value, Option<&'a Value>) {
+    let at = rows
+        .iter()
+        .position(|r| r["kind"] == "cap" && r["name"] == name)
+        .unwrap_or_else(|| panic!("no `{name}` row: {rows:#?}"));
+    (&rows[at], rows.get(at + 1))
+}
+
+fn is_note(row: Option<&Value>) -> bool {
+    row.is_some_and(|r| r["kind"] == "note")
+}
+
+/// What a capability row should show: its words, whether it is marked
+/// unsupported, its tooltip's head, a part its tooltip carries, and whether
+/// a routing note follows it.
+struct Shown<'a> {
+    words: &'a str,
+    unsupported: bool,
+    title_head: String,
+    title_part: &'a str,
+    noted: bool,
+}
+
+fn assert_cap(rows: &[Value], name: &str, want: &Shown, at: &str) {
+    let (cap, next) = cap_and_next(rows, name);
+    assert_eq!(cap["value"], want.words, "{at}: `{name}`: {cap:#}");
+    assert_eq!(
+        cap["unsupported"], want.unsupported,
+        "{at}: `{name}` mark: {cap:#}"
+    );
+    let title = cap["title"].as_str().expect("a tooltip");
+    assert!(
+        title.starts_with(&want.title_head) && title.contains(want.title_part),
+        "{at}: `{name}` tooltip `{title}`"
+    );
+    assert_eq!(is_note(next), want.noted, "{at}: `{name}` note: {rows:#?}");
+    if let Some(note) = next.filter(|_| want.noted) {
+        assert_eq!(note["value"], ROUTING_NOTE, "{at}: {note:#}");
+        assert_note_under(cap, note, at);
+    }
+}
+
+/// `note` is drawn as a note of `cap`: read right after its value, starting at
+/// the value's edge, under it and inside the same row.
+fn assert_note_under(cap: &Value, note: &Value, at: &str) {
+    assert_eq!(
+        note["follows_value"], true,
+        "{at}: name, value, then note: {note:#}"
+    );
+    assert!(
+        (px(note, "value_box", "left") - px(cap, "value_box", "left")).abs() < 0.5,
+        "{at}: the note starts at its row's value edge: {cap:#} {note:#}"
+    );
+    assert!(
+        px(note, "value_box", "top") >= px(cap, "value_box", "bottom") - 0.5,
+        "{at}: the note sits under its value: {cap:#} {note:#}"
+    );
+}
+
+/// Every row of `view` keeps its value inside its own row, past its name,
+/// and inside the window; nothing scrolls sideways.
+fn assert_rows_fit(view: &Value, at: &str) {
+    assert_eq!(view["page_scrolls_sideways"], false, "{at}: {view:#}");
+    assert_eq!(view["pane_scrolls_sideways"], false, "{at}: {view:#}");
+    let width = view["inner_width"].as_f64().expect("the window width");
+    for lane in view["lanes"].as_array().expect("lanes") {
+        for row in lane["rows"].as_array().expect("rows") {
+            if row["kind"] == "other" {
+                continue;
+            }
+            assert!(
+                px(row, "value_box", "top") >= px(row, "row_box", "top") - 0.5
+                    && px(row, "value_box", "bottom") <= px(row, "row_box", "bottom") + 0.5,
+                "{at}: a value outside its row: {row:#}"
+            );
+            assert!(
+                px(row, "value_box", "left") >= px(row, "name_box", "right"),
+                "{at}: a value inside its name: {row:#}"
+            );
+            assert!(
+                px(row, "value_box", "right") <= width + 0.5,
+                "{at}: a value past the window: {row:#}"
+            );
+        }
+    }
+}
+
+fn pane_view<'a>(out: &'a Value, upstream: &str) -> &'a Value {
+    out["panes"]
+        .as_array()
+        .expect("panes")
+        .iter()
+        .find(|p| p["pane_upstream"] == upstream)
+        .unwrap_or_else(|| panic!("no `{upstream}` pane: {out:#}"))
+}
+
+/// A learned capability row reads how strong its evidence is, at 720 and
+/// 1440 px, on rows the real builders made: an unconfirmed suspicion reads
+/// `Suspected (1 observation)` and a corroborated advisory one `Possibly
+/// ignored`, each with the note `Does not affect routing` under its value,
+/// neither marked unsupported; a probe-confirmed and an explicit refusal read `Refused`,
+/// marked, with no note; a confirmed positive reads `Verified`. Each
+/// tooltip still starts with the raw key and verdict token and carries the
+/// evidence token. An override over a learned negative reads the
+/// override's words with no note, and the shipped seed's withhold reads
+/// `Withheld by default`, never `Refused`. Every value sits inside its own
+/// row and nothing scrolls sideways. Positive control: two notes are drawn.
+///
+/// Mutation checks: map `advisory` to `Refused` in MODELS_EVIDENCE_WORDS ->
+/// red (the advisory row); drop the note in modelsLaneRows -> red
+/// (no note); drop `&& !modelsIsSuspicion(cell)` in modelsCapabilityRow ->
+/// red (a suspicion is marked); drop the seed arm of modelsCellWords -> red
+/// (the seed row reads `Refused`).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_models_capability_rows_read_their_evidence_words() {
+    let now = std::time::Instant::now();
+    let entries = [
+        learned_negative(GLM_LANE, "web_search", Grade::Pending, now),
+        learned_negative(GLM_LANE, "computer_use", Grade::Advisory, now),
+        learned_negative(GLM_LANE, "prompt_caching", Grade::ProbeConfirmed, now),
+        learned_negative(GLM_LANE, "thinking", Grade::Explicit, now),
+        learned_positive(GLM_LANE, "forced_tool_choice", now),
+        learned_negative(SONNET_LANE, "structured_output", Grade::Explicit, now),
+        learned_negative(SONNET_LANE, "computer_use", Grade::Pending, now),
+    ];
+    let input = built_input(&[built_rows(&entries, now)], GLM_MODEL);
+    let seeded = routectl_router::shipped_beta_seed_scope().seeded_keys();
+    assert!(!seeded.is_empty(), "premise: the shipped seed names a flag");
+
+    for (at, window) in EVIDENCE_SETUPS {
+        let out = evidence_run("models-evidence", input, window);
+
+        let glm = pane_view(&out, GLM_MODEL);
+        assert_rows_fit(glm, at);
+        let rows = lane_rows(glm, "compat");
+        let head = |key: &str, token: &str| format!("{key} - {token}");
+        for (name, want) in [
+            (
+                "Web search",
+                Shown {
+                    words: "Suspected (1 observation)",
+                    unsupported: false,
+                    title_head: head("web_search", "broken"),
+                    title_part: ", evidence pending",
+                    noted: true,
+                },
+            ),
+            (
+                "Computer use",
+                Shown {
+                    words: "Possibly ignored",
+                    unsupported: false,
+                    title_head: head("computer_use", "broken"),
+                    title_part: ", evidence advisory",
+                    noted: true,
+                },
+            ),
+            (
+                "Prompt caching",
+                Shown {
+                    words: "Refused",
+                    unsupported: true,
+                    title_head: head("prompt_caching", "broken"),
+                    title_part: ", evidence authoritative",
+                    noted: false,
+                },
+            ),
+            (
+                "Extended thinking",
+                Shown {
+                    words: "Refused",
+                    unsupported: true,
+                    title_head: head("thinking", "broken"),
+                    title_part: ", evidence authoritative",
+                    noted: false,
+                },
+            ),
+            (
+                "Forced tool choice",
+                Shown {
+                    words: "Verified",
+                    unsupported: false,
+                    title_head: head("forced_tool_choice", "verified"),
+                    title_part: ", evidence verified",
+                    noted: false,
+                },
+            ),
+        ] {
+            assert_cap(rows, name, &want, at);
+        }
+        let notes = rows.iter().filter(|r| r["kind"] == "note").count();
+        assert_eq!(notes, 2, "{at}: positive control: {rows:#?}");
+
+        let sonnet = pane_view(&out, SONNET_MODEL);
+        assert_rows_fit(sonnet, at);
+        let rows = lane_rows(sonnet, "anthropic");
+        for (name, want) in [
+            (
+                "Structured output",
+                Shown {
+                    words: "Supported by config",
+                    unsupported: false,
+                    title_head: head("structured_output", "forced_supported"),
+                    title_part: ", decided by override",
+                    noted: false,
+                },
+            ),
+            (
+                "Computer use",
+                Shown {
+                    words: "Unsupported by config",
+                    unsupported: true,
+                    title_head: head("computer_use", "forced_unsupported"),
+                    title_part: ", decided by override",
+                    noted: false,
+                },
+            ),
+        ] {
+            assert_cap(rows, name, &want, at);
+        }
+
+        let bed = pane_view(&out, BED_MODEL);
+        assert_rows_fit(bed, at);
+        let rows = lane_rows(bed, "bed");
+        for key in &seeded {
+            let want = Shown {
+                words: "Withheld by default",
+                unsupported: true,
+                title_head: head(key, "broken"),
+                title_part: ", decided by seed",
+                noted: false,
+            };
+            assert_cap(rows, &routectl_router::capability_label(key), &want, at);
+        }
+    }
+}
+
+/// The shipped seed's withhold and an actual learned refusal of the same
+/// flag on the same lane, served one after the other: the seed reads
+/// `Withheld by default` (its token still `broken`, decided by seed, no
+/// evidence) with no note, the learned refusal `Refused` with its evidence and
+/// `Normally removed before sending`, both marked, and focus stays on the
+/// picked item.
+///
+/// Mutation check: drop the seed arm of modelsCellWords -> red (the seed
+/// round reads `Refused`).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_models_a_seed_withhold_reads_withheld_and_a_learned_refusal_reads_refused() {
+    let now = std::time::Instant::now();
+    let key = routectl_router::shipped_beta_seed_scope()
+        .seeded_keys()
+        .into_iter()
+        .next()
+        .expect("premise: the shipped seed names a flag");
+    let refusal = learned_negative(&bed_lane(), &key, Grade::Explicit, now);
+    let input = built_input(
+        &[built_rows(&[], now), built_rows(&[refusal], now)],
+        BED_MODEL,
+    );
+
+    let out = evidence_run("models-evidence-swap", input, WIDE);
+
+    let views = out["views"].as_array().expect("views");
+    assert_eq!(views.len(), 2, "{out:#}");
+    let name = routectl_router::capability_label(&key);
+    let seed = cap_and_next(lane_rows(&views[0], "bed"), &name).0;
+    let learned = cap_and_next(lane_rows(&views[1], "bed"), &name).0;
+    assert_eq!(
+        [&seed["value"], &learned["value"]],
+        ["Withheld by default", "Refused"],
+        "{out:#}"
+    );
+    let seed_title = seed["title"].as_str().expect("a tooltip");
+    assert!(
+        seed_title.starts_with(&format!("{key} - broken")),
+        "{seed_title}"
+    );
+    assert!(seed_title.contains(", decided by seed"), "{seed_title}");
+    assert!(!seed_title.contains(", evidence "), "{seed_title}");
+    let learned_title = learned["title"].as_str().expect("a tooltip");
+    assert!(
+        learned_title.starts_with(&format!("{key} - broken")),
+        "{learned_title}"
+    );
+    assert!(
+        learned_title.contains(", decided by learned"),
+        "{learned_title}"
+    );
+    assert!(
+        learned_title.contains(", evidence authoritative"),
+        "{learned_title}"
+    );
+    for view in views {
+        assert_eq!(view["focused"], format!("item {BED_MODEL}"), "{view:#}");
+        assert_eq!(view["pane_upstream"], BED_MODEL, "{view:#}");
+    }
+    let none: &[&str] = &[];
+    assert_eq!(notes_under(lane_rows(&views[0], "bed"), &name), none);
+    assert_eq!(
+        notes_under(lane_rows(&views[1], "bed"), &name),
+        [REMOVED_NOTE]
+    );
+}
+
+/// A poll that moves a picked model's learned cell from advisory to
+/// verified, back to advisory, then to authoritative, all built by the real
+/// builders: the words, the note (a suspicion's, then the refusal's own)
+/// and the mark follow each round, and focus stays on the picked item
+/// throughout.
+///
+/// Mutation check: map `advisory` to `Refused` in MODELS_EVIDENCE_WORDS ->
+/// red (the advisory rounds).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_models_a_poll_swaps_evidence_words_and_keeps_focus() {
+    let now = std::time::Instant::now();
+    let advisory = built_rows(
+        &[learned_negative(
+            SONNET_LANE,
+            "web_search",
+            Grade::Advisory,
+            now,
+        )],
+        now,
+    );
+    let verified = built_rows(&[learned_positive(SONNET_LANE, "web_search", now)], now);
+    let refused = built_rows(
+        &[learned_negative(
+            SONNET_LANE,
+            "web_search",
+            Grade::Explicit,
+            now,
+        )],
+        now,
+    );
+    let input = built_input(
+        &[advisory.clone(), verified, advisory, refused],
+        SONNET_MODEL,
+    );
+
+    let out = evidence_run("models-evidence-swap", input, WIDE);
+
+    let views = out["views"].as_array().expect("views");
+    assert_eq!(views.len(), 4, "{out:#}");
+    let want = [
+        ("Possibly ignored", false, Some(ROUTING_NOTE)),
+        ("Verified", false, None),
+        ("Possibly ignored", false, Some(ROUTING_NOTE)),
+        ("Refused", true, Some(MAY_MOVE_NOTE)),
+    ];
+    for (i, (view, (words, unsupported, note))) in views.iter().zip(want).enumerate() {
+        let at = format!("round {i}");
+        assert_eq!(
+            view["focused"],
+            format!("item {SONNET_MODEL}"),
+            "{at}: {view:#}"
+        );
+        assert_eq!(view["pane_upstream"], SONNET_MODEL, "{at}: {view:#}");
+        let rows = lane_rows(view, "anthropic");
+        let (cap, _) = cap_and_next(rows, "Web search");
+        assert_eq!(cap["value"], words, "{at}: {cap:#}");
+        assert_eq!(cap["unsupported"], unsupported, "{at}: {cap:#}");
+        let want: Vec<&str> = note.into_iter().collect();
+        assert_eq!(notes_under(rows, "Web search"), want, "{at}: {rows:#?}");
+        let notes = rows.iter().filter(|r| r["kind"] == "note").count();
+        assert_eq!(notes, want.len(), "{at}: one note at most: {rows:#?}");
+    }
+}
+
+/// A learned cell whose evidence token this page has no words for, or
+/// which carries none, reads its verdict words, marked when unsupported,
+/// with no routing note; a suspicion's grade on a cell another tier decides
+/// draws no note either.
+///
+/// Mutation check: read `MODELS_EVIDENCE_WORDS[cell.evidence]` without the
+/// known-token test in modelsEvidence -> red (the unknown grade reads
+/// `undefined`).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_models_an_unknown_or_absent_evidence_reads_the_verdict_words() {
+    let out = evidence_run(
+        "models-evidence",
+        "window.routectlModels = { extraCapabilities: [\
+         { capability: 'graded_oddly', verdict: 'broken', supported: false, layer: 'learned', \
+           evidence: 'tentative', action: 'strip' },\
+         { capability: 'graded_null', verdict: 'broken', supported: false, layer: 'learned', \
+           evidence: null, action: 'strip' },\
+         { capability: 'ungraded', verdict: 'verified', supported: true, layer: 'learned', \
+           action: 'allow' },\
+         { capability: 'overridden', verdict: 'forced_supported', supported: true, \
+           layer: 'override', evidence: 'pending', action: 'allow' }] };",
+        WIDE,
+    );
+
+    let glm = pane_view(&out, GLM_MODEL);
+    let rows = lane_rows(glm, "compat");
+    for (name, words, unsupported) in [
+        ("graded oddly", "Refused", true),
+        ("graded null", "Refused", true),
+        ("ungraded", "Works", false),
+        ("overridden", "Supported by config", false),
+    ] {
+        let (cap, next) = cap_and_next(rows, name);
+        assert_eq!(cap["value"], words, "`{name}`: {cap:#}");
+        assert_eq!(cap["unsupported"], unsupported, "`{name}`: {cap:#}");
+        assert!(!is_note(next), "`{name}`: no note: {rows:#?}");
+    }
+    let (oddly, _) = cap_and_next(rows, "graded oddly");
+    assert!(
+        oddly["title"].as_str().is_some_and(
+            |t| t.starts_with("graded_oddly - broken") && t.contains(", evidence tentative")
+        ),
+        "{oddly:#}"
+    );
+}
+
+// ---- what a refusal does ---------------------------------------------------
+
+const REMOVED_NOTE: &str = "Normally removed before sending";
+const CHANGED_NOTE: &str = "Normally changed before sending";
+const MAY_MOVE_NOTE: &str = "May use fallback when requested";
+const DUE_NOTE: &str = "Due for a re-test";
+
+/// The learned refusals of every effect: on the glm chat lane a dropped
+/// temperature and a replayed artifact; on the sonnet API-key lane a refused web
+/// search, a stripped tool type, an effort level written as another and a
+/// withheld beta flag; and a dropped field due for a re-test. The chat lane also
+/// holds the web search and the tool type, neither of which it is ever sent.
+fn refusals_of_every_effect(now: std::time::Instant) -> Vec<routectl_router::LearnedRegistryEntry> {
+    let field = crate::handlers::status::health::fixture::field_key;
+    let refusal = |lane, key: String, value| learned_value(lane, key, value, Grade::Explicit, now);
+    vec![
+        refusal(GLM_LANE, field("temperature"), None),
+        refusal(GLM_LANE, "web_search".into(), None),
+        refusal(GLM_LANE, "advisor".into(), None),
+        refusal(GLM_LANE, "reasoning_replay:codex".into(), None),
+        refusal(SONNET_LANE, "web_search".into(), None),
+        refusal(SONNET_LANE, "advisor".into(), None),
+        refusal(
+            SONNET_LANE,
+            field("output_config.effort.xhigh"),
+            Some(routectl_router::VerdictValue::Shape("high")),
+        ),
+        refusal(SONNET_LANE, unseeded_flag_key(), None),
+        routectl_router::LearnedRegistryEntry {
+            expires_at: now
+                .checked_sub(std::time::Duration::from_secs(1))
+                .expect("a lapsed expiry"),
+            ..refusal(SONNET_LANE, field("temperature"), None)
+        },
+    ]
+}
+
+/// The key of a beta flag no shipped seed names.
+fn unseeded_flag_key() -> String {
+    routectl_router::beta_capability_key("some-flag-2026-01-01").expect("a well-formed flag")
+}
+
+/// Each learned `Refused` row says what happens to a request in one note
+/// of ordinary text under it, on rows the real builders made, at 720 and
+/// 1440 px: a dropped setting, a stripped tool and a withheld flag `Normally
+/// removed before sending`, a value written as another `Normally changed
+/// before sending`, and a refused web search `May use fallback when
+/// requested`. A refusal whose window has ended reads `Due for a re-test`
+/// instead. The rows with nothing certain to say read `Refused` with no
+/// note: a tool the lane is never sent, a replayed artifact, and cells whose
+/// effect is absent, null or a value this page does not know, or whose action
+/// is `none` or `mixed`; a known effect on a row that is no confirmed refusal
+/// draws none either. No row or note is a tab stop, and each tooltip keeps its
+/// raw tokens.
+///
+/// Mutation checks: swap two texts in MODELS_REFUSAL_NOTES -> red; draw a note
+/// by `cell.action` in modelsRefusalNote -> red (the replay row and the cells
+/// with no known effect); drop its own-property test -> red (the `toString`
+/// cell); drop its authoritative test -> red (the graded-oddly cell).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_models_a_refused_row_says_what_happens_to_a_request() {
+    let now = std::time::Instant::now();
+    let rows = built_rows(&refusals_of_every_effect(now), now);
+    let cell = |name: &str, action: &str, evidence: &str, effect: Option<Value>| {
+        let mut cell = json!({
+            "capability": name, "verdict": "broken", "supported": false,
+            "layer": "learned", "evidence": evidence, "action": action
+        });
+        if let Some(effect) = effect {
+            cell["refusal_effect"] = effect;
+        }
+        cell
+    };
+    let sure = "authoritative";
+    let extra = json!([
+        cell("effect_absent", "adjust", sure, None),
+        cell("effect_null", "adjust", sure, Some(Value::Null)),
+        cell("effect_unknown", "adjust", sure, Some(json!("reworded"))),
+        cell("effect_builtin", "adjust", sure, Some(json!("toString"))),
+        cell("effect_moved_absent", "route_away", sure, None),
+        cell("action_none", "none", sure, Some(Value::Null)),
+        cell("action_mixed", "mixed", sure, Some(Value::Null)),
+        cell(
+            "graded_oddly",
+            "adjust",
+            "tentative",
+            Some(json!("removed"))
+        ),
+    ]);
+    let input = learning_input(
+        &[json!({ "rows": rows, "learning_enabled": true })],
+        GLM_MODEL,
+        Some(&extra),
+    );
+    let field = crate::handlers::status::health::fixture::field_key;
+    let label = routectl_router::capability_label;
+
+    for (at, window) in EVIDENCE_SETUPS {
+        let out = evidence_run("models-evidence", input, window);
+
+        let glm = pane_view(&out, GLM_MODEL);
+        let sonnet = pane_view(&out, SONNET_MODEL);
+        let (chat, api) = (lane_rows(glm, "compat"), lane_rows(sonnet, "anthropic"));
+        for (rows, key, action, note) in [
+            (chat, field("temperature"), "adjust", Some(REMOVED_NOTE)),
+            (chat, "web_search".into(), "route_away", None),
+            (chat, "advisor".into(), "strip", None),
+            (chat, "reasoning_replay:codex".into(), "route_away", None),
+            (api, "web_search".into(), "route_away", Some(MAY_MOVE_NOTE)),
+            (api, "advisor".into(), "strip", Some(REMOVED_NOTE)),
+            (
+                api,
+                field("output_config.effort.xhigh"),
+                "adjust",
+                Some(CHANGED_NOTE),
+            ),
+            (api, unseeded_flag_key(), "withhold", Some(REMOVED_NOTE)),
+            (api, field("temperature"), "reprobe", Some(DUE_NOTE)),
+        ] {
+            let name = label(&key);
+            let (cap, next) = cap_and_next(rows, &name);
+            let want: Vec<&str> = note.into_iter().collect();
+            assert_eq!(cap["value"], "Refused", "{at} `{key}`: {cap:#}");
+            assert_eq!(notes_under(rows, &name), want, "{at} `{key}`: {rows:#?}");
+            let title = cap["title"].as_str().expect("a tooltip");
+            assert!(
+                title.starts_with(&format!("{key} - broken, {action}")),
+                "{at} `{key}`: {title}"
+            );
+            assert_eq!(cap["tab_index"], -1, "{at} `{key}`: no tab stop");
+            if let Some(note_row) = next.filter(|_| note.is_some()) {
+                assert_note_under(cap, note_row, at);
+                assert_eq!(note_row["tab_index"], -1, "{at} `{key}`: no tab stop");
+                assert_eq!(note_row["title"], "", "{at} `{key}`: visible text only");
+            }
+        }
+        for name in [
+            "effect absent",
+            "effect null",
+            "effect unknown",
+            "effect builtin",
+            "effect moved absent",
+            "action none",
+            "action mixed",
+            "graded oddly",
+        ] {
+            assert_eq!(
+                cap_and_next(chat, name).0["value"],
+                "Refused",
+                "{at} {name}"
+            );
+            assert_eq!(
+                notes_under(chat, name),
+                Vec::<&str>::new(),
+                "{at} `{name}`: {chat:#?}"
+            );
+        }
+        for view in [glm, sonnet] {
+            assert_rows_fit(view, at);
+            assert_eq!(view["faults"], json!([]), "{at}: {view:#}");
+        }
+    }
+}
+
+/// Polls that change what a refusal does while the pane stays open, on rows
+/// the real builders made: the temperature row says it is removed, then that
+/// fallback may serve (the entry now points at this machine, where nothing is
+/// repaired before sending), then only `Stored, not in use` with learning off,
+/// then removed again. The web search beside it, which this chat lane is never
+/// sent, has a note only in the round with learning off. The value stays
+/// `Refused` and focus stays on the picked item.
+///
+/// Mutation check: read modelsRefusalNote ahead of the learning-off test in
+/// modelsCapNote, with the effect served -> red (the learning-off round).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_models_a_refusals_note_follows_each_poll() {
+    let now = std::time::Instant::now();
+    let entries = refusals_of_every_effect(now);
+    let on = built_panel_over(config_learning(true), &entries, now);
+    let mut local = config_learning(true);
+    local
+        .providers
+        .get_mut("compat")
+        .expect("the fixture's chat entry")
+        .base_url = Some("http://127.0.0.1:9/v1".to_string());
+    let moved = built_panel_over(local, &entries, now);
+    // The effect a just-read panel held, served beside the switch turned off:
+    // the page must not repeat it.
+    let mut off = on.clone();
+    off["learning_enabled"] = json!(false);
+    let input = learning_input(&[on.clone(), moved, off, on], GLM_MODEL, None);
+
+    let out = evidence_run("models-evidence-swap", input, WIDE);
+
+    let views = out["views"].as_array().expect("views");
+    let rounds: [(&[&str], &[&str]); 4] = [
+        (&[REMOVED_NOTE], &[]),
+        (&[MAY_MOVE_NOTE], &[]),
+        (&[STORED_NOTE], &[STORED_NOTE]),
+        (&[REMOVED_NOTE], &[]),
+    ];
+    assert_eq!(views.len(), rounds.len(), "{out:#}");
+    for (i, (view, (temperature, search))) in views.iter().zip(rounds).enumerate() {
+        let at = format!("round {i}");
+        let rows = lane_rows(view, "compat");
+        for (name, want) in [("Temperature", temperature), ("Web search", search)] {
+            assert_eq!(
+                cap_and_next(rows, name).0["value"],
+                "Refused",
+                "{at} {name}"
+            );
+            assert_eq!(notes_under(rows, name), want, "{at} {name}: {rows:#?}");
+        }
+        assert_eq!(view["focused"], format!("item {GLM_MODEL}"), "{at}");
+        assert_eq!(view["faults"], json!([]), "{at}: {view:#}");
+    }
+}
+
+/// A refused capability whose name wraps at every size checked, longer than a
+/// beta flag's may be.
+fn cell_with_a_wrapping_name() -> Value {
+    let name = ["a-refused-setting-with-a-long-name"; 5].join("_");
+    json!([{
+        "capability": name,
+        "verdict": "broken", "supported": false, "layer": "learned",
+        "evidence": "authoritative", "action": "withhold", "refusal_effect": "removed"
+    }])
+}
+
+/// The sizes the page fully supports, with the default text size of each.
+const NOTE_SETUPS: [(&str, &str, u32); 4] = [
+    ("720 px", "--window-size=720,987", 16),
+    ("1024 px", "--window-size=1024,987", 16),
+    ("1440 px", "--window-size=1440,987", 16),
+    ("1440 px, 200% text", "--window-size=1440,987", 32),
+];
+
+/// Every note sits directly under its own value and well clear of the row after
+/// it, however many lines the name takes, at each supported size: a limit's, a
+/// suspicion's, a default withhold's and a refusal's, then with learning off the
+/// stored ones. The space above a note is that of a one-line name, and at most a
+/// third of the space below. A note is read, and copied, after the name and the
+/// value, a space between each two.
+///
+/// Mutation checks: drop `grid-template-rows` from `.models-row--noted` -> red
+/// (the wrapped name); drop its `padding-bottom` -> red (the space below); append
+/// the note without its space in modelsAddNote -> red (the row's text).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_models_every_note_is_nearest_its_own_value() {
+    let now = std::time::Instant::now();
+    let lane = bed_lane();
+    let seeded = routectl_router::shipped_beta_seed_scope().seeded_keys();
+    let entries = [
+        learned_negative(&lane, &unseeded_flag_key(), Grade::Explicit, now),
+        learned_negative(&lane, &seeded[0], Grade::Pending, now),
+        learned_negative(&lane, "web_search", Grade::Explicit, now),
+        learned_negative(&lane, "computer_use", Grade::Pending, now),
+        learned_ceiling(&lane, 8_192, Grade::Explicit, now),
+    ];
+    let on = built_panel_over(config_learning(true), &entries, now);
+    let off = built_panel_over(config_learning(false), &entries, now);
+    let wrapping = cell_with_a_wrapping_name();
+    let input = learning_input(&[on, off], BED_MODEL, Some(&wrapping));
+    let rounds: [&[&str]; 2] = [
+        &[
+            REMOVED_NOTE,
+            DEFAULT_SUSPICION_NOTE,
+            MAY_MOVE_NOTE,
+            ROUTING_NOTE,
+            "Higher limits are normally lowered to 8,192",
+        ],
+        &[STORED_NOTE, "Learned suspicion not in use"],
+    ];
+
+    for (at, window, font_px) in NOTE_SETUPS {
+        let preferences = json!({ "webkit": { "webprefs": { "default_font_size": font_px } } });
+        let out = browser::run_scenario_in_profile(
+            &browser::Scenario {
+                name: "models-evidence-swap",
+                hash: "models",
+                snippets: Box::leak(vec![input, MODELS_DRIVER].into_boxed_slice()),
+                budget_ms: MODELS_BUDGET_MS,
+            },
+            &[window],
+            &preferences,
+        )
+        .result;
+
+        let views = out["views"].as_array().expect("views");
+        assert_eq!(views.len(), rounds.len(), "{at}: {out:#}");
+        for (view, want) in views.iter().zip(rounds) {
+            assert_rows_fit(view, at);
+            assert_eq!(view["faults"], json!([]), "{at}: {view:#}");
+            let rows = lane_rows(view, "bed");
+            for text in want {
+                assert!(
+                    rows.iter()
+                        .any(|r| r["kind"] == "note" && r["value"] == *text),
+                    "{at}: positive control: `{text}`: {rows:#?}"
+                );
+            }
+            assert_notes_nearest_their_value(rows, at);
+            let copied = view["lanes"]
+                .as_array()
+                .expect("lanes")
+                .iter()
+                .find(|l| l["label"] == "bed")
+                .expect("the lane")["copied"]
+                .as_str()
+                .expect("the copied text")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            for pair in rows.windows(2).filter(|p| p[1]["kind"] == "note") {
+                let said = ["name", "value"].map(|k| pair[0][k].as_str().expect("a cell"));
+                let line = format!(
+                    "{} {}",
+                    said.join(" "),
+                    pair[1]["value"].as_str().expect("a note")
+                );
+                assert_eq!(pair[1]["row_text"], line, "{at}");
+                assert!(copied.contains(&line), "{at}: `{line}` in `{copied}`");
+            }
+        }
+    }
+}
+
+/// The space over every note is the same and at most a third of the space under
+/// it; at least one of the names beside them wraps and at least one does not.
+fn assert_notes_nearest_their_value(rows: &[Value], at: &str) {
+    let mut above = Vec::new();
+    let mut lines = Vec::new();
+    for (i, note) in rows.iter().enumerate().filter(|(_, r)| r["kind"] == "note") {
+        let cap = &rows[i - 1];
+        let next = &rows[i + 1];
+        let next_top = ["name_text", "value_text"]
+            .iter()
+            .filter(|cell| !next[**cell].is_null())
+            .map(|cell| px(next, cell, "top"))
+            .fold(f64::MAX, f64::min);
+        let over = px(note, "value_text", "top") - px(cap, "value_text", "bottom");
+        let under = next_top - px(note, "value_text", "bottom");
+        assert!(
+            under >= 3.0 * over.max(1.0),
+            "{at}: {over} px over the note, {under} px under it: {cap:#} {note:#}"
+        );
+        above.push(over);
+        lines.push(
+            (px(cap, "name_text", "bottom") - px(cap, "name_text", "top"))
+                / px(cap, "name_text", "line"),
+        );
+    }
+    assert!(
+        lines.iter().any(|n| *n > 1.5) && lines.iter().any(|n| *n < 1.5),
+        "{at}: positive control: a wrapped name and one on one line: {lines:?}"
+    );
+    assert!(spread(&above) < 1.0, "{at}: the space over each: {above:?}");
+}
+
+// ---- output limits and capability labels ----------------------------------
+
+/// The learned output limit's capability key.
+fn max_tokens_key() -> String {
+    crate::handlers::status::health::fixture::field_key("max_tokens")
+}
+
+/// A learned refusal on `lane`'s `key` applying `value`.
+fn learned_value(
+    lane: &str,
+    key: String,
+    value: Option<routectl_router::VerdictValue>,
+    grade: Grade,
+    now: std::time::Instant,
+) -> routectl_router::LearnedRegistryEntry {
+    routectl_router::LearnedRegistryEntry {
+        value,
+        ..learned_negative(lane, &key, grade, now)
+    }
+}
+
+fn learned_ceiling(
+    lane: &str,
+    tokens: u32,
+    grade: Grade,
+    now: std::time::Instant,
+) -> routectl_router::LearnedRegistryEntry {
+    learned_value(
+        lane,
+        max_tokens_key(),
+        Some(routectl_router::VerdictValue::Ceiling(tokens)),
+        grade,
+        now,
+    )
+}
+
+const SEAT_LANE: &str = "claude-seat#claude-sonnet-4-5";
+
+/// How the note of a limit that is applied before sending starts.
+const LOWERED: &str = "Higher limits";
+
+/// The `(ceiling, ceiling_usable, action)` the built rows serve for `lane`'s
+/// output limit cell.
+fn served_limit(rows: &Value, lane: &str) -> Value {
+    let key = max_tokens_key();
+    let cell = rows
+        .as_array()
+        .expect("rows")
+        .iter()
+        .find(|r| r["lane"] == lane)
+        .unwrap_or_else(|| panic!("no {lane} row"))["capabilities"]
+        .as_array()
+        .expect("capabilities")
+        .iter()
+        .find(|c| c["capability"] == key.as_str())
+        .unwrap_or_else(|| panic!("no {lane} limit cell"))
+        .clone();
+    json!([cell["ceiling"], cell["ceiling_usable"], cell["action"]])
+}
+
+/// The `Output limit` row of `rows`, and the notes under its value.
+fn limit_and_notes<'a>(rows: &'a [Value], at: &str) -> (&'a Value, Vec<&'a Value>) {
+    let found: Vec<usize> = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r["kind"] == "cap" && r["name"] == "Output limit")
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(found.len(), 1, "{at}: one limit row: {rows:#?}");
+    let notes = rows[found[0] + 1..]
+        .iter()
+        .take_while(|r| r["kind"] == "note")
+        .collect();
+    (&rows[found[0]], notes)
+}
+
+/// The field namespace prefix, assembled at run time: one router module owns
+/// the literal.
+fn field_prefix() -> String {
+    ["field", ""].join(":")
+}
+
+/// A learned output limit with routing authority reads as the limit, on rows
+/// the real builders made, at 720 and 1440 px: named `Output limit`, a usable
+/// 8192 reads `8,192 tokens` with the one note `Higher limits are normally
+/// lowered to 8,192`, the exact floor on a lane routectl does not repair before
+/// sending (its address is on this machine) reads `4,096 tokens` with `May use
+/// fallback above 4,096`, and a value routing ignores (4095) reads `Unusable limit`
+/// with `May use fallback when a request sets a limit`, no figure of it
+/// anywhere on the pane. None is marked as a capability the lane cannot use.
+/// A pending ceiling reads the suspicion words and `Does not affect routing`,
+/// not a limit; a learned temperature refusal on the lane routectl does not
+/// repair reads `Temperature` and `Refused` with the refusal's note, never a
+/// limit's. Each tooltip still starts with the raw key; no visible text
+/// carries the field prefix; one value per row and nothing scrolls sideways.
+///
+/// Mutation checks: show the figure for an unusable limit in
+/// modelsLimitWords -> red (the 4095 row); drop the authoritative test in
+/// modelsLimitOf -> red (the pending row reads `8,192 tokens`); draw the
+/// fallback note for `adjust` in modelsLimitNote -> red (the 8192 row).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_models_output_limits_read_their_tokens_and_notes() {
+    let now = std::time::Instant::now();
+    let entries = [
+        learned_ceiling(SONNET_LANE, 8_192, Grade::Explicit, now),
+        learned_ceiling(SEAT_LANE, 4_095, Grade::Explicit, now),
+        learned_ceiling(GLM_LANE, 4_096, Grade::Explicit, now),
+        learned_ceiling(&bed_lane(), 8_192, Grade::Pending, now),
+        learned_value(
+            GLM_LANE,
+            crate::handlers::status::health::fixture::field_key("temperature"),
+            None,
+            Grade::Explicit,
+            now,
+        ),
+    ];
+    let mut config = crate::handlers::status::panel_fixtures::fixture_config();
+    config
+        .providers
+        .get_mut("compat")
+        .expect("the fixture's chat entry")
+        .base_url = Some("http://127.0.0.1:9/v1".to_string());
+    let rows = built_rows_over(config, &entries, now);
+    assert_eq!(
+        [
+            served_limit(&rows, SONNET_LANE),
+            served_limit(&rows, GLM_LANE),
+            served_limit(&rows, SEAT_LANE),
+        ],
+        [
+            json!([8_192, true, "adjust"]),
+            json!([4_096, true, "route_away"]),
+            json!([4_095, false, "route_away"]),
+        ],
+        "premise: the served limits"
+    );
+    let input = built_input(&[rows], GLM_MODEL);
+    let key = max_tokens_key();
+
+    for (at, window) in EVIDENCE_SETUPS {
+        let out = evidence_run("models-evidence", input, window);
+
+        let sonnet = pane_view(&out, SONNET_MODEL);
+        let glm = pane_view(&out, GLM_MODEL);
+        let bed = pane_view(&out, BED_MODEL);
+        for (lane, view, words, note) in [
+            (
+                "anthropic",
+                sonnet,
+                "8,192 tokens",
+                "Higher limits are normally lowered to 8,192",
+            ),
+            (
+                "compat",
+                glm,
+                "4,096 tokens",
+                "May use fallback above 4,096",
+            ),
+            (
+                "claude-seat",
+                sonnet,
+                "Unusable limit",
+                "May use fallback when a request sets a limit",
+            ),
+        ] {
+            let at = format!("{at} {lane}");
+            let (cap, notes) = limit_and_notes(lane_rows(view, lane), &at);
+            assert_eq!(cap["value"], words, "{at}: {cap:#}");
+            assert_eq!(cap["unsupported"], false, "{at}: {cap:#}");
+            let title = cap["title"].as_str().expect("a tooltip");
+            assert!(
+                title.starts_with(&format!("{key} - broken")),
+                "{at}: {title}"
+            );
+            assert_eq!(notes.len(), 1, "{at}: one note: {notes:#?}");
+            assert_eq!(notes[0]["value"], note, "{at}: {notes:#?}");
+            assert_note_under(cap, notes[0], &at);
+        }
+        let sonnet_text = sonnet["text"].as_str().expect("the pane text");
+        assert!(
+            !sonnet_text.contains("4,095") && !sonnet_text.contains("4095"),
+            "{at}: an unusable value is no figure: {sonnet_text}"
+        );
+        assert!(
+            sonnet_text.contains("8,192"),
+            "{at}: positive control: {sonnet_text}"
+        );
+
+        let (pending, notes) = limit_and_notes(lane_rows(bed, "bed"), at);
+        assert_eq!(
+            pending["value"], "Suspected (1 observation)",
+            "{at}: {pending:#}"
+        );
+        assert_eq!(notes.len(), 1, "{at}: {notes:#?}");
+        assert_eq!(notes[0]["value"], ROUTING_NOTE, "{at}: {notes:#?}");
+
+        let glm_rows = lane_rows(glm, "compat");
+        let (drop, _) = cap_and_next(glm_rows, "Temperature");
+        assert_eq!(drop["value"], "Refused", "{at}: {drop:#}");
+        assert_eq!(
+            notes_under(glm_rows, "Temperature"),
+            [MAY_MOVE_NOTE],
+            "{at}: {drop:#}"
+        );
+
+        for view in [sonnet, glm, bed] {
+            assert_rows_fit(view, at);
+            assert_eq!(view["faults"], json!([]), "{at}: {view:#}");
+            let text = view["text"].as_str().expect("the pane text");
+            assert!(
+                !text.contains(&field_prefix()),
+                "{at}: a raw key shown: {text}"
+            );
+        }
+    }
+}
+
+/// A learned limit whose entry has lapsed is served `reprobe`: a usable and an
+/// unusable limit alike say only that they are due for a re-test, on rows the
+/// real builders made, at 720 and 1440 px.
+/// The usable one reads `8,192 tokens` and the unusable one `Unusable limit`,
+/// and each tooltip still names `reprobe`. Positive control: in the same
+/// panel a usable limit served `adjust` and an unusable one served
+/// `route_away` each draw their note.
+///
+/// Mutation check: drop the `MODELS_DUE` test in modelsCapNote -> red (the
+/// lapsed rows lose their note).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_models_a_lapsed_limit_says_only_that_it_is_due() {
+    let now = std::time::Instant::now();
+    let lapsed = |lane: &str, tokens: u32| routectl_router::LearnedRegistryEntry {
+        expires_at: now
+            .checked_sub(std::time::Duration::from_secs(1))
+            .expect("a lapsed expiry"),
+        ..learned_ceiling(lane, tokens, Grade::Explicit, now)
+    };
+    let entries = [
+        learned_ceiling(SONNET_LANE, 8_192, Grade::Explicit, now),
+        learned_ceiling(SEAT_LANE, 4_095, Grade::Explicit, now),
+        lapsed(GLM_LANE, 8_192),
+        lapsed(&bed_lane(), 4_095),
+    ];
+    let rows = built_rows(&entries, now);
+    assert_eq!(
+        [
+            served_limit(&rows, SONNET_LANE),
+            served_limit(&rows, SEAT_LANE),
+            served_limit(&rows, GLM_LANE),
+            served_limit(&rows, &bed_lane()),
+        ],
+        [
+            json!([8_192, true, "adjust"]),
+            json!([4_095, false, "route_away"]),
+            json!([8_192, true, "reprobe"]),
+            json!([4_095, false, "reprobe"]),
+        ],
+        "premise: the served limits"
+    );
+    let input = built_input(&[rows], GLM_MODEL);
+
+    for (at, window) in EVIDENCE_SETUPS {
+        let out = evidence_run("models-evidence", input, window);
+
+        let sonnet = pane_view(&out, SONNET_MODEL);
+        let glm = pane_view(&out, GLM_MODEL);
+        let bed = pane_view(&out, BED_MODEL);
+        for (lane, view, words, note) in [
+            (
+                "anthropic",
+                sonnet,
+                "8,192 tokens",
+                Some("Higher limits are normally lowered to 8,192"),
+            ),
+            (
+                "claude-seat",
+                sonnet,
+                "Unusable limit",
+                Some("May use fallback when a request sets a limit"),
+            ),
+            ("compat", glm, "8,192 tokens", Some(DUE_NOTE)),
+            ("bed", bed, "Unusable limit", Some(DUE_NOTE)),
+        ] {
+            let at = format!("{at} {lane}");
+            let (cap, notes) = limit_and_notes(lane_rows(view, lane), &at);
+            assert_eq!(cap["value"], words, "{at}: {cap:#}");
+            let title = cap["title"].as_str().expect("a tooltip");
+            let action = match lane {
+                "anthropic" => "adjust",
+                "claude-seat" => "route_away",
+                _ => "reprobe",
+            };
+            assert!(
+                title.contains(&format!(", {action}")),
+                "{at}: the action stays in the tooltip: {title}"
+            );
+            let drawn: Vec<Value> = notes.iter().map(|n| n["value"].clone()).collect();
+            let want: Vec<Value> = note.map(Value::from).into_iter().collect();
+            assert_eq!(drawn, want, "{at}: {notes:#?}");
+        }
+        for view in [glm, bed] {
+            let text = view["text"].as_str().expect("the pane text");
+            assert!(
+                !text.contains("fallback") && !text.contains(LOWERED),
+                "{at}: {text}"
+            );
+            assert_rows_fit(view, at);
+            assert_eq!(view["faults"], json!([]), "{at}: {view:#}");
+        }
+    }
+}
+
+/// With learning off, the served action on a learned limit is `none`: a
+/// usable limit still reads `8,192 tokens` and an unusable one `Unusable
+/// limit`, and neither draws a note.
+///
+/// Mutation check: drop the `route_away` test in modelsLimitNote -> red (both
+/// rows gain a note).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_models_a_limit_with_no_action_draws_no_fallback_note() {
+    let now = std::time::Instant::now();
+    let mut config = crate::handlers::status::panel_fixtures::fixture_config();
+    config.capability.enabled = false;
+    let entries = [
+        learned_ceiling(SONNET_LANE, 8_192, Grade::Explicit, now),
+        learned_ceiling(SEAT_LANE, 4_095, Grade::Explicit, now),
+    ];
+    let rows = built_rows_over(config, &entries, now);
+    assert_eq!(
+        [
+            served_limit(&rows, SONNET_LANE),
+            served_limit(&rows, SEAT_LANE)
+        ],
+        [json!([8_192, true, "none"]), json!([4_095, false, "none"])],
+        "premise: learning off serves no action"
+    );
+    let input = built_input(&[rows], SONNET_MODEL);
+
+    let out = evidence_run("models-evidence", input, WIDE);
+
+    let sonnet = pane_view(&out, SONNET_MODEL);
+    for (lane, words) in [
+        ("anthropic", "8,192 tokens"),
+        ("claude-seat", "Unusable limit"),
+    ] {
+        let (cap, notes) = limit_and_notes(lane_rows(sonnet, lane), lane);
+        assert_eq!(cap["value"], words, "{lane}: {cap:#}");
+        assert!(notes.is_empty(), "{lane}: no fallback note: {notes:#?}");
+    }
+    let text = sonnet["text"].as_str().expect("the pane text");
+    assert!(
+        !text.contains("fallback") && !text.contains(LOWERED),
+        "{text}"
+    );
+}
+
+/// Every capability row the builders made is named by its cell's `label`
+/// (an `Output limit`, a `Web search`), never by its key; a cell served
+/// without a label reads its key with its underscores spaced. A labelled
+/// name is plain text in a span; only the raw-key fallback is set as code.
+/// No visible text carries the field prefix, and each tooltip starts with
+/// the raw key.
+///
+/// Mutation checks: name the row by `cell.capability` in modelsCapName -> red
+/// (every labelled row); set every name as code in modelsCapRow -> red (the
+/// labelled rows).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_models_capability_rows_are_named_by_their_label() {
+    let now = std::time::Instant::now();
+    let entries = [
+        learned_ceiling(GLM_LANE, 8_192, Grade::Explicit, now),
+        learned_negative(GLM_LANE, "web_search", Grade::Explicit, now),
+        learned_positive(GLM_LANE, "thinking", now),
+    ];
+    let rows = built_rows(&entries, now);
+    let served: Vec<(String, String)> = rows
+        .as_array()
+        .expect("rows")
+        .iter()
+        .find(|r| r["lane"] == GLM_LANE)
+        .expect("the glm row")["capabilities"]
+        .as_array()
+        .expect("capabilities")
+        .iter()
+        .filter(|c| c["verdict"] != "unknown")
+        .map(|c| {
+            (
+                c["capability"].as_str().expect("a key").to_owned(),
+                c["label"].as_str().expect("a label").to_owned(),
+            )
+        })
+        .collect();
+    assert!(
+        served
+            .iter()
+            .any(|(key, label)| key.replace('_', " ") != *label),
+        "positive control: a label differs from its spaced key: {served:?}"
+    );
+    let input: &'static str = Box::leak(
+        format!(
+            "window.routectlModels = {{ builtRounds: {}, extraCapabilities: [\
+             {{ capability: 'unlabelled_cap', verdict: 'verified', supported: true, \
+             layer: 'learned', action: 'allow' }}] }};",
+            Value::from(vec![rows])
+        )
+        .into_boxed_str(),
+    );
+
+    let out = evidence_run("models-evidence", input, WIDE);
+
+    let glm = pane_view(&out, GLM_MODEL);
+    let drawn = lane_rows(glm, "compat");
+    for (key, label) in &served {
+        let (cap, _) = cap_and_next(drawn, label);
+        let title = cap["title"].as_str().expect("a tooltip");
+        assert!(
+            title.starts_with(&format!("{key} - ")),
+            "`{label}`: {title}"
+        );
+        assert_eq!(cap["name_tag"], "span", "`{label}`: {cap:#}");
+    }
+    let (fallback, _) = cap_and_next(drawn, "unlabelled cap");
+    assert_eq!(fallback["name_tag"], "code", "{fallback:#}");
+    assert!(
+        fallback["title"]
+            .as_str()
+            .is_some_and(|t| t.starts_with("unlabelled_cap - verified")),
+        "{fallback:#}"
+    );
+    let text = glm["text"].as_str().expect("the pane text");
+    assert!(!text.contains(&field_prefix()), "a raw key shown: {text}");
+}
+
+// ---- learning off -----------------------------------------------------------
+
+const STORED_NOTE: &str = "Stored, not in use";
+
+/// The driver input serving each of `panels`' rows and its
+/// `learning_enabled` (left out where the panel carries none) one round
+/// after another, the swap scenarios picking `model`, with `extra` cells
+/// added to every lane when given.
+fn learning_input(panels: &[Value], model: &str, extra: Option<&Value>) -> &'static str {
+    let rows: Vec<Value> = panels.iter().map(|p| p["rows"].clone()).collect();
+    let flags: Vec<Value> = panels
+        .iter()
+        .map(|p| p.get("learning_enabled").cloned().unwrap_or(Value::Null))
+        .collect();
+    let extra = extra.map_or_else(String::new, |e| format!(", extraCapabilities: {e}"));
+    Box::leak(
+        format!(
+            "window.routectlModels = {{ builtRounds: {}, learningRounds: {}, evidenceModel: {}{extra} }};",
+            Value::from(rows),
+            Value::from(flags),
+            Value::from(model)
+        )
+        .into_boxed_str(),
+    )
+}
+
+/// The fixture config with capability learning switched to `enabled`.
+fn config_learning(enabled: bool) -> routectl_router::Config {
+    let mut config = crate::handlers::status::panel_fixtures::fixture_config();
+    config.capability.enabled = enabled;
+    config
+}
+
+/// The notes of the capability row named `name`.
+fn notes_under<'a>(rows: &'a [Value], name: &str) -> Vec<&'a str> {
+    let at = rows
+        .iter()
+        .position(|r| r["kind"] == "cap" && r["name"] == name)
+        .unwrap_or_else(|| panic!("no `{name}` row: {rows:#?}"));
+    rows[at + 1..]
+        .iter()
+        .take_while(|r| r["kind"] == "note")
+        .map(|r| r["value"].as_str().expect("a note value"))
+        .collect()
+}
+
+/// The served layer token of `lane`'s `key` cell in `panel`.
+fn served_layer<'a>(panel: &'a Value, lane: &str, key: &str) -> &'a Value {
+    &panel["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .find(|r| r["lane"] == lane)
+        .unwrap_or_else(|| panic!("no {lane} row"))["capabilities"]
+        .as_array()
+        .expect("capabilities")
+        .iter()
+        .find(|c| c["capability"] == key)
+        .unwrap_or_else(|| panic!("no {lane} {key} cell"))["layer"]
+}
+
+/// Learned entries of every kind the pane shows: on the glm lane a pending
+/// and an advisory suspicion, an explicit refusal, a confirmed positive and
+/// a usable output limit; a usable limit on the sonnet API-key lane (whose
+/// config overrides `structured_output` and `computer_use`, each also
+/// carrying a learned entry under the override) and an unusable one on the
+/// seat lane.
+fn learning_off_entries(now: std::time::Instant) -> Vec<routectl_router::LearnedRegistryEntry> {
+    vec![
+        learned_negative(GLM_LANE, "web_search", Grade::Pending, now),
+        learned_negative(GLM_LANE, "computer_use", Grade::Advisory, now),
+        learned_negative(GLM_LANE, "thinking", Grade::Explicit, now),
+        learned_positive(GLM_LANE, "forced_tool_choice", now),
+        learned_ceiling(GLM_LANE, 4_096, Grade::Explicit, now),
+        learned_ceiling(SONNET_LANE, 8_192, Grade::Explicit, now),
+        learned_negative(SONNET_LANE, "structured_output", Grade::Explicit, now),
+        learned_negative(SONNET_LANE, "computer_use", Grade::Pending, now),
+        learned_ceiling(SEAT_LANE, 4_095, Grade::Explicit, now),
+    ]
+}
+
+/// A pin, a representability withhold and a cell whose nicknames disagree,
+/// on their layer tokens (none for the mixed cell), each added to every
+/// lane.
+fn operator_and_mixed_cells() -> Value {
+    use routectl_router::{ACTION_ALLOW, ACTION_MIXED, ACTION_WITHHOLD, Layer, VERDICT_MIXED};
+    json!([
+        {
+            "capability": "pinned_flag", "verdict": "forced_supported", "supported": true,
+            "layer": Layer::Pin.as_str(), "action": ACTION_ALLOW
+        },
+        {
+            "capability": "unsendable_flag", "verdict": "unrepresentable", "supported": false,
+            "layer": Layer::Representability.as_str(), "action": ACTION_WITHHOLD
+        },
+        {
+            "capability": "split_flag", "verdict": VERDICT_MIXED, "supported": null,
+            "layer": null, "action": ACTION_MIXED
+        }
+    ])
+}
+
+/// With learning off, at 720 and 1440 px, on rows the real builders made:
+/// each learned row (`Suspected (1 observation)`, `Possibly ignored`,
+/// `Refused`, `Verified`, a usable limit `4,096 tokens` and `8,192 tokens`
+/// and an `Unusable limit`) keeps its value and is followed by exactly one
+/// note, `Stored, not in use`, drawn under its value; no pane shows a
+/// routing or fallback note. Rows another tier decides (the operator's
+/// overrides over learned entries, the shipped seed's withhold, a pin, a
+/// representability withhold) and a mixed cell carry no note. One value per
+/// row, the stored note's comma reported as no fault, and nothing scrolls
+/// sideways. Positive control: seven stored notes are drawn, one per learned
+/// row.
+///
+/// Mutation checks: mark every cell with a layer in modelsCapNote (drop the
+/// learned-layer test) -> red (the override and seed rows gain a note); draw
+/// the routing or fallback note beside the stored one -> red (two notes, and
+/// a fallback text on the pane).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_models_learning_off_marks_each_learned_row_stored_not_in_use() {
+    use routectl_router::Layer;
+    let now = std::time::Instant::now();
+    let panel = built_panel_over(config_learning(false), &learning_off_entries(now), now);
+    assert_eq!(
+        panel["learning_enabled"], false,
+        "premise: learning off served"
+    );
+    let seeded = routectl_router::shipped_beta_seed_scope().seeded_keys();
+    assert!(!seeded.is_empty(), "premise: the shipped seed names a flag");
+    let limit = max_tokens_key();
+    for (lane, key, layer) in [
+        (GLM_LANE, "web_search", Layer::Learned),
+        (GLM_LANE, "computer_use", Layer::Learned),
+        (GLM_LANE, "thinking", Layer::Learned),
+        (GLM_LANE, "forced_tool_choice", Layer::Learned),
+        (GLM_LANE, limit.as_str(), Layer::Learned),
+        (SONNET_LANE, limit.as_str(), Layer::Learned),
+        (SEAT_LANE, limit.as_str(), Layer::Learned),
+        (SONNET_LANE, "structured_output", Layer::Override),
+        (SONNET_LANE, "computer_use", Layer::Override),
+        (bed_lane().as_str(), seeded[0].as_str(), Layer::Seed),
+    ] {
+        assert_eq!(
+            served_layer(&panel, lane, key),
+            layer.as_str(),
+            "premise: {lane} {key}"
+        );
+    }
+    let extra = operator_and_mixed_cells();
+    let input = learning_input(&[panel], GLM_MODEL, Some(&extra));
+
+    for (at, window) in EVIDENCE_SETUPS {
+        let out = evidence_run("models-evidence", input, window);
+
+        let glm = pane_view(&out, GLM_MODEL);
+        let sonnet = pane_view(&out, SONNET_MODEL);
+        let bed = pane_view(&out, BED_MODEL);
+        let learned = [
+            (glm, "compat", "Web search", "Suspected (1 observation)"),
+            (glm, "compat", "Computer use", "Possibly ignored"),
+            (glm, "compat", "Extended thinking", "Refused"),
+            (glm, "compat", "Forced tool choice", "Verified"),
+            (glm, "compat", "Output limit", "4,096 tokens"),
+            (sonnet, "anthropic", "Output limit", "8,192 tokens"),
+            (sonnet, "claude-seat", "Output limit", "Unusable limit"),
+        ];
+        for (view, lane, name, words) in learned {
+            let at = format!("{at} {lane} `{name}`");
+            let rows = lane_rows(view, lane);
+            let (cap, next) = cap_and_next(rows, name);
+            assert_eq!(cap["value"], words, "{at}: {cap:#}");
+            assert_eq!(notes_under(rows, name), [STORED_NOTE], "{at}: {rows:#?}");
+            assert_note_under(cap, next.expect("a note"), &at);
+        }
+
+        let mut unmarked: Vec<(&Value, &str, String)> = vec![
+            (sonnet, "anthropic", "Structured output".to_owned()),
+            (sonnet, "anthropic", "Computer use".to_owned()),
+        ];
+        unmarked.extend(
+            seeded
+                .iter()
+                .map(|key| (bed, "bed", routectl_router::capability_label(key))),
+        );
+        for (view, lane) in [(glm, "compat"), (sonnet, "anthropic"), (bed, "bed")] {
+            for name in ["pinned flag", "unsendable flag", "split flag"] {
+                unmarked.push((view, lane, name.to_owned()));
+            }
+        }
+        for (view, lane, name) in &unmarked {
+            assert_eq!(
+                notes_under(lane_rows(view, lane), name),
+                Vec::<&str>::new(),
+                "{at} {lane} `{name}`: no note: {view:#}"
+            );
+        }
+
+        let mut stored = 0;
+        for pane in out["panes"].as_array().expect("panes") {
+            assert_rows_fit(pane, at);
+            assert_eq!(pane["faults"], json!([]), "{at}: {pane:#}");
+            let text = pane["text"].as_str().expect("the pane text");
+            assert!(
+                !text.contains("fallback")
+                    && !text.contains(LOWERED)
+                    && !text.contains(ROUTING_NOTE),
+                "{at}: no routing or fallback note: {text}"
+            );
+            for lane in pane["lanes"].as_array().expect("lanes") {
+                stored += lane["rows"]
+                    .as_array()
+                    .expect("rows")
+                    .iter()
+                    .filter(|r| r["kind"] == "note" && r["value"] == STORED_NOTE)
+                    .count();
+            }
+        }
+        assert_eq!(stored, learned.len(), "{at}: positive control");
+    }
+}
+
+/// Across polls of the same learned store, learning on, then off, then on
+/// again, then a payload with no `learning_enabled` at all, on rows the
+/// real builders made with the picked glm model focused: only the round
+/// with learning off draws `Stored, not in use` under every learned row
+/// (and no other note); the rounds with it on draw the routing notes and
+/// the limit's own note, and the round without the field draws the
+/// routing notes and no stored note. Values never change, and focus stays
+/// on the picked item throughout.
+///
+/// Mutation check: mark learned rows whatever `learning_enabled` says in
+/// modelsCapNote -> red (the rounds with learning on or absent).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_models_learning_off_marks_follow_the_switch_across_polls() {
+    let now = std::time::Instant::now();
+    let entries = learning_off_entries(now);
+    let on = built_panel_over(config_learning(true), &entries, now);
+    let off = built_panel_over(config_learning(false), &entries, now);
+    let mut absent = off.clone();
+    absent
+        .as_object_mut()
+        .expect("a panel object")
+        .remove("learning_enabled")
+        .expect("premise: the panel serves the switch");
+    assert_eq!(
+        [&on["learning_enabled"], &off["learning_enabled"]],
+        [true, false],
+        "premise: the served switch"
+    );
+    let input = learning_input(&[on.clone(), off, on, absent], GLM_MODEL, None);
+
+    let out = evidence_run("models-evidence-swap", input, WIDE);
+
+    let views = out["views"].as_array().expect("views");
+    assert_eq!(views.len(), 4, "{out:#}");
+    let lowered: &[&str] = &["Higher limits are normally lowered to 4,096"];
+    let stored: &[&str] = &[STORED_NOTE];
+    let routing: &[&str] = &[ROUTING_NOTE];
+    let none: &[&str] = &[];
+    let rounds: [[&[&str]; 5]; 4] = [
+        [routing, routing, none, none, lowered],
+        [stored, stored, stored, stored, stored],
+        [routing, routing, none, none, lowered],
+        [routing, routing, none, none, none],
+    ];
+    let names = [
+        ("Web search", "Suspected (1 observation)"),
+        ("Computer use", "Possibly ignored"),
+        ("Extended thinking", "Refused"),
+        ("Forced tool choice", "Verified"),
+        ("Output limit", "4,096 tokens"),
+    ];
+    for (i, (view, want)) in views.iter().zip(rounds).enumerate() {
+        let at = format!("round {i}");
+        assert_eq!(
+            view["focused"],
+            format!("item {GLM_MODEL}"),
+            "{at}: {view:#}"
+        );
+        assert_eq!(view["pane_upstream"], GLM_MODEL, "{at}: {view:#}");
+        assert_eq!(view["faults"], json!([]), "{at}: {view:#}");
+        let rows = lane_rows(view, "compat");
+        for ((name, words), notes) in names.iter().zip(want) {
+            let (cap, _) = cap_and_next(rows, name);
+            assert_eq!(cap["value"], *words, "{at} `{name}`: {cap:#}");
+            assert_eq!(notes_under(rows, name), notes, "{at} `{name}`: {rows:#?}");
+        }
+    }
+}
+
+/// With no learned entry, learning on and then off, at 720 and 1440 px: the
+/// Bedrock pane (whose seed withholds are rows another tier decides) draws
+/// the same rows both times, the same `not yet seen` count among them, with
+/// no stored note, no fault, and focus kept on the picked item. Positive
+/// control: the pane has a `not yet seen` line to compare.
+///
+/// Mutation check: mark every cell with a layer while learning is off in
+/// modelsCapNote (drop the learned-layer test) -> red (the seed rows gain a
+/// note in the second round).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_models_learning_off_with_nothing_learned_marks_nothing() {
+    let now = std::time::Instant::now();
+    let on = built_panel_over(config_learning(true), &[], now);
+    let off = built_panel_over(config_learning(false), &[], now);
+    assert_eq!(
+        off["learning_enabled"], false,
+        "premise: learning off served"
+    );
+    let input = learning_input(&[on, off], BED_MODEL, None);
+
+    for (at, window) in EVIDENCE_SETUPS {
+        let out = evidence_run("models-evidence-swap", input, window);
+
+        let views = out["views"].as_array().expect("views");
+        assert_eq!(views.len(), 2, "{at}: {out:#}");
+        let shown = |view: &Value| -> Vec<(Value, Value, Value)> {
+            lane_rows(view, "bed")
+                .iter()
+                .map(|r| (r["kind"].clone(), r["name"].clone(), r["value"].clone()))
+                .collect()
+        };
+        assert_eq!(shown(&views[0]), shown(&views[1]), "{at}: {out:#}");
+        let unseen: Vec<_> = shown(&views[1])
+            .into_iter()
+            .filter(|(_, name, _)| name.as_str().is_some_and(|n| n.ends_with(" not yet seen")))
+            .collect();
+        assert_eq!(unseen.len(), 1, "{at}: positive control: {out:#}");
+        for view in views {
+            assert_eq!(view["faults"], json!([]), "{at}: {view:#}");
+            assert_eq!(
+                view["focused"],
+                format!("item {BED_MODEL}"),
+                "{at}: {view:#}"
+            );
+            let text = view["text"].as_str().expect("the pane text");
+            assert!(!text.contains(STORED_NOTE), "{at}: {text}");
+        }
+    }
+}
+
+// ---- a default withhold under learned evidence with no force ---------------
+
+/// The note under a suspicion on a flag the shipped seed withholds, with
+/// learning on.
+const DEFAULT_SUSPICION_NOTE: &str = "Learned suspicion does not affect routing";
+
+/// What one capability row of the Bedrock pane should show in a round: its
+/// words, whether it is marked, the tier its tooltip credits, and the notes
+/// under it.
+struct Withheld<'a> {
+    words: &'a str,
+    unsupported: bool,
+    decided_by: &'a str,
+    notes: &'a [&'a str],
+}
+
+/// The served `(layer, evidence, action)` of the Bedrock lane's `key` cell.
+fn served_cell(panel: &Value, key: &str) -> (Value, Value, Value) {
+    let lane = bed_lane();
+    let cell = panel["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .find(|r| r["lane"] == lane.as_str())
+        .unwrap_or_else(|| panic!("no {lane} row"))["capabilities"]
+        .as_array()
+        .expect("capabilities")
+        .iter()
+        .find(|c| c["capability"] == key)
+        .unwrap_or_else(|| panic!("no {lane} {key} cell"))
+        .clone();
+    (
+        cell["layer"].clone(),
+        cell["evidence"].clone(),
+        cell["action"].clone(),
+    )
+}
+
+/// On the Bedrock lane, whose flags the shipped seed withholds, at 720 and
+/// 1440 px, on rows the real builders made, served learning on, learning
+/// off, then with nothing learned:
+/// - learning on, a pending and an advisory suspicion of a seeded flag (each
+///   served `withhold` by the seed) read `Withheld by default`, marked, with
+///   one note `Learned suspicion does not affect routing`, and their
+///   tooltips credit the seed, never the learned tier;
+/// - learning off, the same two read `Withheld by default` with `Learned
+///   suspicion not in use`, and an explicit learned refusal of the third
+///   seeded flag reads `Withheld by default` with `Learned refusal not in
+///   use`;
+/// - controls: the explicit refusal with learning on stays `Refused`, marked,
+///   with `Normally removed before sending`, credited to the learned tier; with nothing learned each seeded
+///   flag reads `Withheld by default` with no note; a suspicion of a non-beta
+///   capability on the same lane (served action `none`) keeps `Suspected (1
+///   observation)` with `Does not affect routing`, or `Stored, not in use`
+///   with learning off.
+///
+/// Each beta row's name is its raw key, set as code; the labelled row's name
+/// is a plain span. No row faults, nothing scrolls sideways, and focus stays
+/// on the picked item.
+///
+/// Mutation checks: drop the learning-off arm of modelsIsDefaultWithhold ->
+/// red (the learning-off refusal row reads `Refused`); show the learned
+/// words as the value again in modelsCellWords -> red (the suspicion rows).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_models_a_learned_cell_without_force_reads_the_default_withhold() {
+    // Arrange
+    let now = std::time::Instant::now();
+    let seeded = routectl_router::shipped_beta_seed_scope().seeded_keys();
+    let [pending_key, advisory_key, refused_key] = [0, 1, 2].map(|i| {
+        seeded
+            .get(i)
+            .unwrap_or_else(|| panic!("premise: the shipped seed names three flags: {seeded:?}"))
+            .clone()
+    });
+    let lane = bed_lane();
+    let entries = [
+        learned_negative(&lane, &pending_key, Grade::Pending, now),
+        learned_negative(&lane, &advisory_key, Grade::Advisory, now),
+        learned_negative(&lane, &refused_key, Grade::Explicit, now),
+        learned_negative(&lane, "web_search", Grade::Pending, now),
+    ];
+    let on = built_panel_over(config_learning(true), &entries, now);
+    let off = built_panel_over(config_learning(false), &entries, now);
+    let bare = built_panel_over(config_learning(true), &[], now);
+    let learned = |evidence: &str, action: &str| (json!("learned"), json!(evidence), json!(action));
+    for (panel, key, want) in [
+        (&on, &pending_key, learned("pending", "withhold")),
+        (&on, &advisory_key, learned("advisory", "withhold")),
+        (&on, &refused_key, learned("authoritative", "withhold")),
+        (&on, &"web_search".to_owned(), learned("pending", "none")),
+        (&off, &pending_key, learned("pending", "withhold")),
+        (&off, &refused_key, learned("authoritative", "withhold")),
+        (&off, &"web_search".to_owned(), learned("pending", "none")),
+        (
+            &bare,
+            &pending_key,
+            (json!("seed"), Value::Null, json!("withhold")),
+        ),
+    ] {
+        assert_eq!(served_cell(panel, key), want, "premise: served {key}");
+    }
+    let input = learning_input(&[on, off, bare], BED_MODEL, None);
+    let default = |notes| Withheld {
+        words: "Withheld by default",
+        unsupported: true,
+        decided_by: "seed",
+        notes,
+    };
+    let suspicion_off: &[&str] = &["Learned suspicion not in use"];
+    let refusal_off: &[&str] = &["Learned refusal not in use"];
+    let rounds: [[(&str, Withheld); 4]; 3] = [
+        [
+            (&pending_key, default(&[DEFAULT_SUSPICION_NOTE])),
+            (&advisory_key, default(&[DEFAULT_SUSPICION_NOTE])),
+            (
+                &refused_key,
+                Withheld {
+                    words: "Refused",
+                    unsupported: true,
+                    decided_by: "learned",
+                    notes: &[REMOVED_NOTE],
+                },
+            ),
+            (
+                "web_search",
+                Withheld {
+                    words: "Suspected (1 observation)",
+                    unsupported: false,
+                    decided_by: "learned",
+                    notes: &[ROUTING_NOTE],
+                },
+            ),
+        ],
+        [
+            (&pending_key, default(suspicion_off)),
+            (&advisory_key, default(suspicion_off)),
+            (&refused_key, default(refusal_off)),
+            (
+                "web_search",
+                Withheld {
+                    words: "Suspected (1 observation)",
+                    unsupported: false,
+                    decided_by: "learned",
+                    notes: &[STORED_NOTE],
+                },
+            ),
+        ],
+        [
+            (&pending_key, default(&[])),
+            (&advisory_key, default(&[])),
+            (&refused_key, default(&[])),
+            (
+                "web_search",
+                Withheld {
+                    words: "",
+                    unsupported: false,
+                    decided_by: "",
+                    notes: &[],
+                },
+            ),
+        ],
+    ];
+
+    for (at, window) in EVIDENCE_SETUPS {
+        // Act
+        let out = evidence_run("models-evidence-swap", input, window);
+
+        // Assert
+        let views = out["views"].as_array().expect("views");
+        assert_eq!(views.len(), rounds.len(), "{at}: {out:#}");
+        for (i, (view, want)) in views.iter().zip(&rounds).enumerate() {
+            let at = format!("{at} round {i}");
+            assert_eq!(
+                view["focused"],
+                format!("item {BED_MODEL}"),
+                "{at}: {view:#}"
+            );
+            assert_eq!(view["faults"], json!([]), "{at}: {view:#}");
+            assert_rows_fit(view, &at);
+            let rows = lane_rows(view, "bed");
+            for (key, want) in want {
+                let name = routectl_router::capability_label(key);
+                if want.words.is_empty() {
+                    assert!(
+                        !rows
+                            .iter()
+                            .any(|r| r["kind"] == "cap" && r["name"] == name.as_str()),
+                        "{at}: no `{name}` row with nothing learned: {rows:#?}"
+                    );
+                    continue;
+                }
+                let (cap, next) = cap_and_next(rows, &name);
+                assert_eq!(cap["value"], want.words, "{at} `{name}`: {cap:#}");
+                assert_eq!(
+                    cap["unsupported"], want.unsupported,
+                    "{at} `{name}`: {cap:#}"
+                );
+                let title = cap["title"].as_str().expect("a tooltip");
+                assert!(
+                    title.starts_with(&format!("{key} - ")),
+                    "{at} `{name}`: {title}"
+                );
+                assert!(
+                    title.contains(&format!(", decided by {}", want.decided_by))
+                        && title.matches(", decided by ").count() == 1,
+                    "{at} `{name}`: {title}"
+                );
+                assert_eq!(
+                    notes_under(rows, &name),
+                    want.notes,
+                    "{at} `{name}`: {rows:#?}"
+                );
+                if let Some(note) = next.filter(|_| !want.notes.is_empty()) {
+                    assert_note_under(cap, note, &at);
+                }
+                let tag = if name == key.replace('_', " ") {
+                    "code"
+                } else {
+                    "span"
+                };
+                assert_eq!(cap["name_tag"], tag, "{at} `{name}`: {cap:#}");
+            }
+        }
+        let labelled = cap_and_next(lane_rows(&views[0], "bed"), "Web search").0;
+        assert_eq!(
+            labelled["name_tag"], "span",
+            "{at}: positive control: a labelled row is a span: {labelled:#}"
+        );
+    }
+}
+
+// ---- the Restrictions mark in the list -------------------------------------
+
+/// The rows of one refresh: no override, `entries` resident, and the seat lane
+/// healthy, so the sonnet model's two lanes both are.
+fn rows_with_a_healthy_seat(
+    entries: &[routectl_router::LearnedRegistryEntry],
+    now: std::time::Instant,
+) -> Value {
+    let mut config = crate::handlers::status::panel_fixtures::fixture_config();
+    config.capability.overrides.clear();
+    let mut rows = built_rows_over(config, entries, now);
+    let seat = rows
+        .as_array_mut()
+        .expect("rows")
+        .iter_mut()
+        .find(|row| row["lane"] == SEAT_LANE)
+        .expect("the seat lane");
+    seat["state"] = json!("ok");
+    seat["cause_key"] = Value::Null;
+    seat["since_ms"] = Value::Null;
+    rows
+}
+
+/// The list says `Restrictions` on a model with a restricted capability on any
+/// lane, beside its health, across refreshes that add and remove it, at every
+/// supported size. A refusal on the second of two healthy lanes reads `OK` and
+/// `Restrictions`; a broken model keeps its own state words beside the mark; a
+/// suspicion alone, and a capability whose nicknames differ, mark nothing. The
+/// Bedrock model has no mark for its shipped defaults, each listed in its pane
+/// as `Withheld by default`, and gets one while a learned refusal of such a flag
+/// acts on its lane.
+///
+/// The mark is one muted word on the lane count's own line, ending where the
+/// state ends, read after the lane count as the item's description and never as
+/// its name. No item moves or changes size as it comes and goes.
+///
+/// Mutation checks: read `cell.action !== 'none'` in modelsIsRestricted -> red
+/// (the glm and sonnet rows are marked at once); `every` for `some` in
+/// modelsListSub -> red (sonnet's one restricted lane); leave the seed's
+/// cells out of the pane's capability rows -> red (the Bedrock pane).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_models_the_list_marks_restrictions_beside_the_health_state() {
+    // Arrange
+    let now = std::time::Instant::now();
+    let glm_model = "glm-5";
+    let seeded = routectl_router::shipped_beta_seed_scope().seeded_keys();
+    let seeded_flag = seeded.first().expect("the shipped seed names a flag");
+    let free = rows_with_a_healthy_seat(&[], now);
+    let restricted = rows_with_a_healthy_seat(
+        &[
+            learned_negative(SEAT_LANE, "web_search", Grade::Explicit, now),
+            learned_negative(GLM_LANE, "forced_tool_choice", Grade::Explicit, now),
+            learned_negative(&bed_lane(), seeded_flag, Grade::Explicit, now),
+        ],
+        now,
+    );
+    let suspected = rows_with_a_healthy_seat(
+        &[
+            learned_negative(SEAT_LANE, "web_search", Grade::Pending, now),
+            learned_negative(GLM_LANE, "forced_tool_choice", Grade::Advisory, now),
+            learned_negative(&bed_lane(), seeded_flag, Grade::Pending, now),
+        ],
+        now,
+    );
+    let split = json!([{
+        "capability": "split_flag", "verdict": "mixed", "supported": null,
+        "layer": null, "action": "mixed"
+    }]);
+    let input: &'static str = Box::leak(
+        format!(
+            "window.routectlModels = {{ builtRounds: {}, evidenceModel: {}, firstPane: {}, extraCapabilities: {split} }};",
+            Value::from(vec![free, restricted, suspected]),
+            json!(SONNET_MODEL),
+            json!(BED_MODEL)
+        )
+        .into_boxed_str(),
+    );
+
+    for setup in [&FLOOR, &MIDDLE_SCREEN, &DEFAULT_TEXT, &TEXT_200] {
+        let at = setup.name;
+        let window = format!("--window-size={},987", setup.width);
+        let preferences =
+            json!({ "webkit": { "webprefs": { "default_font_size": setup.font_px } } });
+
+        // Act
+        let out = browser::run_scenario_in_profile(
+            &browser::Scenario {
+                name: "models-restrictions",
+                hash: "models",
+                snippets: Box::leak(vec![input, MODELS_DRIVER].into_boxed_slice()),
+                budget_ms: MODELS_BUDGET_MS,
+            },
+            &[&window],
+            &preferences,
+        )
+        .result;
+
+        // Assert
+        let views = out["views"].as_array().expect("views");
+        assert_eq!(views.len(), 3, "{at}: {out:#}");
+        let item = |view: usize, upstream: &str| -> &Value {
+            views[view]["items"]
+                .as_array()
+                .expect("items")
+                .iter()
+                .find(|item| item["upstream"] == upstream)
+                .unwrap_or_else(|| panic!("{at}: no `{upstream}`: {out:#}"))
+        };
+        assert_eq!(item(1, SONNET_MODEL)["state"], "OK", "{at}: {out:#}");
+        assert_ne!(item(1, glm_model)["state"], "OK", "{at}: premise");
+        let first_pane = &out["first_pane"];
+        assert_eq!(first_pane["pane_upstream"], BED_MODEL, "{at}: {out:#}");
+        let mut listed: Vec<&str> = lane_rows(first_pane, "bed")
+            .iter()
+            .filter(|row| row["kind"] == "cap" && row["value"] == "Withheld by default")
+            .map(|row| row["name"].as_str().expect("a capability name"))
+            .collect();
+        listed.sort_unstable();
+        let mut defaults: Vec<String> = seeded
+            .iter()
+            .map(|key| routectl_router::capability_label(key))
+            .collect();
+        defaults.sort_unstable();
+        assert_eq!(listed, defaults, "{at}: {first_pane:#}");
+        for (upstream, marked) in [
+            (SONNET_MODEL, [false, true, false]),
+            (glm_model, [false, true, false]),
+            (BED_MODEL, [false, true, false]),
+        ] {
+            let first = item(0, upstream);
+            for (round, is_marked) in marked.into_iter().enumerate() {
+                let now = item(round, upstream);
+                let at = format!("{at}, {upstream}, round {round}: {now:#}");
+                let lanes = now["lane_count"].as_str().expect("a lane count");
+                let (mark, spoken) = if is_marked {
+                    (json!("Restrictions"), format!("{lanes} Restrictions"))
+                } else {
+                    (Value::Null, lanes.to_owned())
+                };
+                assert_eq!(now["mark"], mark, "{at}");
+                assert_eq!(now["sub_spoken"], spoken, "{at}");
+                assert_eq!(now["described_by_sub"], true, "{at}");
+                let name = now["name"].as_str().expect("an accessible name");
+                assert!(!name.is_empty() && !name.contains("Restrictions"), "{at}");
+                for same in [
+                    "name",
+                    "state",
+                    "state_spoken",
+                    "lane_count",
+                    "box",
+                    "side_box",
+                    "lanes_box",
+                ] {
+                    assert_eq!(now[same], first[same], "{at}: {same} moved");
+                }
+                if is_marked {
+                    let (word, count) = (&now["mark_box"], &now["lanes_box"]);
+                    assert_eq!(now["mark_color"], out["muted"], "{at}");
+                    assert_eq!(now["mark_lines"], 1, "{at}");
+                    assert!((edge(word, "top") - edge(count, "top")).abs() < 1.0, "{at}");
+                    assert!(edge(word, "left") > edge(count, "right"), "{at}");
+                    let end = edge(&now["side_box"], "right");
+                    assert!((edge(word, "right") - end).abs() < 1.0, "{at}");
+                }
+            }
+        }
+        for view in views {
+            assert_eq!(
+                view["root_font_px"].as_f64(),
+                Some(f64::from(setup.font_px)),
+                "{at}"
+            );
+            assert_eq!(view["page_scrolls_sideways"], false, "{at}: {view:#}");
+            assert_eq!(view["scroll_y"], views[0]["scroll_y"], "{at}: {view:#}");
+            assert_eq!(view["focused"], format!("item {SONNET_MODEL}"), "{at}");
+        }
     }
 }

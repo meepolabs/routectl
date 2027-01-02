@@ -17,6 +17,7 @@ use std::time::Instant;
 use axum::Json;
 use axum::extract::State;
 use routectl_core::EligibilityReason;
+use routectl_router::RefusalEffect;
 use routectl_router::router::RouteTargetStatus;
 use routectl_router::runtime_state::{CircuitPhase, ProviderGateStatus};
 use routectl_router::wire_check_state::{LaneTransitRow, TransitLane, WireTransitSnapshot};
@@ -27,12 +28,18 @@ use super::health::{eligibility_reading, epoch_ms_of};
 use super::router_view::{AccountCredential, StatusRouterView};
 use super::vocabulary::codes;
 use super::{Panel, StatusState, guard_panel, utc_rfc3339};
-use crate::lane_cell::{ResolvedCell, ResolvedLane, encoded_value};
+use crate::lane_cell::{LearnedCeiling, ResolvedCell, ResolvedLane, encoded_value};
 
 /// Wire-shape version of the models panel payload. A removed or renamed
 /// field, or a field or token whose meaning changes, bumps it; an added field
 /// does not.
-pub const SCHEMA_VERSION: u32 = 1;
+///
+/// 2: the `action` of a cell and of a refusal reads `adjust`, no longer
+/// `route_away`, for a refused request field that routectl removes or changes
+/// while the target keeps its place.
+/// 3: `restricted` on a cell counts learned refusals and operator overrides
+/// only, no longer a shipped default or a flag the lane's format cannot carry.
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// The `top_paths` entry that sums every finding the named paths do not
 /// count. A real path is a JSON pointer, empty or starting with `/`, so it
@@ -47,6 +54,10 @@ pub const OTHER_PATHS: &str = "other";
 #[derive(Debug, Clone, Serialize)]
 pub(super) struct ModelsPanel {
     started_ms: u64,
+    /// Whether the served config has capability learning on. While it is
+    /// off, the learned cells still show what is stored, but routing does
+    /// not use it and nothing updates it.
+    learning_enabled: bool,
     rows: Vec<ModelRow>,
 }
 
@@ -91,8 +102,10 @@ struct ModelRow {
     /// problem, so rows sharing one cause join one item; `None` when the
     /// list names none of the lane's targets.
     cause_key: Option<String>,
-    /// The capabilities the lane has learned to refuse: every resolved cell
-    /// whose shown signal comes from the learned tier and says unsupported.
+    /// The learned negatives the lane shows: every resolved cell whose shown
+    /// signal comes from the learned tier and says unsupported, including
+    /// suspicions that are not confirmed and route nothing (their
+    /// `capabilities` cell grades them in `evidence`).
     refusals: Vec<Refusal>,
     /// Every capability cell the doctor matrix shows for the lane, resolved
     /// the same way.
@@ -104,7 +117,7 @@ struct ModelRow {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct Refusal {
     capability: String,
-    /// The display verdict token (`broken`, `suspect`, ... or `mixed`).
+    /// The display verdict token (`broken` for a learned negative).
     verdict: &'static str,
     /// The routing action dispatch takes on the cell, or `mixed`.
     action: &'static str,
@@ -117,6 +130,9 @@ struct Refusal {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct CapabilityCell {
     capability: String,
+    /// The capability's plain-language name for display; `capability` stays
+    /// the technical key.
+    label: String,
     /// The display verdict token, or `mixed` when the nicknames differ.
     verdict: &'static str,
     /// The shown signal's polarity; `None` with no signal or when mixed.
@@ -126,8 +142,39 @@ struct CapabilityCell {
     /// The tier that decides the shown signal; `None` with no signal or when
     /// mixed.
     layer: Option<&'static str>,
+    /// The shown learned signal's evidence strength (`pending`, `advisory`,
+    /// `authoritative` or `verified`); `None` unless the learned tier is
+    /// shown and every nickname shows the same signal. A disagreement on
+    /// `action` alone keeps the evidence they agree on.
+    evidence: Option<&'static str>,
     /// The routing action dispatch takes on the cell, or `mixed`.
     action: &'static str,
+    /// What the learned refusal that decides the cell normally does to a
+    /// request that carries the capability, where the router confirms it:
+    /// `removed` or `changed` before sending with the lane keeping its place,
+    /// or `may_move` when the lane is tried after the others in its chain.
+    /// `due` instead when the refusal is due for a re-test that no request
+    /// holds, which says nothing about what a request meets.
+    /// `None` when no learned refusal acts or is due, while a request holds the
+    /// re-test, when an acting one leaves the request as asked or is repaired
+    /// only after a rejection, when dispatch does not carry the `action` out on
+    /// this lane, and when the nicknames differ.
+    refusal_effect: Option<&'static str>,
+    /// Whether a learned refusal or an operator override restricts the capability
+    /// on this lane for at least one of its nicknames: the lane is dropped or
+    /// tried later, or the capability is left out or changed before sending.
+    /// False where a shipped default or the lane's format decides what happens,
+    /// also when `layer` shows a learned signal without force over the default,
+    /// and where dispatch does not carry the `action` out on this lane.
+    restricted: bool,
+    /// The output ceiling the resident learned entry names, in tokens;
+    /// `None` when its verdict writes no ceiling or no entry backs the cell.
+    ceiling: Option<u32>,
+    /// Whether `ceiling` passes the floor every learned ceiling must reach,
+    /// independent of `action`. A value below it cannot exempt a request
+    /// from a learned demotion that otherwise applies. `None` exactly when
+    /// `ceiling` is.
+    ceiling_usable: Option<bool>,
 }
 
 /// The lane's response-leg changed-in-transit counts since `started_ms`.
@@ -239,6 +286,8 @@ pub(super) struct ModelInputs {
     pub(super) credentials: BTreeMap<String, AccountCredential>,
     pub(super) lanes: Vec<ResolvedLane>,
     pub(super) transit: WireTransitSnapshot,
+    /// The served config's `[capability] enabled`.
+    pub(super) learning_enabled: bool,
 }
 
 /// Build the panel from ONE router snapshot at the pinned `now` (a
@@ -251,6 +300,7 @@ pub(super) fn build_from_view(view: &StatusRouterView, now: (Instant, i64)) -> M
         credentials: view.account_credentials(now),
         lanes: view.routed_lanes(now),
         transit: view.wire_transit_snapshot(),
+        learning_enabled: view.learning_enabled(),
     })
 }
 
@@ -291,6 +341,7 @@ pub(super) fn models_panel(inputs: ModelInputs) -> ModelsPanel {
     });
     ModelsPanel {
         started_ms: inputs.transit.started_ms,
+        learning_enabled: inputs.learning_enabled,
         rows,
     }
 }
@@ -382,15 +433,22 @@ fn refusal(cell: &ResolvedCell) -> Option<Refusal> {
 const LEARNED_LAYER: &str = routectl_router::Layer::Learned.as_str();
 
 fn capability_cell(cell: &ResolvedCell) -> CapabilityCell {
+    let ceiling = LearnedCeiling::of(cell.entry.as_ref());
     CapabilityCell {
         capability: cell.capability.clone(),
+        label: routectl_router::capability_label(&cell.capability),
         verdict: cell
             .shown
             .map_or(routectl_router::VERDICT_MIXED, |s| s.verdict),
         supported: cell.shown.and_then(|s| s.supported),
         source: cell.shown.and_then(|s| s.source),
         layer: cell.layer,
+        evidence: cell.shown.and_then(|s| s.evidence),
         action: cell.action,
+        refusal_effect: cell.refusal_effect.map(RefusalEffect::as_str),
+        restricted: cell.is_restricted,
+        ceiling: ceiling.map(|c| c.tokens),
+        ceiling_usable: ceiling.map(|c| c.usable),
     }
 }
 
@@ -465,6 +523,10 @@ pub(super) mod fixture;
 #[cfg(test)]
 #[path = "models_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "models_restricted_tests.rs"]
+mod restricted_tests;
 
 #[cfg(test)]
 #[path = "doctor_models_count_tests.rs"]

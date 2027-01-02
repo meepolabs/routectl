@@ -95,6 +95,13 @@ pub struct UpstreamMeta {
     /// stamp it, which a render must treat as a foreign dialect. Not a
     /// quota family.
     pub wire_dialect: Option<IngressDialect>,
+    /// Whether the parser put this response's web searches and citations in
+    /// another dialect's form. See [`Self::converted_search`].
+    converted_search: bool,
+    /// Whether the upstream marked this response or chunk as a refusal. Read
+    /// only to keep a refused turn from counting as capability evidence;
+    /// never rendered. See [`Self::refused`].
+    refused: bool,
 }
 
 impl UpstreamMeta {
@@ -111,6 +118,8 @@ impl UpstreamMeta {
             openai_chat: None,
             openai_responses: None,
             wire_dialect: None,
+            converted_search: false,
+            refused: false,
         }
     }
 
@@ -125,6 +134,8 @@ impl UpstreamMeta {
             openai_chat: None,
             openai_responses: None,
             wire_dialect: None,
+            converted_search: false,
+            refused: false,
         }
     }
 
@@ -139,6 +150,8 @@ impl UpstreamMeta {
             openai_chat: None,
             openai_responses: None,
             wire_dialect: None,
+            converted_search: false,
+            refused: false,
         }
     }
 
@@ -153,6 +166,8 @@ impl UpstreamMeta {
             openai_chat: None,
             openai_responses: None,
             wire_dialect: None,
+            converted_search: false,
+            refused: false,
         }
     }
 
@@ -172,6 +187,8 @@ impl UpstreamMeta {
             }),
             openai_responses: None,
             wire_dialect: None,
+            converted_search: false,
+            refused: false,
         }
     }
 
@@ -187,6 +204,8 @@ impl UpstreamMeta {
             openai_chat: None,
             openai_responses: Some(envelope),
             wire_dialect: None,
+            converted_search: false,
+            refused: false,
         }
     }
 
@@ -205,6 +224,21 @@ impl UpstreamMeta {
         self
     }
 
+    /// This carrier with the mark that the parser put the response's web
+    /// searches and citations in the client dialect's form.
+    #[must_use]
+    pub const fn with_converted_search(mut self) -> Self {
+        self.converted_search = true;
+        self
+    }
+
+    /// Whether the parser made the search items and citations of this response
+    /// for the client's dialect. An upstream can send objects of those types
+    /// itself; without this mark a render must not take them for the parser's.
+    pub const fn converted_search(&self) -> bool {
+        self.converted_search
+    }
+
     /// The upstream OpenAI Chat Completions `system_fingerprint`, if carried.
     pub fn system_fingerprint(&self) -> Option<&str> {
         self.openai_chat
@@ -219,8 +253,8 @@ impl UpstreamMeta {
             .and_then(|envelope| envelope.message_item_id.as_deref())
     }
 
-    /// The upstream OpenAI Responses `output_text` part a chunk's or
-    /// response's text is, if carried: see [`ResponsesEnvelope::message_part`].
+    /// The upstream OpenAI Responses `output_text` part a chunk's text is, if
+    /// carried: see [`ResponsesEnvelope::message_part`].
     pub fn responses_message_part(&self) -> Option<&(MessageItemKey, u32)> {
         self.openai_responses
             .as_ref()
@@ -232,6 +266,31 @@ impl UpstreamMeta {
         self.openai_responses
             .as_ref()
             .and_then(|envelope| envelope.created_at)
+    }
+
+    /// A carrier holding only the mark that the upstream refused this
+    /// response or chunk.
+    #[must_use]
+    pub fn refusal() -> Self {
+        Self {
+            refused: true,
+            ..Self::default()
+        }
+    }
+
+    /// Whether the upstream marked this response or chunk as a refusal.
+    /// Sticky across [`Self::merge`]. A reader of capability evidence treats
+    /// a stream with any refused chunk as refused; nothing renders it.
+    pub const fn refused(&self) -> bool {
+        self.refused
+    }
+
+    /// This carrier with the refusal mark removed, for a reader that must
+    /// see the carrier as it would be without one.
+    #[must_use]
+    pub const fn without_refusal(mut self) -> Self {
+        self.refused = false;
+        self
     }
 
     /// True when this carrier holds a provider quota family. Opening usage
@@ -264,6 +323,8 @@ impl UpstreamMeta {
                 (mine, theirs) => mine.or(theirs),
             },
             wire_dialect: self.wire_dialect.or(other.wire_dialect),
+            converted_search: self.converted_search || other.converted_search,
+            refused: self.refused || other.refused,
         }
     }
 
@@ -537,10 +598,12 @@ pub struct ResponsesEnvelope {
     /// message item's [`MessageItemKey`] and its position in the item's
     /// `content`. On a stream it rides on the first text chunk of each part
     /// and holds until the next one, so two message items stay apart
-    /// whatever their ids. On a complete response it is set only when the
-    /// answer's text is exactly this one part, the one case where the
-    /// part's members describe the text the render emits.
+    /// whatever their ids. A chunk carrying refusal text names its
+    /// `refusal` part here the same way. Stream only.
     pub message_part: Option<(MessageItemKey, u32)>,
+    /// Every `message` output item of a complete response, in order, for the
+    /// Responses render alone to split the canonical content back into.
+    pub message_items: Vec<ResponsesMessageItem>,
     /// The raw `created_at` of the response, in epoch seconds.
     pub created_at: Option<i64>,
     /// Top-level response members canonical does not model, for the
@@ -578,7 +641,13 @@ impl ResponsesEnvelope {
     pub fn merge(self, other: Self) -> Self {
         let mut extras = other.extras;
         extras.extend(self.extras);
+        let message_items = if self.message_items.is_empty() {
+            other.message_items
+        } else {
+            self.message_items
+        };
         Self {
+            message_items,
             message_item_id: self.message_item_id.or(other.message_item_id),
             message_part: self.message_part.or(other.message_part),
             created_at: self.created_at.or(other.created_at),
@@ -589,14 +658,56 @@ impl ResponsesEnvelope {
     }
 }
 
+/// One `message` output item of a complete response: which parts of the
+/// canonical content are its own. It holds none of their text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ResponsesMessageItem {
+    /// The key its parts' members are carried under.
+    pub key: MessageItemKey,
+    /// The item's `id`, when it has a non-empty one.
+    pub id: Option<String>,
+    /// Each content part the canonical content holds, in order, with its
+    /// position in the item's `content`.
+    pub parts: Vec<(u32, ResponsesMessagePart)>,
+}
+
+impl ResponsesMessageItem {
+    /// The item keyed `key` whose `id` is `id` (empty: none), without parts.
+    pub fn new(key: MessageItemKey, id: &str) -> Self {
+        Self {
+            key,
+            id: (!id.is_empty()).then(|| id.to_owned()),
+            parts: Vec::new(),
+        }
+    }
+}
+
+/// What a content part of a [`ResponsesMessageItem`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ResponsesMessagePart {
+    /// An `output_text` part: the next `len` bytes of the content's text.
+    Text {
+        /// The length of its text in bytes.
+        len: usize,
+    },
+    /// A `refusal` part: the content's next refusal.
+    Refusal,
+}
+
 /// The members of Responses output items canonical does not model, each
 /// item's members keyed by the wire identity the render emits it under.
 /// Read only by the Responses render.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub struct ResponsesItemMembers {
-    /// `message` item members, keyed by the item `id`.
+    /// `message` item members, keyed by the item `id`, for an item whose
+    /// [`MessageItemKey`] is its id.
     pub message: BTreeMap<String, Map<String, Value>>,
+    /// The members of every other `message` item, keyed by its
+    /// [`MessageItemKey::Ordinal`].
+    pub message_by_ordinal: BTreeMap<u32, Map<String, Value>>,
     /// `function_call` item members, keyed by the item `call_id`.
     pub function_call: BTreeMap<String, Map<String, Value>>,
     /// `reasoning` item members, keyed by the item `id`.
@@ -607,9 +718,32 @@ pub struct ResponsesItemMembers {
 }
 
 impl ResponsesItemMembers {
+    /// Carry `members` for the `message` item keyed `key`.
+    pub fn insert_message(&mut self, key: &MessageItemKey, members: Map<String, Value>) {
+        match key {
+            MessageItemKey::Id(id) => self.message.insert(id.clone(), members),
+            MessageItemKey::Ordinal(at) => self.message_by_ordinal.insert(*at, members),
+        };
+    }
+
+    /// The members of the `message` item keyed `key`, or of one known by its
+    /// `id` alone (none: the empty id).
+    pub fn message_members(
+        &self,
+        key: Option<&MessageItemKey>,
+        id: Option<&str>,
+    ) -> Option<&Map<String, Value>> {
+        match key {
+            Some(MessageItemKey::Id(id)) => self.message.get(id),
+            Some(MessageItemKey::Ordinal(at)) => self.message_by_ordinal.get(at),
+            None => self.message.get(id.unwrap_or_default()),
+        }
+    }
+
     /// True when no item or part carries a member.
     pub fn is_empty(&self) -> bool {
         self.message.is_empty()
+            && self.message_by_ordinal.is_empty()
             && self.function_call.is_empty()
             && self.reasoning.is_empty()
             && self.message_parts.is_empty()
@@ -621,6 +755,8 @@ impl ResponsesItemMembers {
     pub fn merge(self, other: Self) -> Self {
         let mut message = other.message;
         message.extend(self.message);
+        let mut message_by_ordinal = other.message_by_ordinal;
+        message_by_ordinal.extend(self.message_by_ordinal);
         let mut function_call = other.function_call;
         function_call.extend(self.function_call);
         let mut reasoning = other.reasoning;
@@ -629,6 +765,7 @@ impl ResponsesItemMembers {
         message_parts.extend(self.message_parts);
         Self {
             message,
+            message_by_ordinal,
             function_call,
             reasoning,
             message_parts,
@@ -642,19 +779,24 @@ impl ResponsesItemMembers {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum MessageItemKey {
-    /// The item's `id`: non-empty, and the first message item of the
-    /// response to carry it.
+    /// The item's `id`: non-empty, at most 256 bytes, and the first message
+    /// item of the response to carry it.
     Id(String),
     /// The item's position among the message items of the response, for an
-    /// item with no `id` or one an earlier message item already used.
+    /// item with no `id`, a longer one, or one an earlier message item
+    /// already used.
     Ordinal(u32),
 }
+
+/// Longest item id, in bytes, used as a key. A key is copied for every part
+/// of its item.
+const MAX_KEY_ID_BYTES: usize = 256;
 
 /// Hands out the [`MessageItemKey`] of each `message` output item of one
 /// response, in the order the items appear. The parser walks the items
 /// through one of these and sends each key on with the item's text
-/// ([`ResponsesEnvelope::message_part`]), so a render never derives a key
-/// itself.
+/// ([`ResponsesEnvelope::message_part`]). A render that walks the carried
+/// `output_item.added` events of a stream through another gets the same keys.
 #[derive(Debug, Clone, Default)]
 pub struct MessageItemKeys {
     seen: std::collections::BTreeSet<String>,
@@ -666,7 +808,8 @@ impl MessageItemKeys {
     pub fn next(&mut self, id: &str) -> MessageItemKey {
         let ordinal = self.next_ordinal;
         self.next_ordinal = self.next_ordinal.saturating_add(1);
-        if !id.is_empty() && self.seen.insert(id.to_owned()) {
+        let is_usable = !id.is_empty() && id.len() <= MAX_KEY_ID_BYTES;
+        if is_usable && self.seen.insert(id.to_owned()) {
             MessageItemKey::Id(id.to_owned())
         } else {
             MessageItemKey::Ordinal(ordinal)
@@ -889,6 +1032,31 @@ mod tests {
         );
     }
 
+    /// An item with its own id and one without keep their members apart, in a
+    /// merge too, where `self` wins an item both carry.
+    #[test]
+    fn message_members_are_found_under_the_items_own_key() {
+        // Arrange
+        let (named, unnamed) = (MessageItemKey::Id("m".into()), MessageItemKey::Ordinal(1));
+        let carrying = |key: &MessageItemKey, phase: &str| {
+            let mut members = ResponsesItemMembers::default();
+            members.insert_message(key, object(serde_json::json!({"phase": phase})));
+            members
+        };
+        let older = carrying(&named, "b").merge(carrying(&unnamed, "old"));
+
+        // Act
+        let merged = carrying(&unnamed, "a").merge(older);
+
+        // Assert
+        let phase = |key, id| merged.message_members(key, id).map(|m| m["phase"].clone());
+        assert_eq!(phase(Some(&unnamed), Some("m")), Some("a".into()));
+        assert_eq!(phase(Some(&named), None), Some("b".into()));
+        assert_eq!(phase(None, Some("m")), Some("b".into()));
+        assert_eq!(phase(Some(&MessageItemKey::Ordinal(2)), Some("m")), None);
+        assert!(!carrying(&unnamed, "a").is_empty());
+    }
+
     /// A fingerprint-only carrier can be built in a const context.
     #[test]
     fn a_fingerprint_carrier_is_const_constructible() {
@@ -898,12 +1066,14 @@ mod tests {
         assert_eq!(fingerprint_only().system_fingerprint(), Some(""));
     }
 
-    /// Each message item gets its own key: its id when it is non-empty and
-    /// unused, its position among the message items otherwise.
+    /// Each message item gets its own key: its id when it is non-empty, short
+    /// enough and unused, its position among the message items otherwise.
     #[test]
-    fn message_item_keys_never_share_a_key_or_use_an_empty_id() {
+    fn message_item_keys_never_share_a_key_or_use_an_empty_or_long_id() {
         // Arrange
-        let ids = ["msg_a", "", "msg_a", "msg_b", ""];
+        let longest = "m".repeat(256);
+        let too_long = "m".repeat(257);
+        let ids = ["msg_a", "", "msg_a", "msg_b", "", &longest, &too_long];
         let mut keys = MessageItemKeys::default();
 
         // Act
@@ -918,6 +1088,8 @@ mod tests {
                 MessageItemKey::Ordinal(2),
                 MessageItemKey::Id("msg_b".into()),
                 MessageItemKey::Ordinal(4),
+                MessageItemKey::Id(longest.clone()),
+                MessageItemKey::Ordinal(6),
             ]
         );
     }
@@ -1312,6 +1484,16 @@ mod tests {
         assert_eq!(tag_from_other, Some(IngressDialect::Anthropic));
         assert_eq!(tag_from_self, Some(IngressDialect::Anthropic));
         assert_eq!(both, Some(IngressDialect::Anthropic));
+    }
+
+    #[test]
+    fn meta_merge_keeps_the_converted_search_mark_from_either_side() {
+        let marked = UpstreamMeta::default().with_converted_search();
+        let quota = UpstreamMeta::from_codex(CodexQuota::default());
+
+        assert!(quota.clone().merge(marked.clone()).converted_search());
+        assert!(marked.merge(quota.clone()).converted_search());
+        assert!(!quota.clone().merge(quota).converted_search());
     }
 
     fn envelope_extras(pairs: &[(&str, i64)]) -> ResponsesEnvelope {

@@ -335,12 +335,16 @@ fn known_failure_classes() -> Vec<FailureClass> {
         FailureClass::Timeout,
         FailureClass::NetworkError,
         FailureClass::Overloaded,
+        FailureClass::RefusedReply,
         FailureClass::FeatureUnsupported {
             capability: "any".to_string(),
         },
         FailureClass::Unknown,
     ]
 }
+
+/// The one class with a token and no `[retry.classes]` key.
+const UNNAMEABLE: &str = "refused-reply";
 
 /// The ten operator-nameable config failure classes.
 const fn config_failure_classes() -> [ConfigFailureClass; 10] {
@@ -360,7 +364,7 @@ const fn config_failure_classes() -> [ConfigFailureClass; 10] {
 
 /// The kebab failure-class vocabulary is ONE set shared by three surfaces: the
 /// canonical `FailureClass::class_token`, the operator-facing
-/// `ConfigFailureClass` serde names, and the `errors_by_class` keys the usage
+/// `ConfigFailureClass` serde names (all but [`UNNAMEABLE`]), and the `errors_by_class` keys the usage
 /// panel renders. This pins the first two against each other AND proves the
 /// wire path end-to-end -- a real upstream failure classified through the
 /// capture guard, written to the ledger as `resolved_class`, and read back
@@ -374,7 +378,7 @@ async fn errors_by_class_vocabulary_agrees_end_to_end() {
         .filter_map(|c| c.class_token().map(str::to_string))
         .collect();
     // (c) the operator-facing ConfigFailureClass serde kebab names.
-    let config_vocab: BTreeSet<String> = config_failure_classes()
+    let mut config_vocab: BTreeSet<String> = config_failure_classes()
         .iter()
         .map(|c| {
             serde_json::to_value(c)
@@ -384,9 +388,13 @@ async fn errors_by_class_vocabulary_agrees_end_to_end() {
                 .to_string()
         })
         .collect();
+    assert!(
+        config_vocab.insert(UNNAMEABLE.into()),
+        "it has no config key"
+    );
     assert_eq!(
         class_token_vocab, config_vocab,
-        "class_token and ConfigFailureClass serde vocabularies must be identical"
+        "class_token and ConfigFailureClass serde vocabularies must agree"
     );
 
     // (b) drive a real upstream failure: the capture guard classifies it,
@@ -409,7 +417,7 @@ async fn errors_by_class_vocabulary_agrees_end_to_end() {
 
     // The usage writer persists asynchronously; poll the panel until the
     // classified error row lands.
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + routectl_usage::test_support::WRITER_HANG_LIMIT;
     let totals = loop {
         let usage: Value = client
             .get(format!("{base}/status/usage?window=all"))

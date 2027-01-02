@@ -1258,3 +1258,126 @@ fn content_block_members_from_another_dialect_or_unstamped_are_not_rendered() {
         );
     }
 }
+
+/// Typed parts keep their order, and a tool call that is not among them
+/// follows them.
+#[test]
+fn a_tool_call_missing_from_the_parts_follows_them() {
+    let text = json!({"type": "text", "text": "looking"});
+    let tool_use = |id: &str| json!({"type": "tool_use", "id": id, "name": "ls", "input": {}});
+    let call = |id: &str| json!({"id": id, "type": "function", "function": {"name": "ls", "arguments": "{}"}});
+    // (row, parts, tool calls, rendered content)
+    let rows = [
+        (
+            "text part only",
+            json!([text]),
+            vec![call("b")],
+            json!([text, tool_use("b")]),
+        ),
+        (
+            "text before a listed call",
+            json!([text, tool_use("a")]),
+            vec![call("a"), call("b")],
+            json!([text, tool_use("a"), tool_use("b")]),
+        ),
+        (
+            "text after a listed call",
+            json!([tool_use("a"), text]),
+            vec![call("a"), call("b")],
+            json!([tool_use("a"), text, tool_use("b")]),
+        ),
+    ];
+    for (row, parts, calls, expected) in rows {
+        // Arrange
+        let mut resp = response_with_part_members(None, &json!({}));
+        let message = &mut resp.choices[0].message;
+        message.content = serde_json::from_value(parts).expect("typed parts");
+        message.tool_calls = Some(calls);
+
+        // Act
+        let v = AnthropicIngress.render_response_value(resp).unwrap();
+
+        // Assert
+        assert_eq!(v["content"], expected, "{row}");
+    }
+}
+
+/// A refusal is a text block of its own after the text and before the first
+/// tool call, also when the calls sit among the typed parts. Beside a call
+/// the reply stops with `tool_use`; a server tool is not one the client runs.
+/// A reply with no refusal text keeps the order of its parts.
+#[test]
+fn a_refusal_is_a_text_block_before_the_first_tool_use() {
+    let text = json!({"type": "text", "text": "looking"});
+    let no = json!({"type": "text", "text": "no"});
+    let tool_use = |id: &str| json!({"type": "tool_use", "id": id, "name": "ls", "input": {}});
+    let server_tool = json!({"type": "server_tool_use", "id": "s", "name": "ls", "input": {}});
+    let call = json!({"id": "b", "type": "function",
+                      "function": {"name": "ls", "arguments": "{}"}});
+    // (row, content, tool calls, refusal, rendered content, stop reason)
+    let rows = [
+        (
+            "calls among the parts",
+            json!([text, tool_use("a"), text, tool_use("c")]),
+            None,
+            Some("no"),
+            json!([text, no, tool_use("a"), text, tool_use("c")]),
+            "tool_use",
+        ),
+        (
+            "a call beside the parts",
+            json!([text]),
+            Some(vec![call]),
+            Some("no"),
+            json!([text, no, tool_use("b")]),
+            "tool_use",
+        ),
+        (
+            "a server tool",
+            json!([text, server_tool]),
+            None,
+            Some("no"),
+            json!([text, server_tool, no]),
+            "refusal",
+        ),
+        (
+            "no call",
+            json!([text]),
+            None,
+            Some("no"),
+            json!([text, no]),
+            "refusal",
+        ),
+        (
+            "an empty refusal",
+            json!([tool_use("a"), text]),
+            None,
+            Some(""),
+            json!([tool_use("a"), text]),
+            "tool_use",
+        ),
+        (
+            "no refusal",
+            json!([tool_use("a"), text]),
+            None,
+            None,
+            json!([tool_use("a"), text]),
+            "tool_use",
+        ),
+    ];
+    for (row, parts, calls, refusal, expected, stop_reason) in rows {
+        // Arrange
+        let mut resp = response_with_part_members(None, &json!({}));
+        let message = &mut resp.choices[0].message;
+        message.content = serde_json::from_value(parts).expect("typed parts");
+        message.tool_calls = calls;
+        message.refusal = refusal.map(str::to_owned);
+
+        // Act
+        let v = AnthropicIngress.render_response_value(resp).unwrap();
+
+        // Assert
+        assert_eq!(v["content"], expected, "{row}");
+        assert_eq!(v["stop_reason"], stop_reason, "{row}");
+    }
+}

@@ -43,10 +43,9 @@ for TOML configuration see [CONFIGURATION.md](CONFIGURATION.md).
   provider factory, and model facts: `prices/` (the price-table
   format, its bounded parser, the models.dev converter, and the
   per-field precedence `[models.X.pricing]` > refreshed
-  table > shipped table > unknown) and `cost_gate.rs` (fixed cache
-  rules per provider kind). A model's context window and output
-  ceiling come only from its `[models.X]` entry; there is no model
-  catalog. A `[pools.<name>]` block groups same-kind member
+  table > shipped table > unknown). A model's context window and
+  output ceiling come only from its `[models.X]` entry; there is no
+  model catalog. A `[pools.<name>]` block groups same-kind member
   provider entries; the factory compiles one seat per usable member
   (from that member's OWN credential ref) once per pool, and
   `seat_pool.rs` owns the request-time dispatch order plus the
@@ -84,6 +83,10 @@ for TOML configuration see [CONFIGURATION.md](CONFIGURATION.md).
   two-server cross-host redirect pin every credentialed egress lane's
   redirect regression test drives); depended on by the other crates'
   test targets only, never by shipped code.
+
+- `crates/routectl-wiremock/` -- dev-only; the workspace dependency named
+  `wiremock` points here. Re-exports the published crate with its own
+  `MockServer`, whose drop cannot block on a spent tokio budget.
 
 ## Hub-and-spoke contract
 

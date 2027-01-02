@@ -43,6 +43,7 @@ use routectl_core::wire_check::EgressKind;
 use crate::config::{CapabilityConfig, Config, ProviderEntry};
 use crate::learned_capability::{BetaLaneReading, LearnedRegistryEntry, negative_is_advisory};
 use crate::override_registry::OverrideVerdict;
+use crate::router::{RefusalAnswer, RequestEdit};
 
 mod display;
 
@@ -52,8 +53,11 @@ pub use display::{DisplayInputs, resolve_display};
 /// Action token: an operator route-away override hard-drops the target.
 pub const ACTION_DROP: &str = "drop";
 /// Action token: the target is demoted to the tail of its chain (an acting
-/// learned negative).
+/// learned negative no repair answers).
 pub const ACTION_ROUTE_AWAY: &str = "route_away";
+/// Action token: a refused request field is removed or changed, and the target
+/// keeps its place in the chain.
+pub const ACTION_ADJUST: &str = "adjust";
 /// Action token: the capability is stripped from the request in place.
 pub const ACTION_STRIP: &str = "strip";
 /// Action token: the negative's decay window has lapsed, so the next request
@@ -89,6 +93,9 @@ pub enum Wire {
     Withhold,
     /// The capability is stripped from the request in place.
     Strip,
+    /// The request field is removed or changed. Display mode only: dispatch
+    /// decides a field repair per request, in the chain filter and pre-flight.
+    Adjust,
 }
 
 /// What happens to the target in the chain.
@@ -100,6 +107,63 @@ pub enum Routing {
     Tail,
     /// The target is dropped from the chain.
     Drop,
+}
+
+/// What a learned refusal says about a request that carries what was refused:
+/// what an acting one normally does to it, where the router confirms that
+/// dispatch does it, or that the refusal is due for a re-test. Display mode only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefusalEffect {
+    /// The refused setting is edited before sending; the target keeps its place.
+    Edited(RequestEdit),
+    /// The target is tried after the others in its chain.
+    MayMove,
+    /// The refusal is due for a re-test that no request holds. It says nothing
+    /// about what a request meets.
+    Due,
+}
+
+impl RefusalEffect {
+    /// The stable token the status surface renders.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Edited(RequestEdit::Removed) => "removed",
+            Self::Edited(RequestEdit::Changed) => "changed",
+            Self::MayMove => "may_move",
+            Self::Due => "due",
+        }
+    }
+
+    /// The effect of the decided axes, confirmed by the router's `answer`.
+    const fn confirmed(
+        wire: Wire,
+        routing: Routing,
+        answer: Option<RefusalAnswer>,
+    ) -> Option<Self> {
+        match (routing, wire) {
+            (Routing::Keep, Wire::Adjust) => match answer {
+                Some(RefusalAnswer::Adjust(Some(edit))) => Some(Self::Edited(edit)),
+                _ => None,
+            },
+            (Routing::Keep, Wire::Strip | Wire::Withhold) => match answer {
+                Some(RefusalAnswer::ConfirmsResolved) => Some(Self::Edited(RequestEdit::Removed)),
+                _ => None,
+            },
+            (Routing::Tail, Wire::Send | Wire::Withhold | Wire::Strip | Wire::Adjust) => {
+                match answer {
+                    Some(RefusalAnswer::MoveTarget | RefusalAnswer::ConfirmsResolved) => {
+                        Some(Self::MayMove)
+                    }
+                    _ => None,
+                }
+            }
+            (Routing::Keep, Wire::Send) => match answer {
+                Some(RefusalAnswer::Due) => Some(Self::Due),
+                _ => None,
+            },
+            (Routing::Drop, Wire::Send | Wire::Withhold | Wire::Strip | Wire::Adjust) => None,
+        }
+    }
 }
 
 /// A precedence tier. Tiers order strongest first, by their position in the
@@ -236,9 +300,8 @@ impl LearnedInput {
                 tier,
                 source,
             }),
-            BetaLaneReading::ProbeAdmitted { source } | BetaLaneReading::ProbeFree { source } => {
-                Some(Self::Lapsed { source })
-            }
+            BetaLaneReading::ProbeAdmitted { source, .. }
+            | BetaLaneReading::ProbeFree { source } => Some(Self::Lapsed { source }),
             BetaLaneReading::VerifiedPositive { source } => Some(Self::Verified { source }),
             BetaLaneReading::NoVerdict => None,
         }
@@ -314,6 +377,9 @@ pub struct CellContext {
     /// for a beta flag on a lane that refuses the beta bag key; consulted
     /// after the pin and before every other tier.
     representable: bool,
+    /// Whether the request offers the capability and runs without it. Set per
+    /// request, by [`Self::dispensable`]; a display surface has no request.
+    dispensable: bool,
 }
 
 impl CellContext {
@@ -339,6 +405,18 @@ impl CellContext {
             ),
             representable: !(beta_flag
                 && crate::beta_capability::refuses_beta_bag_key(egress_kind, upstream)),
+            dispensable: false,
+        }
+    }
+
+    /// This cell for a request that runs without the capability: a refusal of
+    /// it, learned or set by the operator, strips it and the target keeps its
+    /// place.
+    pub(crate) const fn dispensable(self) -> Self {
+        Self {
+            droppable: true,
+            dispensable: true,
+            ..self
         }
     }
 
@@ -393,6 +471,7 @@ impl CellContext {
             beta_flag,
             droppable,
             representable,
+            dispensable: false,
         }
     }
 }
@@ -408,6 +487,7 @@ pub struct Resolution {
     learned: Option<LearnedInput>,
     pinned: bool,
     shown: Option<Shown>,
+    refusal_effect: Option<RefusalEffect>,
 }
 
 impl Resolution {
@@ -427,6 +507,7 @@ impl Resolution {
             learned: None,
             pinned,
             shown: None,
+            refusal_effect: None,
         }
     }
 
@@ -464,6 +545,15 @@ impl Resolution {
         self.learned
     }
 
+    /// What the learned refusal that decided the cell does to a request, or
+    /// that it is due for a re-test. `None` when no refusal decided it, when
+    /// dispatch does not do what the cell resolves to, or while a request holds
+    /// the re-test.
+    /// Filled by the display mode only.
+    pub const fn refusal_effect(&self) -> Option<RefusalEffect> {
+        self.refusal_effect
+    }
+
     /// Whether an operator wire floor pins the capability on the target.
     pub const fn pinned(&self) -> bool {
         self.pinned
@@ -481,6 +571,7 @@ impl Resolution {
             (Routing::Drop, _) => ACTION_DROP,
             (Routing::Tail, _) => ACTION_ROUTE_AWAY,
             (Routing::Keep, Wire::Strip) => ACTION_STRIP,
+            (Routing::Keep, Wire::Adjust) => ACTION_ADJUST,
             (Routing::Keep, Wire::Withhold) => ACTION_WITHHOLD,
             (Routing::Keep, Wire::Send) if self.reprobe() => ACTION_REPROBE,
             (Routing::Keep, Wire::Send) => match self.supported {
@@ -556,6 +647,7 @@ pub const fn resolve_operator(
         pinned,
         override_verdict,
         learned: None,
+        refusal_answer: None,
         seed: None,
         ctx,
     };
@@ -575,6 +667,7 @@ pub const fn resolve_open(
         pinned: cell.pinned,
         override_verdict: None,
         learned,
+        refusal_answer: None,
         seed,
         ctx: cell.ctx,
     };
@@ -610,7 +703,7 @@ const fn opinion(layer: Layer, inputs: DisplayInputs) -> Option<Resolution> {
         Layer::Pin => pin_opinion(inputs.pinned, inputs.ctx),
         Layer::Representability => representability_opinion(inputs.pinned, inputs.ctx),
         Layer::Override => override_opinion(inputs.pinned, inputs.override_verdict, inputs.ctx),
-        Layer::Learned => learned_opinion(inputs.learned, cell),
+        Layer::Learned => learned_opinion(inputs.learned, inputs.refusal_answer, cell),
         Layer::Seed => seed_opinion(inputs.seed, cell),
     }
 }
@@ -668,6 +761,13 @@ const fn override_opinion(
             Some(false),
             pinned,
         )),
+        Some(OverrideVerdict::RouteAway) if ctx.dispensable && !pinned => Some(Resolution::new(
+            Wire::Strip,
+            Routing::Keep,
+            Layer::Override,
+            Some(false),
+            pinned,
+        )),
         Some(OverrideVerdict::RouteAway) => Some(Resolution::new(
             Wire::Send,
             Routing::Drop,
@@ -678,7 +778,11 @@ const fn override_opinion(
     }
 }
 
-const fn learned_opinion(learned: Option<LearnedInput>, cell: OpenCell) -> Option<Resolution> {
+const fn learned_opinion(
+    learned: Option<LearnedInput>,
+    refusal_answer: Option<RefusalAnswer>,
+    cell: OpenCell,
+) -> Option<Resolution> {
     let Some(input) = learned else {
         return None;
     };
@@ -690,14 +794,25 @@ const fn learned_opinion(learned: Option<LearnedInput>, cell: OpenCell) -> Optio
         LearnedInput::Verified { .. } => (Wire::Send, Routing::Keep, true),
         LearnedInput::Lapsed { .. } => (Wire::Send, Routing::Keep, false),
         LearnedInput::Acting { .. } if cell.ctx.beta_flag => (Wire::Withhold, Routing::Keep, false),
-        LearnedInput::Acting {
-            phase: FailurePhase::F1,
-            ..
-        } if cell.ctx.droppable && !cell.pinned => (Wire::Strip, Routing::Keep, false),
-        LearnedInput::Acting { .. } => (Wire::Send, Routing::Tail, false),
+        LearnedInput::Acting { phase, .. }
+            if cell.ctx.droppable
+                && !cell.pinned
+                && (cell.ctx.dispensable || matches!(phase, FailurePhase::F1)) =>
+        {
+            (Wire::Strip, Routing::Keep, false)
+        }
+        LearnedInput::Acting { .. } => match refusal_answer {
+            Some(RefusalAnswer::Adjust(_)) => (Wire::Adjust, Routing::Keep, false),
+            Some(RefusalAnswer::SendAsAsked) => (Wire::Send, Routing::Keep, false),
+            Some(
+                RefusalAnswer::MoveTarget | RefusalAnswer::ConfirmsResolved | RefusalAnswer::Due,
+            )
+            | None => (Wire::Send, Routing::Tail, false),
+        },
     };
     let mut decided = Resolution::new(wire, routing, Layer::Learned, Some(supported), cell.pinned);
     decided.learned = Some(input);
+    decided.refusal_effect = RefusalEffect::confirmed(wire, routing, refusal_answer);
     Some(decided)
 }
 
@@ -731,6 +846,7 @@ const fn no_opinion(pinned: bool) -> Resolution {
         learned: None,
         pinned,
         shown: None,
+        refusal_effect: None,
     }
 }
 

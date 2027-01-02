@@ -68,6 +68,7 @@ fn planner_verdict_for(
         .expect("one target for the fixture model");
     let (_planned, records, _plan) = router.plan_field_preflight(
         req,
+        req,
         &target,
         crate::router::class_observe::DispatchSurface::Complete,
     );
@@ -675,7 +676,7 @@ fn rebuild_convergence_router_inner(previous: &Router, config: Config) -> Router
 /// was never holding. Both are well-formed readings of a broken surface.
 ///
 /// Mutation check: swap the order of the lane gate and the override mask in
-/// `blocked_reason_for` -> the masked case reds, because a masked verdict on a
+/// `field_answer::blocked_reason` -> the masked case reds, because a masked verdict on a
 /// refused lane then reports the mask while the planner reports the lane.
 #[test]
 fn the_planner_and_the_status_surface_agree_on_every_gate() {

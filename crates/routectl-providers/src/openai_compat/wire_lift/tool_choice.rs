@@ -17,6 +17,9 @@
 //!   {"type":"any"}                   -> "required"
 //!   {"type":"none"}                  -> "none"
 //!   anything else                    -> warn + drop
+//!
+//! A choice naming a freeform tool is left out ahead of this mapping; the
+//! tools lift counts and logs it with the tool.
 
 use serde_json::Value;
 use tracing::warn;
@@ -35,7 +38,11 @@ pub fn lift(id: &str, obj: &mut serde_json::Map<String, Value>, req: &ChatReques
     };
 
     let mut dropped_shape = false;
-    let lifted = map_tool_choice(id, tc, &mut dropped_shape);
+    let lifted = if super::tools::withholds_freeform_choice(req) {
+        None
+    } else {
+        map_tool_choice(id, tc, &mut dropped_shape)
+    };
     match lifted {
         Some(v) => {
             obj.insert("tool_choice".to_string(), v);
@@ -63,6 +70,7 @@ pub fn lift(id: &str, obj: &mut serde_json::Map<String, Value>, req: &ChatReques
     // eligible for deletion until then.
     // TRANSLATION-DROP: lane=openai-compat class=forcing_tool_choice_without_tools test=forcing_tool_choice_without_tools_drops_and_warns
     let mut dropped_forcing = false;
+    let is_emptied = wire_tools_empty(obj) && super::tools::leaves_out_freeform_tool(req);
     if wire_tools_empty(obj) && tool_choice_is_forcing(obj.get("tool_choice")) {
         dropped_forcing = true;
         drop_unrepresentable(
@@ -71,6 +79,9 @@ pub fn lift(id: &str, obj: &mut serde_json::Map<String, Value>, req: &ChatReques
             "forcing tool_choice with no tools to force",
         );
         obj.remove("tool_choice");
+        declare_tool_choice_removed(req);
+    } else if is_emptied && obj.remove("tool_choice").is_some() {
+        // TRANSLATION-DROP: structural -- `auto` and `none` ask nothing of a body whose only tools were freeform ones, a loss the tools lift counts
         declare_tool_choice_removed(req);
     }
 
@@ -118,17 +129,17 @@ fn wire_tools_empty(obj: &serde_json::Map<String, Value>) -> bool {
     }
 }
 
-/// True when the (post-map) wire tool_choice forces a tool call:
-/// the bare string `"required"` or an OpenAI `{type:"function", ...}`
-/// object. `"auto"` / `"none"` are not forcing. `map_tool_choice` nests
-/// a named tool under `function`, so no forcing output carries a bare
-/// top-level `name` key.
-fn tool_choice_is_forcing(tc: Option<&Value>) -> bool {
+/// True when the (post-map) wire tool_choice forces a tool call: the bare
+/// string `"required"`, or an object typed `function` or `custom`. Nothing else
+/// is forcing, a bare tool name included. `map_tool_choice` emits only the first
+/// two today.
+pub fn tool_choice_is_forcing(tc: Option<&Value>) -> bool {
     match tc {
         Some(Value::String(s)) => s == "required",
-        Some(Value::Object(o)) => {
-            matches!(o.get("type").and_then(|t| t.as_str()), Some("function"))
-        }
+        Some(Value::Object(o)) => matches!(
+            o.get("type").and_then(Value::as_str),
+            Some("function" | "custom")
+        ),
         _ => false,
     }
 }

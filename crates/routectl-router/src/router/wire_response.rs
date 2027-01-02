@@ -244,7 +244,12 @@ impl ResponseCheck {
             checked,
             outcome.findings.iter().map(|f| &f.path),
         );
-        count_wire_losses(self.observation.as_ref(), &outcome);
+        count_wire_losses(
+            self.observation.as_ref(),
+            self.lane,
+            Leg::Response,
+            &outcome,
+        );
     }
 
     /// Emit a finished stream's documents as the upstream success body and

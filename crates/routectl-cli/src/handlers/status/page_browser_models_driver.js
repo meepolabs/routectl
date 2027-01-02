@@ -13,8 +13,19 @@
 //   spanLanes         `[ms, ...]`: add one problem lane per entry, named
 //                     `span-<i>`, whose problem began that long before as_of
 //                     and which no cause line covers
-//   extraCapabilities `[{capability, verdict}, ...]`: add those resolved
-//                     capability cells to every lane
+//   extraCapabilities `[{capability, verdict, ...}, ...]`: add those
+//                     resolved capability cells to every lane; `supported`,
+//                     `layer`, `evidence`, `action` and `refusal_effect` are
+//                     copied when given
+//   builtRounds       `[[row, ...], ...]`: serve the models panel's rows as
+//                     a test built them, the first entry until a scenario
+//                     moves `builtRound` on
+//   learningRounds    `[flag, ...]`: with `builtRounds`, serve the models
+//                     panel's `learning_enabled` as that round's entry, or
+//                     leave the field out where it is null
+//   evidenceModel     the upstream the evidence scenarios pick
+//   firstPane         the upstream whose pane `models-restrictions` reads
+//                     before it picks the evidence model
 //   fleet             replace the lanes with FLEET (below), each built from
 //                     a served row, and answer the seven-day per-model read
 //                     with a request for each FLEET_USED nickname
@@ -68,14 +79,18 @@
   function addCapabilities(models) {
     models.data.rows.forEach(function (row) {
       opts.extraCapabilities.forEach(function (extra) {
-        row.capabilities.push({
+        var cell = {
           capability: extra.capability,
           verdict: extra.verdict,
           supported: null,
           source: null,
           layer: null,
           action: 'none'
+        };
+        ['supported', 'layer', 'evidence', 'action', 'refusal_effect'].forEach(function (k) {
+          if (k in extra) { cell[k] = extra[k]; }
         });
+        row.capabilities.push(cell);
       });
     });
   }
@@ -228,17 +243,28 @@
     return JSON.stringify(body);
   }
 
+  function serveLearning(data, flag) {
+    if (flag === null) { delete data.learning_enabled; } else { data.learning_enabled = flag; }
+  }
+
   // The upstreams a scenario has taken out of every later answer.
   var dropped = [];
+
+  // Which of `builtRounds` the answers serve.
+  var builtRound = 0;
 
   d.rewrite(function (url, text) {
     if (opts.fleet && url.pathname === '/status/query') { return fleetQuery(text); }
     if (url.pathname !== '/status' ||
         !(opts.attentionDown || opts.recoveredLane || opts.spanLanes || opts.extraCapabilities ||
-          opts.fleet || opts.noCapabilities || dropped.length)) {
+          opts.fleet || opts.noCapabilities || opts.builtRounds || dropped.length)) {
       return text;
     }
     var agg = JSON.parse(text);
+    if (opts.builtRounds) {
+      agg.panels.models.data.rows = JSON.parse(JSON.stringify(opts.builtRounds[builtRound]));
+      if (opts.learningRounds) { serveLearning(agg.panels.models.data, opts.learningRounds[builtRound]); }
+    }
     if (opts.fleet) { useFleet(agg.panels.models); }
     if (opts.spanLanes) { addSpanLanes(agg.panels.models); }
     if (opts.extraCapabilities) { addCapabilities(agg.panels.models); }
@@ -307,9 +333,14 @@
     });
   }
 
+  // The tab's pane slides in as it opens, and headless Chrome may still hold
+  // it mid-slide after the sleep, so the slide is ended here.
   function settled() {
     return d.waitUntil('the model list', lanesDrawn).then(lanesQueryAnswered)
-      .then(function () { return d.sleep(300); });
+      .then(function () { return d.sleep(300); })
+      .then(function () {
+        document.getElementById(LIST).closest('.pane').getAnimations().forEach(function (a) { a.finish(); });
+      });
   }
 
   function itemButtons() {
@@ -449,7 +480,7 @@
         id: btn.id,
         upstream: textIn(btn, '.models-upstream'),
         name: btn.computedName,
-        lane_count: textIn(btn, '.lp-sub'),
+        lane_count: textIn(btn, '.models-sub-lanes'),
         state: d.shownText(side),
         state_lines: Array.prototype.map.call(side.querySelectorAll('.models-state'), function (n) {
           return d.shownText(n);
@@ -676,7 +707,7 @@
     });
   });
 
-  // Every model's pane, then the Models badge and Doctor's model-problem line.
+  // Every model's pane, then the Models badge and Doctor's model-problem row.
   d.scenario('models-fleet', function () {
     var out = null;
     return settled().then(function () {
@@ -717,8 +748,22 @@
     });
   }
 
+  // Digits grouped in threes (`4,096`, `1,234,567`): one figure, so its
+  // commas join nothing.
+  var GROUPED_FIGURE = /(?<!\d)\d{1,3}(?:,\d{3})+(?!\d)/g;
+
+  // How many commas in `text` join two values: every comma outside a
+  // grouped figure, with or without a space after it.
+  function joiningCommas(text) {
+    return (text.replace(GROUPED_FIGURE, '').match(/,/g) || []).length;
+  }
+
+  // Strings whose joining commas the counter must count, and grouped
+  // figures it must not, read by the same counter as the lanes.
+  var COMMA_CONTROLS = ['search,thinking', 'web search, thinking', '4,096 tokens', '1,234,567'];
+
   // A lane's capability rows and changed paths, and what a chip or a comma
-  // would leave in its capability rows.
+  // joining two values would leave in its capability rows.
   function laneLists(block) {
     var caps = block.querySelectorAll(':scope > .models-lane-rows > .models-cap');
     var capText = Array.prototype.map.call(caps, function (n) { return n.textContent; }).join('|');
@@ -734,7 +779,7 @@
       caps: listRows(block, ':scope > .models-lane-rows > .models-cap', '.models-cap-name', '.models-cap-verdict'),
       paths: listRows(block, ':scope > .models-lane-rows > .models-path', '.models-path-name', '.models-path-count'),
       chips: block.querySelectorAll('.hchip, .hchips').length,
-      commas: (capText.match(/,/g) || []).length
+      commas: joiningCommas(capText)
     };
   }
 
@@ -751,7 +796,11 @@
         });
       });
       return step;
-    }).then(function () { return { lanes: lanes }; });
+    }).then(function () {
+      var controls = {};
+      COMMA_CONTROLS.forEach(function (text) { controls[text] = joiningCommas(text); });
+      return { lanes: lanes, comma_controls: controls };
+    });
   });
 
   // ---- every lane of a pane shares one layout --------------------------------
@@ -1391,16 +1440,20 @@
     return !!node.closest && !!node.closest('.sr-only');
   }
 
+  // The one note whose fixed wording carries a comma inside a single value.
+  var STORED_NOTE = 'Stored, not in use';
+
   // What breaks "one thing per row" under `root`: a text node joining two
-  // values with a comma, a chip, an entry of a lane that is not a row, and
-  // a row with other than one name and one value cell, or whose value
-  // cell holds more than one element.
+  // values with a comma outside a grouped figure (other than a text node
+  // that is exactly the stored note), a chip, an entry of a lane that is not a row, and a row with
+  // other than one name and one value cell, or whose value cell holds more
+  // than one element.
   function rowFaults(root) {
     var faults = [];
     var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     var node;
     while ((node = walker.nextNode())) {
-      if (/\S, \S/.test(node.data)) { faults.push('comma: ' + node.data); }
+      if (node.data !== STORED_NOTE && joiningCommas(node.data) > 0) { faults.push('comma: ' + node.data); }
     }
     if (root.querySelector('.hchip, .hchips, .chip')) { faults.push('chip'); }
     Array.prototype.forEach.call(root.querySelectorAll('.models-lane-rows > *'), function (row) {
@@ -1415,12 +1468,16 @@
       }
       var parts = Array.prototype.filter.call(values[0].children, function (c) { return !isHidden(c); });
       if (parts.length > 1) { faults.push('values: ' + row.textContent); }
+      if (row.querySelectorAll('.models-note').length > 1) { faults.push('notes: ' + row.textContent); }
     });
     return faults;
   }
 
-  // A lane block planted with a row of two comma-joined values and a row
-  // of two value elements, as a control the check must report.
+  // A lane block planted with a row of two comma-joined values, one joined
+  // with no space, a row that extends the stored note into a comma list,
+  // and a row of two value elements, as controls the check must report;
+  // and a row that is exactly the stored note and one of a grouped figure,
+  // which it must not.
   function plantedLane() {
     var lane = document.createElement('div');
     lane.className = 'models-lane';
@@ -1431,11 +1488,23 @@
     comma.appendChild(document.createElement('span')).className = 'models-row-name';
     comma.appendChild(document.createElement('span')).className = 'models-row-value';
     comma.lastChild.textContent = 'web search, thinking';
+    var tight = comma.cloneNode(true);
+    tight.lastChild.textContent = 'search,thinking';
+    var figure = comma.cloneNode(true);
+    figure.lastChild.textContent = '1,234,567 tokens';
+    var extended = comma.cloneNode(true);
+    extended.lastChild.textContent = STORED_NOTE + ', thinking';
+    var stored = comma.cloneNode(true);
+    stored.lastChild.textContent = STORED_NOTE;
     var two = comma.cloneNode(true);
     two.lastChild.textContent = '';
     two.lastChild.appendChild(document.createElement('span')).textContent = 'works';
     two.lastChild.appendChild(document.createElement('span')).textContent = 'refused';
     rowsEl.appendChild(comma);
+    rowsEl.appendChild(tight);
+    rowsEl.appendChild(figure);
+    rowsEl.appendChild(extended);
+    rowsEl.appendChild(stored);
     rowsEl.appendChild(two);
     lane.appendChild(rowsEl);
     return lane;
@@ -1455,6 +1524,7 @@
             upstream: upstream,
             faults: rowFaults(pane),
             rows: pane.querySelectorAll('.models-row').length,
+            notes: Array.prototype.map.call(pane.querySelectorAll('.models-note'), d.shownText),
             lanes: Array.prototype.map.call(pane.querySelectorAll('.models-lane'), laneOf)
           });
         });
@@ -1467,6 +1537,195 @@
       planted.remove();
       return { panes: panes, control: control };
     });
+  });
+
+  // ---- evidence words ----------------------------------------------------
+
+  // Where the text of `node` is drawn, first line to last, or null for none.
+  function textBox(node) {
+    var range = document.createRange();
+    range.selectNodeContents(node);
+    var rects = Array.prototype.slice.call(range.getClientRects());
+    if (!rects.length) { return null; }
+    return {
+      top: Math.min.apply(null, rects.map(function (r) { return r.top; })),
+      bottom: Math.max.apply(null, rects.map(function (r) { return r.bottom; })),
+      line: rects[0].height
+    };
+  }
+
+  // The rows of a lane as drawn, a note as an entry of its own after the row
+  // that holds it.
+  function evidenceRows(block) {
+    var out = [];
+    laneRows(block).forEach(function (row) {
+      out.push(evidenceRow(row));
+      var note = row.querySelector(':scope > .models-note');
+      if (note) { out.push(evidenceNote(row, note)); }
+    });
+    return out;
+  }
+
+  function evidenceNote(row, note) {
+    return {
+      kind: 'note',
+      value: d.shownText(note),
+      title: note.title,
+      tab_index: note.tabIndex,
+      follows_value: note.previousElementSibling === row.querySelector(':scope > .models-row-value'),
+      row_text: row.textContent,
+      name_box: box(row.querySelector(':scope > .models-row-name')),
+      value_box: box(note),
+      value_text: textBox(note),
+      row_box: box(row)
+    };
+  }
+
+  // One row of a lane as drawn: a capability row or another, its two cells'
+  // shown text and boxes, where their text is drawn, its name cell's element,
+  // its tooltip, its place in the tab order and its mark.
+  function evidenceRow(row) {
+    var name = row.querySelector(':scope > .models-row-name');
+    var value = row.querySelector(':scope > .models-row-value');
+    var kind = 'other';
+    if (row.classList.contains('models-cap')) { kind = 'cap'; }
+    return {
+      kind: kind,
+      name: d.shownText(name),
+      name_tag: name ? name.tagName.toLowerCase() : null,
+      value: d.shownText(value),
+      title: row.title,
+      tab_index: row.tabIndex,
+      unsupported: row.classList.contains('models-cap--unsupported'),
+      name_box: box(name),
+      value_box: box(value),
+      name_text: textBox(name),
+      value_text: textBox(value),
+      row_box: box(row)
+    };
+  }
+
+  // What a copy of the lane's rows holds.
+  function copiedRows(block) {
+    var selection = window.getSelection();
+    selection.selectAllChildren(block.querySelector(':scope > .models-lane-rows'));
+    var text = selection.toString();
+    selection.removeAllRanges();
+    return text;
+  }
+
+  // The picked pane's lanes row by row, its text as shown, where focus is,
+  // whether anything scrolls sideways, and what breaks one value per row in
+  // it.
+  function evidenceView() {
+    var pane = document.getElementById(PANE);
+    return {
+      pane_upstream: paneUpstream(),
+      faults: rowFaults(pane),
+      text: d.shownText(pane),
+      focused: activeItem(),
+      inner_width: window.innerWidth,
+      page_scrolls_sideways: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+      pane_scrolls_sideways: pane.scrollWidth > pane.clientWidth + 1,
+      lanes: Array.prototype.map.call(pane.querySelectorAll('.models-lane'), function (block) {
+        var head = block.querySelector(':scope > .models-lane-head');
+        return { label: head.textContent, rows: evidenceRows(block),
+          copied: copiedRows(block) };
+      })
+    };
+  }
+
+  // Each model picked in turn, its pane read.
+  d.scenario('models-evidence', function () {
+    var panes = [];
+    return settled().then(function () {
+      var step = Promise.resolve();
+      itemButtons().forEach(function (b) {
+        var upstream = textIn(b, '.models-upstream');
+        step = step.then(function () { return pick(upstream); }).then(function () {
+          panes.push(evidenceView());
+        });
+      });
+      return step;
+    }).then(function () { return { panes: panes }; });
+  });
+
+  // The evidence model picked and its item focused, read; then each later
+  // built round served in turn and read once the page has drawn it.
+  d.scenario('models-evidence-swap', function () {
+    var views = [];
+    return settled().then(function () { return pick(opts.evidenceModel); }).then(function () {
+      itemOf(opts.evidenceModel).focus();
+      views.push(evidenceView());
+      var step = Promise.resolve();
+      opts.builtRounds.slice(1).forEach(function () {
+        step = step.then(function () {
+          builtRound += 1;
+          return d.waitFor('/status', 2);
+        }).then(function () { views.push(evidenceView()); });
+      });
+      return step;
+    }).then(function () { return { views: views }; });
+  });
+
+  // Each list item's state and second line as shown, spoken and laid out.
+  function restrictionsView() {
+    return {
+      root_font_px: parseFloat(getComputedStyle(document.documentElement).fontSize),
+      inner_width: window.innerWidth,
+      page_scrolls_sideways: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+      scroll_y: window.scrollY,
+      focused: activeItem(),
+      items: itemButtons().map(function (btn) {
+        var mark = btn.querySelector('.models-restrictions');
+        var lanes = btn.querySelector('.models-sub-lanes');
+        return {
+          upstream: textIn(btn, '.models-upstream'),
+          name: btn.computedName,
+          state: d.shownText(btn.querySelector('.lp-side')),
+          state_spoken: d.accessibleName(btn.querySelector('.lp-side')),
+          lane_count: lanes.textContent,
+          sub_spoken: d.accessibleName(btn.querySelector('.lp-sub')),
+          described_by_sub: btn.getAttribute('aria-describedby').split(' ')
+            .indexOf(btn.querySelector('.lp-sub').id) >= 0,
+          mark: mark ? mark.textContent : null,
+          mark_color: mark ? getComputedStyle(mark).color : null,
+          mark_lines: mark ? linesOf(mark) : 0,
+          mark_box: mark ? box(mark) : null,
+          lanes_box: box(lanes),
+          side_box: box(btn.querySelector('.lp-side')),
+          box: box(btn)
+        };
+      })
+    };
+  }
+
+  // The first pane read, then the evidence model picked and its item focused
+  // and the list read; then each later built round served in turn and read
+  // once the page has drawn it.
+  d.scenario('models-restrictions', function () {
+    var probe = document.createElement('span');
+    probe.style.color = 'var(--muted)';
+    document.body.appendChild(probe);
+    var muted = getComputedStyle(probe).color;
+    probe.remove();
+    var views = [];
+    var firstPane = null;
+    return settled().then(function () { return pick(opts.firstPane); }).then(function () {
+      firstPane = evidenceView();
+      return pick(opts.evidenceModel);
+    }).then(function () {
+      itemOf(opts.evidenceModel).focus();
+      views.push(restrictionsView());
+      var step = Promise.resolve();
+      opts.builtRounds.slice(1).forEach(function () {
+        step = step.then(function () {
+          builtRound += 1;
+          return d.waitFor('/status', 2);
+        }).then(function () { views.push(restrictionsView()); });
+      });
+      return step;
+    }).then(function () { return { views: views, muted: muted, first_pane: firstPane }; });
   });
 
   // ---- focus through a refresh that drops an item --------------------------

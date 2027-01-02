@@ -3,7 +3,8 @@
 // Test-only snippet injected after page_browser_driver.js. A scenario that
 // needs a QUERY answer the populated fixtures do not hold reads it from
 // `window.routectlTrafficAnswers`, keyed by `group_by`, as the server built
-// it; every other answer is the harness's own. `window.routectlTrafficFail`
+// it (a list is answered in turn, its last entry repeating); every other
+// answer is the harness's own. `window.routectlTrafficFail`
 // fails the Traffic QUERY: `network` fails every one the way an unreachable
 // daemon does, `unavailable-after-first` answers every one after the first
 // with the ledger's `db_unavailable`.
@@ -16,6 +17,7 @@
   var served = window.routectlTrafficAnswers || {};
   var failMode = window.routectlTrafficFail || null;
   var trafficAnswers = 0;
+  var answersTo = {};
   var inner = window.fetch;
   window.fetch = function (input, init) {
     var url = new URL(String(input), location.href);
@@ -27,7 +29,11 @@
       if (body.bucket) { return resp; }
       trafficAnswers += 1;
       if (failMode === 'network') { throw new TypeError('Failed to fetch'); }
+      answersTo[body.group_by] = (answersTo[body.group_by] || 0) + 1;
       var answer = served[body.group_by];
+      if (Array.isArray(answer)) {
+        answer = answer[Math.min(answersTo[body.group_by], answer.length) - 1];
+      }
       if (failMode === 'unavailable-after-first' && trafficAnswers > 1) {
         return resp.json().then(function (json) {
           return jsonResponse({
@@ -70,6 +76,15 @@
     return d.waitUntil('the traffic table', function () {
       return rows().length > 0 && !document.querySelector('#body-traffic .skeleton');
     });
+  }
+
+  // A closed row's Requests cell: the figure alone, then each line under it.
+  function requestsFigure(tr) {
+    return tr.querySelector('td.num').firstElementChild;
+  }
+
+  function endedLines(tr) {
+    return Array.prototype.slice.call(tr.querySelector('td.num').children, 1);
   }
 
   function textIn(node, selector) {
@@ -121,8 +136,10 @@
   function tallyRows(root) {
     return Array.prototype.map.call(root.querySelectorAll('.traffic-tally-row'), function (row) {
       var name = row.children[0], value = row.children[1];
+      var hinted = name.querySelector('.has-hint') || name;
       return {
-        name: name.textContent, value: value.textContent,
+        name: d.shownText(name), value: value.textContent,
+        name_title: hinted.title || null, name_read: name.textContent,
         name_box: box(name), value_box: box(value)
       };
     });
@@ -171,10 +188,34 @@
         };
       }),
       errors: tallyBlock(detail, '.traffic-errors'),
+      ended: tallyBlock(detail, '.traffic-ended'),
+      sources: tallyBlock(detail, '.traffic-sources'),
       chain: blockLines(detail, '.traffic-chain'),
       prices: blockLines(detail, '.traffic-prices')
     };
   }
+
+  // The view after each entry of the list `routectlTrafficAnswers` serves for
+  // the model grouping, the first row of `routectlTrafficOpen` opened once.
+  d.scenario('traffic-sources-across-answers', function () {
+    var rowId = TABLE + '-' + window.routectlTrafficOpen[0];
+    var out = [];
+    function observe() {
+      var row = byId(rowId);
+      out.push({
+        cost: costFigureSeen(row.querySelector('.cost-fig')),
+        sources: detailOf(rowId).sources,
+        detail_shown: !byId(rowId + '-detail').hidden
+      });
+    }
+    var step = tableShown().then(function () { return openRow(rowId); }).then(observe);
+    served.model.slice(1).forEach(function (_, i) {
+      step = step.then(function () {
+        return d.waitUntil('answer ' + (i + 2), function () { return answersTo.model >= i + 2; });
+      }).then(function () { return d.sleep(200); }).then(observe);
+    });
+    return step.then(function () { return out; });
+  });
 
   function openRow(rowId) {
     byId(rowId + '-toggle').click();
@@ -184,6 +225,23 @@
   }
 
   // ---- a dense table fits one screen ----------------------------------------
+
+  // How many lines a head's label runs over.
+  function headLines(btn) {
+    var range = document.createRange();
+    range.selectNodeContents(btn);
+    var tops = [];
+    Array.prototype.forEach.call(range.getClientRects(), function (r) {
+      if (tops.indexOf(Math.round(r.top)) < 0) { tops.push(Math.round(r.top)); }
+    });
+    return tops.length;
+  }
+
+  function inView(node, scroller) {
+    var r = node.getBoundingClientRect();
+    var box = scroller.getBoundingClientRect();
+    return r.left >= box.left && r.right <= box.right;
+  }
 
   d.scenario('traffic-dense', function () {
     return tableShown().then(function () {
@@ -203,7 +261,11 @@
         page_scrolls: document.documentElement.scrollHeight > window.innerHeight,
         page_scrolls_sideways: document.documentElement.scrollWidth > window.innerWidth,
         root_font_px: parseFloat(getComputedStyle(document.documentElement).fontSize),
-        table_width: byId(TABLE).scrollWidth,
+        cost_head_lines: headLines(byId(TABLE + '-sort-kcost')),
+        cost_head_seen: inView(byId(TABLE + '-sort-kcost'), byId(TABLE + '-wrap')),
+        // The scroller's own reach, its side padding included, which is what
+        // decides whether it scrolls.
+        table_width: byId(TABLE + '-wrap').scrollWidth,
         wrap_width: byId(TABLE + '-wrap').clientWidth
       };
     });
@@ -221,7 +283,7 @@
       same_sort_button: sortBtn === document.getElementById(sortBtn.id),
       aria_sort: sortBtn.parentNode.getAttribute('aria-sort'),
       order: live.map(rowLabel),
-      requests: live.map(function (tr) { return parseInt(tr.querySelector('td.num').textContent, 10); }),
+      requests: live.map(function (tr) { return parseInt(requestsFigure(tr).textContent, 10); }),
       figure: cellTexts(row).join(' | '),
       hash: location.hash
     };
@@ -357,7 +419,7 @@
       return {
         label: rowLabel(row),
         wanted: label,
-        requests: parseInt(row.querySelector('td.num').textContent, 10),
+        requests: parseInt(requestsFigure(row).textContent, 10),
         root_font_px: parseFloat(getComputedStyle(document.documentElement).fontSize),
         detail: detailOf(rowId)
       };
@@ -430,7 +492,6 @@
     if (!fig) { return null; }
     return {
       shown: d.shownText(fig),
-      star: !!fig.querySelector('.cost-star'),
       faint: fig.classList.contains('mag-zero'),
       title: fig.title || null,
       name: d.accessibleName(fig)
@@ -439,7 +500,7 @@
 
   // The token figures as drawn, in column order, each with whether it
   // reads faint.
-  var TOKEN_CELLS = [2, 3, 4, 5];
+  var TOKEN_CELLS = [3, 4, 5, 6];
 
   function tokenCells(cells) {
     return TOKEN_CELLS.map(function (i) {
@@ -455,22 +516,28 @@
 
   function cellObservation(tr) {
     var cells = tr.querySelectorAll('td.num');
-    var rate = cells[1].firstElementChild;
-    var cost = cells[6];
+    var rate = cells[2].firstElementChild;
+    var cost = cells[1];
+    var titled = tr.querySelector('th [title]');
     return {
       tokens: tokenCells(cells),
+      key: tr.id.slice(TABLE.length + 1),
       label: rowLabel(tr),
-      rate: rate ? rate.textContent : cells[1].textContent,
+      label_title: titled ? titled.title : null,
+      toggle_name: byId(tr.id + '-toggle').getAttribute('aria-label'),
+      requests: requestsFigure(tr).textContent,
+      rate: rate ? rate.textContent : cells[2].textContent,
       rate_class: rate ? Array.prototype.filter.call(rate.classList, function (c) {
         return c !== 'mag-zero' && c !== 'changed';
       }) : [],
+      rate_faint: !!rate && rate.classList.contains('mag-zero'),
       rate_color: rate ? getComputedStyle(rate).color : null,
       cost: costFigureSeen(cost.querySelector('.cost-fig')),
       cost_cell: d.shownText(cost)
     };
   }
 
-  // Every row's cells, the column titles, the card's notes, the scope
+  // Every row's cells, the column titles, the earlier cost marks, the scope
   // strip's subline, and the opened detail of each row in
   // `window.routectlTrafficOpen` (row keys).
   d.scenario('traffic-observe', function () {
@@ -496,15 +563,8 @@
           document.querySelectorAll('#' + TABLE + ' thead th[aria-sort]'), function (th) {
             return th.textContent;
           }),
-        notes: Array.prototype.map.call(
-          document.querySelectorAll('#body-traffic .traffic-note'), function (n) {
-            return n.textContent;
-          }),
         visible_text: d.shownText(byId('body-traffic')),
-        star_notes: Array.prototype.filter.call(
-          document.querySelectorAll('#body-traffic *'), function (n) {
-            return n.children.length === 0 && n.textContent === window.routectlApiPriceNote;
-          }).length,
+        old_marks: d.oldCostMarks(byId('body-traffic')),
         card_hint: (function () {
           var hint = document.querySelector(SECTION + ' .ovsection > .card-head .card-hint');
           return hint ? hint.textContent : null;
@@ -515,6 +575,179 @@
         colors: { fg: colorOf('--fg'), warn: colorOf('--warn'), neg: colorOf('--neg') },
         details: details
       };
+    });
+  });
+
+  // Where the figure columns sit in the table's scroller, unscrolled.
+  d.scenario('traffic-columns-in-view', function () {
+    return tableShown().then(function () {
+      var wrap = byId(TABLE + '-wrap');
+      var box = wrap.getBoundingClientRect();
+      var out = {
+        inner_width: window.innerWidth,
+        root_font_px: parseFloat(getComputedStyle(document.documentElement).fontSize),
+        overflows: wrap.scrollWidth > wrap.clientWidth,
+        scrolled: wrap.scrollLeft,
+        columns: []
+      };
+      Array.prototype.forEach.call(document.querySelectorAll('#' + TABLE + ' thead th'), function (th) {
+        var r = th.getBoundingClientRect();
+        out.columns.push({ label: th.textContent, in_view: r.left >= box.left && r.right <= box.right });
+      });
+      return out;
+    });
+  });
+
+  // ---- the lines under a closed row's Requests figure -------------------------
+
+  // Every closed row as drawn, then the first row of
+  // `window.routectlTrafficOpen` opened from its focused toggle (what a
+  // keyboard Enter does).
+  d.scenario('traffic-ended-lines', function () {
+    var rowId = TABLE + '-' + window.routectlTrafficOpen[0];
+    return tableShown().then(function () {
+      var out = {
+        inner_width: window.innerWidth,
+        root_font_px: parseFloat(getComputedStyle(document.documentElement).fontSize),
+        page_scrolls_sideways: document.documentElement.scrollWidth > window.innerWidth,
+        overflows: byId(TABLE + '-wrap').scrollWidth > byId(TABLE + '-wrap').clientWidth,
+        faint: colorOf('--faint'),
+        neg: colorOf('--neg'),
+        head_right: contentRight(document.querySelector('#' + TABLE + ' thead th.num')),
+        rows: rows().map(function (tr) {
+          return {
+            label: rowLabel(tr),
+            cell_right: contentRight(tr.querySelector('td.num')),
+            name_box: textBox(tr.querySelector('th')),
+            spoken: d.accessibleName(tr.querySelector('td.num')),
+            figure_box: box(requestsFigure(tr)),
+            lines: endedLines(tr).map(function (line) {
+              return { text: line.textContent, box: textBox(line), color: getComputedStyle(line).color };
+            }),
+            toggle_name: byId(tr.id + '-toggle').computedName,
+            closed: byId(tr.id + '-detail').hidden
+          };
+        })
+      };
+      var toggle = byId(rowId + '-toggle');
+      toggle.focus();
+      toggle.click();
+      out.opened = {
+        focused: document.activeElement === toggle,
+        expanded: toggle.getAttribute('aria-expanded'),
+        ended: detailOf(rowId).ended,
+        lines: endedLines(byId(rowId)).map(function (line) { return line.textContent; })
+      };
+      return out;
+    });
+  });
+
+  // ---- the hint of "Not sent" in opened rows -----------------------------------
+
+  // The keyboard stops of the table with every row closed and then with the
+  // rows of `window.routectlTrafficOpen` opened, any id used twice, how "Not
+  // sent" is named in each opened row and what focus on it shows; then the
+  // first row's hint focused across the next answer; last, the boxes of that
+  // row's detail beside the same with the name's text alone.
+  d.scenario('traffic-not-sent-hint', function () {
+    var ids = window.routectlTrafficOpen.map(function (key) { return TABLE + '-' + key; });
+    function notSentRow(rowId) {
+      return Array.prototype.filter.call(
+        byId(rowId + '-detail').querySelectorAll('.traffic-ended .traffic-tally-row'),
+        function (row) { return d.shownText(row.children[0]) === 'Not sent'; })[0];
+    }
+    function focusState(node) {
+      return { count: notSentRow(ids[0]).children[1].textContent, hint: d.hintNow(node) };
+    }
+    var out = { root_font_px: parseFloat(getComputedStyle(document.documentElement).fontSize) };
+    var node;
+    return tableShown().then(function () {
+      out.stops_closed = d.tabStops(byId(TABLE).tBodies[0]);
+      return ids.reduce(function (step, id) {
+        return step.then(function () { return openRow(id); });
+      }, Promise.resolve());
+    }).then(function () {
+      out.stops_open = d.tabStops(byId(TABLE).tBodies[0]);
+      var all = Array.prototype.map.call(document.querySelectorAll('[id]'), function (n) { return n.id; });
+      out.repeated_ids = all.filter(function (id, i) { return all.indexOf(id) !== i; });
+      out.labels = ids.map(function (id) {
+        return d.metricLabel(notSentRow(id).children[0], byId(id + '-detail'));
+      });
+      var name = notSentRow(ids[0]).children[0];
+      node = name.querySelector('.hint-label') || name;
+      node.focus();
+      out.before = focusState(node);
+      return d.waitUntil('the second answer', function () { return answersTo.model >= 2; });
+    }).then(function () { return d.sleep(200); }).then(function () {
+      out.after = focusState(node);
+      var detail = byId(ids[0] + '-detail');
+      var parts = Array.prototype.slice.call(detail.querySelectorAll('.traffic-tally-row > *')).concat(detail);
+      out.boxes = d.boxesWithPlainText(notSentRow(ids[0]).children[0], parts);
+      return out;
+    });
+  });
+
+  // Where the text of `node` is drawn, not the node's own box.
+  function textBox(node) {
+    var range = document.createRange();
+    range.selectNodeContents(node);
+    return box(range);
+  }
+
+  // The right edge of what `cell` can hold, inside its padding.
+  function contentRight(cell) {
+    return cell.getBoundingClientRect().right - parseFloat(getComputedStyle(cell).paddingRight);
+  }
+
+  // ---- a column head's hint --------------------------------------------------
+
+  // Every sortable head by its column id: how it is named and what keyboard
+  // focus on its button shows.
+  d.scenario('traffic-head-hints', function () {
+    return tableShown().then(function () {
+      var out = {
+        inner_width: window.innerWidth,
+        root_font_px: parseFloat(getComputedStyle(document.documentElement).fontSize),
+        heads: {}
+      };
+      Array.prototype.forEach.call(document.querySelectorAll('#' + TABLE + ' .sort-btn'), function (btn) {
+        var th = btn.closest('th');
+        out.heads[btn.id.slice((TABLE + '-sort-k').length)] = d.metricLabel(th, th);
+      });
+      return out;
+    });
+  });
+
+  // How far the hint sits above the focused cost head, with the head's top:
+  // at first, after a refresh once something above the table has pushed it
+  // down, then whether the hint is still open once an answer with no rows has
+  // taken the table away.
+  var PUSH_PX = 60;
+  d.scenario('traffic-hint-follows', function () {
+    var hint = document.getElementById('hint');
+    function place() {
+      var top = byId(TABLE + '-sort-kcost').getBoundingClientRect().top;
+      return { open: hint.matches(':popover-open'), head_top: top,
+        gap: top - hint.getBoundingClientRect().bottom };
+    }
+    var out = {};
+    var pushedAt;
+    return tableShown().then(function () {
+      var body = byId('body-traffic');
+      body.closest('.pane').getAnimations().forEach(function (a) { a.finish(); });
+      byId(TABLE + '-sort-kcost').focus();
+      out.first = place();
+      var push = document.createElement('div');
+      push.style.height = PUSH_PX + 'px';
+      body.parentNode.insertBefore(push, body);
+      pushedAt = answersTo.model;
+      return d.waitUntil('the refresh after the push', function () { return answersTo.model > pushedAt; });
+    }).then(function () { return d.sleep(200); }).then(function () {
+      out.pushed = place();
+      return d.waitUntil('the empty answer', function () { return !document.getElementById(TABLE); });
+    }).then(function () {
+      out.open_after = hint.matches(':popover-open');
+      return out;
     });
   });
 
@@ -582,6 +815,80 @@
   d.scenario('traffic-read-failed', function () {
     return d.waitUntil('the failed-read card', failureCard, 40000).then(function () {
       return { card: failureCard(), table: !!document.getElementById(TABLE) };
+    });
+  });
+
+  // The pressed grouping beside what stands under it: the section's title, its
+  // table's row names or null, and its failed-read card or null.
+  function groupingSeen() {
+    var pressed = document.querySelector('.gbbtn[aria-pressed="true"]');
+    var section = document.querySelector(SECTION);
+    return {
+      pressed: pressed ? pressed.textContent : null,
+      title: section ? textIn(section, '.card-title') : null,
+      rows: document.getElementById(TABLE) ? rows().map(rowLabel) : null,
+      monospace: document.getElementById(TABLE) ? rows().filter(function (tr) {
+        return /monospace/.test(getComputedStyle(tr.querySelector('th')).fontFamily);
+      }).map(rowLabel) : null,
+      card: failureCard()
+    };
+  }
+
+  // From the opening grouping to each of `routectlTrafficSteps` in turn, each
+  // `[grouping, what to wait for ('card' or 'table')]`: the view once it has
+  // settled, and every repaint on the way as `seen`. With
+  // `routectlTrafficStop` set, the page is then refused by the daemon and
+  // observed once more.
+  d.scenario('traffic-switch-groupings', function () {
+    var out = { steps: [], seen: [] };
+    var observer = new MutationObserver(function () { out.seen.push(groupingSeen()); });
+    var step = tableShown().then(function () {
+      out.first = groupingSeen();
+      observer.observe(byId('pane-traffic'), { subtree: true, childList: true, attributes: true });
+    });
+    window.routectlTrafficSteps.forEach(function (want) {
+      step = step.then(function () {
+        byId('usage-groupby-k' + want[0]).click();
+        return d.waitUntil(want.join(': '), function () {
+          var s = groupingSeen();
+          return want[1] === 'card' ? !!s.card : !!s.rows;
+        });
+      }).then(function () { out.steps.push(groupingSeen()); });
+    });
+    return step.then(function () {
+      if (!window.routectlTrafficStop) { return null; }
+      window.fetch = function () { return Promise.resolve(new Response('{}', { status: 403 })); };
+      return d.waitUntil('the stopped page', function () {
+        return /^Polling stopped/.test(byId('banner').textContent);
+      }).then(function () { out.stopped = groupingSeen(); });
+    }).then(function () {
+      observer.disconnect();
+      return out;
+    });
+  });
+
+  // The names a grouping's rows show, busiest first and then sorted by name,
+  // with what each row's toggle is called and how the picker fits.
+  d.scenario('traffic-names', function () {
+    var out = {};
+    return tableShown().then(function () {
+      out.view = groupingSeen();
+      out.toggles = rows().map(function (tr) {
+        return tr.querySelector('.exp-btn').getAttribute('aria-label');
+      });
+      out.picker = Array.prototype.map.call(document.querySelectorAll('.gbbtn'), function (b) {
+        return { text: b.textContent, box: box(b) };
+      });
+      out.inner_width = window.innerWidth;
+      out.page_scrolls_sideways = document.documentElement.scrollWidth > window.innerWidth;
+      byId(TABLE + '-sort-kgroup').click();
+      return d.waitUntil('the sort by name', function () {
+        return byId(TABLE + '-sort-kgroup').parentNode.getAttribute('aria-sort') !== null;
+      });
+    }).then(function () {
+      out.sorted = rows().map(rowLabel);
+      out.sort = byId(TABLE + '-sort-kgroup').parentNode.getAttribute('aria-sort');
+      return out;
     });
   });
 

@@ -82,6 +82,18 @@ hermes_stop_run_gateway() {
     </dev/null >>"$ROUTECTL_DRIVER_RUN/hermes-turns.log" 2>&1 || true
 }
 
+# The MCP checks of an mcp-tools case. The gateway daemon, not the turn's
+# own process, owns the MCP server, so the gateway is stopped first. The
+# exit-time stop stays armed until the checks pass, so a stop that failed
+# here is tried again.
+# args: <case-file>
+hermes_check_mcp_session() {
+  driver_case_wants_mcp "$1" || return 0
+  hermes_stop_run_gateway
+  driver_check_mcp_session "$1"
+  HERMES_RUN_HOME=""
+}
+
 hermes_clear_inherited_carriers() {
   # shellcheck disable=SC2086 # the carrier list is a deliberate word split
   unset $HERMES_INHERITED_CARRIERS $DRIVER_CONNECTION_CARRIERS
@@ -110,6 +122,9 @@ hermes_clear_inherited_carriers() {
 #   prompt_caching.cache_ttl: "off" -- disables cache markers outright.
 #   agent.reasoning_effort: "none" -- the level hermes maps to a disabled
 #       reasoning block, where an unset one leaves its default level on.
+#   mcp_servers.<name> -- the stdio MCP server of an mcp-tools case.
+#   tools.tool_search.enabled: "off" -- declares MCP tools to the model
+#       directly, where the default keeps them behind a search tool.
 #
 # args: <case-file> [api_mode]
 hermes_write_config() {
@@ -118,11 +133,14 @@ hermes_write_config() {
     "$ROUTECTL_BASE_URL/v1" "$api_mode" "$HERMES_LOCAL_KEY_VAR" \
     "$(driver_case_field "$case_file" tools)" \
     "$(driver_case_field "$case_file" cache_breakpoints)" \
-    "$(driver_case_field "$case_file" thinking)" <<'PY'
+    "$(driver_case_field "$case_file" thinking)" \
+    "$(driver_case_field "$case_file" wire_pattern)" \
+    "$DRIVER_MCP_SERVER" "$DRIVER_MCP_COMMAND" "$DRIVER_MCP_STUB" <<'PY'
 import json
 import sys
 
 path, name, base_url, api_mode, key_env, tools, cache, thinking = sys.argv[1:9]
+pattern, mcp_server, mcp_command, mcp_stub = sys.argv[9:13]
 config = {}
 if api_mode:
     config["providers"] = {
@@ -140,6 +158,9 @@ if cache != "true":
     config["prompt_caching"] = {"cache_ttl": "off"}
 if thinking != "true":
     config["agent"] = {"reasoning_effort": "none"}
+if pattern == "mcp-tools":
+    config["mcp_servers"] = {mcp_server: {"command": mcp_command, "args": [mcp_stub]}}
+    config["tools"] = {"tool_search": {"enabled": "off"}}
 with open(path, "w", encoding="utf-8") as fh:
     json.dump(config, fh, indent=2, sort_keys=True)
     fh.write("\n")
@@ -244,6 +265,8 @@ hermes_run_turns() {
   done < <(driver_case_turns "$case_file")
 
   [ "$turn" -gt 0 ] || driver_die "case '$ROUTECTL_FIXTURE_CASE_ID' yielded no turns" 1
+
+  hermes_check_mcp_session "$case_file"
 
   echo "driver: $name case=$ROUTECTL_FIXTURE_CASE_ID mode=$ROUTECTL_FIXTURE_CONNECTION_MODE turns=$turn"
 }

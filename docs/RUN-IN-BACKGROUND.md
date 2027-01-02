@@ -100,7 +100,7 @@ Use this on Linux when you installed routectl with the install script or built i
    ExecStart=%h/.local/bin/routectl serve
    Restart=on-failure
    RestartSec=5
-   TimeoutStopSec=30
+   TimeoutStopSec=60
 
    [Install]
    WantedBy=default.target
@@ -108,6 +108,13 @@ Use this on Linux when you installed routectl with the install script or built i
 
    `%h` stands for your home folder, and `~/.local/bin` is where the install script puts the binary. If
    yours is elsewhere, `command -v routectl` prints the path to use.
+
+   `TimeoutStopSec` leaves routectl time to stop by itself: up to 20 seconds for the requests in progress
+   and for a login that is just being renewed, also when nobody uses routectl,
+   2 for a reload that is still running, 12 for saving what routectl has learned about models, 5 for the
+   usage records, 5 for a locked credentials file and 1 for a last try to save a renewed login, 45
+   together. The rest is a margin. With less, a slow stop can be cut off before the usage records are
+   written.
 
 2. Load the unit, then start it now and at every login:
 

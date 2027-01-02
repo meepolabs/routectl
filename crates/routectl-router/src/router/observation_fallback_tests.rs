@@ -461,3 +461,94 @@ async fn responses_item_members_survive_the_per_attempt_rebuild() {
         "second chain attempt carries the record",
     );
 }
+
+#[derive(Clone, Copy)]
+enum Answer {
+    Unreadable,
+    Refused,
+}
+
+/// Gives `answers` in turn, each after one wire loss.
+struct ReadFailing {
+    answers: Mutex<Vec<Answer>>,
+}
+
+#[async_trait]
+impl Provider for ReadFailing {
+    fn id(&self) -> &'static str {
+        "read-failing"
+    }
+    fn normalize_request(&self, _: &ChatRequest) -> Result<serde_json::Value> {
+        Ok(json!({}))
+    }
+    fn normalize_response(&self, _: serde_json::Value) -> Result<ChatResponse> {
+        Err(Error::normalize_response("read-failing", "unused"))
+    }
+    async fn complete(&self, req: ChatRequest) -> Result<ChatResponse> {
+        let answer = self.answers.lock().remove(0);
+        let slot = req.routectl_internal.observation.expect("a slot");
+        slot.add_wire_losses(1);
+        match answer {
+            Answer::Unreadable => Err(Error::Streaming("cannot read".into())),
+            Answer::Refused => Err(Error::upstream("read-failing", 503, "down")),
+        }
+    }
+    async fn stream(&self, _: ChatRequest) -> Result<BoxStream<'static, Result<ChatChunk>>> {
+        unreachable!()
+    }
+}
+
+/// What an attempt lost stays on the slot after the next one, on the next
+/// target and on a retry of the same one.
+#[tokio::test]
+async fn an_attempt_keeps_what_the_one_before_lost() {
+    use Answer::{Refused, Unreadable};
+    let rows = [
+        ("last attempt unreadable", Refused, Unreadable),
+        ("first attempt unreadable", Unreadable, Refused),
+    ];
+    for (name, first, second) in rows {
+        for same_target in [true, false] {
+            let chain: Vec<Vec<_>> = if same_target {
+                vec![vec![first, second]]
+            } else {
+                vec![vec![first], vec![second]]
+            };
+            let mut config = Config::default();
+            config.retry.max_attempts = if same_target { 2 } else { 1 };
+            config.retry.initial_backoff_ms = 0;
+            config.retry.jitter_ms = 0;
+            let names: Vec<String> = (0..chain.len()).map(|n| format!("entry{n}")).collect();
+            config
+                .aliases
+                .insert("flow".into(), AliasValue::Chain(names.clone()));
+            let mut router = Router::new(Arc::new(config));
+            router.install_resolved_models(
+                names
+                    .into_iter()
+                    .zip(chain)
+                    .map(|(nick, answers)| {
+                        let provider = Arc::new(ReadFailing {
+                            answers: Mutex::new(answers),
+                        });
+                        let model = ResolvedModel::new(&nick, "p", provider, "upstream");
+                        (nick, Arc::new(model))
+                    })
+                    .collect(),
+            );
+            let kept = RequestObservation::new();
+
+            let dispatched = router
+                .complete_with_options(flow_request(None, &kept), RouterOptions::new())
+                .await;
+
+            assert!(dispatched.result.is_err(), "{name}, {same_target}");
+            assert_eq!(dispatched.meta.attempt_count, 2, "{name}, {same_target}");
+            assert_eq!(
+                kept.snapshot().wire_losses,
+                2,
+                "{name}, same target: {same_target}"
+            );
+        }
+    }
+}

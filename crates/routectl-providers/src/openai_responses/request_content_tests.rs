@@ -309,6 +309,119 @@ fn tool_result_image_source_with_empty_base64_data_forwards_an_empty_data_uri() 
 }
 
 #[test]
+fn user_image_source_with_absent_or_null_base64_data_forwards_an_empty_data_uri() {
+    for (name, source) in [
+        (
+            "absent",
+            json!({"type": "base64", "media_type": "image/png"}),
+        ),
+        (
+            "null",
+            json!({"type": "base64", "media_type": "image/png", "data": null}),
+        ),
+    ] {
+        // Arrange
+        let req = req_with(vec![user_parts(vec![image_part(source)])]);
+
+        // Act
+        let v = translate_to_json(&cfg(), &req);
+
+        // Assert
+        assert_eq!(
+            v["input"][0]["content"],
+            json!([{"type": "input_image", "image_url": "data:image/png;base64,"}]),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn tool_result_image_source_with_absent_or_null_base64_data_forwards_an_empty_data_uri() {
+    for (name, source) in [
+        (
+            "absent",
+            json!({"type": "base64", "media_type": "image/png"}),
+        ),
+        (
+            "null",
+            json!({"type": "base64", "media_type": "image/png", "data": null}),
+        ),
+    ] {
+        // Arrange
+        let req = req_with(vec![
+            user_text("shot"),
+            tool_message_parts("call_1", vec![image_part(source)]),
+        ]);
+
+        // Act
+        let v = translate_to_json(&cfg(), &req);
+
+        // Assert
+        assert_eq!(
+            v["input"][1]["output"],
+            json!([{"type": "input_image", "image_url": "data:image/png;base64,"}]),
+            "{name}"
+        );
+    }
+}
+
+/// Asserts the exact error a non-string base64 `data` produces: variant,
+/// provider, message, refusal reason and rendered text.
+fn assert_non_string_data_refusal(messages: Vec<Message>, expected_msg: &str) {
+    // Act
+    let err = translate(&cfg(), &req_with(messages)).expect_err("non-string data must refuse");
+
+    // Assert
+    let text = err.to_string();
+    match err {
+        routectl_core::Error::NormalizeRequest(provider, msg, reason) => {
+            assert_eq!(provider, "openai-responses:test");
+            assert_eq!(msg, expected_msg);
+            assert_eq!(reason, RefusalReason::Unrepresentable);
+        }
+        other => panic!("expected NormalizeRequest, got {other:?}"),
+    }
+    assert_eq!(
+        text,
+        format!("provider `openai-responses:test`: request normalization failed: {expected_msg}")
+    );
+}
+
+#[test]
+fn user_image_source_with_non_string_base64_data_refuses_with_the_exact_error() {
+    // Arrange
+    let messages = vec![user_parts(vec![image_part(
+        json!({"type": "base64", "media_type": "image/png", "data": 7}),
+    )])];
+
+    // Act + Assert
+    assert_non_string_data_refusal(
+        messages,
+        "image content part on a user message has a non-string `data`",
+    );
+}
+
+#[test]
+fn tool_result_image_source_with_non_string_base64_data_refuses_with_the_exact_error() {
+    // Arrange
+    let messages = vec![
+        user_text("shot"),
+        tool_message_parts(
+            "call_1",
+            vec![image_part(
+                json!({"type": "base64", "media_type": "image/png", "data": [1]}),
+            )],
+        ),
+    ];
+
+    // Act + Assert
+    assert_non_string_data_refusal(
+        messages,
+        "image content part in a tool result has a non-string `data`",
+    );
+}
+
+#[test]
 fn tool_result_image_source_with_empty_url_forwards_an_empty_image_url() {
     // Arrange
     let req = req_with(vec![
@@ -566,6 +679,36 @@ fn unknown_assistant_part_forwards_same_dialect_and_counts_otherwise() {
             &run.wire["input"][1]["content"],
             &json!({"type": "output_text", "text": "answer"}),
         );
+    }
+}
+
+/// On Bedrock Mantle a Responses client's past refusal is sent as text and
+/// is no drop; an unmodeled part beside it still is.
+#[test]
+fn mantle_sends_a_past_refusal_as_text_and_counts_only_its_unmodeled_neighbour() {
+    let refusal: ContentPart =
+        serde_json::from_value(json!({"type": "refusal", "refusal": "no"})).expect("part");
+    for (row, neighbour, drops) in [
+        ("refusal", None, 0),
+        ("beside an unmodeled part", Some(unknown_part()), 1),
+    ] {
+        // Arrange
+        let parts = std::iter::once(refusal.clone()).chain(neighbour).collect();
+        let mut req = req_with(vec![user_text("hi"), assistant_parts(parts)]);
+        req.routectl_internal.provenance = routectl_core::RequestProvenance::ResponsesIngress;
+
+        // Act
+        let before = responses_drop_count("content_part_unrepresentable");
+        let wire = translate_to_json(&cfg_bedrock_mantle(), &req);
+        let after = responses_drop_count("content_part_unrepresentable");
+
+        // Assert
+        assert_eq!(
+            wire["input"][1]["content"],
+            json!([{"type": "output_text", "text": "no"}]),
+            "{row}"
+        );
+        assert_eq!(after - before, drops, "{row}");
     }
 }
 

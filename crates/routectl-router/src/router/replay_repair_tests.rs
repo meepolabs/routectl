@@ -653,7 +653,7 @@ async fn live_generation_commit_settles_repair_as_learned() {
 }
 
 #[tokio::test]
-async fn cross_account_rejection_of_a_gray_artifact_strips_and_redispatches_once() {
+async fn cross_account_rejection_of_a_gray_artifact_repairs_once_and_learns_nothing() {
     // Arrange -- an artifact whose scheme is unestablished for the lane,
     // rejected with the captured cross-account body.
     let provider = Arc::new(ReplayMockProvider::rejecting_carried_with(
@@ -685,6 +685,8 @@ async fn cross_account_rejection_of_a_gray_artifact_strips_and_redispatches_once
         .map(|record| record.repair_succeeded)
         .collect();
     assert_eq!(records, vec![true]);
+    assert!(dispatched.meta.learned_capabilities.is_empty());
+    assert!(router.learned_capability_snapshot().is_empty());
 }
 
 #[tokio::test]

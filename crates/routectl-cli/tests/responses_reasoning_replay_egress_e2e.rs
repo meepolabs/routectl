@@ -151,55 +151,67 @@ fn sole_reasoning_item(bytes: &str) -> String {
     items[0].to_string()
 }
 
-#[tokio::test]
-async fn a_summary_only_reasoning_item_reaches_the_upstream_without_an_id_or_a_signature() {
-    // Arrange
-    let request = replay_body(json!({
-        "type": "reasoning",
-        "id": SUMMARY_ONLY_ID,
-        "summary": [{"type": "summary_text", "text": "multiply the tens then the ones"}]
-    }));
+#[test]
+fn a_summary_only_reasoning_item_reaches_the_upstream_without_an_id_or_a_signature() {
+    common::in_child(
+        module_path!(),
+        "a_summary_only_reasoning_item_reaches_the_upstream_without_an_id_or_a_signature",
+        async {
+            // Arrange
+            let request = replay_body(json!({
+                "type": "reasoning",
+                "id": SUMMARY_ONLY_ID,
+                "summary": [{"type": "summary_text", "text": "multiply the tens then the ones"}]
+            }));
 
-    // Act
-    let bytes = upstream_bytes_for(&request).await;
+            // Act
+            let bytes = upstream_bytes_for(&request).await;
 
-    // Assert
-    let item = sole_reasoning_item(&bytes);
-    assert!(
-        item.contains("multiply the tens then the ones"),
-        "the summary must reach the upstream: {item}"
-    );
-    assert!(!item.contains("\"id\""), "no id key on the item: {item}");
-    assert!(
-        !item.contains("\"encrypted_content\""),
-        "no encrypted_content key on the item: {item}"
-    );
-    assert!(
-        !bytes.contains(SUMMARY_ONLY_ID),
-        "the unreplayable id must not reach the upstream anywhere: {bytes}"
+            // Assert
+            let item = sole_reasoning_item(&bytes);
+            assert!(
+                item.contains("multiply the tens then the ones"),
+                "the summary must reach the upstream: {item}"
+            );
+            assert!(!item.contains("\"id\""), "no id key on the item: {item}");
+            assert!(
+                !item.contains("\"encrypted_content\""),
+                "no encrypted_content key on the item: {item}"
+            );
+            assert!(
+                !bytes.contains(SUMMARY_ONLY_ID),
+                "the unreplayable id must not reach the upstream anywhere: {bytes}"
+            );
+        },
     );
 }
 
-#[tokio::test]
-async fn a_signed_reasoning_item_reaches_the_upstream_byte_for_byte() {
-    // Arrange
-    let request = replay_body(json!({
-        "type": "reasoning",
-        "id": SIGNED_ID,
-        "summary": [{"type": "summary_text", "text": "signed summary"}],
-        "encrypted_content": SIGNATURE
-    }));
+#[test]
+fn a_signed_reasoning_item_reaches_the_upstream_byte_for_byte() {
+    common::in_child(
+        module_path!(),
+        "a_signed_reasoning_item_reaches_the_upstream_byte_for_byte",
+        async {
+            // Arrange
+            let request = replay_body(json!({
+                "type": "reasoning",
+                "id": SIGNED_ID,
+                "summary": [{"type": "summary_text", "text": "signed summary"}],
+                "encrypted_content": SIGNATURE
+            }));
 
-    // Act
-    let bytes = upstream_bytes_for(&request).await;
+            // Act
+            let bytes = upstream_bytes_for(&request).await;
 
-    // Assert: the exact serialization a signed item has always had (the
-    // request body is key-sorted on the way out).
-    let expected = format!(
-        r#"{{"encrypted_content":"{SIGNATURE}","id":"{SIGNED_ID}","summary":[{{"text":"signed summary","type":"summary_text"}}],"type":"reasoning"}}"#
-    );
-    assert!(
-        bytes.contains(&expected),
-        "the signed item must ship unchanged; expected {expected} in {bytes}"
+            // Assert: the exact serialization a signed item has always had (the
+            // request body is key-sorted on the way out).
+            let expected = format!(
+                r#"{{"encrypted_content":"{SIGNATURE}","id":"{SIGNED_ID}","summary":[{{"text":"signed summary","type":"summary_text"}}],"type":"reasoning"}}"#
+            );
+            assert!(
+                bytes.contains(&expected),
+                "the signed item must ship unchanged; expected {expected} in {bytes}"
+            );
+        },
     );
 }

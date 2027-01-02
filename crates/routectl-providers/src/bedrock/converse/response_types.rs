@@ -98,7 +98,20 @@ pub enum ConverseResponseContentBlock {
         #[serde(rename = "reasoningContent")]
         reasoning_content: ConverseReasoningContent,
     },
+    CitationsContent {
+        #[serde(rename = "citationsContent")]
+        citations_content: ConverseCitationsContent,
+    },
     Other(Value),
+}
+
+/// Answer text with the sources it rests on. AWS requires neither member.
+#[derive(Debug, Deserialize)]
+pub struct ConverseCitationsContent {
+    #[serde(default)]
+    pub(crate) content: Option<Vec<Value>>,
+    #[serde(default)]
+    pub(crate) citations: Option<Vec<Value>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -244,6 +257,9 @@ pub enum StreamDelta {
     ReasoningContent {
         #[serde(rename = "reasoningContent")]
         reasoning_content: StreamReasoningDelta,
+    },
+    Citation {
+        citation: Value,
     },
     /// Forward compat: anything we don't recognize lands here so the
     /// stream doesn't error out on a new AWS delta type. The payload is

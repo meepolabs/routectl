@@ -181,6 +181,9 @@ impl UsagePollClient {
                 for (name, value) in codex_identity::default_identity_headers() {
                     builder = builder.header(name, value);
                 }
+                if let Some(region) = codex_identity::login_residency(token.expose()) {
+                    builder = builder.header(codex_identity::RESIDENCY_HEADER_NAME, region);
+                }
                 if let Some(account_id) = account_id {
                     builder = builder.header(CHATGPT_ACCOUNT_ID_HEADER, sensitive(account_id));
                 }
@@ -239,7 +242,7 @@ fn base_builder() -> ClientBuilder {
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(TOTAL_TIMEOUT);
     #[cfg(any(test, feature = "test-utils"))]
-    let builder = network_fence::apply(builder);
+    let builder = routectl_auth::oauth::testing::fence(builder);
     builder
 }
 
@@ -318,7 +321,7 @@ impl UsagePollClient {
     }
 }
 
-/// Keeps every test build's poll client off the network.
+/// Shows that every test build's poll client stays off the network.
 ///
 /// A test that boots a daemon with a managed login, a stored token and a
 /// model on it would otherwise poll the vendor with that token once the seat
@@ -330,33 +333,9 @@ impl UsagePollClient {
 /// release build has neither, so this module does not exist there.
 #[cfg(any(test, feature = "test-utils"))]
 pub mod network_fence {
-    use std::sync::{Arc, Mutex};
-
-    use reqwest::ClientBuilder;
-    use reqwest::dns::{Name, Resolve, Resolving};
+    use routectl_auth::oauth::testing::refused_hosts;
 
     use super::{SeatCredential, UsagePollClient};
-
-    /// Every host name a fenced client was asked to resolve, process-wide.
-    static REFUSED: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-    struct RefuseEveryName;
-
-    impl Resolve for RefuseEveryName {
-        fn resolve(&self, name: Name) -> Resolving {
-            REFUSED
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(name.as_str().to_owned());
-            Box::pin(std::future::ready(Err(
-                "the usage poll resolves no host name in a test build".into(),
-            )))
-        }
-    }
-
-    pub(super) fn apply(builder: ClientBuilder) -> ClientBuilder {
-        builder.no_proxy().dns_resolver(Arc::new(RefuseEveryName))
-    }
 
     /// What one fetch through the production client did.
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -387,10 +366,7 @@ pub mod network_fence {
             .await;
         FenceProbe {
             outcomes: vec![anthropic.as_str(), codex.as_str()],
-            refused_hosts: REFUSED
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone(),
+            refused_hosts: refused_hosts(),
         }
     }
 }

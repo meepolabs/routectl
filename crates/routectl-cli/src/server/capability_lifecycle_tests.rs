@@ -19,11 +19,11 @@
 //! lifecycle, including the probe-settlement (`cleared`) path a live re-probe
 //! success takes.
 
-use crate::server::test_support::drain_usage_writer_strict;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::server::test_support::drain_usage_writer_strict;
 use routectl_auth::{MemoryStore, SecretStore};
 use routectl_core::capability::{
     COMPUTER_USE, EvidenceSource, FailurePhase, PROMPT_CACHING, SCHEMA_PARSE, STRUCTURED_OUTPUT,
@@ -33,6 +33,7 @@ use routectl_router::{
     CapabilityEventRow as ReplayRow, CapabilityLedgerReader, Config, LearnedRegistryEntry,
     ReplayTombstone, Router,
 };
+use routectl_usage::test_support::start_writer;
 use routectl_usage::{
     CHANNEL_CAPACITY, CapabilityEvent, UsageHandle, UsageWriter, latest_tombstone, open,
     read_capability_events_after,
@@ -71,13 +72,13 @@ async fn default_router(tmp: &TempDir) -> Router {
 /// A real writer at `path`, enabled, with no retention prune. Returns the
 /// owning writer so the caller flushes it with `shutdown`.
 fn writer_at(path: &Path) -> (UsageHandle, UsageWriter) {
-    UsageWriter::start(path.to_path_buf(), CHANNEL_CAPACITY, 0)
+    start_writer(path.to_path_buf(), CHANNEL_CAPACITY, 0)
 }
 
 /// A real writer whose startup runs the retention prune with `days` of
 /// retention (the one-shot `prune_capability_events` fires on start).
 fn writer_with_retention(path: &Path, days: u32) -> (UsageHandle, UsageWriter) {
-    UsageWriter::start(path.to_path_buf(), CHANNEL_CAPACITY, days)
+    start_writer(path.to_path_buf(), CHANNEL_CAPACITY, days)
 }
 
 /// Current wall-clock epoch milliseconds; the basis the persisted `ts` column

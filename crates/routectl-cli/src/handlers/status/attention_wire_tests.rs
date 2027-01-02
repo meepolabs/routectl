@@ -1,15 +1,18 @@
 //! `/status/attention` on the wire: the aggregate member serializes what the
-//! standalone route does, the aggregate runs one doctor gather, the closed
-//! token sets are welded to their enums, and the populated fixtures carry
-//! every item state and both doctor coverage states.
+//! standalone route does, the aggregate runs one doctor gather, a read whose
+//! doctor gather overlapped a newer read's renders its own findings without
+//! changing doctor history,
+//! the closed token sets are welded to their enums, and the populated
+//! fixtures carry every item state and both doctor coverage states.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use arc_swap::ArcSwap;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
+use routectl_auth::atomic_write::write_0600_atomic;
 use routectl_router::{CURRENT_CONFIG_VERSION, Config, Router};
 use routectl_testkit::ScopedEnv;
 use serde::Serialize;
@@ -28,6 +31,21 @@ use crate::server::AppState;
 struct Home {
     _xdg: ScopedEnv,
     _dir: tempfile::TempDir,
+    /// The credential store the doctor's auth section reads.
+    creds: std::path::PathBuf,
+}
+
+impl Home {
+    /// Make the credential store unparseable, which the doctor fails.
+    fn break_store(&self) {
+        write_0600_atomic(&self.creds, b"not json").expect("write a malformed credential store");
+    }
+
+    /// Remove the credential store, which the doctor passes on a config
+    /// naming no credential.
+    fn repair_store(&self) {
+        std::fs::remove_file(&self.creds).expect("remove the credential store");
+    }
 }
 
 /// A daemon with an on-disk config and a malformed credential store under a
@@ -45,7 +63,6 @@ fn doctor_state() -> (Arc<StatusState>, Arc<AtomicUsize>, Home) {
     .expect("write config");
     let creds = dir.path().join("routectl").join("credentials.json");
     std::fs::create_dir_all(creds.parent().expect("parent")).expect("mkdir");
-    std::fs::write(&creds, "not json").expect("write a malformed credential store");
     let router = Router::new(Arc::new(Config::default()));
     let app = AppState::for_test(Arc::new(ArcSwap::from_pointee(router)));
     let hooks = StatusTestHooks::default();
@@ -53,14 +70,13 @@ fn doctor_state() -> (Arc<StatusState>, Arc<AtomicUsize>, Home) {
     let mut status = StatusState::from_app(&app, Some(config_path), DaemonMeta::for_test())
         .with_test_hooks(hooks);
     status.usage_db_path = dir.path().join("absent-usage.db");
-    (
-        Arc::new(status),
-        gathers,
-        Home {
-            _xdg: xdg,
-            _dir: dir,
-        },
-    )
+    let home = Home {
+        _xdg: xdg,
+        _dir: dir,
+        creds,
+    };
+    home.break_store();
+    (Arc::new(status), gathers, home)
 }
 
 async fn get(state: &Arc<StatusState>, uri: &str) -> Value {
@@ -137,6 +153,378 @@ async fn one_aggregate_read_runs_one_doctor_gather() {
     );
     assert_eq!(after_aggregate, 1, "one gather per aggregate read");
     assert_eq!(after_standalone, 2, "control: the standalone route gathers");
+}
+
+/// `state`, `since_ms` and `recovered_at_ms` of each doctor item in an
+/// attention payload, by key.
+fn doctor_items(attention: &Value) -> BTreeMap<String, (Value, Value, Value)> {
+    attention["data"]["items"]
+        .as_array()
+        .unwrap_or_else(|| panic!("items: {attention}"))
+        .iter()
+        .filter(|item| item["kind"] == "doctor_failure")
+        .map(|item| {
+            (
+                item["key"].as_str().expect("key").to_string(),
+                (
+                    item["state"].clone(),
+                    item["since_ms"].clone(),
+                    item["recovered_at_ms"].clone(),
+                ),
+            )
+        })
+        .collect()
+}
+
+/// The attention panel of a read of `uri`.
+async fn attention_of(state: &Arc<StatusState>, uri: &'static str) -> Value {
+    let body = get(state, uri).await;
+    if uri == "/status" {
+        body["panels"]["attention"].clone()
+    } else {
+        body
+    }
+}
+
+/// Which way the doctor verdict changes between the two reads.
+#[derive(Debug, Clone, Copy)]
+enum Change {
+    /// The credential store goes from broken to repaired.
+    Repair,
+    /// The credential store goes from fine to broken.
+    Break,
+}
+
+impl Change {
+    fn before(self, home: &Home) {
+        if matches!(self, Self::Break) {
+            home.repair_store();
+        }
+    }
+
+    fn apply(self, home: &Home) {
+        match self {
+            Self::Repair => home.repair_store(),
+            Self::Break => home.break_store(),
+        }
+    }
+
+    /// Put the credential store back the way it was before the change.
+    fn undo(self, home: &Home) {
+        match self {
+            Self::Repair => home.break_store(),
+            Self::Break => home.repair_store(),
+        }
+    }
+
+    /// The doctor item's state once the change is seen.
+    const fn seen(self) -> &'static str {
+        match self {
+            Self::Repair => "recovered",
+            Self::Break => "active",
+        }
+    }
+}
+
+/// Whether a read-only reply's doctor items are `recorded`, the items the
+/// applied read listed: the same keys in the same states, each date that
+/// read's or none (a date after the reply's own instant is never shown).
+fn lists_as_recorded(
+    shown: &BTreeMap<String, (Value, Value, Value)>,
+    recorded: &BTreeMap<String, (Value, Value, Value)>,
+) -> bool {
+    shown.len() == recorded.len()
+        && shown.iter().all(|(key, (state, since, recovered))| {
+            recorded
+                .get(key)
+                .is_some_and(|(r_state, r_since, r_recovered)| {
+                    state == r_state
+                        && (since == r_since || since.is_null())
+                        && (recovered == r_recovered || recovered.is_null())
+                })
+        })
+}
+
+/// `(doctor_fail, recovered)` of the doctor items in `items`.
+fn doctor_tally(items: &BTreeMap<String, (Value, Value, Value)>) -> (u64, u64) {
+    let of = |state: &str| items.values().filter(|(s, _, _)| s == state).count() as u64;
+    (of("active"), of("recovered"))
+}
+
+/// How the two reads overlap. In both, the stale read observes the doctor
+/// before the change and reaches the memory after the fresh read has.
+#[derive(Debug, Clone, Copy)]
+enum Overlap {
+    /// The stale read gathers first; the fresh read starts, gathers and
+    /// finishes while the stale one waits to sample.
+    StaleGathersFirst,
+    /// The fresh read starts first but stalls before its gather; the stale
+    /// read starts later, gathers, and waits to sample while the fresh one
+    /// gathers and finishes.
+    FreshStallsBeforeGather,
+    /// The stale read has built its report and stalls inside its gather,
+    /// before the gather is marked ended; the fresh read gathers and finishes
+    /// within that interval.
+    ConcurrentGathers,
+}
+
+/// The attention panels of the stale and the fresh read of `uri`, driven
+/// through `overlap` with `change` landing between the two doctor gathers.
+async fn stale_and_fresh(
+    state: &Arc<StatusState>,
+    home: &Home,
+    uri: &'static str,
+    change: Change,
+    overlap: Overlap,
+) -> (Value, Value) {
+    let hooks = &state.test_hooks;
+    let spawn_read = || {
+        let state = Arc::clone(state);
+        tokio::spawn(async move { attention_of(&state, uri).await })
+    };
+    match overlap {
+        Overlap::StaleGathersFirst => {
+            hooks.hold_before_sample.arm();
+            let stale = spawn_read();
+            hooks.hold_before_sample.arrived().await;
+            change.apply(home);
+            let fresh = attention_of(state, uri).await;
+            hooks.hold_before_sample.release();
+            (stale.await.expect("the stale read finishes"), fresh)
+        }
+        Overlap::FreshStallsBeforeGather => {
+            hooks.hold_before_gather.arm();
+            let fresh = spawn_read();
+            hooks.hold_before_gather.arrived().await;
+            hooks.hold_before_sample.arm();
+            let stale = spawn_read();
+            hooks.hold_before_sample.arrived().await;
+            change.apply(home);
+            hooks.hold_before_gather.release();
+            let fresh = fresh.await.expect("the fresh read finishes");
+            hooks.hold_before_sample.release();
+            (stale.await.expect("the stale read finishes"), fresh)
+        }
+        Overlap::ConcurrentGathers => {
+            hooks.hold_in_gather.arm();
+            let stale = spawn_read();
+            hooks.hold_in_gather.arrived().await;
+            change.apply(home);
+            let fresh = attention_of(state, uri).await;
+            hooks.hold_in_gather.release();
+            (stale.await.expect("the stale read finishes"), fresh)
+        }
+    }
+}
+
+/// A read whose doctor gather observed the doctor before a change reaches the
+/// memory only after a read that observed the change. Its gather overlapped
+/// the applied one, so its result is read-only: it lists the doctor item as
+/// the fresh read recorded it, never its own older observation (an older
+/// failure does not undo the fresh recovery, an older pass does not hide
+/// the fresh failure), and its counts match what it lists. The next read
+/// shows exactly what the fresh read did: state, first sighting and
+/// recovery time stand. Both the aggregate and the standalone route,
+/// whichever read started first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial_test::serial]
+async fn a_read_with_an_older_doctor_gather_cannot_reverse_a_doctor_item() {
+    let mut failures = Vec::new();
+    for uri in ["/status", "/status/attention"] {
+        for change in [Change::Repair, Change::Break] {
+            for overlap in [
+                Overlap::StaleGathersFirst,
+                Overlap::FreshStallsBeforeGather,
+                Overlap::ConcurrentGathers,
+            ] {
+                // Arrange
+                let case = format!("{uri} {change:?} {overlap:?}");
+                let (state, _gathers, home) = doctor_state();
+                change.before(&home);
+                let first = attention_of(&state, uri).await;
+
+                // Act
+                let (stale, fresh) = stale_and_fresh(&state, &home, uri, change, overlap).await;
+                let next = attention_of(&state, uri).await;
+
+                // Assert
+                let fresh_items = doctor_items(&fresh);
+                assert!(
+                    !fresh_items.is_empty()
+                        && fresh_items
+                            .values()
+                            .all(|(seen, _, _)| seen == change.seen()),
+                    "premise {case}: the fresh read saw the change: first {first} fresh {fresh}"
+                );
+                let stale_items = doctor_items(&stale);
+                let stale_counts = &stale["data"]["counts"];
+                let (doctor_fail, recovered) = doctor_tally(&fresh_items);
+                if !lists_as_recorded(&stale_items, &fresh_items)
+                    || stale_counts["doctor_fail"] != doctor_fail
+                    || stale_counts["recovered"] != recovered
+                {
+                    failures.push(format!(
+                        "{case}: stale reply {stale_items:?} counts {stale_counts}, \
+                         expected the fresh read's {fresh_items:?}"
+                    ));
+                }
+                let next_items = doctor_items(&next);
+                if next_items != fresh_items {
+                    failures.push(format!(
+                        "{case}: next read {next_items:?}, fresh {fresh_items:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// A read whose doctor report is complete is ordered from that moment, not
+/// from when the rest of its panel work ends. Read A builds its report while
+/// the doctor fails and stalls before its remaining panel work; the store is
+/// repaired; read B, on the other route, gathers the repair and waits before
+/// it samples; A finishes; B then finishes. B's gather began after A's report
+/// was complete, so B's result applies: its reply shows the recovery, dated,
+/// and the next read keeps that date. Each route as A.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial_test::serial]
+async fn a_gather_that_begins_after_a_completed_report_applies_after_that_read() {
+    let pairs: [(&'static str, &'static str); 2] = [
+        ("/status", "/status/attention"),
+        ("/status/attention", "/status"),
+    ];
+    for (a_uri, b_uri) in pairs {
+        // Arrange
+        let case = format!("A {a_uri}, B {b_uri}");
+        let (state, _gathers, home) = doctor_state();
+        let hooks = &state.test_hooks;
+        let first = attention_of(&state, b_uri).await;
+        let spawn_read = |uri: &'static str| {
+            let state = Arc::clone(&state);
+            tokio::spawn(async move { attention_of(&state, uri).await })
+        };
+
+        // Act
+        hooks.hold_after_gather.arm();
+        let a = spawn_read(a_uri);
+        hooks.hold_after_gather.arrived().await;
+        home.repair_store();
+        hooks.hold_before_sample.arm();
+        let b = spawn_read(b_uri);
+        hooks.hold_before_sample.arrived().await;
+        hooks.hold_after_gather.release();
+        let a = a.await.expect("A finishes");
+        hooks.hold_before_sample.release();
+        let b = b.await.expect("B finishes");
+        let next = attention_of(&state, b_uri).await;
+
+        // Assert
+        let failing = doctor_items(&first);
+        assert!(
+            !failing.is_empty() && failing.values().all(|(seen, _, _)| seen == "active"),
+            "premise {case}: {first}"
+        );
+        assert_eq!(
+            doctor_items(&a),
+            failing,
+            "premise {case}: A saw the failure"
+        );
+        let b_items = doctor_items(&b);
+        assert!(
+            !b_items.is_empty()
+                && b_items
+                    .values()
+                    .all(|(seen, _, recovered)| seen == "recovered" && recovered.is_i64()),
+            "{case}: B's result applies: {b}"
+        );
+        assert_eq!(doctor_items(&next), b_items, "{case}: next read {next}");
+    }
+}
+
+/// A gather that began while an applied read was still inside its own
+/// gather is read-only, even when it observed a change and reaches the memory
+/// last. Read A has built its report and stalls inside its gather, before the
+/// gather is marked ended; the change lands; read B gathers it and waits
+/// before it samples; A finishes and applies; B then finishes. B's reply
+/// lists the doctor items as A recorded them, so the repair B saw does not
+/// hide A's failure; a failure B saw that A recorded nothing for is listed
+/// from B, undated. B records nothing, so once the change is undone the next
+/// read shows exactly what A did. Both routes, both directions of change.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial_test::serial]
+async fn a_gather_that_began_inside_an_applied_gather_is_read_only() {
+    let mut failures = Vec::new();
+    for uri in ["/status", "/status/attention"] {
+        for change in [Change::Repair, Change::Break] {
+            // Arrange
+            let case = format!("{uri} {change:?}");
+            let (state, _gathers, home) = doctor_state();
+            let hooks = &state.test_hooks;
+            change.before(&home);
+            let first = attention_of(&state, uri).await;
+            let spawn_read = || {
+                let state = Arc::clone(&state);
+                tokio::spawn(async move { attention_of(&state, uri).await })
+            };
+
+            // Act
+            hooks.hold_in_gather.arm();
+            let a = spawn_read();
+            hooks.hold_in_gather.arrived().await;
+            change.apply(&home);
+            hooks.hold_before_sample.arm();
+            let b = spawn_read();
+            hooks.hold_before_sample.arrived().await;
+            hooks.hold_in_gather.release();
+            let a = a.await.expect("A finishes");
+            hooks.hold_before_sample.release();
+            let b = b.await.expect("B finishes");
+            change.undo(&home);
+            let next = attention_of(&state, uri).await;
+
+            // Assert
+            let a_items = doctor_items(&a);
+            assert_eq!(
+                a_items,
+                doctor_items(&first),
+                "premise {case}: A saw the doctor before the change: first {first} A {a}"
+            );
+            let b_items = doctor_items(&b);
+            let b_counts = &b["data"]["counts"];
+            let expected = match change {
+                Change::Repair => a_items.clone(),
+                Change::Break => b_items
+                    .keys()
+                    .map(|key| {
+                        (
+                            key.clone(),
+                            (Value::from("active"), Value::Null, Value::Null),
+                        )
+                    })
+                    .collect(),
+            };
+            assert!(
+                !expected.is_empty(),
+                "premise {case}: one doctor item: A {a} B {b}"
+            );
+            let (doctor_fail, recovered) = doctor_tally(&expected);
+            if b["data"]["coverage"]["doctor"] != "current"
+                || !lists_as_recorded(&b_items, &expected)
+                || b_counts["doctor_fail"] != doctor_fail
+                || b_counts["recovered"] != recovered
+            {
+                failures.push(format!(
+                    "{case}: B reply {b_items:?} counts {b_counts}, expected A's {a_items:?}"
+                ));
+            }
+            let next_items = doctor_items(&next);
+            if next_items != a_items {
+                failures.push(format!("{case}: next read {next_items:?}, A {a_items:?}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
 }
 
 /// Every variant of an enum, guarded by an exhaustive match so an added
@@ -225,6 +613,8 @@ fn the_closed_token_sets_are_welded_to_their_enums() {
             "pool_empty",
             "provider_failing",
             "route_circuit_open",
+            "request_limit_reached",
+            "model_not_loaded",
             "account_unusable",
             "account_parked",
             "account_refresh_failing",

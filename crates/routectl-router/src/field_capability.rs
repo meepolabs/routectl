@@ -28,9 +28,7 @@
 //!
 //! [`capability_key_is_field_verdict`] is the read-side counterpart: the
 //! namespace test every surface that reports or resets field verdicts
-//! applies. [`capability_key_is_catalog_scoped`] is a separate question,
-//! asked only by the revision and generation boundary paths, and its
-//! answer is now `false` for every key.
+//! applies.
 
 use routectl_core::capability::normalize_capability_key;
 
@@ -98,20 +96,6 @@ fn is_qualified_field_path(path: &str) -> bool {
 /// module it is read to resolve a persisted key no closed-table row names.
 pub fn field_capability_path(key: &str) -> Option<&str> {
     key.strip_prefix(FIELD_CAPABILITY_PREFIX)
-}
-
-/// True when `key` names a fact whose truth is scoped to a catalog revision,
-/// which the revision and generation boundary paths would then discard when
-/// that revision changes.
-///
-/// `false` for every key. The revision stamps are frozen constants, and no
-/// learned verdict depends on catalog data, so a ledger written under any
-/// earlier revision carries every verdict forward. Asked only by the boundary
-/// paths; a caller asking whether a key is a field verdict uses
-/// [`capability_key_is_field_verdict`], which is not this predicate's
-/// complement.
-pub const fn capability_key_is_catalog_scoped(_key: &str) -> bool {
-    false
 }
 
 /// True when `key` names an envelope-field wire-shape fact.

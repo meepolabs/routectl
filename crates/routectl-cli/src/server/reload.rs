@@ -4,15 +4,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
-use routectl_auth::{LocalProbe, SecretStore};
+use routectl_auth::{ChangedLogins, LocalProbe, OAuthStore, PeekedAccessToken, SecretStore};
 use routectl_router::{
-    ActivationDelta, ActivationState, Config, Router, compute_activation, diff_activation,
-    unresolved_alias_referenced_entries,
+    ActivationDelta, ActivationState, Config, KnownPoolMembers, Router, compute_activation,
+    diff_activation, unresolved_alias_referenced_entries,
 };
 use routectl_usage::UsageHandle;
 use tokio::sync::{mpsc, watch};
 
-use super::cache_ignore_driver::run_cache_ignore_driver;
 use super::config_load::{LoadedConfig, read_parse_validate_config};
 use super::file_watch::{self, ReloadRequest, WatchTarget};
 #[cfg(test)]
@@ -22,6 +21,7 @@ use super::metrics_driver::run_router_metrics_snapshot_driver;
 use super::probe_driver::PROBE_DRIVER_INTERVAL;
 use super::probe_driver::run_probe_driver;
 use super::reload_failure::ReloadFailure;
+use super::router_build::build_router_with_known_members;
 use super::router_publish::publish_router;
 use super::seat_driver::{RefreshJob, run_seat_driver};
 use super::usage_poll::spawn_usage_poll_driver;
@@ -32,7 +32,7 @@ use super::CompositeStore;
 #[cfg(test)]
 use routectl_auth::MemoryStore;
 #[cfg(test)]
-use routectl_usage::{CHANNEL_CAPACITY, UsageWriter};
+use routectl_usage::CHANNEL_CAPACITY;
 
 /// Spawn the file-watch task, the SIGHUP listener (cfg(unix)), and
 /// the reload coordinator. The returned vector keeps the
@@ -76,33 +76,26 @@ pub(super) fn spawn_reload_pipeline(
         shutdown_rx.clone(),
     )));
 
-    // Cache-ignore driver: reads the ledger read-only and only logs. The
-    // ledger path is the boot one, like the writer's (restart-required).
-    handles.push(tokio::spawn(run_cache_ignore_driver(
-        router_swap.clone(),
-        initial_config.usage.db_path.clone(),
-        shutdown_rx.clone(),
-    )));
-
     // Background seat drivers: the refresh and the usage poll. Only with a
     // credential store: without one no managed login can be read, so there is
     // nothing to refresh or poll. The poll's handle joins this set, so the
-    // usage-handle clone it holds is released before the writer drains.
+    // router it holds, and that router's usage-handle clones, are released
+    // before the writer drains.
     //
     // The router passed in was built by the provider factory, which installs
     // the configured Codex client identity; the poll reads that identity per
     // request, and a read before the install would fix the pinned default for
     // the whole process.
     if let Some(store) = oauth_store.as_ref() {
+        daemon_meta.install_login_store(store.clone());
         handles.push(tokio::spawn(run_seat_driver(
-            RefreshJob::new(store.clone(), daemon_meta.refresh_failures()),
+            RefreshJob::new(store.clone()),
             router_swap.clone(),
             shutdown_rx.clone(),
             daemon_meta.seat_driver_health(),
         )));
         handles.extend(spawn_usage_poll_driver(
             store,
-            &usage,
             &router_swap,
             &shutdown_rx,
             &daemon_meta,
@@ -136,7 +129,7 @@ pub(super) fn spawn_reload_pipeline(
     // exits via `shutdown.changed()` instead.)
     drop(reload_tx);
 
-    let coordinator_handle = tokio::spawn(run_reload_coordinator(
+    let coordinator = run_reload_coordinator(
         initial_config,
         ReloadContext {
             config_path,
@@ -149,8 +142,10 @@ pub(super) fn spawn_reload_pipeline(
         },
         reload_rx,
         shutdown_rx,
-    ));
-    handles.push(coordinator_handle);
+    );
+    #[cfg(test)]
+    let coordinator = super::router_build::test_build_options::carried(coordinator);
+    handles.push(tokio::spawn(coordinator));
 
     handles
 }
@@ -195,7 +190,7 @@ pub(super) async fn fan_out_reload_triggers(
                 }
                 tracing::info!("SIGHUP received; triggering full config + credentials rescan");
                 let _ = tx.send(ReloadRequest::Config).await;
-                let _ = tx.send(ReloadRequest::Credentials).await;
+                let _ = tx.send(ReloadRequest::CredentialsOnSignal).await;
             }
         }
     }
@@ -371,12 +366,29 @@ fn emit_activation_delta(
 
 /// Drain `ReloadRequest`s, each to completion before the next is read so
 /// a Router swap and a credentials reload do not interleave.
+///
+/// Runs once the file watch is set up. The watch reports only what is written
+/// from then on, so the credentials file is read once before the first
+/// `ReloadRequest`, for what changed since the store was opened. The listener
+/// does not wait for it: a client's first requests can still meet the router as
+/// it was built.
 async fn run_reload_coordinator(
     mut current_config: Arc<Config>,
     ctx: ReloadContext,
     mut reload_rx: mpsc::Receiver<ReloadRequest>,
     mut shutdown: watch::Receiver<()>,
 ) {
+    if let Some(store) = &ctx.oauth_store {
+        reload_stored_logins(
+            store,
+            &current_config,
+            ctx.secrets.clone(),
+            &ctx.router_swap,
+            &ctx.activation_swap,
+            ReadCause::WatchStart,
+        )
+        .await;
+    }
     loop {
         tokio::select! {
             _ = shutdown.changed() => return,
@@ -384,28 +396,46 @@ async fn run_reload_coordinator(
                 let Some(req) = req else { return; };
                 match req {
                     ReloadRequest::Credentials => {
-                        handle_credentials_reload(
-                            &ctx.oauth_store,
-                            &current_config,
-                            ctx.secrets.clone(),
-                            &ctx.router_swap,
-                            &ctx.activation_swap,
-                        )
-                        .await;
+                        reload_credentials(&ctx, &current_config, ReadCause::FileEvent).await;
+                    }
+                    ReloadRequest::CredentialsOnSignal => {
+                        reload_credentials(&ctx, &current_config, ReadCause::Signal).await;
                     }
                     ReloadRequest::Config => {
                         apply_config_reload(&ctx, &mut current_config, &mut shutdown).await;
                     }
                 }
             }
+            () = renewed_unsaved(ctx.oauth_store.as_ref()) => {
+                reload_credentials(&ctx, &current_config, ReadCause::UnsavedRenewal).await;
+            }
         }
     }
 }
 
+async fn renewed_unsaved(store: Option<&Arc<routectl_auth::OAuthStore>>) {
+    match store {
+        Some(store) => store.renewed_unsaved().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn reload_credentials(ctx: &ReloadContext, current_config: &Arc<Config>, cause: ReadCause) {
+    handle_credentials_reload(
+        &ctx.oauth_store,
+        current_config,
+        ctx.secrets.clone(),
+        &ctx.router_swap,
+        &ctx.activation_swap,
+        cause,
+    )
+    .await;
+}
+
 /// Run one config reload and record its outcome on the daemon meta: an
 /// accepted reload advances the config, stamps the load, and recomputes
-/// activation; a rejected one records its class. An abandoned one records
-/// nothing.
+/// activation; a rejected one records its class. With no config path
+/// registered it records nothing.
 async fn apply_config_reload(
     ctx: &ReloadContext,
     current_config: &mut Arc<Config>,
@@ -448,17 +478,24 @@ async fn apply_config_reload(
 /// (unchanged) config so a bare-pool `oauth://provider` re-expands to
 /// the new per-seat target set without a daemon restart. A changed record
 /// for a seat the live Router holds as a placeholder rebuilds too, since a
-/// placeholder has no provider for the in-place lift to readmit. The common
-/// case -- routectl's own hourly-ish token auto-refresh, which rewrites
-/// credentials.json with the same keys but new token values -- leaves
-/// the seat set identical and skips the rebuild, so a routine refresh
-/// costs only the cache reload it already performed.
+/// placeholder has no provider for the in-place lift to readmit; so does a
+/// placeholder whose stored token has become usable, which is how one that
+/// routectl refreshed itself comes back, and so does
+/// a changed record for a login that a model which failed to load waits on.
+/// The common case -- routectl's own hourly-ish token auto-refresh, which
+/// rewrites credentials.json with the same keys but new token values -- leaves
+/// the seat set identical and skips the rebuild, so a routine refresh of a
+/// built seat costs only the cache reload it already performed. For a managed Codex
+/// seat, each Responses request reads the bearer and session from one
+/// login record. It also reads the account there unless an explicit
+/// reference selects a different source.
 pub(super) async fn handle_credentials_reload(
     oauth_store: &Option<Arc<routectl_auth::OAuthStore>>,
     current_config: &Arc<Config>,
     secrets: Arc<dyn SecretStore>,
     router_swap: &Arc<ArcSwap<Router>>,
     activation_swap: &Arc<ArcSwap<ActivationState>>,
+    cause: ReadCause,
 ) {
     let Some(store) = oauth_store else {
         tracing::debug!(
@@ -467,22 +504,131 @@ pub(super) async fn handle_credentials_reload(
         return;
     };
 
+    reload_stored_logins(
+        store,
+        current_config,
+        secrets,
+        router_swap,
+        activation_swap,
+        cause,
+    )
+    .await;
+}
+
+/// Why the live router is brought in line with the stored logins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ReadCause {
+    /// The watch of the file starts. Nothing says that the file changed, so
+    /// the read ends no refresh pause and logs success only with a change, and
+    /// a rebuild after it reads no pool login whose grant stayed the same.
+    WatchStart,
+    /// The file changed.
+    FileEvent,
+    /// A `SIGHUP`.
+    Signal,
+    /// A login was renewed and could not be saved. The file is not read: it
+    /// does not hold the new token.
+    UnsavedRenewal,
+}
+
+/// Read the credentials file into `store`, where `cause` asks for it, and bring
+/// the live router in line.
+async fn reload_stored_logins(
+    store: &Arc<routectl_auth::OAuthStore>,
+    current_config: &Arc<Config>,
+    secrets: Arc<dyn SecretStore>,
+    router_swap: &Arc<ArcSwap<Router>>,
+    activation_swap: &Arc<ArcSwap<ActivationState>>,
+    cause: ReadCause,
+) {
+    let was_unreadable = !store.has_read_its_file();
     let before = store.credential_keys().await;
-    let changed_seats = match store.reload_from_disk().await {
+    // Only the read at the start of the watch asks for the grants.
+    let records = |records| ChangedLogins {
+        records,
+        ..ChangedLogins::default()
+    };
+    let read = match cause {
+        ReadCause::WatchStart => store.reload_from_disk_keeping_pauses().await,
+        ReadCause::FileEvent => store.reload_after_file_event().await.map(records),
+        ReadCause::Signal => store.reload_from_disk().await.map(records),
+        ReadCause::UnsavedRenewal => Ok(ChangedLogins::default()),
+    };
+    let changed = match read {
         Ok(changed) => changed,
         Err(e) => {
             tracing::warn!(
-                path = %store.path().display(),
-                error = %e,
+                file = %store.path().file_name().unwrap_or_default().display(),
+                error = %e.store_open_class(),
                 "credentials reload failed; keeping previous in-memory cache",
             );
-            return;
+            if cause != ReadCause::WatchStart {
+                return;
+            }
+            // A login renewed since the build still has to be brought back.
+            ChangedLogins::default()
         }
     };
-    tracing::info!(
-        path = %store.path().display(),
-        "credentials reloaded from disk",
-    );
+    // Only the read at the start of the watch gets here: the file it could not
+    // read at the open is missing now, or still cannot be read.
+    if !store.has_read_its_file() {
+        return;
+    }
+    let is_asked_for = matches!(cause, ReadCause::FileEvent | ReadCause::Signal);
+    if is_asked_for || !changed.records.is_empty() {
+        tracing::info!(
+            file = %store.path().file_name().unwrap_or_default().display(),
+            "credentials reloaded from disk",
+        );
+    }
+    apply_stored_logins(
+        store,
+        current_config,
+        secrets,
+        router_swap,
+        activation_swap,
+        StoredSeats {
+            before,
+            after: store.credential_keys().await,
+            changed,
+            was_unreadable,
+        },
+        cause,
+    )
+    .await;
+}
+
+/// The seats with a stored login before and after a reload, and those whose
+/// record it changed.
+struct StoredSeats {
+    before: std::collections::BTreeSet<String>,
+    after: std::collections::BTreeSet<String>,
+    /// Its grants are filled by the read at the start of the watch alone.
+    changed: ChangedLogins,
+    /// The reload read a credentials file the store could not read before.
+    was_unreadable: bool,
+}
+
+/// Bring the live router in line with the logins the store holds now.
+async fn apply_stored_logins(
+    store: &Arc<routectl_auth::OAuthStore>,
+    current_config: &Arc<Config>,
+    secrets: Arc<dyn SecretStore>,
+    router_swap: &Arc<ArcSwap<Router>>,
+    activation_swap: &Arc<ArcSwap<ActivationState>>,
+    seats: StoredSeats,
+    cause: ReadCause,
+) {
+    let StoredSeats {
+        before,
+        after,
+        changed:
+            ChangedLogins {
+                records: changed_seats,
+                grants: changed_grants,
+            },
+        was_unreadable,
+    } = seats;
 
     // The shared token cache already dials each changed seat with its new
     // record, whatever the rebuild below does, so the readings taken under the
@@ -490,30 +636,51 @@ pub(super) async fn handle_credentials_reload(
     // stored record, a refresh by another routectl process included; dropping
     // a reading only costs one extra poll. The lift forgets again once it has
     // started each seat's next credential generation.
-    router_swap
-        .load()
-        .forget_account_readings(changed_seats.iter().map(String::as_str));
+    let live = router_swap.load_full();
+    live.forget_account_readings(changed_seats.iter().map(String::as_str));
+    // A model one login may not use says nothing about the login replacing it.
+    live.forget_model_access_of_seats(changed_seats.iter().map(String::as_str));
+    // Not left to the rebuild, which can fail.
+    let removed = changed_seats.difference(&after).cloned().collect();
+    live.settle_stored_logins(&*secrets, &removed).await;
 
-    // Gate the Router rebuild on a real seat-set change or a changed
-    // placeholder seat. A token-value-only refresh of built seats (same keys)
-    // must not rebuild, or every routine auto-refresh would needlessly re-run
-    // the startup validators and re-expand the pool. A placeholder seat was
+    // Gate the Router rebuild on a real seat-set change, a changed or newly
+    // usable placeholder seat or a changed login a failed model waits on. A
+    // token-value-only refresh of built seats (same keys) must not rebuild,
+    // or every routine auto-refresh would needlessly re-run the startup
+    // validators and re-expand the pool. A placeholder seat was
     // never built, so a lift alone cannot readmit it: a changed record for one
     // forces the rebuild even when the key set is unchanged (a dead record
-    // re-logged under the same seat).
-    let after = store.credential_keys().await;
-    let readmits_placeholder = changed_seats
+    // re-logged under the same seat). A record this process refreshed itself
+    // reads as unchanged, so a placeholder whose token has become usable since
+    // the last reload forces it too, once: a rebuild that fails, or that
+    // leaves the seat a placeholder, is not repeated at every reload. That
+    // rebuild, and each one after the read at the start of the watch, takes
+    // over what the live router knows of every other pool login: nothing about
+    // them changed, and reading one can refresh it.
+    let has_newly_ready_placeholder =
+        live.note_ready_placeholders(ready_placeholders(store, &live).await);
+    let has_changed_placeholder = changed_seats
         .iter()
-        .any(|seat| router_swap.load().is_placeholder_account(seat));
-    let rebuilds = before != after || readmits_placeholder;
+        .any(|seat| live.is_placeholder_account(seat));
+    // A model that failed to load has no target to lift either: a login it
+    // waits on reaches it only through a rebuild.
+    let may_load_a_model = cause != ReadCause::UnsavedRenewal
+        && router_swap.load().load_failure_may_end_with(&changed_seats);
+    // A repaired file without a placeholder's login changes no record, but why
+    // that seat is out.
+    let rebuilds_for_changed =
+        before != after || was_unreadable || has_changed_placeholder || may_load_a_model;
+    let rebuilds = rebuilds_for_changed || has_newly_ready_placeholder;
 
-    // Without a rebuild the reload commits here: the live router already
-    // dials with the reloaded tokens (the OAuth store is shared), so a seat
-    // whose stored record changed gets a fresh attempt now. A seat this
-    // process refreshed itself reads as unchanged, so a routine token refresh
-    // lifts nothing.
-    if !rebuilds {
-        lift_changed_seat_parks(router_swap, &changed_seats);
+    // The live router already dials with the reloaded tokens (the OAuth store
+    // is shared), so a seat whose stored record changed gets a fresh attempt
+    // now, unless the rebuild below is about the changed seats. One that only
+    // a newly usable placeholder asks for may fail, and no later reload would
+    // report these seats again. A seat this process refreshed itself reads as
+    // unchanged, so a routine token refresh lifts nothing.
+    if !rebuilds_for_changed {
+        lift_changed_seat_parks(router_swap, &changed_seats, &after);
     }
 
     // Recompute activation on EVERY successful credentials reload, rebuild or
@@ -522,43 +689,80 @@ pub(super) async fn handle_credentials_reload(
     // skips the rebuild must still recompute. Runs after `reload_from_disk`
     // so the probe observes the post-reload cache.
     apply_activation(
-        oauth_store,
+        &Some(store.clone()),
         current_config,
         activation_swap,
         ActivationTrigger::CredentialsChange,
     )
     .await;
 
-    // A rebuild that fails publishes nothing and lifts nothing: the live
-    // router keeps every park and placeholder mark it had.
+    // A rebuild that fails publishes nothing, and the lift that waits for it
+    // is not made: the live router keeps every park and mark it has by now.
+    let known = match cause {
+        ReadCause::WatchStart | ReadCause::UnsavedRenewal => {
+            Some(live.known_pool_members(&(&after - &changed_grants)))
+        }
+        ReadCause::FileEvent | ReadCause::Signal => {
+            (!rebuilds_for_changed).then(|| live.known_pool_members(&after))
+        }
+    };
     if rebuilds
-        && rebuild_router_for_seat_change(current_config, secrets, router_swap, &before, &after)
-            .await
+        && rebuild_router_for_seat_change(
+            current_config,
+            secrets,
+            router_swap,
+            known,
+            &before,
+            &after,
+        )
+        .await
+        && rebuilds_for_changed
     {
-        lift_changed_seat_parks(router_swap, &changed_seats);
+        lift_changed_seat_parks(router_swap, &changed_seats, &after);
     }
 }
 
+/// The accounts `router` holds as placeholder seats whose stored token can
+/// serve as it is. Reads the store's cache only: no token call.
+async fn ready_placeholders(
+    store: &OAuthStore,
+    router: &Router,
+) -> std::collections::BTreeSet<String> {
+    let mut ready = std::collections::BTreeSet::new();
+    for account in router.placeholder_accounts() {
+        if matches!(
+            store.peek_access_token(account).await,
+            PeekedAccessToken::Ready(_)
+        ) {
+            ready.insert(account.to_string());
+        }
+    }
+    ready
+}
+
 /// Lift the parks of the OAuth seats a credentials reload changed, on the
-/// router published at that reload's commit point, sparing every seat that
+/// router published at the time of the call, sparing every seat that
 /// router holds as a placeholder: its unusable mark is the build's own
-/// evidence about the record just read. Every changed seat's meter readings
-/// are then forgotten, placeholder or not: they were read under the stored
-/// record the reload replaced.
+/// evidence about the record just read. A seat missing from `stored`, the
+/// logins stored now, is spared too: there is nothing to attempt. Every
+/// changed seat's meter readings are then forgotten, placeholder or not: they
+/// were read under the stored record the reload replaced.
 fn lift_changed_seat_parks(
     router_swap: &Arc<ArcSwap<Router>>,
     changed_seats: &std::collections::BTreeSet<String>,
+    stored: &std::collections::BTreeSet<String>,
 ) {
     let published = router_swap.load_full();
     let resets = published.lift_oauth_credential_parks(
         changed_seats
             .iter()
-            .filter(|seat| !published.is_placeholder_account(seat)),
+            .filter(|seat| stored.contains(*seat) && !published.is_placeholder_account(seat)),
     );
     // After the lift: it starts each seat's next credential generation, so a
     // poll fetched under the replaced login is refused from here on, and one
     // that merged before it is erased now.
     published.forget_account_readings(changed_seats.iter().map(String::as_str));
+    published.forget_model_access_of_seats(changed_seats.iter().map(String::as_str));
     log_lifted_parks(&resets, "credentials");
 }
 
@@ -580,20 +784,24 @@ fn log_lifted_parks(resets: &[routectl_router::runtime_state::AccountReset], sou
 }
 
 /// Rebuild the live Router from the unchanged config after a seat-set
-/// change or a changed placeholder seat (whose key set can be unchanged, so
-/// the lines say which with `seat_set_changed`), preserving per-seat runtime
-/// state and honoring the disk-first-keep-old invariant on a build failure. The config is not
-/// re-read (it is unchanged); re-running the startup validators on it is
-/// harmless. Split out of `handle_credentials_reload` to keep that function
-/// under the size ceiling. Returns whether the rebuilt router was published.
+/// change, a changed or newly usable placeholder seat or a changed login a
+/// failed model waits on (whose key set can be unchanged, so the lines say
+/// which with `seat_set_changed`), preserving per-seat runtime state and
+/// honoring the disk-first-keep-old invariant on a build failure. The config
+/// is not re-read (it is unchanged); re-running the startup validators on it
+/// is harmless. The pool members in `known` are taken over from the live
+/// Router without reading their logins. Returns whether the rebuilt router
+/// was published.
 async fn rebuild_router_for_seat_change(
     current_config: &Arc<Config>,
     secrets: Arc<dyn SecretStore>,
     router_swap: &Arc<ArcSwap<Router>>,
+    known: Option<KnownPoolMembers>,
     before: &std::collections::BTreeSet<String>,
     after: &std::collections::BTreeSet<String>,
 ) -> bool {
-    let mut new_router = match build_router_from_config(current_config.clone(), secrets).await {
+    let built = build_router_with_known_members(current_config.clone(), secrets, known).await;
+    let mut new_router = match built {
         Ok(r) => r,
         Err(e) => {
             tracing::warn!(
@@ -610,11 +818,11 @@ async fn rebuild_router_for_seat_change(
     // build up; a freshly-added seat starts with fresh state.
     new_router.carry_over_runtime_state_from(&router_swap.load_full());
     new_router.carry_over_sticky_from(&router_swap.load_full());
-    new_router.carry_over_k_store_from(&router_swap.load_full());
     new_router.carry_over_prefix_epochs_from(&router_swap.load_full());
     new_router.carry_over_calibration_from(&router_swap.load_full());
     new_router.carry_over_quota_from(&router_swap.load_full());
     new_router.carry_over_metrics_from(&router_swap.load_full());
+    new_router.carry_over_ready_placeholders_from(&router_swap.load_full());
     // After the pins are shared and the counters are: this reconciles the
     // pins against the new pool membership and counts each re-pick.
     new_router.carry_over_pool_state_from(&router_swap.load_full());
@@ -638,15 +846,15 @@ async fn rebuild_router_for_seat_change(
 /// loader, rebuild the Router, and swap it in. Returns the new config on
 /// success so the coordinator diffs the next reload against it. A rejected
 /// reload warns, keeps the existing Router, and returns its
-/// [`ReloadFailure`] class; `Ok(None)` means no verdict (no config path, or
-/// shutdown abandoned the replay boundary).
+/// [`ReloadFailure`] class; `Ok(None)` means no verdict (no config path was
+/// registered).
 pub(super) async fn handle_config_reload(
     config_path: Option<&Path>,
     current_config: &Arc<Config>,
     secrets: Arc<dyn SecretStore>,
     router_swap: &Arc<ArcSwap<Router>>,
     usage: &UsageHandle,
-    shutdown: &mut watch::Receiver<()>,
+    _shutdown: &mut watch::Receiver<()>,
 ) -> Result<Option<Arc<Config>>, ReloadFailure> {
     let Some(path) = config_path else {
         tracing::debug!("config reload requested but no config path was registered; ignoring",);
@@ -679,7 +887,6 @@ pub(super) async fn handle_config_reload(
     let previous_router = router_swap.load_full();
     new_router.carry_over_runtime_state_from(&previous_router);
     new_router.carry_over_sticky_from(&previous_router);
-    new_router.carry_over_k_store_from(&previous_router);
     new_router.carry_over_prefix_epochs_from(&previous_router);
     new_router.carry_over_calibration_from(&previous_router);
     new_router.carry_over_quota_from(&previous_router);
@@ -689,91 +896,34 @@ pub(super) async fn handle_config_reload(
     new_router.carry_over_pool_state_from(&previous_router);
     new_router.carry_over_learned_from(&previous_router);
 
-    // A reload that advanced the capability revision stamps moves the replay
-    // boundary. Read both stamps before the swap (this coordinator is the sole
-    // writer, so the loaded Arc is the router being replaced).
-    let revision_changed = previous_router.catalog_version() != new_router.catalog_version()
-        || previous_router.overlay_revision() != new_router.overlay_revision();
-
-    // Moving the boundary makes every row before the new tombstone invisible
-    // to every later boot, so the carried verdicts must be re-appended past it
-    // BEFORE the replacement router is published -- otherwise they act for
-    // this process's life and vanish at the next restart.
-    //
-    // Three phases, in this order for a reason. The cut (snapshot + admit) runs
-    // under the registry guard so no observation can land between the two and
-    // be lost by both. The wait then runs with the guard RELEASED -- a lock is
-    // never held across SQLite. Only a committed batch advances the generation,
-    // runs the (no-op) catalog-scoped prune, and publishes; every failure leaves
-    // generation, registry and published Router untouched.
-    //
-    // Unreachable while the revision stamps are frozen: both routers report
-    // the same constants, so `revision_changed` is always false here.
-    if revision_changed {
-        let boundary_router = Arc::new(new_router);
-        let Ok(admitted) =
-            super::capability_boundary::admit_capability_boundary(usage, &boundary_router)
-        else {
-            tracing::warn!(
-                "config reload failed: capability replay boundary not admitted; \
-                 keeping previous router",
-            );
-            return Err(ReloadFailure::BoundaryNotAdmitted);
-        };
-        // Observations made from here on carry the PENDING generation, so their
-        // events sort after the boundary the writer is about to commit rather
-        // than being rejected as pre-boundary.
-        boundary_router.set_pending_registry_generation(admitted.pending_generation());
-        match admitted.settle(shutdown).await {
-            super::capability_boundary::BoundaryOutcomeReport::Committed { .. } => {}
-            super::capability_boundary::BoundaryOutcomeReport::Failed(reason) => {
-                tracing::warn!(
-                    reason = ?reason,
-                    "config reload failed: capability replay boundary not durable; \
-                     keeping previous router",
-                );
-                return Err(ReloadFailure::BoundaryNotDurable);
-            }
-            super::capability_boundary::BoundaryOutcomeReport::Abandoned => {
-                tracing::debug!("config reload abandoned at shutdown; keeping previous router",);
-                return Ok(None);
-            }
-        }
-        // Past every failure and abandonment return, so this is the commit
-        // point for the boundary-rebuilt router: only now may the carried
-        // gates and the account map, still shared with the live router, take
-        // the new tuning and placeholder marks.
-        boundary_router.commit_carried_state();
-        publish_router(router_swap, boundary_router);
-    } else {
-        new_router.commit_carried_state();
-        publish_router(router_swap, Arc::new(new_router));
+    // Past every failure return above, so this is the commit point: only now
+    // may the carried gates and the account map, still shared with the live
+    // router, take the new tuning and placeholder marks.
+    new_router.commit_carried_state();
+    // Handed to the writer before publication, so every row learned at a new
+    // address is behind it. The writer stores it on its own time.
+    if let Some(moved) = new_router.begin_moved_addresses(&previous_router.config) {
+        usage.begin_addresses(moved.digests, moved.superseded_through);
     }
+    publish_router(router_swap, Arc::new(new_router));
     // Only past the commit point: the candidate shares the live router's park
     // map from carry-over on, so lifting any earlier would lift the live parks
     // on a reload that is then rejected.
+    let published = router_swap.load_full();
     log_lifted_parks(
-        &router_swap
-            .load()
-            .lift_entry_credential_parks(&previous_router.config, &new_config),
+        &published.lift_entry_credential_parks(&previous_router.config, &new_config),
         "config",
     );
+    published.forget_model_access_of_changed_entries(&previous_router.config, &new_config);
 
-    // Stamp the replay boundary at the post-reload revision so negatives
-    // learned during the post-reload session sort after this tombstone and
-    // replay on the next boot. The revision-changed case already committed its
-    // boundary above (atomically, with the survivor restatements), so nothing
-    // remains to enqueue here.
-
-    // The reduction and K-gated-emission master switches are the operator's
-    // live kill switches for the dispatch-path minifier and for
-    // break-even-gated cache emission, so a reload that flipped either says so
-    // on the success line -- an operator disabling one needs proof the intended
-    // transition landed, not just that the router swapped. Each pair is
-    // omitted when that value did not change, which keeps every ordinary
-    // reload's line unchanged and makes a flip greppable. Every arm must carry
-    // the identical message text; the local macro single-sources it and the
-    // sibling unit tests pin it.
+    // The reduction master switch is the operator's live kill switch for the
+    // dispatch-path minifier, so a reload that flipped it says so on the
+    // success line -- an operator disabling it needs proof the intended
+    // transition landed, not just that the router swapped. The pair is omitted
+    // when the value did not change, which keeps every ordinary reload's line
+    // unchanged and makes a flip greppable. Both arms must carry the identical
+    // message text; the local macro single-sources it and the sibling unit
+    // tests pin it.
     macro_rules! reload_success_line {
         ($($transition:tt)*) => {
             tracing::info!(
@@ -786,27 +936,13 @@ pub(super) async fn handle_config_reload(
     }
     let reduction_before = current_config.reduction.enabled;
     let reduction_after = new_config.reduction.enabled;
-    let k_gated_before = current_config.cache.k_gated_emission;
-    let k_gated_after = new_config.cache.k_gated_emission;
-    match (
-        reduction_before != reduction_after,
-        k_gated_before != k_gated_after,
-    ) {
-        (false, false) => reload_success_line!(),
-        (true, false) => reload_success_line!(
+    if reduction_before == reduction_after {
+        reload_success_line!();
+    } else {
+        reload_success_line!(
             reduction_enabled_before = reduction_before,
             reduction_enabled_after = reduction_after,
-        ),
-        (false, true) => reload_success_line!(
-            k_gated_emission_before = k_gated_before,
-            k_gated_emission_after = k_gated_after,
-        ),
-        (true, true) => reload_success_line!(
-            reduction_enabled_before = reduction_before,
-            reduction_enabled_after = reduction_after,
-            k_gated_emission_before = k_gated_before,
-            k_gated_emission_after = k_gated_after,
-        ),
+        );
     }
     log_advisory_warnings(&new_config);
 

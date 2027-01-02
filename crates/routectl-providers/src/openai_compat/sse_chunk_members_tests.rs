@@ -23,9 +23,15 @@ fn parsed(raw: &str, captures: bool) -> [(&'static str, ChatChunk); 2] {
     [
         (
             "parse_event",
-            parse_event_capturing("p", raw, ReasoningDialect::OpenAi, &mut 0, captures)
-                .expect("parses")
-                .expect("chunk"),
+            parse_event_capturing(
+                "p",
+                raw,
+                ReasoningDialect::OpenAi,
+                &mut StreamedReasoning::default(),
+                captures,
+            )
+            .expect("parses")
+            .expect("chunk"),
         ),
         (
             "process",
@@ -145,14 +151,24 @@ fn a_typed_or_stamped_name_is_never_captured() {
 fn the_fingerprint_dedup_keeps_the_carried_members() {
     // Arrange
     let mut dedup = StreamedFingerprint::default();
-    let mut first =
-        parse_event_capturing("p", &vendor_chunk(), ReasoningDialect::OpenAi, &mut 0, true)
-            .unwrap()
-            .unwrap();
-    let mut second =
-        parse_event_capturing("p", &vendor_chunk(), ReasoningDialect::OpenAi, &mut 0, true)
-            .unwrap()
-            .unwrap();
+    let mut first = parse_event_capturing(
+        "p",
+        &vendor_chunk(),
+        ReasoningDialect::OpenAi,
+        &mut StreamedReasoning::default(),
+        true,
+    )
+    .unwrap()
+    .unwrap();
+    let mut second = parse_event_capturing(
+        "p",
+        &vendor_chunk(),
+        ReasoningDialect::OpenAi,
+        &mut StreamedReasoning::default(),
+        true,
+    )
+    .unwrap()
+    .unwrap();
 
     // Act
     dedup.dedup(&mut first);

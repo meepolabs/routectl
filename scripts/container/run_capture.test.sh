@@ -114,7 +114,7 @@ check_log() {
 # mutation-verifying the --privileged rule.
 check_refusal() {
     local label="$1" needle="$2" file="$3"
-    if grep -E '^run_capture: (refusing|[a-z].*)' "$file" | grep -qiF -- "$needle"; then
+    if grep -E '^run_capture: (refusing|[a-z].*)' "$file" | grep -iF -- "$needle" >/dev/null; then
         echo "PASS: $label"
     else
         echo "FAIL: $label -- no run_capture refusal line mentions '$needle'"
@@ -468,6 +468,11 @@ printf 'name=stub-driver\n' >"${ROUTECTL_DRIVER_RUN:-/nonexistent}/client.txt"
 # the driver, has to end the cell.
 if [ "$(cat "$assets/mode" 2>/dev/null)" = sleepy ]; then
     sleep 60
+fi
+# `stubborn` ignores the stop as well: only the runner can end it.
+if [ "$(cat "$assets/mode" 2>/dev/null)" = stubborn ]; then
+    trap '' TERM INT HUP
+    for _ in $(seq 1200); do sleep 0.1; done
 fi
 exit 0
 SH
@@ -1080,7 +1085,7 @@ check "two of the three fixed mounts are read-only" "2" "$RO_MOUNTS"
 AWS_RO_MOUNTS="$(grep -cE '^ +-v "[$](AWS_STAGE/config:[$]CELL_AWS_CONFIG|aws_credential_abs:[$]CELL_AWS_CREDENTIAL):ro"$' "$WRAPPER")"
 check "both AWS mounts are read-only single files at their fixed cell paths" "2" "$AWS_RO_MOUNTS"
 
-if grep -E '^ +-v "' "$WRAPPER" | grep -qiE 'seat|credentials'; then
+if grep -E '^ +-v "' "$WRAPPER" | grep -iE 'seat|credentials' >/dev/null; then
     fail "a mount in the wrapper names a seat or a credentials file"
 else
     echo "PASS: no mount in the wrapper names a seat or a credentials file"
@@ -1353,7 +1358,7 @@ check "the default run makes the root filesystem read-only" "yes" \
 check "the default run mounts an exec 1g tmpfs on /tmp" "yes" \
     "$(argv_has_pair "$BOUNDS_ROOT" --tmpfs /tmp:rw,exec,nosuid,nodev,size=1g)"
 check "the default run's command is timeout 3600 around the runner" "yes" \
-    "$(argv_has_run "$BOUNDS_ROOT" timeout --kill-after=120s 3600 bash /workspace/scripts/capture_driver.sh)"
+    "$(argv_has_run "$BOUNDS_ROOT" timeout --foreground --kill-after=120s 3600 bash /workspace/scripts/capture_driver.sh)"
 
 BOUNDS_ROOT="$(new_scratch)"
 rc=0
@@ -1365,7 +1370,55 @@ check "a run with explicit bounds reaches docker run" "0" "$rc"
 check "--tmp-size 64m reaches the /tmp tmpfs options" "yes" \
     "$(argv_has_pair "$BOUNDS_ROOT" --tmpfs /tmp:rw,exec,nosuid,nodev,size=64m)"
 check "--max-seconds 5 reaches the timeout command" "yes" \
-    "$(argv_has_run "$BOUNDS_ROOT" timeout --kill-after=120s 5 bash /workspace/scripts/capture_driver.sh)"
+    "$(argv_has_run "$BOUNDS_ROOT" timeout --foreground --kill-after=120s 5 bash /workspace/scripts/capture_driver.sh)"
+
+# The runner's `--work` is not the wrapper's to refuse: a workspace under
+# /scratch is on the host, and the help has to say what that leaves there.
+WORK_ROOT="$(new_scratch)"
+rc=0
+fake_docker_run "$WORK_ROOT" -- --scratch "$WORK_ROOT/land" -- \
+    --lane anthropic-api --case plain-turn-01 --expected-ingress anthropic \
+    --work /scratch/work -- "/scratch/$ASSETS_REL/driver.sh" || rc=$?
+check "a run with --work /scratch/work reaches docker run" "0" "$rc"
+check "--work /scratch/work reaches the runner" "yes" \
+    "$(argv_has_pair "$WORK_ROOT" --work /scratch/work)"
+cell_login_help="$(bash "$WRAPPER" --help 2>&1 | awk '/^THE CELL LOGIN\. /{on=1} on && /^$/{exit} on')"
+check "--help says a --work under /scratch keeps the login file after a SIGKILL" "yes" \
+    "$(grep -qF -- '--work' <<<"$cell_login_help" && grep -q 'SIGKILL' <<<"$cell_login_help" && echo yes || echo no)"
+
+# A stop signals the wrapper's whole process group. The wrapper must outlive
+# its docker client, which passes the signal on and ends when the cell does:
+# a caller that saw the wrapper gone would remove the container while the
+# runner in it still writes the evidence. The stand-in client takes a second
+# to end; its last line is there only if the wrapper waited for it.
+SLOW_DOCKER_BIN="$WORK/slow-docker-bin"
+mkdir -p "$SLOW_DOCKER_BIN"
+cat >"$SLOW_DOCKER_BIN/docker" <<'SLOW'
+#!/usr/bin/env bash
+[ "$1" = run ] || exit 0
+trap 'sleep 1; echo ended >>"$SLOW_DOCKER_LOG"; exit 124' TERM
+echo started >>"$SLOW_DOCKER_LOG"
+for _ in $(seq 100); do sleep 0.1; done
+SLOW
+chmod +x "$SLOW_DOCKER_BIN/docker"
+STOP_ROOT="$(new_scratch)"
+export SLOW_DOCKER_LOG="$STOP_ROOT.docker"
+ROUTECTL_BIN="$STOP_ROOT/stub-routectl" ROUTECTL_CAPTURE_CELL_SEAT="$SEAT" PATH="$SLOW_DOCKER_BIN:$PATH" \
+    setsid bash "$WRAPPER" --image "$IMAGE" --scratch "$STOP_ROOT/land" -- \
+    --lane anthropic-api --case plain-turn-01 --expected-ingress anthropic \
+    -- "/scratch/$ASSETS_REL/driver.sh" >"$STOP_ROOT.log" 2>&1 &
+stop_pid=$!
+for _ in $(seq 100); do
+    [ -s "$SLOW_DOCKER_LOG" ] && break
+    sleep 0.1
+done
+kill -TERM -- "-$stop_pid"
+rc=0
+wait "$stop_pid" || rc=$?
+check "a stopped wrapper exits as signalled" "143" "$rc"
+check "a stopped wrapper waits for its docker client" "started ended" \
+    "$(tr '\n' ' ' <"$SLOW_DOCKER_LOG" | sed 's/ $//')"
+unset SLOW_DOCKER_LOG
 
 # Each bad value is a usage error decided before docker is consulted.
 bound_refusal() {
@@ -1898,8 +1951,40 @@ run_container_legs() {
         "$(docker ps -aq --filter "name=^${bound_name}\$" 2>/dev/null)"
     docker rm -f "$bound_name" >/dev/null 2>&1 || true
 
+    # --- a stop leaves the evidence and the trace ---------------------
+    # What run.py does: SIGTERM to the wrapper's process group, against a
+    # client that ignores it.
+    local stop_name="routectl-cell-selftest-stop-$$-$RANDOM" stop_pid stop_ev
+    root="$(new_scratch stubborn)"
+    ROUTECTL_BIN="$root/stub-routectl" ROUTECTL_CAPTURE_CELL_SEAT="$SEAT" \
+        setsid bash "$WRAPPER" --image "$IMAGE" --scratch "$root/land" --name "$stop_name" -- \
+        --lane anthropic-api --case plain-turn-01 --expected-ingress anthropic --timeout 20 \
+        -- "/scratch/$ASSETS_REL/driver.sh" >"$root.log" 2>&1 &
+    stop_pid=$!
+    for _ in $(seq 200); do
+        [ -s "$root/land/$ASSETS_REL/probe.txt" ] && break
+        sleep 0.1
+    done
+    sleep 1
+    started="$(date +%s)"
+    kill -TERM -- "-$stop_pid"
+    rc=0
+    wait "$stop_pid" || rc=$?
+    elapsed=$(( $(date +%s) - started ))
+    stop_ev="$root/land/.cell-evidence"
+    check "a stopped cell ends the wrapper with 143" "143" "$rc"
+    check "a stopped cell ended in under 60 s" "yes" \
+        "$([ "$elapsed" -lt 60 ] && echo yes || echo "no (${elapsed}s)")"
+    check "a stopped cell leaves its result, exit 143" "yes" \
+        "$(grep -q '"exit": 143' "$stop_ev/client_result.json" 2>/dev/null && echo yes || echo no)"
+    check "a stopped cell leaves its trace, owner-only" "600" \
+        "$(stat -c %a "$stop_ev/stopped_trace.log" 2>/dev/null)"
+    check "no container named for the stopped cell is left" "" \
+        "$(docker ps -aq --filter "name=^${stop_name}\$" 2>/dev/null)"
+    docker rm -f "$stop_name" >/dev/null 2>&1 || true
+
     # --- exit codes propagate VERBATIM -------------------------------
-    # The runner distinguishes nine outcomes (0 and 2-9) and callers act on
+    # The runner distinguishes ten outcomes (0-9) and callers act on
     # the number. A wrapper that collapsed them to 1 would make the whole
     # contract unobservable through the container.
     root="$(new_scratch nolanding)"

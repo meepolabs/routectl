@@ -1,3 +1,4 @@
+use super::fixture::RowCredential;
 use super::*;
 
 use super::super::Availability;
@@ -13,7 +14,8 @@ use routectl_router::{
     AccountIdentities, Config, ModelEntry, PricingConfig, ProviderEntry, Router,
 };
 use routectl_usage::{
-    CostStatus, EquivalentStatus, QueryGroup, QueryMetrics, QuerySeries, SeriesBucket, open,
+    CostStatus, CredentialSource, EquivalentStatus, QueryGroup, QueryMetrics, QuerySeries,
+    SeriesBucket, SourceUsage, open,
 };
 use serde_json::Value;
 use std::path::PathBuf;
@@ -25,6 +27,7 @@ use tower::ServiceExt;
 // keep each file under the size ceiling. They compile into THIS module via
 // `include!`, so the helpers stay in scope and no test's module path changes.
 include!("query_test_support.rs");
+include!("query_seat_names_tests.rs");
 
 #[tokio::test]
 async fn query_method_with_valid_body_returns_available_panel() {
@@ -85,7 +88,7 @@ async fn out_of_vocabulary_bodies_return_a_leak_free_400() {
         r#"{"window":"all","group_by":"upstream"}"#,
         r#"{"window":"all","group_by":"outcome"}"#,
         r#"{"window":"all","group_by":"class"}"#,
-        r#"{"window":"all","group_by":"client"}"#,
+        r#"{"window":"all","group_by":"harness"}"#,
         r#"{"window":"all","group_by":"model","seat":"LEAKMARKER"}"#,
         r#"{"group_by":"model"}"#,
         r#"{"window":"all"}"#,
@@ -329,15 +332,21 @@ fn each_group_by_token_maps_to_its_dimension() {
 
 #[tokio::test]
 async fn group_by_seat_rolls_rows_up_by_their_recorded_seat() {
-    // Arrange: two rows under one seat, one under another, and one with no
-    // recorded seat, all sharing one model so only a seat grouping splits them.
+    // Arrange: two rows under one seat, one under another, and one from
+    // before seats were recorded, all sharing one model so only a seat grouping
+    // splits them.
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("usage.db");
     let now = crate::local_time::unix_ms(time::OffsetDateTime::now_utc());
     seed_seated_ledger(
         &path,
         now,
-        &[Some("work"), Some("work"), Some("home"), None],
+        &[
+            RowCredential::Login("work"),
+            RowCredential::Login("work"),
+            RowCredential::Login("home"),
+            RowCredential::Unrecorded,
+        ],
     );
 
     // Act
@@ -414,10 +423,11 @@ fn group_by_label<'a>(json: &'a Value, label: &str) -> &'a Value {
 }
 
 /// Each seat group names its account with the identity `/status/accounts`
-/// gives it: a configured labeled login carries all three fields (under the
+/// gives it: a configured labeled login carries all four fields (under the
 /// smaller of the two entries naming it), an unlabeled login a null label, a
-/// ledger seat the config no longer names its account and two nulls, and
-/// `(unattributed)` three nulls.
+/// ledger seat the config no longer names its account and three nulls, and two
+/// groups that name no account four nulls: `(client-provided)`, and
+/// `(unattributed)`, here a row from before seats were recorded.
 #[tokio::test]
 async fn seat_groups_carry_the_account_identity_of_the_served_config() {
     // Arrange
@@ -428,10 +438,11 @@ async fn seat_groups_carry_the_account_identity_of_the_served_config() {
         &path,
         now,
         &[
-            Some("anthropic#work"),
-            Some("codex"),
-            Some("anthropic#gone"),
-            None,
+            RowCredential::Login("anthropic#work"),
+            RowCredential::Login("codex"),
+            RowCredential::Login("anthropic#gone"),
+            RowCredential::Client,
+            RowCredential::Unrecorded,
         ],
     );
     let state = state_over_router(path, work_and_codex_router());
@@ -442,34 +453,52 @@ async fn seat_groups_carry_the_account_identity_of_the_served_config() {
     // Assert
     assert_eq!(status, StatusCode::OK);
     assert_eq!(json["schema_version"], SCHEMA_VERSION, "{json}");
-    let rows: [(&str, Value, Value, Value); 4] = [
+    let rows: [(&str, Value, Value, Value, Value); 5] = [
         (
             "anthropic#work",
             Value::from("anthropic#work"),
             Value::from("alpha"),
             Value::from("work"),
+            Value::from("alpha (work)"),
         ),
         (
             "codex",
             Value::from("codex"),
             Value::from("codex-one"),
             Value::Null,
+            Value::from("codex-one"),
         ),
         (
             "anthropic#gone",
             Value::from("anthropic#gone"),
             Value::Null,
             Value::Null,
+            Value::Null,
         ),
-        ("(unattributed)", Value::Null, Value::Null, Value::Null),
+        (
+            "(client-provided)",
+            Value::Null,
+            Value::Null,
+            Value::Null,
+            Value::Null,
+        ),
+        (
+            "(unattributed)",
+            Value::Null,
+            Value::Null,
+            Value::Null,
+            Value::Null,
+        ),
     ];
-    for (label, account, entry, login) in rows {
+    for (label, account, entry, login, name) in rows {
         let group = group_by_label(&json, label).as_object().expect("group");
         assert_eq!(group["account"], account, "{label}");
         assert!(group.contains_key("provider_entry"), "{label}");
         assert_eq!(group["provider_entry"], entry, "{label}");
         assert!(group.contains_key("login_label"), "{label}");
         assert_eq!(group["login_label"], login, "{label}");
+        assert!(group.contains_key("display_name"), "{label}");
+        assert_eq!(group["display_name"], name, "{label}");
         assert_eq!(group["metrics"]["requests"], 1, "{label}");
     }
 }
@@ -480,11 +509,20 @@ async fn seat_groups_carry_the_account_identity_of_the_served_config() {
 #[tokio::test]
 async fn an_unseated_row_on_an_api_key_entry_groups_under_its_account() {
     // Arrange: every seeded row is served by entry `p`, configured here with
-    // an `env://` key beside the `anthropic#work` login.
+    // an `env://` key beside the `anthropic#work` login. The seated row is
+    // from when `p` named that login.
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("usage.db");
     let now = crate::local_time::unix_ms(time::OffsetDateTime::now_utc());
-    seed_seated_ledger(&path, now, &[Some("anthropic#work"), None, None]);
+    seed_seated_ledger(
+        &path,
+        now,
+        &[
+            RowCredential::Login("anthropic#work"),
+            RowCredential::Key,
+            RowCredential::Key,
+        ],
+    );
     let router = router_of(&[
         (
             "a-model",
@@ -524,6 +562,7 @@ async fn an_unseated_row_on_an_api_key_entry_groups_under_its_account() {
             .contains_key("login_label")
     );
     assert_eq!(keyed["login_label"], Value::Null, "{json}");
+    assert_eq!(keyed["display_name"], "p", "{json}");
     assert_eq!(keyed["metrics"]["requests"], 2, "{json}");
 }
 
@@ -543,6 +582,7 @@ async fn each_grouping_carries_exactly_its_group_keys() {
             "seat",
             &[
                 "account",
+                "display_name",
                 "label",
                 "login_label",
                 "metrics",
@@ -555,7 +595,11 @@ async fn each_grouping_carries_exactly_its_group_keys() {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("usage.db");
         let now = crate::local_time::unix_ms(time::OffsetDateTime::now_utc());
-        seed_seated_ledger(&path, now, &[Some("anthropic#work"), None]);
+        seed_seated_ledger(
+            &path,
+            now,
+            &[RowCredential::Login("anthropic#work"), RowCredential::Key],
+        );
         let state = state_over_router(path, work_and_codex_router());
 
         // Act
@@ -623,20 +667,26 @@ fn model_and_provider_payloads_serialize_as_the_grouped_result() {
     }
 }
 
-/// Seed one `ok` row at `ts` per entry of `seats`, each recording that seat
-/// (or none), all under one model/alias/provider.
-fn seed_seated_ledger(path: &Path, ts: i64, seats: &[Option<&str>]) {
+/// Seed one `ok` row at `ts` per entry of `credentials`, each recording that
+/// credential, all under one model/alias/provider.
+fn seed_seated_ledger(path: &Path, ts: i64, credentials: &[RowCredential<'_>]) {
     let db = open(path).expect("open ledger");
-    for (i, seat) in seats.iter().enumerate() {
+    for (i, credential) in credentials.iter().enumerate() {
         db.conn()
             .execute(
                 "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
                  requested_model, alias, model, provider, upstream, stream, outcome, \
                  latency_ms, ttfb_ms, tool_count, msg_count, attempt_count, fallback_count, \
-                 input_tokens, output_tokens, seat) \
+                 input_tokens, output_tokens, seat, operation, extra) \
                  VALUES (?1, ?1, ?2, 'openai', 'm', 'a', 'm', 'p', 'u', 1, 'ok', \
-                 50, 10, 0, 0, 1, 0, 100, 20, ?3)",
-                rusqlite::params![ts, format!("r{i}"), seat],
+                 50, 10, 0, 0, 1, 0, 100, 20, ?3, ?4, ?5)",
+                rusqlite::params![
+                    ts,
+                    format!("r{i}"),
+                    credential.seat(),
+                    credential.operation(),
+                    credential.extra(),
+                ],
             )
             .expect("seed row");
     }
@@ -688,9 +738,70 @@ async fn an_expired_deadline_sheds_query_timeout_end_to_end() {
     assert_eq!(query_error_code(&err), codes::QUERY_TIMEOUT);
 }
 
+/// No statement names the index it needs, so a ledger that lost it is only
+/// slower: every figure is still there.
+#[tokio::test]
+async fn a_ledger_without_the_covering_index_still_answers_whole_figures() {
+    // Arrange: one row per credential source, split between two days far
+    // enough apart that the all-time read runs in parallel slices.
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("usage.db");
+    let now = crate::local_time::unix_ms(OffsetDateTime::now_utc());
+    seed_seated_ledger(
+        &path,
+        now - 20 * 86_400_000,
+        &[
+            RowCredential::Login("work"),
+            RowCredential::Key,
+            RowCredential::Client,
+            RowCredential::Unrecorded,
+        ],
+    );
+    let db = open(&path).expect("open ledger");
+    db.conn()
+        .execute(
+            "UPDATE requests SET ts_start = ?1 WHERE rowid % 2 = 0",
+            [now - 1_000],
+        )
+        .expect("move two rows");
+    let bodies: Vec<String> = ["model", "alias", "provider", "seat"]
+        .iter()
+        .flat_map(|dim| {
+            [
+                format!(r#"{{"window":"all","group_by":"{dim}"}}"#),
+                format!(r#"{{"window":"all","group_by":"{dim}","bucket":"day"}}"#),
+            ]
+        })
+        .collect();
+    let mut expected = Vec::new();
+    for body in &bodies {
+        let (_, json) = send(state_with_ledger(path.clone()), QUERY_METHOD, body).await;
+        let sources = json["data"]["totals"]["credential_sources"].as_object();
+        assert_eq!(
+            sources.map(serde_json::Map::len),
+            Some(4),
+            "control: {body}"
+        );
+        expected.push(json["data"].clone());
+    }
+    db.conn()
+        .execute_batch("DROP INDEX idx_requests_agg")
+        .expect("drop the index");
+
+    for (body, whole) in bodies.iter().zip(&expected) {
+        // Act
+        let (status, json) = send(state_with_ledger(path.clone()), QUERY_METHOD, body).await;
+
+        // Assert
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(&json["data"], whole, "{body}");
+    }
+}
+
 include!("query_wire_tests.rs");
 include!("query_series_tests.rs");
 include!("query_price_pickup_tests.rs");
 include!("query_model_filter_tests.rs");
 include!("query_gate_tests.rs");
 include!("query_alias_steps_tests.rs");
+include!("query_credential_sources_tests.rs");

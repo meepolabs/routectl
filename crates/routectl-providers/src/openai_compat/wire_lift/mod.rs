@@ -45,9 +45,13 @@ mod thinking;
 mod tool_choice;
 mod tool_result;
 mod tool_use;
-mod tools;
+pub mod tools;
 
-pub(super) use content::passes_known_tag_through;
+pub use tool_choice::tool_choice_is_forcing;
+
+pub use tools::removes_cache_marker;
+
+pub(super) use content::{assistant_turns, passes_known_tag_through, remove_emptied_turns};
 
 use serde_json::Map;
 use tracing::warn;

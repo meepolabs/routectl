@@ -185,7 +185,7 @@ auth       = "bearer"
 
 [models.heavy]
 provider = "anthropic-api-key"
-upstream = "claude-opus-5-5"
+upstream = "claude-opus-5-6"
 
 [models.fast]
 provider          = "deepseek"
@@ -202,8 +202,9 @@ default = "fast"
   services.
 - An alias with a list is a fallback chain: `big` tries `heavy` first and `fast` if that fails.
 - `reasoning_dialect` tells routectl how a model on an OpenAI-compatible service reports its reasoning. Leave
-  it out unless the service needs it; see "Which OpenAI-format models drop sampling settings" in
-  the [configuration reference](CONFIGURATION.md).
+  it out unless the service needs it: reasoning sent as `reasoning_content` or `reasoning` is shown without it.
+  See "Which OpenAI-format models drop sampling settings" and "Reasoning on the default dialect" in the
+  [configuration reference](CONFIGURATION.md).
 
 ## Other places for the key
 

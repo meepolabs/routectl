@@ -7,7 +7,7 @@
 //! body POSTs through the per-provider `OAuthFlow::refresh_token`,
 //! double-checks under a per-provider mutex so concurrent callers do
 //! not stampede the token endpoint, and persists every mutation through
-//! `file_io::update_under_lock`: take the in-process write guard, re-read
+//! `file_io::update_under_lock`: under the in-process write guard, re-read
 //! the disk-fresh state under a cross-process advisory lock, merge the
 //! one-seat change, atomic-write, then commit the returned merged file to
 //! the cache. Re-reading under the lock is what stops a stale cache from
@@ -24,39 +24,29 @@
 //! then surfaces that cause instead of a misleading "not logged in", and
 //! every write is refused (a store that could not READ the file must never
 //! OVERWRITE it -- that would lose a schema-mismatched or momentarily
-//! unreadable file). The operator fixes the file, the existing file-watch
-//! reload runs `reload_from_disk`, a clean load clears `load_error`, and
-//! the store is live again -- with no restart. Only the genuine
+//! unreadable file). The operator fixes the file, the file watch runs
+//! `reload_after_file_event`, a clean load clears `load_error`, and the
+//! store is live again -- with no restart. A change of the permissions
+//! alone is no file event and needs a SIGHUP or a restart. Only the genuine
 //! no-config-dir case (neither `HOME` nor `XDG_CONFIG_HOME` is an absolute
 //! path) drops the arm, via `open_default_degradable` returning
 //! `OpenOutcome::NoConfigDir`.
 //! The CLI login/whoami/refresh/logout path keeps using the fail-fast
 //! `open`/`open_default`, which hard-fail on a broken file by design.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use tokio::sync::{Mutex as AsyncMutex, RwLock};
+use tokio::sync::{Mutex as AsyncMutex, OwnedRwLockWriteGuard, RwLock, watch};
 
+use crate::UnreadableLogins;
 use crate::oauth::file_io;
 use crate::oauth::types::{CredentialsFile, SecretToken, TokenRecord};
 use crate::oauth::{OAuthError, OAuthResult};
 
 #[cfg(any(test, feature = "test-utils"))]
 use crate::oauth::providers;
-
-/// Re-read window: a `get()` call within `near_expiry(REFRESH_LEAD_SECS)`
-/// of expiry triggers a refresh through `refresh_under_lock`. 300s
-/// matches codex CLI's 5-minute refresh lead in
-/// `codex-rs/login/src/auth/manager.rs:87`. Wide enough that the
-/// refresh POST + atomic disk write completes before expiry on a
-/// healthy network; narrow enough that most requests serve from the
-/// in-memory cache without touching the token endpoint. Operators on
-/// flaky networks may want to widen this; pinned here as a const
-/// because no production driver has yet asked for per-deployment
-/// tuning.
-pub const REFRESH_LEAD_SECS: u64 = 300;
 
 /// Outcome of a local-only credential probe (`probe_local`). Reports
 /// token presence for one provider from the in-memory cache without any
@@ -90,10 +80,10 @@ pub enum LocalProbe {
 /// writing. `Debug` never shows the token (`SecretToken` redacts it).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PeekedAccessToken {
-    /// The stored token is outside the refresh lead window.
+    /// The stored token is not due for renewal.
     Ready(SecretToken),
-    /// A record exists but its token is within `REFRESH_LEAD_SECS` of
-    /// expiry or already expired; only the refresh path may renew it.
+    /// A record exists but its token is due for renewal or already expired;
+    /// only the refresh path may renew it.
     NotReady,
     /// No record for the seat (not logged in, or a degraded store whose
     /// cache is empty).
@@ -159,26 +149,30 @@ pub struct OAuthStore {
 
 struct Inner {
     path: PathBuf,
-    file: RwLock<CredentialsFile>,
+    file: Arc<RwLock<TokenCache>>,
     /// Sanitized degrade cause, `Some` when this store was opened over a
     /// credentials file that failed to load (`open_or_degraded`). While
     /// `Some`, every request surfaces this cause instead of resolving and
     /// every write is refused (never overwrite a file we could not read).
     /// A successful `reload_from_disk` clears it back to `None`. Path-free
-    /// and value-free by construction (see `sanitize_open_error`). Guarded
+    /// and value-free by construction (see `LoadError`). Guarded
     /// by a `std::sync::RwLock`: the critical section is a tiny
     /// `Option<String>` clone/set that never crosses an await, so a sync
     /// lock is the right primitive and keeps it off the tokio file lock's
     /// ordering entirely.
-    load_error: std::sync::RwLock<Option<String>>,
+    load_error: std::sync::RwLock<Option<LoadError>>,
+    /// Why the last read of the credentials file failed, at the open or at a
+    /// reload; `None` when it succeeded. It blocks nothing: a store that has
+    /// read its file once keeps serving from memory.
+    last_read_error: std::sync::RwLock<Option<UnreadableLogins>>,
     /// HTTP client used by login + refresh. Pooled so repeated POSTs
     /// reuse one TCP connection. `connect_timeout` short-circuits
     /// hung-during-DNS situations; the overall `timeout` keeps a slow
     /// or hostile token endpoint from holding a login attempt open
     /// forever.
     http: reqwest::Client,
-    /// Per-seat single-flight refresh mutex. Only acquired when a
-    /// near-expiry (or forced 401) trigger fires; the lock-holder
+    /// Per-seat single-flight refresh mutex. Only acquired when a token is
+    /// due for renewal (or a 401 forces one); the lock-holder
     /// refreshes and persists, stragglers re-read the freshly-written
     /// record and return without re-refreshing (double-check pattern).
     /// Keyed by SEAT KEY (`seat_key(provider, label)`), not the bare
@@ -194,13 +188,13 @@ struct Inner {
     /// (refresh contention is cents-per-day either way). The map itself
     /// is guarded by a sync `std::sync::Mutex` because get-or-insert is
     /// a tiny CPU-only critical section.
-    refresh_locks: std::sync::Mutex<BTreeMap<String, Arc<AsyncMutex<()>>>>,
+    refresh_locks: std::sync::Mutex<BTreeMap<String, Arc<SeatRefresh>>>,
     /// Monotonic counter bumped by every successful `reload_from_disk`
     /// call (under the file `RwLock` write guard), so a reader holding the
     /// read guard sees a value that matches the cache it reads. It counts
     /// reloads, not changes: a reload that changed nothing still bumps it.
     /// A refresh does not consult it; its commit compares the seat's
-    /// disk-fresh record instead (see `refresh_seat`).
+    /// disk-fresh record instead (see `commit_refresh`).
     reload_gen: std::sync::atomic::AtomicU64,
     /// Per-seat transient-failure cooldown. During an IdP outage the
     /// per-seat single-flight gate collapses each request wave to one
@@ -214,9 +208,21 @@ struct Inner {
     /// await. Keyed by SEAT KEY, mirroring `refresh_locks`. A successful
     /// refresh, a login (`write_record`), a logout (`remove_provider`),
     /// and any `reload_from_disk` clear it (the last clears the WHOLE
-    /// map so file-watch recovery is never masked by a stale entry).
+    /// map so recovery is never masked by a stale entry;
+    /// `reload_after_file_event` does so unless this store wrote the file
+    /// last, and `reload_from_disk_keeping_pauses` clears only replaced
+    /// tokens).
     refresh_cooldowns: std::sync::Mutex<BTreeMap<String, SeatCooldown>>,
-    /// Test seam: when set, `refresh_under_lock` uses this flow instead
+    /// Seats whose record was taken from the file ahead of the reload that
+    /// would have (`adopt`). The cache already matches the file for them, so
+    /// the next `reload_from_disk` reports them changed from here and empties
+    /// the set, however long ago that was.
+    adopted_seats: std::sync::Mutex<BTreeSet<String>>,
+    /// The cached logins that are not in the file yet.
+    unsaved: UnsavedLogins,
+    /// The renewals that run now.
+    under_way: under_way::UnderWay,
+    /// Test seam: when set, `renew` uses this flow instead
     /// of `providers::lookup`. Lets the unit tests inject a counting
     /// fake without standing up the real token endpoint. Compiled only
     /// for tests and the dev-dependency `test-utils` feature, so
@@ -229,12 +235,55 @@ struct Inner {
     /// so it cannot exist in a production binary.
     #[cfg(any(test, feature = "test-utils"))]
     now_override: std::sync::atomic::AtomicU64,
+    /// Test seam: how long an update waits for the credentials file lock, in
+    /// milliseconds; `0` means [`file_io::LOCK_WAIT_LIMIT`]. Gated like
+    /// `refresh_flow`.
+    #[cfg(any(test, feature = "test-utils"))]
+    lock_wait_override_ms: std::sync::atomic::AtomicU64,
+    /// Test seam: when set, a token resolved or rejected through
+    /// [`crate::SecretStore`] outside a request's `token_scope` panics.
+    #[cfg(any(test, feature = "test-utils"))]
+    requires_request_record: std::sync::atomic::AtomicBool,
     /// Test seam: when set, `reload_from_disk` parks on this gate after
     /// its disk read and before it swaps the cache, so a test can run
     /// other store operations inside that window.
     #[cfg(test)]
     reload_read_gate: Option<Arc<test_support::ParkGate>>,
 }
+
+/// The renewals of one seat.
+#[derive(Default)]
+struct SeatRefresh {
+    lock: Arc<AsyncMutex<()>>,
+    /// The renewed token that waits for the locked credentials file, if one
+    /// does. Its renewal holds `lock` meanwhile.
+    waiting_save: watch::Sender<Option<WaitingSave>>,
+    /// The latest failure, which [`SeatRefresh::current_failure`] reads.
+    failure: std::sync::Mutex<Option<FailedRenewal>>,
+}
+
+impl SeatRefresh {
+    /// Whether `token` was rejected and the one that replaces it waits to be
+    /// saved.
+    fn is_successor_of_rejected_waiting(&self, token: &Arc<IssuedToken>) -> bool {
+        let waiting = self.waiting_save.borrow();
+        let is_replaced_by_it = |waiting: &WaitingSave| Arc::ptr_eq(&waiting.replaces, token);
+        token.is_rejected() && waiting.as_ref().is_some_and(is_replaced_by_it)
+    }
+}
+
+#[derive(Clone)]
+struct WaitingSave {
+    /// When the wait began, in epoch milliseconds.
+    since_ms: i64,
+    /// The token it replaces.
+    replaces: Arc<IssuedToken>,
+    /// It has waited for as long as one update of the file does.
+    is_overdue: bool,
+}
+
+/// A stored record and what the store remembers about its access token.
+type Login = (TokenRecord, Arc<IssuedToken>);
 
 /// In-memory transient-failure cooldown state for one seat. Lives in
 /// `Inner::refresh_cooldowns`; never persisted (restart-forgetful).
@@ -250,7 +299,7 @@ struct SeatCooldown {
     /// per suppressed attempt.
     suppressed: u64,
     /// Class-only last transient failure reason (e.g. `"token_endpoint
-    /// 503"` / `"network"`, never a URL). Kept for the recovery/entry
+    /// 503"` / `"network"`, never a URL or a path). Kept for the recovery/entry
     /// observability only.
     last_error: String,
 }
@@ -283,16 +332,24 @@ impl OAuthStore {
         Ok(Self {
             inner: Arc::new(Inner {
                 path,
-                file: RwLock::new(cf),
+                file: Arc::new(RwLock::new(TokenCache::new(cf))),
                 load_error: std::sync::RwLock::new(None),
+                last_read_error: std::sync::RwLock::default(),
                 http,
                 refresh_locks: std::sync::Mutex::new(BTreeMap::new()),
                 reload_gen: std::sync::atomic::AtomicU64::new(0),
                 refresh_cooldowns: std::sync::Mutex::new(BTreeMap::new()),
+                adopted_seats: std::sync::Mutex::default(),
+                unsaved: UnsavedLogins::default(),
+                under_way: under_way::UnderWay::default(),
                 #[cfg(any(test, feature = "test-utils"))]
                 refresh_flow: None,
                 #[cfg(any(test, feature = "test-utils"))]
                 now_override: std::sync::atomic::AtomicU64::new(0),
+                #[cfg(any(test, feature = "test-utils"))]
+                lock_wait_override_ms: std::sync::atomic::AtomicU64::new(0),
+                #[cfg(any(test, feature = "test-utils"))]
+                requires_request_record: std::sync::atomic::AtomicBool::new(false),
                 #[cfg(test)]
                 reload_read_gate: None,
             }),
@@ -311,22 +368,30 @@ impl OAuthStore {
         let path: PathBuf = path.into();
         let (cf, load_error) = match file_io::load(&path).await {
             Ok(cf) => (cf, None),
-            Err(e) => (CredentialsFile::empty(), Some(sanitize_open_error(&e))),
+            Err(e) => (CredentialsFile::empty(), Some(LoadError::of(&e))),
         };
         let http = Self::build_http_client()?;
         Ok(Self {
             inner: Arc::new(Inner {
                 path,
-                file: RwLock::new(cf),
+                file: Arc::new(RwLock::new(TokenCache::new(cf))),
+                last_read_error: std::sync::RwLock::new(load_error.as_ref().map(|e| e.cause)),
                 load_error: std::sync::RwLock::new(load_error),
                 http,
                 refresh_locks: std::sync::Mutex::new(BTreeMap::new()),
                 reload_gen: std::sync::atomic::AtomicU64::new(0),
                 refresh_cooldowns: std::sync::Mutex::new(BTreeMap::new()),
+                adopted_seats: std::sync::Mutex::default(),
+                unsaved: UnsavedLogins::default(),
+                under_way: under_way::UnderWay::default(),
                 #[cfg(any(test, feature = "test-utils"))]
                 refresh_flow: None,
                 #[cfg(any(test, feature = "test-utils"))]
                 now_override: std::sync::atomic::AtomicU64::new(0),
+                #[cfg(any(test, feature = "test-utils"))]
+                lock_wait_override_ms: std::sync::atomic::AtomicU64::new(0),
+                #[cfg(any(test, feature = "test-utils"))]
+                requires_request_record: std::sync::atomic::AtomicBool::new(false),
                 #[cfg(test)]
                 reload_read_gate: None,
             }),
@@ -347,15 +412,21 @@ impl OAuthStore {
     /// claude-cli User-Agent) is stamped per-request inside each
     /// `OAuthFlow`, so one provider's fingerprint never leaks onto
     /// another provider's token endpoint.
+    ///
+    /// In a test build it resolves no host name and uses no proxy, so a test
+    /// whose login is due for renewal reaches no provider.
     fn build_http_client() -> OAuthResult<reqwest::Client> {
-        reqwest::Client::builder()
+        let builder = reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(
                 Self::HTTP_CONNECT_TIMEOUT_SECS,
             ))
             .timeout(std::time::Duration::from_secs(
                 Self::HTTP_TOTAL_TIMEOUT_SECS,
             ))
-            .redirect(reqwest::redirect::Policy::none())
+            .redirect(reqwest::redirect::Policy::none());
+        #[cfg(any(test, feature = "test-utils"))]
+        let builder = crate::oauth::network_fence::fence(builder);
+        builder
             .build()
             .map_err(|e| OAuthError::Internal(format!("reqwest client: {e}")))
     }
@@ -403,12 +474,139 @@ impl OAuthStore {
             .load_error
             .read()
             .expect("load_error lock poisoned")
-            .clone()
+            .as_ref()
+            .map(|error| error.text.clone())
+    }
+
+    /// Why the credentials file could not be read when this store last tried,
+    /// at its open or at a reload; `None` when it could be.
+    #[must_use]
+    pub fn unreadable_logins(&self) -> Option<UnreadableLogins> {
+        *self
+            .inner
+            .last_read_error
+            .read()
+            .expect("last_read_error lock poisoned")
+    }
+
+    /// Whether this store has read its credentials file since it was opened.
+    /// Until then it holds no login and refuses every read and write.
+    #[must_use]
+    pub fn has_read_its_file(&self) -> bool {
+        self.inner
+            .load_error
+            .read()
+            .expect("load_error lock poisoned")
+            .is_none()
+    }
+
+    /// Record why a reload could not read the file. A store that has never
+    /// read it answers with the new cause from now on.
+    fn note_failed_read(&self, err: &OAuthError) {
+        let error = LoadError::of(err);
+        *self
+            .inner
+            .last_read_error
+            .write()
+            .expect("last_read_error lock poisoned") = Some(error.cause);
+        let mut load_error = self
+            .inner
+            .load_error
+            .write()
+            .expect("load_error lock poisoned");
+        if load_error.is_some() {
+            *load_error = Some(error);
+        }
+    }
+
+    /// [`file_io::update_under_lock`] on this store's file, which an unsaved
+    /// login is merged into first ([`Self::meet`]). The caller caches the file
+    /// it gets under the guard it gets. A degraded store writes nothing, also
+    /// when it became one while the update waited.
+    ///
+    /// Notes in the cache whether the file held somebody else's change, and
+    /// else that this store wrote it. An update that fails notes neither: the
+    /// caller caches nothing of it.
+    async fn update_file<F, R>(
+        &self,
+        on_locked: impl Fn() + Send + 'static,
+        mutate: F,
+    ) -> OAuthResult<(OwnedRwLockWriteGuard<TokenCache>, CredentialsFile, R)>
+    where
+        F: FnOnce(&mut CredentialsFile) -> file_io::Mutation<R> + Send + 'static,
+        R: Send + 'static,
+    {
+        self.update_file_within(self.lock_wait(), on_locked, mutate)
+            .await
+    }
+
+    /// [`Self::update_file`] that waits `lock_wait` at most for the lock.
+    async fn update_file_within<F, R>(
+        &self,
+        lock_wait: std::time::Duration,
+        on_locked: impl Fn() + Send + 'static,
+        mutate: F,
+    ) -> OAuthResult<(OwnedRwLockWriteGuard<TokenCache>, CredentialsFile, R)>
+    where
+        F: FnOnce(&mut CredentialsFile) -> file_io::Mutation<R> + Send + 'static,
+        R: Send + 'static,
+    {
+        let store = self.clone();
+        let may_write = move || match store.load_error_cause() {
+            Some(cause) => Err(OAuthError::Degraded(cause)),
+            None => Ok(()),
+        };
+        let inner = &self.inner;
+        let store = self.clone();
+        let (mut cache, file, (report, is_written, has_others_change)) =
+            file_io::update_under_lock(
+                &inner.path,
+                lock_wait,
+                &inner.file,
+                may_write,
+                on_locked,
+                move |cache: &TokenCache, file| {
+                    store.meet(file);
+                    let has_others_change = cache.differs_from(file);
+                    let file_io::Mutation { directive, report } = mutate(file);
+                    let is_written = matches!(directive, file_io::WriteDirective::Write);
+                    file_io::Mutation {
+                        directive,
+                        report: (report, is_written, has_others_change),
+                    }
+                },
+            )
+            .await?;
+        if has_others_change {
+            cache.note_others_change();
+        }
+        if is_written {
+            cache.note_own_write();
+            self.note_saved_in(&file);
+        }
+        Ok((cache, file, report))
+    }
+
+    #[cfg(any(test, feature = "test-utils"))]
+    fn lock_wait(&self) -> std::time::Duration {
+        self.lock_wait_for_tests()
+            .unwrap_or(file_io::LOCK_WAIT_LIMIT)
+    }
+
+    #[cfg(not(any(test, feature = "test-utils")))]
+    const fn lock_wait(&self) -> std::time::Duration {
+        file_io::LOCK_WAIT_LIMIT
     }
 
     /// Read a record without expiry checking. Internal use only --
-    /// the public `get()` enforces near-expiry semantics.
+    /// the public `get()` renews a token that is due.
     async fn read_record(&self, provider: &str) -> OAuthResult<TokenRecord> {
+        self.read_login(provider).await.map(|(record, _)| record)
+    }
+
+    /// [`Self::read_record`] with the token's [`IssuedToken`], both read
+    /// under one guard.
+    async fn read_login(&self, provider: &str) -> OAuthResult<Login> {
         // A degraded store (broken credentials file at open) surfaces the
         // true cause here rather than a misleading `NotLoggedIn`: the file
         // could not be read, so "no credentials for X" would send the
@@ -417,51 +615,52 @@ impl OAuthStore {
             return Err(OAuthError::Degraded(cause));
         }
         let guard = self.inner.file.read().await;
+        if !self.is_kept_running() && self.inner.unsaved.contains(provider) {
+            return Err(OAuthError::RenewalNotSaved);
+        }
         guard
-            .get(provider)
-            .cloned()
+            .login(provider)
             .ok_or_else(|| OAuthError::NotLoggedIn(provider.to_string()))
     }
 }
 
-/// Map an OAuth-store LOAD failure to the path-free, value-free cause a
-/// degraded store surfaces at request time. Only the failure CLASS (plus
-/// the store basename and, for a schema mismatch, the version numbers)
-/// survives -- never a variant's raw `Display`, which interpolates the
-/// operator's home-directory path (`open <path>: ...`) or the on-disk
-/// permission bits. Mirrors the request-time taxonomy in
-/// `doctor::sanitize_store_open_error`, and appends the reload hint: a
-/// degraded store recovers the moment the file is fixed, without a
-/// restart. The `_` arm is itself a class message (not a passthrough), so
-/// a future path-bearing `OAuthError` variant fails safe.
-fn sanitize_open_error(err: &OAuthError) -> String {
-    const STORE_BASENAME: &str = "credentials.json";
-    const RELOAD_HINT: &str = "fix the file and it reloads without restart";
-    let class = match err {
-        OAuthError::SchemaMismatch {
-            found, expected, ..
-        } => format!(
-            "credentials store schema is v{found}; this binary expects v{expected}; \
-             upgrade routectl or delete {STORE_BASENAME} and re-run `routectl login`"
-        ),
-        OAuthError::CorruptedFile { .. } => {
-            format!("oauth credentials file ({STORE_BASENAME}) is corrupted")
+/// Why a store is degraded.
+#[derive(Debug)]
+struct LoadError {
+    cause: UnreadableLogins,
+    /// What a request on the store answers and a log line holds: the class of
+    /// the failure and what to do, never a path or the permission bits.
+    text: String,
+}
+
+impl LoadError {
+    fn of(err: &OAuthError) -> Self {
+        let cause = err.unreadable_logins();
+        let mut text = format!("{}; {}", err.store_open_class(), cause.advice());
+        // A change of the permissions alone starts no reload.
+        if cause != UnreadableLogins::NotPermitted {
+            text.push_str("; fix the file and it reloads without restart");
         }
-        OAuthError::Io(_) => {
-            format!("oauth credentials file ({STORE_BASENAME}) could not be read")
-        }
-        _ => format!("oauth credentials store ({STORE_BASENAME}) could not be opened"),
-    };
-    format!("{class}; {RELOAD_HINT}")
+        Self { cause, text }
+    }
 }
 
 mod crud;
+mod issued;
 mod refresh;
+mod renewal_failure;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod scripted;
 mod seat;
+mod under_way;
+mod unsaved;
 
-pub use refresh::{DefinitiveCause, ForcedRefreshError, RefreshOutcome};
+pub use issued::IssuedToken;
+use issued::TokenCache;
+pub use refresh::{ChangedLogins, DefinitiveCause, ForcedRefreshError, RefreshOutcome};
+use renewal_failure::FailedRenewal;
+pub use renewal_failure::{RenewalFailure, RenewalFailureReason};
+use unsaved::UnsavedLogins;
 
 #[cfg(test)]
 #[path = "peek_token_tests.rs"]
@@ -476,5 +675,17 @@ mod test_support;
 mod open_tests;
 
 #[cfg(test)]
+#[path = "leftover_temp_tests.rs"]
+mod leftover_temp_tests;
+
+#[cfg(test)]
 #[path = "http_client_tests.rs"]
 mod http_client_tests;
+
+#[cfg(test)]
+#[path = "codex_identity_wire_tests.rs"]
+mod codex_identity_wire_tests;
+
+#[cfg(test)]
+#[path = "file_lock_tests.rs"]
+mod file_lock_tests;

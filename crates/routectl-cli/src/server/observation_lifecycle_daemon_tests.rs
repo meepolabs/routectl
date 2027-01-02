@@ -14,6 +14,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::server::test_support::drain_usage_writer_with_losses;
+use routectl_usage::test_support::Losses;
 use routectl_usage::{UsageCounters, UsageRecord, UsageWriter, WriterMessage};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -209,8 +211,8 @@ fn first_run_record(request_id: &str) -> UsageRecord {
 /// The first run: a writer over `db_path` behind a one-slot channel. Its
 /// consumer starts only after `offered` rows were offered, so every row
 /// past the first is refused as queue-full; then it drains and stops.
-/// Returns the first run's queue-full drop count.
-async fn first_run(db_path: &std::path::Path, offered: usize) -> u64 {
+/// Returns what the first run lost.
+async fn first_run(db_path: &std::path::Path, offered: usize) -> Losses {
     let (tx, rx) = tokio::sync::mpsc::channel::<WriterMessage>(1);
     let counters = Arc::new(UsageCounters::default());
     let handle = routectl_usage::handle_over_channel_with(tx, Arc::clone(&counters));
@@ -219,20 +221,17 @@ async fn first_run(db_path: &std::path::Path, offered: usize) -> u64 {
     }
     let writer = UsageWriter::start_over_channel(db_path.to_path_buf(), 0, rx, counters.clone());
     drop(handle);
-    tokio::task::spawn_blocking(move || writer.shutdown())
-        .await
-        .expect("first-run writer shutdown");
-    counters.dropped_full()
+    drain_usage_writer_with_losses(writer).await
 }
 
 /// Run one writer over the ledger, offering `offered` rows to a one-slot
 /// queue; restart the assembled daemon on the same file, serve one
 /// request, and read the all-time window's observation.
-async fn observation_after_restart(offered: usize) -> (u64, Value, Value, Counts) {
+async fn observation_after_restart(offered: usize) -> (Losses, Value, Value, Counts) {
     let upstream = upstream_answering(anthropic_message()).await;
     let (_usage_dir, usage_db) = usage_dir();
     let (config, router) = anthropic_api_at(&upstream.uri(), &usage_db).await;
-    let dropped_full = first_run(&config.usage.db_path, offered).await;
+    let losses = first_run(&config.usage.db_path, offered).await;
 
     let daemon = Daemon::spawn(config, router).await;
     const ID: &str = "second-run";
@@ -247,7 +246,7 @@ async fn observation_after_restart(offered: usize) -> (u64, Value, Value, Counts
     let (observation, requests) = all_time_observation(&daemon).await;
     let second_run_counts = row_counts(&daemon.usage_db, ID);
     daemon.shutdown().await;
-    (dropped_full, observation, requests, second_run_counts)
+    (losses, observation, requests, second_run_counts)
 }
 
 /// Mutation check: drop `!totals.has_gap()` from `window_observation` ->
@@ -256,10 +255,17 @@ async fn observation_after_restart(offered: usize) -> (u64, Value, Value, Counts
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_queue_full_run_then_a_restart_reads_the_spanning_window_incomplete() {
     // Act
-    let (dropped_full, observation, requests, second_run) = observation_after_restart(3).await;
+    let (losses, observation, requests, second_run) = observation_after_restart(3).await;
 
     // Assert
-    assert_eq!(dropped_full, 2, "premise: two of three rows were refused");
+    assert_eq!(
+        losses,
+        Losses {
+            requests_queue_full: 2,
+            ..Losses::default()
+        },
+        "premise: two of three rows were refused"
+    );
     assert_eq!(requests, 2, "one row from each run: {observation}");
     assert_eq!(second_run, Counts::default());
     assert_eq!(observation["gap_rows"], 1, "{observation}");
@@ -272,10 +278,10 @@ async fn a_queue_full_run_then_a_restart_reads_the_spanning_window_incomplete() 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_lossless_run_then_a_restart_reads_the_spanning_window_complete() {
     // Act
-    let (dropped_full, observation, requests, _) = observation_after_restart(1).await;
+    let (losses, observation, requests, _) = observation_after_restart(1).await;
 
     // Assert
-    assert_eq!(dropped_full, 0, "premise: nothing was refused");
+    assert_eq!(losses, Losses::default(), "premise: nothing was refused");
     assert_eq!(requests, 2, "one row from each run: {observation}");
     assert_eq!(observation["gap_rows"], 0, "{observation}");
     assert_eq!(observation["complete"], true, "{observation}");

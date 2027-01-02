@@ -41,9 +41,8 @@ use super::store::LaneSamples;
 /// gate's own arithmetic.
 pub const IDENTITY_PERMILLE: u32 = 1_000;
 
-/// Minimum retained fresh samples before a lane can produce a factor. Matches
-/// the cache-reuse estimator's trial floor: below it, a handful of unusual
-/// requests would define the lane.
+/// Minimum retained fresh samples before a lane can produce a factor. Below
+/// it, a handful of unusual requests would define the lane.
 const MIN_SAMPLES: usize = 8;
 
 /// Minimum distinct cohorts before a lane can produce a factor. Three is the

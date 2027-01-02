@@ -2,9 +2,9 @@
 //!
 //! Converts a raw upstream JSON body into a routectl `ChatResponse`.
 //! Each dialect has a single responsibility:
-//!   - OpenAi/OpenRouter/Passthrough: direct deserialization; lift any
-//!     stray `reasoning_content` for safety.
-//!   - DeepSeek/Vllm: lift `message.reasoning_content` ->
+//!   - OpenRouter/Passthrough: direct deserialization; `reasoning_content`
+//!     is read as `reasoning`.
+//!   - OpenAi/DeepSeek/Vllm: lift `message.reasoning_content` ->
 //!     `reasoning_details[type=reasoning.text, format=<dialect-tag>]`.
 //!   - RawThinkTag: regex-strip `<think>...</think>` blocks from content,
 //!     push them as `reasoning_details`.
@@ -13,7 +13,8 @@ use serde_json::{Map, Value};
 
 use routectl_core::wire_check::IngressDialect;
 use routectl_core::{
-    ChatResponse, Error, Message, MessageContent, OpenAiChatEnvelope, Result, UpstreamMeta, Usage,
+    ChatResponse, Error, Message, MessageContent, OpenAiChatEnvelope, RequestProvenance, Result,
+    UpstreamMeta, Usage,
 };
 
 use super::dialect::ReasoningDialect;
@@ -57,18 +58,31 @@ pub const OPENAI_COMPAT_USAGE_SUBKEYS: &[&str] = &[
 /// Parse an openai-compat wire response into a canonical [`ChatResponse`],
 /// applying dialect-specific reasoning lifting and usage normalization.
 pub fn normalize(id: &str, raw: Value, dialect: ReasoningDialect) -> Result<ChatResponse> {
+    normalize_for_client(id, raw, dialect, RequestProvenance::Library)
+}
+
+/// [`normalize`] for a reply to `client`, whose format decides what a lift
+/// shows.
+pub(super) fn normalize_for_client(
+    id: &str,
+    raw: Value,
+    dialect: ReasoningDialect,
+    client: RequestProvenance,
+) -> Result<ChatResponse> {
     let mut preprocessed = coalesce_reasoning_content_in_response(raw);
     let message_members = split_choice_message_extras(&mut preprocessed);
     let choice_members =
         super::sse::choice_members(preprocessed.get("choices"), &COMPLETE_CHOICE_KEYS);
-    let mut resp: ChatResponse = serde_json::from_value(preprocessed)
-        .map_err(|e| Error::normalize_response(id, e.to_string()))?;
+    let mut resp: ChatResponse = routectl_core::read_reply(&preprocessed)
+        .map_err(|defect| Error::normalize_response(id, defect))?;
     attach_choice_message_extras(&mut resp, message_members);
     stamp_chat_dialect(&mut resp);
     carry_choice_members(&mut resp, choice_members);
 
     for choice in &mut resp.choices {
-        apply_dialect_to_message(id, &mut choice.message, dialect)?;
+        dialect
+            .as_dyn()
+            .apply_response(id, &mut choice.message, client)?;
     }
 
     let lifted_usage_subkeys = if let Some(usage) = resp.usage.as_mut() {
@@ -470,7 +484,8 @@ pub(crate) fn declare_response_lifts(
 /// Declare the reasoning edits normalizing `raw` makes; see
 /// [`declare_response_lifts`]. A stream's assembler never holds a null
 /// member, so only a complete body declares the null keys the coalesce
-/// drops.
+/// drops. The default dialect declares nothing: it lifts only for a client
+/// of another format, whose reply is never compared with the host's.
 fn declare_reasoning_lifts(
     tap: Option<&routectl_core::wire_check::WireTap>,
     raw: &Value,
@@ -479,6 +494,9 @@ fn declare_reasoning_lifts(
 ) {
     use routectl_core::wire_check::{EditKind, EditSite};
 
+    if dialect == ReasoningDialect::OpenAi {
+        return;
+    }
     let carrier = if streamed { "delta" } else { "message" };
     let carriers: Vec<&Value> = raw
         .get("choices")
@@ -575,10 +593,6 @@ pub(crate) fn merge_reasoning_keys(obj: &mut serde_json::Map<String, Value>) {
             }
         }
     }
-}
-
-fn apply_dialect_to_message(id: &str, msg: &mut Message, dialect: ReasoningDialect) -> Result<()> {
-    dialect.as_dyn().apply_response(id, msg)
 }
 
 #[cfg(test)]

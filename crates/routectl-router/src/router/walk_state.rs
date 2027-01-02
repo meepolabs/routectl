@@ -321,6 +321,15 @@ pub(super) struct RequestWalk {
     recognized: Option<ScopeRow>,
     excluded_by: ExcludedBy,
     request_caused: u32,
+    limit_verdicts: Vec<LimitVerdict>,
+}
+
+/// What the request limit of one `[models]` entry did with the request, over
+/// every account and chain entry of that model.
+#[derive(Debug)]
+struct LimitVerdict {
+    model: String,
+    is_let_through: bool,
 }
 
 impl RequestWalk {
@@ -393,6 +402,35 @@ impl RequestWalk {
     /// Record an upstream failure the request itself caused.
     pub(super) const fn count_request_caused(&mut self) {
         self.request_caused = self.request_caused.saturating_add(1);
+    }
+
+    /// Record that an account's request limit refused `model`.
+    pub(super) fn note_limit_refusal(&mut self, model: &str) {
+        if !self.limit_verdicts.iter().any(|seen| seen.model == model) {
+            self.limit_verdicts.push(LimitVerdict {
+                model: model.to_string(),
+                is_let_through: false,
+            });
+        }
+    }
+
+    /// Record that an account of `model` admitted the request; `true` the
+    /// first time.
+    pub(super) fn note_let_through(&mut self, model: &str) -> bool {
+        self.note_limit_refusal(model);
+        self.limit_verdicts
+            .iter_mut()
+            .find(|seen| seen.model == model)
+            .is_some_and(|seen| !std::mem::replace(&mut seen.is_let_through, true))
+    }
+
+    /// The models whose request limit refused the request and never admitted
+    /// it.
+    pub(super) fn held_by_limit(&self) -> impl Iterator<Item = &str> {
+        self.limit_verdicts
+            .iter()
+            .filter(|seen| !seen.is_let_through)
+            .map(|seen| seen.model.as_str())
     }
 
     /// Record a recognized upstream pattern.

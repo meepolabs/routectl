@@ -78,3 +78,34 @@ fn is_off_effort_matches_exactly_none() {
         );
     }
 }
+
+#[test]
+fn requests_reasoning_needs_a_signal_and_no_off_intent() {
+    let cfg = |enabled, effort: Option<&str>, max_tokens| ReasoningConfig {
+        enabled,
+        effort: effort.map(str::to_string),
+        max_tokens,
+        exclude: None,
+    };
+    let rows = [
+        ("enabled=true", cfg(Some(true), None, None), true),
+        ("effort=high", cfg(None, Some("high"), None), true),
+        ("budget", cfg(None, None, Some(1024)), true),
+        ("effort=none", cfg(None, Some("none"), None), false),
+        (
+            "effort=none wins over enabled=true",
+            cfg(Some(true), Some("none"), None),
+            false,
+        ),
+        (
+            "enabled=false wins",
+            cfg(Some(false), Some("high"), Some(1024)),
+            false,
+        ),
+        ("no signal", ReasoningConfig::default(), false),
+    ];
+
+    for (name, config, expected) in rows {
+        assert_eq!(config.requests_reasoning(), expected, "row {name}");
+    }
+}

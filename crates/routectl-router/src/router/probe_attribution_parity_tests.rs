@@ -9,7 +9,9 @@
 //!
 //! Pinned BEHAVIORALLY, as a parity table: one row per attributability-relevant
 //! provider shape, each driven through all four stages, each stage required to
-//! reach the same verdict.
+//! reach the same verdict. The reactive stage's verdict is whether it CLAIMS
+//! the identity it may settle: a loopback target is still repaired, with
+//! nothing claimed, and that is asserted on its own.
 //!
 //! WHAT THIS CATCHES, exactly: a stage that narrows or widens its verdict on one
 //! of the facts the table VARIES -- base URL, credential source, entry presence,
@@ -38,11 +40,11 @@ use routectl_core::{ChatRequest, Provider};
 
 use super::class_observe::DispatchSurface;
 use super::field_preflight::{
-    FIELD_PREFLIGHT_ACTION_CEILING, FIELD_PREFLIGHT_ACTION_DROP, FIELD_PREFLIGHT_ACTION_REWRITE,
-    FIELD_PREFLIGHT_AMBIGUOUS_MUTATION, FIELD_PREFLIGHT_BELOW_QUORUM,
-    FIELD_PREFLIGHT_CANARY_RESTORED, FIELD_PREFLIGHT_MASKED_BY_OVERRIDE,
-    FIELD_PREFLIGHT_NO_GROUNDED_FIELD, FIELD_PREFLIGHT_NO_IDENTITY,
-    FIELD_PREFLIGHT_NO_STORED_VALUE, FIELD_PREFLIGHT_NO_TARGET_OPT_IN,
+    FIELD_PREFLIGHT_ACTION_CEILING, FIELD_PREFLIGHT_ACTION_DROP, FIELD_PREFLIGHT_ACTION_LOSSY_DROP,
+    FIELD_PREFLIGHT_ACTION_REWRITE, FIELD_PREFLIGHT_AMBIGUOUS_MUTATION,
+    FIELD_PREFLIGHT_BELOW_QUORUM, FIELD_PREFLIGHT_CANARY_RESTORED,
+    FIELD_PREFLIGHT_MASKED_BY_OVERRIDE, FIELD_PREFLIGHT_NO_GROUNDED_FIELD,
+    FIELD_PREFLIGHT_NO_IDENTITY, FIELD_PREFLIGHT_NO_STORED_VALUE, FIELD_PREFLIGHT_NO_TARGET_OPT_IN,
     FIELD_PREFLIGHT_NOT_ELIGIBLE, FIELD_PREFLIGHT_UNATTRIBUTABLE_TARGET,
     FIELD_PREFLIGHT_UNSUPPORTED_LANE, FIELD_PREFLIGHT_VALUE_ALREADY_SENT,
     FIELD_PREFLIGHT_WITHIN_CEILING, FIELD_PREFLIGHT_WRITER_UNHEALTHY,
@@ -263,8 +265,9 @@ fn fixture_with(shape: &Shape, provider: Arc<dyn Provider>) -> (Router, Dispatch
     (router, target)
 }
 
-/// Whether the REACTIVE admission would act on this target.
-fn reactive_admits(shape: &Shape, req: &ChatRequest) -> bool {
+/// The rows the REACTIVE admission claims on this target, or `None` when it
+/// plans no repair there.
+fn reactive_claims(shape: &Shape, req: &ChatRequest) -> Option<Vec<&'static str>> {
     let (router, target) = fixture(shape);
     router
         .plan_field_carry(
@@ -274,7 +277,12 @@ fn reactive_admits(shape: &Shape, req: &ChatRequest) -> bool {
             Instant::now(),
             &[],
         )
-        .is_some()
+        .map(|plan| plan.claimed_paths())
+}
+
+/// Whether the REACTIVE admission may settle a verdict on this target.
+fn reactive_admits(shape: &Shape, req: &ChatRequest) -> bool {
+    reactive_claims(shape, req).is_some_and(|claimed| !claimed.is_empty())
 }
 
 /// Whether the PRE-FLIGHT planner got PAST its attribution gate.
@@ -290,7 +298,7 @@ fn reactive_admits(shape: &Shape, req: &ChatRequest) -> bool {
 fn preflight_admits(shape: &Shape, req: &ChatRequest) -> bool {
     let (router, target) = fixture(shape);
     let (_planned, records, _plan) =
-        router.plan_field_preflight(req, &target, DispatchSurface::Complete);
+        router.plan_field_preflight(req, req, &target, DispatchSurface::Complete);
     assert!(
         !records.is_empty(),
         "{}: the planner must record a decision",
@@ -318,6 +326,7 @@ fn preflight_admits(shape: &Shape, req: &ChatRequest) -> bool {
         // opt-in -- reaching this token is itself the admission this table reads.
         | FIELD_PREFLIGHT_WRITER_UNHEALTHY
         | FIELD_PREFLIGHT_ACTION_DROP
+        | FIELD_PREFLIGHT_ACTION_LOSSY_DROP
         | FIELD_PREFLIGHT_ACTION_REWRITE
         | FIELD_PREFLIGHT_ACTION_CEILING => true,
         other => panic!(
@@ -442,6 +451,17 @@ fn every_field_stage_reaches_the_same_attributability_verdict() {
     }
 }
 
+/// Of the shapes no stage may learn from, the loopback one alone is still
+/// repaired, and its plan claims no identity.
+#[test]
+fn only_the_loopback_shape_is_repaired_without_a_claim() {
+    let req = parity_request();
+    for shape in SHAPES.iter().filter(|shape| !shape.attributable) {
+        let expected = (shape.name == "a loopback base URL").then(Vec::new);
+        assert_eq!(reactive_claims(shape, &req), expected, "{}", shape.name);
+    }
+}
+
 /// The Mantle sub-lane is attributable at the shared decision, and its view is
 /// its own allowlist: the request's `max_tokens` is presented on it while the
 /// re-check row the direct sibling presents is not, so the reactive arm
@@ -492,7 +512,7 @@ fn the_mantle_sub_lane_is_attributable_and_reads_its_own_allowlist() {
     assert!(reactive_admits(shape, &req), "the reactive arm plans");
     let (router, target) = fixture(shape);
     let (_planned, records, _plan) =
-        router.plan_field_preflight(&req, &target, DispatchSurface::Complete);
+        router.plan_field_preflight(&req, &req, &target, DispatchSurface::Complete);
     let paths: Vec<Option<&str>> = records.iter().map(|record| record.field_path).collect();
     assert_eq!(paths, vec![Some("max_tokens")]);
 }

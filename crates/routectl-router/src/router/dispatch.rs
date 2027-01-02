@@ -2,12 +2,11 @@
 //! attempting each provider until one succeeds or all are exhausted,
 //! retrying within a provider per `RetryPolicy` with exponential
 //! backoff. Owns failure-class fallback/retry decisions, breaker
-//! accounting, class-decision observability, the would-trim recording +
-//! K-floor, context-reduction + auto-cache injection, and forwarded-
-//! credential handling for both `complete` and `stream`.
+//! accounting, class-decision observability, context-reduction + auto-cache
+//! injection, and forwarded-credential handling for both `complete` and
+//! `stream`.
 
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
 
 use futures::stream::{BoxStream, StreamExt};
 use routectl_core::{
@@ -17,16 +16,8 @@ use routectl_core::{
 };
 
 use crate::config::{ResolvedTuning, RetryPolicy};
-use crate::context_trim::{
-    SteadyStateTrimParams, collect_near_lossless_marks, estimate_total_tokens,
-    near_lossless_candidate, propose_steady_state_trim, trimmed_prefix_fingerprint,
-};
-use crate::cost_gate::{
-    CacheRules, UNPRICED_TTL_SECONDS, break_even_k, cache_rules, emission_break_even_k,
-};
 
 use super::attempt_opening::AttemptOpening;
-use super::cache_plan::AutoCacheRequestPlan;
 use super::capability_observe::{EvidencePolicy, UntranslatedCapabilities};
 use super::class_observe::{
     DispatchSurface, UpstreamFacts, class_label, matched_by_label, upstream_facts,
@@ -129,7 +120,12 @@ impl SurfaceAdapter for CompleteAdapter {
         // the negative. Beta flags the engine's repair withheld settle first,
         // as rejections. A capability the egress withheld was never tested,
         // so it is not cleared.
-        let untranslated = UntranslatedCapabilities::take_from(translation_report);
+        let untranslated = UntranslatedCapabilities::of_attempt(
+            translation_report,
+            target,
+            client_req,
+            attempt_req,
+        );
         // Then settle the replay carry, the envelope-field carry, and the
         // re-verification canary against this success.
         let evidence = learning.on_success(
@@ -177,10 +173,11 @@ impl SurfaceAdapter for CompleteAdapter {
 }
 
 /// The streaming surface: one upstream stream per attempt, committed at its
-/// first CONTENT chunk and bounded until then by the resolved
-/// `stream_first_byte_timeout_ms`. Leading content-free chunks are buffered
-/// inside the attempt, so a failure before content still walks on. `opening`
-/// is the caller's slot for each attempt's first-event opening usage, if any.
+/// first CONTENT chunk, or at its end when it was refused or cut without any,
+/// and bounded until then by the resolved `stream_first_byte_timeout_ms`.
+/// Leading content-free chunks are buffered inside the attempt, so a failure
+/// before content still walks on. `opening` is the caller's slot for each
+/// attempt's first-event opening usage, if any.
 struct StreamAdapter {
     opening: Option<AttemptOpening>,
 }
@@ -237,8 +234,8 @@ impl SurfaceAdapter for StreamAdapter {
             meta,
             breaker_epoch,
         } = ctx;
-        // The walk has already closed a half-open probe's breaker at first
-        // content and left a healthy breaker's failure count alone: the
+        // The walk has already closed a half-open probe's breaker at the
+        // commit and left a healthy breaker's failure count alone: the
         // wrapped stream's breaker accounting below owns the tail, so
         // mid-stream errors of a debiting class still accumulate toward
         // `circuit_failures`.
@@ -252,16 +249,21 @@ impl SurfaceAdapter for StreamAdapter {
                 state_key: target.state_key.clone(),
                 epoch: breaker_epoch,
             });
-        // First content proves the capability is not rejected: clear any
+        // A committed stream proves the capability is not rejected: clear any
         // learned negative this dispatch re-probed, and ride each clear out on
         // the meta so the ledger records it and a warm rebuild does not
         // resurrect it. Beta flags the engine's repair withheld settle first,
         // as rejections. A capability the egress withheld was never tested,
         // so it is not cleared.
-        let untranslated = UntranslatedCapabilities::take_from(translation_report);
+        let untranslated = UntranslatedCapabilities::of_attempt(
+            translation_report,
+            target,
+            client_req,
+            attempt_req,
+        );
         // Then settle the replay carry and the envelope-field carry against
-        // this first content; a stream holds no canary. First content is not
-        // the end of the response, so the evidence scope rides out on the
+        // this commit; a stream holds no canary. The commit is not the
+        // delivered end of the response, so the evidence scope rides out on the
         // meta and the caller settles it once the stream has ended naturally.
         meta.stream_evidence = learning
             .on_success(
@@ -391,7 +393,7 @@ impl Router {
         let mut repair_budget = RepairBudget::per_request();
         let mut walk = RequestWalk::new();
         let observation = req.routectl_internal.observation.clone();
-        let result = Box::pin(self.run_walk(
+        let result = Box::pin(self.walk_request(
             CompleteAdapter,
             req,
             opts,
@@ -440,9 +442,15 @@ impl Router {
         let adapter = StreamAdapter {
             opening: opts.attempt_opening.clone(),
         };
-        let result =
-            Box::pin(self.run_walk(adapter, req, opts, &mut meta, &mut repair_budget, &mut walk))
-                .await;
+        let result = Box::pin(self.walk_request(
+            adapter,
+            req,
+            opts,
+            &mut meta,
+            &mut repair_budget,
+            &mut walk,
+        ))
+        .await;
         self.finish_dispatch(
             &meta,
             &repair_budget,
@@ -454,7 +462,8 @@ impl Router {
     }
 
     /// Observability seam at the router's class-decision point. Bumps the
-    /// fail-closed-unknown / feature-unsupported counters, emits the stable
+    /// fail-closed-unknown / feature-unsupported counters, counts a reply
+    /// routectl could not accept on the request's slot, emits the stable
     /// FeatureUnsupported event when applicable, and emits exactly one
     /// class-decision event (DEBUG, or WARN on an Unknown-classified
     /// upstream outcome). Called from BOTH dispatch error arms with only
@@ -479,6 +488,7 @@ impl Router {
         if let Some(reason) = err.refusal_reason() {
             self.count_local_refusal(refusal_origin, target, reason);
         }
+        refusal_origin.note_unreadable_reply(err);
         let facts = upstream_facts(err);
         let model = target.nickname.as_deref().unwrap_or("");
         match &cf.class {
@@ -544,402 +554,6 @@ impl Router {
     pub fn is_probe(&self, req: &ChatRequest) -> bool {
         is_probe_request(req, &self.policy_for(&req.model))
     }
-
-    /// NON-MUTATING would-trim advisory recording, gated by ONE independent
-    /// check: the request's estimated token count clears
-    /// `params.trigger_tokens`. Below the trigger, records no would-trim
-    /// advisory at all (every `would_trim_*` field stays `None`) and returns
-    /// early. At or above it, runs TWO independent measurements against the
-    /// same provider kind's [`CacheRules`]:
-    ///
-    /// 1. The shipped size-baseline plan (`propose_steady_state_trim`):
-    ///    freed-token count `d`, break-even K*, `k_floor`, and the shadow
-    ///    misfire monitor. Records nothing when `propose` finds no cut (its
-    ///    own columns stay `None`).
-    /// 2. The near-lossless pass (`record_near_lossless_marks`): dedup /
-    ///    supersession attribution, path-extractability counts, the
-    ///    recorder-version marker, the raw-marks blob, and the
-    ///    context-fraction advisory. Runs INDEPENDENTLY of whether (1)
-    ///    found a cut, so near-lossless opportunity is measured even where
-    ///    the size baseline declines.
-    ///
-    /// `meta.calib_estimated_tokens` is the ONE exception to the trigger
-    /// gate: it is stamped before the early return, for every dispatched
-    /// attempt. It is calibration evidence, not a trim advisory -- gating it
-    /// on size would train a correction factor on large requests only. This
-    /// stamp is the estimate for the request as it stands HERE, before the
-    /// retry loop; a later reasoning-replay strip shrinks the dispatched
-    /// payload and re-stamps it (see
-    /// `strip_replay_artifacts_recalibrating`), so the persisted value always
-    /// describes the bytes that actually went upstream.
-    ///
-    /// CRITICAL: this NEVER mutates `attempt_req`. Both measurements only
-    /// read the request and never call `apply_trim_plan`, so the bytes sent
-    /// upstream are identical with or without this call. It is extracted
-    /// into ONE helper -- invoked from `run_walk`, which every message
-    /// surface shares -- so the dispatch paths cannot drift.
-    ///
-    /// A target whose provider kind has no cache rules (`provider_kind` is
-    /// `None` for a direct-construction target, or [`cache_rules`] returns
-    /// `None`, as for Gemini) records freed-token / attribution counts but
-    /// no break-even K*: there are no multipliers to price against, so a
-    /// break-even number would be misleading.
-    ///
-    /// Additionally, when the size-baseline plan exists, consults the
-    /// in-process [`crate::k_estimator::KEstimator`] over the request's
-    /// `inbound_session_key` and the SAME rules' `ttl_seconds` (which
-    /// bounds the age of the samples the estimate may count).
-    /// The estimate's `k_floor` is stamped onto `meta.would_trim_k_floor` only
-    /// for a `Calibrated` confidence (the only bound the cost gate may
-    /// consult to authorize a cut). The met/unmet/cold/unpriced verdict is
-    /// DERIVED downstream from the numeric advisory columns
-    /// (`would_trim_tokens`, `would_trim_break_even_k`, `would_trim_k_floor`);
-    /// this function never overwrites `meta.reduction_strategy`, which
-    /// remains owned by the reduction path. Advisory only -- the
-    /// dispatched bytes never change.
-    ///
-    /// The model dimension is the served NICKNAME throughout. Every store this
-    /// function touches is a K-side store -- the estimator's
-    /// [`crate::k_estimator::KQuery`] and the shadow misfire monitor -- and
-    /// [`Router::record_k_sample`] writes each per-session K window under the
-    /// served nickname (`meta.served_model` == `target.nickname`), so keying on
-    /// it is what makes the read triple byte-identical to the sample-write
-    /// triple. Keying on the upstream wire id instead silently misses the store,
-    /// holds every estimate at `Cold`, and leaves `would_trim_k_floor`
-    /// permanently `None`. Cache rules are per provider kind, so this
-    /// function never needs the wire id at all. When a target has no
-    /// nickname (`served_model` falls back to the wire id), no sample is ever
-    /// recorded for that dispatch either, so the fallback never mis-keys a
-    /// populated window.
-    pub(super) fn record_would_trim(
-        &self,
-        attempt_req: &ChatRequest,
-        provider_kind: Option<&'static str>,
-        served_model: &str,
-        context_window: Option<u32>,
-        meta: &mut DispatchMeta,
-    ) {
-        let params = SteadyStateTrimParams::default();
-        let estimated_tokens = estimate_total_tokens(attempt_req);
-        // The calibration numerator is stamped HERE, before the trigger
-        // check, so it lands for every dispatched attempt rather than only
-        // for the large ones the trim advisories select for. It reuses the
-        // one estimate this function already needs, so an unconditional
-        // stamp costs no extra serialization of the request.
-        meta.calib_estimated_tokens = Some(estimated_tokens);
-        if estimated_tokens <= params.trigger_tokens {
-            return;
-        }
-
-        let rules = provider_kind.and_then(cache_rules);
-
-        if let Some(plan) = propose_steady_state_trim(attempt_req, &params) {
-            meta.would_trim_tokens = Some(plan.candidate.d);
-            let break_even = rules.and_then(|r| break_even_k(&r, &plan.candidate));
-            meta.would_trim_break_even_k = break_even;
-
-            // Consult the K estimator over the SAME rules whose TTL priced K*:
-            // the estimator counts only samples younger than that TTL, so a
-            // `k_floor` is measured over the same cache period `break_even`
-            // is priced for and the two are comparable. The current sample
-            // for THIS turn is recorded post-response in `record_k_sample`,
-            // so the estimator reads PRIOR-turn samples only. The triple comes
-            // from the shared `k_query_key` derivation, which keys the model
-            // dimension on `served_model` (the nickname), NOT the upstream
-            // `model`, so this read matches the triple `record_k_sample`
-            // writes under. A kind with no rules has no TTL of its own, so
-            // the window falls back to the shortest one any kind uses.
-            let ttl_seconds = rules.map_or(UNPRICED_TTL_SECONDS, |r| r.ttl_seconds);
-            let k_key = k_query_key(
-                attempt_req.routectl_internal.inbound_session_key.as_deref(),
-                provider_kind,
-                served_model,
-            );
-            let estimate = self.k_estimator.estimate(&k_key.query(
-                Duration::from_secs(u64::from(ttl_seconds)),
-                SystemTime::now(),
-            ));
-
-            meta.would_trim_k_floor = would_trim_k_floor_for_meta(break_even, &estimate);
-
-            // Shadow misfire monitor: recording only, never mutates attempt_req.
-            // Compute a fingerprint of the trimmed cacheable prefix and compare
-            // it against the stored value for this triple. A Misfire means the
-            // prefix shifted turn-to-turn -- the canary that a real cut would
-            // break the upstream cache.
-            //
-            // Keyed off the SAME `k_key` the estimate above was read under, so
-            // the monitor and the estimator describe ONE population. The
-            // monitor exists to explain the estimator's behavior; keying it on
-            // the upstream wire id instead would silently split the two under
-            // any alias whose nickname differs from that id. `store_key` is
-            // `None` exactly when the request is keyless, which is also when
-            // there is no window to monitor.
-            if let (Some(session_key), Some(shadow_key)) = (
-                attempt_req.routectl_internal.inbound_session_key.as_deref(),
-                k_key.store_key(),
-            ) {
-                let fp = trimmed_prefix_fingerprint(attempt_req, &plan);
-                let outcome =
-                    self.shadow_store
-                        .record_and_compare(shadow_key, fp, SystemTime::now());
-                match outcome {
-                    crate::k_estimator::ShadowOutcome::Stable => {
-                        meta.would_trim_shadow_misfire = Some(0);
-                    }
-                    crate::k_estimator::ShadowOutcome::Misfire => {
-                        meta.would_trim_shadow_misfire = Some(1);
-                        // The session key is caller-controlled and the schema
-                        // forbids logging it raw, but the misfire is only
-                        // actionable if an operator can correlate the same
-                        // triple across lines -- so the key rides as a hash
-                        // salted per process. Correlation within a run is all
-                        // the event needs, and the per-process salt denies an
-                        // offline dictionary attack on a client that keys its
-                        // session by a stable per-user string.
-                        //
-                        // `model` renders the served nickname, matching the
-                        // dimension the entry is keyed under: an operator
-                        // correlating an event against a K window must read one
-                        // label, not two.
-                        tracing::debug!(
-                            session_key_hash = crate::log_hash::salted_log_hash(session_key),
-                            provider_kind = provider_kind.unwrap_or(""),
-                            model = %routectl_core::sanitize_for_log(served_model),
-                            "would_trim_shadow_misfire: trimmed cacheable prefix shifted turn-to-turn",
-                        );
-                    }
-                    crate::k_estimator::ShadowOutcome::FirstSeen => {}
-                }
-            }
-        }
-
-        record_near_lossless_marks(attempt_req, &params, rules, context_window, meta);
-    }
-
-    /// Should BOTH auto-cache markers be withheld from this target because
-    /// the session's measured per-turn reuse cannot pay the write premium?
-    ///
-    /// Consulted ONCE per chain entry, immediately before
-    /// `apply_auto_cache_placement` and above the same-target retry loop, so
-    /// every retry of one target dispatches byte-identical bytes while a
-    /// fallback target re-evaluates against ITS own rules and triple. The
-    /// verdict is per-(session, provider_kind, served nickname),
-    /// which is why it is passed as an argument rather than stored on
-    /// `AutoCacheRequestPlan` (whose facts are target-invariant).
-    ///
-    /// Every branch fails toward EMIT -- the direction that preserves the
-    /// previously-shipped auto-emission behavior and can only cost a wasted
-    /// write premium, never lost output.
-    /// The short-circuits are ordered cheapest-first and all of them read
-    /// fields already in hand, so an ineligible dispatch allocates nothing:
-    ///
-    /// 1. `[cache] k_gated_emission` off (the default) -- no consultation at
-    ///    all, so the marker-emission behavior is preserved exactly.
-    /// 2. the request carries caller breakpoints -- placement defers for its
-    ///    own reason and this gate must not shadow that token.
-    /// 3. the global auto-emit switch is off -- likewise.
-    /// 4. no inbound session key -- there is no triple to accumulate reuse
-    ///    against, so no evidence can exist.
-    /// 5. no served nickname -- the sample write skips such a target
-    ///    entirely, so its window is permanently cold.
-    ///
-    /// Only then is the K triple built and the estimator consulted. The
-    /// numeric compare is additionally gated on `may_suppress` (Calibrated
-    /// only) and on the provider kind's [`CacheRules`] having a finite
-    /// emission break-even: an auto-cacher, a premium-free kind, or a kind
-    /// with no rules (Gemini) never suppresses.
-    pub(super) fn k_emission_suppressed(
-        &self,
-        plan: &AutoCacheRequestPlan,
-        target: &DispatchTarget,
-        session_key: Option<&str>,
-    ) -> bool {
-        if !self.config.cache.k_gated_emission
-            || plan.has_caller_breakpoints
-            || !plan.global_auto_emit_enabled
-        {
-            return false;
-        }
-        let (Some(session_key), Some(served_model)) = (session_key, target.nickname.as_deref())
-        else {
-            return false;
-        };
-
-        let Some(rules) = target.provider_kind.and_then(cache_rules) else {
-            return false;
-        };
-        let Some(break_even) = emission_break_even_k(&rules) else {
-            return false;
-        };
-
-        let key = k_query_key(Some(session_key), target.provider_kind, served_model);
-        let estimate = self.k_estimator.estimate(&key.query(
-            Duration::from_secs(u64::from(rules.ttl_seconds)),
-            SystemTime::now(),
-        ));
-        may_suppress(&estimate) && estimate.k_floor < break_even
-    }
-}
-
-/// Recorder-version marker stamped onto `meta.would_trim_recorder_version`
-/// whenever the near-lossless pass runs (the estimated-token trigger
-/// cleared), regardless of whether it found any marks. Lets offline
-/// reporting filter version-stamped rows from rows written before the
-/// recorder existed, without confounding semantics across a deploy boundary.
-pub(super) const NEAR_LOSSLESS_RECORDER_VERSION: i64 = 1;
-
-/// NON-MUTATING near-lossless attribution pass. Measures the dedup +
-/// supersession opportunity over the SAME `[head_keep, scan_end)` window the
-/// shipped trimmer scans, INDEPENDENT of whether the shipped size-baseline
-/// plan (`propose_steady_state_trim`) found a cut -- called unconditionally
-/// by `record_would_trim` once the estimated-token trigger clears. Stamps
-/// zero-or-more-marks results as `Some(0)` (a measured zero), distinct from
-/// the caller's `None` (pass did not run, below trigger).
-///
-/// `would_trim_context_fraction` is fail-closed: `None` whenever the target
-/// has no configured `[models.X] context_window`, never a guessed value. It
-/// does not depend on `rules`.
-///
-/// Prices the near-lossless candidate via the UNCHANGED `break_even_k` gate,
-/// only when the kind has rules, mirroring the `would_trim_break_even_k`
-/// convention --
-/// but only LOGS the result via `tracing::debug!`. There is no persisted
-/// column for it: unlike the shipped size-baseline plan, the near-lossless
-/// candidate has no DispatchMeta / UsageRecord economics field.
-///
-/// Single O(parts) walk: `collect_near_lossless_marks` performs one forward
-/// scan over the request's content parts; this function makes no second
-/// pass. It is a SIBLING scan to the one `propose_steady_state_trim` already
-/// ran above (by design -- the near-lossless heuristics are a distinct
-/// question from the size baseline), not a repeat of it.
-fn record_near_lossless_marks(
-    attempt_req: &ChatRequest,
-    params: &SteadyStateTrimParams,
-    rules: Option<CacheRules>,
-    context_window: Option<u32>,
-    meta: &mut DispatchMeta,
-) {
-    let n = attempt_req.messages.len();
-    let scan_end = n.saturating_sub(params.keep_recent_messages);
-    let marks = collect_near_lossless_marks(attempt_req, params.head_keep_messages, scan_end);
-
-    meta.would_trim_recorder_version = Some(NEAR_LOSSLESS_RECORDER_VERSION);
-    meta.would_trim_dedup_tokens = Some(marks.dedup_tokens);
-    meta.would_trim_supersession_tokens = Some(marks.supersession_tokens);
-    meta.would_trim_path_units = Some(marks.path_units);
-    meta.would_trim_path_extractable = Some(marks.path_extractable);
-    meta.would_trim_context_fraction =
-        context_window.map(|window| estimate_total_tokens(attempt_req) as f64 / window as f64);
-
-    if let Some(candidate) = near_lossless_candidate(attempt_req, &marks.marks) {
-        let break_even = rules.and_then(|r| break_even_k(&r, &candidate));
-        tracing::debug!(
-            dedup_tokens = marks.dedup_tokens,
-            supersession_tokens = marks.supersession_tokens,
-            break_even_k = ?break_even,
-            "near_lossless_candidate priced (log-only, not persisted)",
-        );
-    }
-}
-
-/// The single (session_key, provider_kind, served_model) triple every K
-/// window is written and read under.
-///
-/// Constructed by [`k_query_key`] and projected to whichever side's type the
-/// caller needs: [`KQueryKey::query`] for a read
-/// ([`crate::k_estimator::KQuery`]), [`KQueryKey::store_key`] for a write
-/// ([`crate::k_estimator::KSessionKey`]). Both projections read the SAME
-/// three fields, so the write triple and the read triple cannot drift apart
-/// field-by-field.
-///
-/// The model dimension is the served NICKNAME, never the upstream wire id. A
-/// mis-keyed read does not fail loudly -- it silently returns another
-/// triple's window, or a permanent `Cold`.
-pub(super) struct KQueryKey<'a> {
-    session_key: Option<&'a str>,
-    provider_kind: &'a str,
-    served_model: &'a str,
-}
-
-/// Derive the K triple for one dispatch.
-///
-/// `provider_kind` is `None` for a target that never stamped one; it
-/// normalizes to `""` so the read side keys deterministically rather than
-/// skipping the store. `session_key` is `None` for a keyless request: a read
-/// under it is `Cold` by construction and a write is skipped, because there
-/// is no stable identity to accumulate against.
-pub(super) const fn k_query_key<'a>(
-    session_key: Option<&'a str>,
-    provider_kind: Option<&'a str>,
-    served_model: &'a str,
-) -> KQueryKey<'a> {
-    KQueryKey {
-        session_key,
-        provider_kind: match provider_kind {
-            Some(kind) => kind,
-            None => "",
-        },
-        served_model,
-    }
-}
-
-impl<'a> KQueryKey<'a> {
-    /// Project to the read-side estimator query. `ttl` and `now` are
-    /// per-consult inputs, not part of the triple's identity.
-    pub(super) const fn query(
-        &self,
-        ttl: Duration,
-        now: SystemTime,
-    ) -> crate::k_estimator::KQuery<'a> {
-        crate::k_estimator::KQuery {
-            session_key: self.session_key,
-            provider_kind: self.provider_kind,
-            model: self.served_model,
-            ttl,
-            now,
-        }
-    }
-
-    /// Project to the write-side store key. `None` for a keyless request --
-    /// the caller has nothing to record against.
-    pub(super) fn store_key(&self) -> Option<crate::k_estimator::KSessionKey> {
-        Some(crate::k_estimator::KSessionKey {
-            session_key: self.session_key?.to_string(),
-            provider_kind: self.provider_kind.to_string(),
-            model: self.served_model.to_string(),
-        })
-    }
-}
-
-/// Is this estimate's numeric `k_floor` actionable at all?
-///
-/// True only for `Confidence::Calibrated`. `Low` force-clamps `k_floor` to
-/// `0.0` (`k_estimator::default_impl`'s thin-sample clamp) and `Cold`
-/// reports an all-zero default, so a bare numeric compare against a
-/// break-even K would read those clamps as real evidence of no reuse and
-/// suppress every thin-sampled or unseen session. Gating on the confidence
-/// class first makes "estimator not calibrated -> do not act" one branch
-/// rather than a comparison every caller has to remember to guard.
-pub(super) fn may_suppress(estimate: &crate::k_estimator::KEstimate) -> bool {
-    estimate.confidence == crate::k_estimator::Confidence::Calibrated
-}
-
-/// Pure helper that selects the `would_trim_k_floor` value recorded by
-/// `Router::record_would_trim`. Returns `Some(estimate.k_floor)` only when
-/// `break_even` is a priced K* AND the estimator's confidence is
-/// `Calibrated`; every other case records `None`. The met/unmet/cold/
-/// unpriced verdict is derived downstream as a pure query over the numeric
-/// advisory columns (`would_trim_break_even_k`, `would_trim_k_floor`).
-pub(super) fn would_trim_k_floor_for_meta(
-    break_even: Option<f64>,
-    estimate: &crate::k_estimator::KEstimate,
-) -> Option<f64> {
-    if break_even.is_some() && may_suppress(estimate) {
-        Some(estimate.k_floor)
-    } else {
-        None
-    }
 }
 
 /// Safe, structured inputs for the per-arm class-decision observability
@@ -983,7 +597,7 @@ fn emit_class_decision(obs: &ClassDecisionObs<'_>) {
             model = obs.model,
             surface = obs.surface.as_str(),
             status = ?obs.facts.status,
-            upstream_type = obs.facts.upstream_type.unwrap_or(""),
+            upstream_type = &*routectl_core::upstream_label_for_log(obs.facts.upstream_type.unwrap_or("")),
             original_class = class_label(obs.original_class),
             effective_class = class_label(obs.effective_class),
             matched_by = matched_by_label(obs.matched_by),
@@ -1001,7 +615,7 @@ fn emit_class_decision(obs: &ClassDecisionObs<'_>) {
             model = obs.model,
             surface = obs.surface.as_str(),
             status = ?obs.facts.status,
-            upstream_type = obs.facts.upstream_type.unwrap_or(""),
+            upstream_type = &*routectl_core::upstream_label_for_log(obs.facts.upstream_type.unwrap_or("")),
             original_class = class_label(obs.original_class),
             effective_class = class_label(obs.effective_class),
             matched_by = matched_by_label(obs.matched_by),
@@ -1017,6 +631,26 @@ fn emit_class_decision(obs: &ClassDecisionObs<'_>) {
 }
 
 #[cfg(test)]
+thread_local! {
+    static CALIBRATION_STAMPS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Count one pre-dispatch calibration stamp on this thread. Stamping a target
+/// again on a retry writes the value it already holds, so only a count can
+/// show it.
+#[cfg(test)]
+pub(super) fn tally_calibration_stamp() {
+    CALIBRATION_STAMPS.with(|stamps| stamps.set(stamps.get() + 1));
+}
+
+/// Read this thread's stamp count and reset it. Thread-local, so the dispatch
+/// under test needs a current-thread runtime.
+#[cfg(test)]
+pub(super) fn take_calibration_stamps() -> u32 {
+    CALIBRATION_STAMPS.with(std::cell::Cell::take)
+}
+
+#[cfg(test)]
 use std::collections::BTreeMap;
 
 #[cfg(test)]
@@ -1027,11 +661,12 @@ use routectl_core::{
 };
 
 #[cfg(test)]
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[cfg(test)]
 use super::cache_plan::{
-    CacheInjection, CacheTargetGates, apply_auto_cache_placement, place_front_marker,
+    AutoCacheRequestPlan, CacheInjection, CacheTargetGates, apply_auto_cache_placement,
+    place_front_marker,
 };
 #[cfg(test)]
 use super::dispatch_loop::reduction_strategy_token;
@@ -1051,20 +686,12 @@ mod content_commit_boundary_tests;
 mod precontent_guard_tests;
 
 #[cfg(test)]
+#[path = "empty_ending_tests.rs"]
+mod empty_ending_tests;
+
+#[cfg(test)]
 #[path = "context_reduction_dispatch_tests.rs"]
 mod context_reduction_dispatch_tests;
-
-#[cfg(test)]
-#[path = "k_query_key_tests.rs"]
-mod k_query_key_tests;
-
-#[cfg(test)]
-#[path = "k_gated_emission_tests.rs"]
-mod k_gated_emission_tests;
-
-#[cfg(test)]
-#[path = "shadow_misfire_log_tests.rs"]
-mod shadow_misfire_log_tests;
 
 #[cfg(test)]
 #[path = "calibration_evidence_tests.rs"]
@@ -1093,6 +720,10 @@ mod auto_emit_cache_control_tests;
 #[cfg(test)]
 #[path = "capability_acceptance_tests.rs"]
 mod capability_acceptance_tests;
+
+#[cfg(test)]
+#[path = "capability_mixed_evidence_tests.rs"]
+mod capability_mixed_evidence_tests;
 
 #[cfg(test)]
 #[cfg(feature = "openai-responses")]

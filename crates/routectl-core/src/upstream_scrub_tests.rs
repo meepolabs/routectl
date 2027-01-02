@@ -1,8 +1,10 @@
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 
 use super::{
-    names_aws_principal, scrub_upstream_text, scrub_upstream_value, upstream_text_for_log,
+    escaped_blank_len, names_aws_principal, scrub_upstream_text, scrub_upstream_value,
+    upstream_text_for_log,
 };
 
 /// A key-shaped value assembled at runtime so the source holds no literal
@@ -402,6 +404,251 @@ fn redacts_url_userinfo_and_keeps_scheme_and_host() {
         scrub_upstream_text(r"proxy http://CORP\alice:pw@proxy:8080"),
         "proxy http://[redacted]@proxy:8080"
     );
+}
+
+/// A `?` or `#` between the first `:` of an address and a later `@` may stand
+/// in a password, so everything up to the last `@` of the address is hidden,
+/// also where a port and a query read the same way.
+#[test]
+fn a_password_holding_a_question_mark_or_hash_is_hidden_whole() {
+    let rows = [
+        (
+            "question mark",
+            "fetch https://alice:p?ssw0rd@example.com/x failed",
+            "fetch https://[redacted]@example.com/x failed",
+        ),
+        (
+            "hash",
+            "fetch https://alice:p#ssw0rd@example.com/x failed",
+            "fetch https://[redacted]@example.com/x failed",
+        ),
+        (
+            "slash after the question mark",
+            "https://alice:p?ss/w0rd@host/x",
+            "https://[redacted]@host/x",
+        ),
+        (
+            "slash before the question mark",
+            "https://alice:p/ss?w0rd@host/x",
+            "https://[redacted]@host/x",
+        ),
+        (
+            "at sign before the question mark",
+            "https://alice:p@ss?w0rd@host/x",
+            "https://[redacted]@host/x",
+        ),
+        (
+            "at sign and slash before the hash",
+            "https://alice:p@ss/w0#rd@host/x",
+            "https://[redacted]@host/x",
+        ),
+        (
+            "no user",
+            "https://:p?ssw0rd@host",
+            "https://[redacted]@host",
+        ),
+        (
+            "mail address as the user",
+            "https://alice@corp.example:p?ssw0rd@proxy/x",
+            "https://[redacted]@proxy/x",
+        ),
+        (
+            "password starting with digits",
+            "https://alice:2024?ssw0rd@host",
+            "https://[redacted]@host",
+        ),
+        (
+            "domain user",
+            r"proxy http://CORP\alice:p?ssw0rd@proxy:8080 refused",
+            "proxy http://[redacted]@proxy:8080 refused",
+        ),
+        (
+            "nested json",
+            r#"{\"url\":\"https:\/\/u:p#ssw0rd@host\/x\"}"#,
+            r#"{\"url\":\"https:\/\/[redacted]@host\/x\"}"#,
+        ),
+        (
+            "credential value running past the at sign",
+            "https://gw:8080?api_key=OPAQ@UE1 rejected",
+            "https://[redacted] rejected",
+        ),
+        (
+            "arn running past the at sign",
+            "https://gw:8080?p=arn:aws:sts::1:assumed-role/r/a@b.example denied",
+            "https://[redacted] denied",
+        ),
+        (
+            "reads like a password: port, query",
+            "https://host:8080?mail=a@b",
+            "https://[redacted]@b",
+        ),
+        (
+            "reads like a password: port, path, query",
+            "https://host:8080/path?mail=a@b",
+            "https://[redacted]@b",
+        ),
+        (
+            "reads like a password: bracketed host, query",
+            "https://[::1]/path?mail=a@b",
+            "https://[redacted]@b",
+        ),
+        (
+            "reads like a password: user part, host, query",
+            "https://u:pw@host/path?mail=a@b",
+            "https://[redacted]@b",
+        ),
+        (
+            "reads like a password: port, query, joined mail address",
+            "https://host:8080?page=2,a@b",
+            "https://[redacted]@b",
+        ),
+        (
+            "reads like a password: port, query, single quotes, no blank",
+            "{'url':'https://host:8080?page=2','mail':'a@b'}",
+            "{'url':'https://[redacted]@b'}",
+        ),
+    ];
+    assert_scrubs_to(&rows);
+}
+
+#[test]
+fn an_address_that_holds_no_such_password_keeps_its_query_and_fragment() {
+    let kept = [
+        ("path, query", "https://host/path?mail=a@b"),
+        ("query", "https://host?x=a@b"),
+        ("fragment", "https://host#a@b"),
+        ("escaped path, query", r"https:\/\/host\/path?mail=a@b"),
+        ("colon in the query", "https://host?t=12:30@b"),
+        ("colon in the path", "https://host/v1/m:generate?mail=a@b"),
+        ("port, at sign in the path", "https://host:8080/a@b/c"),
+        ("port, query after the at sign", "https://host:8080/a@b?x=1"),
+        ("port, path, query", "https://host:8080/path?page=2#top"),
+        (
+            "mail address after a space",
+            "see https://host:8080?page=2 or mail help@example.com",
+        ),
+        (
+            "mail address after a line feed",
+            "see https://host:8080?page=2\nhelp@example.com",
+        ),
+        (
+            "mail address in the next json member",
+            r#"{"url":"https://host:8080?page=2","mail":"a@b"}"#,
+        ),
+        (
+            "mail address after an angle bracket",
+            "<https://host:8080?page=2>,a@b",
+        ),
+    ];
+    assert_scrubs_to(&kept.map(|(name, input)| (name, input, input)));
+    assert_scrubs_to(&[
+        (
+            "user without a password, query",
+            "https://tok3n@host?mail=a@b",
+            "https://[redacted]@host?mail=a@b",
+        ),
+        (
+            "second address after the last at sign",
+            "https://host:8080?mail=a@b,https://host:443/x",
+            "https://[redacted]@b,https://host:443/x",
+        ),
+        (
+            "user part, query with no at sign",
+            "https://u:pw@host:443/x?page=2#top",
+            "https://[redacted]@host:443/x?page=2#top",
+        ),
+    ]);
+}
+
+fn assert_scrubs_to(rows: &[(&str, &str, &str)]) {
+    let wrong: Vec<_> = rows
+        .iter()
+        .map(|(name, input, expected)| (name, scrub_upstream_text(input), expected))
+        .filter(|(_, out, expected)| out != *expected)
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+thread_local! {
+    /// How often this thread measured a run of address characters.
+    pub(super) static ADDRESS_RUNS_MEASURED: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Every address of an unbroken run reads the one measurement each reading of
+/// the text makes of that run, which keeps the scan linear in the number of
+/// addresses.
+#[test]
+fn an_unbroken_run_of_addresses_is_measured_once() {
+    const ADDRESSES: usize = 50;
+    let run = "://u:p?x/".repeat(ADDRESSES);
+    let slashes = "://u:p/x/".repeat(ADDRESSES);
+    let at_first = format!("@{run}");
+    let no_mark = format!("{slashes}@h");
+    let rows = [
+        ("no at sign", run.clone(), run.clone(), 1),
+        ("at sign at the start", at_first.clone(), at_first, 1),
+        (
+            "at sign at the end",
+            format!("{run}@h"),
+            "://[redacted]@h".to_owned(),
+            1,
+        ),
+        ("no question mark", no_mark.clone(), no_mark, 1),
+        (
+            "surrogate pair in the run, read twice",
+            format!(r"{run}\udb40\udc20@h"),
+            "://[redacted]@h".to_owned(),
+            2,
+        ),
+    ];
+    for (name, text, expected, measured) in &rows {
+        ADDRESS_RUNS_MEASURED.set(0);
+        assert_eq!(scrub_upstream_text(text), *expected, "{name}");
+        assert_eq!(ADDRESS_RUNS_MEASURED.get(), *measured, "{name}: measured");
+    }
+}
+
+/// What stands inside a long user part changes nothing about the text after
+/// it: one row per kind of name after an ARN, one per other kind of span
+/// inside, and one where a quoted value opens inside.
+#[test]
+fn a_long_user_part_keeps_the_redactions_of_the_text_after_it() {
+    let run = "A".repeat(20);
+    let rows = [
+        (
+            "arn, then a quoted key value",
+            r#"https://u:arn:aws:x@h?a@b&token="secret value""#.to_owned(),
+            r#"https://[redacted]@b&token="[redacted]""#,
+        ),
+        (
+            "arn, then a bearer token",
+            "https://u:arn:aws:x@h?a@b&bearer abc123def".to_owned(),
+            "https://[redacted]@b&bearer [redacted]",
+        ),
+        (
+            "arn, then a session token",
+            format!("https://u:arn:aws:x@h?a@b&x-amz-security-token: {run}"),
+            "https://[redacted]@b&x-amz-security-token: [redacted]",
+        ),
+        (
+            "session token, then a quoted key value",
+            format!(r#"https://u:x-amz-security-token={run}@h?a@b&token="secret value""#),
+            r#"https://[redacted]@b&token="[redacted]""#,
+        ),
+        (
+            "bearer token, then a quoted key value",
+            "https://u:bearer\u{a0}abc123def@h?a@b&token=\"secret value\"".to_owned(),
+            r#"https://[redacted]@b&token="[redacted]""#,
+        ),
+        (
+            "quoted value closing in the next address",
+            "https://u:token='x@h?a@b https://p:q'r@host".to_owned(),
+            "https://[redacted]@b https://[redacted]@host",
+        ),
+    ];
+    for (name, input, expected) in &rows {
+        assert_eq!(scrub_upstream_text(input), *expected, "{name}");
+    }
 }
 
 #[test]
@@ -839,6 +1086,10 @@ fn planted_fixture() -> Vec<String> {
         "fetch https://alice:hunter2pass@example.com/x failed",
         r#"{\"url\":\"https:\/\/u:pw0rd@host\/x\"}"#,
         r"proxy http://CORP\alice:Pw0rd123@proxy:8080 refused",
+        "fetch https://alice:hunt?er2pass@example.com/x failed",
+        "fetch https://alice:hunt#er/2pass@example.com/x failed",
+        "https://gw:8080?api_key=OPAQUE1@OPAQUE2&x=1 rejected",
+        r"account\udb40\udc20123456789012 is suspended",
         "{'authorization_token': 'abc123', 'type': 'url'}",
         r#"{"api_key":"abc123"}"#,
         r#"{\"secret\":\"abc123\"}"#,
@@ -1325,6 +1576,107 @@ fn redacts_the_token_after_bearer_and_any_json_escaped_blank() {
             "{name}"
         );
     }
+}
+
+/// The JSON surrogate pair of a hidden character above U+FFFF is one blank;
+/// any other pair, and an escape `serde_json` refuses, is none.
+#[test]
+fn a_surrogate_pair_is_a_blank_only_when_it_names_a_hidden_character() {
+    let token = opaque_token();
+    let id = "123456789012";
+    let rows = [
+        ("tag space", r"\udb40\udc20", Some("\u{e0020}"), true),
+        ("upper hex", r"\uDB40\uDC20", Some("\u{e0020}"), true),
+        ("first tag", r"\udb40\udc00", Some("\u{e0000}"), true),
+        ("last tag", r"\udb43\udfff", Some("\u{e0fff}"), true),
+        ("musical control", r"\ud834\udd73", Some("\u{1d173}"), true),
+        ("number sign", r"\ud804\udcbd", Some("\u{110bd}"), true),
+        ("emoji", r"\ud83d\ude00", Some("\u{1f600}"), false),
+        ("past the tags", r"\udb44\udc00", Some("\u{e1000}"), false),
+        ("high alone", r"\udb40", None, false),
+        ("low alone", r"\udc20", None, false),
+        ("reversed", r"\udc20\udb40", None, false),
+        ("two high", r"\udb40\udb40", None, false),
+        ("high then an escaped space", r"\udb40\u0020", None, false),
+        ("high then an escaped line feed", r"\udb40\n", None, false),
+        ("low without its backslash", r"\udb40udc20", None, false),
+        ("low cut short", r"\udb40\udc2", None, false),
+    ];
+    for (name, escape, character, is_blank) in rows {
+        let decoded = serde_json::from_str::<String>(&format!("\"{escape}\"")).ok();
+        assert_eq!(
+            decoded.as_deref(),
+            character,
+            "{name}: what serde_json reads"
+        );
+        let shown = |secret: &str| {
+            let kept = if is_blank { "[redacted]" } else { secret };
+            kept.to_owned()
+        };
+        assert_eq!(
+            scrub_upstream_text(&format!("Bearer{escape} {token} rejected")),
+            format!("Bearer{escape} {} rejected", shown(&token)),
+            "{name}: bearer token"
+        );
+        assert_eq!(
+            scrub_upstream_text(&format!("account{escape} {id} is suspended")),
+            format!("account{escape} {} is suspended", shown(id)),
+            "{name}: account id"
+        );
+    }
+}
+
+/// A pair that is a blank adds redactions and takes none away: one row per
+/// rule that reads a blank before its value.
+#[test]
+fn a_blank_surrogate_pair_keeps_the_redactions_of_the_text_after_it() {
+    let run = "A".repeat(20);
+    let rows = [
+        (
+            "bearer token ending in a key",
+            r#"Bearer\udb40\udc20abc123deftoken="secret value""#.to_owned(),
+            r#"Bearer\udb40\udc20[redacted]"[redacted]""#,
+        ),
+        (
+            "session token ending in a key",
+            format!(r#"x-amz-security-token:\udb40\udc20{run}/token="secret value""#),
+            r#"x-amz-security-token:\udb40\udc20[redacted]"[redacted]""#,
+        ),
+        (
+            "arn ending in the bearer name",
+            r#"arn:aws:s3:::b/bearer\udb40\udc20abc123def" token="secret value""#.to_owned(),
+            r#"[redacted]" token="[redacted]""#,
+        ),
+        (
+            "quoted value holding a bearer token with a pair of its own",
+            r"password\udb40\udc20='Bearer\udb40\udc20abc123deftoken='secret value'".to_owned(),
+            r"password\udb40\udc20='[redacted]'[redacted]'",
+        ),
+        (
+            "quoted value holding another key",
+            r#"password\udb40\udc20='a token="b' c""#.to_owned(),
+            r#"password\udb40\udc20='[redacted]""#,
+        ),
+        (
+            "word starting in the last digit of a pair",
+            r"password\udb40\udc20='\udb40\udc2account' 123456789012".to_owned(),
+            r"password\udb40\udc20='[redacted]' [redacted]",
+        ),
+    ];
+    for (name, input, expected) in &rows {
+        assert_eq!(scrub_upstream_text(input), *expected, "{name}");
+    }
+}
+
+#[test]
+fn a_low_surrogate_after_the_lone_one_is_no_blank() {
+    for low in 0xdc00..=0xdfff {
+        for pair in [format!(r"\ud800\u{low:x}"), format!(r"\ud800\u{low:X}")] {
+            assert_eq!(escaped_blank_len(pair.as_bytes(), 0), 0, "{pair}");
+        }
+    }
+    let blank = br"\udb40\udc20";
+    assert_eq!(escaped_blank_len(blank, 0), blank.len());
 }
 
 #[test]

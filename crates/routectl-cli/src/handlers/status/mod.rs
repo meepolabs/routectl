@@ -32,6 +32,7 @@ mod models;
 mod page;
 #[cfg(test)]
 mod panel_fixtures;
+mod problems;
 #[cfg(test)]
 pub(crate) mod production_source;
 mod query;
@@ -62,6 +63,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError as TryAcquire
 
 use crate::config_folder::LegacyConfigDir;
 
+pub use health::SCHEMA_VERSION as HEALTH_SCHEMA_VERSION;
 pub use types::{Panel, now_utc_rfc3339, utc_rfc3339, vocabulary};
 
 /// Re-exported for the assembled-daemon sidecar in `crate::server`, which drains
@@ -192,6 +194,9 @@ pub struct StatusState {
     /// shared `Arc` the writer holds and exposes only reads, which is what lets the
     /// health reads exist without weakening the contract above.
     pub usage_health: usage_health::UsageHealthView,
+    /// Read-only view of the problem list; the store behind it, which can add
+    /// to the list, is unreachable from a panel.
+    pub problems: problems::ProblemsView,
     /// The needs-attention list's per-daemon memory (first-seen ages and
     /// recovered items), reconciled on every attention read.
     attention: Arc<attention::AttentionState>,
@@ -221,7 +226,8 @@ impl StatusState {
         let usage_health =
             usage_health::UsageHealthView::new(std::sync::Arc::clone(app.usage.counters()));
         Self {
-            router: StatusRouterHandle::new(app.router.clone()),
+            router: StatusRouterHandle::new(app.router.clone())
+                .with_daemon_meta(Arc::clone(&daemon_meta)),
             activation: app.activation.clone(),
             usage_db_path,
             config_path,
@@ -231,6 +237,7 @@ impl StatusState {
             builder_capacity: BuilderCapacity::default(),
             ledger_read: query::LedgerReadGate::default(),
             usage_health,
+            problems: problems::ProblemsView::new(Arc::clone(&app.problems)),
             attention: Arc::new(attention::AttentionState::new()),
             fidelity_gate: Arc::default(),
             warm_report: WarmReport::not_run(),
@@ -301,6 +308,7 @@ pub struct PanelObservability {
     pub accounts: PanelCounters,
     pub attention: PanelCounters,
     pub models: PanelCounters,
+    pub problems: PanelCounters,
     /// The `/status/query` series mode. Tracked apart from `query` because a
     /// series read fails on its own terms (a wider GROUP BY over a larger temp
     /// b-tree), and one shared detector would let a healthy aggregate poll mask
@@ -319,6 +327,7 @@ impl Default for PanelObservability {
             accounts: PanelCounters::new("accounts"),
             attention: PanelCounters::new("attention"),
             models: PanelCounters::new("models"),
+            problems: PanelCounters::new("problems"),
             query_series: PanelCounters::new("status_query_series"),
         }
     }
@@ -550,6 +559,7 @@ pub fn status_router() -> AxumRouter<Arc<StatusState>> {
         .route("/status/accounts", get(accounts::handler))
         .route("/status/attention", get(attention::handler))
         .route("/status/models", get(models::handler))
+        .route("/status/problems", get(problems::handler))
         .route("/status/query", any(query::handler))
 }
 
@@ -603,14 +613,21 @@ async fn status_aggregate(State(state): State<Arc<StatusState>>) -> Json<StatusA
     let emission = field_verdict_log::FidelityEmission::shared();
     let health = health::build_with_emission(&state, emission.clone()).await;
     let config = config::build(&state).await;
-    let doctor = doctor::build_with_emission(&state, emission).await;
+    #[cfg(test)]
+    state.test_hooks.hold_before_gather.pass().await;
+    let began = state.attention.doctor_gather_began();
+    let (doctor, gather) = doctor::build_gathered(&state, emission, began).await;
     let accounts = accounts::build(&state).await;
     // The attention list reads the Fail findings of the report the doctor panel
     // just built: a second no-network gather would not fit the aggregate's
     // reserve. An unavailable doctor panel gives it no findings, which it
     // reports as doctor coverage `unavailable`.
-    let doctor_findings = doctor.data.as_ref().map(doctor::DoctorPanel::fail_findings);
-    let attention = attention::build_with_doctor(&state, doctor_findings).await;
+    let doctor_read = doctor
+        .data
+        .as_ref()
+        .map(doctor::DoctorPanel::fail_findings)
+        .zip(gather);
+    let attention = attention::build_with_doctor(&state, doctor_read).await;
     let models = models::build(&state).await;
     Json(StatusAggregate {
         panels: AggregatePanels {
@@ -650,6 +667,7 @@ mod tests {
         "/status/accounts",
         "/status/attention",
         "/status/models",
+        "/status/problems",
     ];
 
     #[tokio::test]
@@ -725,6 +743,10 @@ mod tests {
             format!("{}{}", ".complete", "("),
             format!("{}{}", ".stream", "("),
             format!("{}{}", ".dis", "patch"),
+            // What adds to the problem list, and what it is added from.
+            format!("{}{}", "note_", "ended"),
+            format!("{}{}", "Sight", "ing"),
+            format!("{}{}", "Problem", "Report"),
         ];
 
         // Panels additionally must never touch the raw `router.config` field;
@@ -732,6 +754,10 @@ mod tests {
         // panel-only.
         let mut panel_forbidden = common.clone();
         panel_forbidden.push(format!("{}{}", "router", ".config"));
+
+        // Only the read-only view may name the store it reads.
+        let view_forbidden = panel_forbidden.clone();
+        panel_forbidden.push(format!("{}{}", "Problem", "Store"));
 
         // The facade is additionally guarded against widening its read surface
         // with a raw-router / arc-router return or a config accessor -- adding
@@ -763,6 +789,7 @@ mod tests {
                 &panel_forbidden,
             ),
             ("models.rs", include_str!("models.rs"), &panel_forbidden),
+            ("problems.rs", include_str!("problems.rs"), &view_forbidden),
             (
                 "attention_memory.rs",
                 include_str!("attention_memory.rs"),
@@ -1267,7 +1294,7 @@ mod tests {
         assert_eq!(panels["health"]["unavailable"], "db_unavailable");
         assert!(panels["health"]["data"].is_null());
         assert!(panels["health"]["as_of"].is_null());
-        assert_eq!(panels["health"]["schema_version"], 9);
+        assert_eq!(panels["health"]["schema_version"], 10);
 
         // The siblings are available and untouched.
         for name in ["config", "doctor", "accounts", "attention", "models"] {
@@ -1281,10 +1308,10 @@ mod tests {
             );
         }
         // Each panel carries its OWN schema_version.
-        assert_eq!(panels["config"]["schema_version"], 6);
-        assert_eq!(panels["doctor"]["schema_version"], 32);
-        assert_eq!(panels["accounts"]["schema_version"], 1);
+        assert_eq!(panels["config"]["schema_version"], 7);
+        assert_eq!(panels["doctor"]["schema_version"], 35);
+        assert_eq!(panels["accounts"]["schema_version"], 2);
         assert_eq!(panels["attention"]["schema_version"], 1);
-        assert_eq!(panels["models"]["schema_version"], 1);
+        assert_eq!(panels["models"]["schema_version"], 3);
     }
 }

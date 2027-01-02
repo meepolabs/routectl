@@ -11,7 +11,7 @@ use routectl_router::runtime_state::UnusableCause;
 use serde_json::{Value, json};
 
 use super::SCHEMA_VERSION;
-use super::tests::{every_kind, read_accounts, router_of, router_with, row, state_over};
+use super::tests::{every_kind, get_json, read_accounts, router_of, router_with, row, state_over};
 use crate::commands::doctor::attention::{
     AccountSnapshot, AttentionInputs, AttentionKind, active_items,
 };
@@ -90,7 +90,7 @@ async fn a_logged_out_seats_credential_fix_and_cause_equal_its_attention_item() 
 /// an oauth seat (unusable, pooled, subscription), a parked oauth login
 /// (pooled, subscription), an API-key entry and a cloud entry (usable, no
 /// pool, not a subscription). No row carries a `placement` key and the
-/// panel stays at schema 1.
+/// panel is at schema 2.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pools_subscription_and_credential_serialize_for_each_credential_kind() {
     // Arrange
@@ -108,8 +108,8 @@ async fn pools_subscription_and_credential_serialize_for_each_credential_kind() 
     let json = read_accounts(&state).await;
 
     // Assert
-    assert_eq!(json["schema_version"], 1);
-    assert_eq!(SCHEMA_VERSION, 1);
+    assert_eq!(json["schema_version"], 2);
+    assert_eq!(SCHEMA_VERSION, 2);
     let seat = row(&json, "anthropic#work");
     assert_eq!(seat["pools"], json!(["duo"]), "{seat}");
     assert_eq!(seat["subscription"], true, "{seat}");
@@ -200,7 +200,7 @@ async fn an_unusable_account_carries_a_bare_fix_or_a_remediation_never_both() {
     }
     assert_eq!(
         row(&json, "#gamma")["credential"]["remediation"],
-        "provide a readable env:// credential for provider entry `gamma`, then reload the config"
+        "provide a readable env:// credential for provider entry `gamma`, then restart routectl"
     );
 }
 
@@ -238,4 +238,50 @@ async fn refresh_driver_and_poll_driver_are_separate_rows_from_separate_healths(
             .collect()
     };
     assert_eq!(keys(refresh), keys(poll), "both rows share one key set");
+}
+
+/// Every surface that shows an unusable login gives the advice that follows
+/// from its failing refresh, not a sign-in that would not help.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unusable_login_whose_refresh_fails_has_one_cause_and_one_advice_everywhere() {
+    // Arrange
+    let advice = "check the network connection; routectl tries again by itself";
+    let swap = Arc::new(ArcSwap::from_pointee(router_of(&every_kind())));
+    let marked = swap
+        .load()
+        .mark_credential_unusable_for_tests("m-b", UnusableCause::Expired);
+    assert!(marked, "premise");
+    let meta = DaemonMeta::for_test();
+    meta.install_failing_logins_for_tests(&["anthropic#work"])
+        .await;
+    let state = state_over(Arc::clone(&swap), meta);
+
+    // Act
+    let accounts = read_accounts(&state).await;
+    let list = get_json(&state, "/status/attention").await;
+    let health = get_json(&state, "/status/health").await;
+    let served = state.router.view().unusable_seats_for_tests();
+
+    // Assert
+    let credential = &row(&accounts, "anthropic#work")["credential"];
+    let item = &list["data"]["items"][0];
+    assert_eq!(item["kind"], "account_unusable", "{list}");
+    assert_eq!(credential["cause"], item["cause"], "{credential}");
+    let cause = item["cause"].as_str().expect("a cause");
+    assert!(
+        cause.ends_with("(no answer from the provider's login server)"),
+        "{cause}"
+    );
+    let target = health["data"]["targets"]
+        .as_array()
+        .expect("targets")
+        .iter()
+        .find(|target| target["account"] == "anthropic#work")
+        .expect("the login's target");
+    for shown in [credential, item, &target["eligibility"]] {
+        assert_eq!(shown["remediation"], advice, "{shown}");
+        assert!(shown["fix"].is_null(), "{shown}");
+    }
+    let seats: Vec<_> = served.iter().map(|seat| seat.fix.as_str()).collect();
+    assert_eq!(seats, [advice; 2], "one for each model on the login");
 }

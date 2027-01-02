@@ -101,7 +101,7 @@
   }
 
   function errorCards(root) {
-    return root.querySelectorAll('.unavailable-msg, .incompatible-msg').length;
+    return root.querySelectorAll('.unavailable-msg, .incompatible-msg, .busy-msg').length;
   }
 
   var UNREACHABLE = 'the daemon cannot be reached';
@@ -564,6 +564,9 @@
     'group-missing-a-metric': function (data) { delete data.groups[0].metrics.input_tokens; },
     'malformed-series-bucket': function (data) { data.series.buckets[0].metrics = null; },
     'missing-earliest-ms': function (data) { delete data.earliest_ms; },
+    'source-without-an-amount': function (data) {
+      data.totals.credential_sources = { client_provided: { requests: 1 } };
+    },
     'missing-price-without-model': function (data) {
       data.totals.missing_prices = [{ dimension: 'output', config_key: null }];
     }
@@ -605,9 +608,12 @@
   queryFaultScenario('group-missing-a-metric', 'traffic');
   queryFaultScenario('malformed-series-bucket', 'now');
   queryFaultScenario('missing-earliest-ms', 'traffic');
+  queryFaultScenario('source-without-an-amount', 'traffic');
   queryFaultScenario('missing-price-without-model', 'traffic');
 
   // ---- a stale section reports its own source's last success -------------
+
+  var TRAFFIC_HINT = '#body-traffic [data-source="query"] .card-hint';
 
   d.scenario('states-query-stale-time', function () {
     var failing = false;
@@ -618,19 +624,18 @@
     return d.waitUntil('traffic figures', function () { return query(TRAFFIC_FIGURES); })
       .then(function () {
         failing = true;
-        return d.waitUntil('a stale traffic status line', function () {
-          return (textOf('#status-traffic') || '').indexOf('Stale: ') === 0;
+        return d.waitUntil('a stale traffic head', function () {
+          return (textOf(TRAFFIC_HINT) || '').indexOf('Stale: ') === 0;
         }, 15000);
       })
       .then(function () {
-        out.first = textOf('#status-traffic');
+        out.first = textOf(TRAFFIC_HINT);
         out.rounds_at_first = answers('/status');
-        return nextAnswer('/status', 10000);
+        // Past a minute, the finest step the time is written in.
+        return d.sleep(65000);
       })
-      .then(function () { return nextAnswer('/status', 10000); })
-      .then(function () { return d.sleep(200); })
       .then(function () {
-        out.later = textOf('#status-traffic');
+        out.later = textOf(TRAFFIC_HINT);
         out.rounds_later = answers('/status');
         out.figures = textOf(TRAFFIC_FIGURES);
         return out;
@@ -649,7 +654,7 @@
       same_figure_node: !!figures && figures === query(TRAFFIC_FIGURES),
       connected: !!figures && figures.isConnected,
       section_stale: !!section && section.classList.contains('section--stale'),
-      status: textOf('#status-traffic'),
+      hint: textOf(TRAFFIC_HINT),
       verdict: textOf('#verdict-text'),
       verdict_note: textOf('#verdict-note'),
       banner: bannerShown(),
@@ -970,7 +975,7 @@
       });
   });
 
-  // ---- a busy ledger after a switch away is not the page's own abort ------
+  // ---- a busy ledger after the page left a read of its own ---------------
 
   function busyEnvelope(json) {
     return { schema_version: json.schema_version, as_of: null, data: null, unavailable: 'db_busy' };
@@ -982,14 +987,14 @@
   }
 
   // From a held Traffic QUERY, `leave` moves the selection while the QUERY is
-  // still out; every QUERY answered after it is a busy ledger. Reports how
-  // many QUERYs the page sent in the 2.5 s after the first busy answer, and
-  // what Traffic shows then.
+  // still out; every QUERY answered after it is a busy ledger until five have
+  // been. Reports what Traffic shows then, and once the ledger answers.
   function busyAfterScenario(name, leave) {
     d.scenario(name, function () {
       var out = {};
       var holding = false;
       var busy = false;
+      var atBusy = 0;
       rules.push(function (entry) {
         return (holding && isTrafficQuery(entry)) ? { ms: 2000 } : null;
       });
@@ -1003,25 +1008,23 @@
           return d.sleep(200);
         })
         .then(function () {
-          out.week_held = requestsIssued('/status/query');
           holding = false;
           busy = true;
           return leave();
         })
         .then(function () {
-          out.answers_before_busy = answers('/status/query');
-          return d.waitUntil('the first busy answer', function () {
-            return answers('/status/query') > out.answers_before_busy;
-          }, 15000);
+          atBusy = answers('/status/query');
+          return d.waitUntil('five busy answers', function () {
+            return answers('/status/query') >= atBusy + 5;
+          }, 120000);
         })
         .then(function () {
-          out.queries_at_busy = requestsIssued('/status/query');
-          return d.sleep(2500);
+          out.waiting = heldTrafficObservation();
+          busy = false;
+          return d.waitUntil('the figures', function () { return query(TRAFFIC_FIGURES); }, 60000);
         })
         .then(function () {
-          out.queries_after = requestsIssued('/status/query') - out.queries_at_busy;
-          out.traffic = heldTrafficObservation();
-          out.card = textOf('#body-traffic [data-source="query"] .unavailable-msg');
+          out.answered = heldTrafficObservation();
           return out;
         });
     });
@@ -1038,8 +1041,7 @@
     });
   });
 
-  // The control: Month supersedes the held Week QUERY, so a busy answer to
-  // Month is the page's own abandoned read still holding the ledger.
+  // Month supersedes the held Week QUERY.
   busyAfterScenario('states-busy-after-superseding', function () {
     d.pickWindow('month');
     return Promise.resolve();

@@ -36,7 +36,7 @@ use super::router_view::{AccountCredential, StatusRouterView};
 use super::usage_health::AccountReadingHistory;
 use super::vocabulary::codes;
 use super::{Panel, StatusState, guard_panel, now_utc_rfc3339};
-use crate::commands::doctor::attention::credential_cause;
+use crate::commands::doctor::attention::{RefreshFailure, credential_cause};
 use crate::server::seat_driver::SeatDriverHealthSnapshot;
 use crate::server::usage_poll::{PollApplicability, PollStateSnapshot, UsagePollState};
 
@@ -44,7 +44,13 @@ use crate::server::usage_poll::{PollApplicability, PollStateSnapshot, UsagePollS
 /// field, or a field whose meaning changes, bumps it, and the dashboard's
 /// expected version moves with it in the same change. An added field does not
 /// bump: readers ignore keys they do not know.
-pub const SCHEMA_VERSION: u32 = 1;
+///
+/// At 2 `history.enqueued` counts accepted readings from response headers and
+/// the poll, less those a reading already sent covers; it used to count every
+/// accepted poll reading. `history.persisted` counts readings stored or already
+/// covered by a stored one; it used to count only those whose rows were all
+/// inserted.
+pub const SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Serialize)]
 pub(super) struct AccountsPanel {
@@ -62,6 +68,9 @@ pub(super) struct AccountsPanel {
     history: AccountReadingHistory,
     /// The background usage poll driver's health.
     poll_driver: DriverRow,
+    /// Whether `[usage] poll` is off in the served config, so a running poll
+    /// driver polls nothing. False on a daemon running no usage poll.
+    poll_switched_off: bool,
     /// The background credential refresh driver's health.
     refresh_driver: DriverRow,
     /// The pace rule's counters and its per-pool, per-model seat ranking.
@@ -80,6 +89,8 @@ struct AccountRow {
     /// The `<label>` of an `oauth://<provider>#<label>` credential; null for
     /// an unlabeled login and any other credential.
     login_label: Option<String>,
+    /// The account as every surface names it.
+    display_name: String,
     /// `no_reading`, `windows` or `no_windows`.
     report: &'static str,
     /// Every held window, ordered by length then scope.
@@ -98,9 +109,10 @@ struct AccountRow {
 /// always present.
 #[derive(Debug, Clone, Serialize)]
 struct CredentialRow {
-    /// `usable`, `unusable`, `parked`, or `not_built` for an account no
-    /// built dispatch target names (its provider failed to build), about
-    /// which the router knows nothing.
+    /// `usable`, `unusable`, `parked`, or `not_built` for an account whose
+    /// every configured model failed to load (its provider did not build);
+    /// the `model_not_loaded` needs-attention item says why. One loaded model
+    /// is enough for the account to read its own state.
     state: &'static str,
     /// The plain-words cause with its age, worded as the needs-attention
     /// list words it; null for `usable` and `not_built`.
@@ -220,6 +232,8 @@ pub(super) struct AccountSources {
     pub(super) subscriptions: BTreeMap<String, bool>,
     /// The credential state of each account a built target names.
     pub(super) credentials: BTreeMap<String, AccountCredential>,
+    /// Every login whose token refresh fails.
+    pub(super) refresh_failures: BTreeMap<String, RefreshFailure>,
     /// The epoch-ms instant the credential states were read at.
     pub(super) now_ms: i64,
 }
@@ -236,6 +250,7 @@ pub(super) fn build_from_sources(sources: AccountSources) -> AccountsPanel {
         mut pools,
         subscriptions,
         credentials,
+        refresh_failures,
         now_ms,
     } = sources;
     let mut by_account: BTreeMap<String, AccountReading> = readings
@@ -251,7 +266,11 @@ pub(super) fn build_from_sources(sources: AccountSources) -> AccountsPanel {
                 poll: map_poll(poll.as_ref(), account),
                 pools: pools.remove(account).unwrap_or_default(),
                 subscription: subscriptions.get(account).copied().unwrap_or(false),
-                credential: map_credential(credentials.get(account), now_ms),
+                credential: map_credential(
+                    credentials.get(account),
+                    refresh_failures.get(account),
+                    now_ms,
+                ),
             };
             map_account(account, identity, reading, standing)
         })
@@ -276,6 +295,7 @@ pub(super) fn build_from_sources(sources: AccountSources) -> AccountsPanel {
         corrections_confirmed: readings.corrections_confirmed,
         history,
         poll_driver: map_driver(poll_driver),
+        poll_switched_off: poll.as_ref().is_some_and(|snapshot| snapshot.switched_off),
         refresh_driver: map_driver(refresh_driver),
         placement: placement::map_placement(placement),
     }
@@ -303,6 +323,7 @@ fn map_account(
         account: account.to_owned(),
         provider_entry: identity.provider_entry.clone(),
         login_label: identity.login_label.clone(),
+        display_name: identity.display_name(),
         report: report_token(report),
         windows: windows.iter().map(map_window).collect(),
         last_accepted: last_accepted.map(map_last_accepted),
@@ -315,7 +336,11 @@ fn map_account(
 
 /// The wire form of an account's credential state; `None` is an account no
 /// built target names.
-fn map_credential(credential: Option<&AccountCredential>, now_ms: i64) -> CredentialRow {
+fn map_credential(
+    credential: Option<&AccountCredential>,
+    failure: Option<&RefreshFailure>,
+    now_ms: i64,
+) -> CredentialRow {
     credential.map_or(
         CredentialRow {
             state: "not_built",
@@ -327,7 +352,7 @@ fn map_credential(credential: Option<&AccountCredential>, now_ms: i64) -> Creden
         },
         |credential| CredentialRow {
             state: credential.state().as_str(),
-            cause: credential_cause(&credential.condition, now_ms),
+            cause: credential_cause(&credential.condition, failure, now_ms),
             since_ms: credential.since_ms(),
             until_ms: credential.until_ms(),
             fix: credential.fix.clone(),
@@ -490,6 +515,7 @@ fn read_sources(
         pools: view.account_pools(),
         subscriptions: view.account_subscriptions(),
         credentials: view.account_credentials((Instant::now(), now_ms)),
+        refresh_failures: view.refresh_failures().clone(),
         now_ms,
     }
 }

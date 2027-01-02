@@ -178,6 +178,7 @@ async fn next_request_during_park_sees_the_breaker_open_refusal() {
     let Error::LocallyUnavailable {
         reason: routectl_core::EligibilityReason::BreakerOpen,
         retry_after: Some(wait),
+        ..
     } = second
     else {
         panic!("the pre-dispatch block must surface the breaker_open refusal, got: {second:?}");

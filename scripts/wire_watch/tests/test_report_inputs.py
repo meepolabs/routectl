@@ -8,6 +8,7 @@ cells.tsv and models.tsv digests match disk unless a test changes them.
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 import unittest
@@ -218,6 +219,36 @@ class SourcesTableTests(RunCase):
 
         with self.assertRaises(report.Unpublishable):
             report.publish(self.run_dir, "20261012T180000Z", built.files, built.raw_texts)
+
+    def test_a_refused_file_name_is_not_quoted(self) -> None:
+        rows = [
+            ("refused name", field, "Odd Name" + suffix, "d" * 64,
+             f"inputs.{field} holds a name that is not a {suffix} file name")
+            for field, suffix in (("case_files", ".json"), ("lane_configs", ".toml"))
+        ] + [
+            ("refused digest", field, "oddname" + suffix, "d" * 63,
+             f"inputs.{field} holds a digest that is not 64 lowercase hex digits")
+            for field, suffix in (("case_files", ".json"), ("lane_configs", ".toml"))
+        ]
+        rc.build_run(self.run_dir, [plant("clean-control")])
+        path = os.path.join(self.run_dir, report.RUN_JSON)
+        with open(path, encoding="ascii") as handle:
+            recorded = json.load(handle)
+        for case, field, name, digest, said in rows:
+            with self.subTest(case, field=field):
+                text = json.dumps({**recorded, "inputs": {**recorded["inputs"], field: {name: digest}}})
+                with open(path, "w", encoding="ascii") as handle:
+                    handle.write(text)
+
+                with self.assertRaises(ledger.LedgerError) as caught:
+                    RunLedger.from_json(text)
+                built = report.build(self.run_dir, rc.PATHS, report.context(rc.PATHS, None), GENERATED)
+
+                self.assertEqual(str(caught.exception), said)
+                self.assertFalse(built.complete)
+                shown = built.files[report.REPORT_MD]
+                self.assertIn(mdtext.esc(said), shown)
+                self.assertNotIn(mdtext.esc(name), shown)
 
 
 class SummarizeTests(unittest.TestCase):

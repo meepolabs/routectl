@@ -46,7 +46,7 @@
       "description": "Describes what a provider supports re: Anthropic-style prompt-cache\nbreakpoints. The dispatch path consults this to decide whether to\nauto-emit a top-level `cache_control` breakpoint -- it does so only\nfor providers that actually honor one (anthropic-api) and never for\nproviders that ignore or silently drop it (OpenAI-shape; Bedrock,\nwhich caches only off per-block markers, not a top-level one).\n\nPer-kind defaults are deliberately conservative; an unknown provider\nkind is treated as supporting nothing so routectl never emits a\nbreakpoint to an upstream whose behavior it cannot vouch for.\nOperators override per-entry via the `cache_capability` TOML key\nwhen a non-Anthropic upstream behind an anthropic-api-shaped provider\ndiffers from the default.",
       "properties": {
         "cache_hit_observable": {
-          "description": "Whether the upstream reports cache-hit usage (e.g.\n`cache_read_input_tokens` / `cached_tokens`) back in its response.",
+          "description": "Whether the upstream reports cache-hit usage (e.g.\n`cache_read_input_tokens` / `cached_tokens`) back in its response.\nAccepted, but it has no effect: nothing reads it.",
           "type": "boolean"
         },
         "supports_top_level_cache_control": {
@@ -62,16 +62,11 @@
     },
     "CacheConfig": {
       "additionalProperties": false,
-      "description": "Operator-facing `[cache]` config block. Global policy for the\ndispatch-path auto-cache feature. A missing `[cache]` table\ndeserializes to `CacheConfig::default()` (auto-emit enabled), and the\nper-field `#[serde(default)]` gives an omitted key that same default --\non for the two emission/normalization switches, off for\n`k_gated_emission`.\n\nThis is the only operator switch for auto-emission; past it, each\nprovider kind's capability and default decide.",
+      "description": "Operator-facing `[cache]` config block. Global policy for the\ndispatch-path auto-cache feature. A missing `[cache]` table\ndeserializes to `CacheConfig::default()` (auto-emit enabled), and the\nper-field `#[serde(default)]` gives an omitted key that same default:\nboth switches are on.\n\nThis is the only operator switch for auto-emission; past it, each\nprovider kind's capability and default decide.",
       "properties": {
         "auto_emit_top_level_breakpoint": {
           "default": true,
           "description": "Master switch for dispatch-path auto-emission of a top-level\n`cache_control` ephemeral_5m breakpoint. Default on.",
-          "type": "boolean"
-        },
-        "k_gated_emission": {
-          "default": false,
-          "description": "Master switch for withholding auto-emitted cache breakpoints on a\nsession whose measured per-turn reuse sits below the marker's\nbreak-even point. Default OFF: K windows recorded before front-marker\nemission shipped describe a world with less caching, so acting on them\nwould suppress emission on evidence that predates the caching, and a\nwrong suppression costs money at HTTP 200 with no error signal.",
           "type": "boolean"
         },
         "normalize_tools": {
@@ -139,7 +134,7 @@
         },
         {
           "const": "never",
-          "description": "Skip the cloak entirely: no billing strip, no identity, no\nmetadata, no tool-name normalization. The body goes upstream\nuntouched.",
+          "description": "Skip the cloak: no identity, no metadata, no tool-name\nnormalization. Claude Code's billing block is still removed, as in\nevery mode.",
           "type": "string"
         }
       ]
@@ -209,11 +204,11 @@
       ]
     },
     "HistoryReasoning": {
-      "description": "Outgoing-history reasoning policy for openai-compat providers.\n  - `auto` (default): use the dialect's default. DeepSeek and vLLM\n    strip; OpenAI and OpenRouter pass through.\n  - `strip`: force-drop reasoning fields from outgoing assistant\n    messages, regardless of dialect. Use for DeepSeek v3 / vLLM <=\n    0.6 hosts that 400 on echo-back.\n  - `preserve`: emit the dialect-native preserve shape. Required by\n    DeepSeek v4+, which 400s on missing echo-back.",
+      "description": "Outgoing-history reasoning policy for openai-compat providers.\n  - `auto` (default): use the dialect's default. DeepSeek and vLLM\n    strip; OpenAI strips the plain, unsigned reasoning of a Messages\n    or Responses client and passes the rest through; OpenRouter passes\n    through.\n  - `strip`: force-drop reasoning fields from outgoing assistant\n    messages, regardless of dialect. Use for DeepSeek v3 / vLLM <=\n    0.6 hosts that 400 on echo-back.\n  - `preserve`: emit the dialect-native preserve shape. Required by\n    DeepSeek v4+, which 400s on missing echo-back.",
       "oneOf": [
         {
           "const": "auto",
-          "description": "Use the dialect's default (DeepSeek/vLLM strip; OpenAI/OpenRouter\npass through). Backward-compatible.",
+          "description": "Use the dialect's default (DeepSeek/vLLM strip; OpenAI strips the\nplain, unsigned reasoning of a Messages or Responses client;\nOpenRouter passes through).",
           "type": "string"
         },
         {
@@ -723,6 +718,7 @@
       "type": "object"
     },
     "RetryPolicy": {
+      "additionalProperties": false,
       "description": "Retry and backoff policy for a provider chain: attempt caps, backoff\ntiming, and optional per-error-class overrides.",
       "properties": {
         "backoff_multiplier": {
@@ -737,7 +733,7 @@
             "minimum": 0,
             "type": "integer"
           },
-          "description": "Same-target retry count per failure class, written\n`[retry.classes] server-error = 2`. A class named here takes this\ncount as its retry cap in place of its built-in one; a class not\nnamed keeps the built-in cap. Fallback is never configured here:\nevery class but an unknown failure walks on. See\n[`RetryPolicy::resolved_class`].",
+          "description": "Same-target retry count per failure class, written\n`[retry.classes] server-error = 2`. A class named here takes this\ncount as its retry cap in place of its built-in one; a class not\nnamed keeps the built-in cap, except `timeout`, which without its\nown count takes the `network-error` count when that one is set.\nFallback is never configured here:\nevery class but an unknown failure walks on. See\n[`RetryPolicy::resolved_class`].",
           "type": "object"
         },
         "initial_backoff_ms": {
@@ -779,7 +775,7 @@
           "type": "integer"
         },
         "request_timeout_ms": {
-          "description": "End-to-end per-attempt timeout on complete and count-tokens\nrequests. The router wraps each such upstream call in\n`tokio::time::timeout` and treats expiry as a network error\n(status 0, retryable). A stream that has committed content is not\nbounded by it. The workspace-wide tier: `[providers.X]` and\n`[pools.X]` values win over this one. None here means inherit the\nshipped 30 min default, not \"no timeout\".",
+          "description": "End-to-end per-attempt timeout on complete and count-tokens\nrequests. The router wraps each such upstream call in\n`tokio::time::timeout` and classifies expiry as a `timeout` failure,\nas it does an expired `stream_first_byte_timeout_ms`. Only a\ncompletion retries the same target, up to `[retry.classes] timeout`\n(or the `network-error` count when `timeout` is unset); an expired\ntoken count or stream walks on to the next eligible target. A stream\nthat has committed content is not bounded by it. The workspace-wide tier: `[providers.X]` and\n`[pools.X]` values win over this one. None here means inherit the\nshipped 30 min default, not \"no timeout\".",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -921,7 +917,6 @@
       "$ref": "#/$defs/CacheConfig",
       "default": {
         "auto_emit_top_level_breakpoint": true,
-        "k_gated_emission": false,
         "normalize_tools": true
       },
       "description": "Operator-facing `[cache]` block. Controls the dispatch-path\nauto-emission of a top-level Anthropic `cache_control` breakpoint.\nA missing block keeps the default: auto-emit enabled."

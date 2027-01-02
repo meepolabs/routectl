@@ -20,7 +20,6 @@ matching per-model section.
 | **DeepSeek v3 / older vLLM** | (default `history_reasoning = "auto"` strips for you) |
 | **NVIDIA NIM hosting DeepSeek** | callers must send `reasoning_effort = "high"` per request (the operator-side `payload_extras` knob is deferred -- callers can still set effort via wire `reasoning.effort`) |
 | **NIM cold-start streaming** | `[providers.X] stream_first_byte_timeout_ms = 180000` (3 min) |
-| **Anthropic + 1M-context beta** | `[providers.X] header_extras = { "anthropic-beta" = "context-1m-2025-08-07" }` |
 | **OAuth bearer to Anthropic** | `[providers.X] auth = "bearer"` on `base_url = "https://api.anthropic.com"`; routectl adds the `oauth-2025-04-20` beta itself |
 | **DeepSeek /anthropic endpoint + claude-code context-management** | `[providers.X] context_management = true` |
 | **Google Gemini (native; under development, not ready to use)** | `[providers.X] format = "gemini"` + `credential = "env://GEMINI_API_KEY"` + `auth = "x-goog-api-key"`; `safetySettings` flows through `payload_extras` (`generationConfig` does not: it is routectl-managed and dropped with a WARN) |
@@ -34,7 +33,7 @@ The 4.7+ generation rejects the legacy `thinking: {type: "enabled", budget_token
 routectl forwards a client's `thinking` object as sent, so these rejections reach it from the upstream, and it repairs both per lane with no config:
 
 - **`thinking.type.enabled` refused:** the request is retried once with `adaptive` thinking (`display` kept, `budget_tokens` removed, effort `"low"` supplied only when the request carries no positive effort), and the lane learns the shape, so later requests go out adaptive with no rejection (`an_enabled_rejection_retries_once_with_adaptive_thinking_and_commits`, `the_captured_bedrock_rejection_repairs_a_bedrock_lane`, `the_committed_rewrite_preflights_the_next_request_with_no_rejection`).
-- **`thinking.type.adaptive` refused (Claude models without adaptive thinking, and Bedrock Converse models behind an inference profile):** Haiku 4.5 and Opus 4.5 refuse adaptive with exactly `adaptive thinking is not supported on this model` on anthropic-api, Bedrock Mantle, Invoke and Converse (behind the Converse model-errors wrapper), and only that exact text is read (`each_bare_adaptive_refusal_names_enabled_on_the_adaptive_row`, `bare_adaptive_near_misses_localize_nothing`, `a_bare_adaptive_refusal_retries_once_with_enabled_thinking_and_learns_it`). A model whose id proves it is not Claude gets no thinking at all on Converse (see [which client betas reach AWS](CONFIGURATION.md#bedrock-which-client-betas-reach-aws)), but one behind an inference-profile ARN gets the bag whole, and a model behind one whose thinking type takes only `disabled` or `enabled` refuses adaptive with a serde `unknown variant` message listing both. In both cases the retry uses the legacy `enabled` shape (`display` kept, `budget_tokens` composed from the request's effort and `max_tokens`, no rewrite when `max_tokens` leaves no budget window), and the lane learns it (`a_refused_adaptive_turn_on_a_profile_converse_model_is_repaired_and_preflights`, `an_enabled_rewrite_carries_the_composed_budget_or_does_not_take`). A Claude model that takes adaptive keeps it as sent (`an_accepted_adaptive_turn_on_a_claude_converse_model_is_forwarded_as_sent`).
+- **`thinking.type.adaptive` refused (Claude models without adaptive thinking, and Bedrock Converse models behind an inference profile):** Haiku 4.5 and Opus 4.5 refuse adaptive with exactly `adaptive thinking is not supported on this model` on anthropic-api, Bedrock Mantle, Invoke and Converse (behind the Converse model-errors wrapper), and only that exact text is read (`each_bare_adaptive_refusal_names_enabled_on_the_adaptive_row`, `bare_adaptive_near_misses_localize_nothing`, `a_bare_adaptive_refusal_retries_once_with_enabled_thinking_and_learns_it`). A model whose id proves it is not Claude gets no thinking at all on Converse (see [which client betas reach AWS](CONFIGURATION.md#bedrock-which-client-betas-reach-aws)), but one behind an inference-profile ARN gets the bag whole, and a model behind one whose thinking type takes only `disabled` or `enabled` refuses adaptive with a serde `unknown variant` message listing both. In both cases the retry uses the legacy `enabled` shape (`display` kept, `budget_tokens` composed from the request's effort and `max_tokens`, no rewrite when `max_tokens` leaves no budget window), and the lane learns it. When the output limit is lowered on the same request, after another refusal or from a learned limit, that budget is composed again for the lower limit, so it stays below it; a limit that leaves no budget window is not applied and its refusal stands. A budget the client sent is never changed by a lowered limit (`a_written_budget_stays_below_the_limit_in_either_order`, `a_lowered_limit_composes_the_budget_anew_or_is_not_applied`, `a_clients_own_budget_is_left_as_sent_beside_a_lowered_limit`, `a_refused_adaptive_turn_on_a_profile_converse_model_is_repaired_and_preflights`, `an_enabled_rewrite_carries_the_composed_budget_or_does_not_take`). A Claude model that takes adaptive keeps it as sent (`an_accepted_adaptive_turn_on_a_claude_converse_model_is_forwarded_as_sent`).
 - **`thinking.type.disabled` refused:** the retry uses the shape the rejection names. Opus 5.5 names `adaptive`, which ships with effort `"low"` when the request carries no positive effort (`a_disabled_rejection_on_anthropic_api_retries_adaptive_and_commits_the_shape`); Sonnet 5.5 on Bedrock names `between_tools`, which ships bare with the client's effort as sent (`a_disabled_rejection_on_bedrock_retries_bare_between_tools_with_the_effort_as_sent`). The repair also applies to a request from another dialect that turned reasoning off, since routectl translates that to `disabled` thinking (the "translated effort none" row of `the_thinking_disabled_surface_is_present_only_when_the_egress_emits_disabled`): on a lane that names `adaptive`, reasoning-off becomes low-effort reasoning. A lane that accepts `disabled` is never repaired (`a_lane_that_accepts_disabled_thinking_is_never_repaired_and_learns_nothing`), and a retry the upstream refuses again commits nothing (`a_refused_between_tools_retry_commits_nothing_and_repairs_once`).
 
 Each repair serves a shape the client did not send, so it is recorded as a lossy repair (the `RepairedLossy` assertions in both `disabled` tests above), and it applies only to the lane that refused: a fallback target receives the client's original `thinking` (`first_attempt_repair_does_not_reach_the_fallback_attempt`).
@@ -124,7 +123,7 @@ For a vLLM version that rejects echoed reasoning, leave `history_reasoning` unse
 
 ### NVIDIA NIM (integrate.api.nvidia.com)
 
-NIM's DeepSeek v4 Flash / Pro defaults to **non-thinking mode**, and thinking is enabled per request via top-level `reasoning_effort: "none" | "high" | "max"` (NIM behavior, not re-verified for this release). routectl's OpenAI dialect already maps canonical `reasoning.effort` -> `reasoning_effort`; clients that send `reasoning.effort` land thinking on the request.
+NIM's DeepSeek v4 Flash / Pro defaults to **non-thinking mode**, and thinking is enabled per request via top-level `reasoning_effort: "none" | "high" | "max"` (NIM behavior, not re-verified for this release). routectl's OpenAI dialect already maps canonical `reasoning.effort` -> `reasoning_effort`; clients that send `reasoning.effort` land thinking on the request, and a client that turns thinking off sends `"none"`.
 
 **To enable thinking on every NIM request:** routectl does not yet
 inject `reasoning_effort` into the body unconditionally; callers must
@@ -155,21 +154,24 @@ stream_first_byte_timeout_ms = 180000   # 3 min, all NIM-routed models benefit
 
 Need different timeouts on different routes? Split into separate `[providers.X]` entries.
 
+**Reasoning is shown, and not sent back.** On `reasoning_dialect = "openai"` (the default), the reasoning a NIM model returns is shown to Messages and Responses clients, and the plain, unsigned reasoning such a client sends back stays out of the next request. For a model that wants it back, set `history_reasoning = "preserve"`: it goes out as `reasoning_details`. See [CONFIGURATION.md](CONFIGURATION.md#reasoning-on-the-default-dialect).
+
 **One reasoning key per replayed turn.** NIM reads `reasoning` as an alias of `reasoning_content` and rejects a message carrying both as a duplicate field, so routectl sends each prior assistant turn's reasoning under one key: a turn the Chat client wrote under both keys goes out under `reasoning_content` alone.
 
 ### Anthropic (api.anthropic.com)
 
-The default config is expected to work for Claude 4.5/4.6 / Haiku 4.5 (not re-verified for this release). The two times you need extras:
+The default config is expected to work for Claude 4.6 and Haiku 4.5 (not re-verified for this release). Two settings people ask about:
 
-**1M-context beta** (Sonnet 4.5 with 1M context window):
+**1M context window:** Claude Opus 4.6, Sonnet 4.6 and the later Claude models have it without a beta flag.
+The flag `context-1m-2025-08-07` was for Sonnet 4.5 and Sonnet 4, and Anthropic's API has retired both models
+([model deprecations](https://platform.claude.com/docs/en/about-claude/model-deprecations)). routectl does not
+know a model's window by itself, so set it where a fallback chain or a client relies on it:
 
 ```toml
-[providers.anthropic-api-key]
-format = "anthropic-messages"
-base_url = "https://api.anthropic.com"
-credential = "env://ANTHROPIC_API_KEY"
-auth = "x-api-key"
-header_extras = { "anthropic-beta" = "context-1m-2025-08-07" }
+[models.sonnet]
+provider = "anthropic-api-key"
+upstream = "claude-sonnet-5-6"
+context_window = 1000000
 ```
 
 **OAuth bearer auth** (Claude Code subscription tokens, `sk-ant-oat01-...`):
@@ -184,7 +186,7 @@ auth = "bearer"
 
 For `auth = "x-api-key"`, routectl does not auto-inject beta gates -- declare the ones you need in `header_extras`. For `auth = "bearer"` on `api.anthropic.com` with the provider's own credential (any scheme, not `forwarded`), routectl adds the OAuth gate `oauth-2025-04-20` on every request. Only a provider presenting the Claude Code identity -- a managed `oauth://anthropic` login, not a token in `file://` or `env://` as above -- additionally gets, on requests routectl classifies as non-Claude-Code (all of them under `cloak_mode = "always"`, none under `"never"`), the 9-flag model-agnostic base from `default_claude_code_anthropic_betas()` -- `claude-code-20250219`, `oauth-2025-04-20`, `interleaved-thinking-2025-05-14`, `context-management-2025-06-27`, `prompt-caching-scope-2026-01-05`, `structured-outputs-2025-12-15`, `fast-mode-2026-02-01`, `redact-thinking-2026-02-12`, `token-efficient-tools-2026-03-28` -- so no manual `header_extras` beta list is needed for those.
 
-The base is deliberately NOT the full set genuine Claude Code emits. Model-gated flags (`context-1m-2025-08-07`, `effort-2025-11-24`, `thinking-token-count-2026-05-13`, `mid-conversation-system-2026-04-07`, `advisor-tool-2026-03-01`) are excluded because forcing them 400s models that do not support them (haiku rejects `context-1m-2025-08-07`). They reach upstream only when the caller sends them, as client pass-through. If you need a model-gated flag on every request to a model that DOES support it, declare it in that `[models.X] header_extras`.
+The base is deliberately NOT the full set genuine Claude Code emits. Model-gated flags (`context-1m-2025-08-07`, `effort-2025-11-24`, `thinking-token-count-2026-05-13`, `mid-conversation-system-2026-04-07`, `advisor-tool-2026-03-01`) are excluded because forcing them 400s models that do not support them. They reach upstream only when the caller sends them, as client pass-through. If you need a model-gated flag on every request to a model that DOES support it, declare it in that `[models.X] header_extras`.
 
 Two of the gated flags are additionally unioned ON DEMAND, keyed on what the assembled body actually carries, so a request that uses the feature always ships its flag:
 
@@ -206,6 +208,23 @@ Both unions run after the floor and after every other beta step: they are capabi
 Anthropic's OAuth seat 400s a `/v1/messages` body carrying either `temperature` or `top_p` (both confirmed). routectl drops them as the last mutation before the request goes out, on both the streaming and non-streaming paths, and emits one structured `DEBUG` event per affected request naming only the dropped keys (never their values).
 
 The gate is the credential LANE (`auth = "bearer"` + exact `api.anthropic.com` host + not the forwarded leg), NOT the Claude Code identity or the cloak setting. An env-held OAuth bearer, or `cloak_mode = "never"` on an OAuth provider, therefore STILL drops these params -- the 400 is a property of the credential, not of the disguise. Point the request at an `auth = "x-api-key"` provider (or any non-Anthropic host) if you need `temperature` honoured. The `count_tokens` path is unaffected: its body allowlist already excludes sampling.
+
+### `inference_geo` refused for a subscription login
+
+A Claude subscription login refuses the field whatever its value: HTTP 400 `inference_geo is not supported for this organization type.` (captured for `global` and `us`).
+
+| Value sent, from a Messages client or `payload_extras` | What routectl does after that refusal |
+| --- | --- |
+| `"global"` | retries once on the same target without the field, remembers the refusal for that provider entry and model, and leaves `"global"` out of later requests there |
+| anything else, such as `"us"` | never removes it: the field goes out as sent, also while the refusal is remembered. The next target of the chain is then tried; with none left, the client gets the provider's error |
+
+`global` is the default Anthropic documents, so leaving it out asks for the same. Any other value asks for a place, at another price for `us`. The table holds for every refusal of the field itself, `inference_geo: Extra inputs are not permitted` included. A refusal in other words, for example of a value a workspace does not allow, is returned unchanged: without the field the workspace's own default would apply. The remembered refusal expires and is tried again like that of any other unknown field ([CONFIGURATION.md](CONFIGURATION.md#learned-capability-tempo-capability)), and a target that accepts the field still receives it.
+
+**Which targets are sent a Messages client's region.** `anthropic-messages`, `bedrock-invoke`, and `bedrock-converse` with a Claude model carry the field. A target of another format has no such field and gets the request without it: after a refusal, after any other failure that moves the chain on, and when it is the first target. To keep a region, use a chain whose targets all carry the field.
+
+- On `openai-chat` and `openai-responses` the loss is counted once per request as `foreign_dialect_extra` on that target's lane and stored with the usage row; the key is named at DEBUG. `bedrock-converse` with a non-Claude model does the same as `anthropic_format_unrepresentable`. `gemini` counts it as the policy action `ingress_extra_withheld`, which is not stored with the usage row.
+- A value in `payload_extras` replaces the client's own on the targets it is set for, `"global"` included.
+- A token count on `anthropic-messages` never carries the field. One on `bedrock-invoke` or `bedrock-converse` carries it as the request itself would.
 
 ### claude-code attribution headers (`X-Claude-Code-*`)
 
@@ -317,7 +336,7 @@ once within the request's repair budget. When that retry succeeds, the lane
 learns `tool_changes` (persisted, decaying into a re-probe after 48 hours,
 removable with `routectl capability purge <provider#upstream>
 tool_changes`), and later requests on the lane have the blocks stripped
-before they are sent. A 4xx on a body carrying a system turn logs
+before they are sent. A 4xx other than 429 on a body carrying a system turn logs
 `bedrock-invoke 4xx on a body carrying mid-conversation system turns` with
 the status, the turn count and whether the mid-conversation-system beta was
 sent.
@@ -348,10 +367,47 @@ request knob:
   document with citations enabled is the one exception: it ships its body
   verbatim as `source.text`, because Converse rejects `source.bytes` on a
   cited text document. Without citations it still ships as base64 bytes.
-- **`video` / `citationsContent`.** Not modeled as typed blocks, but not
-  dropped either: an unmodeled block preserved from a prior response turn
-  passes through verbatim as a single-key union and AWS validates it (the
-  caller owns the outcome). This is the escape hatch, not a drop.
+- **`video`.** Not modeled as a typed block, but not dropped either: an
+  unmodeled block preserved from a prior response turn passes through
+  verbatim as a single-key union and AWS validates it (the caller owns the
+  outcome). This is the escape hatch, not a drop.
+- **Search results a client sends.** A Messages client's `search_result`
+  block goes out as Converse's own `searchResult`, with its `source`, `title`,
+  texts and, when it asks for them, `citations`. The block needs a `source` and
+  a `title` that are not empty and a `content` list of texts only; any other
+  goes out as it is. In a message the block always goes out this way. In a
+  tool result it does only where Converse takes it: the tool result holds
+  search results alone, it is not an error, and its search results have the
+  same citations setting as the first ones sent in the request. Otherwise that
+  tool result goes out as JSON data, and the model reads the search results but
+  cannot cite them. Converse refuses mixed tool results, failed ones and mixed
+  settings. A model that does not take the block answers `This model doesn't
+  support the searchResult field for user messages. Remove searchResult and try
+  again.` routectl then sends the request once more with the search results of
+  its tool results as JSON data, and once that is
+  [proven](CONFIGURATION.md#learned-capability-tempo-capability) sends that
+  target JSON data from the start. A refusal in other words is answered the
+  same way but not remembered. A request that also holds a search result in a
+  message is not sent again, since that one has no other form.
+- **Citations in a reply.** The text of a `citationsContent` block reaches
+  every client as ordinary answer text, in its place, whole and streamed. A
+  Messages client also gets the citations of documents and search results on
+  that text: `documentChar` as `char_location`, `documentPage` as
+  `page_location`, `documentChunk` as `content_block_location` and
+  `searchResultLocation` as `search_result_location`. Positions are passed on
+  as Bedrock sends them, and a document's index counts the documents Bedrock
+  was sent. When routectl left a document out of the request, it is not the
+  index in the client's own request. A search result's index counts the
+  `searchResult` blocks Bedrock was sent, in messages and tool results alike:
+  one that went out as JSON data is not counted, so the index of a later one is
+  lower than its place in the client's own request. Every other citation is left out: one of
+  a web page, one without a member the Messages format requires, one with a
+  position that is not an integer of 0 or more, one on a block with no text, and
+  one that waits for its block's text past 256 KiB a block or 4 MiB a reply. Chat and Responses clients get no
+  citations. A reply that lost some counts once as
+  `citation_unrepresentable`. When a client sends the reply back, Converse
+  gets its text without the citations. So does a Chat Completions, Responses or
+  Gemini target; a Messages target gets the citations too.
 - **`promptVariables` / `requestMetadata` / `performanceConfig`.** Not
   exposed; no request surface.
 
@@ -370,10 +426,12 @@ other value forwards unchanged with no beta, and upstream rules on it.
 on Converse answer a request carrying `temperature` with a 400: `This
 model doesn't support the temperature field. Remove temperature and try
 again.` routectl retries once on the same target without `temperature`.
-When that retry succeeds, the lane learns the drop, and later requests to
-it go out without the field and draw no 400. A retry the upstream refuses
-again learns nothing. Only that exact message is read; a different wording
-repairs nothing.
+Once the drop is
+[proven](CONFIGURATION.md#learned-capability-tempo-capability), the lane
+learns it, and later requests to it go out without the field and draw
+no 400. A retry that fails in any other way learns nothing. Only that exact
+message is read, also with `field for user messages` in place of `field`; a
+different wording repairs nothing.
 
 **A `max_tokens` above the model's limit is clamped and learned.** Some
 models on Converse refuse a client `max_tokens` above their output limit:
@@ -382,16 +440,19 @@ with a maximum tokens value that is lower than N.` routectl reads N from
 both positions, uses it only when the two agree and N is nonzero and below
 the value sent, and retries once on the same target with `max_tokens`
 lowered to N. The repair is recorded as `repaired_lossy`, because the
-client asked for more. When the retry succeeds the lane learns N as its
-output ceiling (`ceiling:N`), and a later request whose limit is above N
+client asked for more. When N is 4096 or more and is
+[proven](CONFIGURATION.md#learned-capability-tempo-capability), the lane
+learns N as its output
+ceiling (`ceiling:N`), and a later request whose limit is above N
 is lowered to N before it is sent. A stored ceiling never raises a limit:
 a request at or below N ships unchanged. The ceiling recovers by decay
 only: it acts for
 [`decay_hours`](CONFIGURATION.md#learned-capability-tempo-capability) (48
 hours by default) and is never canaried, and the first refusal after it
-lapses learns the limit again. A retry the upstream refuses again learns
-nothing, a fallback target still receives the client's original limit, and
-a refusal that arrives after a stream has delivered content is not
+lapses learns the limit again. A refusal of the learned limit that names a
+lower one replaces it on the same terms. A retry that fails in any other way
+learns nothing, a fallback target still receives the client's original limit,
+and a refusal that arrives after a stream has delivered content is not
 repaired. Converse sends no `maxTokens` the client did not send, so on
 Converse only a client value is ever clamped. The same ceiling applies on
 `anthropic-api` and on Invoke to the Anthropic refusal `max_tokens: SENT >
@@ -404,10 +465,41 @@ limit. On a Bedrock Mantle sub-lane field repair acts only on the rows
 a refusal captured on that sub-lane grounds: this ceiling and the
 thinking type (`enabled`, `disabled`, `adaptive`) on the Anthropic lane; the `top_p`, `presence_penalty` and `frequency_penalty` drops on
 the Chat Completions lane (`temperature` is not admitted: its refusal
-there carries the `unsupported_value` code, which field repair does not
-act on for `openai-compat`); the `minimal` and `max` effort levels on the
-Responses lane. Chat Completions `reasoning_effort` is a known gap on Mantle: no
-reader parses its refusal wording.
+there carries the `unsupported_value` code, which on `openai-compat` field
+repair acts on for an effort of `none` alone); the `minimal` and `max` effort levels on the
+Responses lane; and an effort of `none` on both. A refused level of Chat
+Completions `reasoning_effort` other than `none` reaches the client.
+
+**An output limit below the model's minimum is raised, and not learned.** Some
+models refuse a very small limit: `Invalid 'max_output_tokens': integer below
+minimum value. Expected a value >= 16, but got 1 instead.` The text comes from
+public user reports for the direct OpenAI Chat and Responses APIs and for
+Converse, not from our own captures; the field may also read `max_tokens` or
+`max_completion_tokens`, and need not be the name that was sent. routectl
+retries on the same target at the minimum named, only when that is the whole
+message (Converse's own prefix aside), the body that was sent carries an output
+limit, the number after `got` is that limit, and the minimum is not above the
+model's `max_output_tokens`, or 64000 when none is set. The repair is recorded as `repaired_lossy`. Nothing is
+learned, so a client that always sends such a limit pays one extra call for
+each repair, on every request, and a learned upper limit stays as it was. Bedrock Mantle, Invoke and
+the Anthropic API are not covered: no report shows the text there.
+
+**A thinking budget below the model's minimum is raised, and not learned.**
+Claude models refuse a small budget: `thinking.enabled.budget_tokens: Input
+should be greater than or equal to 1024`. The text comes from public user
+reports for the Anthropic API and for Bedrock, not from our own captures.
+routectl sends a Messages client's budget as it is and, on the Anthropic API,
+Invoke and Converse, retries on the same target at the minimum named. It does
+so only when that is the whole message (Converse's own prefix aside), the body
+that was sent carries a whole-number budget below the minimum, and the minimum
+is below the output limit sent, for a token count the limit the completion
+would carry. A missing, negative or fractional budget, or one sent as a
+string, is not raised, and neither is one refused in a message with anything
+after the number, such as an id a relay adds: such a refusal is handled like
+any other, by a fallback target or else as the provider's error. The repair
+of a completion is recorded as `repaired_lossy`; a token count records no
+such finding. Nothing is learned, so such a client pays one extra call for
+each repair, on every request. Bedrock Mantle and Vertex are not covered.
 
 **Example provider + model:**
 
@@ -418,9 +510,9 @@ cloud      = { name = "aws", region = "us-east-1" }
 credential = "aws://chain"
 auth       = "aws-sigv4"
 
-[models.opus47]
+[models.sonnet]
 provider = "bedrock"
-upstream = "us.anthropic.claude-opus-4-7-v1:0"
+upstream = "us.anthropic.claude-sonnet-5-6"
 ```
 
 ### OpenRouter
@@ -456,13 +548,15 @@ An `openai-chat` entry whose `base_url` is on `opencode.ai` (the DeepSeek exampl
 
 ### OpenAI / o-series / GPT-5
 
-Default works. The OpenAI dialect maps canonical `reasoning.effort` -> wire `reasoning_effort`.
+Default works. The OpenAI dialect maps canonical `reasoning.effort` -> wire `reasoning_effort`, and sends `"none"` for a client that turns thinking off in any form ([CONFIGURATION.md](CONFIGURATION.md#thinking-turned-off-on-an-openai-format-provider)).
 
 One rule picks the ids that get the modern chat-completions shape: the id, lowercased with at most one leading `openai.` removed, starts with `gpt-`, `o1`, `o3` or `o4`, or the lowercased id contains `reasoner`. Those ids leave with `temperature`, `top_p`, `presence_penalty`, `frequency_penalty`, `logprobs` and `top_logprobs` dropped, and on the OpenAI dialect `max_tokens` is sent as `max_completion_tokens`. The rule covers every `gpt-` id, so older chat models (`gpt-4o`, `gpt-5-chat-latest`, `gpt-5.4`, `gpt-5.5`) and the open-weight `gpt-oss-*` lose sampling params on chat lanes too. Bedrock Mantle's `openai.gpt-5.6-terra` matches as `gpt-5.6-terra`; `openai/gpt-5` (an OpenRouter-style slug) and `openai.openai.gpt-5` do not.
 
 The rule reaches only the `openai` and `deepseek` reasoning dialects; the DeepSeek dialect drops the sampling params and does not rename `max_tokens`. `vllm`, `raw-think-tag`, `openrouter` and `passthrough` send the sampling params and `max_tokens` as the client sent them. `openai` is the default `reasoning_dialect`, so a self-hosted `gpt-oss-*` that should keep its sampling params needs `reasoning_dialect = "vllm"` set on its model. For gpt-5.6 and later, prefer a Responses lane (`format = "openai-responses"`): sampling and output-limit handling there do not depend on this rule.
 
-For an id outside the rule, routectl learns the drop. An `openai-compat` upstream that answers `Unsupported parameter: '<name>' is not supported with this model.` (or names it in `error.param`) for `temperature`, `top_p`, `presence_penalty` or `frequency_penalty` gets one retry on the same target without that parameter. When the retry succeeds, or is refused for another parameter it still carries, the lane learns the drop and later requests to it go out without the parameter; a request carrying several refused parameters is repaired one parameter per retry, within the request's allowance of five repairs. `logprobs` and `top_logprobs` are not learned.
+For an id outside the rule, routectl learns the drop. An `openai-compat` upstream that answers `Unsupported parameter: '<name>' is not supported with this model.` or `Unknown parameter: '<name>'.` (or names it in `error.param`) for `temperature`, `top_p`, `presence_penalty` or `frequency_penalty` gets one retry on the same target without that parameter. When the retry succeeds, or is refused for another parameter it still carries, the lane learns the drop and later requests to it go out without the parameter; a request carrying several refused parameters is repaired one parameter per retry, within the request's allowance of five repairs. `logprobs` and `top_logprobs` are not learned. A server on this machine gets the same retries but the refusal is not learned, so its later requests carry the parameter again ([CONFIGURATION.md](CONFIGURATION.md#learned-capability-tempo-capability)).
+
+**A temperature out of range is moved to the nearest allowed value, and not learned.** Two refusals are known, one captured from DeepSeek and one from OpenRouter: `Invalid temperature value, the valid range of temperature is [0, 2] (request_id: ...)` and `Expected temperature to be at most 2, received 5`. On an `openai-chat` provider other than Bedrock Mantle, routectl retries on the same target at the bound the value passed, under the conditions in [CONFIGURATION.md](CONFIGURATION.md#context-window-and-output-ceiling), which also says what happens while a learned drop is tested again. It does so only when one of these is the whole message, `error.param` is missing, null or `temperature`, and the body that was sent carries a temperature the message excludes. The first form needs its request id; the second must repeat the value that was sent, compared as a number. Each bound must be a plain decimal from 0 to 2 with at most three decimals. One of these forms whose range allows the value sent, or that repeats another value, changes nothing, even with `error.param` `temperature`; a message that is not exactly one of them goes through the ordinary classifier like any other refusal. A repair that is proven is recorded as `repaired_lossy`. Nothing is learned, so a client that always sends such a value pays at least one extra call each time. An operator's `payload_extras` cannot set `temperature`, so the value moved is always the client's. Ranges for `top_p` and the penalties are not read, and neither is a refusal that names one accepted value instead of a range.
 
 ```toml
 [providers.openai]
@@ -479,6 +573,38 @@ reasoning_dialect = "openai"
 
 **Conversation id**: on `api.openai.com`, both an `openai-chat` and an `openai-responses` entry send the body field `prompt_cache_key`, set to the lowercase hex SHA-256 of the request's conversation key, only when the request has one (a key routectl derives from the conversation's opening counts) and neither the client nor `payload_extras` already set `prompt_cache_key`. An `openai-responses` API-key entry on any other host gets no such field added. See [CONFIGURATION.md](CONFIGURATION.md#conversation-id-sent-upstream).
 
+### Images given by file id
+
+A Responses client can name an uploaded image by `file_id` instead of `image_url`. Only the upstream that holds the file can resolve the id.
+
+- **`openai-responses`** (API key, ChatGPT login, Bedrock Mantle): the `input_image` goes out with the `file_id` and `detail` the client sent, in messages and in tool outputs. routectl does not check that the upstream knows the id: an id uploaded to another account or vendor is that upstream's error to report. An image by file id in an assistant message is refused: send it in a user message.
+- **`anthropic-messages`, `bedrock-invoke`, `bedrock-converse`, `openai-chat` and `gemini`** (the last under development, not ready to use): routectl refuses the request with a 400 that says where the image is, and does not call the provider. Send the image as a URL or a data URI. The refusal is per target, so a fallback chain goes on to its next entry, and it counts under `unrepresentable` in `rc_request_refused_local_total`.
+
+A Chat Completions client's own `image_url` object is forwarded unchanged to an `openai-chat` provider, whatever it holds. The Bedrock Mantle surface is the exception: it refuses an `image_url` object with no https or data URL.
+
+### Web search from a Codex client (`anthropic-messages`)
+
+A Responses client's hosted search is sent as Claude's `web_search_20250305`; see [CONFIGURATION.md](CONFIGURATION.md#a-codex-web-search-on-a-claude-target) for what carries over. What is particular to Claude:
+
+- Later versions of the tool run through code execution by default. The one sent searches directly.
+- Claude always searches the live web. A search limited to cached pages, Codex's default outside full access, becomes a live one, and so does one limited to indexed pages.
+- On a Claude login routectl prefixes a client's function names with `mcp__` and sorts the tools by name. The search tool keeps its name, and beside it the tools are not sorted: they go out in the order Codex sent them. The prompt cache still matches when a client keeps that order between turns, and does not when it changes it.
+- Claude can end a turn that searches with `pause_turn` and expects to be called again to go on. A Responses client sees the reply as `incomplete`; routectl does not call again. By its source code, Codex then shows the text so far and stops the turn with an error; this has not been seen with a provider.
+- The tool is part of the cached prompt. After an upgrade the first request of a Codex conversation writes its cache again, and so does the first one after Claude refused the tool and routectl left it out.
+
+Checked once with a Claude login, one model and streamed replies: the search ran, its source link arrived, and the next turn was accepted. A whole reply, an API key and domain filters were tested against synthetic replies only.
+
+### Web search from a Claude client (`openai-responses`)
+
+A Messages client's search tool is sent as OpenAI's `web_search`; see [CONFIGURATION.md](CONFIGURATION.md#a-claude-web-search-on-an-openai-target) for what carries over. What is particular to OpenAI:
+
+- A `web_search_call` item names the pages it found only when `include` holds `web_search_call.action.sources`. routectl adds it when it converts a search. If you set `include` in `payload_extras`, add the entry yourself.
+- A page's title is only in the `url_citation` of the text that cites it, which a stream sends after the search. A streamed search therefore shows the address as the title.
+- `max_tool_calls` limits all built-in tools together, so it stands for `max_uses` only when search is the one built-in tool. It is not sent on the ChatGPT login: whether that login takes it is not known, and a refusal would fail every search.
+- One item can also mean that a page was opened (`open_page`) or searched within (`find_in_page`). Those are not searches: they are neither shown nor counted.
+
+Checked with the ChatGPT login, one model and streamed replies: an offered and a forced search ran and their pages arrived. Whether a blocked domain is left out was not looked at. A whole reply and an API key were tested against synthetic replies only.
+
 ### chatgpt-oauth (`openai-responses` provider, `chatgpt.com/backend-api/codex` surface)
 
 The chatgpt-oauth lane is an `openai-responses` entry whose `base_url` is on `chatgpt.com`; that destination selects the ChatGPT request shape. The provider **mimics the codex CLI client header contract** only when its credential is routectl's own codex login (`oauth://codex`) on that host. Any other Responses provider (an api-key entry on another host, Bedrock Mantle, or a `chatgpt.com` entry carrying an `env://` / `file://` token) sends no codex identity headers and no codex User-Agent; a `chatgpt.com` entry with such a token still speaks the ChatGPT request shape. routectl matches that contract on requests to the Codex / ChatGPT-Pro responses API: the User-Agent literal, the `originator` value, the per-process identity headers, and the OAuth refresh client's own header set are the ones the codex CLI sends. If any of these values drift, the upstream may reject requests or require re-authentication (vendor behavior, not re-verified for this release).
@@ -491,7 +617,9 @@ The chatgpt-oauth lane is an `openai-responses` entry whose `base_url` is on `ch
 
 **Conversation id**: an `openai-responses` entry on `chatgpt.com` sends the body field `prompt_cache_key`, set to the lowercase hex SHA-256 of the request's conversation key, only when the request has one (a key routectl derives from the conversation's opening counts) and neither the client nor `payload_extras` already set `prompt_cache_key`. This is unchanged Codex behavior for a request that carries a client conversation id. See [CONFIGURATION.md](CONFIGURATION.md#conversation-id-sent-upstream).
 
-**System turns in `input[]`**: the ChatGPT backend refuses a `role: "system"` message in `input[]` (HTTP 400 `System messages are not allowed`). Only the leading run of system turns joins `instructions`; every other system turn (a later one, or a leading one with an image or unmodeled members) rides `input[]` at its position as `role: "developer"`, the role Codex sends, so `instructions` stays the same from turn to turn. The `api-key` and `bedrock-mantle` surfaces send such a turn as `system`, or as `developer` when the client sent a developer item.
+**Models an account may not use**: the backend refuses some models per ChatGPT account, with a 400 `invalid_request_error`, code `model_not_found` and the same sentence in `error.message` and a top-level `detail`. routectl then tries the next target, including another account on the same endpoint, and tries the refused account last for that model until the restriction ends. Other 400s keep their usual reach. See [CONFIGURATION.md](CONFIGURATION.md#a-model-one-codex-account-may-not-use-model_access).
+
+**System turns in `input[]`**: the ChatGPT backend refuses a `role: "system"` message in `input[]` (HTTP 400 `System messages are not allowed`). Only the leading run of system turns joins `instructions`; every other system turn (a later one, or a leading one with an image or unmodeled members) rides `input[]` at its position as `role: "developer"`, the role Codex sends, so `instructions` stays the same from turn to turn. For a Responses client a leading turn that was kept for its member stays at its position also when the provider refuses that member and routectl leaves it out. The `api-key` and `bedrock-mantle` surfaces send such a turn as `system`, or as `developer` when the client sent a developer item.
 
 **Empty optional arguments**: the chatgpt-oauth model sometimes fills an optional tool argument it has no value for with `""` (a file reader's page range, say), which a client validating against its own schema rejects. On complete and streamed responses routectl removes such an argument from the returned call when it is top-level, its value is exactly `""`, the tool's schema lists it in `properties`, and not in `required`; everything else, including a tool with no `properties` object, passes through unchanged. Counted once per request as `codex_empty_optional_dropped`, whichever path dropped it (see [LOGGING.md](LOGGING.md)). On a stream, a call to a tool whose schema has at least one property not listed in `required` no longer streams its arguments incrementally: they are held until the call ends and then sent in one chunk, filtered (byte for byte when nothing was removed). Calls to other tools still stream as they arrive. The `api-key` and `bedrock-mantle` surfaces are not filtered and stream as before.
 
@@ -529,20 +657,32 @@ Consequences an operator can observe:
   expected behavior, not a bug.
 - Within a family, replay is portable: an artifact captured on
   `chatgpt-oauth` replays onto an `api-key` lane and vice versa.
+- On `bedrock-mantle`, reasoning also belongs to the AWS account that
+  made it: another account refuses it with a 400 whose message starts
+  with `encrypted reasoning was created for a different account or
+  provider`. routectl then asks the same target once more without the
+  reasoning items of earlier turns, their summaries and the account's own
+  items included, whichever client sent them, and changes nothing else.
+  It learns nothing from this refusal, because the account does accept
+  its own reasoning. **As long as a conversation still holds the other
+  account's reasoning, each turn costs one refused call before it is
+  served.**
 - Artifacts that name no lane (older histories carrying the
-  compatibility tag `openai-responses-v1`, or a tag this build does not
+  compatibility tag `openai-responses-v1`, which is also how reasoning
+  from a Responses client arrives, or a tag this build does not
   recognize) are not established either way. They are carried
   optimistically ONCE -- that is how an unproven pair gets settled from
   a real upstream verdict. If the upstream rejects the carry, recovery
-  is the router's job, not the provider's. Newly captured reasoning never
-  joins that population: each lane now stamps its own tag on both the
-  streaming and non-streaming paths, and no lane emits the shared
-  compatibility tag any more.
+  is the router's job, not the provider's. A refusal of another account's
+  reasoning settles nothing, so they are carried again on the next turn.
+  Each lane stamps its own tag on the reasoning it produces, streamed or
+  not, so new reasoning joins that population only when a Responses
+  client sends it back.
 
 If you route the same conversation across lanes from different
 families, expect prior-turn reasoning to be dropped on the crossing hop.
 Keeping a conversation's fallback chain inside one family preserves
-replay.
+replay, except between two Bedrock Mantle accounts.
 
 **What each lane stamps on the reasoning it produces:**
 
@@ -659,8 +799,8 @@ payload_extras = { safetySettings = [
 **usageMetadata token accounting:** the Gemini `usageMetadata` block
 maps to canonical `Usage`:
 
-- `cachedContentTokenCount` -> `cache_read_input_tokens` (surfaced when
-  non-zero)
+- `cachedContentTokenCount` -> `cache_read_input_tokens` (a stated zero is
+  surfaced as zero; a missing field stays absent)
 - `thoughtsTokenCount` -> `reasoning_tokens` (surfaced when non-zero)
 - `cache_creation_input_tokens` is left `None`: routectl reads no
   cache-write count from `usageMetadata`.
@@ -827,6 +967,47 @@ mapping, and the `usageMetadata` cached-content + thoughts token
 accounting all behave identically -- the cloud-code mode only changes
 the outer transport.
 
+## Limiting a turn to some tools
+
+OpenAI's formats let a client limit a turn to some of the tools it declares: a `tool_choice` of type `allowed_tools`, with a mode (`auto` or `required`) and a list. routectl never shortens the `tools` array to imitate such a list, so cached tools stay valid. By Anthropic's documentation any change of `tool_choice` between requests, this one included, still costs a Claude target its cached messages. What a target gets:
+
+| Target format | A `required` list | An `auto` list |
+|---|---|---|
+| `openai-responses` | the list | the list |
+| `gemini`, `gemini-cloud-code` | mode `ANY` with the names of the allowed tools | mode `AUTO`; the limit is lost |
+| `openai-chat`, `anthropic-messages`, `bedrock-invoke`, `bedrock-converse`, and `openai-responses` on Bedrock Mantle | the one allowed tool, forced, when only one is sent; otherwise a demand to call some tool, and the limit is lost | no choice; the limit is lost |
+
+- **A lost limit is counted** as `tool_choice_shape_unrepresentable`. The model can then call a tool the client had not listed.
+- **An `openai-chat` target never gets the list.** Of the Chat APIs looked at, only OpenAI's own documents it, and a host that refuses it would fail every such request. This holds for OpenAI's own Chat API too: use an `openai-responses` target when the limit matters.
+- **An `openai-responses` target gets a Responses client's list as written,** and a Chat client's in the Responses form. No provider has been asked whether it takes one, the ChatGPT login included. On a host that refuses it such a request fails, or moves to the next target of its chain, on every turn; routectl does not send it again without the list.
+- **A tool the target is not sent** does not count as allowed. When no allowed tool is sent, tool calls are forbidden (`none`) and the tools stay. Converse has no way to say that: there the choice is left out, and the model may call another tool.
+- **A `required` list behaves like a plain `required`,** or like a choice of its one tool: it counts as `forced_tool_choice`, and on a Claude model thinking is left out. A host that refuses a forced call refuses it here too. DeepSeek documents that for its thinking mode, and Anthropic for some models. When every target of the route has `forced_tool_choice` as `unsupported`, the client gets HTTP 501 before a provider is called.
+- **A list with no mode, an unknown one or no entries** goes to an `openai-responses` target as a Responses client wrote it, and is left out and counted everywhere else.
+- **A Messages client's `required` list of its web search alone** goes to an `openai-responses` target as a forced search, not as a list.
+
+A Responses client's other choices of its own format, such as `{"type": "mcp", "server_label": "docs"}` or `{"type": "web_search"}`, go to an `openai-responses` target as written, except on Bedrock Mantle, which is sent function tools alone. A forced `{"type": "web_search"}` was accepted with the ChatGPT login; the others have not been tried with a provider. A host that refuses one fails the request, or the next target of the chain gets it, on every turn. A choice whose tool routectl left out is left out with it and counted.
+
+## One tool call at a time
+
+A client that can handle only one tool call per reply says so in its own format: `"disable_parallel_tool_use": true` inside `tool_choice` (Messages), or `"parallel_tool_calls": false` (Chat Completions, Responses). routectl reads either form from any client:
+
+| Provider | What it receives |
+|---|---|
+| `anthropic-messages` (Bedrock Mantle included), Bedrock Invoke | `tool_choice.disable_parallel_tool_use: true` on the `tool_choice` that is sent; with tools and no choice, routectl adds `auto` to carry it. Not beside `none`, which allows no call. When routectl leaves out every tool of the request, it sends neither |
+| `openai-responses` on every sign-in type | the client's choice in `parallel_tool_calls`, `true` as well as `false`; `true` when the client made none |
+| `openai-chat` (Bedrock Mantle included) | `parallel_tool_calls: false`, only when the request offers tools and `tool_choice` is not `none`. A Chat client's own field is forwarded as sent |
+| Bedrock Converse, Gemini (under development, not ready to use) | nothing: routectl does not carry the setting there. The request still goes out, and the reply may hold several calls. Counted once per request as `one_tool_call_not_carried` |
+
+- routectl does not hold back, reorder or drop calls itself. Whether the model keeps to one call is up to the provider.
+- A request that holds both forms and disagrees with itself asks for one call.
+- On `openai-chat` and `openai-responses`, `parallel_tool_calls` in the provider's or model's `payload_extras` replaces the client's choice, and a value that is not `true` or `false` is sent as written (see [payload_extras merge](CONFIGURATION.md#payload_extras-merge)).
+- When an `openai-chat` provider refuses `parallel_tool_calls`, routectl retries it once without the field and remembers the refusal for that provider entry and model, also across restarts. For a server on this machine (a `base_url` such as `http://127.0.0.1:8000/v1` or `http://localhost:8000/v1`) it makes the same retry but does not remember the refusal: every request that carries the setting is sent with it first, and costs one extra call while the server refuses it. The rest of this point is about remembered refusals. Later requests go out without the field; tools and the rest of `tool_choice` are unchanged, and the order of a chain does not change. **The model may then make several calls in one reply.** Losing "one call at a time" this way is logged and counted for each target it happens on, also one that then fails over (`field_lossy_drop_repair` and `field_preflight_lossy_drop` in [LOGGING.md](LOGGING.md)). The memory is tested again like other learned fields: the first non-streaming request after a restart that asks for one call at a time, and about one in 100 after that, goes out with the field, which costs one extra upstream call if it is still refused. Streaming requests are not used for these tests. The memory also expires; the next request with the setting, streaming or not, then goes out with the field. Only a reply to a request that asks for one call at a time and offers tools clears the memory: `true`, `null`, or `false` without tools the model may call neither uses such a test nor clears it.
+  - Recognized refusals: the `unsupported_parameter` code with `param` naming the field, the messages `Unsupported parameter: 'parallel_tool_calls' is not supported with this model.` and `Unknown parameter: 'parallel_tool_calls'.`, and the exact messages `feature 'parallel_tool_calls=false' is not currently supported` and `unprocessable entity: parallel_tool_calls is not supported`. Apart from the `Unknown parameter` form they come from public reports, not from requests routectl sent.
+  - Any other wording is not repaired this way and nothing is remembered: the provider's error is returned, unless it points at a `payload_extras` value, which is then taken back for that request. `payload_extras = { parallel_tool_calls = true }` on the model or provider then sends `true` instead of the client's choice; it cannot leave the field out.
+  - A value from `payload_extras` is removed and remembered the same way, for every client format, together with the client's own choice. It counts as a lost "one call at a time" only when the client asked for that and `payload_extras` did not already say otherwise.
+  - `force_supported = ["field:parallel_tool_calls"]` in `[capability.overrides.<provider>]` makes routectl send the field despite a remembered refusal.
+- On `openai-responses`, and on the Chat and Responses formats of Bedrock Mantle, a refused field is dropped and remembered when a client of the provider's own format or `payload_extras` set it; a choice carried over from a client of another format is returned as the error. Losing "one call at a time" is logged and counted there too. While the refusal is remembered it is not tested again; once the memory expires, the next request with the setting goes out with the field. On `openai-responses`, `payload_extras = { parallel_tool_calls = true }` on the model sends what a request without the setting sends.
+
 ## Cross-cutting timing notes
 
 ### `stream_first_byte_timeout_ms`
@@ -967,7 +1148,8 @@ routectl logs a `body_excerpt` truncated to 256 chars
 (`sanitize_for_log`) at WARN on every 4xx/5xx. Set
 `ROUTECTL_LOG=routectl=debug` to also log the error body, scrubbed and
 cut at 4096 bytes. The error printed on fallback WARN lines carries its
-own `body_excerpt`, cut at 512 characters.
+own `body_excerpt`, cut at 512 characters. With
+`ROUTECTL_LOG_REDACT_PROMPTS=1` each shows the provider's message as its length.
 
 | Symptom | Likely cause |
 |---|---|
@@ -978,7 +1160,10 @@ own `body_excerpt`, cut at 512 characters.
 | Empty `content` + non-zero `reasoning_tokens` | Model used full `max_tokens` budget on reasoning. Increase `max_tokens` |
 | `400 thinking enabled requires temperature 1.0` | Don't set `temperature` when reasoning is enabled. routectl rewrites a client `temperature` to 1.0 while thinking is active and sends none when the client sent none |
 | `400 This model doesn't support the temperature field` (Bedrock Converse) | Expected once per lane: routectl retries without `temperature` and learns the drop for the lane; no config needed |
-| `400 The maximum tokens you requested exceeds the model limit of N` (Bedrock Converse) | Expected once per lane: routectl retries with `max_tokens` lowered to N and learns N as the lane's ceiling. Send a lower `max_tokens` to skip the first refusal |
+| `400 Invalid temperature value, the valid range of temperature is [0, 2] (request_id: ...)` or `400 Expected temperature to be at most 2, received 5` (OpenAI Chat) | Expected on every request whose temperature is outside the range. routectl answers it at the nearest allowed value and learns nothing, under the conditions described [above](#openai--o-series--gpt-5). Send a value in the range to save the extra call |
+| `400 The maximum tokens you requested exceeds the model limit of N` (Bedrock Converse) | Expected when the lane first meets this limit, and again if the provider lowers it or the learned limit lapses: routectl retries with `max_tokens` lowered to N and learns N as the lane's ceiling when N is 4096 or more. Send a lower `max_tokens` to skip the first refusal |
+| `400 Invalid 'max_output_tokens': integer below minimum value` (OpenAI Chat, OpenAI Responses, Bedrock Converse) | Expected on every request whose limit is below the model's minimum. When the message repeats the limit that was sent and the minimum is not above the model's `max_output_tokens` (64000 when none is set), routectl retries at the minimum and learns nothing; any other such refusal is handled like any error. Send at least that limit to save the extra call |
+| `400 thinking.enabled.budget_tokens: Input should be greater than or equal to 1024` (Anthropic API, Bedrock Invoke, Bedrock Converse) | Expected on every request whose budget is below the minimum. When the minimum is below the `max_tokens` sent, routectl retries at it and learns nothing. When the minimum does not fit below `max_tokens`, send a higher `max_tokens`. Send at least that budget to save the extra call |
 | `400 context_management is not allowed` or `400 anthropic-beta header not recognised` | Set `context_management = true` on the provider (DeepSeek /anthropic or similar) |
 
 ## When in doubt

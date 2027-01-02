@@ -3,7 +3,7 @@
 //! version in its User-Agent and its `version` header, and that User-Agent is
 //! byte-identical to the one the OAuth refresh client stamps
 //! (`codex_user_agent()`, pinned on the refresh request by the auth crate's
-//! `codex_identity_stamps_user_agent_originator_and_residency`). That
+//! `a_renewal_names_the_region_of_the_login_it_renews`). That
 //! `build_resolved_models` installs the configured `codex_version` is pinned
 //! by the router's `codex_identity_build` binary.
 //!
@@ -11,6 +11,8 @@
 //! test binary with a SINGLE test.
 
 #![cfg(feature = "openai-responses")]
+
+mod cookie_free_child;
 
 use std::sync::Arc;
 
@@ -21,6 +23,8 @@ use routectl_providers::openai_responses::{
 };
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
+
+use cookie_free_child::in_cookie_free_child;
 
 /// A version that could never be the pinned default, so finding it on the
 /// wire proves the installed identity (not the baked-in pin) reached it.
@@ -63,8 +67,22 @@ fn request() -> ChatRequest {
     }
 }
 
-#[tokio::test]
-async fn the_installed_codex_version_pins_ua_version_header_and_refresh_ua() {
+#[test]
+fn the_installed_codex_version_pins_ua_version_header_and_refresh_ua() {
+    in_cookie_free_child(
+        module_path!(),
+        "the_installed_codex_version_pins_ua_version_header_and_refresh_ua",
+        || {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .expect("test runtime")
+                .block_on(coherence());
+        },
+    );
+}
+
+async fn coherence() {
     // Arrange
     assert!(set_resolved(CodexIdentity::new(CODEX_VERSION)));
     let server = MockServer::start().await;

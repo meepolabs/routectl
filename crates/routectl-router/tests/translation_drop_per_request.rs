@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use routectl_core::{
     AnthropicThinking, ChatRequest, ContentPart, KnownContentPart, Message, MessageContent,
-    RequestObservation, Role, ThinkingObject,
+    RequestObservation, RequestProvenance, Role, ThinkingObject,
 };
 use routectl_providers::anthropic_api::{
     AnthropicApiConfig, AnthropicApiProvider, AuthKind, CloakConfig,
@@ -46,6 +46,10 @@ const ANTHROPIC_DROPS: &[&str] = &["system_part_unrepresentable"];
 /// The committed Bedrock Mantle beta-rejection capture.
 const MANTLE_FIXTURE: &str =
     include_str!("fixtures/rejections/anthropic-api/beta-prompt-caching-scope-mantle.json");
+/// The committed refusal of `inference_geo` by a Claude subscription login.
+const GEO_FIXTURE: &str =
+    include_str!("fixtures/rejections/anthropic-api/inference-geo-unsupported-organization.json");
+const GEO: &str = "inference_geo";
 /// The flag the capture names.
 const REJECTED_BETA: &str = "prompt-caching-scope-2026-01-05";
 /// A client flag every mock accepts.
@@ -335,6 +339,34 @@ fn anthropic_target(server: &MockServer) -> Target {
     }
 }
 
+/// An anthropic-api upstream that answers every request with the captured
+/// `inference_geo` refusal.
+async fn geo_refusing_upstream() -> MockServer {
+    let fixture: Value = serde_json::from_str(GEO_FIXTURE).expect("fixture is JSON");
+    let body = fixture["body"].as_str().expect("body").to_string();
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(400).set_body_raw(body, "application/json"))
+        .mount(&server)
+        .await;
+    server
+}
+
+/// `inference_geo` of each body `server` was sent, `None` where absent.
+async fn sent_regions(server: &MockServer) -> Vec<Option<Value>> {
+    let requests = server.received_requests().await.expect("recorded");
+    requests
+        .iter()
+        .map(|request| {
+            request
+                .body_json::<Value>()
+                .expect("JSON")
+                .get(GEO)
+                .cloned()
+        })
+        .collect()
+}
+
 async fn wire_calls(server: &MockServer) -> usize {
     server.received_requests().await.expect("recorded").len()
 }
@@ -450,6 +482,46 @@ async fn a_fallback_to_a_second_lane_counts_each_lane_once_and_the_slot_counts_b
     assert_eq!(
         slot.snapshot().translation_drops,
         (COMPAT_DROPS.len() + ANTHROPIC_DROPS.len()) as u64
+    );
+}
+
+/// Pins accepted and documented behavior: a fallback does not enforce a region.
+#[tokio::test]
+#[serial_test::serial(translation_drop_globals)]
+async fn a_chat_target_after_a_refused_region_serves_without_it_and_counts_the_drop() {
+    // Arrange
+    let claude = geo_refusing_upstream().await;
+    let chat = compat_upstream(vec![200]).await;
+    let router = router(vec![anthropic_target(&claude), compat_target(&chat)], 0);
+    let slot = RequestObservation::new();
+    let mut req = ChatRequest {
+        model: "fast".into(),
+        messages: vec![text_turn(Role::User, "hello")].into(),
+        max_tokens: Some(16),
+        provider_extras: Some(json!({ GEO: "us" })),
+        ..Default::default()
+    };
+    req.routectl_internal.provenance = RequestProvenance::AnthropicIngress;
+    req.routectl_internal.observation = Some(slot.clone());
+    let before = Counters::read();
+
+    // Act
+    let Dispatched { result, .. } = router
+        .complete_with_options(req, RouterOptions::new())
+        .await;
+
+    // Assert
+    result.expect("the chat target serves");
+    assert_eq!(sent_regions(&claude).await, [Some(json!("us"))]);
+    assert_eq!(sent_regions(&chat).await, [None]);
+    let dropped = (COMPAT, "foreign_dialect_extra");
+    assert_eq!(
+        Counters::read().drop_deltas(&before),
+        BTreeMap::from([(dropped, 1)])
+    );
+    assert_eq!(
+        slot.snapshot().translation_drop_kinds,
+        BTreeSet::from([dropped])
     );
 }
 

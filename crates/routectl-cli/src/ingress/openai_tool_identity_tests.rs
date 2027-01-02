@@ -55,7 +55,7 @@ fn run(chunks: Vec<ChatChunk>) -> Result<Vec<Vec<Value>>, Error> {
 
 fn streaming_error(result: Result<Vec<Vec<Value>>, Error>) -> String {
     match result {
-        Err(Error::Streaming(message)) => message,
+        Err(Error::Streaming(message)) => message.to_string(),
         other => panic!("expected a streaming error, got {other:?}"),
     }
 }

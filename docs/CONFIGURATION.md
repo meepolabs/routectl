@@ -21,6 +21,7 @@ overlays merge, what's reserved.
 - [Top-level shape](#top-level-shape)
 - [Provider entries (`[providers.X]`)](#provider-entries-providersx)
 - [Config schema version (`version`)](#config-schema-version-version)
+- [Unknown keys](#unknown-keys)
 - [Retired config keys](#retired-config-keys)
 - [Editor autocomplete (JSON Schema)](#editor-autocomplete-json-schema)
 - [Listener auth + routing](#listener-auth--routing)
@@ -37,7 +38,8 @@ overlays merge, what's reserved.
   [beta-flag controls](#bedrock-and-anthropic-api-beta-flag-controls) -
   [body fields](#bedrock-body-fields) -
   [mantle Anthropic lane](#bedrock-mantle-anthropic-lane) -
-  [mantle OpenAI lanes](#bedrock-mantle-openai-lanes)
+  [mantle OpenAI lanes](#bedrock-mantle-openai-lanes) -
+  [thinking turned off](#thinking-turned-off-on-an-openai-format-provider)
 - anthropic-messages: [context_management](#context_management-anthropic-messages-only) -
   [forwarded credential](#forwarded-credential)
 
@@ -53,10 +55,8 @@ overlays merge, what's reserved.
 
 **Caching and cost**
 - [Prompt-cache auto-emission (`[cache]`)](#prompt-cache-auto-emission-cache)
-  ([break-even emission gate](#break-even-emission-gate-k_gated_emission))
 - [Context reduction (`[reduction]`)](#context-reduction-reduction)
   ([kill switch + recovery](#kill-switch-reduction-enabled-is-the-live-off-switch))
-- [Steady-state advisory trim](#steady-state-advisory-trim)
 - [Model prices (`[models.X.pricing]`)](#model-prices-modelsxpricing)
 - [Refreshing the price table (`routectl prices refresh`)](#refreshing-the-price-table-routectl-prices-refresh)
 - [Retired: `routectl catalog`](#retired-routectl-catalog)
@@ -107,7 +107,7 @@ auth       = "x-api-key"
 
 [models.heavy]
 provider = "anthropic-api-key"
-upstream = "claude-opus-5-5"
+upstream = "claude-opus-5-6"
 
 [aliases]
 "claude-opus-*" = "heavy"
@@ -200,9 +200,7 @@ version = 5           # config schema version; see "Config schema version"
 
 [cache]               # prompt-cache auto-emission policy
                       # (auto_emit_top_level_breakpoint,
-                      # normalize_tools, k_gated_emission). Optional;
-                      # emission and normalization default on, the
-                      # break-even emission gate defaults off.
+                      # normalize_tools). Optional; both default on.
 
 [reduction]           # dispatch-time context-reduction policy
                       # (enabled). Optional; default on.
@@ -247,7 +245,8 @@ written in this order:
 6. Tuning keys, each optional with a default.
 
 The four identity keys (`format`, the carrier, `credential`, `auth`) are
-always written; nothing defaults them. An unknown key is refused.
+always written; nothing defaults them. An unknown key is refused (see
+[Unknown keys](#unknown-keys)).
 
 ```toml
 [providers.openrouter]
@@ -362,7 +361,8 @@ One string, always a reference, never the secret itself:
 | `aws://chain` | The AWS SDK default credential chain (environment, profile, SSO, container and instance roles). |
 | `forwarded` | The client's own credential, passed through (see [Forwarded credential](#forwarded-credential)). |
 
-`literal:` values are refused. An AWS access key pair goes in a profile or
+`literal:` values are refused, and so is an `oauth://` reference to a
+vendor routectl does not know. An AWS access key pair goes in a profile or
 the environment and is reached through `aws://profile/<name>` or
 `aws://chain`. A Bedrock API key is an ordinary `env://` or `file://`
 reference with `auth = "bearer"`.
@@ -417,7 +417,9 @@ upstream needs them.
 - `account_id_ref` (`openai-responses` only) -- a reference to the
   ChatGPT account id, for a `base_url` on the Codex host. Optional with an
   `oauth://codex` login (read from the login), required with a static
-  credential there, refused anywhere else. See
+  credential there, refused anywhere else. An `oauth://codex#<label>`
+  reference reads the account id recorded for that seat at login. An
+  `oauth://` reference to a vendor routectl does not know is refused. See
   [ChatGPT / Codex provider](#chatgpt--codex-provider).
 - `cloud_project_id` (`gemini-cloud-code` only, a format that is under
   development, not ready to use): the Cloud Code project id. See
@@ -564,6 +566,61 @@ A version 5 file that still carries one of these keys is refused at load;
 see [Retired config keys](#retired-config-keys) for the message and the
 full list.
 
+## Unknown keys
+
+Every table with a fixed set of keys refuses a key it does not define, at
+`config check`, at startup, at hot reload (the running router keeps serving
+its previous config) and on every config edit. That covers the top level,
+`[server]`, `[server.auth]`, `[providers.X]` with its `cloud` and
+`cache_capability` tables, `[pools.X]`, `[models.X]` and its `pricing`
+table, `[retry]`, `[usage]`, `[cache]`, `[reduction]`, `[capability]`, each
+`[capability.overrides.X]`, `[window_gate]` and `[mitm]`. The refusal names
+the key and its table, never the value:
+
+```text
+unknown key `max_atempts` in `[retry]`
+```
+
+The key is shown only when it is made of lower-case letters and `_` and is
+at most 40 characters long, or when it is exactly a name the config defines
+elsewhere, such as `cache_write_5m_per_mtok` or `server-error`. Any other key
+reads `unknown key (name withheld)`, still with its table and line number,
+because it could be a secret pasted in the wrong place. An entry name in the
+table path that is not a bare key is shown as `<quoted name>`, as in
+[Retired config keys](#retired-config-keys).
+
+An error about a value of the wrong type gives the line and column and follows
+the same rule for the key on that line: it names the key when every dotted part
+can be shown. Otherwise it says that the key is not shown:
+
+```text
+value rejected (type/value mismatch) in table `aliases`; the key is not shown, in case it is a secret
+```
+
+When the line holds no key, such as a plain array value on its own line, the
+message ends before the `;`. In both cases the table is named when the value
+stands in one, without any name you chose; a value at the top level has none.
+A table given where a setting takes one word from a fixed list, such as
+`format = {}`, gets a shorter message, for some only the line and column.
+
+Some tables take names you choose, so a misspelling there is not caught as an
+unknown key:
+
+- `payload_extras`, on a provider or a model: any key and any value.
+- `header_extras`, on a provider or a model: any header name, with a string
+  value.
+- Entry names: aliases, and the `X` in `[providers.X]`, `[models.X]`,
+  `[pools.X]` and `[capability.overrides.X]`. A name that refers to another
+  entry is still checked.
+
+Two maps restrict their names. A key of `[retry.classes]` must be one of the
+failure classes in
+[Same-target retry counts](#same-target-retry-counts-retryclasses), and a key
+of `[models.X.pricing] cache_write_per_mtok` must be a duration such as
+`"30m"`.
+
+A key that this release retired gets the message in the next section instead.
+
 ## Retired config keys
 
 A config that still carries a retired key is refused at load, hot reload
@@ -591,6 +648,7 @@ development, not ready to use.
 | Retired key | What replaces it |
 | --- | --- |
 | `bedrock` | nothing replaces it: client betas and body fields pass through, minus what the router withholds from the lane |
+| `cache.k_gated_emission` | nothing replaces it: automatic cache markers no longer depend on measured reuse |
 | `cache_pricing` | set prices under `[models.X.pricing]` |
 | `calibration` | the learned token-estimate correction always applies |
 | `capability.staleness_hint_days` | diagnostics use a fixed 14-day hint |
@@ -640,7 +698,7 @@ development, not ready to use.
 | `seat_quota` | pace placement always applies on sticky-least-loaded pools |
 | `server.allow_disable_fallbacks` | the x-routectl-disable-fallbacks header is always honored |
 | `server.strict_translation` | lossy seams forward and count |
-| `trim` | the advisory trim uses fixed defaults |
+| `trim` | nothing replaces it: the advisory trim is removed |
 | `usage.enabled` | usage recording is always on |
 | `wire_check` | sampling is fixed: first 8 per lane and version, then 1 in 100; 24 h status window; set ROUTECTL_WIRE_CHECK_SAMPLE_ONE_IN in the environment to change the 1-in-100 rate |
 
@@ -704,7 +762,10 @@ default           = "default"
 ```
 
 `tokens` entries are secret-refs (`env://`, `file://`) resolved at
-startup. An inline `literal:` ref is refused when the listener starts.
+startup. An `oauth://` ref to a vendor routectl does not know is refused at
+`config check`, startup, reload and every config edit, by the entry's
+position, counted from 1. An inline `literal:` ref is refused when the
+listener starts.
 The error recommends `--api-key-stdin`, the hidden prompt, or
 `env://VAR`; it does not name `file://`. Bind non-loopback only
 with `--unsafe-public` on the CLI.
@@ -829,13 +890,23 @@ builds that result's block from the id, and the chain likewise moves on. A
 an empty or absent `tool_use_id` there reaches the upstream. Either way,
 when the id-less result follows a tool call turn, the pairing defect is
 recorded as well. An
-upstream 400 or 422 answering a mispaired transcript is returned as is: it is
-not retried, does not fall back, is not repaired, and teaches no learned
-capability. The one exception, on completions and streams only: when the
-rejection names one change routectl itself made to the request (an
-operator payload extra or an auto-placed cache marker), routectl undoes
-that change and retries the same target once. routectl does not repair a malformed transcript by
-synthesizing or dropping turns.
+upstream 400 or 422 answering a mispaired transcript is scoped like any
+other native 400 or 422 (see [Same-target retry counts](#same-target-retry-counts-retryclasses)):
+it is not retried on the same target, and the endpoint (or, when the
+rejection names a model limit, the model) is excluded for the rest of
+the request. Where the request may fall back (a completion or stream
+whose failure class falls back, and fallback not disabled by a truthy
+`x-routectl-disable-fallbacks` header) the walk moves on to a remaining target the exclusion does not
+cover; otherwise this error is returned at once. A walk that runs out of
+targets returns the error the exhausted-chain ranking chooses (see
+[Same-target retry counts](#same-target-retry-counts-retryclasses)), which
+may be an earlier one. It is not field-repaired and teaches no
+learned capability. The one exception, on completions and streams only:
+when the rejection names a change routectl itself made to the request,
+routectl undoes that change and retries the same target: once for an
+auto-placed cache marker, and once for each `payload_extras` setting, as far as
+the request's limit on repairs allows. routectl does not repair a malformed
+transcript by synthesizing or dropping turns.
 
 `GET /v1/models` lists every exact `[aliases]` key and every `[models]`
 nickname, each once. It leaves out the `default` key and every key that
@@ -922,9 +993,17 @@ by the default.
 **Chain entries may themselves be alias keys.** They expand inline,
 depth-first, preserving the operator's stated order: with
 `A = ["B", "C"]` and `B = ["X", "Y"]`, `A` resolves to `[X, Y, C]`.
-Recursion is capped (depth 8) as a defensive net; genuine cycles and
-unknown targets are caught at startup by `config check`, which also
-rejects an empty chain. A chain may name any `[models]` nickname.
+A chain may name any `[models]` nickname.
+
+**Nesting limit.** One path may cross at most 8 steps from alias to
+alias. The alias a client asks for is depth zero, and only alias-to-alias
+steps count: model nicknames and the number of fallbacks do not. A glob
+key counts when an entry names its literal pattern. Startup, `config
+check` and a config reload refuse a deeper config, an alias cycle, an
+unknown target and an empty chain; a refused reload keeps the previous
+config serving. The depth error names the alias the too-long path starts
+from, the limit and the path. To fix it, point one alias on that path at a
+later one.
 
 **Header override.** A client may send `x-routectl-alias: <key>`, which
 wins over the body's `model` field entirely. `[aliases]` is
@@ -940,7 +1019,7 @@ nickname; nothing else in the config does.
 [models.heavy]
 provider   = "anthropic-api-key"          # required; a [providers] or
                                           # [pools] key
-upstream   = "claude-opus-5-5"            # required; the upstream wire id
+upstream   = "claude-opus-5-6"            # required; the upstream wire id
 ```
 
 - **`provider`** (string, required) -- the `[providers.X]` entry or
@@ -948,7 +1027,7 @@ upstream   = "claude-opus-5-5"            # required; the upstream wire id
   against both tables, which share one namespace.
 - **`upstream`** (string, required) -- the model id forwarded to the
   upstream verbatim. For Bedrock this is the inference-profile id (e.g.
-  `us.anthropic.claude-haiku-4-5-20251001-v1:0`); for OpenAI-shaped
+  `us.anthropic.claude-haiku-5-5`); for OpenAI-shaped
   egresses it is the wire `model` field.
 
 Every `[models]` entry is servable and is listed by `GET /v1/models`. To
@@ -998,7 +1077,6 @@ semantics in the [field-assignment table](#field-assignment-table).
 | `max_body_bytes`               | `[server]`                      | u32 bytes, default 33554432 (32 MiB); caps inbound body size; HTTP 413 on excess; restart required |
 | `auto_emit_top_level_breakpoint` | `[cache]` global              | bool, default true; master switch for dispatch-path auto-cache (see `[cache]`)                    |
 | `normalize_tools`              | `[cache]` global                | bool, default true; stable-sorts the tool array on the OAuth Anthropic path for cache stability (see `[cache]`) |
-| `k_gated_emission`             | `[cache]` global                | bool, default **false**; when true, withholds auto-emitted markers on a session whose measured reuse sits below the marker's break-even (see `[cache]`) |
 | `cache_capability`             | `[providers.X]`                 | see [Per-provider capability](#per-provider-capability-cache_capability) |
 | `enabled`                      | `[reduction]` global            | bool, default true; master switch for dispatch-path context reduction (see `[reduction]`)         |
 | `reduction_enabled`            | `[providers.X]`                 | `Option<bool>`, default None (inherits global); `false` disables reduction for this provider      |
@@ -1060,6 +1138,94 @@ provider + model ON TOP. A provider-side `payload_extras = { foo = "p" }`
 wins over a swept ingress value at the same key; a model-side value
 wins over both.
 
+`parallel_tool_calls` takes `true` or `false`. Any other value loads: on an
+`openai-chat` or `openai-responses` entry it is sent as written, and a client's
+request for one tool call at a time does not replace it. The
+`payload_extras warning` advisory names the provider or model entry and the
+kind of value (a string, a number, a list, an object), never the value itself,
+once at `serve` startup and once per accepted config reload;
+`routectl config check` shows the same line.
+
+**When the provider refuses a value from `payload_extras`**, routectl handles
+it like a client's own setting, for every client format. This holds on every
+format but `bedrock-converse` and `gemini`:
+
+- **The field is refused.** routectl leaves the whole field out, a client's
+  value under it included, and sends the request again once. When that
+  succeeds it remembers the refusal for this provider entry and upstream
+  model, and later requests go out without the field. Of a nested setting such
+  as `zz_map.a` only that member goes; its neighbours stay. A few names are left
+  out on each request instead of remembered, see below.
+- **A value of a field the provider knows is refused.** routectl sends the
+  request again with what the client set there, or without the field. Nothing
+  is remembered, so every request costs one extra call until you change the
+  value. An effort level in `output_config` on `anthropic-messages` and
+  `bedrock-invoke` is the exception: it is replaced by the nearest one the
+  provider lists, and that is remembered as for a client's own level. On the
+  Messages and Chat formats of Bedrock Mantle and on `openai-chat` a refused
+  effort level is handled like any other value. `openai-responses` takes no
+  effort level from `payload_extras`.
+- **The refusal names an entry of a list, or a member through its object's
+  `type`** (`zz_map.enabled.a` for `zz_map = { type = "enabled", a = 1 }`). The
+  whole list, or that member, is taken back in the same way on each request,
+  and nothing is remembered.
+- **How long it is remembered.** An unknown field and a replaced effort level
+  are tried again after [`decay_hours`](#learned-capability-tempo-capability),
+  not at a restart. Only `parallel_tool_calls = false` on `openai-chat` is also
+  tested again after a restart. On that format only a request for one tool call
+  at a time tests it, so `true` stays left out. See
+  [which refusals change the order](#which-learned-refusals-change-the-order-of-a-chain).
+- **To have it sent again sooner**, run
+  `routectl capability purge '<provider>#<upstream>' 'field:zz_map.a'` with the
+  setting's name after `field:`. A provider that still refuses it teaches it
+  again.
+- **To have it always sent**, list `field:zz_map.a` under `force_supported` in
+  [`[capability.overrides]`](#learned-capability-tempo-capability). Each
+  refusal is then repaired and costs one extra call.
+- **Several refused settings** in one request are each handled this way, as far
+  as the request's limit on repairs allows.
+
+This also holds for a setting you use as a restriction, such as a limit on data
+retention or on where a request may be routed: when the provider refuses it, it
+is left out and the request is served without it. `force_supported` does not
+prevent that. There is one exception to this rule for refused `payload_extras`
+values: an `inference_geo` other than `"global"` is never removed because it was
+refused. Which targets are sent the field at all is in
+[PROVIDER-QUIRKS.md](PROVIDER-QUIRKS.md#inference_geo-refused-for-a-subscription-login).
+
+A remembered refusal shows on the Models tab, in `routectl doctor` and in the
+log. On the Models tab a removed field reads "Refused" and "Normally removed
+before sending", as long as the setting is configured for every model of that
+provider entry and upstream; a replaced effort level reads "Refused" and
+"Normally changed before sending". A refused value shows only in the log.
+
+A refusal on a token count also counts, for client and config settings alike,
+and `routectl capability purge` lifts it. A server on this machine is repaired
+the same way and nothing is remembered. A refused field is taken back on each
+request and not remembered when its own name contains a dot, when it sits under a
+key made of digits, when it is named `context_management`, `advisor`,
+`tool_changes` or `reasoning_replay`, at any depth, and when it is
+`output_config.effort` refused as a field, not for its level. When the refused
+name fits a setting and another field of the request, the provider's error is
+returned. So it is, for a client's field as well, when the refused name is longer
+than 64 bytes or holds anything but ASCII letters, digits, `_`, `-`, dots and
+list positions such as `[0]`. On `bedrock-converse` a refused unknown field is
+returned as the provider's error, and on `gemini` every refused setting is.
+`openai-responses` always sends `parallel_tool_calls`, `true` when nothing else
+is set, so a provider that refuses the field itself still refuses the request.
+
+The log names each such setting once, never its value: see
+[Refused `payload_extras` setting](LOGGING.md#refused-payload_extras-setting-warn).
+
+`store` has no effect on an `openai-responses` entry: every request goes
+upstream with `store: false`, whatever the client, the provider's
+`payload_extras` or the model's `payload_extras` set. On an entry with a
+`base_url` the key still loads, and routectl notes the ignored value at
+`debug` on each request; on the AWS `cloud` a provider-level `store` is
+refused at config load (see [`openai-responses` mantle
+lane](#openai-responses-mantle-lane)). `store` is a request parameter:
+what a provider keeps is up to the provider's own data policy.
+
 ### Client extras follow the client's dialect
 
 The swept client fields are spelled for the client's own wire, so an
@@ -1094,7 +1260,14 @@ routectl does not model: on a message, a content part, a custom tool or a
 system block, and on a Responses `function_call` or `reasoning` input
 item. For a client of the egress's own dialect (or a library caller)
 they are forwarded on the node they came on, beside the typed members,
-which win on a name clash. Every other egress has no slot for them: on
+which win on a name clash. Tools have two exceptions. `openai-compat`
+sends a custom tool in the Anthropic form (`name` at the top level) as a
+Chat function, so that tool's unmodeled members (a `custom` body beside
+the `name` included) and its `defer_loading` are dropped whoever sent
+them, and count as below. Bedrock Converse and `gemini` leave out the
+unmodeled members of a library caller's tool, without a count.
+
+Every other egress has no slot for them: on
 `anthropic-api`, Bedrock Invoke, Bedrock Converse, `openai-compat`,
 `openai-responses` and `gemini` they are dropped, and a request that
 dropped any counts once as `foreign_dialect_extra` on that lane (on
@@ -1261,7 +1434,7 @@ header_extras = { "anthropic-beta" = "claude-code-20250219,oauth-2025-04-20" }
 [models.anthropic-opus]
 provider = "anthropic-default"
 upstream = "claude-opus-4-7"
-header_extras = { "anthropic-beta" = "context-1m-2025-08-07" }
+header_extras = { "anthropic-beta" = "bar" }
 ```
 
 The dispatch-layer compose runs the list-valued post-pass in visit
@@ -1269,17 +1442,18 @@ order:
 
 - `req.anthropic_beta = ["foo"]` (ingress)
 - provider `anthropic-beta` -> `"claude-code-20250219,oauth-2025-04-20"`
-- model `anthropic-beta` -> `"context-1m-2025-08-07"`
+- model `anthropic-beta` -> `"bar"`
 
-A model that enables a larger window this way and should stay reachable
-as a fallback after a context-window failure on the same upstream id
-also declares that window (`context_window`; see
+`foo` and `bar` stand for real flags. A model whose flag enables a larger
+window, and which should stay reachable as a fallback after a
+context-window failure on the same upstream id, also declares that window
+(`context_window`; see
 [Retry and fallback defaults](#retry-and-fallback-defaults)).
 
 Result: `req.anthropic_beta = ["foo", "claude-code-20250219",
-"oauth-2025-04-20", "context-1m-2025-08-07"]`. The Anthropic-API
+"oauth-2025-04-20", "bar"]`. The Anthropic-API
 egress reads `req.anthropic_beta` and emits ONE
-`anthropic-beta: foo,claude-code-20250219,oauth-2025-04-20,context-1m-2025-08-07`
+`anthropic-beta: foo,claude-code-20250219,oauth-2025-04-20,bar`
 HTTP header. Bedrock egresses carry the same canonical list in the body's
 `anthropic_beta` array, minus any flag the router withholds from the
 lane (see below).
@@ -1721,7 +1895,7 @@ auth       = "bearer"
 
 [models.claude-mantle]
 provider = "bedrock-mantle"
-upstream = "claude-haiku-4-5-20251001-v1:0"   # bare model id, no "us." prefix
+upstream = "anthropic.claude-opus-5-5"   # Bedrock model id, no "us." prefix
 ```
 
 The keys, in order:
@@ -1791,10 +1965,10 @@ leave already rewritten. The effort rows and the `thinking.display` row
 are not admitted, and `presence_penalty` / `frequency_penalty` never
 reach the wire here, since the Anthropic egress drops both before
 sending. Learned
-field-repair history is keyed on the provider entry name and upstream
-model, not on the region or host, so a `region` change, or switching an
-entry between `base_url` and `cloud` under the same name, keeps that
-history exactly like a `base_url` repoint; decay re-checks each verdict.
+field-repair history lasts as long as the entry's address: a `region` change
+starts fresh, exactly like a `base_url` repoint, while switching an entry
+between `cloud` and the `base_url` it resolves to changes nothing. See
+[When a provider's address changes](#when-a-providers-address-changes).
 
 ## Bedrock mantle OpenAI lanes
 
@@ -1824,11 +1998,11 @@ provider = "mantle-responses"
 upstream = "openai.gpt-oss-120b"   # bare model id
 ```
 
-The Responses lane persists nothing: `store` is forced `false` on every
+As on every `openai-responses` entry, `store` is forced `false` on every
 request. routectl also adds `reasoning.encrypted_content` to `include`,
 so reasoning survives across turns without server-side storage, unless
-your `payload_extras` sets an `include` array; that array is then sent
-as written. A `store` key in the provider's `payload_extras` is REJECTED
+the request or your `payload_extras` sets an `include` array; that array
+is then sent as written, and an empty one leaves `include` out. A `store` key in the provider's `payload_extras` is REJECTED
 at config load. A `store` key in a model's `payload_extras` loads, is
 ignored on every request, and the value sent stays `false`.
 
@@ -1849,9 +2023,16 @@ carried on a message, content part, function call or reasoning item are
 withheld too. Each withheld tool, item or member is declared as a removal
 and the request counts once as the `unknown_member_withheld` drop class
 (see [LOGGING.md](LOGGING.md)). A `base_url` Responses entry (the OpenAI
-API or ChatGPT Codex) forwards all of these as the client sent them,
-except a `cache_control` member on a non-function tool, which every
-Responses lane removes.
+API or ChatGPT Codex) forwards all of these as a Responses client sent
+them, except a `cache_control` member on a non-function tool, which every
+Responses lane removes. From any other client it withholds the carried
+members (see
+[Client extras follow the client's dialect](#client-extras-follow-the-clients-dialect))
+and a Chat freeform tool (`{"type": "custom", "custom": {...}}`). A
+Responses client's `tool_choice` of type `function` or `tool` goes out as
+a function choice, one of any other type as written, and a bare tool name
+is not sent. Wherever a freeform tool is withheld, so is a `tool_choice`
+naming it.
 
 A client's `client_metadata` object (Codex sends its installation id
 there) is withheld on this lane. Only the operator's own `client_metadata`
@@ -1894,9 +2075,10 @@ applies:
 by the `openai` and `deepseek` dialects, and the `deepseek` dialect keeps
 `max_tokens`.
 
-Learned field repair does not act on an `openai-chat` provider whose
-`base_url` names a loopback host; that refusal is lexical, so an `https://`
-name that resolves to a loopback address is treated as remote.
+On an `openai-chat` provider whose `base_url` names a loopback host, field
+repair retries the refused request but does not learn the refusal; that
+check is lexical, so an `https://` name that resolves to a loopback address
+is treated as remote.
 
 Validation rejects a credential and `auth` outside the three pairings
 above and a `region` that is not a canonical AWS region identifier
@@ -1933,22 +2115,60 @@ that lane grounds. The Chat Completions lane drops `top_p`,
 `presence_penalty` and `frequency_penalty` when the model refuses them.
 `temperature` is not admitted there: the model that refuses it answers
 with the `unsupported_value` code, which the field repair does not act on
-for `openai-compat`, so that refusal reaches the client. Top-level
-`reasoning_effort` is not a repairable field on that lane (its refusal
-wording has no reader). The Responses lane rewrites a refused
+for `temperature` on `openai-compat`, so that refusal reaches the client. A refused level of
+top-level `reasoning_effort` reaches the client too, except `none`: see
+[Thinking turned off](#thinking-turned-off-on-an-openai-format-provider). The Responses lane rewrites a refused
 `reasoning.effort` of `minimal` or `max` to the nearest level the refusal
-lists, and learns it. A Responses lane refusal in the exact form
-`Unsupported parameter: '<name>' is not supported with this model.`, whose
+lists, and learns it; `none` is handled as on the Chat lane. A Responses lane
+refusal in one of the exact forms
+`Unsupported parameter: '<name>' is not supported with this model.`,
+`Unknown parameter: '<name>'.` or
+`Unrecognized request argument supplied: <name>`, whose
 `error.param` names the same member, is read as a refusal of that member:
-when the client sent the member unchanged, routectl retries once without it
-and, if the retry succeeds, learns to drop that member on that lane. A
-member routectl or the operator's `payload_extras` put on the wire is never
-dropped or reverted this way, and its refusal reaches the client. The
+when the client sent the member unchanged, or the operator's `payload_extras`
+set it, routectl retries once without it and, once that is
+[proven](#learned-capability-tempo-capability), learns to drop that member on
+that lane. A member routectl itself put on the wire is never dropped this way,
+and its refusal reaches the client. The
 sampling parameters the Responses egress never sends draw no such refusal. Learned field-repair history
-is keyed on the provider entry name and upstream model, not on the region
-or host, so a `region` change, or switching an entry between `base_url`
-and `cloud` under the same name, keeps that history exactly like a
-`base_url` repoint; decay re-checks each verdict.
+lasts as long as the entry's address: a `region` change starts fresh, exactly
+like a `base_url` repoint, while switching an entry between `cloud` and the
+`base_url` it resolves to changes nothing. See
+[When a provider's address changes](#when-a-providers-address-changes).
+
+## Thinking turned off on an OpenAI-format provider
+
+When a client turns thinking off, routectl says so to the provider: an
+`openai-chat` target gets `reasoning_effort: "none"` and an `openai-responses`
+target gets `reasoning: {"effort": "none"}`, on every host, the ChatGPT login and
+Bedrock Mantle included. Nothing goes out beside that `none`: a `summary`, a
+`context` or any other member of a client's `reasoning` object is left out, since
+a provider may refuse it. A client turns thinking off with an effort of `none`,
+with `thinking: {"type": "disabled"}` or `enabled: false`, or with a thinking
+budget of zero. A client that says nothing about thinking still sends nothing.
+A Chat model whose `reasoning_dialect` is not `openai` keeps that dialect's own way.
+
+A model that refuses `none` costs one extra call:
+
+- **The refusal lists the levels it accepts.** routectl asks again with the
+  lowest one, so the model may still think a little.
+- **The refusal says the setting is not supported.** routectl asks again without it.
+- **routectl does not recognize the refusal**, a 400 or 422. It asks again without
+  the setting and remembers nothing.
+
+Either of the first two answers is remembered for that provider entry and upstream model once the
+second call succeeds, and later requests go out that way at once. So this costs one
+extra call once, and again when the learned entry
+[lapses](#learned-capability-tempo-capability). A server on this machine is not
+remembered: there it costs one extra call on every such turn. What is learned is
+about `none` alone. A client that asks for a level still has it sent.
+
+The third case costs one extra call on every turn with thinking off. routectl warns
+about it once per provider entry and model: `effort of none refused in unknown
+words; retried without it` (see
+[LOGGING.md](LOGGING.md#effort-none-refused-in-unknown-words-warn)). A turn that also
+offers a web search it can do without is asked again without the search when the
+second call is refused too, so it costs at most two extra calls.
 
 ## Gemini (`gemini`, `gemini-cloud-code`)
 
@@ -2114,15 +2334,18 @@ reaches Vertex today, and a Vertex `cloud` value is documentation only
 Some upstreams reject specific built-in tool shapes (Bedrock, for
 example, currently 400s on Anthropic's `web_search_*` tool families).
 Without a declaration the router learns this on its own: the first
-such request on each Bedrock lane gets the 400, falls back to the next
-chain entry, and records the refused capability, and later requests
-carrying it skip that lane (see "Learned capability tempo" below).
+such request on each Bedrock lane gets the 400 and the refused capability
+is recorded (see "Learned capability tempo" below). What happens to that
+request and to later ones depends on what they need: a request that only
+offers search beside other tools stays on the lane without it, any other
+goes to the next chain entry first (see the table below).
 
 When you already know the answer, declare it under `unsupported` in
 [`[capability.overrides]`](#capabilityoverrides-is-the-durable-decision-surface),
 keyed by the provider (or `"<provider>:<nickname>"` for one model). The
-target is skipped before the first dispatch, so even that one miss (the
-added latency and the 400 in your dashboards) never happens. The miss
+target is skipped before the first dispatch, or, for a search offered
+beside other tools, sent the request without the search. So even that one
+miss (the added latency and the 400 in your dashboards) never happens. The miss
 does not count against the circuit breaker in either case: a 400 or 422
 returned by the upstream never debits it.
 
@@ -2138,14 +2361,339 @@ both reduce to `web_search`; the computer tool (`computer_20250124`)
 keys as `computer_use`, while `computer_toolset_*` keeps its own
 `computer_toolset` key; user-defined custom tools contribute no key. If every chain entry is skipped this way, the router returns
 `501 not_implemented` with the message `no provider in chain supports
-features: <keys>`. An OpenAI Responses client's hosted web search tool
-(`web_search`, as Codex sends on every request) keys as `web_search`
-too, so `unsupported = ["web_search"]` also skips the target for those
-requests, even though an `anthropic-messages` or Bedrock Invoke target
-would withhold that tool and run the turn without it (see
-[WIRE-GOTCHAS.md](WIRE-GOTCHAS.md#anthropic-api-surface)). Config version 5 retired the per-provider and
-per-model `unsupported_features` lists this used to be written as; write
-them as `[capability.overrides]` entries instead (see
+features: <keys>`, where `<keys>` are only the keys of the request that
+removed a target.
+
+An OpenAI Responses client's freeform tool (`type: "custom"`) keys as
+`custom`, unless it is declared directly in an `additional_tools` input
+item, which gives it no key. A forced `tool_choice` keys as
+`forced_tool_choice`, except one typed `custom`, `mcp` or like a hosted
+tool: to move a request that forces a freeform tool, restrict `custom`.
+A target whose format has no form for the freeform
+tool is sent neither the tool nor a choice that needs it. If another
+target in the chain would send it and is not itself restricted on that
+key, a restriction on the first target applies as usual, and the request
+moves on to the next target in the chain. That one may leave the tool out
+too, so list a target that takes it next. If no other target would send
+it, the restriction is set aside and the request runs without the tool or
+the choice. A restriction on `custom` stays in force for a target that is
+sent another tool typed `custom` (one with an `input_schema`), and one on
+`forced_tool_choice` for the choices named
+[below](#capabilityoverrides-is-the-durable-decision-surface).
+
+A hosted web search tool counts per target. An OpenAI Responses client's
+hosted tool (`web_search`, as Codex sends on every request) and
+Anthropic's dated one (`web_search_20250305`) both key as `web_search`, and so
+does a Chat client's `web_search_options`. OpenAI's three other names for the
+tool are keys of their own
+([see below](#search-tool-names-in-a-setting)). An
+`openai-chat` or Bedrock target is never sent the OpenAI tool, and an
+`openai-chat` or `gemini` target is sent neither (see
+[WIRE-GOTCHAS.md](WIRE-GOTCHAS.md#anthropic-api-surface)). An
+`anthropic-messages` or `openai-responses` target is sent both, except on
+Bedrock Mantle: a Responses client's search goes to Claude
+[in Claude's own form](#a-codex-web-search-on-a-claude-target), and a Messages
+client's goes to OpenAI
+[in OpenAI's own form](#a-claude-web-search-on-an-openai-target). A Chat
+client's `web_search_options` is sent to both
+[as their own search](#a-chat-clients-web_search_options). What a target
+does with a web search also depends on what the request needs of it:
+
+| The request | A target that is not sent the search | A target that is sent it and is restricted by `unsupported = ["web_search"]` | A target that is sent it and has a learned refusal |
+|---|---|---|---|
+| **Requires search**: `tool_choice` forces web search itself, or demands some tool call (`required`, `any`, or an allowed-tools list in `required` mode) and no other tool it allows would reach the target | left out of the chain | skipped | tried after the others |
+| **Offers only search**: every tool is a hosted web search and `tool_choice` is `auto` or absent, as current Claude Code versions are reported to ask for a search | tried after the targets that are sent it, before those with a learned refusal | skipped | tried after the others |
+| **Offers search beside other tools**, as Codex does on every request, or forbids tool calls, or asks for it by `web_search_options` | keeps its place and answers without it | keeps its place and is sent the request without the search | keeps its place and is sent the request without the search |
+
+So `unsupported = ["web_search"]` skips a target for a request that
+requires search or offers nothing else, and only leaves the search out of a
+request that also carries other tools or asks for it by `web_search_options`.
+
+When no target can be sent a search the request requires, the client gets
+400 `invalid_request_error` naming `web_search` before any provider is
+called. A request that only offers search is then served without one.
+
+A search from the last row never moves a request by itself. After two kinds of
+refusal routectl asks the same target again at once without the search, before
+anything reaches the client:
+
+- **The refusal names the search tool in words routectl recognizes.** It is
+  remembered once a later attempt on that target succeeds without the search
+  (see [when a repair is proven](#learned-capability-tempo-capability)), and
+  later requests go out without it.
+- **routectl does not recognize a 400 or 422 at all.** The refusal may be about
+  the search or about something else, for example a bad domain list, so nothing
+  is remembered and the next request carries the search again. Search results
+  that went to Bedrock Converse as its own block are sent as JSON data first,
+  and the search is left out only when that is refused too.
+
+The second case has a cost. A target without a web search that says so in words
+routectl does not know refuses one request on every turn. To avoid that, list
+`web_search` as `unsupported` for the target: a request from the last row then
+goes out without the search at once, and one that requires search or offers
+nothing else skips the target. The setting has to
+[name the type the client sends](#search-tool-names-in-a-setting). Any other
+unrecognized 400 or 422 costs one more request too, for example Claude's answer that a prompt is too long.
+
+Not asked again: a refusal routectl recognizes as being about something else,
+such as a named request field, a context window or a content policy reported by
+its error code, or another capability. A field among the tools, in
+`tool_choice`, an `include` entry routectl added for the search, or the
+`max_tool_calls` it wrote for the search's own limit does count as
+the search's, and so does OpenAI's `unsupported_parameter` or
+`unsupported_value` when no field is named. A member the client added to the
+request or to a function tool is not the search's: routectl leaves that member
+out and keeps the search. A refused member of any other tool, such as
+`local_shell`, counts as the search's: the retry goes out without the search,
+and when the provider refuses that too, the client gets the refusal.
+
+The second attempt is one of the request's five repairs, and its own answer
+counts: it can be repaired, move the request on, or reach the client. When the
+five are used up, the search stays in and the refusal follows the usual rules
+for fallback and learning. A recognized refusal of a search the request
+requires, or offers alone, moves the request to the next target and is
+remembered.
+
+Listing `web_search`
+in [`essential`](#global-essential-capabilities-essential), or in
+`force_supported` for the target, keeps the search in the request, so a
+refusal always moves it. A token count is never refused for a missing
+search, and its target order does not depend on one.
+
+#### Search tool names in a setting
+
+OpenAI has four names for its search tool,
+and each is a capability key of its own: `web_search`,
+`web_search_2025_08_26`, `web_search_preview` and
+`web_search_preview_2025_03_11`. `unsupported` and `force_supported` cover only
+the names they list, whatever the target itself calls its search tool, so list
+the type the client sends, or all four. Codex sends `web_search`. That name
+also covers Claude Code's dated tool and a Chat client's
+`web_search_options`. A learned refusal is kept under the client's name too.
+
+#### A Codex web search on a Claude target
+
+A Responses client's hosted web search goes to an `anthropic-messages`
+target, with an API key or a Claude login, as Claude's own
+`web_search_20250305`, and each search of the reply comes back as one
+`web_search_call` item, whole and streamed. Codex offers search with nearly
+every request, so most Codex requests to such a target now carry the tool. It
+is left out when routectl remembers that the target refused it, when
+`web_search` is `unsupported` for the target, when the client has a function of
+that name, and when the request forbids tool calls. A target that refuses the
+search in words routectl recognizes, or answers a 400 or 422 it does not
+recognize at all, is
+[asked again without it](#per-provider-capability-filter), on every turn in the
+second case. Bedrock and Bedrock Mantle are still not sent it.
+
+Checked once with a Claude login, one model and streamed replies: Claude ran
+the search, its source link arrived, and the next turn was accepted by Claude
+and, with the ChatGPT login, by OpenAI. A whole reply, an API key and domain
+filters were tested against synthetic replies only.
+
+- **A cached-only search becomes a live one.** By its source code, Codex
+  searches only cached pages (`external_web_access: false`) unless it is set
+  otherwise or runs with full access. Claude has no such mode: the search
+  is converted all the same, and Claude then searches the live web. routectl
+  does not log this. Codex's `indexed` mode, which opens only pages already in
+  the index (`indexed_web_access`), loses that limit too; this one is counted
+  like any other setting without a match. To send no search to a Claude
+  target, turn web search off in Codex, or list `web_search` as
+  `unsupported` for the target. Another client may
+  [send another name](#search-tool-names-in-a-setting) for the tool.
+- **Settings.** `filters.allowed_domains`, `filters.blocked_domains` and
+  `user_location` carry over; an empty domain list is left out.
+  `search_context_size`, `return_token_budget` and any other setting have no
+  match and are left out and counted.
+- **A forced search.** A `tool_choice` that names the search forces Claude's.
+  An allowed-tools list that requires a call and allows only the search does
+  too. For any other list see
+  [Limiting a turn to some tools](PROVIDER-QUIRKS.md#limiting-a-turn-to-some-tools).
+  Claude does not think in a request that forces a tool, so thinking is left
+  out of one.
+- **A function called `web_search`.** Claude tells tools apart by name, so
+  beside a function of that name the hosted search is not sent. A request
+  that requires the search then goes to the next target.
+- **The reply.** Text, a search and more text arrive as a message item, the
+  search item and a message item, in that order. An item names the query and
+  the addresses found. In a stream it is sent when its result is complete. A
+  failed search has the status `failed`. One whose result never came has
+  `incomplete`, and a stream shows it at the end.
+- **Citations.** Each page Claude cites is a `url_citation` in the
+  `annotations` of the text it supports, with its address, its title (the
+  address when Claude gives none) and the place of the cited text in its
+  part: the position of its first character and the one after its last,
+  counted in characters. In a stream it is sent when the cited
+  text is complete. This holds for any reply of such a target to a Responses
+  client, with or without a search in it. A citation of anything else than a
+  page found, such as a document of the client's, is left out and counted.
+- **A paused turn.** Claude can pause a long turn (`pause_turn`). The reply
+  then has the status `incomplete` with the reason `pause_turn`, a stream
+  ends with `response.incomplete`, and a search still open in it is
+  `incomplete`. This holds for every provider that serves Claude. routectl
+  does not continue the turn on its own. By its source code, Codex shows the
+  text so far and then stops the turn with an error, where such a turn used
+  to look finished. This has not been seen with a provider. A reply that was
+  cut, filtered or refused also ends as `incomplete`: see
+  [WIRE-GOTCHAS](WIRE-GOTCHAS.md), "A Responses client reads an unfinished
+  reply as `incomplete`".
+- **Left out.** Titles in the search item, the passages Claude quotes,
+  everything it encrypts, and the blocks of its other server tools in a reply
+  that searched.
+- **Later turns.** Codex sends the item back with its history. A Claude
+  target is not sent it, and no note takes its place: Claude still sees the
+  answer it led to. An `openai-responses` target is sent it as Codex wrote
+  it. The same holds for the citations: an `openai-responses` target is sent
+  them, and every other target the text alone.
+- **Reasoning after a search.** Reasoning Claude wrote after a search is not
+  carried into the next request, whatever the target: a Chat target that keeps
+  reasoning in its history does not get it either, and the
+  [thinking cache](#thinking-cache-bounds) does not put it back. What Claude
+  wrote before the first search of a turn is carried, and so are the text and
+  the function calls. By Anthropic's documentation Claude checks its reasoning
+  against what stood before it, and refuses the request when that is gone, as
+  the search is.
+  In the one request that checked this, one Claude model accepted such
+  reasoning all the same; whether it used it is not known, and reasoning both
+  before and after the search was not tried. routectl keeps to the
+  documentation. With a fixed thinking budget, a turn left without any
+  reasoning this way can be answered without thinking. The loss is counted.
+  Two limits:
+  - A redacted block anywhere in a reply keeps all of the reply's reasoning
+    from the client, so its history carries none, not even from before the
+    search. Only a stream that had already sent some when the block came
+    leaves out the block alone. It sends none before the reply's first text or
+    the first search result.
+  - In a stream, reasoning written after a search that got no result is still
+    carried, because the client is told of that search only at the end. This
+    has not been seen from a provider. If Claude then refuses the conversation
+    on every turn, an OpenAI model or a new session goes on.
+- **A search beside a function call.** A search Claude asks for together with
+  a function call is not run, and Claude has to ask again. The item then has
+  the status `incomplete`.
+
+#### A Claude web search on an OpenAI target
+
+A Messages client's web search tool (`web_search_<date>`, as Claude Code
+sends) goes to an `openai-responses` target, with an API key or the ChatGPT
+login, as OpenAI's own `web_search`, and the reply comes back as Claude's
+search blocks, whole and streamed. Bedrock Mantle is still not sent the
+tool.
+
+Checked with the ChatGPT login, one model and streamed replies: an offered and
+a forced search ran and their pages arrived, and a Claude model accepted the
+next turn. Whether a blocked domain is left out was not looked at. A whole
+reply and an API key were tested against synthetic replies only.
+
+- **Settings.** `allowed_domains`, `blocked_domains` and `user_location`
+  carry over. A `tool_choice` that names the search forces it, unless the
+  client has a function of the same name: the name then means the function.
+- **A refusal.** When Claude Code offers the search beside its other tools and
+  the target answers a 400 or 422 that routectl does not recognize, the target
+  is [asked again without it](#per-provider-capability-filter), on every turn.
+  routectl recognizes no refusal of the search from an `openai-responses`
+  target. A request that only searches goes to the next target instead.
+- **The limit on searches.** `max_uses` is sent as `max_tool_calls` with an
+  API key, when search is the only built-in tool. It is not sent on the
+  ChatGPT login, or beside another built-in tool, because `max_tool_calls`
+  counts every built-in tool together. The model may then search more often
+  than the client asked.
+- **Results.** routectl adds `web_search_call.action.sources` to `include`
+  to get the pages found. An `include` in `payload_extras` replaces that
+  list, and without the entry every search reads as failed.
+- **Titles.** In a whole reply a page has the title the answer cites it
+  with, else its address. In a stream the title is always the address: the
+  search is sent before the text that names its pages.
+- **Failures.** A search that failed, never finished or came with no source
+  list is shown as a failed search (`unavailable`), never as an empty one.
+- **Left out.** Citations, which have no encrypted index Claude's format
+  asks for, and pages the model opened or searched within.
+- **Later turns.** These blocks go back to no target. Claude refuses a
+  search result without its own encrypted copy, so they are left out of
+  every Claude-format request; the answer they led to stays.
+
+#### A Chat client's `web_search_options`
+
+A Chat Completions client asks for a web search with the request member
+`web_search_options`, an object that can be empty. An `openai-responses`
+target, with an API key or the ChatGPT login, is sent OpenAI's own
+`web_search` for it, and an `anthropic-messages` target Claude's own
+`web_search_20250305`. This was tested against synthetic replies only: no
+provider has been asked yet.
+
+- **Offered, not forced.** OpenAI's Chat search models always search before
+  they answer. Here the model decides, so an answer can come without a
+  search. A target that has no search, or is known not to take one, keeps its
+  place in the chain, also when the option is all the request asks for. With
+  `web_search` in `essential`, or in `force_supported` for the target, a refusal
+  moves the request instead.
+- **If the target refuses the search** in words routectl recognizes, or answers
+  a 400 or 422 it does not recognize at all, it is
+  [asked again without the search](#per-provider-capability-filter). routectl
+  recognizes no refusal of the search from an `openai-responses` target, so
+  there this repeats on every request. To save the refused attempt, list
+  `web_search` as `unsupported` for the target: that name covers this option.
+- **A Chat target** is sent the option as the client wrote it, and no search
+  tool. What it does with it is up to that provider.
+- **A target that cannot search answers without it.** That is every Bedrock and
+  Bedrock Mantle target that does not speak Chat, and every `gemini` one. So
+  does one that routectl remembers refused it, and one that has `web_search`
+  as `unsupported`. The loss is counted.
+- **Settings.** `user_location` carries over. `search_context_size` goes to
+  OpenAI; Claude has no match for it, so there it is left out and counted. So is
+  any other member, and a value of a type the format does not have.
+- **`tool_choice`.** The search is offered when `tool_choice` is `auto` or
+  absent. A choice that demands a call, or lists the tools that may be called,
+  means the client's own tools: a search the target runs itself would not meet
+  it. With such a choice, or `none`, the request goes out without the search,
+  as it would without the option, and the loss is counted.
+- **A function called `web_search`** in the client's own `tools` keeps the
+  search out at Claude, which tells tools apart by name. OpenAI is sent both. A
+  request that already declares a hosted search tool is sent that one alone.
+- **The reply.** The text is one `content` string. Its sources are the
+  message's `annotations`, each a `url_citation` with the address, the title (the
+  address when there is none) and the place in `content` it stands for: the
+  position of its first character and the one after its last, counted in
+  characters. Without a source there is no `annotations`. The search itself does
+  not show, nor does anything Claude encrypts or quotes. Left out and counted are
+  a citation of anything else than a page, one of a text that is not the text
+  the client was sent, and sources past 256 KiB for one text part or 4 MiB for
+  the reply. The text itself is never cut for that.
+- **A turn Claude paused** (`pause_turn`) reads as finished, `finish_reason` is
+  `stop`, as before. A Chat reply has no value for it.
+- **In a stream** all sources come in one chunk, on `delta.annotations`, after
+  the text and before the chunk with `finish_reason`, or before the error when
+  the stream breaks. OpenAI's published chunk
+  type has no such member, so a client that only knows that type may not show
+  them. They come together because OpenAI's Python library fails on a second
+  such list.
+- **Claude's reasoning after a search.** What Claude thinks after the first
+  search of a reply, also one that failed or did not run, reaches the client as
+  plain `reasoning` text and gets no entry in `reasoning_details`. A redacted
+  block has no text, so it is left out and counted. What Claude thought before
+  the search keeps its signature. By Anthropic's documentation Claude checks
+  signed reasoning against what stood before it, and the next request no longer
+  holds the search. This follows the documentation and was not checked with a
+  provider.
+- **Later turns.** No Claude target is sent that text, on Anthropic's API,
+  Bedrock Mantle or Bedrock, and each request that holds it counts the loss.
+  [`history_reasoning = "preserve"`](#history_reasoning-reasoning-echo-back) does
+  not change that: it keeps unsigned `thinking` blocks, and this is plain text.
+  An `openai-responses` or `gemini` target is not sent it either. An
+  `openai-chat` target is, if its settings keep reasoning. The sources in
+  `annotations` go to no Claude target.
+- **Not an object.** A `null`, a string or any other value asks for nothing. A
+  Chat target is sent it as written; for every other target it is left out like
+  any member of another format, and counted.
+
+Every finished web search of an OpenAI reply is counted in `server_tool_use`,
+whatever the client, so Codex searches show in the usage counts too.
+
+#### Older capability lists
+
+Config version 5 retired the per-provider and per-model
+`unsupported_features` lists this used to be written as; write them as
+`[capability.overrides]` entries instead (see
 [Version 5 retires the capability lists](#version-5-retires-the-capability-lists)).
 
 ## Per-provider runtime gates
@@ -2153,7 +2701,7 @@ them as `[capability.overrides]` entries instead (see
 Each `[providers.X]` entry accepts five runtime-gate knobs set
 directly on the `[providers.X]` table (the policy is flattened into
 the provider entry -- there is no `[providers.X.runtime]` sub-table;
-nesting one fails to load with `unknown field \`runtime\``). All
+nesting one is refused as the [unknown key](#unknown-keys) `runtime`). All
 accounting is per-attempt (not per-request).
 
 | Field                          | Type       | Default         | Effect |
@@ -2184,6 +2732,11 @@ by an upstream reset, which keeps its own length. A raised or lowered
 `rpm_limit` keeps the bucket's current level, capped at the new limit;
 a newly set limit starts with a full bucket, and removing it makes the
 gate unlimited at once.
+
+When a model's `rpm_limit` keeps holding back requests that no other model
+picks up, "Needs attention" on the dashboard, `/status/attention` and
+`routectl doctor` list the model as `request_limit_reached`; see that kind
+under [`/status/attention`](#needs-attention-list-on-statusattention) for the rule.
 
 Example:
 
@@ -2223,12 +2776,17 @@ It is omitted when no recovery time is known (an empty pool, a zero
 A stream whose SSE head already went out ends with one terminal error
 event carrying the same token.
 
+When the refused credential is a stored login, the message ends with
+``run `routectl doctor` to see why``. It does not for an API key, or when
+the token names another reason. When several targets are refused for the
+reason the token names, one stored login among them is enough.
+
 If a target was dialed and failed, its own error is returned instead. An
 upstream 429 is passed through with the upstream's status and error type,
 and its `Retry-After` rounded up to whole seconds and capped at 3600 s. A
 token count stops at the first target whose breaker or RPM gate refuses it
-rather than trying the next one; it still answers 503 with that target's
-token.
+rather than trying the next one. It answers 503 with that target's token,
+or with the error of a target it dialed before the refusal.
 
 ## Retry and fallback defaults
 
@@ -2261,13 +2819,17 @@ probe_max_tokens              = 1             # keep availability probes in thei
 `probe_max_tokens` (default `1`) marks availability probes. A request
 whose `max_tokens` is at or below this value is treated as a probe --
 Claude Code sends `max_tokens=1` quota/health checks to `/v1/messages`,
-and their tiny output is never read. Whatever the failure, a probe is
-never retried on the same seat and never leaves the contiguous run of
-chain entries for its `[models]` entry: it may move to another seat of
-the same pool (a rate-limited seat does not mean the pool is out of
+and their tiny output is never read. Whatever the failure of an attempt,
+a probe is never retried on the same seat and never leaves the contiguous
+run of chain entries for its `[models]` entry: it may move to another seat
+of the same pool (a rate-limited seat does not mean the pool is out of
 quota), and it never dials the failed seat again, even when the chain
 names that pool a second time. Once the run is spent it returns the
-error the exhausted-chain ranking below chooses. A probe's native 429 or 529 is never counted
+error the exhausted-chain ranking below chooses. A seat that a local gate
+keeps from being dialed (an open breaker, a rate limit, a parked
+credential) is not a failed attempt: when that holds for every seat of the
+run, a completion or stream probe may be answered by the next model entry
+in the chain. A probe's native 429 or 529 is never counted
 against the seat's circuit breaker, on completions, streams (before or
 after first content) and `count_tokens` alike: the probe frees any
 half-open slot it held and takes no failure debit or park. Every other
@@ -2285,9 +2847,10 @@ request, unless `[retry.classes]` sets another count for that class,
 counted across the whole fallback walk: a retry spent on the first
 chain entry is not available to a later one, so a single-entry chain
 retries N - 1 times and a longer chain never more. A repair resend (the
-router undoing or rewriting a field the upstream refused) and the one
-401 refresh-and-retry per target have their own allowances and do not
-spend this count.
+router undoing or rewriting a field the upstream refused) and the retries
+after a 401 have their own allowances and do not spend this count: one per
+target, and one more when a stored login's token was replaced while the
+request was out.
 
 Which failures may be retried at all, and how far one reaches, is the
 failure's scope, decided before any class leaf is read. A failure the
@@ -2303,7 +2866,8 @@ chain target it would hit the same way, for the rest of that request:
   strictly larger than the failed entry's; when either entry declares
   none, the variant is skipped too. An OpenAI Responses upstream that
   reports an exceeded context window as an in-stream `response.failed`
-  event is treated as this 400.
+  event, or as an `error` event with code `context_length_exceeded` that
+  ends the stream, is treated as this 400.
 - A native 400 or 422 the classifier types as an unsupported feature,
   or whose message the capability matcher recognizes as naming a
   capability the model lacks (a Bedrock `ValidationException` naming a
@@ -2315,6 +2879,10 @@ chain target it would hit the same way, for the rest of that request:
   fact about the model, not the endpoint that answered.
 - An Anthropic "prompt is too long" 400 is not recognized as either,
   so it keeps endpoint scope.
+- Codex's 400 that a model is not supported for the ChatGPT account that
+  asked excludes only the refused target: another account on the same
+  origin is still tried (see
+  [`model_access`](#a-model-one-codex-account-may-not-use-model_access)).
 - Any other native 400 or 422 excludes its endpoint (the provider's
   normalized origin): pool siblings and every other entry on that
   origin are skipped, and the walk reaches only another origin.
@@ -2323,14 +2891,21 @@ chain target it would hit the same way, for the rest of that request:
   message is the bare `Error`, with no `Retry-After` and no
   `anthropic-ratelimit-*` header) excludes its endpoint and debits its
   seat once.
+- A reply routectl received and could not accept (a body that is not JSON,
+  a member missing or of the wrong type) excludes the failed seat: it is
+  not asked again, and the next target answers. See
+  [A reply routectl refuses](#a-reply-routectl-refuses).
 - Everything else (5xx, an unrecognized 429, 529, a network error, a
   timeout) is the failed seat's alone: it may be retried within the
   request-wide count, and the walk does not dial that seat again.
 
-None of these is retried on the same target except the last, and a
-native 400 or 422 never debits the breaker. A
-request whose targets were all excluded returns the error the
-exhausted-chain ranking below chooses.
+A repair comes first: when routectl can change the request to meet a
+refusal, it asks the same target again, the second attempt without an
+optional web search included, and this list applies to what is left.
+Beyond that, none of these is retried on the same target except the
+last, and a native 400 or 422 never debits the breaker. A request
+whose targets were all excluded returns the error the exhausted-chain
+ranking below chooses.
 
 When no target serves, the request returns the error that says the
 most about the request, ranked by failure class, highest first:
@@ -2339,22 +2914,85 @@ most about the request, ranked by failure class, highest first:
 2. `bad-request`, `content-policy`
 3. every other class: `feature-unsupported` (a refused reasoning
    replay included), `auth`, `rate-limited`, `overloaded`,
-   `server-error`, `network-error`, `timeout`, and an unclassified
-   error
+   `server-error`, `network-error`, `timeout`, `refused-reply`, and an
+   unclassified error
 
 A higher rank wins whatever the order; on an equal rank the later
-error wins, so a walk that met only outages returns its last error. A
-refusal routectl raised before dialing a target ranks in the lowest
-tier. A local gate refusal (a breaker, rate limit or parked credential
-that kept a target from being dialed) is returned only when no target
-answered. An error held across a same-target recovery (a 401 refresh,
-a repair resend) is replaced by the recovery's own failure, if any.
+error wins, so a walk that met only outages returns its last error.
+
+One `bad-request` ranks below all of these: Codex's answer that a model is
+not supported for the account that asked (see
+[`model_access`](#a-model-one-codex-account-may-not-use-model_access)). It says
+nothing about another account, so when one account refuses the model and
+another target answers 503, the request returns the 503 in either order. When
+every target refuses it that way, the client gets that answer. Any other 400
+keeps its rank.
+
+A refusal raised before dialing a target ranks below every dialed error,
+whatever its class, so it never replaces an error from a target that
+was dialed, whichever came first: a 503 followed by a fallback that
+cannot carry the request returns the 503. Such a refusal is one the
+router raises (an unknown provider, a tool pairing the target cannot
+translate, a capability strip the request rules out, a client
+credential the request lacks) or one a provider raises while building
+the request for its wire (a part that egress cannot represent, a schema
+past its limits). When every target refused, the last refusal is
+returned. A refusal that ends the request still ends it: no later
+target is dialed, and an earlier dialed error is what the client gets.
+On a token count a 501, which says only that its target cannot count,
+ranks like the account's model refusal above. It is returned in place of
+a refusal that follows it, a local gate refusal included; a count that met
+nothing but such answers gets routectl's own 501.
+
+A local gate refusal (a breaker, rate limit or parked credential that
+kept a target from being dialed) is returned only when the walk
+recorded no other error. A breaker or rate-limit refusal ends a token
+count, which then returns an earlier dialed error if there was one, else
+that refusal.
+
+A managed login that was dialed, answered 401 and had its refresh token
+refused is returned as `credential_unusable`, except on an availability
+probe, which gets the refresh error itself. It wins over any refusal
+raised before dialing a target and over the account's model refusal
+above, whichever came first, and any other error recorded from another
+dialed target wins over it.
+
+A managed login that cannot be used for any other reason is an `auth`
+failure of that login alone, rank 3. Its token could not be renewed (no
+connection, a timeout, an error answer of the token endpoint, or the pause
+after such a failure). The walk goes on to the pool's next
+login, then to the next model, whole, streamed and on token counts, both
+when the upstream answered 401 and when the token had to be renewed
+before the request could be sent. In the same request that `[models]`
+entry does not dial the login again; a later entry on the same login
+does, without a second token call. An availability probe stays with the
+logins of its own entry. The login is neither parked nor marked unusable
+and its breaker counts no failure, so later requests try it again. One
+case differs: when an attempt's own time limit runs out while a token is
+renewed before sending, it is a `timeout` like any other and counts at
+the breaker. A login that is missing or cannot be read is marked unusable
+instead; see "A login outside a pool" under
+[Credential pools](#credential-pools-multiple-accounts-per-provider).
+
+After a 401 the request waits for the renewal as long as an attempt may
+take (`request_timeout_ms`, for a stream `stream_first_byte_timeout_ms`),
+counted from the 401, and then goes on; the renewal is finished for later
+requests. The wait is per login, so a request that meets several rejected
+logins while the token endpoint does not answer waits for each in turn. A
+token call itself ends after 30 seconds; a refreshed login that waits for a
+locked `credentials.json` is waited for until the time limit of the attempt.
+
+An error held across a same-target recovery (a 401 refresh, a repair
+resend) is replaced by the second attempt's error when that attempt was
+dialed, and kept when it was refused before dialing.
+
 Every attempt is still logged; see the exhausted-chain WARN in
 [LOGGING.md](LOGGING.md).
 
 Every upstream failure classifies into one of ten config-facing
-classes (`crates/routectl-router/src/class_policy.rs`), or into no class
-at all (unknown). Each class resolves to a `(retry_cap, falls_back)`
+classes (`crates/routectl-router/src/class_policy.rs`), into
+`refused-reply`, which has no config key, or into no class at all
+(unknown). Each class resolves to a `(retry_cap, falls_back)`
 pair via `RetryPolicy::resolved_class`, and separately either debits
 the per-seat circuit breaker's health accounting or does not -- a fixed
 set, independent of the retry/fallback decision:
@@ -2364,14 +3002,37 @@ set, independent of the retry/fallback decision:
 | `rate-limited` | `max_attempts` | yes | yes |
 | `server-error` | `max_attempts` | yes | yes |
 | `overloaded` | `max_attempts` | yes | yes |
-| `timeout` | `max_attempts` | yes | yes |
+| `timeout` | `network-error`'s cap | yes | yes |
 | `network-error` | `max_attempts` | yes | yes |
 | `auth` | 0 | yes | no |
 | `bad-request` | 0 | yes | no |
 | `content-policy` | 0 | yes | no |
 | `context-window` | 0 | yes | no |
 | `feature-unsupported` | 0 (reserved -- see below) | yes | no |
+| `refused-reply` (not nameable) | 0 | yes | no |
 | unknown (not nameable) | 0 | no | no |
+
+`timeout` is a router-imposed attempt deadline: a completion or token
+count that outlived `request_timeout_ms`, or a stream with no content
+within `stream_first_byte_timeout_ms`. `network-error` is a transport
+failure (a refused or reset connection, a TLS or DNS failure). Both carry
+the internal upstream status 0, which means no upstream HTTP failure status
+was recorded; they are its common causes, not the only ones. Both reach the
+client the same way: HTTP 502 with the message `upstream error (HTTP 0)` when
+the request fails before a response has started, otherwise a terminal
+in-stream error (a stream whose first-content wait outlasts the early-flush
+grace has already started its response).
+The class tells them apart: `timeout` or `network_error` in the logs, and
+`timeout` or `network-error` in the usage ledger's `resolved_class`. The
+`/status/usage` error breakdown (`errors_by_class`) counts inference
+requests only, so a token-count deadline appears in the ledger and the
+logs but not there. Without its own count,
+`timeout` takes the resolved `network-error` cap, so a config that sets
+only `network-error = 0` also stops same-target retries after a
+deadline; `timeout = <n>` (zero included) overrides that for deadlines
+alone. Only a completion retries the same target: a stream or a token
+count whose deadline expires walks on to the next target whatever the
+cap.
 
 To change one class's same-target retry count, name it under
 `[retry.classes]`:
@@ -2414,6 +3075,52 @@ request may still do; the class's retry cap (`resolved_class`,
 including any `[retry.classes]` count) then only narrows it. A chain
 entry with no provider at all is walked past before any attempt,
 independent of class.
+
+#### A reply routectl refuses
+
+When a provider answers with a success status and routectl cannot accept the
+reply, the request moves on to the next target without asking the same one
+again. The rule is the same for every provider format, for a whole reply and for
+a stream, as long as nothing of the answer has reached the client. After that
+the stream ends with an error, as it does for any other failure. The breaker of
+the target is left alone: one bad reply does not say that the account cannot be
+reached.
+
+- A reply whose bytes stopped before its end is not refused. It is a
+  `network-error`, for a whole reply too: retried, then answered by the next
+  target, and counted by the breaker.
+- A reply over routectl's size limit is a `server-error`, as before.
+- On a token count, a refused reply moves on to the next target that can count.
+  A cut one is a network error, which debits the breaker and ends the count.
+- With no next target the client gets HTTP 502, or a stream that has started
+  ends with an error event.
+- `[retry.classes]` has no key for it, since the same target is never asked
+  again.
+
+The log names what was wrong with the reply, also when another target answered:
+see [Why a reply was refused](LOGGING.md#why-a-reply-was-refused). The usage
+database has `refused-reply` in `resolved_class` when the request failed with it,
+and `/status/usage` counts it under that name in `errors_by_class`.
+
+#### A stream that ends without content
+
+When a streamed reply ends before any text, reasoning or tool call, its finish
+reason decides:
+
+| How the stream ended | What happens |
+|---|---|
+| The model refused, or a filter or guardrail blocked the reply | The client gets that ending, as it does for a whole reply. No other target is asked and the breaker counts nothing |
+| The output token limit was reached | The same |
+| An ordinary end, a full context window, or a reason routectl does not know | The next target is asked, and the breaker of the first counts a `network-error` |
+| No reason, or a cut connection | The same |
+
+With no next target the last two rows give the client HTTP 502, whose message
+names the finish reason if there was one, or a general error event in a stream
+that has started. A reply with several choices is the answer when
+every choice that finished was refused, blocked or cut at the limit. The usage
+database records an answered one as `ok`, with its finish reason and tokens. A
+whole reply without content is always the answer. For the log, see
+[An empty stream in the log](LOGGING.md#an-empty-stream-in-the-log).
 
 ### Honoring upstream resets (`max_honored_retry_after_ms`)
 
@@ -2459,8 +3166,9 @@ built-in class: a debiting class
 (rate-limit, server error, timeout, network error, overload) takes the
 ordinary debit or parks on a large reset as above, a non-debiting class
 (auth, bad request, content policy, context window, unsupported
-feature) takes none, and a probe stream keeps its exceptions (its 429
-or 529 leaves the breaker untouched, and it never parks).
+feature, a refused reply) takes none, and a probe stream keeps its
+exceptions (its 429 or 529 leaves the breaker untouched, and it never
+parks).
 
 Completions additionally fold a reset at or below 5 seconds into the
 next same-provider retry sleep (it never blocks the request thread
@@ -2617,7 +3325,7 @@ gate's comparison, and the Anthropic context meter's `calibrated` opening
 tier (the estimate a streamed turn's first `message_start` shows when no
 better source applies). It never changes the bytes sent upstream, never
 changes the estimate figure persisted to the usage ledger, and never
-feeds the advisory trim or the reduction path. Above 1.0 it means the
+feeds the reduction path. Above 1.0 it means the
 estimator under-counts this lane, so the corrected figure is larger and
 the gate is more willing to skip a small-window target; below 1.0 it
 means the estimator over-counts, so the gate is more willing to admit a
@@ -2830,7 +3538,7 @@ never echoed) and what now decides that behavior (see
 
 | Removed key                  | What decides it now                                                           |
 |------------------------------|-------------------------------------------------------------------------------|
-| `supports_adaptive_thinking` | client thinking is forwarded; effort alone adds no thinking                   |
+| `supports_adaptive_thinking` | client thinking is forwarded; an Anthropic effort alone adds none             |
 | `effort_levels`              | refused effort levels are learned per lane                                    |
 | `max_thinking_budget`        | client thinking budgets are forwarded                                         |
 
@@ -2838,7 +3546,8 @@ A client's Anthropic `thinking` object (`enabled`, `adaptive`, `disabled`,
 `between_tools`, `display` included) is forwarded as sent; a model that
 refuses `enabled` thinking is repaired and learned per lane (see
 [PROVIDER-QUIRKS.md](PROVIDER-QUIRKS.md#anthropic-opus-47-and-any-future-adaptive-thinking-models)).
-A request with an effort and no `thinking` object ships no thinking. An
+An Anthropic request with an effort and no `thinking` object ships no
+thinking; an effort from another dialect becomes adaptive thinking. An
 effort level reaches the upstream unclamped until a refusal teaches the
 lane which level to use instead. An `enabled` budget is forwarded whatever
 its size; a budget routectl translates from another dialect is fitted under
@@ -2852,9 +3561,9 @@ takes either from outside data, so set them yourself:
 ```toml
 [models.sonnet]
 provider          = "anthropic"
-upstream          = "claude-sonnet-4-6"
-context_window    = 200000   # total tokens, input plus output
-max_output_tokens = 64000    # sent as max_tokens when the client omits it
+upstream          = "claude-sonnet-5-6"
+context_window    = 1000000  # total tokens, input plus output
+max_output_tokens = 128000   # sent as max_tokens when the client omits it
 ```
 
 - **`context_window`** (u32, optional, `0` refused at load) -- the
@@ -2891,12 +3600,70 @@ client value. With none, Converse sends no `maxTokens` unless the shipped
 thinking is the legacy `enabled` shape, where it sends this chain's value
 (`max_output_tokens`, else `64000`) uncapped by any learned ceiling;
 otherwise no limit appears on the wire. A value at or below the
-ceiling ships unchanged: a learned ceiling never raises a limit. The
-ceiling recovers by decay only: it lapses after
+ceiling ships unchanged: a learned ceiling never raises a limit. When the
+provider refuses the learned ceiling and names a lower limit, the request
+is sent again at that limit. A limit is learned, as the first one or in
+place of the learned one, once it is
+[proven](#learned-capability-tempo-capability), even if the request then
+fails. Until then an earlier learned ceiling stays. A
+limit below 4096 serves the one request that was refused and is not learned.
+The ceiling rises again by decay only: it lapses after
 [`decay_hours`](#learned-capability-tempo-capability) and the next
 refusal learns it again. Lowering a client value is recorded as a lossy
 repair; lowering the value routectl filled in is not, since the client
 asked for no particular limit.
+
+A client's output limit below the provider's minimum is raised instead. On
+`openai-chat` and `openai-responses` providers and on `bedrock-converse`,
+when the refusal names the minimum in the one form
+[PROVIDER-QUIRKS.md](PROVIDER-QUIRKS.md#bedrock-any-region) describes, the
+request is sent again at that minimum. The raise never passes the model's
+`max_output_tokens`, or `64000` when none is set; a refusal naming a higher
+minimum is handled like any other, by a fallback target or else as the
+provider's error to the client. It is recorded as a lossy repair and nothing
+is learned from it, so a client that always sends such a small limit pays one
+extra call for each repair, on every request. A fallback target gets the
+client's own limit.
+Bedrock Mantle lanes and the `openai-responses` codex OAuth lane raise
+nothing. A raised availability probe is still treated as a
+[probe](#retry-and-fallback-defaults).
+
+A Messages client's `thinking.budget_tokens` below the provider's minimum is
+raised the same way on `anthropic-messages`, `bedrock-invoke` and
+`bedrock-converse` providers. The budget is sent as the client set it; when
+the refusal names the minimum in the one form
+[PROVIDER-QUIRKS.md](PROVIDER-QUIRKS.md#bedrock-any-region) describes, the
+request is sent again at that minimum. The minimum must be below the output
+limit that is sent, and no output limit is raised to make room, so a request
+with `max_tokens` 500 and a budget of 200 is not repaired: its refusal is
+handled like any other, by a fallback target or else as the provider's error
+to the client. A token count is repaired too. There the minimum must be below
+the output limit the completion would carry: the client's, or the one filled
+in when the count names none. A count that succeeds therefore says nothing
+about a completion sent with a smaller limit. The raise is recorded as a
+lossy repair and nothing is learned from it, so a client that always sends
+such a budget pays one extra call for each repair, on every request. A
+fallback target gets the client's own budget. Bedrock Mantle lanes raise
+nothing.
+
+A `temperature` outside the range the provider names is moved to the nearest
+allowed value on `openai-chat` providers, Bedrock Mantle excepted. The value
+is sent as the client set it; when the refusal has one of the two forms
+[PROVIDER-QUIRKS.md](PROVIDER-QUIRKS.md#openai--o-series--gpt-5) describes and
+excludes the value sent, the request is sent again at the bound it passed, a
+stream only before its first content, and within the request's allowance of
+five repairs. A value the target refused is not sent to it again for that
+request. A refusal in one of these forms whose range allows the value sent, or
+that repeats another value, changes nothing, even when `error.param` names
+`temperature`. Every message that is not exactly one of the two forms, one
+with other numbers included, is handled as before. The change is recorded as a
+lossy repair and nothing is learned from it, so a client that always sends
+such a value pays at least one extra call each time. A fallback target gets
+the client's own temperature. A learned drop of `temperature` is neither
+cleared nor renewed by such a refusal. While the drop acts, requests go out
+without the field; when one of them carries it to test the drop again and
+draws such a refusal, that request is sent again without the field instead of
+at the bound.
 
 `routectl doctor`'s **Model knobs** section names, for every configured
 model, the ceiling it sends and whether that is `model-config` (its
@@ -2951,18 +3718,19 @@ resolved ceiling draws one 400 from the upstream's per-model validation.
 On a lane field repair acts on, routectl retries that request at the
 limit the 400 names and learns it, so later requests go out at the
 learned ceiling; `[models.X] max_output_tokens` saves even the first
-refusal. On a lane field repair does not act on (a loopback `base_url`; a
-forwarded client credential), set `max_output_tokens`. On a
+refusal. A server on this machine (a loopback `base_url`) gets the same
+retry but the limit is not learned, so there every such request draws the
+400 until you set `max_output_tokens`. With a forwarded client credential,
+field repair does not act at all: set `max_output_tokens`. On a
 Bedrock Mantle lane field repair acts on the rows a refusal captured on
 that sub-lane grounds: the `max_tokens` ceiling and the thinking type
 on the Anthropic lane; `top_p`, `presence_penalty` and `frequency_penalty` on the Chat
 Completions lane; the `minimal` and `max` effort levels on the Responses
-lane. No ceiling row is admitted on the Chat Completions and Responses
+lane; and an effort of `none` on both. No ceiling row is admitted on the Chat Completions and Responses
 Mantle lanes, so a token-limit 400 there reaches the client; their
 egresses never inject a limit and send only the caller's own value, so
-the remedy is for the caller to lower its `max_tokens`. Chat Completions
-`reasoning_effort` is a known gap there: its refusal wording has no
-reader, so it is forwarded.
+the remedy is for the caller to lower its `max_tokens`. A refused level of Chat
+Completions `reasoning_effort` other than `none` reaches the client there.
 
 #### The response `model` field
 
@@ -2984,9 +3752,8 @@ finished log line, or the status dashboard.
 Two other per-model overrides live on `[models.X]`:
 
 - `header_extras = { "anthropic-beta" = "..." }` -- per-model beta gates.
-  Use when a provider serves multiple Claude models and only some support a
-  given beta (e.g. `context-1m-2025-08-07` works on opus/sonnet but is
-  rejected for haiku) -- saves duplicating the entire provider config.
+  Use when a provider serves multiple Claude models and only some accept a
+  given beta flag -- saves duplicating the entire provider config.
   The `anthropic-beta` key runs through the comma-split-union-rejoin post-pass
   (see "header_extras merge" above) so provider-level and model-level betas
   union onto one wire header. To have a model omit a beta that the provider
@@ -3010,14 +3777,14 @@ stream_first_byte_timeout_ms = 60000          # provider default
 
 [models.opus47]
 provider                     = "bedrock"
-upstream                     = "us.anthropic.claude-opus-4-7-v1:0"
-header_extras                = { "anthropic-beta" = "context-1m-2025-08-07" }
-context_window               = 1000000        # the window the beta enables
+upstream                     = "us.anthropic.claude-opus-4-7"
+# header_extras = { "anthropic-beta" = "<a flag this model accepts>" }
+context_window               = 1000000        # total tokens, input plus output
 stream_first_byte_timeout_ms = 300000         # opus override
 
-[models.haiku45]
+[models.haiku]
 provider = "bedrock"
-upstream = "us.anthropic.claude-haiku-4-5-v1:0"
+upstream = "us.anthropic.claude-haiku-5-5"
 # inherits provider's 60s; no per-model override
 ```
 
@@ -3063,6 +3830,31 @@ reasoning_dialect = "vllm"
 An id outside the rule that refuses a sampling parameter is handled by
 learned field repair instead; see
 [PROVIDER-QUIRKS.md](PROVIDER-QUIRKS.md#openai--o-series--gpt-5).
+
+### Reasoning on the default dialect
+
+A provider left on `openai` that sends reasoning text, under
+`reasoning_content` or `reasoning`, has it shown to Messages clients (as
+thinking) and Responses clients (as a reasoning item), before the answer. A
+Chat client gets it under `reasoning`. When the provider sends the same text
+both plain and in `reasoning_details` of its own, it is shown once; text that
+only one of them holds is shown too. An entry that is signed or holds anything
+but plain text is never cut, so its text can appear beside the plain text. A
+provider that sends no reasoning is not affected.
+
+By default the provider does not get that reasoning back on the next turn, not
+even in the turn of a tool call: a host that takes no reasoning in a message
+would refuse the whole request, and no retry repairs that. The rule covers all
+plain, unsigned reasoning in the history of a Messages or Responses client,
+wherever it came from. A turn that holds signed or encrypted reasoning, or a
+reasoning summary, goes out with it. For a host that
+wants its reasoning back, set `history_reasoning = "preserve"` on the model: it
+goes out as `reasoning_details` (see
+[history_reasoning](#history_reasoning-reasoning-echo-back)).
+
+On `deepseek` and `vllm` such reasoning is shown to Messages and Responses
+clients the same way. A Chat client gets it as `reasoning_details`, and in a
+stream under `reasoning` too.
 
 ## history_reasoning (reasoning echo-back)
 
@@ -3111,15 +3903,21 @@ follows the client and the dialect:
   back under `reasoning_content`; a turn sent under both `reasoning` and
   `reasoning_content` goes back under `reasoning_content` alone, since an
   upstream that reads one as an alias of the other rejects a message
-  carrying both. A request with no Chat client key (another ingress, a
-  library caller) keeps `reasoning`.
+  carrying both. A library caller's request keeps `reasoning`. The
+  reasoning of a Messages or Responses client goes out as
+  `reasoning_details`; on `openai` under `auto`, a turn's plain, unsigned
+  reasoning does not go out.
 - `openrouter`: `reasoning_details`, under `auto` too. Plain-text
   reasoning goes out as one `reasoning.text` entry; an array the client
   sent goes out as it came.
-- `deepseek`, `vllm` (under `preserve`): `reasoning_content`.
+- `deepseek`, `vllm` (under `preserve`): `reasoning_content`. A Responses
+  client sends its reasoning back as an item before the answer; the two go out
+  as one assistant turn, unless the answer has reasoning of its own.
 
 The `auto` default strips on `deepseek` and `vllm`, and `strip` strips on
-every dialect. A request whose history loses reasoning that way counts
+every dialect. On `openai`, `auto` strips the plain, unsigned reasoning of a
+Messages or Responses client; a turn with any other reasoning in it, and a
+Chat client's history, keep theirs. A request whose history loses reasoning that way counts
 once as the `history_reasoning_stripped` drop class on the
 `openai-compat` lane (see [LOGGING.md](LOGGING.md)). Each rename and strip
 is declared to the wire check, so it is not reported as a change in
@@ -3238,9 +4036,18 @@ What each knob does:
   tool_use input, instructions, refusal blocks, image data URIs,
   Bedrock Converse `toolUse.input` and `toolResult.content[*].json`)
   and replaces them with
-  `<redacted len=N>` while preserving structural fields (model,
-  tools, sampling params, finish_reason, usage). Default off
-  (verbatim bodies in TRACE).
+  `<redacted len=N>` or `{"redacted": true}` while preserving structural
+  fields (model, tools, sampling params, finish_reason, usage). A web
+  search is hidden the same way in every client format: the place in
+  `user_location` (its `type` stays), any member of `web_search_options`
+  but `search_context_size` and `type`, and the `cited_text`,
+  `encrypted_index` and citations of a reply. The message of an
+  error a provider reports shows as its length in every log line about a
+  refused request or a failed stream; its type, code, field and status stay.
+  Of an error inside a 200 reply the known forms are covered. The search tool's type and
+  name, `max_uses`, `search_context_size`, counts and ids stay visible.
+  Default off (verbatim bodies in TRACE). [LOGGING.md](LOGGING.md#redaction)
+  has the full list.
 
 Caveat -- the env-filter directive (`ROUTECTL_LOG`, e.g.
 `routectl=info,routectl_core::log_safe=trace`) is env-only too: it
@@ -3303,19 +4110,21 @@ whose body parses writes one row with `operation = count_tokens`. The
 row carries the request's `request_id` (the `x-request-id` the client
 received), the identity of the target that served the count (or, on
 failure, the last target tried), and the outcome: `ok`, or the
-dispatch-error outcome (`upstream_error`, `gate_blocked`). The token
+dispatch-error outcome: `upstream_error` when a provider call was sent or
+tried and failed, `gate_blocked` when the count was not sent, because a local gate
+held the request back or the target refused it before sending. The token
 columns (`input_tokens`, `output_tokens`, `reasoning_tokens`,
 `cache_read`, `cache_write_5m`, `cache_write_1h`) stay NULL: a count
 consumes no tokens. `session_id` stays NULL too: unlike an inference
 row, a count row never records the client's session id. These rows are left out of every inference reader
 (the `routectl usage` aggregates and cost, `/status/usage` totals and
-groups), so counting traffic never inflates request totals or spend;
+groups), so counting traffic never inflates request totals or cost;
 the per-window observation totals include them. A body that fails to
 parse writes no row.
 
 **Walk counts on the status surface.** The `observation` block on
-`/status/usage` (usage panel schema 8, for the requested window) and on
-`/status/doctor` (doctor schema 32, for today) sums five walk counts over
+`/status/usage` (usage panel schema 9, for the requested window) and on
+`/status/doctor` (doctor schema 35, for today) sums five walk counts over
 every `requests` row in the window, token-count rows included:
 `request_caused_failures` (failed attempts the request itself caused,
 scoped to the endpoint or the model) and `excluded_endpoint`,
@@ -3488,64 +4297,6 @@ The report has three sections:
 A misconfigured alias surfaces the same clean config-validation error
 `routectl test` produces.
 
-### Cache-break economics projection (advisory)
-
-When you pass `--hypothetical-d` (or `--steady-state`), the report gains
-a fourth section: an ADVISORY projection of whether breaking a warm
-prompt-cache to apply a proposed prefix cut would be net-positive. It is
-offline-only and never mutates a request, resolves a secret, or touches
-the network -- it is advice, computed from fixed cache rules per
-`[providers.X] format` (the same rules the would-trim advisory and the
-K-gate read): `anthropic-messages`, `bedrock-invoke` and `bedrock-converse`
-write at 1.25x and read at 0.1x with a 5-minute TTL and a 4096-token floor;
-`openai-chat` caches automatically (1.0x / 0.1x, 5 minutes, 4096 tokens);
-`openai-responses` caches automatically (0.1x reads, 24 hours, 1024
-tokens); `gemini` and `gemini-cloud-code` (under development, not ready to
-use) have no rules. The model and any per-model
-prices play no part.
-
-```sh
-# Just the break-even threshold K* for a 50k-token cut:
-routectl prompt-size --alias heavy --request ./fixture.json \
-  --hypothetical-d 50000
-
-# Price the REAL steady-state trim candidate instead of a hypothetical cut:
-routectl prompt-size --alias heavy --request ./fixture.json --steady-state
-
-# Plus a keep/break verdict at an assumed reuse count:
-routectl prompt-size --alias heavy --request ./fixture.json \
-  --hypothetical-d 50000 --hypothetical-k 60
-```
-
-- `--hypothetical-d <TOKENS>` -- the size of the proposed cache-prefix
-  cut. Supplying this flag is what turns ON the projection; omit it and
-  the report is byte-for-byte the three-section output above.
-- `--steady-state` -- price the REAL deterministic steady-state trim
-  candidate routectl's advisory trimmer would propose for this request
-  (front-anchored old-tool-content elision), instead of a hypothetical
-  cut. Turns ON the projection section and leads with the trimmer's
-  would-trim yes/no decision before the priced candidate. Mutually
-  exclusive with `--hypothetical-d`.
-- `--hypothetical-k <COUNT>` -- an assumed future-reuse count. When
-  given, the report also prints a KEEP / BREAK verdict (with the
-  ledger strategy token). When omitted, only the break-even K* threshold
-  is printed.
-- `--c-after <TOKENS>` -- cached tokens at/after the edit point that must
-  re-write. Defaults to C (the oldest-first conservative case).
-
-C (the total cacheable prefix tokens) is taken from the report's TOTAL
-approx-token count; the command does not distinguish a separate
-cacheable-prefix slice, so the whole prompt-token footprint is the
-conservative C. The projection prints the resolved provider kind and
-model, the `cache rules:` line it priced with (write and read
-multipliers, TTL, prefix floor, and `(auto-cached)` for a provider that
-caches on its own), the break-even K*, and the verdict when
-`--hypothetical-k` is supplied. A target with no rules (a
-[`gemini`](#gemini-gemini-gemini-cloud-code) provider, or an alias that
-does not resolve offline) prints `cache rules: unpriced
-(no cache rules for this target)`, `break-even K*: n/a (insufficient
-data)` and a `KEEP (insufficient data)` verdict.
-
 ## Model prices (`[models.X.pricing]`)
 
 Usage cost and the API-equivalent value of subscription traffic are
@@ -3586,19 +4337,31 @@ matches. With no origin match, `anthropic-api`, `openai-responses`,
 `gemini` and `bedrock` fall back to the vendor's own table provider
 (`gemini` is under development, not ready to use), and an `openai-chat`
 entry on exactly `https://api.openai.com` prices from the `openai` one.
-A usage row whose provider entry was since renamed or removed prices a
-first-party upstream (Anthropic, OpenAI, Google, Bedrock) through the
-provider kind recorded with the row. The row records no `cloud`, so a
-removed `cloud` entry of another format never prices from
-`amazon-bedrock`: its Bedrock-form ids stay unknown.
+A usage row takes its table price through the provider entry of its
+recorded name only while that entry is of the provider kind recorded with
+the row (a row with no recorded kind uses whichever entry has the name).
+Once the entry was renamed or removed, or its name belongs to an entry of
+another kind, the row prices a first-party upstream (Anthropic, OpenAI,
+Google, Bedrock) through its recorded kind. An `openai-compat` row then
+has no table price, and never takes another vendor's.
+
+The row records neither the base URL nor the `cloud` it was served
+through, which leaves two limits:
+
+- Pointing a provider name at another endpoint of the same kind, or adding
+  or removing its `cloud`, can still change the estimate for its past
+  usage, because the current entry chooses the table provider.
+- A `cloud` entry of another format that was removed, or whose name
+  changed kind, never prices from `amazon-bedrock`: its Bedrock-form ids
+  stay unknown.
 
 ```toml
 [models.sonnet]
 provider = "anthropic"
-upstream = "claude-sonnet-4-6"
+upstream = "claude-sonnet-5-6"
 
 [models.sonnet.pricing]
-cache_write_1h_per_mtok = 6.0   # fixes one figure; the rest come from the tables
+cache_write_1h_per_mtok = 4.0   # fixes one figure; the rest come from the tables
 ```
 
 The fields are in USD per million tokens: `input_per_mtok`, `output_per_mtok`, `cache_read_per_mtok`,
@@ -3629,7 +4392,7 @@ lifetime no source prices stays unknown.
 
 ```toml
 [models.sonnet.pricing]
-cache_write_per_mtok = { "30m" = 4.5 }   # one more lifetime; 5m and 1h come from the tables
+cache_write_per_mtok = { "30m" = 3.0 }   # one more lifetime; 5m and 1h come from the tables
 ```
 
 ## Refreshing the price table (`routectl prices refresh`)
@@ -3725,9 +4488,9 @@ catalog`. That catalog is gone. What replaced each part:
 - **Context window and output ceiling** come only from `[models.X]
   context_window` and `max_output_tokens`. With no `max_output_tokens`, an
   egress that must send `max_tokens` fills 64000.
-- **Cache rules** (write and read multipliers, TTL, minimum cacheable
-  prefix) are fixed per `[providers.X] format`; see the
-  [cache-break economics projection](#cache-break-economics-projection-advisory).
+- **Cache rules** (cache lifetime and minimum cacheable prefix) are fixed
+  at 5 minutes and 4096 tokens for `[providers.X] format`
+  `anthropic-messages`, `bedrock-invoke` and `bedrock-converse`.
 
 Cells in a leftover `catalog_overlay.json` are **not migrated**: they stop
 applying, and the daemon ignores the file at boot and on reload. To keep
@@ -3751,7 +4514,10 @@ to `routectl prices refresh` and `[models.X.pricing]` and exits 2.
 
 - every secret reference (a provider's `credential` and `account_id_ref`,
   and each `[server.auth] tokens` entry) prints as written only when it
-  is an `env://`, `file://` or `oauth://` pointer; a provider
+  is an `env://` pointer, a `file://` pointer with an absolute path, or an
+  `oauth://` pointer to a login provider routectl knows; any other `file://`
+  or `oauth://` text prints as `file://[REDACTED]` or `oauth://[REDACTED]`; a
+  provider
   `credential` of `aws://profile/<name>`, `aws://chain` or `forwarded`
   also prints as written (it names no secret); a `literal:` value prints
   as `literal:[REDACTED]` and any other value as `[REDACTED]`;
@@ -3816,7 +4582,7 @@ Five sections are printed:
   `cache_write_per_mtok.<duration>` in its place by duration, so a model
   priced at 5m, 30m and 1h reads `cache_write_5m_per_mtok`,
   `cache_write_per_mtok.30m`, `cache_write_1h_per_mtok`. The
-  `/status/config` panel (schema 6) carries the
+  `/status/config` panel (schema 7) carries the
   same fields, in the same order, as each model's `prices` rows (`field`,
   `per_mtok`, `source`, `table_date`):
   - `context_window` comes only from `[models.X] context_window`
@@ -3837,10 +4603,13 @@ Five sections are printed:
     no provider id or host from a downloaded table is printed.
 - **retry class policy** -- one row per failure class, showing the
   resolved `retry`/`fallback` pair and a `source=` tag:
-  - `config` -- a `[retry.classes]` count set this class's retry cap;
-  - `baked-default` -- no count, so the baked class default applies
-    (see "Same-target retry counts"). Fallback is always the built-in
-    value.
+  - `config` -- a `[retry.classes]` count set this class's retry cap.
+    The `timeout` row also reads `config` when it has no count of its
+    own and takes a `network-error` count, even one equal to the
+    default;
+  - `baked-default` -- no count set the cap, so the baked class default
+    applies (see "Same-target retry counts"). Fallback is always the
+    built-in value.
 - **resolved tuning** -- one row per `[providers.X]` entry (pool members
   included), then the rows of each `[models.X]` entry that sets its own
   `stream_first_byte_timeout_ms`: one row under the nickname for a model
@@ -3874,9 +4643,9 @@ each with `entry` (the `[providers]` key), `account` (the credential
 account key, `null` for an entry that names none) and `login_label` (the
 `<label>` of an `oauth://<provider>#<label>` login; `null` for an
 unlabeled login, any other credential, or an account no model
-dispatches on), the
-same identity fields `/status/accounts` carries. The list comes from the
-config, so a member whose provider failed to build is still listed. Like
+dispatches on), the same identity fields `/status/accounts` carries, and
+`display_name` (the member's own entry, named by the rule given there).
+The list comes from the config, so a member whose provider failed to build is still listed. Like
 every `/status` panel, an added field does not bump `schema_version`; a
 removed field or a changed meaning does.
 
@@ -4070,8 +4839,7 @@ is re-validated before dispatch and rolled back on any doubt.
 
 The optional `[cache]` block is the only operator switch for
 auto-emission; past it, each provider's `cache_capability` decides. A
-missing block keeps the default: auto-emit enabled, and the break-even
-emission gate off.
+missing block keeps the default: auto-emit enabled.
 
 ```toml
 [cache]
@@ -4082,10 +4850,6 @@ auto_emit_top_level_breakpoint = true
 # path so a random client tool order can still hit the prompt cache.
 # Default true.
 normalize_tools = true
-# Withhold auto-emitted markers on a session whose measured per-turn
-# reuse sits below the marker's break-even point. Default FALSE -- see
-# "Break-even emission gate" below before turning it on.
-k_gated_emission = false
 ```
 
 Auto-emit applies to completions and streaming. It is **not** applied to
@@ -4110,8 +4874,8 @@ omits it gets its format's **conservative** default:
 
 When `supports_top_level_cache_control` is false, auto-emit of the
 terminal marker is skipped for that provider. `cache_hit_observable`
-says whether the upstream reports cache reads back, which the
-cache-ignore report needs. An explicit `cache_capability` replaces the
+says whether the upstream reports cache reads back. It is still accepted,
+but has no effect. An explicit `cache_capability` replaces the
 default whole, on any format and any destination:
 
 ```toml
@@ -4224,113 +4988,6 @@ normalize_tools = false
 
 A missing `[cache]` block keeps the default: normalization enabled.
 
-### Break-even emission gate (`k_gated_emission`)
-
-`k_gated_emission` (bool, **default false**) is the master switch for
-withholding an auto-emitted cache marker on a session whose *measured*
-per-turn reuse is too low for the marker to pay for itself. It is a
-cost knob only: with it on, an affected request goes out uncached and
-still returns a correct HTTP 200. Nothing about the response changes.
-
-```toml
-[cache]
-# Opt in to withholding markers on measurably low-reuse sessions.
-# Default false.
-k_gated_emission = true
-```
-
-It is hot-reloadable, like the rest of `[cache]`: write the value and
-let the running daemon reload, no restart. A reload that CHANGED it
-stamps `k_gated_emission_before` / `k_gated_emission_after` on the reload
-success line, and stamps neither when the value was already what the
-file says -- so the pair's presence is the confirmation that the flip
-landed. A reload that fails parse or validation keeps the previous
-config and logs no success line at all, so the gate never half-applies.
-See [LOGGING.md](LOGGING.md), "Config-reload transition fields".
-
-Turning it back off restores the ungated emission behavior immediately
-for everything admitted after the swap, and the reuse evidence keeps
-accumulating while the switch is off -- so enabling it later does not
-start from a cold estimator.
-
-#### When suppression fires: the K\* arithmetic
-
-Emitting a marker trades a one-time write premium for a per-read
-discount. Over one write plus `K` subsequent reads of that prefix, with
-`C` the cost of the same prefix sent uncached, `Wm` the tier's write
-multiplier and `Rm` its read multiplier:
-
-```
-no marker:    (1 + K) * C * 1.0
-with marker:  C*Wm + K * C * Rm
-
-marker wins iff  Wm + K*Rm < 1 + K
-              -> K* = (Wm - 1) / (1 - Rm)
-```
-
-`C` cancels, so the threshold depends only on the tier's multipliers --
-no token counting, no prefix size. `K*` is the reuse count at which the
-marker breaks even; suppression fires only when the session's *measured*
-reuse floor sits below it.
-
-| Tier                            | `Wm`  | `Rm` | `K*`   |
-|---------------------------------|-------|------|--------|
-| Anthropic / Bedrock 5-minute    | 1.25  | 0.10 | ~0.278 |
-| Anthropic / Bedrock 1-hour      | 2.0   | 0.10 | ~1.11  |
-| Any server-side auto-cacher     | (exempt) | -- | never suppress |
-
-Two conditions exempt a tier from suppression regardless of `K*`. A
-server-side auto-cacher is exempt by an explicit flag check, not by its
-`Wm` -- these providers cache for free, so a marker is never withheld on
-economic grounds even though a row like `openai-responses` carries a
-`Wm` of 1.25. Separately, a `Wm` of 1.0 or below means the write carries
-no premium, so no reuse is needed to justify it and suppression cannot
-fire there either.
-
-**Read the 5-minute number as the operating point: `K*` of ~0.278 means
-suppression should almost never fire.** It takes a session whose
-lower-confidence-bound reuse estimate sits below roughly a quarter of a
-reuse per turn -- a near-all-miss session, which is exactly the
-write-premium-for-nothing case the gate exists to stop. Reuse evidence
-also has to be *calibrated* before it can suppress at all: a thin-sampled
-session reads as low-confidence and always emits. If suppression fires
-broadly on your traffic with the switch on, the estimate or its keying is
-wrong, not the traffic -- turn the switch back off and treat it as a bug
-report.
-
-#### Why the default is off
-
-Three reasons, in weight order:
-
-1. **Stale evidence predates the caching it is measuring.** Front-marker
-   emission is recent. Every reuse window recorded before it shipped
-   describes a world with LESS caching in it, so a large share of
-   otherwise-calibrated windows read as all-miss for *structural*
-   reasons rather than economic ones. Turning suppression on at upgrade
-   time would withhold markers from sessions on evidence gathered before
-   those sessions could have cached at all. Default-off is the whole
-   mitigation: the windows re-fill under emission first.
-2. **The calibration threshold is provisional.** A window is treated as
-   calibrated after 8 samples, a value documented in the estimator as
-   provisional and not yet tuned by the calibration harness. The
-   estimator-coverage bar for acting on reuse evidence is not met yet.
-3. **A wrong-low estimate costs money at HTTP 200.** The estimator is
-   deliberately biased low -- correct when the number authorizes a
-   destructive trim, wrong when it withholds a beneficial marker. A
-   false suppression produces no error, no latency change, and no alert:
-   just a higher bill. Regret is bounded only by how fast it is noticed
-   and this switch is flipped back.
-
-Default-off makes an upgrade a no-op on live traffic. You are not blind
-before flipping it: routectl already WARNs on cache thrash -- sessions
-recording an auto-emitted marker with cache writes and no reads, i.e.
-precisely the sessions paying the write premium for nothing (see
-[LOGGING.md](LOGGING.md)). Read that warning first; it tells you whether
-there is anything for this gate to suppress.
-
-There is no per-provider override. The global switch already restores the
-previous behavior instantly, and a narrower knob has no stated need.
-
 ## Learned capability tempo (`[capability]`)
 
 routectl learns per-provider capability signals (which upstreams honor
@@ -4338,6 +4995,56 @@ which features) and lets a negative decay back into a re-probe over time.
 The optional `[capability]` block is the **global** control surface for
 that subsystem: a kill switch plus the tempo knobs. A missing block keeps
 the defaults below.
+
+A refused setting is repaired as often as the provider names a value it was
+not sent yet for this request, within the limit of five repairs per request.
+It does not matter whether the refused value came from the client, from what
+routectl learned, or from an earlier repair. When the provider names no new
+value, or one that contradicts the refusal, the refusal is handled like any
+other error from the provider. A web search left out after a refusal is one of
+the five.
+
+**When a repair is proven.** A changed or removed setting is proven when a
+later attempt on the same target succeeds with the repair, or when the provider
+goes on to refuse a different request field. That refusal must name the field in
+a form routectl reads as certain, and the request that was sent must be known to
+carry the field. A refused token limit that repeats another number than the one
+sent, or a temperature range that allows the value sent, proves nothing. A
+refused web search tool is no such refusal: a web search left out is proven only
+by a later successful attempt on the same target without it, and no token count
+learns one. One left out after a refusal routectl did not recognize is never
+proven, and neither are search results sent as JSON data after one. A repair that is not proven teaches nothing and leaves what was
+learned before.
+
+Proof alone does not decide what is learned:
+
+- A raised token limit or thinking budget, a temperature moved into a range, and
+  a setting removed because only its value was refused are never learned.
+- An effort level is learned only when
+  [the thinking in the refused request](LOGGING.md#envelope-field-repair-warn)
+  allows it.
+- A refusal that only suggests the field needs
+  [a second request](LOGGING.md#envelope-field-pre-flight-decision-debug--warn)
+  that confirms it.
+- A re-test of a learned refusal follows
+  [its own rule](LOGGING.md#envelope-field-repair-warn), and so does a server on
+  this machine, below.
+
+A client that turned thinking off can end with thinking on, when the provider
+accepts nothing else: a refused `disabled` can become `adaptive`, and a
+refused `adaptive` can become `enabled`. Each step is logged as
+`field_rewrite_repair` and counted as a lossy repair, a first refusal and a
+repeated one alike.
+
+A refused request field is also repaired when the provider is a server on
+this machine, but that refusal is not learned: the retry serves the one
+request, and the next one is sent as the client asked and repaired again. A
+request repaired this way teaches no other capability either, however it ends;
+one that needed no repair teaches as on any provider. Token counts are recorded
+for both, as for any request.
+Local means a `base_url` whose host is a loopback address (`127.0.0.1`,
+`[::1]`), an unspecified address (`0.0.0.0`), `localhost` or a name under it,
+or a stock hosts-file name such as `ip6-localhost`. The name is not resolved.
 
 ```toml
 [capability]
@@ -4355,22 +5062,158 @@ inferred_window_hours = 1
 essential = []
 ```
 
-- **`enabled`** (bool, default true) -- the master switch. When off, any
-  learned entries stay resident but inert: both the learn path and the
-  act path are skipped.
+- **`enabled`** (bool, default true) -- the master switch. When off,
+  learned entries stay resident but inert: no answer teaches, refreshes or
+  clears one, and no stored verdict or limit is used before sending. A
+  request the upstream rejects for a field it can attribute is still repaired
+  on the same target, within the usual per-request repair limit; the
+  repair shows in the request log and usage row and is not remembered, so the
+  next such request is repaired again. Turning learning off also stops work
+  admitted earlier from teaching when it finishes, even if learning is turned
+  back on before then; writes already accepted by the usage writer still land.
+  While it is off, `routectl doctor` and the dashboard's Doctor tab warn
+  "Learning is off. Stored entries are not used or updated. Eligible requests
+  can still be repaired after rejection, within the per-request limit.", and
+  on the dashboard's Models tab every capability row the learned tier decides
+  keeps its stored value with one note under it, "Stored, not in use", in
+  place of any routing or fallback note. Rows an override, a pin, the lane's
+  representability or the shipped seed decides, and cells whose nicknames
+  disagree, are not marked. A learned row on a beta flag the shipped seed
+  withholds reads the seed's "Withheld by default" instead, with the note
+  "Learned refusal not in use" or "Learned suspicion not in use", and
+  `routectl doctor` names both facts in that cell
+  (`refused[live] not in use; withheld by default[seed]->withhold`). With
+  learning on, the same Models row reads "Withheld by default" for a learned
+  suspicion (pending or advisory) with the note "Learned suspicion does not
+  affect routing"; a learned refusal with learning on reads "Refused", with a
+  note saying what happens to a request where routectl can tell.
 - **`decay_hours`** (u64, default 48) -- how long a learned negative acts
   before it lapses into a single re-probe. A field negative a free token
   count re-checks (on a lane that has such a count) does not lapse at that
   deadline: only that re-check, once its clear is durable, retracts it. A
   fixed 48h backstop past the decay deadline bounds this; a negative the
   re-check has not retracted by then lapses into the ordinary re-probe.
+  A config reload that changes this value applies it to what is learned or
+  refused again from then on. An entry already stored keeps its deadline
+  until routectl restarts, which recalculates it with the new value.
+  After a restart, the next re-probe can come earlier or later than it would
+  have, for example when a record was lost from the usage database.
 - **`inferred_window_hours`** (u64, default 1) -- how long a pending
   single-observation inferred signal waits for a confirming second
   observation before it resets.
+  A config reload that changes this value applies it to every second
+  observation that arrives from then on. A signal already confirmed or
+  reset keeps that result until routectl restarts, which decides it again
+  with the new value.
 
 The `routectl doctor` capability matrix flags a verified capability as
 stale once it was last seen more than 14 days ago. The hint is fixed and
 display-only: it never affects routing.
+
+### Which learned refusals change the order of a chain
+
+A learned refusal belongs to one provider entry and one upstream model. What
+it does to a chain depends on what was refused:
+
+| Refused | Later requests that carry it |
+|---|---|
+| A setting routectl removes: `temperature`, `top_p`, `presence_penalty`, `frequency_penalty`, `thinking.display`, `parallel_tool_calls`, `inference_geo` when it is `global`, or a field from [`payload_extras`](#payload_extras-merge) | stay on the target and go out without it |
+| Search results in a tool result, on Bedrock Converse | stay on the target and go out as JSON data |
+| A setting routectl changes: an output limit above the learned limit, an effort level, a thinking type | stay on the target and go out with the learned value |
+| A web search offered beside other tools, unless `web_search` is listed in `essential` | stay on the target and go out without it |
+| Something the request depends on: a web search it requires or offers alone, computer use, structured output, a forced tool choice, or a capability listed in `essential` | try the target after the others |
+| The model itself, for one Codex account ([`model_access`](#a-model-one-codex-account-may-not-use-model_access)) | try the target after the others |
+
+A target keeps its place for a setting only when routectl will repair the
+request before sending it. Otherwise the target is tried after the others, as
+for something the request depends on. That is the case when:
+
+- the refusal is not yet confirmed by a saved record, or a write to the usage
+  database failed since routectl started;
+- the learned limit is unusable (below 4096 tokens), or no replacement value
+  is stored;
+- the replacement is itself refused there, for example an effort level whose
+  learned replacement is refused too;
+- the same request also carries something from the last two rows that the
+  target refused.
+
+`parallel_tool_calls` and search results on Bedrock Converse never change the
+order, repaired before sending or after a refusal. With learning off no learned
+refusal changes the order, and `[capability.overrides]` decides before any of
+this.
+
+When the target then fails for another reason, the next one gets the client's
+own request, with the setting. The kept target is also tested again by
+ordinary traffic. A removed setting is sent to it on the first whole (not
+streamed) completion that carries it after a restart and on about one in 100
+whole completions after that, and is sent again from then on if the provider
+accepts it. `parallel_tool_calls` is tested this way only by a completion that
+asks for one tool call at a time and offers tools, and on `openai-responses` and
+Bedrock Mantle only after `decay_hours`. Streams and token counts neither run this test nor count towards
+it, so with streamed traffic only, a removed setting is tested again after
+`decay_hours`, as a changed setting is. `inference_geo` and a field from
+`payload_extras` that routectl does not know are always tested only after
+`decay_hours`. `thinking.display` on
+`anthropic-messages` is tested with a free token count instead.
+
+### A model one Codex account may not use (`model_access`)
+
+Codex can refuse a model for the ChatGPT account that asked:
+
+```
+The '<model>' model is not supported when using Codex with a ChatGPT account.
+```
+
+When a provider entry using a stored Codex login (`oauth://codex`) gets
+exactly this answer, routectl goes on to the next target, including another
+account on the same endpoint, and remembers the refusal under the capability
+key `model_access`.
+
+- **What it covers** -- one account and one model: the provider entry and the
+  upstream model that were refused. The account's other models and other
+  accounts are unaffected. In a pool, each member entry has its own.
+- **What it does** -- later requests try that target last, and the others keep
+  their order. It is never a refusal: when every target is restricted, each is
+  still tried in order and the client gets Codex's own answer.
+- **When it ends** -- after `decay_hours`, when the next request tries the
+  account in its usual place again; as soon as the account serves the model;
+  when a reload finds a new login behind the entry or a changed provider
+  entry; or at a restart. It is kept in memory only: no record of the
+  restriction, and no account id, is written to the usage database, so after
+  a restart it is learned again from the next refusal.
+- **What teaches nothing** -- any other answer, including a plain
+  `model_not_found`; a client's own forwarded credential; an API key; and an
+  entry whose `account_id_ref` names anything but its own login.
+- **A login replaced on disk before a reload** -- routectl can pick up the new
+  login when the old one is rejected. The account is still tried last for that
+  model until the next reload, or until the new login serves the model.
+
+`routectl doctor` lists the current ones from the running daemon under
+`[Model access]` with the lane, action, age and expiry, and the dashboard's
+Models tab shows them on the lane as a "Model access" capability. They are not
+counted among its model problems. `routectl capability purge <lane>
+model_access` drops one.
+
+`[capability.overrides]` accepts the key, and it takes effect only on an entry
+that can learn the restriction, one using its own stored Codex login. On any
+other entry it does nothing, and `config check` does not report that. The key
+is reserved: it never applies to a client tool whose type is `model_access`.
+
+### When a provider's address changes
+
+What routectl learned about a provider entry holds for the address it was
+learned at. When the entry keeps its name but its `base_url`, or the `region`
+of its `cloud`, changes, by a config reload or while routectl was stopped, its
+refused features, removed and changed settings, learned limits and purged beta
+defaults are forgotten, and the next request goes out as asked. Pointing the
+entry back starts fresh too. Another spelling of the same address (a trailing
+slash, the case of the host), a new credential and changes to other entries
+keep everything. Requests in flight during such a reload teach nothing.
+
+The usage database recognizes an address by a digest, one record per provider
+entry; it never holds the address itself. The digest is not salted, so a secret
+in a `base_url` path should be long and random. The record stays in the
+database after the entry is removed from the config.
 
 ### Global essential capabilities (`essential`)
 
@@ -4393,6 +5236,8 @@ essential = ["advisor", "context_management"]
   (`advisor`, `context_management`, `tool_changes`). An unknown key fails config load
   naming the key, so a typo surfaces instead of sitting inert. Listing a
   key that already routes away is accepted as an idempotent declaration.
+  Listing `web_search` keeps a search that is offered beside other tools in
+  the request, so a refusal of it moves the request.
 - **Rejections quote the key** -- the offending entry is rendered inside
   backticks (`` `advisor ` ``) so a defect you cannot see in prose, such
   as a stray leading or trailing space, shows its exact bounds. When the
@@ -4501,12 +5346,19 @@ force_supported = [
 
 Besides the tool-type and well-known keys, the request side derives
 `forced_tool_choice` whenever `tool_choice` forces a tool call (Anthropic
-`any` / a named `tool`, OpenAI `required` / a named `function`, Converse
-`any` / a named `tool`; never `auto` or `none`). Listing it under
-`unsupported` routes forced requests away from that target before dispatch
-while leaving every other request on it. The key always routes away and is
-never stripped: routectl does not remove a forced `tool_choice` to make a
-target accept the request.
+`any` / a named `tool`, OpenAI `required` / a named `function` / an
+allowed-tools list in `required` mode, Converse `any` / a named `tool`; never
+`auto` or `none`, nor a choice typed `custom`, `mcp` or like a hosted tool).
+Listing it under `unsupported` routes forced requests away from that target
+before dispatch while leaving every other request on it. The key routes away
+and is never stripped: routectl does not remove a forced `tool_choice` to
+make a target accept the request. One exception is a
+target that leaves out a freeform tool its format has no form for. It
+still serves the request, without the choice, when the choice names that
+tool, or demands some call (`required`, `{"type": "any"}`) and no tool is
+left, and no other usable target in the chain would send the choice. A
+bare `"any"`, or a choice naming a tool the client did not declare, stays
+restricted.
 
 ### Dropping ONE learned observation (`routectl capability purge`)
 
@@ -4544,11 +5396,12 @@ What it does and does not do:
   has already been persisted, so the next restart cannot bring the
   verdict back. When the write cannot commit -- the usage database is
   unavailable or failing, or the command is interrupted mid-commit --
-  nothing is removed, the entry keeps acting, and the command exits
-  non-zero telling you to retry. Three outcomes are reported distinctly,
-  because they need different responses from you:
+  the purge removes nothing and the command exits non-zero telling you to
+  check and retry. The entry keeps acting, unless its provider's address
+  changed meanwhile, which removes it. These outcomes are reported
+  distinctly, because they need different responses from you:
   - **could not persist** -- check the daemon's usage database, then run
-    the command again. Nothing changed.
+    the command again if still needed. This purge removed nothing.
   - **busy** -- something else holds that entry for the moment: another
     purge of the same key, an automatic re-probe of that entry that has
     not settled yet (a request testing whether the upstream now accepts
@@ -4558,17 +5411,19 @@ What it does and does not do:
   - **configuration reloaded** -- the daemon reloaded while the command
     ran, so it acted on configuration that is no longer live. Run it
     again. Nothing changed.
-  - **superseded** -- the entry changed while the command ran, so the
-    daemon refused to delete a newer observation than the one you asked
-    about. The clear was written, but nothing was removed.
-  Retrying is always safe: every one of those leaves the entry exactly as
-  it was, and a purge of an already-purged key is a clean no-op rather
+  - **superseded** -- the entry, or the address of its provider, changed
+    while the command ran, so this purge removed nothing. Check the current
+    state before running it again.
+  A `model_access` entry is the exception: it is kept in memory only, so its
+  purge writes no row and does not need the usage database.
+  Retrying is always safe: in every one of those the purge removed
+  nothing, and a purge of an already-purged key is a clean no-op rather
   than a second removal.
 - **Interrupting the command does not interrupt the purge.** Once the
   daemon has accepted the work it owns it: closing the connection, or
   Ctrl-C-ing the CLI, leaves the daemon to finish committing and to
-  either complete the removal or leave the entry untouched. You lose the
-  answer, not the outcome -- run the command again to see where it
+  either complete the removal or remove nothing. You lose the answer,
+  not the outcome -- run the command again to see where it
   landed. A purge in flight briefly reports *busy* for that same key,
   which is the daemon telling you its own settlement still holds it.
 - **A purge and a configuration reload exclude each other.** Whichever
@@ -4584,7 +5439,9 @@ What it does and does not do:
 - **It is loopback-only, on the daemon's existing auth.** The control
   route sits on the same server, the same port, and the same
   `[server.auth]` gate as `/v1/*` -- it introduces no credential scheme
-  of its own. Three checks narrow it further, none of them
+  of its own. [What `routectl doctor` says about the token it
+  sends](#the-needs-attention-block-and-the-attention-member) holds for this
+  command too. Three checks narrow it further, none of them
   authentication, and each buying a DIFFERENT property (no one of them
   substitutes for another):
   - **a non-loopback caller is refused outright**, even on an
@@ -4789,52 +5646,6 @@ Run these in order; stop as soon as the transition log confirms the flip.
    accepts still fails to reload, restart the daemon; a cold start runs the
    same loader with no prior state to carry over.
 
-#### Independence from advisory trim
-
-The lossless minifier's switch and the advisory trimmer's controls are
-SEPARATE mechanisms and never share a switch:
-
-- `[reduction] enabled` is the **global master switch for the lossless
-  minifier**, and each `[providers.X] reduction_enabled` is a per-provider
-  override of that one transform.
-- The advisory trimmer's live-cut switch, when trimming gains one, is a
-  NEW key, distinct from `[reduction] enabled` and from every
-  per-provider `reduction_enabled`.
-
-This is deliberate. Killing a risky lossy cut must not silently kill the
-safe lossless minifier, and all four on/off combinations stay legal:
-
-| `[reduction]` lossless | lossy trim cut | Meaning |
-|---|---|---|
-| on | on | Both transforms active. |
-| on | off | Minify only; trimming stays advisory (observations still recorded). |
-| off | on | Lossy cut without the minifier. |
-| off | off | Neither transform mutates a request. |
-
-Two consequences follow directly, and neither may be traded away:
-
-- A provider's lossless opt-out (`reduction_enabled = false`) must NOT
-  disable lossy trimming for that provider.
-- Disabling lossy mutation must NOT suppress advisory trim observations --
-  the would-trim recorder is a measurement surface, independent of whether
-  anything acts on it.
-
-## Steady-state advisory trim
-
-routectl carries a deterministic, front-anchored steady-state context
-trimmer that is **advisory only** in this release: it computes what a
-cache-coherent prefix cut WOULD look like for a long-running
-conversation, but never mutates a dispatched request. Its proposal is a
-pure function of four fixed defaults; no config key tunes them, and an
-always-on advisory recorder that never mutates has no "off" state:
-
-| Default | Value | Meaning |
-|---|---|---|
-| trigger | 100000 tokens | estimated total at or below which no trim is proposed |
-| minimum cut | 20000 tokens | the elided span must free at least this much |
-| head kept | 2 messages | leading messages never elided |
-| tail kept | 6 messages | trailing messages never elided |
-
 ## Reading usage (`routectl usage`)
 
 `routectl usage` is the read surface over the usage database. It opens
@@ -4878,18 +5689,32 @@ the command prints a multi-window summary (today / this week / this
 month / all time) as separate blocks. The only trailing windows are
 `--last-24h` and `--last-7d`.
 
-**Breakdown.** `--by model|alias|provider|seat` rolls the rows up to
+**Breakdown.** `--by model|alias|provider|seat|client` rolls the rows up to
 that dimension; omit `--by` to group by model. Every report ends with a
-`total` row. `seat` is the credential account each request was served
-under: the seat recorded with it, or, for a request with none recorded,
-`#<entry>` when the `[providers]` entry that served it uses its own API key
-or cloud credential (not a login, not forwarded). Everything else groups
-as `(unattributed)`. That account is read from the current config, so an
-entry that changed from forwarded to its own credential claims its earlier
-rows too. The report reads
+`total` row. `seat` is the credential each request was served with, as
+recorded with the request and never read from the current config, so
+switching, renaming or removing a provider moves no past request:
+
+- the login's own name, for a request served by a login (`anthropic#work`);
+- `#<entry>`, for a request served with the credential configured for the
+  `[providers]` entry `<entry>`, such as an API key or a cloud credential;
+- `(client-provided)`, for a request that used the client's own credential
+  (`credential = "forwarded"`);
+- `(unattributed)`, for everything else: a request that was refused or
+  dropped before any attempt was recorded, and a request an older version
+  recorded without saying which credential served it.
+
+`client` is the program that sent each request, as recognized when the
+request arrived: `claude_code`, `codex_cli`, or `other` for a client routectl
+does not recognize and for a request an older version recorded without a
+client. The dashboard shows them as Claude Code, Codex and Other.
+
+The report reads
 the same grouped query as `/status/query`, so for the same window and
-grouping its groups and figures match the dashboard's. `--detail` adds
-extra columns: cost, `ctx_peak` and `ctx_avg` (the largest and the mean
+grouping its groups and figures match the dashboard's, except for input:
+the report's `input` includes cache writes, while the dashboard's In and
+Input figures and the query's `input_tokens` are fresh input only.
+`--detail` adds extra columns: cost, `ctx_peak` and `ctx_avg` (the largest and the mean
 per-request prompt: fresh input plus cache read plus cache write, over
 requests that reported any of the three; `-` when none did), `cache_wr`
 (cache-write tokens of every lifetime), `ttft_p50`, `ttft_p90` and
@@ -4898,8 +5723,8 @@ requests that reported any of the three; `-` when none did), `cache_wr`
 time) and `srv_tools` (server-side tool calls). Under the table it prints
 two `latency:` lines for the window: TTFT p50 / p90 / p99 with the
 throughput and the streaming share, then end-to-end latency p50 / p90 /
-p99 over every request. These are the percentiles `/status/query`
-reports for the same window and grouping.
+p99 over every request sent to a provider, failures included. These are
+the percentiles `/status/query` reports for the same window and grouping.
 
 **Cache-hit format.** The `hit%` column and the footer print a whole
 percent at or below 99% (`98.6` reads `99%`) and one decimal rounded down
@@ -4907,8 +5732,9 @@ above 99%, so a rate short of 100 never reads as 100 (`99.96` reads
 `99.9%`); exactly 100 reads `100%`. With no cache reads reported the
 column reads `-` and the footer `cache hit n/a`.
 
-**Cache writes.** The `input` column, the `cache_wr` column and the
-cache-hit rate count cache writes from every row: a row written before
+**Cache writes.** The `input` and `cache_wr` columns count cache writes
+from every row, and the cache-hit rate counts them from every row that
+reported a cache read: a row written before
 usage schema 21 contributes its 5-minute and 1-hour columns, a newer row
 its recorded write total, and no write is counted twice. `cache_wr`
 reads `-` when no row in the group reported a write and `0` when one
@@ -4923,63 +5749,72 @@ daemon runs prices the next query with no restart; a copy that fails
 validation keeps the previous table. Every money figure in the column
 uses the dashboard's precision: cents at a dollar and above, tenths of a
 cent below it (`$0.243`), and `$0.00` for a zero, so the CLI and the
-dashboard print the same figure for the same range. The dollar column has
-four states:
+dashboard print the same amount for the same range.
 
-- `$X.XX` -- an API-key provider whose upstream resolved a price for
-  every dimension the row used. A dimension with nonzero usage and no
-  price makes the row `n/a` instead, whether the rates come from a price
-  table (`refreshed`, `shipped` or `derived`) or from a partial
-  `[models.X.pricing]` block: a source that lists an input price but no
-  cache-read price says nothing about cache reads being free. Reasoning is
-  billed by the provider kind
-  **persisted with the row**, never by what the provider is configured as
-  now, so re-kinding a provider in place cannot reprice history.
-- `n/a (subscription)` -- a managed-OAuth provider (its
-  `[providers.X] credential` starts with `oauth://`). Subscription usage
-  has no per-token dollar cost; the **quota line** under the table is the
-  real spend signal.
-- `n/a` -- an API-key provider whose upstream no source prices: no
-  `[models.X.pricing]` and no table row
-  (the tables do not list it, the provider's host is ambiguous, or the
-  provider entry is gone and the row carries no persisted provider kind);
-  or a priced row that used a dimension with no rate. Never shown as `$0`.
-- `$X.XX partial` -- the priced subtotal only: the group (or the `total`
-  row) also holds requests that are unpriced, subscription, or priced
-  only in part, so the figure leaves their cost out. (The dashboard draws
-  one estimated figure instead: the priced cost plus the `~$` value
-  below, starred when any of it is at API prices, with what has no price
-  named on hover.)
+The cost column shows estimates at API prices. The charges themselves are not
+recorded. The cell splits the estimate by the credential source recorded with
+each request, never by what the config holds now. The source says which
+credential was used, not who paid. The amounts are the `credential_sources` of
+`/status/query`, and the cell never adds them together:
 
-**Subscription-equivalent value.** Where the effective rates cover every
-dimension a subscription row actually used, the cell also reports what
-that usage would have cost at API rates: `n/a (sub ~$12.34)`, or
-`$5.00 (+sub ~$12.34)` in a group that mixes both. The two figures are
-never added together -- the dollar amount is real spend, the `~$` amount
-is current replacement value.
+- `$X.XX`: the estimate for requests sent with a configured credential, such
+  as an API key, a cloud identity or a pasted subscription token. `n/a` in its place means that there is no
+  such estimate: no request in the row used one, or none of them had a price.
+- `sub ~$X.XX`: the same estimate for requests sent with a login routectl
+  manages. The **quota line** under the table shows how much of that account's
+  window was used at its last recorded reading.
+- `client ~$X.XX`: for requests sent with the client's own credential,
+  forwarded.
+- `unknown ~$X.XX`: for requests that do not record which credential was used,
+  as for those recorded by older versions.
 
-The equivalent is **complete or absent**: if any dimension with a nonzero
-count on the row (input, output, separately-billed reasoning, billed cache
-reads, either cache-write bucket) has no price, the cell falls back to the
-plain `n/a (subscription)` / `+sub` string instead of showing a partial
-figure. The one exception is cache writes with no lifetime (below): they
-are never valued, and the rest of the row is, so the `~$` figure is then
-a subtotal and reads `~$X.XX partial`. A known `$0` price counts as a price: that dimension adds nothing
-and the figure stays complete. A model no source prices shows no
-equivalent, never `~$0.00`. A group
-whose subscription rows recorded no tokens at all resolves a measured
-`~$0.00`: nothing was used, so nothing is the honest equivalent.
+| Cell | The row holds |
+|------|---------------|
+| `$5.00` | configured credential only |
+| `n/a (sub ~$12.34)` | managed login only |
+| `$5.00 (+sub ~$12.34, +client ~$4.00, +unknown ~$8.00)` | every source |
+| `n/a (sub ~$12.34, client ~$4.00)` | no estimate for a configured credential |
+| `$5.00 (+sub) partial` | a managed login whose requests had no price |
+| `n/a (subscription)` | a managed login with no amount, and no amount for a configured credential |
+| `n/a (client)` | client's own credential only, with no price |
+| `n/a` | configured credential only, with no price |
+
+`partial` means that some of the row's usage has no price, so the amounts
+leave it out. It covers the whole row and follows the last amount; with one
+source it sits beside that amount, as in `$5.00 partial` and
+`n/a (sub ~$12.34 partial)`. A row where every request had a price has no
+`partial`, however many sources it mixes. (The dashboard draws one estimated
+figure instead, and names what has no price on hover.)
+
+**What has a price.** An amount covers only requests with a price for every
+dimension they used (input, output, separately billed reasoning, cache reads,
+each cache-write lifetime). A dimension with nonzero usage and no price leaves
+its requests out, whether the rates come from a price table (`refreshed`,
+`shipped` or `derived`) or from a partial `[models.X.pricing]` block: a source
+that lists an input price but no cache-read price says nothing about cache
+reads being free. The one exception is cache writes with no lifetime (below).
+Requests have no price at all when there is no `[models.X.pricing]` and no
+table row for them: the tables do not list the upstream, the provider's host
+is ambiguous, or the provider entry is gone or now of another kind and the
+kind recorded with the row, if any, has no vendor table of its own. That is
+never shown as `$0`. A known `$0` price counts as a price: that dimension adds
+nothing. Requests with a price that recorded no tokens read `0.00`. Reasoning
+is billed by the provider kind **persisted with the row**, never by what the
+provider is configured as now, so re-kinding a provider in place cannot
+reprice history.
 
 **Cache writes with no lifetime.** Cache writes are priced per lifetime,
 so written tokens the upstream reported with no lifetime cannot be
 priced, and routectl never guesses one: no rate of any lifetime is ever
 applied to them. Cost is resolved per group of rows sharing a model,
-provider, upstream, alias and provider kind in the window. When those
+provider, upstream, alias, provider kind, seat and credential source in
+the window; under `--by client` each client's rows are such a group of
+their own, while the total stays the one of the other groupings. When those
 tokens are such a group's only gap, everything else it used is priced
 (input, output, cache reads and the writes whose lifetime was
 reported) and the group still names `cache write (unknown lifetime)`:
-the figure is a priced subtotal, not the group's whole cost; a
-subscription group's `~$` value covers the same priced part. The
+the figure is a priced subtotal, not the group's whole cost, for every
+credential source alike. The
 dashboard's cost figure leaves those tokens out and names their count on
 hover. When any
 other dimension it used has no price, or its lifetime split sums above
@@ -4992,9 +5827,11 @@ with no per-lifetime split, and the split on the opening event covers
 only the writes made before the tool ran, so the row records that split
 and leaves the rest of the total with an unknown lifetime.
 
-A footer reports the window's cache-hit-rate
-(`cache_read / (cache_read + input)`) and error count, then one `walk:`
-line with the window's dispatch walk counts summed over its request rows:
+A footer reports the window's cache-hit rate, `cache_read / (cache_read +
+input)` over the requests that reported a cache read, then the client
+disconnects, the cancelled requests and the requests not sent to a provider,
+then one `walk:` line with the
+window's dispatch walk counts summed over its request rows:
 `request-caused failures` (failed attempts the request itself caused) and
 the targets passed over by an `excluded endpoint`, `model`, `target` or
 `probe-run` exclusion. A row recorded before usage schema 20 adds 0. When
@@ -5002,59 +5839,16 @@ the ledger recorded a gap inside the window (request rows dropped before
 they were written), the line ends with a `lower bound` clause naming the
 gap rows and dropped rows: every count on it is then a minimum.
 
-The `--detail` reduction and k-suppressed-session blocks end with a
-`validity:` note: they report counts seen, and a ratio or cost claim needs
-the running service's usage-channel `dropped_full`, `dropped_closed`
-and `write_errors` counters flat across the window.
-
-`--detail` also ends the output with one `cache-ignore:` block, the same
-report the daemon logs and `routectl doctor` shows in its `cache`
-section. Its window is always the last 6 hours ending now: `--today`,
-`--since` and the other window flags do not change it, and a
-multi-window summary prints it once. One line per lane (provider, seat,
-model, provider kind) on an `anthropic-api` or `bedrock` provider whose
-cache hits are observable, with its verdict (`ignoring`, `clear` or
-`insufficient`) and its `evidence`, `active` and `sessions` counts; an
-`ignoring` lane is marked "markers sent, no cache activity", which says
-only what the ledger shows. When no lane had a qualifying turn (consecutive
-marked turns within the cache lifetime) the block says so in one line. A
-final line per reason names the providers that are not evaluated: those
-whose cache hits are not observable, and `bedrock-converse` providers, where a caller's top-level-only cache marker is
-forwarded inert. When the ledger cannot answer within 2 s the block shows
-`unavailable: <class>` and the command still exits 0.
+The `--detail` reduction block ends with a `validity:` note: it reports
+counts seen, and a ratio or cost claim needs the running service's
+usage-channel `dropped_full`, `dropped_closed` and `write_errors` counters
+flat across the window.
 
 If the database does not exist yet (or has never been written), the
 command prints `no usage data yet (...)` and exits 0 -- it is not an
 error. A database written by a newer routectl than the running binary is
 refused with a clear error rather than misread. `--db` overrides the
 `[usage] db_path` for one invocation.
-
-### Steady-state would-trim opportunity
-
-Under `--detail`, and in the `routectl doctor` would-trim panel, the
-report surfaces the advisory steady-state would-trim opportunity recorded
-in the usage ledger -- how much cacheable context routectl's trimmer
-flagged as a would-cut candidate WITHOUT applying it. The recording is
-non-mutating (nothing is trimmed from a live request); it measures the
-opportunity so an operator can decide whether to enable trimming. The
-`doctor` panel reads the same figures read-only over all recorded
-history, and its remediation hint points at `prompt-size --steady-state`
-for a per-request inspection.
-
-- **`candidate_requests`** -- count of requests in the window that
-  carried a would-cut candidate.
-- **`would_trim_tokens`** -- summed candidate freed-token count over
-  those `candidate_requests`.
-- **`verdict`** -- how the candidate rows partition by the K-estimator's
-  confidence call:
-  - `met` -- priced and calibrated, and the reuse floor cleared the
-    break-even threshold: a real cut would have been authorized.
-  - `unmet` -- priced and calibrated, but the floor fell short of
-    break-even: not enough predicted reuse to justify the cut.
-  - `cold` -- priced but not yet calibrated (no floor stamped): too few
-    samples for a confidence call.
-  - `unpriced` -- no verified pricing row, so the break-even threshold
-    could not be computed.
 
 ### Context meter opening accuracy (`--opening-accuracy`)
 
@@ -5075,8 +5869,8 @@ echo "exit status: $?"
 ```
 
 With no window flag and no `--since` it refuses rather than guessing. It
-cannot be combined with `--by`, `--detail` or `--k-calibration`, and it
-leaves the default `routectl usage` output unchanged.
+cannot be combined with `--by` or `--detail`, and it leaves the default
+`routectl usage` output unchanged.
 
 **Universe.** Every Anthropic-ingress streaming row whose start falls in
 the window, each counted in exactly one category; the report prints the
@@ -5142,6 +5936,46 @@ row categories, anchored/pass counts, unverified reports, defect rows and
 source, reason and `terminal_source` counts.
 
 
+### Removed trim measurements
+
+Earlier releases stored estimates of context trims that routectl never made.
+Nothing uses them any more. This release clears them from each usage database
+by itself: it empties the eleven `would_trim_*` columns of the `requests`
+table. No other value changes, and no request row is removed.
+
+- **It runs in the background, in small steps.** routectl starts a step only when
+  no usage is waiting to be written; usage that arrives during a step is written
+  after that step. With traffic that never pauses, it waits, and goes on at the
+  next pause.
+- **Each step briefly needs free disk space** for the rows it changes, in the
+  database's directory. The space is normally given back right after the step.
+- **You can stop routectl at any time.** Steps already done stay done. The next
+  start reads the table from the beginning and clears what is left.
+- **It happens once per database.** When it is done, the log has one INFO line,
+  `speculative measurements cleared`. Its count covers only the rows cleared
+  since routectl last started. Later starts skip it.
+- **Other programs can delay it.** It waits while another process is writing to
+  the database, or is reading it in a way that keeps SQLite from emptying its
+  write-ahead log. If another process keeps writing to the database, it may not
+  finish until that stops.
+- **Reading usage can delay it too.** The dashboard and `routectl usage` read the
+  same database, and a read in progress can hold a step back. The clear keeps
+  trying and goes on between reads. If reads follow each other without a pause,
+  for example from a script that queries usage in a loop, it can make little
+  progress until they stop. Requests are still answered and usage is still
+  recorded in the meantime.
+- **If a step fails,** for example because the disk is full, that step changes
+  nothing. The log has one WARN line, `speculative measurement clear stopped`,
+  and the rest is cleared from the next start on. Usage is still recorded, as
+  long as the disk has room for it.
+- **It is not a secure erase.** The values are gone from every query, but their
+  old bytes can stay inside the database file until SQLite reuses the space, and
+  the file does not get smaller. Backups are not changed, including the
+  `.pre-v<N>-<time>.bak` copies described below: they still hold the values.
+- **If you go back to v0.10.0,** it cannot open the upgraded database. Restore
+  the copy made before the upgrade, as described below. v0.10.0 records new
+  estimates in it, and when you upgrade again they are cleared with the old ones.
+
 ### Restoring the usage database
 
 When a new release changes the layout of the usage database, routectl
@@ -5158,24 +5992,52 @@ If `[usage] db_path` names another file, the copies carry that file's
 name, for example `ledger.sqlite.pre-v22-20261208T101500Z.bak`.
 
 routectl logs the copy's path in one INFO line, `copied usage db aside
-before upgrading it`. It keeps two copies of each database: the one it
-just made and the newest one before it. It removes older ones. A new
-database, or one already at the current version, gets no copy. The copy is
-as large as the database.
+before upgrading it`. The copy is as large as the database. A new database,
+or one already at the current version, gets no copy.
 
-If the copy cannot be made, for example because the disk is full, routectl
-does not upgrade the database. The file stays as it was, the proxy keeps
-serving requests, and usage is not recorded until the next start. The
-daemon logs `usage db open failed -- running degraded (records will be
-dropped)` at ERROR, with an error that names the directory and the cause.
-For a full disk it reads like this:
+Older copies are removed only after an upgrade has finished. routectl then
+keeps two copies of each database: the one it just made and the newest one
+before it. An attempt that fails, or is stopped, removes no finished copy, and
+the next attempt always makes a new one, so failed attempts can leave several.
+If routectl is stopped after the last step and before the removal, one copy too
+many stays until the next upgrade.
 
-```text
-usage db not upgraded: no room to copy it aside in /home/user/.config/routectl (database or disk is full); free disk space and restart
-```
+**Stop every other routectl first.** The upgrade needs the database to itself.
+While another process has it open, even idle, routectl waits up to 60 seconds,
+which is longer than a routectl that is stopping can take. The other process
+is not disturbed and keeps recording. If it still has the database open after
+that, the upgrade does not run. During the upgrade no other process can read
+or write the database.
 
-Free space, or fix the cause, then restart routectl. It tries the copy
-again on each start.
+**The first start takes longer.** routectl answers no request until the upgrade
+has ended. The upgrade to schema 24 took up to about 80 seconds in our runs with
+3 million requests (a 5.2 GB database) on a fast computer. Expect more on a slow
+disk.
+
+**It needs free disk space.** In the same runs the copy and the upgrade together
+used about 1.3 times the size of the database. The upgrade starts only when 1.5
+times that size, plus 17 MB, is free in the database's directory. If routectl
+cannot find out how much is free, it goes on; a copy that does not fit still
+stops the upgrade safely. SQLite also writes temporary files in the system's temporary
+folder, which routectl does not check first.
+
+When the upgrade does not run or does not finish, the proxy keeps serving
+requests, and usage is not recorded until a later start succeeds. The database
+stays as it was, or at the last step that finished. The daemon logs `usage db
+open failed -- running degraded (records will be dropped)` once at ERROR, with
+an error that names the cause and what to do. routectl tries once at each start.
+What routectl learned about each model is in the same database: until the
+database opens, routectl runs without it and cannot save what it learns.
+
+| The error contains | What to do |
+|---|---|
+| `another process still had <path> open` | Stop the other routectl, then restart this one. |
+| `no room to copy it aside in <directory>` | Free the amount the error names, then restart. |
+| `no room to build it in <directory> or in the system's temporary folder` | Free space in both, then restart. The error names the amount for the directory. |
+| `copying it aside in <directory> failed` or `usage db migration failed` | Fix the cause the error names, then restart. |
+
+To make room, you can move older `.pre-v<N>-<time>.bak` copies to another disk.
+Keep the newest one.
 
 To go back to the release you upgraded from, restore its copy. The steps
 use `usage.db`; if `[usage] db_path` names another file, use that file's
@@ -5213,8 +6075,8 @@ rm -f usage.db-wal usage.db-shm
 # install and start the previous binary
 ```
 
-Usage recorded after the upgrade is not in the copy. Starting the newer
-release again upgrades the restored file and copies it first.
+Usage recorded after the upgrade, and what routectl learned about each model
+since then, are not in the copy, so going back loses them. Starting the newer release again upgrades the restored file and copies it first.
 
 An older release that finds a database newer than it supports refuses to
 open it with `usage db schema version <found> is newer than supported
@@ -5232,10 +6094,9 @@ the upgrade, so snapshot the database first if they matter.
 ## Diagnostics (`routectl doctor` and `routectl provider probe`)
 
 `routectl doctor` and `routectl provider probe` are the two read-only
-health surfaces. Both change nothing on disk -- config, credentials, and the
-usage DB are byte-identical after a run -- and both share
-one exit-code rule and one probe-classification seam, so the two
-never disagree about a provider.
+health surfaces. Config, credentials, and the usage DB are byte-identical
+after a run, and both share one exit-code rule and one probe-classification
+seam, so the two never disagree about a provider.
 
 ### Exit codes
 
@@ -5253,6 +6114,14 @@ not promised to stay the same before 1.0; the
 [support policy](SUPPORT.md#what-is-not-promised-before-10) says what is.
 `provider probe <name>` with an unconfigured name
 is a separate usage error that also exits nonzero.
+
+`provider probe` exits 1 without probing anything when the config file is
+there but does not load: it cannot be read, is not valid TOML, has a wrong
+type or an unknown or retired key, or has a `version` this build does not
+read. This holds with a `<name>` too. The error goes to stderr, or into the
+report with `--json`, and never shows the rejected value. With no config file
+there are no providers to probe: the command prints `no providers configured`
+and exits 0.
 
 ### `--json` is UNSTABLE pre-1.0
 
@@ -5279,8 +6148,29 @@ durable integration on the exact JSON shape.
 }
 ```
 
+When the config file does not load, `providers` is empty and the report also
+carries `findings`, with one entry of the shape `doctor --json` uses. The
+field is absent otherwise:
+
+```json
+{
+  "schema_version": 1,
+  "providers": [],
+  "findings": [
+    {
+      "section": "version",
+      "name": "config schema",
+      "status": "Fail",
+      "detail": "config could not be loaded: the config file could not be read",
+      "remediation": "resolve the config error above, then re-run `routectl provider probe`"
+    }
+  ]
+}
+```
+
 `doctor --json` carries the flat findings list plus the structured panels,
-and beside them the running router's needs-attention list as `attention`.
+and beside them the running router's needs-attention list as `attention` and
+its learned model restrictions as `model_access`.
 This example is the output for a config with no providers, no stored login,
 no usage data and no router running, with `schema_version` left out (read it
 off the payload) and `findings` cut to one entry:
@@ -5297,7 +6187,6 @@ off the payload) and `findings` cut to one entry:
     }
   ],
   "panels": {
-    "would_trim": null,
     "capability_matrix": {
       "availability": { "state": "unavailable", "code": "no_data" },
       "source": "ledger_replay",
@@ -5313,13 +6202,20 @@ off the payload) and `findings` cut to one entry:
       "lanes": [],
       "replay": null,
       "warm": null
-    },
-    "cache_markers": { "state": "unavailable", "code": "no_data" }
+    }
   },
   "attention": {
     "source": "unavailable",
     "reason": "not_running",
     "address": "http://127.0.0.1:8787/status/attention",
+    "schema_version": null,
+    "as_of": null,
+    "data": null
+  },
+  "model_access": {
+    "source": "unavailable",
+    "reason": "not_running",
+    "address": "http://127.0.0.1:8787/status/health",
     "schema_version": null,
     "as_of": null,
     "data": null
@@ -5329,24 +6225,16 @@ off the payload) and `findings` cut to one entry:
 
 `status` is one of `"Pass"`, `"Warn"`, `"Fail"`. `remediation` is a fix
 string on every WARN and FAIL. On a PASS it is usually `null`, but an
-informational PASS can carry one too (`leftover catalog files` and
-`unobservable providers` do). `would_trim` is `null` when there is no usage
-data to summarize (its fields are documented under
-[Steady-state would-trim opportunity](#steady-state-would-trim-opportunity)).
+informational PASS can carry one too (`leftover catalog files` does).
 `capability_matrix` is always an object, never `null`. When it has nothing
 to show, its `availability.state` is `unavailable` and `availability.code`
 says why: `config_unavailable` when the config could not be loaded,
-`no_data` when there is no usage data to read. `cache_markers` is `null` only
-from a producer that gathered no cache report (current builds always send
-it). It holds the numbers behind the `cache markers` check
-(see the `cache` row under the doctor sections): `state` is `"evaluated"`
-with the window in hours, the lanes evaluated, how many of them read
-`ignoring` (markers sent, no cache activity), `clear` (cache activity) and
-`insufficient` (too few turns to judge), which always add up to
-`lanes_evaluated`, and `truncated` when the window held more lanes than were
-evaluated; or `"unavailable"` with the same `code` the check names
-(`no_data` here, with no usage data). It joined schema 32 without a version
-change.
+`no_data` when there is no usage data to read. Schema 33 removed
+`panels.would_trim`, an estimate of a trim routectl never applied: the key is absent, not `null`, so a script that reads it must
+stop expecting it. Schema 34 added the action `adjust` to the capability
+matrix, for refused settings that read `route_away` before although the target
+keeps its place. Schema 35 removed `panels.cache_markers` and the `cache`
+section: the key is absent, not `null`.
 
 #### The needs-attention block and the `attention` member
 
@@ -5361,6 +6249,12 @@ with its subject, cause, raw token, and its fix or remediation on a line of
 its own. See
 [Needs-attention list on `/status/attention`](#needs-attention-list-on-statusattention)
 for what the list contains.
+
+Like every client that has the token, it sends it to whatever program listens
+on that port. If something other than routectl may have been listening there,
+replace the token. The same holds for the
+[`[Model access]` read](#the-model-access-block-and-the-model_access-member) and
+for `routectl capability purge`, which send the token the same way.
 
 When no list can be read, the block is one line naming the reason and
 saying the current-conditions list needs the running daemon. No reduced
@@ -5383,7 +6277,24 @@ null and `address`, `schema_version` (the route's own, 1), `as_of` and
 received. With `unavailable`, `reason` is set, `address` is the URL dialed
 (null when none was derived) and the rest are null.
 
-The reader follows one rule for this out-of-process contract: it refuses
+#### The `[Model access]` block and the `model_access` member
+
+Beside that read, and within the same 5 s, `routectl doctor` sends one
+`GET /status/health` to the same daemon and lists the models it has learned
+[one Codex account may not use](#a-model-one-codex-account-may-not-use-model_access):
+the lane, the action, how long ago it was learned and when it expires. With
+none learned nothing is printed. When the list cannot be read the block is
+one line with the reason, from the same closed set. It never changes the exit
+code.
+
+In `--json`, `model_access` is a top-level member with the shape of
+`attention`; it joined schema 33 without a version change. Its `data` is
+`{"restrictions": [...]}`, each with `lane`, `action`, `age_ms` and
+`expires_at_ms`, any of them null when the daemon did not send it. An answer
+with a newer `schema_version` than this build knows is refused as
+`unrecognized`; an older daemon lists none.
+
+The needs-attention reader follows one rule for its out-of-process contract: it refuses
 any `schema_version` but 1, tolerates kinds, tokens and fields it does not
 know (an unknown kind still prints with its subject, cause and raw token),
 and sanitizes every string it prints. An answer over 1 MiB or with more
@@ -5400,7 +6311,7 @@ it to a terminal.
 
 The running server's `/status/query` endpoint answers a grouped, windowed
 aggregate over the local usage ledger. Like `--json` above, its payload
-carries a `schema_version` (currently `6`) and its shape is UNSTABLE before
+carries a `schema_version` (currently `10`) and its shape is UNSTABLE before
 1.0 -- metric names may be added and the envelope may be restructured. The
 `schema_version` bumps on any semantic change or removal; purely additive
 changes (a new metric, a new grouping or window token) do not bump it.
@@ -5420,10 +6331,12 @@ QUERY /status/query
 (`last24h` and `last7d` are the trailing 24 hours and 7 days ending at the
 request, the rest local calendar windows, as for `routectl usage`; a series
 on a trailing window starts its buckets at the window's start); `group_by` is one of
-`model`, `alias`, `provider`, `seat` (`seat` groups by the credential
-account each request was served under, by the same rule as `routectl usage
---by seat`: the recorded seat, else `#<entry>` for an entry with its own API
-key or cloud credential, else `(unattributed)`); optional `alias`, `provider` and `model` keys narrow
+`model`, `alias`, `provider`, `seat`, `client` (`seat` groups by the credential each
+request was served with, by the same rule as `routectl usage --by seat`: the
+recorded seat, `#<entry>`, `(client-provided)` or `(unattributed)`, never
+read from the current config; `client` groups by the program that sent the
+request, `claude_code`, `codex_cli` or `other`, by the same rule as `routectl usage
+--by client`); optional `alias`, `provider` and `model` keys narrow
 the result to one routing alias, served provider or model. `model` matches the
 model label the `model` grouping shows: the served model, or the requested model
 for a request that was never dispatched. An optional `bucket` key, `hour` or
@@ -5435,18 +6348,20 @@ and reports the width it used as `series.bucket_ms`; each entry of
 value, or any other key, is refused with the 400.
 
 Each group carries its `label` and `metrics`. A `seat` group also carries
-three identity fields, resolved from the served config the same way
+four identity fields, resolved from the served config the same way
 `/status/accounts` resolves them: `account` (the recorded seat or
 `#<entry>` account, the key `/status/accounts` lists it under), `provider_entry` (the `[providers]` entry
-it is reported under) and `login_label` (the `<label>` of an
-`oauth://<provider>#<label>` login, null for an unlabeled one). A recorded
-seat the config no longer names keeps its `account` with null
-`provider_entry` and `login_label`, and the `(unattributed)` group carries
-null for all three. Read these fields; never split the label. Groups of the
+it is reported under), `login_label` (the `<label>` of an
+`oauth://<provider>#<label>` login, null for an unlabeled one) and
+`display_name` (the account as `/status/accounts` names it). A recorded
+seat or entry the config no longer names keeps its `account` with null for
+the other three, and the `(client-provided)` and
+`(unattributed)` groups carry null for all four. `display_name` is also null where the name
+would read like another group's. Show `label` where it is null. Read these fields; never split the label. Groups of the
 other groupings carry no identity fields. Do not build a durable
 integration on the response shape before 1.0.
 
-An `alias` group also carries how its requests spread over the chain its
+An `alias` group also carries how its sent requests spread over the chain its
 label resolves to. The label is the model name the client sent, so the chain
 is the one the router would pick for that name today (an exact `[aliases]`
 key, the longest matching glob, a model nickname, then `default`), read from
@@ -5456,8 +6371,12 @@ model nickname and `alias` for an entry naming another alias, whose
 `requests` count every model that alias expands to. A model the chain names
 twice counts at its first position. `off_chain` counts requests served by a
 model the chain does not name (the config changed since, for example), and
-`not_dispatched` the requests no model served, so `steps`, `off_chain` and
-`not_dispatched` always sum to the group's `requests`. A label that resolves
+`not_dispatched` the ones with no provider recorded. None of the three counts
+a request that was not sent to a provider, even when it names the model it was
+held back for: the group's `not_sent_total` counts those, so `steps`,
+`off_chain`, `not_dispatched` and `not_sent_total` always sum to the group's
+`requests`. Before schema 9 the first three counted those requests too and
+summed to `requests` on their own. A label that resolves
 to no chain carries `steps: []`. All three count the requested `window` only.
 Groups of the other groupings carry none of these fields.
 
@@ -5479,13 +6398,45 @@ touching the ledger. A client that disconnects mid-read stops its read, so the
 next query does not wait out the abandoned one. The other `/status` panels do
 not share this limit and keep answering while a query reads.
 
-Every metric set (groups, totals, and each series bucket) carries both cost
-channels side by side: `cost_usd` is real spend under `cost_status`, and
-`equivalent_cost_usd` is the API-equivalent value of the set's subscription
-rows under `equivalent_status`. Both are `null` rather than `0` when nothing
-contributed, and neither is ever folded into the other.
+Every metric set (groups, totals, and each series bucket) carries two cost
+fields side by side, each with its own status. Both are estimates at API
+prices, both follow the credential recorded with each request, and neither is
+ever folded into the other. Both are `null` rather than `0` when nothing
+contributed.
 
-`equivalent_status` is one of three tokens. `none` means the set holds no
+`cost_usd` is the estimate for requests served with a configured credential:
+an API key, a cloud identity, or a subscription token pasted into the config,
+which is recorded like a key. It is not real spending and does not say who
+paid. It never includes usage of a managed login, of the client's own
+credential, or of an unknown source. On every metric set it equals
+`credential_sources.configured_credential.estimated_cost_usd` (below), and is
+`null` when that entry is absent. Before schema 7 it followed the provider's
+current config instead, so changing a provider's credential moved its past
+usage in or out. Usage that older versions recorded without a credential
+source, past subscription use included, reads as `unknown`: it is not in this
+field, and it stays in the sum of `credential_sources`. Changing a provider's
+credential, or renaming or removing the provider, moves no past request in or
+out of `cost_usd`. Its amount can still change with the prices, or when the
+name comes to mean another endpoint of the same kind: see the limits under
+[Model prices](#model-prices-modelsxpricing).
+
+`cost_status` describes `cost_usd` alone, over the requests that have a
+credential source:
+
+- `priced`: every request used a configured credential and had a price for
+  everything it used.
+- `subscription`: every request used a managed login. `cost_usd` is `null`.
+- `partial`: the set mixes requests that belong in `cost_usd` with others,
+  mixes managed-login requests with client-provided or unknown ones, or has
+  some with no price or a price for only part of their usage. `cost_usd` leaves
+  those out, and can be `null`.
+- `unpriced`: nothing is in `cost_usd`, and no request used a managed login.
+  This does not mean that there is no estimate: a set of client-provided
+  requests alone reads `unpriced` and has its estimate in
+  `credential_sources`.
+
+`equivalent_cost_usd` is the same estimate for the set's subscription
+requests, the ones served with a managed login. `equivalent_status` is one of three tokens. `none` means the set holds no
 subscription requests. `complete` means every subscription request was
 valued at a price for every dimension it used, so `equivalent_cost_usd` is
 the whole value. `partial` means at least one subscription request used a
@@ -5500,16 +6451,38 @@ requests can make the set `partial`: a missing price on any other request
 `missing_prices` but leaves `equivalent_status` as it was. Totals are
 `partial` when any group is.
 
+Every metric set also carries `credential_sources`, an object that splits its
+requests and its estimated dollars by the credential each request was served
+with, as recorded with the request and never read from the current config:
+
+- `managed_login`: a login routectl manages.
+- `configured_credential`: a credential from the provider's config, such as an
+  API key, a cloud identity or a pasted subscription token.
+- `client_provided`: the client's own credential, forwarded.
+- `unknown`: the request does not record enough to tell, as for requests
+  recorded by older versions.
+
+Each entry is `{requests, estimated_cost_usd}`. The source says which
+credential was used, not who paid. The amounts of a set add up to every dollar
+priced for it, each counted once, so their sum is the set's whole estimate.
+Never add `cost_usd` or `equivalent_cost_usd` to it: those repeat two of its
+amounts. `estimated_cost_usd` is `null`, never `0`, when nothing of that source
+was priced or the sum is too large to represent; a price of zero is `0`. It
+leaves out usage with no price, which `missing_prices` names. An entry is
+present only when the set has a request of that source, and the object is `{}`
+when it has none. Accept keys not listed here: a later version may add one. The
+entries' `requests` can sum to less than the set's `requests`, because a
+request recorded with no provider or no attempt, and with no usage, has no
+source. That does not mean it was never sent: a request dropped in flight can
+be recorded that way.
+
 The groups and `totals` are priced over the whole window, and are the same
 whether or not a `bucket` series was requested. Each series bucket is priced
 and derived over its own requests alone. The counts of the buckets (requests,
-tokens, errors) sum to `totals`, but their costs and cache-hit shares need
-not. A cache write with no recorded lifetime is never priced, so the window
-holds only the priced part of its requests' cost and reads `partial`, while
-a bucket that holds none of that write prices the same requests' share in
-full; and a set of requests sharing the keys listed
-under `cache_hit_pct` below counts toward a bucket's hit share only when it
-reported cache reads in that bucket.
+tokens, errors) sum to `totals`, but their costs need not. A cache write with
+no recorded lifetime is never priced, so the window holds only the priced
+part of its requests' cost and reads `partial`, while a bucket that holds
+none of that write prices the same requests' share in full.
 
 Every metric set also carries `cache_write_tokens`, the cache-write tokens
 of every lifetime summed over both ledger eras, and `cache_write_present`,
@@ -5517,9 +6490,20 @@ the count of requests that reported a cache-write value (an observed zero
 counts, a request reporting nothing does not). `cache_write_5m` and
 `cache_write_1h` sum only rows written before usage schema 21; newer rows
 leave those columns empty, so read `cache_write_tokens` for the write
-volume. The `/status/usage` panel (schema 8) carries the same two fields,
+volume. The `/status/usage` panel (schema 9) carries the same two fields,
 with the same meaning, on its `totals` and on every group, and the
 dashboard's cache-write figures read `cache_write_tokens`.
+
+Every request of a metric set is in exactly one of five counts: `ok`,
+`errors`, `client_disconnect_total`, `cancelled_total` and `not_sent_total`,
+which sum to `requests`. `errors` counts the requests that failed after
+routectl sent them to a provider or tried to. `not_sent_total` counts the
+ones it held back, refused or could not prepare (the ledger's `gate_blocked`
+outcome). Before schema 8 those were in `errors` and `errors_by_class`. The
+`/status/usage` panel has the same counts since schema 9. `not_sent_total` is
+not the `not_dispatched` of an `alias` group: that one counts the other requests
+with no provider recorded, such as one whose client left before a provider was
+picked. No request is in both.
 
 Every metric set also carries `errors_by_class`, an object mapping each
 failure class to its count of error requests. Its counts sum exactly to
@@ -5528,16 +6512,19 @@ each series bucket. An error request with no recorded class counts under
 `unclassified`, and a class token this build does not know keeps its own
 key. A set with no errors carries `{}`. The class is a measure, never a
 `group_by` token. The `/status/usage` panel's `errors_by_class` uses the
-same class vocabulary.
+same class vocabulary. It counts inference requests only: token-count
+rows are left out, as they are from the rest of the metric set.
 
 The timing, throughput, context and cache-hit figures of every metric set
 mean what their names say. `ttft_avg_ms` and `ttft_max_ms` are the mean and
 the largest time to first token over streamed successes; `latency_avg_ms` and
 `latency_max_ms` the mean and the largest end-to-end latency over every
-request. The percentiles are `ttft_p50_ms`, `ttft_p90_ms` and `ttft_p99_ms`
-over the same streamed successes, and `latency_p50_ms`, `latency_p90_ms` and
-`latency_p99_ms` over every request: nearest-rank, in whole milliseconds,
-null when the set has no such request. At schema 3 `ttft_p50_ms` and
+request sent to a provider, failures included. The percentiles are
+`ttft_p50_ms`, `ttft_p90_ms` and `ttft_p99_ms` over the same streamed
+successes, and `latency_p50_ms`, `latency_p90_ms` and `latency_p99_ms` over
+the same sent requests: nearest-rank, in whole milliseconds. Each figure is
+null when the set has no such request. Before schema 10 the latency figures
+counted the requests in `not_sent_total` too. At schema 3 `ttft_p50_ms` and
 `latency_p50_ms` held a mean; since schema 6 they are true medians.
 `throughput_tok_s` is the output
 tokens of streamed successes divided by their summed generation time (the
@@ -5546,18 +6533,20 @@ tokens. `ctx_avg` and `ctx_peak` are the mean and the largest per-request
 prompt: fresh input plus cache read plus cache write, over requests that
 reported any of the three. `cache_hit_pct` is the share of prompt tokens
 served from cache, weighted by tokens, the same rule as the `routectl usage`
-hit rate. It is decided per group of requests that share a model, provider,
-upstream, alias, provider kind and seat: when at least one request in such a
-group reported cache reads, every prompt token of the whole group counts,
-including requests that reported none; a group with no cache-reporting
-request is left out. Each set
+hit rate. It is decided per request: a request that reported a cache read
+counts with its whole prompt (fresh input plus cache read plus cache write),
+a reported zero included, and a request that reported none is left out of
+both sides. It is null when no request reported one, or when those that did
+have no prompt tokens. Before schema 7 it was decided per group of requests
+that share a model, provider, upstream, alias, provider kind and seat, and
+one report brought in the prompt of the whole group. Each set
 also counts `cache_read_present` and `server_tool_present` (requests that
 reported a cache read or a server-tool map, a reported zero included) and
 `client_disconnect_pre_dispatch` (client hangups before a model was served).
 
 Every metric set also carries `missing_price_dimensions`, a sorted list of
-the dimensions its requests used that had no price: the reason `cost_usd`
-or `equivalent_cost_usd` is absent or covers only part of the set. It is
+the dimensions its requests used that had no price, whichever credential
+served them: the reason an estimate is absent or leaves usage out. It is
 `[]` when every used dimension was priced. The names are the ones
 `routectl doctor` uses: `input`, `output`, `cache read` and
 `cache write <duration>` (for example `cache write 30m`). Reasoning tokens
@@ -5654,6 +6643,9 @@ Outcome-to-status summary:
 | auth failed (not logged in / expired) | FAIL | nonzero |
 | unreachable (network / store / deadline) | FAIL | nonzero |
 
+A config file that does not load exits 1 before any provider is probed; see
+[Exit codes](#exit-codes).
+
 ### `routectl doctor` -- the health battery
 
 `routectl doctor` runs a fixed ordered battery of read-only sections and
@@ -5670,21 +6662,20 @@ The battery sections, in render order:
 
 | Section | Checks |
 |---|---|
-| Provider activation (`inventory`) | Whether each known provider's credential is present and usable; a configured route that depends on an unusable provider is a WARN. |
+| Provider activation (`inventory`) | Whether each known provider's credential is present and usable; an unusable provider that an alias reaches, directly or through a pool, is a WARN. |
 | Config schema version (`version`) | The config's schema version against the binary; a too-old or versionless config FAILs with a move-aside-and-`routectl init` remediation, a too-new one FAILs with an upgrade remediation, a present-but-broken config FAILs rather than reporting all-PASS. |
 | Config validation (`config`) | The static validator suite (the same one `config check` runs) plus a read-only secret-presence scan. Every message names the ref SCHEME, never the secret value, path, or env var name. When the config folder still holds any of `catalog_overlay.json`, `catalog_overlay.json.lock`, `catalog_state.json` or `catalog_import_state.json`, one PASS `leftover catalog files` row names the ones present: routectl no longer reads them, prices come from `routectl prices refresh` and `[models.X.pricing]`, and the files can be removed. The row is informational and never moves the exit code. |
-| OAuth credentials (`auth`) | Stored OAuth seats and their expiry; no seats logged in is a WARN, an expired seat is a WARN, a credential store that will not open is a FAIL. On the daemon's `/status/doctor` only, each dispatch seat whose credential account the upstream rejected (and the router parked) is one WARN `parked seat <state_key>` naming the reason (`credential-expired` / `credential-invalid`) and when the park lapses. A park covers the whole account (an OAuth seat, or one `[providers]` entry for any other credential), so N models on one parked account are N rows; the CLI cannot see daemon state and reports no parks. A park lifts on a success through any model on the account, after its hour lapses, or on a reload that may have changed its credential: a credentials reload lifts each OAuth seat whose stored record changed (routectl's own token refresh writes the rotated record and then updates its in-memory copy to match, so the reload that write triggers sees no change for that seat), and an accepted config reload lifts the non-OAuth account of each `[providers]` entry it added, removed or changed, and no OAuth seat (an unchanged entry keeps its park, so a secret rotated behind an unchanged `env://` or `file://` ref waits for the re-test). Also on `/status/doctor` only, each dispatch seat whose credential the daemon holds as unusable is one WARN `unusable seat <state_key>`: its detail names the reason (`credential_unusable`), the cause (`not_logged_in`, `unreadable`, `expired` or `revoked`) and the UTC time the seat was first marked, and its remediation is the fix: `routectl login <provider> --label <label>` for a labeled OAuth seat, `routectl login <provider>` for an unlabeled one, and for an `env://` or `file://` credential the provider entry and scheme to correct before a config reload (never the variable name, path or value). A label with any character outside `A-Z a-z 0-9 _ . -` is single-quoted so the command pastes into a shell as one word; a label holding a control or invisible character gets no command, only `this seat's label holds a character that cannot be shown, so its login command cannot be printed; in the provider entry's oauth:// reference, delete the label and type it again using only ASCII letters, digits, hyphens and underscores, then log in with that label`; a label that prints but holds a backtick gets `this seat's login command cannot be printed exactly, so none is shown`, which names no cause; and an `oauth://` ref whose provider `routectl login` does not accept gets a correction naming the entry and the provider token instead of a login command. Like a park, the mark covers the whole account, so N models on one unusable account are N rows. The mark lives only in the running daemon's memory, so the CLI `routectl doctor` cannot see it and reports no unusable seats. |
+| OAuth credentials (`auth`) | Stored OAuth seats and their expiry; no seats logged in is a WARN, an expired seat is a WARN, a credential store that will not open is a FAIL. On the daemon's `/status/doctor` only, each dispatch seat whose credential account the upstream rejected (and the router parked) is one WARN `parked seat <state_key>` naming the reason (`credential-expired` / `credential-invalid`) and when the park lapses. A park covers the whole account (an OAuth seat, or one `[providers]` entry for any other credential), so N models on one parked account are N rows; the CLI cannot see daemon state and reports no parks. A park lifts on a success through any model on the account, after its hour lapses, or on a reload that may have changed its credential: a credentials reload lifts each OAuth seat whose stored record changed (routectl's own token refresh writes the rotated record and then updates its in-memory copy to match, so the reload that write triggers sees no change for that seat), and an accepted config reload lifts the non-OAuth account of each `[providers]` entry it added, removed or changed, and no OAuth seat (an unchanged entry keeps its park, so a secret rotated behind an unchanged `env://` or `file://` ref waits for the re-test). Also on `/status/doctor` only, each dispatch seat whose credential the daemon holds as unusable is one WARN `unusable seat <state_key>`: its detail names the reason (`credential_unusable`), the cause (`not_logged_in`, `unreadable`, `expired` or `revoked`) and the UTC time the seat was first marked, and its remediation is the fix, for a seat whose failed token refresh is why it is unusable the advice of its `account_refresh_failing` item, else: `routectl login <provider> --label <label>` for a labeled OAuth seat, `routectl login <provider>` for an unlabeled one, and for an `env://` or `file://` credential the provider entry and scheme to correct before a restart (`env://`) or a config reload (`file://`), never the variable name, path or value. A label with any character outside `A-Z a-z 0-9 _ . -` is single-quoted so the command pastes into a shell as one word; a label holding a control or invisible character gets no command, only `this seat's label holds a character that cannot be shown, so its login command cannot be printed; in the provider entry's oauth:// reference, delete the label and type it again using only ASCII letters, digits, hyphens and underscores, then log in with that label`; a label that prints but holds a backtick gets `this seat's login command cannot be printed exactly, so none is shown`, which names no cause; and an `oauth://` ref whose provider `routectl login` does not accept gets a correction naming the entry and the setting that holds it instead of a login command. Like a park, the mark covers the whole account, so N models on one unusable account are N rows. The mark lives only in the running daemon's memory, so the CLI `routectl doctor` cannot see it and reports no unusable seats. |
 | OAuth seat pools (`pools`) | One row per `[pools.<name>]` block naming its members and the seat each one's ref names, its `seat_selection`, whether it accepts new logins, and any member the credential store holds no seat for; then one purely informational PASS row per `oauth://` reference on a provider entry NO pool claims (a bare ref pins the default seat, a `#label` ref that one seat; neither carries a strategy). A pool missing a member's stored credential is a WARN naming the member, and a pool no member of which has one is a FAIL -- requests to every model naming it are refused locally with `credential_unusable` until a member has a credential. When the credential store will not open, presence reads as unknown and the section claims neither (the `auth` section owns that FAIL). LIMIT: this section builds no router, so it reports CONFIG-and-STORE presence -- a member whose credential is stored but which the daemon could not use is visible only to a surface that has a built router: the daemon's `/status/doctor` names each such seat in the `auth` section as `unusable seat <state_key>`. |
 | OAuth seats (`seats`) | Stored OAuth seats no provider entry's `oauth://` ref reaches surface as a WARN naming the seat. Matching is by full seat identity: every ref names exactly one seat, so a bare `oauth://<provider>` ref vouches for the DEFAULT seat alone and a labeled seat is reached only by a ref naming it -- in a pooled configuration, that pool member's own pinned ref. Read-only -- a stored credential is NEVER auto-deleted or refreshed, and the finding names only the seat key, never token material or a storage path. The fix references the seat from a provider `credential` or runs the exact `routectl logout` command for it; a seat whose label holds a control or invisible character gets no command, only `no provider entry uses this seat, so it is safe to leave; its label holds a character that cannot be shown, so its logout command cannot be printed`, and an expired one gets the matching login sentence in the `auth` section instead of the one that points at a provider entry. When the config does not load, no seat is known to be unused: this section reports nothing, and an expired seat whose label holds such a character reads `this seat's label holds a character that cannot be shown, so its login command cannot be printed; once the config loads, routectl doctor says what to do for this seat` in the `auth` section. |
 | Managed secrets (`secrets`) | Managed secret files not referenced by any provider surface as a WARN. The scan is a read-only directory diff; a stored secret is NEVER auto-deleted. |
 | Provider reachability (`probe`) | One finding per provider through the SAME probe seam `provider probe` uses, so the two surfaces never diverge on status, detail, or remediation. |
-| Capability (`capability`) | The learned-capability findings NOT absorbed by the capability matrix panel below: a WARN when the config layer could not be parsed (so the panel is honestly degraded rather than silently empty), and, for a config that loads with `[capability] enabled = false`, one WARN `learning` saying nothing is learned and no learned verdict or limit is applied (the daemon's `/status/doctor` panel, and so the dashboard doctor tab, carries the same row for the config it accepted). Never emits a FAIL, so it can never flip the exit code. |
+| Capability (`capability`) | The learned-capability findings NOT absorbed by the capability matrix panel below: a WARN when the config layer could not be parsed (so the panel is honestly degraded rather than silently empty), and, for a config that loads with `[capability] enabled = false`, one WARN `learning` reading "Learning is off. Stored entries are not used or updated. Eligible requests can still be repaired after rejection, within the per-request limit." (the daemon's `/status/doctor` panel, and so the dashboard doctor tab, carries the same row for the config it accepted). Never emits a FAIL, so it can never flip the exit code. |
 | Cost pricing (`pricing`) | One `price tables` row with the date of each price table read (`none` for an absent one), said once since every model reads the same tables; then one row per configured model listing its known prices, resolved as in [Model prices](#model-prices-modelsxpricing) and as `routectl usage` prices, in the shape `in $5.00, out $25.00, cache read $0.50, write 5m $6.25 / 1h $10.00` (a cache write for each other lifetime a source prices joins the `write` list in duration order, `write 5m $3.75 / 30m $4.50 / 1h $6.00`). A price from a price table (`refreshed`, `shipped` or `derived`) is the usual case and names no source; prices the model's own `[models.X.pricing]` sets are named after them (`output from [models.X.pricing]`, or `prices from [models.X.pricing]` when it sets every known one). A dimension no source prices is named with where to set it, `no price for cache read, cache write 5m - set in [models.X.pricing]`: usage reports no cost for traffic that uses it. A known zero reads `$0.00`, never left out. A model no source prices reads that clause alone, `no price for input, output, cache read, cache write 5m, cache write 1h - set in [models.X.pricing]`. A model on a pool is priced through the pool's first member, as usage bills it. When a `[models.X.pricing]` block sets the 5m or 1h write under both `cache_write_5m_per_mtok` / `cache_write_1h_per_mtok` and a `cache_write_per_mtok` key, at different values, the row notes that the legacy key's value is used; the row stays PASS. A managed subscription (`oauth://`) row is billed by seat, so it reads `subscription; API prices in $8.00, out $40.00, cache read $0.20, write 5m $10.00 / 1h $16.00`: those prices are the basis of the API-equivalent value, and the row adds which dimensions that value lacks when it lacks any. Two subscription models on one upstream with the same effective prices read the same sentence. The CLI reads `prices.json` once per run and `/status/doctor` uses the running daemon's. Nothing from a price table but its prices and date is shown. Never FAILs, so it can never move the exit code. |
 | Model knobs (`knobs`) | One row per configured model naming the `max_tokens` fill its egress sends when the caller omits one and WHERE it comes from, in the `model-config` and `learned` vocabulary `config show --effective` and the status config panel use: `model-config` when `[models.X] max_output_tokens` is set, `learned` when the resident ceiling learned from an upstream refusal on one of its lanes lowers that value (or the egress baseline), else the Anthropic-shape egress baseline. A learned value is shown only when capability learning is enabled, the lane's kind is one field repair admits, and no `force_supported` override masks `max_tokens` for the model. A `default` fill reads `sends 64000 when the client sets no limit; set max_output_tokens on a model whose ceiling is lower`, the same words for every model on that baseline. An egress that forwards caller omission untouched has no fill: with `max_output_tokens` unset the row reads `no default limit`; with it set the row names the value as `model-config` and says it sizes the window-gate reserve (on `bedrock`, also the limit Converse sends under legacy `enabled` thinking), not a fill. The learned value is the resident ceiling; the pre-flight's per-request gates (writer health, verdict quorum) are not reflected, so a given request may still go unclamped. A `model-config` or `learned` row names the model's `(kind, upstream)`. Never FAILs, so it can never move the exit code. |
 | Resolved tuning (`tuning`) | One PASS row per `[providers.X]` entry (pool members included), named `provider <id>`, then one per `[models.X]` entry that sets its own `stream_first_byte_timeout_ms`, named `model <nickname>` (one row per seat, named `model <nickname>#<member>`, for a model on a pool). The detail lists only the cells among `circuit_failures`, `circuit_cooldown_ms`, `rpm_limit`, `request_timeout_ms` and `stream_first_byte_timeout_ms` that the target's own `model`, `provider` or `pool` tier sets, as `key=value (source)` (`relay: circuit_cooldown_ms=30000 (provider)`); a breaker turned off renders `off`, an unlimited RPM `none`. A target that sets none reads `no tuning of its own`. A `[retry]` global or a shipped default applies to every target alike and is not listed; `config show --effective` prints every cell with its tier. Read from the config alone. Never WARNs or FAILs, so it can never move the exit code. |
-| Cache markers (`cache`) | Read-only from the usage ledger's last 6 hours, on the CLI and on the daemon's `/status/doctor` alike. A lane is a provider, seat and model on an `anthropic-api` or `bedrock` provider whose cache hits are observable. One WARN `lane <provider>[#<seat>] <model>` per lane where at least 3 turns carried the caller's own cache markers and none read or wrote any cache: "markers sent, no cache activity". That says only what the ledger shows; routectl does not claim the upstream ignored the markers. Then one PASS `cache markers` summary counting the lanes evaluated (the same counts are `panels.cache_markers` in `--json`), or `unavailable: <class>` (`no_data`, `query_timeout`, `db_unavailable`, or an open class) when the ledger could not answer, one PASS `unobservable providers` naming each `anthropic-api` or `bedrock` provider whose cache hits are not observable (an `anthropic-messages` provider on a `base_url` other than `api.anthropic.com` with no `cache_capability` override, for example), and one PASS `converse providers` naming each `bedrock-converse` provider; the lanes of both are not evaluated. A remediation that sets `cache_capability` names both of its keys and keeps `supports_top_level_cache_control` at its current value (doctor prints it; `false` for an `anthropic-messages` provider on another host with no override). The daemon's read gives up after 250 ms, the CLI's after 2 s. Never FAILs, so it can never move the exit code. |
 
-Two structured panels render after the sections:
+One structured panel renders after the sections:
 
 - **`panels.capability_matrix`** -- the learned-capability truth matrix:
   learned lanes by capability keys, one resolved display cell each. A lane
@@ -5702,14 +6693,87 @@ Two structured panels render after the sections:
   (`pin` / `representability` / `override` / `learned` / `seed`)
   and evidence source, `overrode_layer` (the next layer below the deciding
   one that had an opinion, or null), the routing action dispatch takes
-  (`drop` / `route_away` / `strip` / `withhold` / `reprobe` / `allow` /
-  `none`), the learned entry's first-seen / last-seen / expiry times, its
+  (`drop` / `route_away` / `adjust` / `strip` / `withhold` / `reprobe` /
+  `allow` / `none`), the learned
+  entry's first-seen / last-seen / expiry times, its
   age, a staleness flag, and `value`: the value the learned verdict applies
   (`shape:<v>` / `ceiling:<n>`), null when no learned entry backs the cell or
-  its verdict writes none (a drop, a catalog key). The text grid ends each
+  its verdict writes none (a drop, a catalog key). When `value` is a ceiling,
+  `ceiling` carries its token count and `ceiling_usable` whether that count
+  passes the 4096-token floor every learned ceiling must reach, independent
+  of `action` (a usable ceiling with learning off still reads `true`, with
+  action `none`). A value below the floor is ignored by the clamp and cannot
+  exempt a request from a learned demotion that otherwise applies; both
+  fields are null for any other cell. For a refused request setting, `action`
+  says what normally happens to a request that carries it: `adjust` when
+  routectl removes or changes the setting and the target keeps its place, and
+  `route_away` when the repair will not be made before sending, so the target
+  is tried after the others ([which refusals change the
+  order](#which-learned-refusals-change-the-order-of-a-chain)). `none` on a
+  refused setting means that it is sent as asked and the target keeps its
+  place: learning is off, or the setting is one that never changes the order
+  and routectl does not repair it there (the provider entry forwards the
+  client's own credential, or this version knows no repair for the stored
+  key). A single request can still go another way: its limit is already
+  within the learned one, the replacement value is refused there too, it also
+  carries something the target refused and the request depends on, or it is
+  the one that tests the setting again. A learned output ceiling is `adjust`
+  only while it is usable; with `route_away` a request whose explicit limit is
+  at or below a usable ceiling still keeps the target, while an unusable one
+  exempts no request. `routectl doctor` without a running daemon says what a
+  daemon started on this usage database would do: it takes each stored refusal
+  as confirmed and database writes as working. `/status/doctor` and the other
+  daemon routes read the daemon's own state. A cell whose shown layer
+  is `learned` also carries `evidence`, how strong the learned evidence is:
+  `pending` (one unconfirmed suspicion), `advisory` (a corroborated live
+  suspicion, which routing ignores until a probe settles it),
+  `authoritative` (an explicit rejection, a probe-confirmed negative, or one
+  lapsed into a re-probe) or `verified` (a confirmed positive); it is null
+  when the shown signal is not learned or the nicknames show different
+  signals (verdict `mixed`). Nicknames that show the same signal but take
+  different actions keep the evidence they agree on. Each `nickname_actions`
+  entry carries its own `evidence` the same way. `evidence` grades the fact;
+  `action` still says what routing does with it. The text grid leads a
+  learned cell with the word for its evidence instead of the verdict token:
+  `suspected (1 observation)` and `possibly ignored`, each followed by
+  ` routing unaffected` (with learning off and a seed withhold below, by
+  ` not in use` instead, as described below), and `refused` and `verified`, each followed by
+  `->action` (for example `possibly ignored[live] routing unaffected`,
+  `refused[live]->route_away`, `verified[live]->allow`). A suspicion never
+  takes an action: when the shipped seed below it still decides a beta
+  flag, the seed is named after it as a separate fact
+  (`suspected (1 observation)[live] routing unaffected; withheld by default[seed]->withhold`).
+  With learning off a learned cell takes no action either, so a seed
+  withhold below any learned word is named the same way, the learned word
+  followed by ` not in use`
+  (`refused[live] not in use; withheld by default[seed]->withhold`).
+  The shipped seed's withhold reads
+  `withheld by default[seed]->withhold`, since no provider refused the
+  flag; its JSON verdict stays `broken`. A learned output ceiling with
+  routing authority reads as the limit it names, in grouped digits:
+  `limit 8,192 tokens[live]`, or `unusable limit[live]` for a value below
+  the floor. A note follows for two actions: with `adjust`
+  ` higher limits are normally lowered to 8,192`, and with `route_away`
+  ` may use fallback above 8,192` for a usable ceiling or
+  ` may use fallback when a limit is sent` for an unusable one. A lapsed
+  ceiling keeps the target and re-probes, so it reads
+  `limit 8,192 tokens[live]->reprobe` with no note, and with learning off
+  no note shows. A pending or advisory ceiling keeps its suspicion
+  words, with no limit.
+  The grid has two header rows: each column's plain-language name (for
+  example `Output limit`, `Web search`), then its technical key, the form
+  `[capability.overrides]` takes. Override, pin, representability and
+  cleared-seed cells keep their verdict tokens. A mixed cell reads
+  `mixed(<nickname>=<action>,...)`, each entry adding `[<word>]` when the
+  verdicts differ, the word chosen as for a single cell without its source
+  tag (`mixed(first=none[suspected (1 observation) routing unaffected],second=allow[forced_supported])`);
+  a learned output ceiling's entry reads its limit, never `refused`, with
+  the note of that nickname's action
+  (`first=adjust[limit 8,192 tokens higher limits are normally lowered to 8,192]`).
+  The grid ends each
   cell a learned entry backs in ` value=<token>` (`value=-` when there is
-  none); its age and times are in the JSON (`--json`) and the dashboard
-  only. A pinned beta flag reads `forced_supported`
+  none) and a stale verified cell in `(stale)`; its age and times are in the
+  JSON (`--json`) and the dashboard only. A pinned beta flag reads `forced_supported`
   from layer `pin` with action `allow` whatever the learned layer holds; a
   client beta flag on a Converse lane whose model refuses the beta field
   reads `unrepresentable` from layer `representability` with action
@@ -5731,7 +6795,7 @@ Two structured panels render after the sections:
   learned `beta:` negative shows action `withhold` rather than `strip` or
   `route_away`.
 
-  The running daemon's `/status/health` (schema 9) lists the same resident
+  The running daemon's `/status/health` (schema 10) lists the same resident
   learned entries under `learned_negatives`, one row per entry (a
   `verified` positive included), each resolved the same way against the
   served config. Beside `state_key`, `capability_key`, `verdict`,
@@ -5743,7 +6807,8 @@ Two structured panels render after the sections:
   negative lapses into a re-verification under the runtime rule, its decay
   deadline or, for a negative only the free token-count re-check can
   clear, that deadline plus a 48-hour backstop; null for a `verified`
-  positive; and `value`, the same token the matrix cell carries. The matrix's `expires_at_ms` stays the raw decay deadline.
+  positive; `value`, the same token the matrix cell carries; and
+  `ceiling` / `ceiling_usable`, as on the matrix cell. The matrix's `expires_at_ms` stays the raw decay deadline.
   Each `/status/health` target row also carries `account`, the credential
   account its park and unusable mark cover (`<provider>[#<label>]` for an
   `oauth://` seat, `#<entry>` for any other own credential, null for a
@@ -5761,8 +6826,12 @@ Two structured panels render after the sections:
   <provider> --label <label>` for a labeled `oauth://` seat, `routectl login
   <provider>` for an unlabeled one), or, for an API-key, cloud or other seat
   no single command readmits, a null `fix` and `remediation`, the correction
-  in plain words (the provider entry and credential scheme to fix before a
-  config reload; never the variable name, path or value). A login seat
+  in plain words (the provider entry and credential scheme to fix, then a
+  restart for an `env://` credential or a config reload for any other;
+  never the variable name, path or value). When a failed token refresh is why
+  the seat is unusable, they follow from that failure instead (see
+  `account_refresh_failing` under
+  [Needs-attention list](#needs-attention-list-on-statusattention)). A login seat
   whose label holds a control or invisible character has a null `fix` too,
   and `remediation` reads `this seat's label holds a character that cannot be shown, so its login command cannot be printed; in the provider entry's oauth:// reference, delete the label and type it again using only ASCII letters, digits, hyphens and underscores, then log in with that label`. The label is quoted and an unknown OAuth provider
   handled as in the doctor's `auth` section above. `fix` and `remediation`
@@ -5776,10 +6845,6 @@ Two structured panels render after the sections:
   (see [Background usage poll](#background-usage-poll)).
   Reading the panel spends no rate-limit token and claims no half-open
   probe slot.
-- **`panels.would_trim`** -- the steady-state would-trim opportunity,
-  read-only over all recorded history. Its fields are documented under
-  [Steady-state would-trim opportunity](#steady-state-would-trim-opportunity)
-  and its remediation hint points at `prompt-size --steady-state`.
 
 The ordered section list is the command's single extension point
 (`SECTIONS` in `crates/routectl-cli/src/commands/doctor/mod.rs`); the
@@ -5794,10 +6859,11 @@ surfaces can never disagree about a pool. Read them for the answer to
 
 - **One line per `[pools.<name>]` block** -- its members and the seat each
   member's `credential` names (`<entry>=<seat>`, `=none` for a member
-  declaring no `oauth://` ref), its `seat_selection`, and whether it
+  declaring no `oauth://` ref to a known vendor), its `seat_selection`, and whether it
   `accepts_new_logins`. A member the credential store holds no seat for is
   named explicitly.
-- **Then one line per `oauth://` provider entry NO pool claims.** A bare
+- **Then one line per `oauth://` provider entry NO pool claims.** An entry
+  with an unknown vendor has no line: the config refusal names it. A bare
   ref reads as "pins the default seat", a `#<label>` ref as "pins 1 seat";
   neither carries a strategy, and the line says so -- `seat_selection` is a
   property of a pool, so a standalone entry has nothing to select between.
@@ -5818,8 +6884,8 @@ exit is decided by config validation and by whether each pool member can
 be built, never by this block.
 
 The block is omitted entirely when the config declares no pool and no
-provider entry carries an `oauth://` ref, so an api-key-only config gets no
-header noise.
+provider entry carries an `oauth://` ref to a known vendor, so an
+api-key-only config gets no header noise.
 
 Limit worth knowing before trusting it: the readout builds no router, so it
 reports only what the config names and what the credential store holds.
@@ -5842,6 +6908,16 @@ reads only what it classifies and never discloses a credential value.
 `config check` runs the same startup validation `serve` does -- secret
 refs resolve, provider kinds map to known impls, alias chains reference
 existing model nicknames.
+
+Each `[server.auth].tokens` entry is checked by the rules `serve` applies
+at startup, in order, and the first one `serve` would refuse is reported
+by its position and the reason (`[server.auth].tokens entry #2: ...`): an
+entry that does not parse names the parse problem, one that resolves to a
+blank value says so, and one that cannot be resolved names only its scheme.
+Every entry with an unknown `oauth://` vendor is reported, not only the first.
+Unlike `serve`, the check logs no `secret resolution failed` line for a
+token entry, so neither output names the token's variable, file path or
+value.
 
 On a config declaring pools or `oauth://` refs, `config check` also prints
 the seat-pool readout ahead of its warnings and errors -- the same rows
@@ -5874,7 +6950,10 @@ log lines:
 pointers, not credential values), except that an `env://` reference
 whose text is not an environment variable name (ASCII letters, digits
 and `_`, not starting with a digit) prints as
-`env://<a value that is not an environment variable name>`; defaults
+`env://<a value that is not an environment variable name>`, a `file://`
+reference without an absolute path prints as `file://[REDACTED]`, and an
+`oauth://` reference that is malformed or names an unknown login provider
+prints as `oauth://[REDACTED]`; defaults
 are filled in; layered overlays NOT yet applied (those compose per
 request, not at startup). Credential-bearing values
 are redacted and `base_url` is reduced to its origin, as listed under
@@ -5896,8 +6975,10 @@ diagnostics reach every surface that loads config -- `config check`,
 
 - **Did-you-mean suggestions.** An unknown field, or an unknown enum
   variant (a mistyped `[providers.X] format` value, a bad class name under
-  `[retry.classes]`), is rejected with the offending token AND a `did you mean `Y`?`
-  hint naming the closest real name -- when one is close enough. A token
+  `[retry.classes]`), is rejected with the valid names AND a `did you mean `Y`?`
+  hint naming the closest real name -- when one is close enough. An unknown
+  key is named with its table as in [Unknown keys](#unknown-keys); an unknown
+  value is never shown. A token
   far from every known name gets no guess rather than a misleading one.
   The candidate list is exactly the one the TOML/serde parser already
   emits, so it can never drift from the real fields. These fire wherever
@@ -6064,6 +7145,22 @@ Any other credential (an `env://` or `file://` bearer included) or any
 other host gets none of it, and only what you set explicitly in
 `header_extras` or `user_agent` is sent.
 
+Unless `cloak_mode = "never"` is set, every request on such an entry goes
+out with a Claude Code identity line at the start of `system`, because
+Claude accepts the line only as a block of its own there. With the
+default `cloak_mode`, a Claude Code request whose first `system` block, or
+whose whole `system` string, is exactly an identity line gets no other. One
+character more or less, a space or a line break included, and it does not
+count; neither does a line in a later block. In every other case "You are
+Claude Code, Anthropic's official CLI for Claude." is added as the first
+block, with no cache marker, and the client's blocks follow in their order.
+A token count includes the added line. Claude Code's billing block is
+removed first, so a line right after it counts as the first block.
+
+Whatever the `cloak_mode`, routectl removes Claude Code's billing block from
+`system`, and automatic caching (see `[cache]`) can put its cache marker on
+a `system` block.
+
 The offered entry needs nothing more for that identity. Do not add a
 `user_agent` or a `header_extras` table to get it: those two keys are
 overrides, and each replaces the built-in value it names. The one optional
@@ -6118,11 +7215,11 @@ upstream = "claude-haiku-5-5"
 
 [models.anthropic-sonnet]
 provider = "anthropic"
-upstream = "claude-sonnet-5-5"
+upstream = "claude-sonnet-5-6"
 
 [models.anthropic-opus]
 provider = "anthropic"
-upstream = "claude-opus-5-5"
+upstream = "claude-opus-5-6"
 
 [aliases]
 "claude-haiku-*"  = "anthropic-haiku"
@@ -6162,14 +7259,53 @@ file value applies in most sessions."
 claude --print "say hi"
 ```
 
-The `routectl serve` log should show one
-`INFO request{method=POST path=/v1/messages ...}: ... close
-time.busy=N time.idle=N` line per request. routectl refreshes the
-`oauth://anthropic` token itself (see
+The `routectl serve` log should show an `INFO` line with
+`request finished ... outcome=ok http_status=200 harness=claude_code`; see
+[`request finished`](LOGGING.md#request-finished-info). A request that
+routectl refused before recording it shows
+[`request refused`](LOGGING.md#request-refused-info) instead. routectl
+refreshes the `oauth://anthropic` token itself (see
 [Background refresh of managed logins](#background-refresh-of-managed-logins)),
-and on an upstream 401 it refreshes once and retries. A 401 that
-persists, or a `credential_unusable` refusal, means the stored login
-was refused: re-run `routectl login anthropic`.
+and retries after an upstream 401. The retry uses the current token when
+the rejected one was replaced meanwhile, or a newer login from the
+credentials file; only when there is neither does routectl refresh, once
+per login and request. A token refreshed because of a rejection that is
+rejected as well, before it has served any request, is not refreshed again
+for a minute: the rejection stands. So it does for a newer login from the
+credentials file, until routectl has reloaded that file. A refresh that has begun is finished and
+stored even when the client disconnects or the request's own timeout ends
+first. Other requests on that login wait for it, and its call to the
+provider ends after 30 seconds at most.
+
+A refresh ahead of expiry can fail without the provider refusing the login:
+no connection, a timeout, an error status or an answer without a token. The
+request then goes out with the stored token while that has at least 10
+seconds left. After each such failure
+routectl waits before it tries again, 5 seconds at first and up to a minute;
+requests go out with the stored token meanwhile. The wait of every login ends
+early when `credentials.json` changes, for example by a new login, or is
+read again after routectl could not read it, and on `SIGHUP`. routectl's own
+save of a refreshed login does not end it, and neither does writing the content
+that routectl saved last once more: send `SIGHUP` to have it try again at once.
+A new login stored during a
+failed refresh does not have to wait: if the provider rejects it as well, or it
+comes due, it gets one refresh of its own. Requests also go out with the stored
+token while a refreshed login waits for a locked `credentials.json`, unless the
+provider rejected that token and it has served no request since; then they wait
+for the new one, up to the time limit of an attempt. A refreshed login that
+could not be written for another reason is used from memory at once and saved
+later; see [Background refresh of managed logins](#background-refresh-of-managed-logins).
+A token with less than 10 seconds left is not sent. When its refresh
+fails, or a rejected token cannot be refreshed, the request goes on to the next login or model, and the client gets
+an error only when none of them serves it (see
+[Same-target retry counts](#same-target-retry-counts-retryclasses)).
+
+A stored login with no refresh token
+cannot be refreshed. A login whose rejection stands and which the
+upstream names invalid is set aside (`account_parked`) and tested again
+after an hour or when its login changes. A 401 that persists, or a
+`credential_unusable` refusal, means the stored login was refused:
+re-run `routectl login anthropic`.
 
 ### Background refresh of managed logins
 
@@ -6183,16 +7319,25 @@ every Anthropic and Codex managed login (`oauth://anthropic[#label]`,
 `oauth://codex[#label]`) that a `[models]` entry reaches, directly or through
 a `[pools]` member. Logins no entry names, and the other managed providers
 (xAI and Antigravity, both under development, not ready to use), are
-left alone. A login is refreshed only when it is due:
-its access token expires within the same 5-minute lead window a request-time
-refresh uses. Otherwise the check sends nothing.
+left alone. A login is refreshed only when it is due, by the rule a
+request-time refresh uses: less than 5 minutes are left until its access token
+expires, or less than half of the token's life where that is shorter (a token
+issued for 200 seconds is due when less than 100 are left). A token whose
+lifetime is unknown, because the provider stated no usable one, is taken to
+live one hour from its issue. Otherwise the check sends nothing.
 
 - A refused refresh token, or a configured seat with no stored login, makes the
   seat unusable at once: every model on it answers `credential_unusable` and is
   skipped. It rejoins after `routectl login <provider> [--label <label>]`, with
   no restart. Until then the driver does not retry it.
-- Network errors, 429 and 5xx keep the seat in service until its access token
-  actually expires; then it is marked `expired` until a later refresh succeeds.
+- Any other failure (a network error, an error status that is no refusal) keeps the seat in service until its access
+  token actually expires; then it is marked `expired` until a later refresh
+  succeeds or a later check finds the token renewed, by a request for example.
+- A refreshed login that waits because another routectl process keeps
+  `credentials.json` locked is not marked, even when its old token has expired.
+  The check waits for it for 5 seconds at most and goes on to the next login.
+- A renewed login that could not be saved for another reason stays in service
+  from memory. Each check tries to save it first, which sends nothing.
 - A revocation is only seen when a refresh is attempted, so it can surface up to
   one access-token lifetime after it happened.
 - The driver's health (running, last sweep, last sweep with no failure, sweep
@@ -6233,7 +7378,7 @@ is contacted and redirects are never followed.
   minute and polls at most one seat per vendor per sweep, so seats of one vendor
   that are due together are polled one per minute, and a larger set of one
   vendor's seats takes correspondingly longer than 5 minutes to be read.
-- A seat whose access token is about to expire is skipped: the poll never
+- A seat whose access token is due for a refresh is skipped: the poll never
   refreshes a token, it waits for the refresh job.
 - A failed poll backs that seat off for 5, then 10, then 15 minutes (the cap)
   before it is tried again. A 429 pauses the whole vendor for the
@@ -6242,8 +7387,10 @@ is contacted and redirects are never followed.
   marks a seat unusable, opens a breaker or touches a credential, whatever the
   endpoint answers.
 - An accepted reading feeds [pace placement](#pace-placement-on-seat-pools)
-  exactly as a response header reading does, and is written to the usage
-  database's `account_readings` history. The poll's state and the meter are
+  exactly as a response header reading does. Accepted readings of both kinds
+  are kept in the usage database's `account_readings` history: for each
+  account and window, the highest reading of every 5 minutes, plus a second
+  one when the window reset within them. The poll's state and the meter are
   memory-only: after a restart every seat starts with no reading. A seat also
   starts again with no reading when the credentials file reloads with any
   change to its stored login record: a `routectl login` of another account, a
@@ -6274,7 +7421,7 @@ is contacted and redirects are never followed.
 
 #### Account readings on `/status/accounts`
 
-The running daemon's `/status/accounts` panel (schema 1, also under
+The running daemon's `/status/accounts` panel (schema 2, also under
 `panels.accounts` on the `/status` aggregate) shows every configured
 credential account with what the account meter holds for it, the usage
 poll's state and whether its credential can be used. It is read from memory only: no usage database read and no
@@ -6293,6 +7440,12 @@ always present; times are epoch ms and durations ms.
     and `login_label`, the `<label>` of an `oauth://<provider>#<label>`
     login (null for an unlabeled login and any other credential). The three
     are separate keys: never split `account` to find the other two.
+  - `display_name`, the account as the dashboard and the needs-attention
+    list name it: `provider_entry`, then `login_label` in parentheses unless
+    the entry equals the label or ends in it after a `-`, `_` or `.`
+    (`anthropic-home` with the label `home` reads `anthropic-home`). An entry
+    that holds ` (` or starts with a quote mark is written as a quoted
+    string, so two accounts never read the same.
   - `report`: `no_reading` (nothing accepted since the daemon started),
     `windows`, or `no_windows` (the latest complete poll said the account
     has no usage windows). An API-key or cloud account always reads
@@ -6350,17 +7503,25 @@ always present; times are epoch ms and durations ms.
     `fix`, the bare command copyable as is (the `routectl login` command
     for a login), or, for an API-key, cloud or other account no single
     command readmits, a null `fix` and `remediation`, the correction in
-    plain words (the provider entry and credential scheme to fix before a
-    config reload; for a login whose label holds a control or invisible
+    plain words (the provider entry and credential scheme to fix, then a
+    restart for an `env://` credential or a config reload for any other;
+    for a login whose label holds a control or invisible
     character, the sentence saying to change that label in the provider
     entry's `oauth://` reference and log in with it);
     `parked` (the provider
     refused the credential; the park lapses into a re-test on its own), with
     `until_ms` when it lapses and no `fix`; or `not_built` for an account
-    whose provider failed to build, about which the daemon knows nothing
-    more. An unusable mark outranks a park. `cause` is the plain-words reason
-    with its age ("Not logged in, for 2 h", "Credential refused by the
-    provider, retried in 8 min"), worded by the same function as the
+    whose every configured model failed to load because its provider did not
+    build (the page reads `failed to load`; the reason is in the
+    `model_not_loaded` item on `/status/attention`). One loaded model is
+    enough for the account to carry its own state, and an account no model
+    names has no row at all. An unusable mark outranks a park.
+    For a login whose failed token refresh is why it is unusable, `fix` or
+    `remediation` follows from that failure instead, as in its
+    `account_refresh_failing` item.
+    `cause` is the plain-words reason with its age ("Not
+    logged in, for 2 h", "Credential refused by the provider, retried in 8
+    min"), worded by the same function as the
     daemon's needs-attention item for the same account. It, `since_ms`,
     `until_ms`, `fix` and `remediation` are null where the state gives
     none; `fix` and `remediation` are never both set.
@@ -6406,13 +7567,20 @@ always present; times are epoch ms and durations ms.
     of whose seats has a login is listed with every seat `unread`; a birth
     there ranks on headroom and rotation alone. Reading the panel never
     changes a ranking, pin, rotation, rate limit, breaker probe or count.
-- `history`: the `account_readings` history writer's counts of accepted
-  readings, `enqueued`, `dropped_full`, `dropped_closed`, `persisted` and
-  `write_errors`.
+- `history`: the `account_readings` history writer's counts of the accepted
+  readings sent to it, from response headers and the poll: `enqueued`,
+  `dropped_full`, `dropped_closed`, `persisted` (stored, or already covered by
+  a stored reading) and `write_errors`. A reading no higher than the last one
+  sent for the same 5 minutes is not sent again, so the counts are below the
+  number of answered requests.
 - `poll_driver`: the usage poll driver's health: `running`,
   `last_sweep_ms`, `last_good_sweep_ms`, `sweeps`, `transient` and
   `definitive`, today the same values as `/status/health`
   `usage_poll_driver`.
+- `poll_switched_off`: `true` while `[usage] poll = false` in the served
+  config. The driver keeps running (`poll_driver.running` stays `true`) and
+  polls nothing; the page then reads `Off`. `false` on a daemon running no
+  poll.
 - `refresh_driver`: the background token refresh driver's health, with the
   same keys as `poll_driver` and read from its own counters (today the same
   values as `/status/health` `seat_driver`).
@@ -6420,10 +7588,21 @@ always present; times are epoch ms and durations ms.
 Every count resets on restart. The panel carries no token, credential
 reference, response body or header, and no vendor account id.
 
-The quota lines under the `routectl usage` table follow the same configured
-rule: a seat appears only while the config names it, and a row with no seat
-recorded is not shown. A retired seat's ledger rows stay and still count in
-the traffic and cost figures. `/status/usage` carries no per-seat quota list
+Each quota line under the `routectl usage` table is the last reading the
+ledger holds for that account name, not a live check:
+`quota[anthropic#work]: status=allowed utilization=64% overage_status=rejected reset=2027-01-15 09:00 read=3 h ago`.
+`read` is the reading's age, counted from the start of the request that
+carried it. The ledger does not record a new login under the same name, so an
+old reading may predate the current one. `reset` belongs to the same window as
+`utilization`: Anthropic's 5-hour window, or a Codex account's primary window,
+whose length varies. It reads `-` when that reset was not recorded, even if
+another window's was. `overage_status` is the status the provider sent, not
+proof that anything was billed.
+
+The quota lines follow the same configured rule: a seat appears only while
+the config names it, and a row with no seat recorded is not shown. A retired
+seat's ledger rows stay and still count in the traffic and cost figures.
+`/status/usage` carries no per-seat quota list
 (it was removed at usage schema 8); read each account's usage windows from
 this panel.
 
@@ -6445,10 +7624,13 @@ should read `panels.attention` from it rather than also polling
 `/status/attention`, which runs a gather of its own.
 
 - `verdict`: `severity` (`ok`, `degraded` or `broken`), `text` (one
-  sentence) and `target` (the view that shows the worst item, or null when
-  the severity is `ok`). Only the routing and account kinds move it:
-  `doctor_failure` and `records_dropped` are listed and counted but leave
-  the verdict alone, and its text then adds "N other items need attention".
+  sentence) and `target` (the worst item's own `target`, or null when the
+  severity is `ok`). For a `model_not_loaded` item over several models `text`
+  counts them, puts the reason in brackets and leaves their names to the
+  item's `cause`, e.g. `codex-one: 4 models failed to load (this login is not
+  stored)`. Only the routing and account kinds move it: `doctor_failure` and
+  `records_dropped` are listed and counted but leave the verdict alone, and
+  its text then adds "N other items need attention".
 - `counts`: `broken` and `degraded` (active items of each severity),
   `recovered`, and `doctor_fail` (active `doctor_failure` items).
 - `coverage`: `doctor` is `current` when a doctor report was built for this
@@ -6464,11 +7646,31 @@ should read `panels.attention` from it rather than also polling
   copy), `since_ms`, `until_ms`, `recovered_at_ms`, `fix` (the bare command
   that fixes it, copyable as is, or null), `remediation` (what fixes it in
   plain words when no bare command does, or null), `target` (`accounts`,
-  `models`, `traffic` or `doctor`) and `targets` (the sorted state keys of
-  the routes a `provider_failing` item names; null on every other kind).
+  `models`, `traffic` or `doctor`; null when no view shows it, see
+  `model_not_loaded` below) and `targets` (the sorted state keys of
+  the routes a `provider_failing` item names, or the sorted `[models]` names
+  a `model_not_loaded` item names; null on every other kind).
   A `doctor_failure` item carries the
   finding's remediation there and a null `fix`. Times are epoch ms; a key a
-  kind does not use is null.
+  kind does not use is null. Concurrent reads can finish out of order, and
+  each source family is ordered on its own: router and daemon items by the
+  read's sample, doctor items by its doctor gather, never by wall time. A
+  read whose observation of a family is older than one already applied
+  leaves that family's history unchanged and lists the family as remembered
+  from the newer read: its active items and its recoveries still within
+  their hold, whatever the older observation saw. So an older all-clear
+  never hides a newer problem, and an older problem never undoes a newer
+  recovery. A doctor result whose gather began before the last applied
+  gather ended also lists its own findings that nothing remembered holds,
+  with null `since_ms` and `recovered_at_ms`. A doctor result applies on its
+  own order even when the same read's router sample is older. A `pools`
+  section `doctor_failure` is left to `pool_empty` only while that read's
+  list shows the pool empty, so a remembered failure is listed again once
+  the listed pool is clear, whichever family the read may change. On such an
+  out-of-order read, no `since_ms` or `recovered_at_ms` is later than that
+  read's own instant: a later one is null, so a recovery recorded after it
+  shows as recovered with no time. `verdict` and `counts` always describe
+  the items listed.
 
 The kinds form a closed set: `pool_empty` (a pool with seats configured and
 none usable; the only `broken` kind), `provider_failing` (two or more
@@ -6476,7 +7678,10 @@ routes dispatching through one `[providers]` entry with open circuits after
 the same last outcome; its key names the entry and the outcome, e.g.
 `provider_failing:relay/http_5xx`), `route_circuit_open` (a route whose
 circuit has opened and has not closed on a success since),
-`account_unusable`, `account_parked`, `account_refresh_failing`,
+`request_limit_reached` (a model whose `rpm_limit` keeps holding requests
+back; see below), `model_not_loaded` (configured models that could not load; see below),
+`account_unusable`, `account_parked`,
+`account_refresh_failing`,
 `driver_stopped` (the token refresh or usage poll driver not running while
 managed logins exist), `account_near_limit` (a non-stale window more than
 90% used), `account_overage` (the upstream reported billing beyond the
@@ -6491,8 +7696,101 @@ and never joins a `provider_failing` item; open routes a
 and a route with no settled outcome is never folded. When a
 `provider_failing` item drops to one open route, that route is listed as
 `route_circuit_open` and the provider item as `recovered`. A failing token refresh on an account whose credential item is listed
-is named in that item's `raw_token`. Every kind but `pool_empty`
+is named in that item's `raw_token`, and in its cause when it is why the
+login cannot be used. Every kind but `pool_empty`
 is `degraded`.
+
+An `account_refresh_failing` item names a stored login of any provider whose
+token cannot be renewed at present. It is listed as soon as a renewal fails,
+for a request or for the background check, and `since_ms` is the first
+failure of the current run. The reason is in `cause` and, as one word, in
+`raw_token`, e.g. `refresh_failing (network)`:
+
+| Word | Reason | What to do |
+|---|---|---|
+| `network` | The provider's login server gave no answer. | Check the network connection. |
+| `token_endpoint` | The login server answered without renewing the login. | Wait. If it goes on, sign in again. |
+| `refresh_expired` | The provider refused the stored login. | Sign in again. |
+| `credentials_locked` | The renewed login has waited over 5 seconds for `credentials.json`, which another routectl process keeps locked. | End that process; the login is then saved by itself. |
+| `credentials_file` | The renewed login could not be written to `credentials.json`. It is used from memory. | Make sure the file can be written; routectl then saves the login by itself. Do not restart routectl before that. |
+| `credentials_damaged` | The renewed login could not be saved because `credentials.json` is damaged or from another routectl version. It is used from memory. | Repair the file; routectl then saves the login by itself. Do not restart routectl before that. |
+| `credentials_unreadable` | The renewed login could not be saved because routectl cannot read `credentials.json`, or, on Unix, because other users can. It is used from memory. | Make the file readable for the user routectl runs as and no one else (mode 0600 on Unix); routectl then saves the login by itself. Do not restart routectl before that. |
+
+`fix` or `remediation` says the same for the login in question. The item
+goes once the login is renewed, replaced or logged out. After a renewal that
+a provider's rejection asked for, it also goes when the provider accepts the
+stored token after all. The item of a renewed login that is not saved stays
+while the login serves, until it is saved, replaced or logged out. The
+background check, each minute for Anthropic and Codex, tries to save it, and
+so does a request that uses the login, for every provider. A login that is out of service for this reason is an
+`account_unusable` item with the same words. A login that is not stored, or a
+credentials file that cannot be read, is no failed renewal. The state is in
+memory, so after a restart an item returns with the next renewal that fails.
+A failure of `routectl refresh`, which runs in its own process, is not
+listed.
+
+A `request_limit_reached` item names one model. It is listed while both hold
+over the last five minutes, counted by the minute with the current one
+included: the limit held requests back in at least three of those minutes, and
+it held back more requests than it let through. A request is held back only
+when it ended with nothing sent to any provider, so one that was sent to
+another model of the alias does not count, whether or not that model answered.
+It is let through once any account of the model admits it. A request counts
+once per model, token counts and routectl's own checks do not count, and the
+two totals are in `raw_token`, e.g. `rate_limited (held=99, let_through=1)`.
+The remediation names the `[providers]` entry or the pool the limit is set in,
+or neither when the model's accounts have limits from more than one place. The
+item clears once the rule no longer holds, with or without further traffic.
+The counts are in memory, and a restart starts with none. A config reload
+keeps them only when the model runs under the same limits before and after it:
+its own limit, or in a pool the limit of each account that could be built.
+Adding, removing or changing an account's limit starts them over; renaming a
+limited account, or adding or removing one without a limit, does not. Two
+effects follow from the rule:
+
+- A client that retries by itself counts each time.
+- With `rpm_limit = 0` and requests in only one or two of the five minutes
+  there is no item; the dashboard's "not sent" count still shows them.
+
+A `model_not_loaded` item covers one `[providers]` entry and one cause,
+however many models that entry kept from loading; its key names both, e.g.
+`model_not_loaded:codex-one/login_not_stored`. For one model the subject is
+the model's name; for several it is the provider entry, and the cause counts
+the models and names up to three of them. Its `target` is `accounts` while
+`/status/accounts` lists the item's `account` as `not_built`, and null while
+another model on that account is loaded or when the item has no `account`. A
+`recovered` item keeps the `target` it last had. Entries that fail for the
+same cause stay separate items. Everything else keeps working, so the kind is
+`degraded`. The item clears once the model loads: after a restart, after a
+config reload, or when the login the model waits on changes, which needs no
+config reload. When a model it names still fails to load under another item,
+because its cause changed for example, the old item is dropped and not shown
+as `recovered`. The cause tokens are `login_not_stored`, `logins_unreadable`
+(the file with the stored logins could not be read), `no_account_id` (the
+login has no ChatGPT account id recorded), `env_not_set`,
+`secret_file_unreadable`, `aws_credentials_unavailable` and `other` (the
+reason is in routectl's log). When the login itself is why the models did not
+load and no model on that login loaded, a failing token refresh on it is named
+in this item's `raw_token` rather than listed on its own.
+
+The item is the running daemon's state, while `routectl doctor`'s own
+credential checks read the shell it runs in, so a variable set only in that
+shell reads as resolved there while the item stays.
+
+A repaired `credentials.json` is read again without a restart. Corrected
+permissions alone are not noticed. If routectl has not read the file since it
+started, restart it or send `SIGHUP` after the correction. If it has, send
+`SIGHUP`: the advice stays until the file is read again. Do not restart it
+then, because a login renewed meanwhile may not be saved yet.
+
+If the file with the stored logins cannot be repaired, move
+`credentials.json` in the config folder (`$XDG_CONFIG_HOME/routectl`, else
+`~/.config/routectl`) aside and log in again; the models load without a
+restart. While the file is damaged, `routectl login` and `routectl logout`
+refuse and leave it unchanged. This has two costs. Every login stored in the
+old file must be made again. The moved file still holds secrets, so keep its
+private permissions (mode 0600 on Unix) and delete it once the new logins
+work.
 
 A breaker's condition holds from the trip until a request succeeds through
 it. Once its window lapses with no success, the route (or `provider_failing`)
@@ -6525,7 +7823,7 @@ a field or token, or changing what one means, bumps it.
 
 #### Model rows on `/status/models`
 
-The running daemon's `/status/models` panel (schema 1, also under
+The running daemon's `/status/models` panel (schema 3, also under
 `panels.models` on the `/status` aggregate) has one row per
 learned lane the served config dispatches to: a `[providers]` entry and the
 upstream model id it sends, the key the learned capability store and
@@ -6534,6 +7832,11 @@ database read and no doctor gather.
 
 - `started_ms`: when the daemon started; every `transit` count is since then
   and resets on restart.
+- `learning_enabled`: the served config's `[capability] enabled`. It
+  follows the config the daemon serves, so a reload that flips the switch
+  shows on the next read. While it is false the learned cells below still
+  report what is stored, but routing does not use those entries and nothing
+  updates them.
 - `rows`: rows with a problem (a `state` other than `ok`, or a
   `cause_key`) first, then by `lane`. Each row carries:
   - `lane` (`provider#upstream`), `provider` and `upstream`. For an entry
@@ -6563,19 +7866,145 @@ database read and no doctor gather.
     lane's problem, so rows with one cause (for example every route of one
     failing `provider_failing` entry) share one key; null when no item names
     it.
-  - `refusals`: the capabilities the lane has learned to refuse, each with
+  - `refusals`: every learned negative the lane shows, each with
     `capability`, `verdict`, `action` and `value` (null when the verdict
-    writes none). `capabilities`: every capability cell `routectl doctor`'s
-    matrix shows for the lane, with `verdict`, `supported`, `source`,
-    `layer` and `action`. Both are resolved the way dispatch resolves them,
-    so an override that outranks a learned negative removes it from
-    `refusals`.
+    writes none). It includes unconfirmed suspicions that route nothing
+    (action `none`); the matching `capabilities` cell's `evidence` tells
+    them apart from refusals with routing authority. `capabilities`: every
+    capability cell `routectl doctor`'s matrix shows for the lane, with
+    `verdict`, `supported`, `source`, `layer`, `action` and `evidence` (the
+    matrix's own token: `pending`, `advisory`, `authoritative` or
+    `verified` for a learned cell, otherwise null), `label` (the
+    capability's plain-language name, for example `Output limit`;
+    `capability` stays the technical key), `refusal_effect`, `restricted`, and
+    `ceiling` / `ceiling_usable` as on the matrix cell. Both are resolved the
+    way dispatch resolves them, so an override that outranks a learned
+    negative removes it from `refusals`.
+  - `refusal_effect`, on each `capabilities` cell: what the learned refusal
+    that decides the cell normally does to a request that carries the
+    capability. `removed` or `changed`: routectl leaves it out, or sends
+    another value, before sending, and the lane keeps its place. `may_move`:
+    the lane is tried after the others in its chain. For web search that is
+    a request that requires it or offers nothing else; one that offers other
+    tools too keeps its place and goes out without the search. `due`: the
+    refusal, of whatever kind, is due for a re-test and no request holds that
+    re-test now. It does not say what the next request does. It is null when no
+    learned refusal acts or is due (learning off, a suspicion), while a request
+    holds the re-test, when the nicknames on the lane differ, and, for an acting
+    refusal, when the request goes out as asked or is repaired only after a
+    rejection and when requests on the lane do not get what `action` names. Examples of the last: a
+    capability the lane is never sent, such as web search, an advisor tool or a
+    beta flag on an `openai-chat` entry (the lane normally
+    keeps its place and serves the request without it); a tool type routectl has no rule for, on an entry that
+    is not sent every client's form of it; a beta flag
+    on an entry that uses the client's own credential, a beta flag the entry
+    adds back, and replayed reasoning, which is left out although its `action`
+    reads `route_away`. On the dashboard's Models tab the note under a
+    `Refused` row reads `Normally removed before sending`, `Normally changed
+    before sending`, `May use fallback when requested` or `Due for a re-test`,
+    and null shows no note. An output limit keeps its own note until it is due.
+  - `restricted`, on each `capabilities` cell: whether a refusal routectl
+    learned, or an `unsupported` override you set, restricts the capability for
+    at least one nickname on the lane. True when the lane is dropped or tried
+    later for a request that carries the capability, or when the capability is
+    left out or changed before sending. Shipped defaults are not counted: a beta
+    flag that only the shipped seed withholds reads false, also while a
+    suspicion, or a refusal not in use because learning is off, is stored for
+    it. The same flag reads true when an `unsupported` override repeats the
+    default or a learned refusal of it acts. Also false for a beta flag the
+    model's format cannot carry, a suspicion, a refusal due for a re-test, a
+    repair made only after a rejection, a learned entry while learning is off,
+    and a rule that requests on this lane never meet. Two cases also read
+    false although some requests are affected: an `unsupported` freeform tool
+    on a lane that leaves the tool out, which is dropped only while another
+    target of the chain is sent the tool, and a beta flag that an override or a
+    learned refusal withholds and routectl can add back. The dashboard's Models
+    list shows `Restrictions` on a model with such a cell on any lane, beside
+    its state. The shipped defaults are listed in the model's detail pane, as
+    `Withheld by default`, and in `routectl doctor`'s capability matrix.
   - `transit`: `checked` (responses the wire check compared), `changed`
     (those with at least one changed field) and `top_paths` (`path` and
     `count`: the 16 most changed paths, most first, then one `other` entry
     summing the rest). Each lane tracks at most 64 paths; a path that took
     a slot from a rarer one counts only the changes since, which `other`
     carries the rest of. `checked` 0 means unmeasured.
+
+#### Problems and known limits on `/status/problems`
+
+The running daemon's `/status/problems` panel (schema 1) lists what routectl
+itself got wrong since it started, and what the provider formats have no place
+for. It is not part of the `/status` aggregate. It is read from memory only:
+a config reload keeps it, a restart starts over.
+
+The dashboard's Doctor tab shows this list and can fill in a bug report from a
+row; see [Report a problem routectl listed itself](TROUBLESHOOTING.md#report-a-problem-routectl-listed-itself).
+
+- `version`, `os`, `arch` and `started_ms`: the routectl version, the system it
+  runs on and when the daemon started.
+- `problems`, newest first. `kind` is one of:
+  - `internal_error`: the request ended in an error of routectl's own;
+  - `reply_unreadable`: routectl could not read a provider's reply, whole or
+    streamed. Every such reply counts, also when another target then answered
+    the request. A connection that broke off does not count, unless the stream
+    closed right after a part routectl could not read;
+  - `reply_not_rendered`: the reply was good and routectl could not write it in
+    the client's format;
+  - `unexplained_change/<request or response>/<class>`: the wire check found a
+    difference no edit accounts for. `paths` holds up to eight of its places
+    (see below). The wire check compares a sample of the requests, so this one
+    is a sample too.
+- `known_limits`, newest first. `kind` is `<format>/<class>`, the same words as
+  the usage row's `extra.translation_kinds.dropped`.
+- `kinds_dropped`: rows given up since the start because 64 were kept already.
+  The known limit seen longest ago goes first, a problem only when no known
+  limit is left.
+- `outline_failures`: requests since the start whose body could not be
+  outlined, because it was nested too deep, held too many values or did not
+  parse.
+
+A provider's outages, refusals, rate limits and cut streams are not listed, and
+neither are refused requests, token counts or probes. A cut stream is listed
+after all when it closed right after a part routectl could not read. A client
+that leaves is not listed for leaving, but a reply routectl could not read
+before that still is. An attempt that failed before another target answered is
+listed only when routectl could not read its reply; what it lost or changed is
+listed too.
+
+Each row counts one kind for one `provider_format`, `client_format` and
+`streamed`. `id` names the row for as long as it exists. The rest describes the
+last request of the row:
+
+- `count`: the replies for `reply_unreadable`, so one request can add more than
+  one, and the requests for every other kind;
+- `first_seen_ms`, `last_seen_ms`: when the first and the last of those requests
+  ended;
+- `model`: its upstream id when the price table shipped with routectl lists
+  exactly that id, else `custom model`; null when the request was handed to
+  targets of more than one model (`fell_back` is then true) or to none. A target
+  that was only skipped does not count, for example one that is paused, has no
+  login or lacks a capability;
+- `harness`, and for Claude Code and Codex `harness_version`, from the client's
+  own header: two to four groups of digits with dots between them, such as
+  `2.1.341`. Any other form, a pre-release included, is null;
+- `outline`: `text`, a description of a request by its form alone, and `seen_ms`,
+  when that request ended. It names no content: only fixed words, counts, size
+  ranges and the names of top-level settings;
+- `no_outline`: null when the last request has an outline. `body_too_large` (over
+  2 MiB) or `not_outlined` otherwise; `outline` is then that of an earlier
+  request, or null.
+
+`paths` names places, never values. A key shows as `*` when it is no plain name
+(letters, digits, `_` and `-`, at most 32 characters, not starting with a digit
+or `-`), and always below `metadata`, tags and labels, a tool call's arguments,
+a tool's output, header maps, prompt variables and other members whose keys a
+client, its user or a tool chooses; in a tool's or an answer's schema only the
+words of JSON Schema show. Everywhere else a plain name shows as it was sent, a
+member routectl does not know included, whether it came from the client or from
+the provider: that name is often what explains the change. Outlines show the
+plain names of top-level settings in the same way. So read the paths and the
+outline before you post them anywhere.
+
+A new kind or field does not bump `schema_version`.
 
 ### Credential pools (multiple accounts per provider)
 
@@ -6634,7 +8063,7 @@ accepts_new_logins = false           # the ONLY thing that grows a pool
 
 [models.anthropic-sonnet]
 provider = "anthropic"               # the POOL, so dispatch spreads across both accounts
-upstream = "claude-sonnet-4-6"
+upstream = "claude-sonnet-5-6"
 ```
 
 | Key | Meaning |
@@ -6797,6 +8226,14 @@ three ingresses and on `count_tokens`, with HTTP 503 and `error.type`
 known). When an unusable seat shares the chain with a parked one, the
 refusal stays `credential_unusable` and carries the park's wait.
 
+**A login outside a pool.** A model whose `provider` is a single entry on an
+`oauth://` login follows the same rule when that login is not stored
+(`not_logged_in`) or when `credentials.json` cannot be read (`unreadable`):
+from the start, after a config reload and after a credentials reload, for
+every provider, its account is unusable and a request goes on to the next
+target. Finding this out sends nothing to the provider. A login that is
+stored but expired is not reported; its next request renews it.
+
 **Live recovery after re-login.** `routectl login <provider> --label
 <name>` readmits an unusable seat with no restart, whether it was
 unusable at startup or became unusable later. The daemon watches the
@@ -6811,7 +8248,38 @@ unchanged; every other seat keeps its breaker, rate and park state
 across that rebuild, and a seat still not logged in keeps its mark.
 routectl's own token refresh writes the rotated record and then updates
 its in-memory copy to match, so the reload that write triggers sees no
-changed seat and does not rebuild.
+changed seat and does not rebuild for a seat that was built. The watch
+starts late in the startup, after a possible upgrade of the usage database;
+routectl reads the credential store once more at that moment, so a login
+or logout made while it was starting takes effect too. A credential store
+that is missing at that moment changes nothing.
+
+A login whose token is due for a refresh that fails at startup is built as
+usual while that token has at least 10 seconds left. An Anthropic or Codex
+seat kept as a placeholder because its token had expired and could not be
+refreshed at startup, for instance on a machine that starts before its
+network is up, comes back on its own: once the
+[background refresh](#background-refresh-of-managed-logins) has renewed the
+token, the reload that write triggers rebuilds the router for it. When the
+renewed login could not be saved, routectl rebuilds the router for it at once,
+without that reload. While the
+token stays usable this is tried once, not at every reload; if that rebuild
+fails, the log says why, and a config reload (`SIGHUP` runs one) or a new
+login tries again. It leaves every other pool login as it is, but reads
+`env://` and `file://` keys again, so a model whose key cannot be read at
+that moment is dropped until the next config reload. A new token that is already
+due for a refresh does not trigger it. The reload needs the file watch:
+when the watch could not be set up (a WARN at startup says so), send
+`SIGHUP` or restart. Do not restart while "Needs attention" lists a renewed
+login that is not saved: a restart can lose it.
+
+The background refresh covers no other provider, so an xAI or Antigravity
+seat kept as a placeholder for this reason does not come back on its own,
+unless a request that was already running renews its token.
+Once the login server can be reached again, send `SIGHUP`
+(`kill -HUP <routectl-pid>`) or restart routectl; either tries the refresh
+again. `SIGHUP` leaves running requests alone, while a restart may cut them
+off. A new login works too.
 
 **Seat selection.** `seat_selection` takes effect only when a pool
 resolves to more than one usable member; with one member there is nothing
@@ -6930,10 +8398,10 @@ from the client's request, the provider entry and the model entry; see
 | Capability | Status | Note |
 |---|---|---|
 | `/v1/messages` (sync + streaming) | works | full forward + headers union |
-| `/v1/messages/count_tokens` | works | sent to the first target in the chain that can count tokens (Anthropic-family targets only). It moves to the next such target when one cannot count, answers 501, or times out. A 429, a 5xx or a network failure is returned and does not move on |
+| `/v1/messages/count_tokens` | works | sent to the first target in the chain that can count tokens (Anthropic-family targets only). It moves to the next such target when one cannot count, answers 501, times out, sends a reply routectl refuses, or has a managed login that cannot be used right now. A 429, a 5xx or a network failure, a reply cut off before its end included, is returned and does not move on |
 | `/v1/models` (`CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1`) | works | glob alias keys and `default` skipped |
-| OAuth refresh on 401 | works | an upstream 401 forces one token refresh and one retry; the background seat driver also refreshes a due login; a refused refresh token names the seat in its error and needs a fresh login of that seat (`routectl login anthropic --label <label>`, or `routectl login anthropic` for the default seat) |
-| `WebSearch` tool on Bedrock | learned per provider | not checked against Bedrock for this release. When a Bedrock provider rejects claude-code's `web_search_<v>` tool, the router learns the rejection after the first miss for that provider and model and skips it for later web-search requests. Optionally declare `unsupported = ["web_search"]` under `[capability.overrides.<bedrock-provider>]` to skip even that first miss (see "Per-provider capability filter" above) |
+| OAuth refresh on 401 | works | an upstream 401 is retried with the current token when the rejected one was replaced meanwhile, or with a newer login from the credentials file, and only otherwise after one refresh per login and request; a login with no refresh token that the upstream names invalid is set aside instead; the background seat driver also refreshes a due login; when the refresh fails for a passing reason (no connection, a timeout, a 5xx) the next login or model answers and the login stays in service; a refused refresh token names the seat in its error and needs a fresh login of that seat (`routectl login anthropic --label <label>`, or `routectl login anthropic` for the default seat) |
+| `WebSearch` tool on Bedrock | learned per provider | not checked against Bedrock for this release. When a Bedrock provider rejects claude-code's `web_search_<v>` tool, the router learns the rejection after the first miss for that provider and model and tries it last for later requests that only search. A search offered beside other tools is left out there instead. Optionally declare `unsupported = ["web_search"]` under `[capability.overrides.<bedrock-provider>]` to skip even that first miss (see "Per-provider capability filter" above) |
 | Tool use + streaming | works | end-to-end SSE, multi-turn |
 | Subagent / agent-team dispatch | works | a subagent request that arrives on `/v1/messages` is routed like any other. Whether every subagent call uses that route is the client's behavior and was not checked for this release |
 | `claude.ai` Routines / `RemoteTrigger` / `PushNotification` / `ShareOnboardingGuide` | not seen by routectl | observed to go to `claude.ai` directly; client behavior, not checked for this release |
@@ -7056,7 +8524,7 @@ format        = "openai-responses"
 base_url      = "https://chatgpt.com/backend-api/codex"
 credential    = "oauth://codex"
 auth          = "bearer"
-# codex_version = "0.177.1"   # default: the version pinned into this build
+# codex_version = "0.180.0"   # default: the version pinned into this build
 ```
 
 - **Default is the pinned version.** Omit the knob and routectl uses its
@@ -7074,6 +8542,13 @@ auth          = "bearer"
   surface together -- the outbound `User-Agent`, the `version` identity
   header, and the OAuth token-refresh `User-Agent` -- so they can never
   drift from each other.
+- **The region comes from the login.** `x-openai-internal-codex-residency`
+  carries the region the login's access token names: its data region, or its
+  compute region when it names no data region. A login that names none sends
+  no such header, and neither does one whose region is not 1 to 64 ASCII
+  letters, digits, `-` or `_`. This holds for requests, usage readings and
+  token renewals; a new sign-in has no token yet and sends none. On requests
+  a `header_extras` entry for the header replaces the value.
 - **Restart-required.** `codex_version` is classified restart-required:
   a hot config reload does NOT change the running process's identity. The
   reload logs a "requires a daemon restart to take effect" warning and
@@ -7141,8 +8616,10 @@ names its destination. Declining the offer writes nothing and exits 0 --
 pasted by hand.
 
 The `oauth://xai` ref resolves at request time against the credentials store;
-rotation is picked up live without restarting routectl. An upstream 401 makes
-routectl refresh the login and retry the request once. When the upstream marks
+rotation is picked up live without restarting routectl. An upstream 401 is
+retried with the current token when the rejected one was replaced meanwhile, or
+with a newer login from the credentials file, and only otherwise after one
+refresh per login and request. When the upstream marks
 the refresh token dead (`invalid_grant` on 400/401), routectl surfaces a
 "refresh token for `xai` expired or revoked" error naming the seat
 (`xai#<label>` for a labeled one) -- run `routectl login xai`, with

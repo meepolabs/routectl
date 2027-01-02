@@ -291,6 +291,25 @@ async fn complete_rewrites_model_to_upstream_on_an_own_target() {
 }
 
 #[tokio::test]
+async fn the_tried_model_is_the_id_the_provider_was_sent() {
+    for (forwarded, sent) in [(true, "opus"), (false, "claude-opus-upstream")] {
+        let (router, spy) = router_with_leg("opus", "prov", "claude-opus-upstream", forwarded);
+        let kept = routectl_core::RequestObservation::new();
+        let mut req = forwarded_req_for("opus");
+        req.routectl_internal.observation = Some(kept.clone());
+
+        router.complete(req).await.expect("the target serves");
+
+        assert_eq!(spy.seen_models(), [sent], "forwarded: {forwarded}");
+        assert_eq!(
+            kept.snapshot().tried_model,
+            routectl_core::TriedModel::One(sent.into()),
+            "forwarded: {forwarded}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn count_tokens_forwards_model_verbatim_on_a_forwarded_target() {
     let (router, spy) = router_with_leg("opus", "fwd-prov", "claude-opus-upstream", true);
     router
@@ -337,7 +356,7 @@ async fn stream_rewrites_model_to_upstream_on_an_own_target() {
 // the dropped `DispatchTarget` chain) can tell a forwarded row's
 // actual served model apart from `target.upstream`, and flag the row
 // as forwarded without re-deriving it from request-global bearer
-// presence. `served_model` (the K-triple nickname) is asserted
+// presence. `served_model` (the served nickname) is asserted
 // unchanged on both lanes -- it must never carry the wire model.
 
 #[tokio::test]
@@ -355,7 +374,7 @@ async fn complete_forwarded_target_records_client_model_as_served_upstream() {
     assert_eq!(
         dispatched.meta.served_model,
         Some("opus".to_string()),
-        "the K-triple nickname dimension must stay stable on the forwarded lane",
+        "the served nickname must stay stable on the forwarded lane",
     );
     assert!(
         dispatched.meta.served_forwarded_credential,

@@ -21,6 +21,21 @@ mod repair_chain {
     include!("field_repair_chain_effort_tests.rs");
     include!("field_repair_chain_effort_claim_tests.rs");
     include!("field_repair_chain_effort_pick_tests.rs");
+    include!("field_repair_operator_effort_tests.rs");
+    include!("field_repair_learning_off_tests.rs");
+    include!("field_repair_chain_off_tests.rs");
+    include!("field_repair_chain_later_attempt_tests.rs");
+    include!("field_repair_one_call_tests.rs");
+    include!("field_repair_config_value_tests.rs");
+    include!("field_repair_local_tests.rs");
+    include!("field_repair_retest_tests.rs");
+    include!("field_repair_again_tests.rs");
+    include!("field_repair_low_limit_tests.rs");
+    include!("field_repair_echoed_limit_tests.rs");
+    include!("field_repair_low_budget_tests.rs");
+    include!("field_repair_temperature_range_tests.rs");
+    include!("field_repair_beside_search_tests.rs");
+    include!("field_preflight_order_tests.rs");
 
     #[cfg(feature = "openai-responses")]
     mod responses {
@@ -143,49 +158,9 @@ mod repair_chain {
         );
     }
 
-    // -----------------------------------------------------------------------
-    // A row that re-repairs its field
-    // -----------------------------------------------------------------------
-
-    /// A lower limit than the captured one, named by the captured template.
-    const LOWER_LIMIT: u32 = 64_000;
-
-    /// The captured max_tokens refusal re-spelled for the limit the first
-    /// repair wrote: a refusal of the value that repair sent. Synthesized
-    /// from the committed template, so it parses exactly as a real one would.
-    fn lower_limit_refused() -> Error {
-        anthropic_rejection(&format!(
-            "max_tokens: {MODEL_LIMIT} > {LOWER_LIMIT}, which is the maximum allowed number \
-             of output tokens for claude-haiku-5-5"
-        ))
-    }
-
-    /// Refuse a max_tokens above the model limit, then one above the lower
-    /// limit, else serve. Thinking is never refused.
-    fn max_tokens_twice(body: &serde_json::Value, _: usize) -> Option<Error> {
-        let sent = sent_max_tokens(body)?;
-        if sent > u64::from(MODEL_LIMIT) {
-            return Some(max_tokens_rejection());
-        }
-        (sent > u64::from(LOWER_LIMIT)).then(lower_limit_refused)
-    }
-
-    /// A row that is not ranked never repairs its field twice: a refusal of
-    /// the ceiling its own repair wrote stops at that repair's declaration
-    /// and reaches the client, learning nothing. The ranked effort rows'
-    /// chain is in `field_repair_chain_effort_tests.rs`.
-    #[tokio::test]
-    async fn a_refused_repair_value_on_a_row_that_is_not_ranked_reaches_the_client() {
-        let seat = ChainSeat::new(Egress::Anthropic, max_tokens_twice);
-        let router = anthropic_router(&seat, ONE_ATTEMPT);
-
-        let dispatched = router
-            .complete_with_options(two_key_req(), RouterOptions::new())
-            .await;
-
-        assert!(dispatched.result.is_err(), "premise");
-        assert_eq!(seat.calls(), 2);
-        assert!(dispatched.meta.learned_capabilities.is_empty());
+    /// A refusal of the `max_tokens` field itself, naming no limit.
+    fn max_tokens_field_refused() -> Error {
+        anthropic_rejection("max_tokens: Extra inputs are not permitted")
     }
 
     // -----------------------------------------------------------------------
@@ -324,13 +299,13 @@ mod repair_chain {
         Some(unlocalized_rejection())
     }
 
-    /// The refusal of the operator's extra is answered by undoing that edit,
-    /// so it says nothing about the pending field.
+    /// The refusal of the operator's extra shows the upstream read past the
+    /// pending field, which commits though the request then ends refused.
     ///
-    /// Mutation check: move the moved-on check above `answer_declared` in
-    /// `on_rejection` -> red.
+    /// Mutation check: answer a config value before `settle_field_moved_on` in
+    /// `decide_rejection` -> red.
     #[tokio::test]
-    async fn a_refusal_a_declared_edit_answers_commits_nothing() {
+    async fn a_refused_operator_extra_commits_the_repair_before_it() {
         let seat = ChainSeat::new(Egress::Anthropic, disabled_then_extra);
         let router = chain_router(
             &[(&format!("{ANTHROPIC_API_TOML}{OPERATOR_EXTRA}"), &seat)],
@@ -352,15 +327,22 @@ mod repair_chain {
         assert_eq!(
             bodies.len(),
             3,
-            "refused, extra refused, undone and refused"
+            "refused, extra refused, removed and refused"
         );
         assert_eq!(bodies[1]["metadata"]["op_key"], json!("v"), "premise");
         assert!(
             bodies[2]["metadata"].get("op_key").is_none(),
-            "premise: the undo answered the refusal: {}",
+            "premise: the extra was removed: {}",
             bodies[2],
         );
-        assert_nothing_committed(&router, &dispatched, &unlocalized_rejection(), "declared");
+        assert!(dispatched.result.is_err());
+        assert_eq!(
+            verdicts(&dispatched.meta),
+            vec![(
+                thinking_disabled_key(),
+                Some(VerdictValue::Shape("thinking.type.adaptive")),
+            )],
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -468,8 +450,8 @@ mod repair_chain {
     /// adaptive, and that retry is refused for its stop sequence. The
     /// upstream read past adaptive, so the pending disabled step commits and
     /// the adaptive verdict clears, though the request ends refused. A retry
-    /// refused for adaptive itself proves nothing: nothing commits and the
-    /// adaptive verdict stays.
+    /// refused for adaptive itself, naming the type refused before it, proves
+    /// nothing: nothing commits and the adaptive verdict stays.
     ///
     /// Mutation check: delete the `thinking_type_proven` clear in
     /// `settle_field_moved_on` -> red on `different field` (the adaptive
@@ -492,7 +474,7 @@ mod repair_chain {
                 |body, position| match thinking_type(body) {
                     Some("adaptive") if position == 0 => Some(adaptive_refused_for_enabled()),
                     Some("disabled") => Some(anthropic_disabled_rejection()),
-                    Some("adaptive") => Some(adaptive_refused_for_enabled()),
+                    Some("adaptive") => Some(adaptive_refused()),
                     _ => None,
                 },
                 false,
@@ -708,5 +690,62 @@ mod repair_chain {
             succeeded(&dispatched.meta),
             vec![(THINKING_DISABLED_PATH, true, true)],
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // Operator override
+    // -----------------------------------------------------------------------
+
+    /// `force_supported` decides what is sent first, not what a refusal does:
+    /// the forced field goes out on every request and each refusal of it is
+    /// repaired, the first one learned as for any other field. Without the
+    /// override the second request goes out without the field.
+    #[tokio::test]
+    async fn a_refused_field_the_operator_forces_is_still_repaired_and_learned() {
+        for (forced, second_carried) in [(true, vec![true, false]), (false, vec![false])] {
+            // Arrange
+            let seat = ChainSeat::new(Egress::OpenAiCompat, |body, _| {
+                refuse_first_of(&["temperature"], body)
+            });
+            let overrides = if forced {
+                format!(
+                    "\n[capability.overrides.p0]\nforce_supported = [\"{}\"]\n",
+                    key("temperature")
+                )
+            } else {
+                String::new()
+            };
+            let router = chain_router(
+                &[(OPENAI_COMPAT_TOML, &seat)],
+                &format!("{ONE_ATTEMPT}{overrides}"),
+            );
+
+            // Act
+            let mut seen = Vec::new();
+            for _ in 0..2 {
+                let before = seat.calls();
+                let done = router
+                    .complete_with_options(compat_req(&["temperature"]), RouterOptions::new())
+                    .await;
+                assert!(done.result.is_ok(), "forced={forced}: served");
+                acknowledge_meta(&router, &done.meta);
+                let carried: Vec<bool> = seat.bodies()[before..]
+                    .iter()
+                    .map(|body| body.get("temperature").is_some())
+                    .collect();
+                seen.push((carried, verdicts(&done.meta)));
+            }
+
+            // Assert
+            assert_eq!(
+                seen,
+                [
+                    (vec![true, false], vec![(key("temperature"), None)]),
+                    (second_carried, Vec::new()),
+                ],
+                "forced={forced}",
+            );
+            assert_eq!(router.field_verdicts().snapshot_len(), 1, "forced={forced}");
+        }
     }
 }

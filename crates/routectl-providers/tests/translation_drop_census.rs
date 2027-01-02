@@ -2,7 +2,7 @@
 //! request-translation surfaces (`openai_compat/wire_lift/`,
 //! `bedrock/converse/`, `gemini/`, `openai_responses/`), plus the single
 //! files swept on their own (`openai_compat/request.rs`,
-//! `anthropic_api/request.rs`, `bedrock/invoke.rs`).
+//! `anthropic_api/mod.rs`, `anthropic_api/request.rs`, `bedrock/invoke.rs`).
 //!
 //! This file owns the GRAMMAR RULES and the pinned population. The parser
 //! itself lives in `translation_drop_census/marker.rs` as a shared module, so
@@ -89,43 +89,45 @@ use marker::{
 /// surface's total, which is precisely how the test-code cut described above
 /// would have hidden the `gemini/schema.rs` markers.
 const EXPECTED_MARKERS_PER_FILE: &[(&str, usize)] = &[
-    ("anthropic_api/request.rs", 18),
+    ("anthropic_api/mod.rs", 3),
+    ("anthropic_api/request.rs", 23),
+    ("bedrock/converse/citations.rs", 1),
     ("bedrock/converse/extras.rs", 6),
     ("bedrock/converse/messages.rs", 25),
-    ("bedrock/converse/request.rs", 2),
+    ("bedrock/converse/request.rs", 5),
     ("bedrock/converse/system.rs", 7),
-    ("bedrock/converse/tools.rs", 13),
-    ("bedrock/invoke.rs", 8),
+    ("bedrock/converse/tools.rs", 14),
+    ("bedrock/invoke.rs", 12),
     ("gemini/cloudcode.rs", 2),
     ("gemini/mod.rs", 1),
-    ("gemini/request.rs", 26),
+    ("gemini/request.rs", 30),
     ("gemini/schema.rs", 7),
-    ("openai_compat/request.rs", 18),
-    ("openai_compat/wire_lift/content.rs", 9),
+    ("openai_compat/request.rs", 20),
+    ("openai_compat/wire_lift/content.rs", 11),
     ("openai_compat/wire_lift/response_format.rs", 4),
     ("openai_compat/wire_lift/thinking.rs", 3),
-    ("openai_compat/wire_lift/tool_choice.rs", 5),
+    ("openai_compat/wire_lift/tool_choice.rs", 6),
     ("openai_compat/wire_lift/tool_result.rs", 14),
     ("openai_compat/wire_lift/tool_use.rs", 2),
-    ("openai_compat/wire_lift/tools.rs", 1),
+    ("openai_compat/wire_lift/tools.rs", 2),
     ("openai_responses/document.rs", 3),
     ("openai_responses/extras.rs", 8),
     ("openai_responses/item_members.rs", 1),
     ("openai_responses/mantle_guard.rs", 3),
     ("openai_responses/messages.rs", 12),
-    ("openai_responses/mod.rs", 1),
-    ("openai_responses/request.rs", 7),
+    ("openai_responses/mod.rs", 3),
+    ("openai_responses/request.rs", 9),
     ("openai_responses/response.rs", 1),
-    ("openai_responses/sse.rs", 2),
+    ("openai_responses/sse.rs", 5),
     ("openai_responses/system.rs", 4),
-    ("openai_responses/tools.rs", 5),
+    ("openai_responses/tools.rs", 9),
 ];
 
 /// Population per verdict shape. A cheap review signal on bulk retagging: a
 /// counted arm relabelled `structural` keeps the per-file total unchanged.
-const EXPECTED_LANE_MARKERS: usize = 134;
+const EXPECTED_LANE_MARKERS: usize = 170;
 const EXPECTED_POLICY_ACTION_MARKERS: usize = 30;
-const EXPECTED_STRUCTURAL_MARKERS: usize = 54;
+const EXPECTED_STRUCTURAL_MARKERS: usize = 56;
 
 /// The `fidelity-risk` register: a same-dialect-reachable candidate, which is
 /// a worse defect to be FILED rather than an accepted drop. Pinned by CONTENT
@@ -155,6 +157,7 @@ const EXPECTED_SILENT: &[(&str, &str)] = &[];
 /// under a name that derivation does not recognize is red here rather than
 /// scanned as production source.
 const EXPECTED_TEST_FILES: &[&str] = &[
+    "bedrock/converse/citations_tests.rs",
     "bedrock/converse/eventstream_history_compat_tests.rs",
     "bedrock/converse/eventstream_tests.rs",
     "bedrock/converse/extras_beta_merge_tests.rs",
@@ -165,6 +168,7 @@ const EXPECTED_TEST_FILES: &[&str] = &[
     "bedrock/converse/messages_image_policy_tests.rs",
     "bedrock/converse/messages_other_role_tests.rs",
     "bedrock/converse/messages_reasoning_warn_tests.rs",
+    "bedrock/converse/messages_search_result_tests.rs",
     "bedrock/converse/messages_tests.rs",
     "bedrock/converse/messages_tool_result_cache_control_tests.rs",
     "bedrock/converse/request_builtin_tools_tests.rs",
@@ -194,6 +198,7 @@ const EXPECTED_TEST_FILES: &[&str] = &[
     "openai_responses/auth_wiring_tests.rs",
     "openai_responses/client_identity_wire_tests.rs",
     "openai_responses/conversation_identity_tests.rs",
+    "openai_responses/cookie_path_isolation_tests.rs",
     "openai_responses/e2e_tests.rs",
     "openai_responses/empty_optional_complete_tests.rs",
     "openai_responses/empty_optional_tests.rs",
@@ -204,6 +209,7 @@ const EXPECTED_TEST_FILES: &[&str] = &[
     "openai_responses/lane_tag_emission_tests.rs",
     "openai_responses/mantle_media_tests.rs",
     "openai_responses/output_item_gate_tests.rs",
+    "openai_responses/own_tool_choice_tests.rs",
     "openai_responses/parse_once_tests.rs",
     "openai_responses/reasoning_continuity_tests.rs",
     "openai_responses/redirect_tests.rs",
@@ -224,12 +230,17 @@ const EXPECTED_TEST_FILES: &[&str] = &[
     "openai_responses/request_tool_result_media_tests.rs",
     "openai_responses/request_tests.rs",
     "openai_responses/response_tests.rs",
+    "openai_responses/scratch_jar_test_support.rs",
+    "openai_responses/sse_call_order_tests.rs",
     "openai_responses/sse_carriage_tests.rs",
+    "openai_responses/sse_odd_stream_tests.rs",
     "openai_responses/sse_passthrough_tests.rs",
     "openai_responses/sse_reasoning_part_tests.rs",
+    "openai_responses/sse_refusal_tests.rs",
     "openai_responses/sse_tests.rs",
     "openai_responses/sse_tool_args_tests.rs",
     "openai_responses/stream_terminal_tests.rs",
+    "openai_responses/whole_reply_tests.rs",
     "openai_responses/wire_tap_tests.rs",
 ];
 

@@ -4,8 +4,30 @@
     model: 'By model',
     alias: 'By alias',
     provider: 'By provider',
-    seat: 'By seat'
+    seat: 'By seat',
+    client: 'By client'
   };
+
+  // The client token of a request routectl did not recognize the sender of.
+  var OTHER_CLIENT = 'other';
+
+  // A group's name as the table shows it. An account reads as the server names
+  // it, or as its key where it has no name. The server names a client by its
+  // stored token; one this build does not know is shown as sent.
+  function groupName(g) {
+    if (g.display_name !== null) { return g.display_name; }
+    if (selectedGroupBy !== 'client') { return g.label; }
+    return ownWords(HARNESS_NAMES, g.label) || (g.label === OTHER_CLIENT ? 'Other' : g.label);
+  }
+
+  // The name, with the account key it stands for in the title.
+  function groupCell(g) {
+    if (g.display_name === null) { return groupName(g); }
+    var name = document.createElement('span');
+    name.textContent = groupName(g);
+    name.title = g.label;
+    return name;
+  }
 
   // The height the group section last drew at, held while the section waits
   // for the answer to a new selection, so a loading section never collapses
@@ -13,11 +35,20 @@
   var trafficSectionPx = 0;
 
   var TRAFFIC_READ_FAILED = "Couldn't read traffic from routectl";
+  var TRAFFIC_READ_TIMED_OUT = 'This range took too long to read; retrying. Try a shorter one';
 
-  // Latency is read over every request while time to first token
+  function trafficRetryingText() {
+    return SOURCES[QUERY_SOURCE].code === 'query_timeout' ? TRAFFIC_READ_TIMED_OUT : null;
+  }
+
+  // Latency is read over every request that was sent while time to first token
   // (TTFT_POPULATION) is read over streamed successes only, so a failing
   // group's latency can sit under its time to first token.
-  var LATENCY_POPULATION = 'over every request, failures included';
+  var LATENCY_POPULATION = 'over every request sent to a provider, failures included';
+
+  var ERROR_RATE_METHOD = 'errors over successes plus errors; disconnected, cancelled and not sent requests are left out';
+
+  var NOT_SENT_MEANING = 'the request was not sent to a provider: routectl held it back, refused it or could not prepare it';
 
   // What was served in the selected range: the scope strip and the grouping
   // picker, then one sortable table with a row per group.
@@ -25,7 +56,7 @@
     var stack = tabStack();
     stack.appendChild(trafficControls());
     var section = viewSection(QUERY_SOURCE, buildTrafficGroups, GROUP_BY_TITLES[selectedGroupBy],
-      TRAFFIC_READ_FAILED);
+      TRAFFIC_READ_FAILED, trafficRetryingText());
     reserveTrafficHeight(section);
     stack.appendChild(section);
     return stack;
@@ -82,9 +113,7 @@
     });
     var body = markRefreshUnit(document.createElement('div'), 'traffic-card');
     body.className = 'card';
-    var table = trafficTable(ranked);
-    body.appendChild(tableScroll(table));
-    if (hasApiPriceStar(table.t)) { body.appendChild(apiPriceNote()); }
+    body.appendChild(tableScroll(trafficTable(ranked)));
     return trafficSection(trafficHint(ranked.length, view.groups.length - live.length), body);
   }
 
@@ -96,29 +125,26 @@
     return wrap;
   }
 
-  // The API-price star's one explanation, drawn only when a cell carries
-  // the star.
-  function apiPriceNote() {
-    var line = document.createElement('p');
-    line.className = 'traffic-note';
-    line.textContent = API_PRICE_NOTE;
-    return line;
-  }
-
   function trafficTable(groups) {
     var tbl = mkTable('traffic-groups', 'Traffic ' + GROUP_BY_TITLES[selectedGroupBy].toLowerCase(), [
-      sortBy(K('Group'), 'group', function (g) { return g.label; }),
+      sortBy(groupColumn('Group'), 'group', groupName),
       sortBy(N('Requests'), 'requests', function (g) { return num0(g.metrics.requests); }),
-      sortBy(N('Error rate'), 'errors', function (g) { return errorRate(g.metrics); }),
+      sortBy(titled(N(COST_LABEL), COST_METHOD), 'cost', function (g) { return estimatedCost(g.metrics); }),
+      sortBy(titled(N('Error rate'), ERROR_RATE_METHOD), 'errors', function (g) { return errorRate(g.metrics); }),
       sortBy(N('Input'), 'input', function (g) { return num0(g.metrics.input_tokens); }),
       sortBy(N('Output'), 'output', function (g) { return num0(g.metrics.output_tokens); }),
       sortBy(N('Cache read'), 'cacheread', function (g) { return cacheReadTokens(g.metrics); }),
       sortBy(N('Cache write'), 'cachewrite', function (g) { return cacheWritten(g.metrics); }),
-      sortBy(N('Cost'), 'cost', function (g) { return estimatedCost(g.metrics).usd; }),
       sortBy(titled(N('Cache hit'), CACHE_HIT_METHOD), 'cache', function (g) { return g.metrics.cache_hit_pct; })
     ], { expandable: true, sortable: true, rowKey: function (g) { return g.label; } });
     fillRows(tbl, groups, function (g, key) { trafficRow(tbl, g, key); });
     return tbl;
+  }
+
+  // A client's name is a word; every other grouping's is an identifier the
+  // operator copies.
+  function groupColumn(label) {
+    return selectedGroupBy === 'client' ? R(label) : K(label);
   }
 
   function titled(col, title) {
@@ -129,19 +155,20 @@
   function trafficRow(tbl, g, key) {
     var m = g.metrics;
     xrow(tbl, key, [
-      g.label,
-      magSpan(m.requests),
+      groupCell(g),
+      requestsFigure(m),
+      estimatedCostFigure(m),
       errorRateFigure(m),
       magSpan(m.input_tokens),
       magSpan(m.output_tokens),
       magSpan(cacheReadTokens(m)),
       magSpan(cacheWritten(m)),
-      estimatedCostFigure(m),
       cacheHitFigure(m.cache_hit_pct)
     ], {
       pairs: trafficPairs(m),
-      blocks: [errorClassBlock(m), aliasChainBlock(g), missingPriceBlock(trafficMissingPrices(m))]
-    });
+      blocks: [errorClassBlock(m), endedEarlyBlock(m, rowDomId(tbl.id, key)), aliasChainBlock(g),
+        costSourcesBlock(m), missingPriceBlock(trafficMissingPrices(m))]
+    }, null, groupName(g));
   }
 
   function trafficHint(shown, omitted) {
@@ -157,9 +184,20 @@
 
   // ---- traffic: row figures --------------------------------------------
 
+  // Every request, then the ones the error rate leaves out.
+  function requestsFigure(m) {
+    var cell = document.createDocumentFragment();
+    cell.appendChild(magSpan(m.requests));
+    cell.appendChild(earlyEndingLines(m));
+    return cell;
+  }
+
+  // The share of failures among the requests that succeeded or failed; null
+  // when there were neither, which is not a rate of zero.
   function errorRate(m) {
-    var req = num0(m.requests);
-    return req > 0 ? num0(m.errors) / req * 100 : null;
+    var errors = num0(m.errors);
+    var settled = num0(m.ok) + errors;
+    return settled > 0 ? errors / settled * 100 : null;
   }
 
   // One decimal, so a rate under one percent still reads as a rate; a rate
@@ -229,9 +267,86 @@
     return { label: 'Errors', node: tally, cls: 'traffic-errors' };
   }
 
+  // The requests the error rate leaves out, one entry per kind with any: its
+  // name in an opened row, its word after a count, its count, what the name
+  // means where it needs saying, and whether its line under a Requests figure
+  // is in the failure color: a request that was not sent got no answer, and
+  // may have no other sign on the page, so it comes first, next to the errors.
+  // Disconnects before a model was picked are already part of the disconnect
+  // count.
+  function earlyEndings(m) {
+    return [
+      { name: 'Not sent', word: 'not sent', count: num0(m.not_sent_total), hint: NOT_SENT_MEANING, neg: true },
+      { name: 'Client disconnected', word: 'disconnected', count: num0(m.client_disconnect_total) },
+      { name: 'Cancelled', word: 'cancelled', count: num0(m.cancelled_total) }
+    ].filter(function (kind) { return kind.count > 0; });
+  }
+
+  // One line per kind for under a Requests figure; empty when there were none.
+  // With an `idPrefix` a line whose kind has a hint is a keyboard stop showing
+  // it; without one every line is plain text, so a table of figures does not
+  // gain a stop per row.
+  function earlyEndingLines(m, idPrefix) {
+    var lines = document.createDocumentFragment();
+    earlyEndings(m).forEach(function (kind) {
+      var line = document.createElement('span');
+      line.className = 'ended-line' + (kind.neg ? ' neg' : '');
+      var text = humanCount(kind.count) + ' ' + kind.word;
+      line.append(idPrefix ? endingLabel(idPrefix, kind, text) : text);
+      lines.appendChild(line);
+    });
+    return lines;
+  }
+
+  // `text` for `kind`, as a label with the kind's hint where it has one.
+  function endingLabel(idPrefix, kind, text) {
+    return kind.hint ? hintLabel(idPrefix + '-' + idKey(kind.name), text, kind.hint) : text;
+  }
+
+  function endedEarlyBlock(m, rowId) {
+    var kinds = earlyEndings(m);
+    if (!kinds.length) { return null; }
+    var tally = tallyList();
+    kinds.forEach(function (kind) {
+      tally.appendChild(tallyRow(endingLabel(rowId, kind, kind.name),
+        countCell(humanCount(kind.count))));
+    });
+    return { label: 'Not in error rate', node: tally, cls: 'traffic-ended' };
+  }
+
+  // The cost's dollars by the credential each request was served with, one row
+  // per source present, `-` for one with no price; null when a configured
+  // credential served everything, as the cost column then says it all.
+  function costSourcesBlock(m) {
+    var sources = m.credential_sources;
+    var tokens = credentialSourceTokens(sources);
+    if (tokens.every(function (token) { return token === CONFIGURED_SOURCE; })) { return null; }
+    var tally = tallyList();
+    tokens.forEach(function (token) {
+      var dollars = dollarFigure(sources[token].estimated_cost_usd);
+      dollars.classList.add('traffic-tally-value', 'traffic-tally-count');
+      tally.appendChild(tallyRow(credentialSourceName(token), dollars));
+    });
+    return { label: 'Cost by credential', node: tally, cls: 'traffic-sources' };
+  }
+
+  // The sources present, the named ones in their listed order, then any other
+  // in the server's.
+  function credentialSourceTokens(sources) {
+    var named = CREDENTIAL_SOURCES.map(function (pair) { return pair[0]; });
+    var present = Object.keys(sources);
+    return named.filter(function (token) { return present.indexOf(token) >= 0; })
+      .concat(present.filter(function (token) { return named.indexOf(token) < 0; }));
+  }
+
+  function credentialSourceName(token) {
+    var pair = CREDENTIAL_SOURCES.filter(function (p) { return p[0] === token; })[0];
+    return pair ? pair[1] : token;
+  }
+
   // Rows of a name and its value, the names in one column and the values
   // in the next, so every value of the list starts (or, for a count, ends)
-  // at one x.
+  // at one x. A name is text, or a hintLabel where it needs explaining.
   function tallyList() {
     var list = document.createElement('div');
     list.className = 'traffic-tally';
@@ -243,7 +358,7 @@
     row.className = 'traffic-tally-row';
     var nameEl = document.createElement('span');
     nameEl.className = 'traffic-tally-name';
-    nameEl.textContent = name;
+    nameEl.append(name);
     row.appendChild(nameEl);
     row.appendChild(value || document.createElement('span'));
     return row;
@@ -376,12 +491,13 @@
   }
 
   // An alias group's chain in order, one line per top-level step with its
-  // share of the group, then the requests served off the chain and the ones
-  // never dispatched, each only when there were any: together they are the
-  // group's requests. A step that names another alias reads as that alias.
+  // share of the group's sent requests, then the ones served off the chain and
+  // the ones with no provider recorded, each only when there were any: together
+  // they are the sent requests, and endedEarlyBlock lists the others. A step
+  // that names another alias reads as that alias.
   function aliasChainBlock(g) {
     if (!g.steps) { return null; }
-    var total = num0(g.metrics.requests);
+    var total = num0(g.metrics.requests) - num0(g.metrics.not_sent_total);
     var block = blockLines();
     if (!g.steps.length) {
       block.appendChild(chainLine(null, 'this name resolves to no configured chain', null, total));
@@ -401,7 +517,7 @@
     });
     if (num0(g.off_chain) > 0) { block.appendChild(chainLine('off chain', null, g.off_chain, total)); }
     if (num0(g.not_dispatched) > 0) {
-      block.appendChild(chainLine('not dispatched', null, g.not_dispatched, total));
+      block.appendChild(chainLine('no provider recorded', null, g.not_dispatched, total));
     }
     return { label: 'Alias chain', node: block, cls: 'traffic-chain' };
   }
@@ -442,8 +558,8 @@
     return line;
   }
 
-  // An exact count, so the step lines add up to the group on screen, and its
-  // whole-percent share of the group.
+  // An exact count, so the step lines add up on screen, and its whole-percent
+  // share of `total`; no share when that is zero.
   function countShare(n, total) {
     var span = document.createElement('span');
     span.className = 'traffic-count';

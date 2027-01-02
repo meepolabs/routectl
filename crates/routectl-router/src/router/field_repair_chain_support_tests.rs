@@ -38,9 +38,13 @@ type Respond = fn(&serde_json::Value, usize) -> Option<Error>;
 enum Egress {
     Anthropic,
     OpenAiCompat,
+    /// OpenAI Chat with an upstream id that gets the modern chat shape.
+    OpenAiCompatModern,
     /// OpenAI Responses on one auth lane.
     #[cfg(feature = "openai-responses")]
     OpenAiResponses(routectl_providers::openai_responses::AuthKind),
+    #[cfg(feature = "bedrock")]
+    BedrockConverse,
 }
 
 /// A seat that assembles each attempt's body with the real egress,
@@ -89,7 +93,7 @@ impl ChainSeat {
                 }
                 Ok(body)
             }
-            Egress::OpenAiCompat => normalize(
+            Egress::OpenAiCompat | Egress::OpenAiCompatModern => normalize(
                 "chain-seat",
                 req,
                 ReasoningDialect::OpenAi,
@@ -98,10 +102,15 @@ impl ChainSeat {
             ),
             #[cfg(feature = "openai-responses")]
             Egress::OpenAiResponses(auth_kind) => responses_body(auth_kind, req),
+            #[cfg(feature = "bedrock")]
+            Egress::BedrockConverse => converse_body(req),
         }
     }
 
     fn answer(&self, req: &ChatRequest) -> Result<()> {
+        if let Some(slot) = req.routectl_internal.beta_assembly.as_ref() {
+            slot.record(routectl_core::BetaAssembly::new(Vec::new(), Vec::new()));
+        }
         let body = self.body_of(req)?;
         let position = {
             let mut bodies = self.bodies.lock();
@@ -166,8 +175,11 @@ fn chain_router(seats: &[(&str, &Arc<ChainSeat>)], extra_toml: &str) -> Router {
                 let upstream = match seat.egress {
                     Egress::Anthropic => "upstream",
                     Egress::OpenAiCompat => UNPROFILED_MODEL,
+                    Egress::OpenAiCompatModern => "gpt-5.6-terra",
                     #[cfg(feature = "openai-responses")]
                     Egress::OpenAiResponses(_) => "gpt-5.6-terra",
+                    #[cfg(feature = "bedrock")]
+                    Egress::BedrockConverse => CONVERSE_MODEL,
                 };
                 (
                     format!("m{idx}"),
@@ -189,26 +201,43 @@ fn anthropic_router(seat: &Arc<ChainSeat>, extra_toml: &str) -> Router {
 }
 
 /// The body the OpenAI Responses egress on `auth_kind` assembles for `req`.
-///
-/// Built and dropped on a thread with no async runtime: the provider's drop
-/// persists its cookie jar under the user's home directory whenever a runtime
-/// is reachable, and a test must never write there.
 #[cfg(feature = "openai-responses")]
 fn responses_body(
     auth_kind: routectl_providers::openai_responses::AuthKind,
     req: &ChatRequest,
 ) -> Result<serde_json::Value> {
-    use routectl_providers::openai_responses::{OpenAiResponsesConfig, OpenAiResponsesProvider};
-    std::thread::scope(|scope| {
-        scope
-            .spawn(|| {
-                let mut cfg = OpenAiResponsesConfig::new("chain-seat", "k");
-                cfg.auth_kind = auth_kind;
-                OpenAiResponsesProvider::new(cfg).normalize_request(req)
-            })
-            .join()
-            .expect("the body assembly thread finishes")
-    })
+    let mut cfg =
+        routectl_providers::openai_responses::OpenAiResponsesConfig::new("chain-seat", "k");
+    cfg.auth_kind = auth_kind;
+    let jar = crate::cookie_jar_test_support::ScratchJar::new();
+    jar.provider(cfg).normalize_request(req)
+}
+
+/// A synthetic Claude id, so the Converse body carries the Anthropic fields
+/// and no baked catalog prior applies.
+#[cfg(feature = "bedrock")]
+const CONVERSE_MODEL: &str = "us.anthropic.zz-effort";
+
+/// The body the Bedrock Converse egress assembles for `req`.
+#[cfg(feature = "bedrock")]
+fn converse_body(req: &ChatRequest) -> Result<serde_json::Value> {
+    converse_body_for(CONVERSE_MODEL, req)
+}
+
+/// [`converse_body`] on the upstream `model`.
+#[cfg(feature = "bedrock")]
+fn converse_body_for(model: &str, req: &ChatRequest) -> Result<serde_json::Value> {
+    use routectl_providers::bedrock::{BedrockApiShape, BedrockConfig, BedrockCreds, converse};
+    let cfg = BedrockConfig {
+        id: "chain-seat".into(),
+        region: "us-east-1".into(),
+        model_id: model.into(),
+        api_shape: BedrockApiShape::Converse,
+        creds: BedrockCreds::BearerKey { key: "k".into() },
+        user_agent: None,
+        header_extras: Vec::new(),
+    };
+    converse::normalize_request(&cfg, req)
 }
 
 // -----------------------------------------------------------------------

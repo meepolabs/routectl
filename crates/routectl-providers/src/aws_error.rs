@@ -325,12 +325,7 @@ pub fn redacted_body_text(body: &UpstreamBody) -> Cow<'_, str> {
     let Some(parsed) = body.parsed().map(ParsedErrorBody::value) else {
         return routectl_core::redact_error_body_text(body.text());
     };
-    let redacted = routectl_core::redact_prompts_in(parsed);
-    if &redacted == parsed {
-        Cow::Borrowed(body.text())
-    } else {
-        Cow::Owned(redacted.to_string())
-    }
+    routectl_core::redact_parsed_error_body(body.text(), parsed)
 }
 
 /// The Bedrock in-stream exception members routectl recognizes, with the
@@ -606,6 +601,18 @@ mod render_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn redacted_body_text_is_written_anew_with_a_credential_named_key() {
+        let body = r#"{"access_token":["TOKEN-SENTINEL"],"access_token":"<redacted len=7>"}"#;
+
+        let upstream = routectl_core::UpstreamBody::new(body);
+
+        assert_eq!(
+            super::redacted_body_text(&upstream),
+            r#"{"access_token":"<redacted len=7>"}"#
+        );
+    }
 
     /// The lifted token of [`classify_aws_error_type_header`], `None` for
     /// any unusable header.
@@ -1225,20 +1232,28 @@ mod tests {
 
     /// Each fixed reason label owns a distinct bounded counter slot: bumping
     /// one advances only that slot. An unknown label is a no-op that reads
-    /// back 0.
+    /// back 0. In a process of its own, since other tests raise the counters.
     #[test]
     fn unusable_header_counter_bumps_each_reason_slot() {
-        for reason in ["missing", "invalid", "ambiguous", "conflict"] {
-            let before = error_type_header_unusable_count(reason);
-            incr_error_type_header_unusable(reason);
-            assert_eq!(
-                error_type_header_unusable_count(reason),
-                before + 1,
-                "reason {reason} slot must advance by exactly one",
-            );
-        }
-        // An out-of-set label never allocates a slot and reads back 0.
-        incr_error_type_header_unusable("bogus");
-        assert_eq!(error_type_header_unusable_count("bogus"), 0);
+        routectl_testkit::child_process::in_child(
+            module_path!(),
+            "unusable_header_counter_bumps_each_reason_slot",
+            &[],
+            |_| {
+                let reasons = ["missing", "invalid", "ambiguous", "conflict"];
+                let counts = || reasons.map(error_type_header_unusable_count);
+                for (slot, reason) in reasons.into_iter().enumerate() {
+                    let mut expected = counts();
+                    expected[slot] += 1;
+                    incr_error_type_header_unusable(reason);
+                    assert_eq!(counts(), expected, "{reason} advances its own slot by one");
+                }
+                // An out-of-set label never allocates a slot and reads back 0.
+                let before = counts();
+                incr_error_type_header_unusable("bogus");
+                assert_eq!(counts(), before, "an unknown label moves no slot");
+                assert_eq!(error_type_header_unusable_count("bogus"), 0);
+            },
+        );
     }
 }

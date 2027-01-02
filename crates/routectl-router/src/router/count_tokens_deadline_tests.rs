@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use super::{Router, RouterOptions};
 use crate::config::{AliasValue, Config, ProviderEntry, ProviderRuntimePolicy};
 use crate::resolved::ResolvedModel;
-use crate::runtime_state::CircuitPhase;
+use crate::runtime_state::{CircuitPhase, UnusableCause};
 
 const ALIAS: &str = "a";
 const FIRST: &str = "m1";
@@ -261,11 +261,18 @@ async fn a_timeout_that_walks_on_logs_the_seat_failed_message() {
     );
 }
 
-/// `(row, the seats and their behaviours, which seats are parked, how the count ends)`.
+/// Why a seat's credential keeps it from being dialed.
+#[derive(Clone, Copy)]
+enum Blocked {
+    Parked,
+    Unusable,
+}
+
+/// `(row, the seats and their behaviours, which seats are blocked, how the count ends)`.
 type ExhaustionRow = (
     &'static str,
     [(&'static str, Behaviour); 2],
-    &'static [&'static str],
+    &'static [(&'static str, Blocked)],
     String,
 );
 
@@ -273,7 +280,7 @@ type ExhaustionRow = (
 async fn an_exhausted_count_returns_the_last_timeout_then_a_parked_seat_then_the_501() {
     let all_refused = "not implemented: count_tokens: all capable providers returned a \
                        capability error (cannot count)";
-    let rows: [ExhaustionRow; 6] = [
+    let rows: [ExhaustionRow; 8] = [
         (
             "the last of two timeouts",
             [(FIRST, Behaviour::Hangs), (SECOND, Behaviour::Hangs)],
@@ -289,13 +296,25 @@ async fn an_exhausted_count_returns_the_last_timeout_then_a_parked_seat_then_the
         (
             "a timeout outranks a later parked seat",
             [(FIRST, Behaviour::Hangs), (SECOND, Behaviour::Answers)],
-            &[SECOND],
+            &[(SECOND, Blocked::Parked)],
+            timed_out_on(FIRST),
+        ),
+        (
+            "a timeout outranks a later unusable seat",
+            [(FIRST, Behaviour::Hangs), (SECOND, Behaviour::Answers)],
+            &[(SECOND, Blocked::Unusable)],
             timed_out_on(FIRST),
         ),
         (
             "a timeout outranks an earlier parked seat",
             [(FIRST, Behaviour::Answers), (SECOND, Behaviour::Hangs)],
-            &[FIRST],
+            &[(FIRST, Blocked::Parked)],
+            timed_out_on(SECOND),
+        ),
+        (
+            "a timeout outranks an earlier unusable seat",
+            [(FIRST, Behaviour::Answers), (SECOND, Behaviour::Hangs)],
+            &[(FIRST, Blocked::Unusable)],
             timed_out_on(SECOND),
         ),
         (
@@ -304,7 +323,7 @@ async fn an_exhausted_count_returns_the_last_timeout_then_a_parked_seat_then_the
                 (FIRST, Behaviour::Answers),
                 (SECOND, Behaviour::CannotCount),
             ],
-            &[FIRST],
+            &[(FIRST, Blocked::Parked)],
             "refused: account_parked".into(),
         ),
         (
@@ -318,11 +337,16 @@ async fn an_exhausted_count_returns_the_last_timeout_then_a_parked_seat_then_the
         ),
     ];
 
-    for (name, seats, parked, expected) in rows {
+    for (name, seats, blocked, expected) in rows {
         let seats = seats.map(|(nickname, behaviour)| (nickname, SeatProvider::new(behaviour)));
         let router = router_over(&seats, &[FIRST, SECOND], Some(0));
-        for nickname in parked {
-            park(&router, nickname);
+        for (nickname, why) in blocked {
+            match why {
+                Blocked::Parked => park(&router, nickname),
+                Blocked::Unusable => assert!(
+                    router.mark_credential_unusable_for_tests(nickname, UnusableCause::Revoked)
+                ),
+            }
         }
 
         let end = count(&router).await;

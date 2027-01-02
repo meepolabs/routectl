@@ -1381,3 +1381,37 @@ fn an_abandoned_guard_cannot_decrement_the_new_lifecycles_count() {
         "and the live guard's own drop still settles its entry",
     );
 }
+
+/// Each asked lifecycle gets the resident state only when it is that
+/// lifecycle's own, a suspension included, and the answers keep their order.
+///
+/// Mutation check: drop the incarnation filter in `snapshots_at` -> red (the
+/// superseded lifecycle reads as suspended).
+#[test]
+fn a_bulk_read_answers_each_lifecycle_with_its_own_state_only() {
+    let registry = FieldCanaryRegistry::new();
+    let (suspended, confirmed, absent) = (key("model-a"), key("model-b"), key("model-c"));
+    registry.acknowledge_confirmation(&suspended, 2, 1);
+    registry
+        .claim_due_canary(&suspended, 2)
+        .expect("claim admitted")
+        .settle(CanaryOutcome::Regressed);
+    registry.acknowledge_confirmation(&confirmed, 1, 3);
+
+    let read = registry.snapshots_at(&[
+        Some((suspended.clone(), 1)),
+        None,
+        Some((suspended, 2)),
+        Some((absent, 1)),
+        Some((confirmed, 1)),
+    ]);
+
+    let facts: Vec<_> = read
+        .iter()
+        .map(|state| state.map(|s| (s.incarnation, s.confirmations, s.preflight_suspended)))
+        .collect();
+    assert_eq!(
+        facts,
+        vec![None, None, Some((2, 1, true)), None, Some((1, 3, false))]
+    );
+}

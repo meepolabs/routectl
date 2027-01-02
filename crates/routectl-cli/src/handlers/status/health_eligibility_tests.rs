@@ -151,26 +151,19 @@ const FILE_SEAT: Seat = (
     "openai-compat",
     "file:///fixture/delta.key",
 );
-const UNKNOWN_PROVIDER: Seat = (
-    "unknown",
-    "epsilon",
-    "anthropic-api",
-    "oauth://made-up#seat-e",
-);
 const FREE: Seat = (
     "free",
     "alpha-free",
     "anthropic-api",
     "oauth://anthropic#seat-free",
 );
-const MARKED: [(Seat, UnusableCause); 7] = [
+const MARKED: [(Seat, UnusableCause); 6] = [
     (ANTHROPIC_LABELED, UnusableCause::Revoked),
     (ANTHROPIC_DEFAULT, UnusableCause::NotLoggedIn),
     (CODEX_LABELED, UnusableCause::Expired),
     (CODEX_DEFAULT, UnusableCause::Revoked),
     (ENV_SEAT, UnusableCause::Unreadable),
     (FILE_SEAT, UnusableCause::Unreadable),
-    (UNKNOWN_PROVIDER, UnusableCause::Unreadable),
 ];
 
 fn direct_config(seats: &[Seat]) -> Config {
@@ -222,19 +215,15 @@ fn router_marking(marked: &[(Seat, UnusableCause)]) -> Router {
 
 /// Each unusable seat's row names the reason, its cause, when it was marked,
 /// and what readmits it: a login seat's bare command in `fix` with a null
-/// `remediation`, and for an env, file or unknown-provider seat a null `fix`
+/// `remediation`, and for an env or file seat a null `fix`
 /// with the correction in `remediation`, so a sentence is never offered as a
 /// command. An unmarked seat's row is all null. An env or file seat's row
 /// names the entry and scheme only, and the serialized payload carries
-/// neither the variable name nor the file path. A seat whose `oauth://`
-/// provider `routectl login` does not accept names a config correction,
-/// never a login command.
+/// neither the variable name nor the file path.
 ///
 /// Mutation check: make `oauth_login_command` drop the label -> the two
-/// labeled rows go red; make `SeatFix::for_oauth_ref` skip the registry check
-/// -> the unknown-provider row goes red; make `SeatFix::bare_command` return
-/// the correction sentence for a non-login seat -> the env, file and
-/// unknown-provider rows go red.
+/// labeled rows go red; make `SeatFix::bare_command` return the correction
+/// sentence for a non-login seat -> the env and file rows go red.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn each_unusable_seat_row_names_its_reason_cause_since_and_fix_or_remediation() {
     // Arrange
@@ -247,7 +236,7 @@ async fn each_unusable_seat_row_names_its_reason_cause_since_and_fix_or_remediat
     let after_ms = crate::local_time::unix_ms(time::OffsetDateTime::now_utc());
 
     // Assert
-    let rows: [(Seat, &str, Option<&str>, Option<&str>); 7] = [
+    let rows: [(Seat, &str, Option<&str>, Option<&str>); 6] = [
         (
             ANTHROPIC_LABELED,
             "anthropic#seat-a",
@@ -272,8 +261,8 @@ async fn each_unusable_seat_row_names_its_reason_cause_since_and_fix_or_remediat
             "#gamma",
             None,
             Some(
-                "provide a readable env:// credential for provider entry `gamma`, then reload \
-                 the config",
+                "provide a readable env:// credential for provider entry `gamma`, then restart \
+                 routectl",
             ),
         ),
         (
@@ -283,15 +272,6 @@ async fn each_unusable_seat_row_names_its_reason_cause_since_and_fix_or_remediat
             Some(
                 "provide a readable file:// credential for provider entry `delta`, then reload \
                  the config",
-            ),
-        ),
-        (
-            UNKNOWN_PROVIDER,
-            "made-up#seat-e",
-            None,
-            Some(
-                "correct the unknown oauth provider `made-up` of provider entry `epsilon`, then \
-                 reload the config",
             ),
         ),
     ];
@@ -572,7 +552,7 @@ async fn the_usage_poll_driver_reports_its_own_health() {
 
     let json = read_health(&status_state(swap, meta)).await;
 
-    assert_eq!(json["schema_version"], 9);
+    assert_eq!(json["schema_version"], 10);
     let poll = &json["data"]["usage_poll_driver"];
     assert_eq!(poll["running"], true);
     assert_eq!(poll["sweeps"], 2);

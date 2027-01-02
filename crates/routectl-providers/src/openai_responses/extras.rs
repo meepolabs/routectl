@@ -12,6 +12,8 @@
 //!   via the effort<->budget table when no explicit effort is set. The
 //!   Responses reasoning surface has no budget knob; an explicit effort
 //!   still wins.
+//! - a request that turns reasoning off sends `{"effort": "none"}`, with no
+//!   default summary (see [`apply_reasoning`]).
 //!
 //! provider_extras allowlist (8 keys): `prompt_cache_key`,
 //! `prompt_cache_options`, `prompt_cache_retention`, `service_tier`,
@@ -40,12 +42,10 @@
 //! session id stays off another vendor's wire. Bedrock Mantle gets no such
 //! derived key, since nothing records that it accepts the field.
 //!
-//! ChatGPT-OAuth lock: `store` is always written to `false` when the
-//! provider authenticates via `AuthKind::ChatgptOauth`, regardless of
-//! any operator-supplied `provider_extras["store"]`. Codex sends
-//! `store: false` on every ChatGPT subscription request and routectl
-//! preserves that behavior to avoid the upstream rejecting the request
-//! for a policy mismatch.
+//! Store lock: `store` is always sent as `false`, on every auth surface,
+//! regardless of any `provider_extras["store"]`. routectl keeps no response
+//! chain to retrieve from, and Codex itself sends `store: false` on every
+//! ChatGPT subscription request.
 //!
 //! `client_metadata` forwards as merged, except on Bedrock Mantle: there
 //! only the operator's own `payload_extras` value ships, and the client's
@@ -61,14 +61,14 @@
 
 use serde_json::{Map, Value};
 
-use routectl_core::wire_check::{EditKind, EditSite, WireTap, forwards_unknowns};
+use routectl_core::wire_check::{EditKind, EditSite, WirePath, WireTap, forwards_unknowns};
 use routectl_core::{ChatRequest, ReasoningConfig, RequestProvenance, is_canonical_request_key};
 
 use super::AuthKind;
 use super::mantle_guard;
 use super::types::{RESPONSES_REQUEST_MEMBERS, ResponsesReasoning, ResponsesRequest, TextControls};
 use crate::conversation_identity::{Row, conversation_id, sha256_hex};
-use crate::effort::{level_from_budget, wire_effort};
+use crate::effort::{level_from_budget, openai_effort};
 use crate::operator_extras;
 use crate::translation_drop_metrics::{ClientFingerprintStripTally, record_translation_drop};
 use crate::wire_declare::declare;
@@ -81,62 +81,39 @@ use crate::wire_declare::declare;
 /// `context` / `mode` / any future sub-key ride through the overlay onto
 /// the wire object. summary / context / mode are independently meaningful:
 /// a summary-only, context-only, or mode-only request still emits a
-/// reasoning object. An explicit canonical `enabled: false` WINS
-/// unconditionally and omits reasoning entirely -- regardless of any
-/// computed effort, budget, or overlay sub-key. An explicit
-/// `effort: "none"` is reasoning-OFF and omits reasoning the same way.
+/// reasoning object.
+///
+/// A request that turns reasoning off states an effort of "none" and nothing
+/// beside it, whoever wrote a sub-key: an upstream may refuse one, and there is
+/// no reasoning for it to shape. The level a repair put in place of that "none"
+/// goes out alone too, and where the repair left "none" out so is the object.
 pub(super) fn apply_reasoning(
     request: &mut ResponsesRequest,
     req: &ChatRequest,
     tap: Option<&WireTap>,
 ) {
     let overlay = responses_reasoning_overlay(req);
-
-    // An explicit `effort: "none"` is a reasoning-OFF request; treat it like
-    // `enabled: false` and omit reasoning entirely rather than emit a
-    // reasoning object (which would leave thinking ON via a budget or a
-    // summary/context overlay).
-    let effort_disabled = req
+    let effort = emitted_effort(req).map(str::to_string);
+    let is_off_repaired = req.routectl_internal.reasoning_off_repaired;
+    let is_off = effort
+        .as_deref()
+        .is_some_and(ReasoningConfig::is_off_effort);
+    if is_off || is_off_repaired {
+        if let Some(tap) = tap {
+            declare_left_out(tap, effort.is_some(), overlay.as_ref());
+        }
+        request.reasoning = effort.map(|effort| ResponsesReasoning {
+            effort: Some(effort),
+            summary: None,
+            extra: Map::new(),
+        });
+        return;
+    }
+    let (enabled, budget) = req
         .reasoning
         .as_ref()
-        .and_then(|r| r.effort.as_deref())
-        .is_some_and(ReasoningConfig::is_off_effort);
-    if effort_disabled {
-        if let Some(tap) = tap {
-            declare(
-                tap,
-                EditSite::DialectFieldStrip,
-                "/reasoning",
-                EditKind::Remove,
-            );
-        }
-        return;
-    }
+        .map_or((None, None), |r| (r.enabled, r.max_tokens));
 
-    let (effort, enabled, budget) = match req.reasoning.as_ref() {
-        Some(r) => {
-            // Explicit effort wins. When no effort is set but a budget is,
-            // map the budget to the nearest effort band (the Responses API
-            // takes effort, not a budget) rather than dropping it. A
-            // reasoning-OFF level (`None`) leaves effort unset.
-            let effort = match r.effort.as_deref() {
-                Some(e) => wire_effort(e).map(str::to_string),
-                None => r
-                    .max_tokens
-                    .and_then(|budget| wire_effort(level_from_budget(budget)))
-                    .map(str::to_string),
-            };
-            (effort, r.enabled, r.max_tokens)
-        }
-        None => (None, None, None),
-    };
-
-    // Explicit disable wins unconditionally: `enabled: false` is the caller
-    // turning reasoning off, so it beats a computed effort, a budget-derived
-    // effort, and any provider_extras["reasoning"] overlay sub-key.
-    if enabled == Some(false) {
-        return;
-    }
     // Nothing to emit: no effort, no enable flag, no budget, no caller
     // sub-key. A summary-only / context-only / mode-only request DOES emit
     // because `overlay` is `Some`.
@@ -175,6 +152,32 @@ pub(super) fn apply_reasoning(
     });
 }
 
+/// Declare what a body for a turn without reasoning leaves out: every sub-key
+/// of `overlay` beside an effort that `is_stated`, else the whole object.
+fn declare_left_out(tap: &WireTap, is_stated: bool, overlay: Option<&Map<String, Value>>) {
+    let site = EditSite::DialectFieldStrip;
+    if !is_stated {
+        declare(tap, site, "/reasoning", EditKind::Remove);
+        return;
+    }
+    let sub_keys = overlay.into_iter().flat_map(Map::keys);
+    for key in sub_keys.filter(|key| *key != "effort") {
+        let pointer = WirePath::from_segments(["reasoning", key.as_str()]).pattern();
+        declare(tap, site, pointer, EditKind::Remove);
+    }
+}
+
+/// The `reasoning.effort` the Responses body carries for `req`.
+///
+/// "none" for a client that turned reasoning off, else its explicit effort.
+/// When no effort is set but a budget is, the budget maps to the nearest effort
+/// band (the Responses API takes effort, not a budget). No extras value is
+/// read: the canonical one is authoritative.
+pub fn emitted_effort(req: &ChatRequest) -> Option<&str> {
+    let reasoning = req.reasoning.as_ref()?;
+    openai_effort(reasoning).or_else(|| reasoning.max_tokens.map(level_from_budget))
+}
+
 /// The Responses-dialect reasoning remainder the ingress stashed under
 /// `provider_extras["reasoning"]` (summary/context/mode/future). Returns
 /// `None` when absent or empty so it never forces an otherwise-omitted
@@ -191,9 +194,8 @@ fn responses_reasoning_overlay(req: &ChatRequest) -> Option<Map<String, Value>> 
 
 /// Layer canonical `req.provider_extras` into the Responses request.
 /// The 8 allowed keys are honored on every surface; any other key goes
-/// through [`TopLevelCarry`] (see the module doc). The `store` flag is
-/// special-cased: for `ChatgptOauth`, it stays hardcoded to `false`
-/// regardless of any `provider_extras["store"]` value. The two prompt-cache
+/// through [`TopLevelCarry`] (see the module doc). A `store` value is
+/// ignored: the request keeps the `false` it was built with. The two prompt-cache
 /// fields pass the gate in [`apply_prompt_cache_field`], which records each
 /// one it withholds in `tallies.cache`; `client_metadata` passes
 /// [`apply_client_metadata`].
@@ -251,7 +253,7 @@ pub(super) fn merge_provider_extras(
                         .collect();
                 }
             }
-            "store" => apply_store_override(request, v, auth_kind),
+            "store" => log_ignored_store(v, auth_kind),
             CLIENT_METADATA_KEY => apply_client_metadata(request, req, auth_kind, v, fingerprint),
             // Read by `apply_reasoning` and `resolve_parallel_tool_calls`,
             // which build the typed fields from them.
@@ -444,10 +446,11 @@ impl UnknownMemberWithheldTally {
         self.withheld = true;
     }
 
-    /// Count the request's withhold, if any, once.
+    /// Count the request's withhold, if any, once. A background probe counts
+    /// nothing.
     /// TRANSLATION-DROP: lane=openai-responses class=unknown_member_withheld test=top_level_members_outside_the_forwarded_set_are_withheld_declared_and_counted_once
-    pub(super) fn flush(&self) {
-        if self.withheld {
+    pub(super) fn flush(&self, req: &ChatRequest) {
+        if self.withheld && !req.routectl_internal.background_probe {
             record_translation_drop(super::LANE, "unknown_member_withheld");
         }
     }
@@ -942,31 +945,30 @@ fn responses_text_format(
 }
 
 /// The `include` entry that carries the encrypted reasoning blob back
-/// on the wire. Required whenever `store == false`, otherwise the
+/// on the wire. Required because `store` is always `false`: without it the
 /// upstream returns empty `encrypted_content` and a later reasoning
 /// replay by item id is a no-op (chatgpt-oauth) or a 404 (api.openai.com).
 const REASONING_ENCRYPTED_INCLUDE: &str = "reasoning.encrypted_content";
 
+/// The `include` entry that lists the pages a web search found. Without it a
+/// search item names none, and a converted search would have no results.
+const SEARCH_SOURCES_INCLUDE: &str = "web_search_call.action.sources";
+
 /// Ensure the request asks the server to echo back the encrypted
-/// reasoning carrier when the response is not persisted.
+/// reasoning carrier.
 ///
-/// When `store == false` the server only returns a usable
-/// `encrypted_content` if `include` carries
-/// `"reasoning.encrypted_content"`. We force it in UNLESS the operator
-/// supplied an explicit `include` via `provider_extras` (their value is
-/// then respected verbatim). When `store == true` the server retains
-/// reasoning, so no `include` is forced.
+/// Every request is sent with `store: false`, where the server only returns
+/// a usable `encrypted_content` if `include` carries
+/// `"reasoning.encrypted_content"`. We force it in UNLESS the merged
+/// `provider_extras` carry an explicit `include` (that value is then
+/// respected verbatim).
 ///
-/// Runs after `merge_provider_extras` so it reflects a provider_extras
-/// override of `store`.
+/// Runs after `merge_provider_extras`, which applies that `include`.
 pub(super) fn finalize_reasoning_include(
     request: &mut ResponsesRequest,
     req: &ChatRequest,
     tap: Option<&WireTap>,
 ) {
-    if request.store {
-        return;
-    }
     if operator_set_include(req) {
         return;
     }
@@ -990,6 +992,27 @@ pub(super) fn finalize_reasoning_include(
         .push(REASONING_ENCRYPTED_INCLUDE.to_string());
 }
 
+/// Ask for the pages each search found, for a request whose search tool was
+/// converted. An explicit `include` stays as written here too.
+pub(super) fn include_search_sources(
+    request: &mut ResponsesRequest,
+    req: &ChatRequest,
+    tap: Option<&WireTap>,
+) {
+    if operator_set_include(req) {
+        return;
+    }
+    if let Some(tap) = tap {
+        declare(
+            tap,
+            EditSite::SearchSourcesInclude,
+            "/include",
+            EditKind::Add,
+        );
+    }
+    request.include.push(SEARCH_SOURCES_INCLUDE.to_string());
+}
+
 /// Whether the operator explicitly supplied `include` via
 /// `provider_extras` (an array value under the `include` key). An
 /// explicit value -- even an empty array -- is honored as-is.
@@ -1001,17 +1024,9 @@ fn operator_set_include(req: &ChatRequest) -> bool {
         .is_some_and(serde_json::Value::is_array)
 }
 
-/// Apply an operator-supplied `store` override. For `ChatgptOauth` (codex
-/// parity) and `BedrockMantle` (the mantle Responses lane, which must never
-/// persist) the value is IGNORED and `store` stays `false`; for other
-/// auth_kinds the boolean is honored verbatim.
-///
-/// `req.provider_extras` is the FINAL merged value at dispatch (the router
-/// deep-merges provider-level and model-level `payload_extras` into it), so
-/// forcing `store` here catches a model-level `store = true` the
-/// config-time provider-level reject cannot see. Combined with the `false`
-/// default in `request.rs`, no origin of `store = true` survives on the
-/// mantle lane.
+/// Note a `store` value the merged extras carry, which never reaches the
+/// wire: every auth surface sends the `false` the request is built with,
+/// whichever layer (client, provider or model) asked otherwise.
 ///
 /// Baked seed verdict: this provider kind sits outside field repair, and a
 /// `store` refusal on `ChatgptOauth` can arrive as a status-0
@@ -1019,18 +1034,17 @@ fn operator_set_include(req: &ChatRequest) -> bool {
 /// invisibly.
 /// SEED-VERDICT: acceptance-seed -- the refusal can arrive mid-stream outside
 /// field repair, so the forced value is a baked prior nothing can relearn.
-fn apply_store_override(request: &mut ResponsesRequest, v: &Value, auth_kind: AuthKind) {
-    if matches!(auth_kind, AuthKind::ChatgptOauth | AuthKind::BedrockMantle) {
-        tracing::debug!(
-            requested = ?v,
-            ?auth_kind,
-            "openai-responses: ignoring provider_extras.store (lane forces store=false)"
-        );
-        return;
-    }
-    if let Some(b) = v.as_bool() {
-        request.store = b;
-    }
+fn log_ignored_store(v: &Value, auth_kind: AuthKind) {
+    let requested = match v {
+        Value::Bool(true) => "true",
+        Value::Bool(false) => "false",
+        other => super::sse::json_type_name(other),
+    };
+    tracing::debug!(
+        requested,
+        ?auth_kind,
+        "openai-responses: ignoring provider_extras.store (store=false is always sent)"
+    );
 }
 
 #[cfg(test)]

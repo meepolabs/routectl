@@ -1,4 +1,4 @@
-"""report.py: the per-lane count of covered cells whose capture rig refused
+"""report.py: the per-lane count of PASS or FINDING cells whose capture rig refused
 the fixture, and of those whose rig did not run because the case's pattern
 cannot appear there ("Wire shape not verified").
 
@@ -45,11 +45,13 @@ class RigRefusedCountTests(RunCase):
     def rows(self, plans: Sequence[CellPlan]) -> Dict[str, List[str]]:
         return table_rows(self.build(plans).files[report.REPORT_MD], HEADING)
 
-    def test_each_cell_kind_counts_only_when_covered_with_a_nonzero_rig_exit(self) -> None:
+    def test_each_cell_kind_counts_by_outcome_with_a_nonzero_rig_exit(self) -> None:
         cases = [
             ("pass with rig exit 1 is counted", clean("a", rig_rc=1), Outcome.PASS, ["1", "1", "0"]),
             ("finding with rig exit 1 is counted", plant("request-leg-plant", lane=OLLAMA, rig_rc=1),
              Outcome.FINDING, ["1", "1", "0"]),
+            ("finding whose driver failed is still counted by outcome",
+             plant("request-leg-plant", lane=OLLAMA, rig_rc=1, driver_rc=1), Outcome.FINDING, ["1", "1", "0"]),
             ("pass with rig exit 0 is not", clean("a", rig_rc=0), Outcome.PASS, ["1", "0", "0"]),
             ("failed with rig exit 1 is not", clean("a", rig_rc=1, driver_rc=1), Outcome.FAILED, ["0", "0", "0"]),
             ("pass with a null rig exit is not", clean("a", rig_rc=None), Outcome.PASS, ["1", "0", "0"]),
@@ -93,12 +95,13 @@ class RigRefusedCountTests(RunCase):
         self.assertEqual(table_rows(built.files[report.REPORT_MD], HEADING), {LANE: ["4", "1", "2"]})
         self.assertEqual([r.rig_skipped for r in built.results], ["", SKIPPED, SKIPPED, ""])
 
-    def test_the_section_follows_the_lane_verdict_and_says_it_is_not_a_failure(self) -> None:
+    def test_the_section_follows_the_lane_verdict_and_claims_neither_failure_nor_coverage(self) -> None:
         text = self.build([clean("a", rig_rc=1)]).files[report.REPORT_MD]
 
         self.assertLess(text.index("## Lane verdict\n"), text.index(f"## {HEADING}\n"))
         self.assertLess(text.index(f"## {HEADING}\n"), text.index("## Tested harness x lane\n"))
-        self.assertIn("these cells are not failures", text)
+        self.assertIn("a refused or skipped shape check is not a failed session", text)
+        self.assertIn("these counts are by outcome and say nothing about coverage", text)
 
 
 class RigRefusedIsShownOnlyTests(RunCase):
@@ -128,7 +131,7 @@ class RigRefusedIsShownOnlyTests(RunCase):
 
         self.assertEqual(cells_record.text(stored.header, cells_record.records(without)),
                          built.files[report.CELLS_JSONL])
-        self.assertEqual(cells_record.SCHEMA, "routectl-wire-watch-cells/1")
+        self.assertEqual(cells_record.SCHEMA, "routectl-wire-watch-cells/3")
 
 
 if __name__ == "__main__":

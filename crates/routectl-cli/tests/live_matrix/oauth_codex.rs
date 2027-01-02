@@ -39,7 +39,7 @@ use routectl_providers::openai_responses::AuthKind as OpenaiResponsesAuthKind;
 /// `live_anthropic_oauth.rs` (raw token, trimmed, skipped on empty).
 const ENV_BEARER: &str = "OPENAI_OAUTH_ACCESS_TOKEN";
 /// Cheapest model on the chatgpt-oauth surface; matches the entry
-/// recorded in `docs/TESTED_MODELS.md` for this test.
+/// recorded in `docs/LIVE-MATRIX.md` for this test.
 const MODEL: &str = "gpt-5.4-mini";
 const TIMEOUT_SECS: u64 = 60;
 
@@ -193,9 +193,8 @@ async fn oauth_codex_complete_via_seeded_record() {
         .await
         .expect("open OAuthStore over tempdir");
     let peek = oauth.peek_account_id("codex").await;
-    assert_eq!(
-        peek.as_deref(),
-        Some(account_id.as_str()),
+    assert!(
+        peek.as_deref() == Some(account_id.as_str()),
         "OAuthStore::peek_account_id must return the JWT-derived account id",
     );
     drop(oauth);
@@ -226,9 +225,6 @@ async fn oauth_codex_complete_via_seeded_record() {
         })
         .unwrap_or_default();
     let tokens = resp.usage.as_ref().map_or(0, |u| u.total_tokens);
-    eprintln!(
-        "PASS oauth-codex complete model={MODEL} account_id={account_id} \
-         tokens={tokens} content={preview:?}"
-    );
+    eprintln!("PASS oauth-codex complete model={MODEL} tokens={tokens} content={preview:?}");
     assert!(!preview.is_empty(), "expected non-empty completion text");
 }

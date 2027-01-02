@@ -11,16 +11,19 @@ use std::sync::Arc;
 
 use arc_swap::ArcSwap;
 use axum::Router as AxumRouter;
-use routectl_auth::{MemoryStore, SecretRef, SecretStore};
-use routectl_core::{Error, Result};
-use routectl_router::{ActivationState, Config};
+use axum::serve::ListenerExt as _;
+use routectl_auth::{MemoryStore, OAuthStore, SecretRef, SecretRefProblem, SecretStore};
+use routectl_core::{Error, Result, sanitize_for_log};
+use routectl_router::{ActivationState, Config, Router};
 use routectl_usage::{
-    CHANNEL_CAPACITY, QueueAtDeadline, ShutdownOutcome, UsageHandle, UsageWriter,
+    CHANNEL_CAPACITY, OpenError, QueueAtDeadline, ShutdownOutcome, UsageDb, UsageHandle,
+    UsageWriter,
 };
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
 use crate::handlers;
+use crate::nodelay::send_at_once;
 
 use super::auth::{self, TokenSet};
 use super::config_load::compute_max_body_bytes;
@@ -29,7 +32,7 @@ use super::reload_shutdown::await_reload_tasks;
 use super::router_build::{build_router_from_config, log_advisory_warnings};
 use super::{
     AppState, CompositeStore, calibration_rebuild, capability_rebuild, check_bind_safety,
-    k_rebuild, request_id, status_gate,
+    request_id, status_gate,
 };
 
 /// Bind a TCP listener, then serve. Exposes the bound address for tests.
@@ -174,15 +177,25 @@ pub(crate) struct DaemonTestSeams {
     /// The real signal path is covered against the real binary in a child process
     /// (`tests/serve_shutdown.rs`).
     pub(crate) shutdown: Option<tokio::sync::oneshot::Receiver<()>>,
-    /// Opens the routectl-managed credential store at THIS file instead of the
-    /// default location, when no store is injected.
+    /// The routectl-managed credential store the daemon runs on, in place of the
+    /// one at the default location, when no resolver is injected.
     ///
-    /// The store is then the production one in every other respect (its OAuth
-    /// arm drives the credentials watcher and both background drivers), so a test
-    /// can boot the full managed-store lifecycle without pointing the process-wide
-    /// config home anywhere: setting that variable from a running test is visible
-    /// to every other thread, and a lapse would open the real store.
-    pub(crate) credentials_path: Option<PathBuf>,
+    /// Its OAuth arm drives the credentials watcher and both background drivers,
+    /// so a test can boot the full managed-store lifecycle without pointing the
+    /// process-wide config home anywhere: setting that variable from a running
+    /// test is visible to every other thread, and a lapse would open the real
+    /// store.
+    pub(crate) managed_store: Option<CompositeStore>,
+    /// Runs after the router is built and before the credentials file is
+    /// watched, so that a test can write the file in between.
+    pub(crate) before_watch: Option<Box<dyn FnOnce() + Send>>,
+    /// The problem list the daemon fills, in place of one of its own.
+    pub(crate) problems: Option<Arc<super::problems::ProblemStore>>,
+    /// Ends the graceful shutdown with the tests' own drain, for a test that
+    /// reads the ledger after the stop. The production drain gives up after its
+    /// deadline and only logs that, so such a test would find rows missing
+    /// without the reason; the tests' drain fails the daemon task with it.
+    pub(crate) must_drain_usage: bool,
 }
 
 /// `serve_on_listener_with_secrets` with the built ROUTER injectable.
@@ -274,7 +287,10 @@ async fn serve_inner(
         confirmation_observer,
         status_hooks,
         shutdown,
-        credentials_path,
+        managed_store,
+        before_watch,
+        problems,
+        must_drain_usage,
     } = seams;
 
     // Composite resolver: oauth:// refs flow through OAuthStore (the
@@ -288,42 +304,28 @@ async fn serve_inner(
         Some(injected) => (injected, None),
         None => {
             #[cfg(test)]
-            let composite = match credentials_path {
-                Some(path) => CompositeStore::open_at(path).await?,
+            let composite = match managed_store {
+                Some(store) => store,
                 None => CompositeStore::open_default().await?,
             };
             #[cfg(not(test))]
             let composite = CompositeStore::open_default().await?;
             let oauth_store = composite.oauth_store();
+            if let Some(store) = &oauth_store {
+                store.keep_running();
+            }
             let secrets: Arc<dyn SecretStore> = Arc::new(composite);
             (secrets, oauth_store)
         }
     };
 
-    // An injected Router replaces the BUILD only. Everything downstream -- the
-    // warms, the writer, the layer stack, the listener, the reload wiring -- runs
-    // exactly as it does in production, which is what makes a test over it a test of
-    // the assembled daemon rather than of a harness.
-    #[cfg(test)]
-    let router = match injected_router {
-        Some(injected) => injected,
-        None => build_router_from_config(config.clone(), secrets.clone()).await?,
-    };
-    #[cfg(not(test))]
-    let router = {
-        let _ = _seams;
-        build_router_from_config(config.clone(), secrets.clone()).await?
-    };
-    let router = router.with_wire_check_sample_one_in(wire_check.sample_one_in);
-    log_advisory_warnings(&config);
-    router.log_placeholder_seats();
-
-    // Both security refuses below run BEFORE the ledger-reading warms and
-    // before the usage writer starts, so a boot that is going to be refused
-    // never opens the ledger, never migrates it, and never enqueues a boot
-    // tombstone into it. Neither refusal reads anything the warms produce:
-    // one turns on the bound address, the other on the bound address plus the
-    // resolved listener tokens.
+    // Both security refuses below run BEFORE the router build, which can renew
+    // a stored login, and before the ledger-reading warms and the usage writer,
+    // so a boot that is going to be refused spends no refresh token, never
+    // opens the ledger, never migrates it, and never enqueues a boot tombstone
+    // into it. Neither refusal reads anything those produce: one turns on the
+    // bound address, the other on the bound address plus the resolved listener
+    // tokens.
     let bound = listener
         .local_addr()
         .map_err(|e| Error::Internal(format!("local_addr: {e}")))?;
@@ -363,45 +365,71 @@ async fn serve_inner(
         )));
     }
 
-    // One-shot warm of the K-estimator session store from the usage
-    // ledger, on the owned `router` BEFORE it is wrapped in the ArcSwap.
-    // Best-effort: a DB that cannot be brought to the current schema or read
-    // skips the warm and leaves the store cold. Runs the migrating open
-    // itself, ahead of the writer, for the reason its sibling warm below
-    // does. Runs ONLY here at the initial bootstrap -- NOT on a hot-reload,
-    // where `carry_over_k_store_from` preserves the live store (re-warming
-    // there would clobber fresher live samples with older ledger history).
-    k_rebuild::warm_k_store_from_ledger(&config.usage.db_path, &router.k_session_store);
+    // An injected Router replaces the BUILD only. Everything downstream -- the
+    // warms, the writer, the layer stack, the listener, the reload wiring -- runs
+    // exactly as it does in production, which is what makes a test over it a test of
+    // the assembled daemon rather than of a harness.
+    #[cfg(test)]
+    let router = match injected_router {
+        Some(injected) => injected,
+        None => build_first_router(&config, &secrets, oauth_store.as_deref()).await?,
+    };
+    #[cfg(not(test))]
+    let router = {
+        let _ = _seams;
+        build_first_router(&config, &secrets, oauth_store.as_deref()).await?
+    };
+    let router = router.with_wire_check_sample_one_in(wire_check.sample_one_in);
+    log_advisory_warnings(&config);
+    router.log_unusable_seats();
 
-    // One-shot warm of the per-lane token-estimate correction from the same
+    // The one writable open of this start, which also upgrades the schema. It can
+    // wait a minute for another process and then copy and rebuild for longer, so
+    // it runs once and its outcome, a failure included, is final until the next
+    // start. Nothing below opens the ledger for writing again.
+    let opened_ledger = {
+        let db_path = config.usage.db_path.clone();
+        tokio::task::spawn_blocking(move || routectl_usage::open(db_path))
+            .await
+            .map_err(|e| Error::Internal(format!("usage db open task failed: {e}")))?
+    };
+
+    // One-shot warm of the per-lane token-estimate correction from the usage
     // ledger, on the owned `router` BEFORE it is wrapped in the ArcSwap and
     // bootstrap-only -- NOT on hot-reload, where `carry_over_calibration_from`
     // preserves the live store (re-warming there would clobber fresher live
-    // samples with older evidence). Runs the migrating open itself, because
-    // the evidence columns exist only after the newest migration and a
-    // read-only open rejects an older schema outright; ordering this before
-    // the writer means the migration contends with nothing.
-    calibration_rebuild::warm_calibration_from_ledger(&config.usage.db_path, &router);
+    // samples with older evidence).
+    calibration_rebuild::warm_calibration_from_ledger(&opened_ledger, &router);
 
     // Start the usage writer BEFORE the capability warm and before building
-    // AppState. The writer opens the DB once here and owns it for the
-    // daemon's lifetime; the returned `UsageHandle` is what the boot
+    // AppState. The writer owns the opened DB for the daemon's lifetime, or
+    // reports why it did not open; the returned `UsageHandle` is what the boot
     // capability warm enqueues its fail-closed tombstone through, then it
     // goes onto AppState (outside the ArcSwap, so a Router hot-swap never
     // disturbs it) while the owning `UsageWriter` stays in this scope as the
     // shutdown handle.
-    let (usage_handle, usage_writer) = build_usage_writer(&config);
+    let (usage_handle, usage_writer) = start_usage_writer(&config, opened_ledger);
 
     // One-shot warm of the learned-capability registry from the usage ledger,
     // on the owned `router` BEFORE it is wrapped in the ArcSwap and
     // bootstrap-only -- NOT on hot-reload, where `carry_over_learned_from`
-    // already carries or deliberately clears the live registry. Best-effort
-    // and fail-closed: a missing / unreadable ledger, an absent tombstone, or
-    // a revision mismatch replays nothing and enqueues one fresh tombstone
-    // (stamped this boot's revision) through the writer started just above.
+    // carries the live registry and an address change drops the moved entries.
+    // Never fails boot. By the newest tombstone:
+    //  - a tombstone of this boot's revision replays the rows after it, except
+    //    those learned at another address of their provider entry;
+    //  - a missing / unreadable ledger or no tombstone fails closed: nothing
+    //    replays, and boot attempts one acknowledged write of a fresh
+    //    tombstone stamped this boot's revision through the writer started
+    //    just above; a failed write is logged and boot continues;
+    //  - a tombstone of an older revision is restated: the rows after it are
+    //    read once, and the eligible verdicts and seed clears are committed
+    //    past a fresh tombstone in one acknowledged batch before they are
+    //    installed;
+    //  - a failed restatement (unreadable slice or refused batch) installs
+    //    nothing and keeps the old tombstone newest, so the next boot retries.
     //
     // The whole warm -- the synchronous ledger classify, the row read, and the
-    // fail-closed boundary write with its acknowledged wait -- is blocking, so
+    // boundary write with its acknowledged wait -- is blocking, so
     // it runs OFF the runtime and is awaited before anything serves. Left on a
     // worker it would stall every task sharing that thread for the duration of
     // a SQLite read plus a transaction, and the boundary wait would block a
@@ -477,6 +505,9 @@ async fn serve_inner(
     // embedder's, a test's -- carries none, which suspends learned pre-flight and
     // is fail safe by construction.
     let router = super::capability_health::install_capability_health(router, &usage_handle);
+    // The reading history recorder. Installed on the owned Router too, and once:
+    // it lives in the meter store every reload shares.
+    let router = super::reading_history::install_reading_recorder(router, &usage_handle);
     // The probe-clear acknowledgement, installed on the same terms as the health
     // read above and carried across every rebuild the same way. It is handed a WEAK
     // reference to the swap it is about to be published into, so each clear is
@@ -570,6 +601,11 @@ async fn serve_inner(
         activation: activation_swap.clone(),
         mitm_seam_nonce: mitm_seam_nonce.clone(),
         cc_pin_drift: crate::server::cc_pin_drift::CcPinDriftGuard::new(),
+        unread_cache_writes: Arc::default(),
+        #[cfg(test)]
+        problems: problems.unwrap_or_default(),
+        #[cfg(not(test))]
+        problems: Arc::default(),
         purge_settlements: Arc::clone(&purge_settlements),
         confirmation_advances: Arc::clone(&confirmation_advances),
         context_anchors: Arc::default(),
@@ -610,6 +646,11 @@ async fn serve_inner(
         None => None,
     };
 
+    let saved_at_the_end = oauth_store.clone();
+    #[cfg(test)]
+    if let Some(before_watch) = before_watch {
+        before_watch();
+    }
     let mut reload_handles = spawn_reload_pipeline(
         config.clone(),
         config_path.clone(),
@@ -661,7 +702,8 @@ async fn serve_inner(
     let shutdown = injected_shutdown_or_signal(shutdown);
     #[cfg(not(test))]
     let shutdown = shutdown_signal();
-    let serve_result = serve_with_bounded_drain(listener, app, shutdown).await;
+    let logins = saved_at_the_end.as_deref();
+    let serve_result = serve_with_bounded_drain(listener, app, logins, shutdown).await;
 
     // Graceful-shutdown ordering matters for a clean usage drain. The
     // writer thread exits only when its mpsc channel closes, i.e. when
@@ -691,6 +733,11 @@ async fn serve_inner(
     await_reload_tasks(reload_handles).await;
     drop(router_swap);
 
+    // After the background check, whose save would otherwise compete with it.
+    if let Some(store) = saved_at_the_end {
+        store.save_before_exit().await;
+    }
+
     // Purge settlements are awaited HERE: after the server stopped accepting (so
     // no new ones start) and BEFORE the writer drains (because each in-flight
     // settlement is waiting on a commit that needs the writer alive). Draining
@@ -715,9 +762,28 @@ async fn serve_inner(
     // runtime worker, so it is dispatched via spawn_blocking; a JoinError
     // is logged, never panicked on. The writer's own bounded deadline
     // keeps a wedged DB from hanging here.
+    #[cfg(test)]
+    if must_drain_usage {
+        super::test_support::drain_usage_writer_strict(usage_writer).await;
+        return serve_result;
+    }
     drain_usage_writer(usage_writer).await;
 
     serve_result
+}
+
+/// The router the daemon starts with. A build that fails ends the start, and
+/// can have renewed a login by then.
+async fn build_first_router(
+    config: &Arc<Config>,
+    secrets: &Arc<dyn SecretStore>,
+    store: Option<&OAuthStore>,
+) -> Result<Router> {
+    let built = build_router_from_config(config.clone(), secrets.clone()).await;
+    if let (Err(_), Some(store)) = (&built, store) {
+        store.save_before_exit().await;
+    }
+    built
 }
 
 /// Build and spawn the MITM front-proxy listener from the operator's
@@ -766,15 +832,19 @@ fn mitm_listener_config(
     )
 }
 
-/// Construct the usage writer from `config.usage`. Construction never
-/// hard-fails (a DB open error degrades the writer to a no-op drain loop
-/// internally).
+/// Start the usage writer over the outcome of this start's ledger open.
+/// Never hard-fails: after a failed open the writer is a no-op drain loop.
+fn start_usage_writer(
+    config: &Config,
+    opened: std::result::Result<UsageDb, OpenError>,
+) -> (UsageHandle, UsageWriter) {
+    UsageWriter::start_opened(opened, CHANNEL_CAPACITY, config.usage.retention_days)
+}
+
+/// A writer over a ledger opened here, for tests that boot no daemon.
+#[cfg(test)]
 pub(super) fn build_usage_writer(config: &Config) -> (UsageHandle, UsageWriter) {
-    UsageWriter::start(
-        config.usage.db_path.clone(),
-        CHANNEL_CAPACITY,
-        config.usage.retention_days,
-    )
+    start_usage_writer(config, routectl_usage::open(&config.usage.db_path))
 }
 
 /// How long shutdown waits for in-flight purge settlements.
@@ -843,6 +913,9 @@ pub(super) const DRAIN_DEADLINE: std::time::Duration = std::time::Duration::from
 /// `DRAIN_DEADLINE`. We `select!` the graceful `serve` future against
 /// the deadline watcher, so whichever finishes first wins -- a clean
 /// drain (serve returns) or the deadline elapsing (drain abandoned).
+/// A renewal of a stored login that is under way when the last request ends is
+/// waited for within the same deadline. At the deadline the open requests are
+/// given up, and from then on none of them starts one.
 /// `watch` (level-triggered) is used over `Notify` (edge-triggered) so
 /// the deadline watcher cannot miss the edge by subscribing late.
 ///
@@ -851,6 +924,7 @@ pub(super) const DRAIN_DEADLINE: std::time::Duration = std::time::Duration::from
 async fn serve_with_bounded_drain(
     listener: TcpListener,
     app: AxumRouter,
+    logins: Option<&OAuthStore>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<()> {
     let (signal_tx, mut signal_rx) = watch::channel(false);
@@ -859,11 +933,15 @@ async fn serve_with_bounded_drain(
     // SIGTERM/SIGINT, then exits; the watch value stays `true` for any
     // late subscriber (the deadline watcher).
     let mut shutdown_rx = signal_tx.subscribe();
+    let stopping = logins.cloned();
     let signal_task = tokio::spawn(async move {
         #[cfg(feature = "test-utils")]
         test_shutdown_wait_delay().await;
         shutdown.await;
         tracing::info!("shutdown signal received (SIGTERM/SIGINT); draining in-flight requests");
+        if let Some(logins) = stopping {
+            logins.begin_stop();
+        }
         let _ = signal_tx.send(true);
     });
 
@@ -872,7 +950,7 @@ async fn serve_with_bounded_drain(
     // is only reachable through this extension. Every other route ignores it;
     // it costs one extension insert per connection.
     let graceful = axum::serve(
-        listener,
+        listener.tap_io(|stream| send_at_once(stream)),
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
     .with_graceful_shutdown(async move {
@@ -882,16 +960,33 @@ async fn serve_with_bounded_drain(
         let _ = shutdown_rx.changed().await;
     });
 
+    // A renewal that its request has left would lose the new token with the
+    // process, so it is waited for after the last request, and not longer.
+    let drained = async {
+        let result = graceful.await;
+        if let (Ok(()), Some(logins)) = (&result, logins) {
+            logins.renewals_ended().await;
+        }
+        result
+    };
     let serve_result = tokio::select! {
-        result = graceful => {
+        result = drained => {
             tracing::info!("graceful drain completed; server stopped");
             result.map_err(|e| Error::Internal(format!("serve: {e}")))
         }
         () = drain_deadline_watcher(&mut signal_rx) => {
+            let under_way = logins.map(OAuthStore::give_up_requests).unwrap_or_default();
             tracing::warn!(
                 drain_deadline_secs = DRAIN_DEADLINE.as_secs(),
                 "graceful drain deadline elapsed; abandoning in-flight requests and stopping",
             );
+            if !under_way.is_empty() {
+                tracing::warn!(
+                    logins = %sanitize_for_log(&under_way.join(", ")),
+                    "stopping while a stored login is still being renewed; if its new token is \
+                     not saved, the login may need a new sign-in",
+                );
+            }
             Ok(())
         }
     };
@@ -1034,19 +1129,62 @@ pub(super) async fn resolve_listener_tokens(config: &Config) -> Result<Arc<Token
         return Ok(Arc::new(TokenSet::default()));
     }
 
-    let store = MemoryStore::new();
-    let mut resolved: Vec<String> = Vec::with_capacity(configured.len());
-    for (i, uri) in configured.iter().enumerate() {
-        // Identify the failing entry by position, never by raw value: a
-        // `literal:` token (or a bare misconfigured secret) would otherwise
-        // land in startup logs verbatim.
-        let entry = i + 1;
-        let secret_ref = SecretRef::parse(uri)
-            .map_err(|e| Error::Config(format!("[server.auth].tokens entry #{entry}: {e}")))?;
-        let value = store
+    let resolved = resolve_listener_token_values(configured)
+        .await
+        .map_err(|e| Error::Config(e.to_string()))?;
+    tracing::info!(
+        token_count = resolved.len(),
+        "listener auth enabled (x-api-key or Authorization: Bearer required)"
+    );
+    Ok(Arc::new(TokenSet::new(resolved)))
+}
+
+/// Why a `[server.auth].tokens` entry cannot serve as a listener token.
+#[derive(Debug)]
+pub enum ListenerTokenFailure {
+    /// The entry is not a secret reference startup accepts.
+    Parse(Error),
+    /// The reference parsed but its source did not yield a value.
+    Resolve(Error),
+    /// The source yielded an empty or all-whitespace value.
+    Empty,
+}
+
+/// The first unusable `[server.auth].tokens` entry, by 1-based position.
+#[derive(Debug)]
+pub struct ListenerTokenError {
+    pub entry: usize,
+    pub failure: ListenerTokenFailure,
+}
+
+/// The startup wording; the `Resolve` cause names the variable or path, so
+/// any surface printing this to a shared stream renders its own line.
+impl std::fmt::Display for ListenerTokenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let entry = self.entry;
+        match &self.failure {
+            ListenerTokenFailure::Parse(e) | ListenerTokenFailure::Resolve(e) => {
+                write!(f, "[server.auth].tokens entry #{entry}: {e}")
+            }
+            ListenerTokenFailure::Empty => write!(
+                f,
+                "[server.auth].tokens entry #{entry}: resolved to an empty token; an empty listener token would disable authentication"
+            ),
+        }
+    }
+}
+
+/// Resolve every configured listener token in order, stopping at the first
+/// unusable entry. Logs nothing of its own and starts nothing; the store it
+/// reads through handles `env://` and `file://` only.
+async fn resolve_listener_token_values(
+    configured: &[String],
+) -> std::result::Result<Vec<String>, ListenerTokenError> {
+    each_listener_token(configured, |secret_ref| async move {
+        let value = MemoryStore::new()
             .get(&secret_ref)
             .await
-            .map_err(|e| Error::Config(format!("[server.auth].tokens entry #{entry}: {e}")))?;
+            .map_err(ListenerTokenFailure::Resolve)?;
         // An empty (or all-whitespace) resolved token would silently
         // disable listener authentication: TokenSet would hold a value
         // that matches an absent / empty inbound credential. The
@@ -1054,17 +1192,54 @@ pub(super) async fn resolve_listener_tokens(config: &Config) -> Result<Arc<Token
         // source can resolve to "" at use-time -- so reject it here by
         // position, never echoing the raw value.
         if value.trim().is_empty() {
-            return Err(Error::Config(format!(
-                "[server.auth].tokens entry #{entry}: resolved to an empty token; an empty listener token would disable authentication"
-            )));
+            return Err(ListenerTokenFailure::Empty);
         }
-        resolved.push(value);
+        Ok(value)
+    })
+    .await
+}
+
+/// Refuse the first configured listener token startup would refuse, at the
+/// same entry, without holding any token value and without logging. A
+/// `Resolve` failure carries only the store's fixed validation text.
+pub async fn validate_listener_tokens(
+    configured: &[String],
+) -> std::result::Result<(), ListenerTokenError> {
+    each_listener_token(configured, |secret_ref| async move {
+        MemoryStore::new()
+            .validate(&secret_ref)
+            .await
+            .map_err(|problem| match problem {
+                SecretRefProblem::Empty => ListenerTokenFailure::Empty,
+                other => ListenerTokenFailure::Resolve(Error::Auth(other.to_string())),
+            })
+    })
+    .await
+    .map(drop)
+}
+
+/// The one walk over `[server.auth].tokens` that startup and `config check`
+/// share: parse each entry in order and run `step` on it, stopping at the
+/// first failure, which is reported by 1-based position.
+async fn each_listener_token<T, F, Fut>(
+    configured: &[String],
+    mut step: F,
+) -> std::result::Result<Vec<T>, ListenerTokenError>
+where
+    F: FnMut(SecretRef) -> Fut,
+    Fut: std::future::Future<Output = std::result::Result<T, ListenerTokenFailure>>,
+{
+    let mut out = Vec::with_capacity(configured.len());
+    for (i, uri) in configured.iter().enumerate() {
+        // Identify the failing entry by position, never by raw value: a
+        // `literal:` token (or a bare misconfigured secret) would otherwise
+        // land in startup logs verbatim.
+        let entry = i + 1;
+        let fail = |failure| ListenerTokenError { entry, failure };
+        let secret_ref = SecretRef::parse(uri).map_err(|e| fail(ListenerTokenFailure::Parse(e)))?;
+        out.push(step(secret_ref).await.map_err(fail)?);
     }
-    tracing::info!(
-        token_count = resolved.len(),
-        "listener auth enabled (x-api-key or Authorization: Bearer required)"
-    );
-    Ok(Arc::new(TokenSet::new(resolved)))
+    Ok(out)
 }
 
 /// Whether the read-only `/status*` subtree (and the `GET /` dashboard)
@@ -1137,6 +1312,7 @@ pub(super) const AUTH_GATED_ROUTES: &[&str] = &[
     "/status/accounts",
     "/status/attention",
     "/status/models",
+    "/status/problems",
     "/status/query",
 ];
 
@@ -1179,6 +1355,7 @@ pub(super) const NON_MITM_INFERENCE_ROUTES: &[&str] = &[
     "/status/accounts",
     "/status/attention",
     "/status/models",
+    "/status/problems",
     "/status/query",
 ];
 
@@ -1235,6 +1412,7 @@ pub(super) const NON_OBSERVING_ROUTES: &[&str] = &[
     "/status/accounts",
     "/status/attention",
     "/status/models",
+    "/status/problems",
     "/status/query",
 ];
 
@@ -1400,8 +1578,20 @@ fn build_axum_router(
 mod serve_tests;
 
 #[cfg(test)]
+#[path = "listener_token_parity_tests.rs"]
+mod listener_token_parity_tests;
+
+#[cfg(test)]
 #[path = "serve_drain_tests.rs"]
 mod serve_drain_tests;
+
+#[cfg(test)]
+#[path = "serve_renewal_drain_tests.rs"]
+mod serve_renewal_drain_tests;
+
+#[cfg(test)]
+#[path = "serve_nodelay_tests.rs"]
+mod serve_nodelay_tests;
 
 /// ASSEMBLED-DAEMON verification of the pre-flight pipeline.
 ///

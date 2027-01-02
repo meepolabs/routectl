@@ -176,7 +176,8 @@ PY
 )"
     check "the emitter writes provider_kind, provider, status, body in that order" \
         "provider_kind provider status body" "$emitter_fields"
-    for marker in '... [truncated at {cap} bytes]' '(json body, {} bytes, not excerpted)'; do
+    for marker in '... [truncated at {cap} bytes]' '(json body, {} bytes, not excerpted)' \
+        '<redacted len={}>' 'serde_json::json!({"redacted": true})'; do
         if grep -qF -- "$marker" "$LOG_SAFE_SRC"; then
             pass "the refused marker '$marker' is one log_safe writes"
         else
@@ -258,6 +259,44 @@ error_body_line "$ID_A" openai-responses 400 '(json body, 70000 bytes, not excer
 assert_refused "a body elided as not excerpted" "$work" 1 "not excerpted" \
     --request-id "$ID_A" --dialect openai-responses --case c --note "$NOTE"
 rm -rf "$work"
+
+# With prompt redaction on, routectl logs lengths in place of the provider's
+# words. Each row is one place such a marker stands.
+redacted_body_refused() {
+    local label="$1" body="$2" needle="$3" work
+    work="$(make_work)"
+    error_body_line "$ID_A" anthropic 400 "$body" >"$work/daemon.log"
+    assert_refused "$label" "$work" 1 "$needle" \
+        --request-id "$ID_A" --dialect anthropic-api --case c --note "$NOTE"
+    rm -rf "$work"
+}
+redacted_body_refused "a message logged as its length" \
+    '{"type":"error","error":{"type":"invalid_request_error","message":"<redacted len=24>"}}' \
+    'carries a `<redacted len=N>` marker'
+redacted_body_refused "a listed string logged as its length" \
+    '{"error":{"code":"E1","details":["<redacted len=0>"]}}' 'carries a `<redacted len=N>` marker'
+redacted_body_refused "a text body logged as its length" \
+    '<redacted len=24>' 'carries a `<redacted len=N>` marker'
+redacted_body_refused "an object logged as redacted" \
+    '{"error":{"code":"E1","detail":{"redacted":true}}}' 'carries a `{"redacted": true}` marker'
+
+# The paired accept direction: a provider's own words and members that only
+# resemble a marker are its envelope.
+redaction_lookalike_captured() {
+    local label="$1" body="$2" work
+    work="$(make_work)"
+    error_body_line "$ID_A" anthropic 400 "$body" >"$work/daemon.log"
+    assert_captured "$label" "$work" "$work/out/anthropic-api/c.json" \
+        "$(expected_fixture 400 "" "$body")" \
+        --request-id "$ID_A" --dialect anthropic-api --case c --note "$NOTE"
+    rm -rf "$work"
+}
+redaction_lookalike_captured "a message that quotes both markers" \
+    '{"error":{"message":"redacted: got <redacted len=5> and {\"redacted\": true}"}}'
+redaction_lookalike_captured "a text body that quotes both markers" \
+    'got "<redacted len=5>" and {"redacted": true}'
+redaction_lookalike_captured "members that are not the exact marker" \
+    '{"error":{"a":"<redacted>","b":"<redacted len=x>","c":{"redacted":false},"d":{"redacted":1},"e":{"redacted":true,"why":"policy"}}}'
 
 work="$(make_work)"
 error_body_line "$ID_A" anthropic 400 '{"error":{"message":"see /home/somebody/project"}}' >"$work/daemon.log"

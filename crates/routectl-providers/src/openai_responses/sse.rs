@@ -18,7 +18,8 @@
 //!   On the codex lane a call to a tool whose empty optional arguments the
 //!   `empty_optional` filter can remove is held back instead: its arguments
 //!   are emitted once, filtered, when a done event (or completion) settles
-//!   them
+//!   them. For a Chat client, a call's first chunk follows one for each
+//!   open lower call not sent yet, naming it with empty arguments
 //! - `Passthrough` -- any other item type (e.g. `custom_tool_call`); the
 //!   whole item rides one `OpaqueSseEvent::OutputItem` chunk, emitted at
 //!   `output_item.done` (or flushed at completion when no done event came),
@@ -32,15 +33,15 @@
 //! Reference: `codex-rs/codex-api/src/sse/responses.rs:297-431` --
 //! the event dispatch surface in codex.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 
-use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use routectl_core::{
     ChatChunk, Error, MessageItemKey, MessageItemKeys, OpaqueSseEvent, ReasoningDetail,
-    ReasoningDetailKind, RequestObservation, RequestProvenance, ResponsesEnvelope,
+    ReasoningDetailKind, ReplyDefect, RequestObservation, RequestProvenance, ResponsesEnvelope,
     ResponsesItemMembers, Result, Role, ToolDef, UpstreamMeta, UsageInputSource,
     schema::{ChunkChoice, ChunkDelta, UsageDelta},
     wire_check::{IngressDialect, WireTap},
@@ -61,10 +62,14 @@ const BLOCK_TAG_PASSTHROUGH: &str = "passthrough";
 pub(super) const MAX_OUTPUT_BLOCKS: usize = 4096;
 
 use super::empty_optional::EmptyOptionalFilter;
-use super::response::{cache_details, map_finish_reason, upstream_error_from_failed};
+use super::response::{
+    cache_details, map_finish_reason, search_count, upstream_error_from_failed,
+    upstream_error_from_object,
+};
 use super::response_types::{
     OUTPUT_FUNCTION_CALL_ITEM_KEYS, OUTPUT_MESSAGE_ITEM_KEYS, ResponsesResponse,
-    ResponsesStreamEvent, item_members, output_text_part_members, reasoning_item_members,
+    ResponsesStreamEvent, item_members, output_text_members, output_text_part_members,
+    reasoning_item_members,
 };
 use super::{AuthKind, lane_format_tag};
 
@@ -111,7 +116,7 @@ enum BlockState {
         encrypted_content: Option<String>,
     },
     /// Function-call item. `arguments` holds every argument byte
-    /// already emitted downstream. Empty means nothing has been sent
+    /// already emitted downstream. Empty means no argument has been sent
     /// yet, so the final arguments carried by
     /// `function_call_arguments.done` (or, failing that, by the item on
     /// `output_item.done`) are emitted in one chunk. `finalized` is
@@ -152,6 +157,41 @@ impl BlockState {
     }
 }
 
+/// How many items of one type (calls, or messages) a stream opened, and how
+/// many its `output_item.done` events prove there are. An upstream may change
+/// an item's id or index between events, so a done event proves one more item
+/// only when both are new.
+#[derive(Debug, Default)]
+struct ItemTally {
+    opened: usize,
+    finished: usize,
+    /// The indexes and ids of finished items, at most [`MAX_OUTPUT_BLOCKS`]
+    /// of each.
+    indexes: HashSet<u32>,
+    /// Digests, so that a long id costs no more than a short one.
+    ids: HashSet<u64>,
+    /// Set once a done event lacked an id or an index: it may have been any
+    /// item, so no later one proves another.
+    ambiguous: bool,
+}
+
+impl ItemTally {
+    fn note_finished(&mut self, index: Option<u32>, id: Option<&str>) {
+        let is_first = self.finished == 0;
+        let is_new = if let (Some(index), Some(id)) = (index, id)
+            && self.indexes.len().max(self.ids.len()) < MAX_OUTPUT_BLOCKS
+        {
+            let digest = BuildHasherDefault::<DefaultHasher>::default().hash_one(id);
+            // Both are noted, whichever is new.
+            self.indexes.insert(index) & self.ids.insert(digest)
+        } else {
+            self.ambiguous = true;
+            false
+        };
+        self.finished += usize::from(is_first || (is_new && !self.ambiguous));
+    }
+}
+
 /// Persistent state across all SSE events for one streaming response.
 #[derive(Debug, Default)]
 pub struct ResponsesStreamState {
@@ -161,6 +201,9 @@ pub struct ResponsesStreamState {
     pub(crate) response_id: String,
     /// Set from `response.created.response.model`.
     pub(crate) model: String,
+    /// The model id sent upstream, for log lines. The reply's own `model` is
+    /// the upstream's word: it may be missing, or name a dated variant.
+    pub(crate) requested_model: String,
     /// Per-output-item state. Keyed on `output_index`.
     blocks: HashMap<u32, BlockState>,
     /// `output_index` and `content_index` of the `output_text` part the
@@ -168,8 +211,14 @@ pub struct ResponsesStreamState {
     /// carries that item's id, and one for a different part that part's
     /// identity, so interleaved items and parts never borrow each other's.
     last_text_part: Option<(u32, u32)>,
+    /// The item of the latest refusal chunk, until text follows it: only a
+    /// refusal chunk that switches items carries its item's id.
+    last_refusal_item: Option<MessageItemKey>,
     /// Dense counter for OpenAI-shape `tool_calls[].index`.
     next_call_index: u32,
+    /// One past the highest call index sent. For a Chat client, every open
+    /// call below it was sent too, if only by name.
+    next_unsent_call: u32,
     /// Dense counter for `reasoning_details[].index`.
     next_detail_index: u32,
     /// The keys of the message items opened so far.
@@ -210,6 +259,32 @@ pub struct ResponsesStreamState {
     /// The request's wire tap, for declaring a removal on a compared
     /// response leg.
     wire_tap: Option<WireTap>,
+    /// The refusal text emitted so far, for a client that receives it.
+    refusals: carriage::Refusals,
+    /// The members already carried for pieces that produced no chunk.
+    piece_members: carriage::PieceMembers,
+    /// Sticky: set once a refusal event arrives, whether or not the event
+    /// itself is carried to the client. Marks the terminal chunk's carrier
+    /// refused.
+    saw_refusal: bool,
+    calls: ItemTally,
+    /// Message items; finished ones only when they hold text.
+    messages: ItemTally,
+    /// Set once an item opened without a type: it may be any item a closing
+    /// event holds.
+    opened_untyped: bool,
+    /// The events of [`Self::warn_once`] already logged.
+    warned: BTreeSet<&'static str>,
+    /// The web searches the upstream finished, whatever the client.
+    searches: usize,
+    /// The searches converted for a Messages client so far.
+    converted: crate::hosted_search::ConvertedReply,
+    /// Set once this stream counted citations it did not send.
+    citations_counted: bool,
+    /// Where the text sent so far stands, for a Chat client that gets the
+    /// sources of it.
+    pub(super) sources: Option<crate::hosted_search::ChatSources>,
+    tolerated: crate::reply_read::ToleratedDefects,
 }
 
 impl ResponsesStreamState {
@@ -247,17 +322,29 @@ impl ResponsesStreamState {
         event: ResponsesStreamEvent,
     ) -> Result<Vec<ChatChunk>> {
         let kind = event.kind.clone();
+        self.saw_refusal |= kind.starts_with(REFUSAL_EVENT_PREFIX);
         let carried = self.event_carriage(&kind, &event);
         let result = self.dispatch_event(provider_id, &kind, event);
         if is_terminal_event(&kind) {
-            self.report_removed_empty_optionals(provider_id);
+            self.report_stream_end(provider_id);
         }
-        result.map(|chunks| self.attach_carriage(chunks, carried))
+        result.map(|chunks| {
+            let carried = self.fold_piece_members(&kind, chunks.is_empty(), carried);
+            self.attach_carriage(chunks, carried)
+        })
+    }
+
+    /// Record what is known only once the upstream's stream ends. Every way
+    /// it can end passes here before the client gets the error or the finish,
+    /// some twice; a reader that leaves early does not.
+    pub(crate) fn report_stream_end(&mut self, provider_id: &str) {
+        self.report_late_finished(provider_id);
+        self.report_removed_empty_optionals(provider_id);
     }
 
     /// Count, log and declare the empty optional arguments this stream
-    /// removed, at most once: called when the stream ends, whichever way.
-    pub(crate) fn report_removed_empty_optionals(&mut self, provider_id: &str) {
+    /// removed, at most once.
+    fn report_removed_empty_optionals(&mut self, provider_id: &str) {
         let Some(filter) = self.empty_optional.as_mut() else {
             return;
         };
@@ -282,6 +369,9 @@ impl ResponsesStreamState {
             "response.output_item.added" => Ok(self.handle_item_added(provider_id, &event)),
             "response.output_text.delta" => Ok(self.handle_text_delta(provider_id, &event)),
             "response.output_text.done" => Ok(Vec::new()),
+            "response.content_part.done" => Ok(self.handle_part_done(&event)),
+            "response.refusal.delta" => Ok(self.handle_refusal_delta(&event)),
+            "response.refusal.done" => Ok(self.handle_refusal_done(&event)),
             "response.reasoning_summary_text.delta" => {
                 Ok(self.handle_reasoning_summary_delta(&event))
             }
@@ -371,6 +461,12 @@ impl ResponsesStreamState {
         provider_id: &str,
         event: &ResponsesStreamEvent,
     ) -> Vec<ChatChunk> {
+        match event.item.as_ref().map_or("", item_type_of) {
+            "function_call" => self.calls.opened += 1,
+            "message" => self.messages.opened += 1,
+            "" => self.opened_untyped = true,
+            _ => {}
+        }
         let Some(idx) = event.output_index else {
             tracing::debug!(
                 provider = provider_id,
@@ -411,12 +507,14 @@ impl ResponsesStreamState {
             return Vec::new();
         }
 
-        let carrier = self.item_members_chunk(item, ItemEvent::Added);
+        let message_key = (item_type == "message").then(|| self.message_keys.next(&item_id));
+        let carrier = self.item_members_chunk(item, message_key.as_ref(), ItemEvent::Added);
+        if let Some(key) = message_key {
+            self.note_message(idx, &item_id, &key);
+            self.blocks.insert(idx, BlockState::Text { item_id, key });
+            return carrier.into_iter().collect();
+        }
         match item_type {
-            "message" => {
-                let key = self.message_keys.next(&item_id);
-                self.blocks.insert(idx, BlockState::Text { item_id, key });
-            }
             "reasoning" => {
                 let detail_index = self.next_detail_index;
                 self.next_detail_index += 1;
@@ -488,8 +586,9 @@ impl ResponsesStreamState {
         // text delta for an unknown index or a non-Text block is a
         // wire-protocol bug (or a never-before-seen interleaving) and
         // routing it through the Text accumulator would corrupt the
-        // assistant's output. Drop with a debug log so forward-compat
-        // surprises are visible during triage without flooding WARN.
+        // assistant's output. Each dropped delta logs at DEBUG below; the
+        // first one with text in it also logs the reply's one WARN.
+        self.report_unplaced_text(provider_id, event, delta);
         let Some(output_index) = event.output_index else {
             tracing::debug!(
                 provider = provider_id,
@@ -524,7 +623,11 @@ impl ResponsesStreamState {
                 return Vec::new();
             }
         };
+        if let Some(sources) = &mut self.sources {
+            sources.push_text(output_index, content_index, delta);
+        }
         self.last_text_part = Some((output_index, content_index));
+        self.last_refusal_item = None;
         let mut chunk = self.text_chunk(delta.to_string());
         chunk.upstream_meta = text_part_meta(opening_item_id, opening_part);
         vec![chunk]
@@ -608,7 +711,7 @@ impl ResponsesStreamState {
             }
             _ => return Vec::new(),
         };
-        vec![self.tool_delta_chunk(call_id, name, call_index, delta.to_string())]
+        self.call_chunks(call_id, name, call_index, delta.to_string())
     }
 
     fn handle_function_call_args_done(
@@ -616,6 +719,7 @@ impl ResponsesStreamState {
         provider_id: &str,
         event: &ResponsesStreamEvent,
     ) -> Vec<ChatChunk> {
+        self.report_other_call(provider_id, event, event.call_id.as_deref());
         let (Some(idx), Some(final_args)) = (event.output_index, event.arguments.as_deref()) else {
             return Vec::new();
         };
@@ -634,8 +738,6 @@ impl ResponsesStreamState {
             return Vec::new();
         }
         self.finalize_tool_arguments(provider_id, idx, final_args)
-            .into_iter()
-            .collect()
     }
 
     /// Emit a ToolUse block's arguments from a done-event payload.
@@ -649,7 +751,7 @@ impl ResponsesStreamState {
         provider_id: &str,
         idx: u32,
         final_args: &str,
-    ) -> Option<ChatChunk> {
+    ) -> Vec<ChatChunk> {
         let Some(BlockState::ToolUse {
             call_id,
             name,
@@ -660,13 +762,13 @@ impl ResponsesStreamState {
             ..
         }) = self.blocks.get_mut(&idx)
         else {
-            return None;
+            return Vec::new();
         };
         let was_finalized = std::mem::replace(finalized, true);
         let final_args = super::response::zero_arg_as_empty_object(final_args);
         if *buffered {
             if was_finalized {
-                return None;
+                return Vec::new();
             }
             if arguments.is_empty() {
                 arguments.push_str(final_args);
@@ -677,7 +779,7 @@ impl ResponsesStreamState {
                 *call_index,
                 arguments.clone(),
             );
-            return Some(self.emit_buffered_arguments(held));
+            return self.emit_buffered_arguments(held);
         }
         if !arguments.is_empty() {
             if arguments.as_str() != final_args {
@@ -689,25 +791,60 @@ impl ResponsesStreamState {
                     "openai-responses: final function_call arguments differ from streamed deltas; keeping streamed"
                 );
             }
-            return None;
+            return Vec::new();
         }
         arguments.push_str(final_args);
         let (call_id, name, call_index) = (call_id.clone(), name.clone(), *call_index);
-        Some(self.tool_delta_chunk(call_id, name, call_index, final_args.to_string()))
+        self.call_chunks(call_id, name, call_index, final_args.to_string())
     }
 
-    /// The one chunk carrying a buffered call's arguments, without the empty
+    /// Send a buffered call's arguments in one chunk, without the empty
     /// optional arguments the filter removes. Held deltas win over a done
     /// payload, as they do for a call whose deltas streamed.
     fn emit_buffered_arguments(
         &mut self,
         (call_id, name, call_index, held): (String, String, u32, String),
-    ) -> ChatChunk {
+    ) -> Vec<ChatChunk> {
         let arguments = match self.empty_optional.as_mut() {
             Some(filter) => filter.apply(&name, &held).into_owned(),
             None => held,
         };
-        self.tool_delta_chunk(call_id, name, call_index, arguments)
+        self.call_chunks(call_id, name, call_index, arguments)
+    }
+
+    /// The chunk sending `arguments` for a call. For a Chat client, a call's
+    /// first chunk follows one for each open lower call not sent yet, naming
+    /// it with empty arguments: a client that inserts calls by position would
+    /// otherwise merge them.
+    fn call_chunks(
+        &mut self,
+        call_id: String,
+        name: String,
+        call_index: u32,
+        arguments: String,
+    ) -> Vec<ChatChunk> {
+        let unsent = self.next_unsent_call..call_index;
+        self.next_unsent_call = unsent.start.max(call_index + 1);
+        if unsent.is_empty() || self.provenance != RequestProvenance::OpenaiIngress {
+            return vec![self.tool_delta_chunk(call_id, name, call_index, arguments)];
+        }
+        let mut calls = vec![(call_index, call_id, name, arguments)];
+        calls.extend(self.blocks.values().filter_map(|block| match block {
+            BlockState::ToolUse {
+                call_id,
+                name,
+                call_index,
+                ..
+            } if unsent.contains(call_index) => {
+                Some((*call_index, call_id.clone(), name.clone(), String::new()))
+            }
+            _ => None,
+        }));
+        calls.sort_unstable_by_key(|(index, ..)| *index);
+        calls
+            .into_iter()
+            .map(|(index, id, name, arguments)| self.tool_delta_chunk(id, name, index, arguments))
+            .collect()
     }
 
     fn handle_item_done(
@@ -715,13 +852,33 @@ impl ResponsesStreamState {
         provider_id: &str,
         event: &ResponsesStreamEvent,
     ) -> Vec<ChatChunk> {
-        let Some(idx) = event.output_index else {
-            return Vec::new();
-        };
-        if matches!(self.blocks.get(&idx), Some(BlockState::Passthrough { .. })) {
-            return self.settle_passthrough(provider_id, idx, event.item.as_ref());
+        if let Some(item) = event.item.as_ref() {
+            self.report_other_call(
+                provider_id,
+                event,
+                item.get("call_id").and_then(Value::as_str),
+            );
+            let tally = match item_type_of(item) {
+                "function_call" => Some(&mut self.calls),
+                _ if holds_text(item) => Some(&mut self.messages),
+                _ => None,
+            };
+            if let Some(tally) = tally {
+                tally.note_finished(event.output_index, item_name(item));
+            }
+            self.count_citations(item);
         }
-        let mut chunks = Vec::new();
+        let mut chunks = self.settle_item_refusals(event);
+        let Some(idx) = event.output_index else {
+            return chunks;
+        };
+        if let Some(item) = event.item.as_ref() {
+            chunks.extend(self.sources_chunk(idx, item, false));
+        }
+        if matches!(self.blocks.get(&idx), Some(BlockState::Passthrough { .. })) {
+            chunks.extend(self.settle_passthrough(provider_id, idx, event.item.as_ref()));
+            return chunks;
+        }
         if matches!(self.blocks.get(&idx), Some(BlockState::ToolUse { .. })) {
             let final_args = match event.item.as_ref().and_then(|v| v.get("arguments")) {
                 Some(Value::String(s)) => s.as_str(),
@@ -778,9 +935,14 @@ impl ResponsesStreamState {
             )
         ) && let Some(item) = event.item.as_ref()
         {
-            chunks.extend(self.item_members_chunk(item, ItemEvent::Done));
-            if let Some(BlockState::Text { key, .. }) = self.blocks.get(&idx) {
-                chunks.extend(self.part_members_chunk(key, item));
+            let message_key = match self.blocks.get(&idx) {
+                Some(BlockState::Text { key, .. }) => Some(key),
+                _ => None,
+            };
+            chunks.extend(self.item_members_chunk(item, message_key, ItemEvent::Done));
+            if let Some(key) = message_key {
+                let parts = item.get("content").map(output_text_part_members);
+                chunks.extend(self.part_members_chunk(key, parts.unwrap_or_default()));
             }
         }
         self.blocks.remove(&idx);
@@ -789,10 +951,16 @@ impl ResponsesStreamState {
 
     /// The chunk carrying the unmodeled members a `message`,
     /// `function_call` or `reasoning` item has on this item event, keyed by
-    /// the identity the Responses render emits the item under. `None` for
+    /// the identity the Responses render emits the item under, a message item
+    /// by its `message_key`. `None` for
     /// any other item, an item with no such member, or a client of another
     /// dialect, which has nowhere to put them.
-    fn item_members_chunk(&self, item: &Value, event: ItemEvent) -> Option<ChatChunk> {
+    fn item_members_chunk(
+        &self,
+        item: &Value,
+        message_key: Option<&MessageItemKey>,
+        event: ItemEvent,
+    ) -> Option<ChatChunk> {
         if !self.carries_unmodeled() {
             return None;
         }
@@ -803,28 +971,24 @@ impl ResponsesStreamState {
                 .to_string()
         };
         let mut by_item = ResponsesItemMembers::default();
-        let (by_identity, identity, members) = match item_type_of(item) {
-            "message" => (
-                &mut by_item.message,
-                identity("id"),
-                item_members(item, OUTPUT_MESSAGE_ITEM_KEYS),
-            ),
-            "function_call" => (
-                &mut by_item.function_call,
-                identity("call_id"),
-                item_members(item, OUTPUT_FUNCTION_CALL_ITEM_KEYS),
-            ),
-            "reasoning" => (
-                &mut by_item.reasoning,
-                identity("id"),
-                reasoning_item_members(item),
-            ),
+        let owned = match item_type_of(item) {
+            "message" => item_members(item, OUTPUT_MESSAGE_ITEM_KEYS),
+            "function_call" => item_members(item, OUTPUT_FUNCTION_CALL_ITEM_KEYS),
+            "reasoning" => reasoning_item_members(item),
             _ => return None,
         };
-        if members.is_empty() {
+        if owned.is_empty() {
             return None;
         }
-        by_identity.insert(identity, members);
+        match item_type_of(item) {
+            "message" => by_item.insert_message(message_key?, owned),
+            "function_call" => {
+                by_item.function_call.insert(identity("call_id"), owned);
+            }
+            _ => {
+                by_item.reasoning.insert(identity("id"), owned);
+            }
+        }
         let mut envelope = ResponsesEnvelope::default();
         match event {
             ItemEvent::Added => envelope.added_item_members = by_item,
@@ -838,15 +1002,30 @@ impl ResponsesStreamState {
         )
     }
 
-    /// The chunk carrying the members of the finished `message` item's
-    /// `output_text` parts, under the item's `key`. `None` when no part has
-    /// one, or for a client of another dialect.
-    fn part_members_chunk(&self, key: &MessageItemKey, item: &Value) -> Option<ChatChunk> {
-        if !self.carries_unmodeled() {
-            return None;
+    /// Carry the members of a finished `output_text` part at once: the render
+    /// closes the part when the next one opens, before the item's done event.
+    fn handle_part_done(&self, event: &ResponsesStreamEvent) -> Vec<ChatChunk> {
+        let block = event.output_index.and_then(|index| self.blocks.get(&index));
+        let (Some(BlockState::Text { key, .. }), Some(part)) = (block, &event.part) else {
+            return Vec::new();
+        };
+        let members = output_text_members(part);
+        if members.is_empty() {
+            return Vec::new();
         }
-        let parts = output_text_part_members(item.get("content")?);
-        if parts.is_empty() {
+        let parts = vec![(event.content_index.unwrap_or(0), members)];
+        self.part_members_chunk(key, parts).into_iter().collect()
+    }
+
+    /// The chunk carrying the members of the `output_text` `parts` of the
+    /// message item keyed `key`, by position. `None` without one, or for a
+    /// client of another dialect.
+    fn part_members_chunk(
+        &self,
+        key: &MessageItemKey,
+        parts: Vec<(u32, serde_json::Map<String, Value>)>,
+    ) -> Option<ChatChunk> {
+        if parts.is_empty() || !self.carries_unmodeled() {
             return None;
         }
         let mut envelope = ResponsesEnvelope::default();
@@ -870,20 +1049,27 @@ impl ResponsesStreamState {
         // Guard: a `response.completed` event with no `response` field
         // is a malformed payload. Treat it as an upstream error so
         // callers see an explicit failure rather than a silent empty-
-        // output completion. `unwrap_or_default_resp` used to paper over
-        // this; the explicit check makes the contract observable.
+        // output completion.
         let resp_value = match event.response.clone() {
             Some(v) => v,
             None => {
-                return Err(Error::upstream(
+                return Err(Error::upstream_rejected(
                     provider_id,
-                    0,
-                    "openai-responses: response.completed without response payload".to_string(),
+                    "openai-responses: response.completed without response payload",
+                    ReplyDefect::member("response", "object", None),
                 ));
             }
         };
+        self.report_late_body(provider_id, &event.kind, &resp_value);
+        let mut sources = Vec::new();
+        for (idx, item) in (0..).zip(resp_value["output"].as_array().into_iter().flatten()) {
+            self.count_citations(item);
+            sources.extend(self.sources_chunk(idx, item, true));
+        }
         let unsettled_items = self.flush_unsettled_passthrough(provider_id, &resp_value);
-        let mut resp = ResponsesResponse::deserialize(&resp_value).unwrap_or_default_resp();
+        let mut resp = self
+            .read_terminal_body(provider_id, &event.kind, &resp_value)
+            .unwrap_or_default();
         let response_members = std::mem::take(&mut resp.extras);
 
         // `has_function_call` decides whether a `completed` status
@@ -909,6 +1095,7 @@ impl ResponsesStreamState {
             )
         });
         let has_function_call = has_function_call_in_body || self.saw_function_call;
+        let refused = self.saw_refusal || has_refusal_part(&resp.output);
         let incomplete_reason = resp
             .incomplete_details
             .as_ref()
@@ -932,8 +1119,8 @@ impl ResponsesStreamState {
                 cache_creation_input_tokens: cache.write_total,
                 cache_read_input_tokens: cache.read,
                 cache_creation: cache.write_split,
+                server_tool_use: search_count(self.searches),
                 extras: u.carried_members(),
-                ..Default::default()
             }
         });
 
@@ -944,7 +1131,9 @@ impl ResponsesStreamState {
             self.model = resp.model;
         }
 
-        let mut chunks = self.flush_unsettled_calls(provider_id, &resp_value);
+        let mut chunks = sources;
+        chunks.extend(self.settle_body_refusals(&resp_value));
+        chunks.extend(self.flush_unsettled_calls(provider_id, &resp_value));
         chunks.extend(unsettled_items);
         chunks.push(ChatChunk {
             id: self.response_id.clone(),
@@ -955,11 +1144,30 @@ impl ResponsesStreamState {
                 finish_reason,
                 matched_stop_sequence: None,
             }],
-            upstream_meta: self.completed_meta(usage_delta.is_some(), response_members),
+            upstream_meta: mark_refused(
+                self.completed_meta(usage_delta.is_some(), response_members),
+                refused,
+            ),
             usage: usage_delta,
             opaque_events: Vec::new(),
         });
         Ok(chunks)
+    }
+
+    /// The `response` of a terminal event. None, with a WARN, when a member
+    /// of it does not read: the reply then ends without what the body says.
+    fn read_terminal_body(
+        &mut self,
+        provider_id: &str,
+        event_type: &str,
+        body: &Value,
+    ) -> Option<ResponsesResponse> {
+        routectl_core::read_reply(body)
+            .map_err(|defect| {
+                self.tolerated
+                    .warn(provider_id, event_type, &defect.within("response"));
+            })
+            .ok()
     }
 
     /// The terminal chunk's carrier: the usage provenance when it carries
@@ -1019,7 +1227,7 @@ impl ResponsesStreamState {
         unsettled.sort_unstable_by_key(|(idx, _)| *idx);
         unsettled
             .into_iter()
-            .filter_map(|(idx, body_args)| {
+            .flat_map(|(idx, body_args)| {
                 let final_args = body_args.as_deref().unwrap_or("");
                 self.finalize_tool_arguments(provider_id, idx, final_args)
             })
@@ -1027,7 +1235,8 @@ impl ResponsesStreamState {
     }
 
     /// Settle the passthrough block at `idx`: emit the finalized item when
-    /// the client's dialect can carry it, otherwise count the loss. The block
+    /// the client's dialect can carry it, or a web search in the client's own
+    /// form when it is converted, otherwise count the loss. The block
     /// leaves the map here, so a later completion never settles it twice.
     fn settle_passthrough(
         &mut self,
@@ -1038,15 +1247,101 @@ impl ResponsesStreamState {
         let Some(BlockState::Passthrough { item: added }) = self.blocks.remove(&idx) else {
             return Vec::new();
         };
-        let item = final_item
-            .filter(|v| same_item_type(v, &added))
-            .cloned()
-            .unwrap_or(added);
+        let final_item = final_item.filter(|v| same_item_type(v, &added));
+        let is_final = final_item.is_some();
+        let item = final_item.cloned().unwrap_or(added);
+        self.searches += usize::from(crate::hosted_search::counts_as_search(&item, is_final));
+        if let Some(chunk) = self.converted_search_chunk(provider_id, idx, &item, is_final) {
+            return vec![chunk];
+        }
+        if self.sources.is_some() && item_type_of(&item) == super::SEARCH_ITEM {
+            return Vec::new();
+        }
         if !super::client_carries_unmodeled_items(self.provenance) {
             self.drop_unrepresentable_item(provider_id, idx, item_type_of(&item));
             return Vec::new();
         }
-        vec![self.output_item_chunk(item)]
+        vec![self.opaque_chunk(vec![OpaqueSseEvent::OutputItem { item }])]
+    }
+
+    /// The chunk that opens, fills and closes the two blocks of the search
+    /// `item`, for a client whose searches are converted; `None` for any
+    /// other client or item. The query rides a delta, as Claude streams it: a
+    /// client rebuilds a block's input from its deltas.
+    fn converted_search_chunk(
+        &mut self,
+        provider_id: &str,
+        idx: u32,
+        item: &Value,
+        is_final: bool,
+    ) -> Option<ChatChunk> {
+        if !super::converts_search(self.provenance, self.auth_kind) {
+            return None;
+        }
+        let [mut used, result] = self.converted.convert(item, is_final)?;
+        let input = std::mem::replace(&mut used["input"], json!({}));
+        let start = |block: &Value| OpaqueSseEvent::ContentBlockStart {
+            upstream_index: idx,
+            type_tag: item_type_of(block).to_owned(),
+            raw_data: block.to_string().into_bytes(),
+        };
+        let stop = || OpaqueSseEvent::ContentBlockStop {
+            upstream_index: idx,
+        };
+        let delta = json!({"type": "input_json_delta", "partial_json": input.to_string()});
+        let events = vec![
+            start(&used),
+            OpaqueSseEvent::ContentBlockDelta {
+                upstream_index: idx,
+                raw_delta: delta.to_string().into_bytes(),
+            },
+            stop(),
+            start(&result),
+            stop(),
+        ];
+        if self.converted.take_cut() {
+            self.drop_unrepresentable_item(provider_id, idx, super::CUT_SEARCH);
+        }
+        Some(self.opaque_chunk(events))
+    }
+
+    /// The chunk that names the sources of the finished `item`, for a Chat
+    /// client that gets them; `None` when it names none, or, in the last event,
+    /// none but what its own event named before.
+    fn sources_chunk(&mut self, idx: u32, item: &Value, is_last_event: bool) -> Option<ChatChunk> {
+        let reply = self.sources.as_mut()?;
+        let sources = if is_last_event {
+            reply.take_rest(idx, item)
+        } else {
+            reply.take(idx, item)
+        };
+        if reply.is_lost() && !std::mem::replace(&mut self.citations_counted, true) {
+            super::count_lost_citations(self.observation.as_ref(), super::NO_CHAT_FORM);
+        }
+        if sources.is_empty() {
+            return None;
+        }
+        let name = super::ANNOTATIONS.to_owned();
+        let mut chunk = self.opaque_chunk(vec![OpaqueSseEvent::KnownEventExtras {
+            event_type: "response.output_item.done".to_owned(),
+            upstream_index: Some(idx),
+            members: serde_json::Map::from_iter([(name, Value::Array(sources))]),
+        }]);
+        let meta = UpstreamMeta::default().with_wire_dialect(IngressDialect::Responses);
+        chunk.upstream_meta = Some(meta.with_converted_search());
+        Some(chunk)
+    }
+
+    /// Count, once per stream, that `item` cites a page for a client whose
+    /// searches are converted: the citations are not sent.
+    fn count_citations(&mut self, item: &Value) {
+        if !self.citations_counted
+            && super::converts_search(self.provenance, self.auth_kind)
+            && crate::hosted_search::has_url_citation(item)
+        {
+            self.citations_counted = true;
+            super::count_lost_citations(self.observation.as_ref(), super::NO_ENCRYPTED_INDEX);
+        }
     }
 
     /// Settle, in output order, every passthrough block that got no
@@ -1103,6 +1398,29 @@ impl ResponsesStreamState {
         );
     }
 
+    /// Log and count, once per stream, that a refusal part past the cap was
+    /// left out.
+    fn report_refusal_cap(&mut self) {
+        if !self.refusals.take_cap_report() {
+            return;
+        }
+        tracing::warn!(
+            cap = MAX_OUTPUT_BLOCKS,
+            "openai-responses: refusal part beyond cap; skipping"
+        );
+        if std::mem::replace(&mut self.unrepresentable_counted, true) {
+            return;
+        }
+        let _observation = crate::translation_drop_metrics::ObservationScope::enter_slot(
+            self.observation.as_ref(),
+        );
+        // TRANSLATION-DROP: lane=openai-responses class=output_item_unrepresentable test=refusal_parts_past_the_cap_are_left_out_counted_and_logged_once
+        crate::translation_drop_metrics::record_translation_drop(
+            super::LANE,
+            "output_item_unrepresentable",
+        );
+    }
+
     /// A finalized unmodeled item for a client whose dialect has no shape
     /// for it. The loss is census-only: this reaches only a translation lane,
     /// whose tap never compares the response leg.
@@ -1126,6 +1444,127 @@ impl ResponsesStreamState {
         );
     }
 
+    /// Log `event` at its first occurrence in this reply; `false` later.
+    fn warn_once(&mut self, provider_id: &str, event: &'static str, event_type: &str) -> bool {
+        let is_first = self.warned.insert(event);
+        if is_first {
+            tracing::warn!(
+                event,
+                provider = provider_id,
+                model = %routectl_core::sanitize_for_log(&self.requested_model),
+                event_type = %routectl_core::upstream_text_for_log(event_type),
+                "openai-responses: stream event does not fit the items the stream opened"
+            );
+        }
+        is_first
+    }
+
+    /// Record a text delta that names no open message item. Text of an item
+    /// this parser does not model, or left out at the cap, is part of what
+    /// was recorded for that item.
+    fn report_unplaced_text(
+        &mut self,
+        provider_id: &str,
+        event: &ResponsesStreamEvent,
+        delta: &str,
+    ) {
+        let block = event.output_index.and_then(|idx| self.blocks.get(&idx));
+        let is_placed_or_recorded = matches!(
+            block,
+            Some(BlockState::Text { .. } | BlockState::Passthrough { .. })
+        );
+        if delta.is_empty()
+            || is_placed_or_recorded
+            || self.cap_warned
+            || !self.warn_once(provider_id, UNPLACED_TEXT, &event.kind)
+        {
+            return;
+        }
+        let _observation = crate::translation_drop_metrics::ObservationScope::enter_slot(
+            self.observation.as_ref(),
+        );
+        // TRANSLATION-DROP: lane=openai-responses class=text_delta_without_open_item test=each_odd_event_is_recorded_once_however_often_it_occurs
+        crate::translation_drop_metrics::record_translation_drop(
+            super::LANE,
+            "text_delta_without_open_item",
+        );
+    }
+
+    /// Record the calls and texts only the terminal `body` holds, unless the
+    /// done events already showed one.
+    fn report_late_body(&mut self, provider_id: &str, terminal: &str, body: &Value) {
+        self.report_late_finished(provider_id);
+        let output = body.get("output").and_then(Value::as_array);
+        let (calls, messages): (Vec<&Value>, _) = output
+            .into_iter()
+            .flatten()
+            .filter(|item| item_type_of(item) == "function_call" || holds_text(item))
+            .partition(|item| item_type_of(item) == "function_call");
+        let (calls, messages) = (distinct_items(&calls), distinct_items(&messages));
+        self.report_late_items(provider_id, terminal, calls, messages);
+    }
+
+    /// Record the calls and texts only a done event holds. Not at that event:
+    /// the item may still open after it.
+    fn report_late_finished(&mut self, provider_id: &str) {
+        let (calls, messages) = (self.calls.finished, self.messages.finished);
+        self.report_late_items(provider_id, "response.output_item.done", calls, messages);
+    }
+
+    /// Record late content when `event_type` shows more `calls`, or more
+    /// `messages` with text, than the stream opened. The ids and indexes of a
+    /// streamed item may differ in a closing event, so only their number
+    /// proves one. Text beside an unplaced delta is not told apart from that
+    /// delta's.
+    fn report_late_items(
+        &mut self,
+        provider_id: &str,
+        event_type: &str,
+        calls: usize,
+        messages: usize,
+    ) {
+        let reads_text = !self.warned.contains(UNPLACED_TEXT);
+        let is_late = calls > self.calls.opened || (reads_text && messages > self.messages.opened);
+        if self.opened_untyped || !is_late {
+            return;
+        }
+        if !self.warn_once(provider_id, "late_content_never_opened", event_type) {
+            return;
+        }
+        let _observation = crate::translation_drop_metrics::ObservationScope::enter_slot(
+            self.observation.as_ref(),
+        );
+        // TRANSLATION-DROP: lane=openai-responses class=late_content_never_opened test=each_odd_event_is_recorded_once_however_often_it_occurs
+        crate::translation_drop_metrics::record_translation_drop(
+            super::LANE,
+            "late_content_never_opened",
+        );
+    }
+
+    /// Record a done event whose `named` call is not the one open at its
+    /// index. The open call still takes the event's arguments, so nothing is
+    /// known to be lost.
+    fn report_other_call(
+        &mut self,
+        provider_id: &str,
+        event: &ResponsesStreamEvent,
+        named: Option<&str>,
+    ) {
+        let block = event.output_index.and_then(|idx| self.blocks.get(&idx));
+        let (Some(BlockState::ToolUse { call_id, .. }), Some(named)) = (block, named) else {
+            return;
+        };
+        if call_id.is_empty() || named.is_empty() || call_id == named {
+            return;
+        }
+        let kind = "done_event_names_other_call";
+        if self.warn_once(provider_id, kind, &event.kind)
+            && let Some(slot) = self.observation.as_ref()
+        {
+            slot.note_odd_event(super::LANE, kind);
+        }
+    }
+
     fn handle_incomplete(
         &mut self,
         provider_id: &str,
@@ -1141,12 +1580,12 @@ impl ResponsesStreamState {
         // path lifts a codex usage-limit reset hint via
         // `upstream_error_from_failed`; this bare fallback has no
         // structured error object, so retry_after stays None.
-        if let Some(resp_value) = event.response.clone()
-            && let Ok(resp) = serde_json::from_value::<ResponsesResponse>(resp_value)
+        if let Some(body) = event.response.as_ref()
+            && let Some(resp) = self.read_terminal_body(provider_id, &event.kind, body)
         {
             return upstream_error_from_failed(provider_id, &resp);
         }
-        Error::upstream(
+        Error::upstream_own(
             provider_id,
             0,
             "openai-responses: response.failed".to_string(),
@@ -1160,12 +1599,12 @@ impl ResponsesStreamState {
         // normal terminal chunk with finish_reason="error" -- that was
         // inconsistent with how complete() treats cancellation (Err),
         // and hid the event from callers who gate retries on Err.
-        if let Some(resp_value) = event.response.clone()
-            && let Ok(resp) = serde_json::from_value::<ResponsesResponse>(resp_value)
+        if let Some(body) = event.response.as_ref()
+            && let Some(resp) = self.read_terminal_body(provider_id, &event.kind, body)
         {
             return upstream_error_from_failed(provider_id, &resp);
         }
-        Error::upstream(
+        Error::upstream_own(
             provider_id,
             0,
             "openai-responses: response.cancelled".to_string(),
@@ -1302,7 +1741,7 @@ impl ResponsesStreamState {
         }
     }
 
-    fn output_item_chunk(&self, item: Value) -> ChatChunk {
+    fn opaque_chunk(&self, opaque_events: Vec<OpaqueSseEvent>) -> ChatChunk {
         ChatChunk {
             id: self.response_id.clone(),
             model: self.model.clone(),
@@ -1313,7 +1752,7 @@ impl ResponsesStreamState {
                 matched_stop_sequence: None,
             }],
             usage: None,
-            opaque_events: vec![OpaqueSseEvent::OutputItem { item }],
+            opaque_events,
             upstream_meta: None,
         }
     }
@@ -1355,7 +1794,7 @@ impl ResponsesStreamState {
 // ---------------------------------------------------------------------------
 
 /// JSON type name of `v` for log context; never the value itself.
-const fn json_type_name(v: &Value) -> &'static str {
+pub(super) const fn json_type_name(v: &Value) -> &'static str {
     match v {
         Value::Null => "null",
         Value::Bool(_) => "bool",
@@ -1380,8 +1819,8 @@ fn body_call_arguments(item: &Value, call_id: &str) -> Option<String> {
     })
 }
 
-/// The carrier of a text chunk that opens a message item or one of its
-/// `output_text` parts: the item's id, and the part's identity for the
+/// The carrier of a chunk that opens a message item or one of its text
+/// parts: the item's id, and the part's identity for the
 /// render to key the part's carried members by. `None` when it opens
 /// neither.
 fn text_part_meta(
@@ -1399,6 +1838,37 @@ fn text_part_meta(
             .with_wire_dialect(IngressDialect::Responses),
     )
 }
+
+/// The event name and drop class of a text delta that names no open message.
+const UNPLACED_TEXT: &str = "text_delta_without_open_item";
+
+/// The identity a call or message has across events: its `call_id` or `id`.
+fn item_name(item: &Value) -> Option<&str> {
+    let key = if item_type_of(item) == "function_call" {
+        "call_id"
+    } else {
+        "id"
+    };
+    item.get(key)?.as_str().filter(|id| !id.is_empty())
+}
+
+/// How many items the identities of `items` prove them to be: those without
+/// one may all be the same item, or one of the others.
+fn distinct_items(items: &[&Value]) -> usize {
+    let ids: HashSet<_> = items.iter().map(|item| item_name(item)).collect();
+    ids.iter().flatten().count().max(ids.len().min(1))
+}
+
+/// Whether `item` is a message with non-empty `output_text`.
+fn holds_text(item: &Value) -> bool {
+    let parts = item.get("content").and_then(Value::as_array);
+    item_type_of(item) == "message"
+        && parts.into_iter().flatten().any(|part| {
+            item_type_of(part) == "output_text"
+                && part["text"].as_str().is_some_and(|t| !t.is_empty())
+        })
+}
+
 fn item_type_of(item: &Value) -> &str {
     item.get("type").and_then(Value::as_str).unwrap_or("")
 }
@@ -1431,6 +1901,70 @@ pub fn is_terminal_event(kind: &str) -> bool {
     )
 }
 
+/// The first bare `error` event of a stream that carries a code, kept until
+/// the stream ends. Only a stream with no terminal event ends in it: a
+/// terminal event before or after it decides the ending alone.
+#[derive(Debug, Default)]
+pub struct HeldErrorEvent {
+    error: Option<Value>,
+    terminated: bool,
+}
+
+impl HeldErrorEvent {
+    /// Record one event of type `kind` with payload `data`. Returns whether
+    /// it is the error event now held.
+    pub fn observe(&mut self, kind: &str, data: &str) -> bool {
+        if is_terminal_event(kind) {
+            self.terminated = true;
+            self.error = None;
+        }
+        if kind != "error" || self.terminated || self.error.is_some() {
+            return false;
+        }
+        self.error = serde_json::from_str(data)
+            .ok()
+            .and_then(|event| coded_error(&event));
+        self.error.is_some()
+    }
+
+    /// The error a stream that closed ends in, if one is held: the one
+    /// `response.failed` with the same error object gives.
+    pub fn take(&mut self, provider_id: &str) -> Option<Error> {
+        let error = self.error.take()?;
+        Some(upstream_error_from_object(provider_id, Some(&error)))
+    }
+
+    /// The error a stream that broke with `broken` ends in: the held one,
+    /// with `broken` logged, else `broken`.
+    pub fn take_or(&mut self, provider_id: &str, broken: Error) -> Error {
+        let Some(held) = self.take(provider_id) else {
+            return broken;
+        };
+        tracing::warn!(
+            provider = provider_id,
+            error = ?broken,
+            "openai-responses: stream broke off after an error event"
+        );
+        held
+    }
+}
+
+/// The error object of an `error` event that carries a non-empty string
+/// code, either nested under `error` or as the event's own `code` and
+/// `message`.
+fn coded_error(event: &Value) -> Option<Value> {
+    let has_code = |v: &Value| {
+        v.get("code")
+            .and_then(Value::as_str)
+            .is_some_and(|code| !code.is_empty())
+    };
+    if let Some(nested) = event.get("error").filter(|e| has_code(e)) {
+        return Some(nested.clone());
+    }
+    // The event's own `type` names the event, not the error.
+    has_code(event).then(|| json!({"code": event["code"], "message": event["message"]}))
+}
+
 /// Parse one raw `data:` SSE payload into a typed event. A parse error
 /// returns `Err(Error::Streaming)` so the stream terminates -- a
 /// malformed event on the Responses surface is not a recoverable
@@ -1438,37 +1972,41 @@ pub fn is_terminal_event(kind: &str) -> bool {
 /// `codex-rs/codex-api/src/sse/responses.rs:473-479`).
 pub fn parse_data_line(provider_id: &str, data: &str) -> Result<ResponsesStreamEvent> {
     let mut event: ResponsesStreamEvent = serde_json::from_str(data).map_err(|e| {
-        Error::Streaming(format!(
-            "openai-responses provider `{provider_id}`: bad SSE json: {e}"
-        ))
+        Error::stream_rejected(
+            format!("openai-responses provider `{provider_id}`: bad SSE json: {e}"),
+            ReplyDefect::in_json::<ResponsesStreamEvent>(data.as_bytes(), &e),
+        )
     })?;
     event.raw = Some(data.into());
     Ok(event)
 }
 
-/// Extension trait for `serde_json::Result<ResponsesResponse>` so the
-/// completed-event handler can produce a default body on parse failure
-/// without ever panicking. Default body has status=None which falls
-/// through map_finish_reason to None.
-trait UnwrapOrDefaultResp {
-    fn unwrap_or_default_resp(self) -> ResponsesResponse;
+/// The type prefix of the stream events that carry a refusal part
+/// (`response.refusal.delta`, `response.refusal.done`).
+const REFUSAL_EVENT_PREFIX: &str = "response.refusal.";
+
+/// `meta` with the refusal mark merged in when `refused`.
+fn mark_refused(meta: Option<UpstreamMeta>, refused: bool) -> Option<UpstreamMeta> {
+    if !refused {
+        return meta;
+    }
+    Some(meta.map_or_else(UpstreamMeta::refusal, |meta| {
+        meta.merge(UpstreamMeta::refusal())
+    }))
 }
 
-impl UnwrapOrDefaultResp for serde_json::Result<ResponsesResponse> {
-    fn unwrap_or_default_resp(self) -> ResponsesResponse {
-        self.unwrap_or(ResponsesResponse {
-            id: String::new(),
-            _object: None,
-            created_at: 0,
-            status: None,
-            error: None,
-            incomplete_details: None,
-            model: String::new(),
-            output: Vec::new(),
-            usage: None,
-            extras: serde_json::Map::new(),
-        })
-    }
+/// Whether a terminal body's output holds a message with a refusal part.
+fn has_refusal_part(output: &[super::response_types::ResponseOutputItem]) -> bool {
+    output.iter().any(|item| {
+        matches!(
+            item,
+            super::response_types::ResponseOutputItem::Message { content, .. }
+                if content.iter().any(|part| matches!(
+                    part,
+                    super::response_types::ResponsesOutputContent::Refusal { .. }
+                ))
+        )
+    })
 }
 
 #[path = "sse_carriage.rs"]
@@ -1489,9 +2027,21 @@ mod carriage_tests;
 mod tool_args_tests;
 
 #[cfg(test)]
+#[path = "sse_call_order_tests.rs"]
+mod call_order_tests;
+
+#[cfg(test)]
 #[path = "sse_passthrough_tests.rs"]
 mod passthrough_tests;
 
 #[cfg(test)]
 #[path = "sse_reasoning_part_tests.rs"]
 mod reasoning_part_tests;
+
+#[cfg(test)]
+#[path = "sse_refusal_tests.rs"]
+mod refusal_tests;
+
+#[cfg(test)]
+#[path = "sse_odd_stream_tests.rs"]
+mod odd_stream_tests;

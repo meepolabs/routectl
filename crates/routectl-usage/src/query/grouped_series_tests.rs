@@ -17,9 +17,12 @@ fn series(result: &QueryResult) -> &QuerySeries {
     result.series.as_ref().expect("series present")
 }
 
-/// Every additive metric, in one tuple, so a test can compare a bucket sum to
-/// the totals across all of them at once.
-fn additive(m: &QueryMetrics) -> [i64; 14] {
+/// Every additive scalar of [`QueryMetrics`], in one tuple, so a test can
+/// compare a bucket sum to the totals across all of them at once. The per-class
+/// error counts are additive too and are compared beside this tuple. Costs,
+/// means, maxima, percentiles and ratios are derived over each bucket's own rows
+/// and are deliberately left out: they need not sum.
+fn additive(m: &QueryMetrics) -> [i64; 21] {
     [
         m.requests,
         m.ok,
@@ -34,7 +37,14 @@ fn additive(m: &QueryMetrics) -> [i64; 14] {
         m.stream_count,
         m.client_disconnect_total,
         m.cancelled_total,
+        m.not_sent_total,
         m.fallback_served,
+        m.cache_write_tokens,
+        m.cache_write_present,
+        m.cache_read_present,
+        m.server_tool_present,
+        m.client_disconnect_pre_dispatch,
+        m.cache_write_unknown_tokens,
     ]
 }
 
@@ -91,13 +101,10 @@ fn bucketed_query_folds_the_same_rows_into_groups_and_a_dense_series() {
     assert_eq!(counts, vec![1, 1, 0, 0, 0, 0, 0, 0, 0, 1]);
 }
 
-#[test]
-fn every_additive_bucket_metric_sums_to_the_window_totals() {
-    // Arrange: six rows, one per bucket of a six-bucket grid, populating EVERY
-    // additive field with a distinct non-zero total -- a dropped or zeroed field
-    // in either fold has to change one of the thirteen expected numbers.
-    let (_dir, mut db) = open_db();
-    let rows = [
+/// Six legacy-era rows, one per bucket of a six-bucket grid, each reporting
+/// every token counter and both legacy cache-write tiers.
+fn legacy_era_rows() -> Vec<Fixture> {
+    vec![
         Fixture {
             request_id: "r1",
             ts_start: 100,
@@ -193,51 +200,263 @@ fn every_additive_bucket_metric_sums_to_the_window_totals() {
             server_tool_use: Some(r#"{"web_search":9}"#),
             ..Fixture::default()
         },
-    ];
-    for row in &rows {
-        insert(&db, row);
+    ]
+}
+
+/// Nine rows over both ledger eras on a four-bucket grid, giving every
+/// additive field a non-zero total. Each of the three fine rows (m1, m2, and
+/// the pre-dispatch hangups, which have no served model) spans several
+/// buckets, and every field the first case leaves at zero has a contribution
+/// in a later bucket, so the window fold merges each of them across buckets;
+/// the three groups make the totals merge across groups.
+fn mixed_era_rows() -> Vec<Fixture> {
+    let pre_dispatch_hangup = || Fixture {
+        model: None,
+        provider: None,
+        upstream: None,
+        outcome: "client_disconnect",
+        ..Fixture::default()
+    };
+    let m2 = |request_id, ts_start| Fixture {
+        request_id,
+        ts_start,
+        model: Some("m2"),
+        provider: Some("pb"),
+        upstream: Some("u2"),
+        ..Fixture::default()
+    };
+    vec![
+        // v21 write of 500 whose split covers 200: 300 tokens of unknown
+        // lifetime. A reported cache read of 0 still counts as present.
+        Fixture {
+            request_id: "a1",
+            ts_start: 100,
+            outcome: "ok",
+            stream: 1,
+            latency_ms: 500,
+            ttfb_ms: Some(50),
+            fallback_count: 1,
+            input_tokens: Some(1000),
+            output_tokens: Some(200),
+            reasoning_tokens: Some(30),
+            cache_read: Some(0),
+            cache_write_tokens: Some(500),
+            cache_write_lifetimes: Some(r#"{"300":200}"#),
+            server_tool_use: Some(r#"{"web_search":2}"#),
+            ..Fixture::default()
+        },
+        // Legacy-era write: both tiers sum into the cross-era total.
+        Fixture {
+            request_id: "a2",
+            ts_start: 1100,
+            outcome: "upstream_error",
+            resolved_class: Some("http-5xx"),
+            input_tokens: Some(50),
+            output_tokens: Some(5),
+            cache_read: Some(70),
+            cache_write_5m: Some(40),
+            cache_write_1h: Some(60),
+            ..Fixture::default()
+        },
+        // The same class in a later bucket of the same fine row. A NULL cache
+        // read is not present; a reported zero write is, and an empty tool map
+        // is present with no calls.
+        Fixture {
+            request_id: "a3",
+            ts_start: 2100,
+            outcome: "upstream_error",
+            resolved_class: Some("http-5xx"),
+            stream: 1,
+            input_tokens: Some(20),
+            cache_write_tokens: Some(0),
+            server_tool_use: Some("{}"),
+            ..Fixture::default()
+        },
+        // A hangup after dispatch: a served model is recorded. Not an error
+        // row, so its class is not counted.
+        Fixture {
+            request_id: "a4",
+            ts_start: 2200,
+            outcome: "client_disconnect",
+            resolved_class: Some("timeout"),
+            stream: 1,
+            input_tokens: Some(3),
+            cache_read: Some(9),
+            ..Fixture::default()
+        },
+        // An error with no recorded class.
+        Fixture {
+            outcome: "upstream_error",
+            input_tokens: Some(17),
+            ..m2("b1", 1200)
+        },
+        Fixture {
+            outcome: "cancelled",
+            resolved_class: Some("timeout"),
+            stream: 1,
+            input_tokens: Some(7),
+            output_tokens: Some(1),
+            reasoning_tokens: Some(4),
+            cache_read: Some(11),
+            server_tool_use: Some(r#"{"code_exec":5}"#),
+            ..m2("b2", 3100)
+        },
+        // v21 write with no split: wholly unknown lifetime.
+        Fixture {
+            outcome: "upstream_error",
+            resolved_class: Some("timeout"),
+            fallback_count: 2,
+            input_tokens: Some(13),
+            cache_write_tokens: Some(80),
+            ..m2("b3", 3200)
+        },
+        // Never sent, so its class is not counted.
+        Fixture {
+            outcome: "gate_blocked",
+            resolved_class: Some("timeout"),
+            ..m2("b4", 2300)
+        },
+        // Hangups before dispatch: no served model.
+        Fixture {
+            request_id: "p1",
+            ts_start: 1300,
+            ..pre_dispatch_hangup()
+        },
+        Fixture {
+            request_id: "p2",
+            ts_start: 3300,
+            ..pre_dispatch_hangup()
+        },
+    ]
+}
+
+/// One reconciliation case: its name, rows, bucket count, and the
+/// hand-computed window figures every fold must report.
+struct AdditiveCase {
+    name: &'static str,
+    rows: Vec<Fixture>,
+    buckets: usize,
+    expected: [i64; 21],
+    classes: &'static [(&'static str, i64)],
+}
+
+fn additive_cases() -> [AdditiveCase; 2] {
+    [
+        AdditiveCase {
+            name: "legacy era",
+            rows: legacy_era_rows(),
+            buckets: 6,
+            expected: [
+                6,    // requests
+                3,    // ok
+                2,    // errors, client_disconnect excluded
+                1305, // input_tokens
+                541,  // output_tokens
+                411,  // reasoning_tokens
+                775,  // cache_read_billed
+                495,  // cache_write_5m
+                1123, // cache_write_1h
+                39,   // server_tool_calls, summed over the server_tool_use values
+                5,    // stream_count
+                1,    // client_disconnect_total
+                0,    // cancelled_total
+                0,    // not_sent_total
+                2,    // fallback_served: r1 r2
+                1618, // cache_write_tokens: 495 + 1123 over the legacy tiers
+                6,    // cache_write_present
+                6,    // cache_read_present
+                6,    // server_tool_present
+                0,    // client_disconnect_pre_dispatch: r6 has a served model
+                0,    // cache_write_unknown_tokens: legacy tiers have a lifetime
+            ],
+            classes: &[("unclassified", 2)],
+        },
+        AdditiveCase {
+            name: "mixed eras",
+            rows: mixed_era_rows(),
+            buckets: 4,
+            expected: [
+                10,   // requests
+                1,    // ok: a1
+                4,    // errors: a2 a3 b1 b3
+                1110, // input_tokens
+                206,  // output_tokens: a1 a2 b2
+                34,   // reasoning_tokens: a1 b2
+                90,   // cache_read_billed: 0 + 70 + 9 + 11
+                40,   // cache_write_5m: a2
+                60,   // cache_write_1h: a2
+                7,    // server_tool_calls: a1 b2
+                4,    // stream_count: a1 a3 a4 b2
+                3,    // client_disconnect_total: a4 p1 p2
+                1,    // cancelled_total: b2
+                1,    // not_sent_total: b4
+                1,    // fallback_served: a1
+                680,  // cache_write_tokens: 500 + (40 + 60) + 0 + 80
+                4,    // cache_write_present: a1 a2 a3 b3, a3's zero included
+                4,    // cache_read_present: a1 a2 a4 b2, a1's zero included
+                3,    // server_tool_present: a1 a3 b2
+                2,    // client_disconnect_pre_dispatch: p1 p2
+                380,  // cache_write_unknown_tokens: 300 (a1) + 80 (b3)
+            ],
+            classes: &[("http-5xx", 2), ("timeout", 1), ("unclassified", 1)],
+        },
+    ]
+}
+
+#[test]
+fn every_additive_bucket_metric_sums_to_the_window_totals() {
+    for case in additive_cases() {
+        // Arrange
+        let (_dir, mut db) = open_db();
+        for row in &case.rows {
+            insert(&db, row);
+        }
+        let classes: BTreeMap<String, i64> = case
+            .classes
+            .iter()
+            .map(|&(class, count)| (class.to_string(), count))
+            .collect();
+
+        // Act
+        let result = query(
+            &mut db,
+            &bucketed(GroupDim::Model, 1000, case.buckets),
+            |_row| RowCost::Priced(0.5),
+            no_deadline(),
+        )
+        .expect("query");
+
+        // Assert: every fold against the hand-computed figures, not only
+        // against each other. The bucket and window folds share one
+        // accumulator, so a field it drops would still reconcile.
+        let name = case.name;
+        assert_eq!(additive(&result.totals), case.expected, "{name}: totals");
+        assert_eq!(result.totals.errors_by_class, classes, "{name}: totals");
+        let (group_sums, group_classes) = sum_metrics(result.groups.iter().map(|g| &g.metrics));
+        assert_eq!(group_sums, case.expected, "{name}: groups");
+        assert_eq!(group_classes, classes, "{name}: groups");
+        let (bucket_sums, bucket_classes) =
+            sum_metrics(series(&result).buckets.iter().map(|b| &b.metrics));
+        assert_eq!(bucket_sums, case.expected, "{name}: buckets");
+        assert_eq!(bucket_classes, classes, "{name}: buckets");
     }
+}
 
-    // Act
-    let result = query(
-        &mut db,
-        &bucketed(GroupDim::Model, 1000, 6),
-        |_row| RowCost::Priced(0.5),
-        no_deadline(),
-    )
-    .expect("query");
-
-    // Assert: the hand-computed totals first, so the reconciliation below is
-    // anchored on known non-zero figures rather than on whatever both folds
-    // happened to agree about.
-    let expected = [
-        6,    // requests
-        3,    // ok
-        2,    // errors, client_disconnect excluded
-        1305, // input_tokens
-        541,  // output_tokens
-        411,  // reasoning_tokens
-        775,  // cache_read_billed
-        495,  // cache_write_5m
-        1123, // cache_write_1h
-        39,   // server_tool_calls, summed over the server_tool_use values
-        5,    // stream_count
-        1,    // client_disconnect_total
-        0,    // cancelled_total
-        4,    // fallback_served
-    ];
-    assert_eq!(additive(&result.totals), expected);
-
-    // Both folds saw the same rows, so every additive field reconciles
-    // bucket-wise with the totals it was folded beside.
-    let s = series(&result);
-    let summed = s.buckets.iter().fold([0_i64; 14], |mut acc, b| {
-        for (slot, value) in acc.iter_mut().zip(additive(&b.metrics)) {
+/// The additive tuple and the per-class error counts summed over `metrics`.
+fn sum_metrics<'a>(
+    metrics: impl Iterator<Item = &'a QueryMetrics>,
+) -> ([i64; 21], BTreeMap<String, i64>) {
+    let mut sums = [0_i64; 21];
+    let mut classes = BTreeMap::new();
+    for m in metrics {
+        for (slot, value) in sums.iter_mut().zip(additive(m)) {
             *slot += value;
         }
-        acc
-    });
-    assert_eq!(summed, expected);
+        for (class, count) in &m.errors_by_class {
+            *classes.entry(class.clone()).or_default() += count;
+        }
+    }
+    (sums, classes)
 }
 
 #[test]
@@ -280,7 +499,7 @@ fn both_cost_channels_stay_apart_in_every_bucket_and_in_the_totals() {
     )
     .expect("query");
 
-    // Assert: real spend counts only the two priced rows, notional value only
+    // Assert: `cost_usd` counts only the two priced rows, the equivalent only
     // the two subscription ones. Each bucket is priced over its own rows, so
     // it carries its own row's channel and nothing of the other. The buckets
     // are not summed against the totals: a cost is priced over the span it

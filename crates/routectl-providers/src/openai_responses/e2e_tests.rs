@@ -1,6 +1,7 @@
 //! End-to-end tests (wiremock-driven complete + stream paths).
 
 use super::*;
+use crate::openai_responses::scratch_jar_test_support::provider_with_scratch_jar;
 use futures::StreamExt;
 use routectl_core::{ChatRequest, MessageContent, ProbeOutcome};
 use wiremock::matchers::{method, path};
@@ -29,7 +30,7 @@ fn make_provider(base_url: &str) -> OpenAiResponsesProvider {
         #[cfg(feature = "bedrock")]
         mantle: None,
     };
-    OpenAiResponsesProvider::new(cfg)
+    provider_with_scratch_jar(cfg)
 }
 
 fn base_req() -> ChatRequest {
@@ -635,7 +636,7 @@ async fn stream_yields_error_on_truncated_sse() {
     // forever or unwrap a partial event.
     let server = MockServer::start().await;
     // Open `data: ` but no terminating blank line + no JSON body.
-    // The eventsource decoder will treat this as a parse error or
+    // The event stream reader will treat this as a parse error or
     // as no event emitted; in both cases the stream must terminate
     // cleanly without panicking.
     let truncated = "data: {\"type\":\"response.created\",\"resp";
@@ -837,7 +838,10 @@ async fn complete_carries_no_codex_quota_without_codex_headers() {
         "no x-codex- family means no quota family on the carrier"
     );
     let mut envelope = routectl_core::ResponsesEnvelope::of_message_item_id("msg_1".into());
-    envelope.message_part = Some((routectl_core::MessageItemKey::Id("msg_1".into()), 0));
+    let key = routectl_core::MessageItemKey::Id("msg_1".into());
+    let mut item = routectl_core::ResponsesMessageItem::new(key, "msg_1");
+    item.parts = vec![(0, routectl_core::ResponsesMessagePart::Text { len: 4 })];
+    envelope.message_items = vec![item];
     assert_eq!(
         meta,
         routectl_core::UpstreamMeta::from_responses_envelope(envelope)
@@ -1005,7 +1009,7 @@ fn api_key_provider(base_url: &str) -> OpenAiResponsesProvider {
         #[cfg(feature = "bedrock")]
         mantle: None,
     };
-    OpenAiResponsesProvider::new(cfg)
+    provider_with_scratch_jar(cfg)
 }
 
 #[tokio::test]
@@ -1133,7 +1137,7 @@ async fn probe_chatgpt_oauth_is_unsupported_with_zero_token_calls() {
         #[cfg(feature = "bedrock")]
         mantle: None,
     };
-    let provider = OpenAiResponsesProvider::new(cfg);
+    let provider = provider_with_scratch_jar(cfg);
 
     assert_eq!(provider.probe().await, ProbeOutcome::UnsupportedFreeProbe);
     assert_eq!(

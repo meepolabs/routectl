@@ -943,8 +943,8 @@ rm -rf "$work"
 
 # --- Case 10: --help renders the header -------------------------------
 help_out="$(bash "$PROMOTE" --help 2>&1 || true)"
-if printf '%s' "$help_out" | grep -q -- '--scratch-root' &&
-    ! printf '%s' "$help_out" | grep -q 'END USAGE'; then
+if grep -q -- '--scratch-root' <<<"$help_out" &&
+    ! grep -q 'END USAGE' <<<"$help_out"; then
     echo "PASS: --help renders the header including --scratch-root"
 else
     echo "FAIL: --help output is truncated or leaks the sentinel"

@@ -37,7 +37,7 @@ import mdtext  # noqa: E402
 import report  # noqa: E402
 from cells_record import FindingRecord, Record  # noqa: E402
 from classify import CellResult  # noqa: E402
-from compare import BrokenCell, CellKeys, CellsDiff, FindingKey, InputsDiff, Item  # noqa: E402
+from compare import BrokenCell, CellKeys, CellsDiff, Change, FindingKey, InputsDiff, Item  # noqa: E402
 from ledger import CellState, ModelRow, Outcome, RunInputs  # noqa: E402
 
 GENERATED = "2026-10-12T18:00:00Z"
@@ -64,12 +64,12 @@ def refused(model: str, excerpt_row: str = UPSTREAM_ROW) -> CellPlan:
 
 BASELINE = (
     cell("hidden-x", LOSS), cell("hidden-y"), cell("fixed", LOSS), cell("lost"), cell(LISTED_MODEL),
-    cell("dropped"), cell("gone"),
+    cell("dropped"), cell("gone"), cell("held-then", state=CellState.NOT_RUN, reason="held", detail="account-on-hold"),
 )
 CURRENT = (
     cell("hidden-x", LOSS), cell("hidden-y", LOSS), cell("fixed"), cell("lost", driver_rc=1),
     refused(LISTED_MODEL), cell("dropped", state=CellState.NOT_RUN, reason="credential", detail="missing"),
-    cell("added", REFUSAL),
+    cell("added", REFUSAL), cell("held-then", driver_rc=1), cell("added-failing", driver_rc=1),
 )
 
 
@@ -188,15 +188,22 @@ class ChangesTests(unittest.TestCase):
         broken = got["Newly broken cells"]
         self.assertEqual([line.split(": ")[0][2:] for line in broken],
                          [cid("hidden-y"), cid("lost"), cid(LISTED_MODEL), cid("added")])
-        self.assertIn("- " + cid("lost") + ": PASS -> FAILED(driver); lost coverage, source harness failed",
+        self.assertIn("- " + cid("lost") + ": PASS -> FAILED(driver); lost coverage, source harness failed; "
+                      "regression",
                       broken)
-        self.assertIn("- " + cid(LISTED_MODEL) + ": PASS -> FAILED(permission); lost coverage, source unknown",
+        self.assertIn("- " + cid(LISTED_MODEL) + ": PASS -> FAILED(permission); lost coverage, source unknown; "
+                      "regression",
                       broken)
-        self.assertIn("- " + cid("added") + ": no baseline -> FINDING; 1 new", broken)
+        self.assertIn("- " + cid("added") + ": not in the baseline -> FINDING; 1 new; first coverage", broken)
         self.assertEqual(got["Newly fixed cells"], ["- " + cid("fixed") + ": FINDING -> PASS"])
-        self.assertEqual(got["New cells"], ["- " + cid("added")])
+        self.assertEqual(got["New cells"], ["- " + cid("added"), "- " + cid("added-failing")])
         self.assertEqual(got["Gone cells"], ["- " + cid("gone")])
+        self.assertEqual(got["Covered cells now NOT_RUN"], ["- " + cid("dropped") + ": PASS -> NOT_RUN(credential)"])
         self.assertIn("Covered in the baseline, now NOT_RUN: 1", body.splitlines())
+        self.assertEqual(got["Failing cells the baseline did not cover"], [
+            "- " + cid("held-then") + ": NOT_RUN(held) -> FAILED(driver); source harness failed",
+            "- " + cid("added-failing") + ": not in the baseline -> FAILED(driver); source harness failed",
+        ])
         last = pair.inputs.models[-1] if pair.inputs.models else None
         assert last is not None
         self.assertEqual(got["Models new"], [f"- {last.lane} {last.nickname} (`{last.upstream}`, {last.tier})"])
@@ -212,11 +219,12 @@ class ChangesTests(unittest.TestCase):
 
     def test_empty_lists_render_none(self) -> None:
         pair = _Pair.get()
-        same = compare.compare_cells(pair.current, pair.current, frozenset())
+        passed = tuple(r for r in pair.current if r.outcome is Outcome.PASS)
+        same = compare.compare_cells(passed, passed, frozenset())
 
         got = lists(decide_md.changes_section(compare.diff_inputs(pair.inputs, pair.inputs), same))
 
-        self.assertEqual(len(got), 9)
+        self.assertEqual(len(got), 13)
         self.assertEqual(got, {heading: [decide_md.NONE_LISTED] for heading in got})
         self.assertIn("Covered in the baseline, now NOT_RUN: 0",
                       text(decide_md.changes_section(compare.diff_inputs(pair.inputs, pair.inputs), same)))
@@ -231,7 +239,17 @@ class ChangesTests(unittest.TestCase):
                          [cid("hidden-x"), cid("hidden-y"), cid("added")])
         compared = {h: v for h, v in got.items() if h != "Newly broken cells"}
         self.assertEqual(compared, {h: [decide_md.NOT_COMPARED] for h in compared})
-        self.assertEqual(len(compared), 8)
+        self.assertEqual(len(compared), 12)
+
+
+    def test_a_failing_cell_whose_model_changed_reads_no_baseline(self) -> None:
+        pair = _Pair.get()
+        d = compare.compare_cells(pair.current, pair.baseline, frozenset({(LANE, "held-then")}))
+
+        got = lists(decide_md.changes_section(inputs_diff(), d))
+
+        self.assertIn("- " + cid("held-then") + ": no baseline -> FAILED(driver); source harness failed",
+                      got["Failing cells the baseline did not cover"])
 
 
 class FindingRowTests(unittest.TestCase):
@@ -247,16 +265,17 @@ class FindingRowTests(unittest.TestCase):
         self.assertEqual(by_cell[(cid(LISTED_MODEL), "-")], [
             cid(LISTED_MODEL), LANE, f"codex `{harness.codex}`", f"{LISTED_MODEL} (`{upstream}`)", rc.CASE,
             "FAILED(permission)", "-", "unknown", f"exit 1; upstream 403 openai-compat - {mdtext.esc(REFUSED_EXCERPT)}",
+            "regression",
         ])
         self.assertEqual(by_cell[(cid("hidden-y"), f"{WIRE_LANE} / request / changed / /input")], [
             cid("hidden-y"), LANE, f"codex `{harness.codex}`", "hidden-y", rc.CASE, "FINDING",
-            f"{WIRE_LANE} / request / changed / /input", "routectl: undeclared change", "exit 0",
+            f"{WIRE_LANE} / request / changed / /input", "routectl: undeclared change", "exit 0", "regression",
         ])
-        self.assertEqual(by_cell[(cid("lost"), "-")][7:], ["harness failed", "exit 1"])
+        self.assertEqual(by_cell[(cid("lost"), "-")][7:], ["harness failed", "exit 1", "regression"])
         self.assertEqual(by_cell[(cid("added"), "marker local-refusal tool-pairing")][7],
                          "routectl refused locally (tool-pairing)")
         self.assertNotIn((cid("hidden-y"), "marker check-loss"), by_cell)
-        self.assertTrue(all(len(row) == len(decide_md.FINDING_HEADINGS) for row in rows))
+        self.assertTrue(all(len(row) == len(decide_md.NEW_FINDING_HEADINGS) for row in rows))
 
     def test_unknown_source_renders_unknown(self) -> None:
         pair = _Pair.get()
@@ -311,9 +330,9 @@ def _hostile_diff(raw: str, result: CellResult) -> CellsDiff:
     key = FindingKey(cell=spec.id, lane=WIRE_LANE, leg="request", path_class="changed", path="/x" + raw)
     item = Item(key=key, finding=finding, marker=None, source="x" + raw)
     broken = BrokenCell(cell=spec.id, outcome=Outcome.FINDING, reason=None, was=Outcome.PASS, new=(item,),
-                        lost_coverage=None)
-    return CellsDiff(newly_broken=(broken,), newly_fixed=(), cells_new=(), cells_gone=(), not_run_now=0,
-                     cells=(CellKeys(cell=spec.id, outcome=Outcome.FINDING, new=(), standing=(item,)),))
+                        lost_coverage=None, change=Change.REGRESSION)
+    return CellsDiff(newly_broken=(broken,), newly_fixed=(), cells_new=(), cells_gone=(), not_run_now=(),
+                     failing=(), cells=(CellKeys(cell=spec.id, outcome=Outcome.FINDING, new=(), standing=(item,)),))
 
 
 class HostileTextTests(unittest.TestCase):
@@ -330,13 +349,14 @@ class HostileTextTests(unittest.TestCase):
                 hostile = replace(result, refused_by=replace(result.refused_by, excerpt="x" + raw + "y"))
                 d = _hostile_diff(raw, hostile)
 
-                for section in (decide_md.new_findings_section, decide_md.standing_findings_section):
+                for section, headings in ((decide_md.new_findings_section, decide_md.NEW_FINDING_HEADINGS),
+                                          (decide_md.standing_findings_section, decide_md.FINDING_HEADINGS)):
                     lines = section(d, [hostile], pair.inputs)
                     body = text(lines)
                     self.assert_inert(body, raw)
                     rows = table(lines)
                     self.assertEqual(len(rows), 1)
-                    self.assertEqual(len(rows[0]), len(decide_md.FINDING_HEADINGS))
+                    self.assertEqual(len(rows[0]), len(headings))
 
     def test_hostile_excerpt_from_evidence_inert(self) -> None:
         for name, raw in HOSTILE:

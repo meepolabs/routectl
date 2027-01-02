@@ -90,7 +90,12 @@ pub enum RefusalReason {
     /// `image_url`, a non-string image slot, or a file part whose only
     /// carriers are non-strings (`read_image_url`, `string_slot`,
     /// `file_carrier`); by the openai-compat lift for a `tool_use` block
-    /// that is not an object (`tool_use_to_tool_call`); and by the router's
+    /// that is not an object (`tool_use_to_tool_call`); by every egress but
+    /// openai-compat for a past freeform tool call
+    /// (`refuse_past_freeform_calls`); by every egress but the Responses
+    /// one for an image named by an uploaded file's id
+    /// (`refuse_images_by_file_id`), and by the Responses egress for such an
+    /// image in an assistant message; and by the router's
     /// post-strip check when stripping a capability removes a tool that
     /// `tool_choice` still forces, or empties the tools while `tool_choice`
     /// mandates one (`validate_post_strip`).

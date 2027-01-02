@@ -29,9 +29,9 @@ use routectl_core::{
 };
 
 use crate::effort::{budget_from_level, wire_effort};
-use crate::managed_keys::{Dialect, is_managed_key};
+use crate::managed_keys::{Dialect, MatchingIngress, forwardable_extra, is_managed_key};
 
-use super::tools::forced_tool_choice_type;
+use super::tools::{forced_tool_choice_type, withholds_choice};
 use super::types::{OutputConfig, ThinkingConfig, WireThinking};
 
 /// Hardcoded baseline `max_tokens` value injected on outbound
@@ -57,22 +57,6 @@ pub const fn egress_fills_max_tokens(egress: EgressKind) -> bool {
     matches!(
         egress,
         EgressKind::AnthropicApi | EgressKind::AnthropicApiMantle | EgressKind::BedrockInvoke
-    )
-}
-
-/// Whether `egress` composes the canonical effort into an Anthropic
-/// `output_config.effort`, and so ships it in Anthropic's range
-/// ([`crate::effort::anthropic_effort_level`]): the Anthropic Messages body,
-/// direct, through Bedrock's managed surface, or on Invoke, and the Converse
-/// bag. Every other egress ships the canonical effort as it is.
-#[must_use]
-pub const fn egress_composes_anthropic_effort(egress: EgressKind) -> bool {
-    matches!(
-        egress,
-        EgressKind::AnthropicApi
-            | EgressKind::AnthropicApiMantle
-            | EgressKind::BedrockInvoke
-            | EgressKind::BedrockConverse
     )
 }
 
@@ -351,6 +335,12 @@ pub fn compose_thinking(req: &ChatRequest) -> Option<WireThinking> {
     compose_thinking_with(req, ThinkingLog::Emit)
 }
 
+/// [`compose_thinking`] without its log lines, for a read ahead of the body.
+#[cfg(feature = "bedrock")]
+pub fn peek_thinking(req: &ChatRequest) -> Option<WireThinking> {
+    compose_thinking_with(req, ThinkingLog::Silent)
+}
+
 fn compose_thinking_with(req: &ChatRequest, log: ThinkingLog) -> Option<WireThinking> {
     match &req.routectl_internal.anthropic_thinking {
         AnthropicThinking::Sent(object) => Some(forward_client_thinking(req, object)),
@@ -408,7 +398,10 @@ fn shipped_thinking_with(
     let is_active = composed
         .thinking_type()
         .is_some_and(is_active_thinking_type);
-    if is_active && let Some(forced) = forced_tool_choice_type(req.tool_choice.as_ref()) {
+    if is_active
+        && let Some(forced) = forced_tool_choice_type(req.tool_choice.as_ref())
+        && !withholds_choice(req)
+    {
         return (None, Some(ThinkingStrip::ForcedToolUse(forced)));
     }
     (Some(composed), None)
@@ -434,6 +427,58 @@ pub fn emitted_thinking_type(req: &ChatRequest) -> Option<String> {
         .as_ref()
         .and_then(WireThinking::thinking_type)
         .map(str::to_string)
+}
+
+/// The `output_config.effort` the Messages body carries for `req`; `None`
+/// when it carries none, or one that is not a string.
+///
+/// Runs the body's own steps over the two fields that decide it: the composed
+/// pair, the forwarded extras' `output_config` laid over it, then
+/// `reconcile_output_config_effort`. Like [`emitted_thinking_type`] it assumes
+/// the context-management emulation does not miss its cache, and logs nothing.
+pub fn emitted_effort(req: &ChatRequest) -> Option<String> {
+    let (thinking, _) = shipped_thinking_with(req, false, ThinkingLog::Silent);
+    let mut body = serde_json::Map::new();
+    if let Some(config) = build_output_config(req, thinking.as_ref()) {
+        body.insert(
+            "output_config".into(),
+            serde_json::json!({"effort": config.effort}),
+        );
+    }
+    if let Some(thinking_type) = thinking.as_ref().and_then(WireThinking::thinking_type) {
+        body.insert(
+            "thinking".into(),
+            serde_json::json!({"type": thinking_type}),
+        );
+    }
+    if let Some(config) = forwardable_extra(
+        req,
+        Dialect::AnthropicApi,
+        MESSAGES_INGRESS,
+        "output_config",
+    ) {
+        body.insert("output_config".into(), effort_member(&config));
+    }
+    let mut body = Value::Object(body);
+    reconcile_output_config_effort(req, &mut body);
+    body.pointer("/output_config/effort")?
+        .as_str()
+        .map(str::to_string)
+}
+
+/// `config` with its `effort` alone, since an `output_config` can also hold a
+/// whole output schema. One that is not an object holds no effort.
+fn effort_member(config: &Value) -> Value {
+    let Some(config) = config.as_object() else {
+        return Value::Null;
+    };
+    let effort = config.get("effort");
+    Value::Object(
+        effort
+            .map(|effort| ("effort".to_string(), effort.clone()))
+            .into_iter()
+            .collect(),
+    )
 }
 
 /// Whether `thinking_type` spends reasoning budget, and so pins sampling
@@ -482,6 +527,12 @@ pub fn build_output_config(
 // ---------------------------------------------------------------------------
 // Post-assembly body reconciliation
 // ---------------------------------------------------------------------------
+
+/// Whose client extras the Messages body forwards. Mantle and Bedrock Invoke
+/// share this assembly and send the same wire dialect, so the direct kind
+/// decides for all three.
+pub(super) const MESSAGES_INGRESS: MatchingIngress =
+    MatchingIngress::SameDialect(EgressKind::AnthropicApi);
 
 /// Merge `provider_extras` into the assembled body. Caller-supplied
 /// keys win EXCEPT for routectl-managed top-level keys (see

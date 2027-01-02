@@ -144,6 +144,37 @@ fn build_panel_maps_every_effective_surface_with_provenance() {
     assert!(panel.activation.is_empty());
 }
 
+/// The panel's `timeout` row reads `config` when its cap comes from a
+/// `network-error` count it inherits, even one equal to the default.
+#[test]
+fn the_timeout_row_reports_an_inherited_network_error_cap_as_config() {
+    let rows: [(&str, &str, u32, &str); 3] = [
+        ("no count", "", 3, "baked-default"),
+        ("inherited count", "network-error = 0\n", 0, "config"),
+        (
+            "inherited default value",
+            "network-error = 3\n",
+            3,
+            "config",
+        ),
+    ];
+    for (name, classes, cap, source) in rows {
+        let config: Config = toml::from_str(&format!(
+            "[retry]\nmax_attempts = 3\n[retry.classes]\n{classes}"
+        ))
+        .expect("valid config");
+
+        let panel = panel_from_config(&config);
+
+        let row = panel
+            .classes
+            .iter()
+            .find(|c| c.class == "timeout")
+            .expect("a timeout row");
+        assert_eq!((row.retry_cap, row.source), (cap, source), "{name}");
+    }
+}
+
 /// A `Single` alias serializes as a one-element chain and a `Chain` keeps
 /// the operator's order verbatim -- the chain order IS the fallback
 /// sequence dispatch walks, so a sort or a dedupe would misreport routing.
@@ -402,7 +433,7 @@ rpm_limit = 40
         .expect("seat-a tuning row");
     assert_eq!(seat_a.tuning.rpm_limit.value, Some(40));
     assert_eq!(seat_a.tuning.rpm_limit.source, TuningSource::Pool);
-    assert_eq!(SCHEMA_VERSION, 6);
+    assert_eq!(SCHEMA_VERSION, 7);
 }
 
 /// Every declared provider field reaches the wire, and the endpoint is the
@@ -609,6 +640,67 @@ async fn handler_returns_available_panel_with_effective_view() {
     assert!(json["data"]["providers"].is_array());
     assert!(json["data"]["source"].is_object());
     assert!(json["data"]["activation"].is_array());
+}
+
+/// The served inventory reads the state's own activation snapshot, so the test
+/// installs one computed from the served config.
+#[tokio::test]
+async fn a_login_used_only_through_a_pool_is_served_as_referenced() {
+    let config: Config = toml::from_str(
+        r#"
+version = 2
+
+[providers.seat-a]
+format = "anthropic-messages"
+base_url = "https://api.anthropic.com"
+credential = "oauth://anthropic#a"
+auth = "bearer"
+
+[pools.seats]
+members = ["seat-a"]
+
+[models.pooled]
+provider = "seats"
+upstream = "claude-sonnet-4-5"
+
+[aliases]
+fast = "pooled"
+"#,
+    )
+    .unwrap();
+    let activation = routectl_router::compute_activation(
+        &["anthropic", "xai"].map(|id| (id, routectl_auth::LocalProbe::Missing)),
+        &config,
+    );
+    let app = AppState::for_test(Arc::new(ArcSwap::from_pointee(router_with(config))));
+    app.activation.store(Arc::new(activation));
+    let state = Arc::new(StatusState::from_app(&app, None, DaemonMeta::for_test()));
+
+    let resp = super::super::status_router()
+        .with_state(state)
+        .oneshot(
+            Request::builder()
+                .uri("/status/config")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    let json: Value = serde_json::from_slice(&bytes).unwrap();
+    let flags: Vec<(&str, bool)> = json["data"]["activation"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            (
+                p["provider_id"].as_str().unwrap(),
+                p["referenced_by_aliases"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(flags, [("anthropic", true), ("xai", false)]);
 }
 
 /// One model priced by every source the wire can name, a host-matched table

@@ -267,56 +267,45 @@ async fn config_check_passes_for_clean_forwarded_provider() {
         .expect("clean forwarded provider alongside an own-credential provider must check ok");
 }
 
+/// The literal sits in `account_id_ref`: a literal `credential` is refused
+/// before `show` prints anything.
 #[test]
 fn config_show_redacts_literal_secrets() {
-    let mut config = Config {
-        server: ServerConfig::default(),
-        providers: BTreeMap::new(),
-        aliases: BTreeMap::new(),
-        retry: RetryPolicy::default(),
-        ..Default::default()
-    };
-    config.providers.insert(
-        "secret".into(),
-        ProviderEntry::openai_compat("https://api.example.com/v1", "literal:sk-very-secret"),
+    let text = format!(
+        "version = {CURRENT}\n[providers.c]\nformat = \"openai-responses\"\n\
+         base_url = \"https://chatgpt.com/backend-api/codex\"\n\
+         credential = \"oauth://codex\"\nauth = \"bearer\"\n\
+         account_id_ref = \"literal:sk-very-secret\"\n"
     );
 
-    // Capture stdout via a wrapping function. Easiest: write our own
-    // serializer instead. Use `toml::to_string_pretty` ourselves to verify
-    // the redaction logic.
-    commands::config::show(&config).expect("show ok");
+    let (code, stdout, stderr) = config_show(&text, &[]);
 
-    // Render again to a string we can inspect.
-    let mut redacted = config.clone();
-    let entry = redacted.providers.get_mut("secret").unwrap();
-    // Simulate what show() does -- this confirms the redaction logic
-    // we wrote in commands/config.rs is exposed via behavior.
-    if entry.credential.starts_with("literal:") {
-        entry.credential = "literal:[REDACTED]".into();
-    }
-    let s = toml::to_string_pretty(&redacted).unwrap();
-    assert!(s.contains("[REDACTED]"));
-    assert!(!s.contains("sk-very-secret"));
+    assert_eq!(code, 0, "{stdout} / {stderr}");
+    assert!(
+        stdout.contains("account_id_ref = \"literal:[REDACTED]\""),
+        "{stdout}"
+    );
+    assert!(
+        !format!("{stdout}{stderr}").contains("sk-very-secret"),
+        "{stdout} / {stderr}"
+    );
 }
 
 #[test]
 fn config_show_keeps_env_uris_intact() {
-    let mut config = Config {
-        server: ServerConfig::default(),
-        providers: BTreeMap::new(),
-        aliases: BTreeMap::new(),
-        retry: RetryPolicy::default(),
-        ..Default::default()
-    };
-    config.providers.insert(
-        "kc".into(),
-        ProviderEntry::openai_compat(
-            "https://api.example.com/v1",
-            "env://ROUTECTL_TEST_ANTHROPIC",
-        ),
+    let text = format!(
+        "version = {CURRENT}\n[providers.p]\nformat = \"openai-chat\"\n\
+         base_url = \"https://api.example.com\"\n\
+         credential = \"env://ROUTECTL_TEST_ANTHROPIC\"\nauth = \"bearer\"\n"
     );
 
-    commands::config::show(&config).expect("show ok");
+    let (code, stdout, stderr) = config_show(&text, &[]);
+
+    assert_eq!(code, 0, "{stdout} / {stderr}");
+    assert!(
+        stdout.contains("credential = \"env://ROUTECTL_TEST_ANTHROPIC\""),
+        "{stdout}"
+    );
 }
 
 #[test]
@@ -357,6 +346,169 @@ async fn test_command_runs_completion_through_router() {
         .expect("test command ok");
 }
 
+/// An answer the upstream split into several text blocks prints as the one
+/// text it reads as.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_command_prints_a_split_text_answer_as_one_text() {
+    // Arrange
+    let mock = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": "msg_1", "type": "message", "role": "assistant", "model": "m",
+            "content": [{"type": "text", "text": "split "},
+                        {"type": "text", "text": "answer", "citations": [{"cited_text": "c"}]}],
+            "stop_reason": "end_turn", "stop_sequence": null,
+            "usage": {"input_tokens": 3, "output_tokens": 1}
+        })))
+        .mount(&mock)
+        .await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let config_path = tmp.path().join("config.toml");
+    std::fs::write(
+        &config_path,
+        format!(
+            "version = {CURRENT}\n\
+             [providers.p]\n\
+             format = \"anthropic-messages\"\n\
+             base_url = \"{}\"\n\
+             credential = \"{}\"\n\
+             auth = \"x-api-key\"\n\
+             [models.m]\n\
+             provider = \"p\"\n\
+             upstream = \"claude-haiku-4-5\"\n",
+            mock.uri(),
+            common::file_ref("test-key"),
+        ),
+    )
+    .expect("write config");
+
+    // Act
+    let (code, stdout, stderr) = tokio::task::spawn_blocking(move || {
+        let config = config_path.to_str().expect("utf-8 path").to_owned();
+        run_routectl_with_xdg(tmp.path(), &["--config", &config, "test", "m"])
+    })
+    .await
+    .expect("command thread");
+
+    // Assert
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stdout.lines().any(|line| line == "split answer"),
+        "{stdout}"
+    );
+}
+
+/// The `routectl test` exit code and stdout for a provider of `format` that
+/// answers `reply`.
+async fn test_command_output(format: &str, reply: ResponseTemplate) -> (i32, String) {
+    let mock = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(reply)
+        .mount(&mock)
+        .await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let config_path = tmp.path().join("config.toml");
+    std::fs::write(
+        &config_path,
+        format!(
+            "version = {CURRENT}\n\
+             [providers.p]\n\
+             format = \"{format}\"\n\
+             base_url = \"{}/v1\"\n\
+             credential = \"{}\"\n\
+             auth = \"bearer\"\n\
+             [models.m]\n\
+             provider = \"p\"\n\
+             upstream = \"gpt-4o-mini\"\n",
+            mock.uri(),
+            common::file_ref("test-key"),
+        ),
+    )
+    .expect("write config");
+    let (code, stdout, _) = tokio::task::spawn_blocking(move || {
+        let config = config_path.to_str().expect("utf-8 path").to_owned();
+        run_routectl_with_xdg(tmp.path(), &["--config", &config, "test", "m"])
+    })
+    .await
+    .expect("command thread");
+    (code, stdout)
+}
+
+/// A whole Chat reply holding `text` and `refusal`.
+fn chat_reply(text: Option<&str>, refusal: Option<&str>) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({
+        "id": "chatcmpl-1", "object": "chat.completion", "created": 1, "model": "m",
+        "choices": [{
+            "index": 0,
+            "message": {"role": "assistant", "content": text, "refusal": refusal},
+            "finish_reason": "stop"
+        }],
+        "usage": {"prompt_tokens": 4, "completion_tokens": 5, "total_tokens": 9}
+    }))
+}
+
+/// A Responses reply holding `text` and `refusal`, as the event stream the
+/// provider reads a whole reply from.
+fn responses_reply(text: Option<&str>, refusal: Option<&str>) -> ResponseTemplate {
+    let text = text.map(|t| json!({"type": "output_text", "text": t, "annotations": []}));
+    let refusal = refusal.map(|r| json!({"type": "refusal", "refusal": r}));
+    let parts: Vec<_> = text.into_iter().chain(refusal).collect();
+    let item = json!({"type": "message", "id": "msg_1", "role": "assistant",
+                      "status": "completed", "content": parts});
+    let done = json!({"type": "response.output_item.done", "output_index": 0, "item": item});
+    let completed = json!({"type": "response.completed", "response": {
+        "id": "resp_1", "object": "response", "created_at": 1, "model": "m",
+        "status": "completed", "output": [item],
+        "usage": {"input_tokens": 4, "output_tokens": 5, "total_tokens": 9}
+    }});
+    let stream = format!(
+        "event: response.output_item.done\ndata: {done}\n\n\
+         event: response.completed\ndata: {completed}\n\n"
+    );
+    ResponseTemplate::new(200).set_body_raw(stream, "text/event-stream")
+}
+
+/// A refusal prints on a marked line of its own, after any text, and the
+/// command exits as it does for a plain answer. A reply with neither prints
+/// no mark.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_command_marks_a_refusal_apart_from_the_answer() {
+    type Reply = fn(Option<&str>, Option<&str>) -> ResponseTemplate;
+    let providers: [(&str, Reply, &str); 2] = [
+        ("openai-chat", chat_reply, "(no content)"),
+        ("openai-responses", responses_reply, ""),
+    ];
+    let mut wrong = Vec::new();
+    for (format, reply, empty) in providers {
+        let cases = [
+            ("refusal alone", None, Some("No."), "[refusal] No."),
+            (
+                "refusal beside text",
+                Some("Here is"),
+                Some("No."),
+                "Here is\n[refusal] No.",
+            ),
+            ("plain reply", Some("Here is"), None, "Here is"),
+            ("empty reply", None, None, empty),
+            ("empty refusal", None, Some(""), "(no content)"),
+        ];
+        for (case, text, refusal, answer) in cases {
+            // Act
+            let (code, stdout) = test_command_output(format, reply(text, refusal)).await;
+
+            // Assert
+            let expected = format!(
+                "[provider: p, model: m]\n{answer}\n\n\
+                 [tokens: prompt 4 + completion 5 = total 9]\n"
+            );
+            if code != 0 || stdout != expected {
+                wrong.push(format!("{format}, {case}: exit {code}, printed {stdout:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 #[tokio::test]
 async fn test_command_propagates_upstream_error() {
     let mock = MockServer::start().await;
@@ -373,6 +525,342 @@ async fn test_command_propagates_upstream_error() {
     match err {
         routectl_core::Error::Upstream { status, .. } => assert_eq!(status, 401),
         other => panic!("expected upstream 401, got: {other:?}"),
+    }
+}
+
+/// [`config_with`] plus model `bad` on a provider whose credential does not
+/// resolve, with `aliases` as the whole alias table.
+fn config_with_unbuildable_model(server_url: &str, aliases: &[(&str, &str)]) -> Config {
+    let mut config = config_with(server_url);
+    config.providers.insert(
+        "broken".into(),
+        ProviderEntry::openai_compat("http://127.0.0.1:1/v1", "env://ROUTECTL_TEST_ABSENT"),
+    );
+    config
+        .models
+        .insert("bad".into(), ModelEntry::new("broken", "gpt-4o"));
+    config.aliases = aliases
+        .iter()
+        .map(|(key, target)| ((*key).to_string(), AliasValue::Single((*target).into())))
+        .collect();
+    config
+}
+
+/// An upstream answering every chat completion.
+async fn answering_upstream() -> MockServer {
+    let mock = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": "chatcmpl-test",
+            "object": "chat.completion",
+            "created": 1700000000,
+            "model": "gpt-4o-mini",
+            "choices": [{
+                "index": 0,
+                "message": {"role": "assistant", "content": "ok"},
+                "finish_reason": "stop"
+            }]
+        })))
+        .mount(&mock)
+        .await;
+    mock
+}
+
+/// The healthy `default` would answer in the target's place, so a refusal
+/// here is what tells the operator which model is broken.
+#[tokio::test]
+#[serial_test::serial]
+async fn test_command_refuses_a_target_whose_model_cannot_build_instead_of_using_default() {
+    for (case, target) in [("alias", "broken-alias"), ("model nickname", "bad")] {
+        let mock = answering_upstream().await;
+        let config = config_with_unbuildable_model(
+            &mock.uri(),
+            &[("broken-alias", "bad"), ("default", "fast-mini")],
+        );
+
+        let err = commands::test::run(config, target, "Hi.")
+            .await
+            .expect_err(case);
+
+        let routectl_core::Error::Config(message) = &err else {
+            panic!("{case}: expected a config error, got: {err:?}");
+        };
+        assert!(
+            message.contains(&format!("target `{target}`")) && message.contains("- bad:"),
+            "{case}: {message}"
+        );
+        let requests = mock.received_requests().await.expect("recording is on");
+        assert!(requests.is_empty(), "{case}: nothing may be sent");
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn test_command_runs_a_target_that_does_not_reach_the_unbuildable_model() {
+    for (case, target, aliases) in [
+        (
+            "only another alias names it",
+            "fast",
+            [("fast", "fast-mini"), ("other", "bad")].as_slice(),
+        ),
+        (
+            "the target is an alias of its name",
+            "bad",
+            [("bad", "fast-mini")].as_slice(),
+        ),
+        (
+            "the target leads to an alias of its name",
+            "outer",
+            [("outer", "bad"), ("bad", "fast-mini")].as_slice(),
+        ),
+        (
+            "the target is its name, matched by a glob key",
+            "bad",
+            [("ba*", "fast-mini")].as_slice(),
+        ),
+    ] {
+        let mock = answering_upstream().await;
+        let config = config_with_unbuildable_model(&mock.uri(), aliases);
+
+        let result = commands::test::run(config, target, "Hi.").await;
+
+        assert!(result.is_ok(), "{case}: {result:?}");
+        let requests = mock.received_requests().await.expect("recording is on");
+        assert_eq!(requests.len(), 1, "{case}");
+    }
+}
+
+/// An upstream answering every call with `status`.
+async fn failing_upstream(status: u16) -> MockServer {
+    let mock = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(status).set_body_string("no"))
+        .mount(&mock)
+        .await;
+    mock
+}
+
+/// `routectl test <target>` for a config with these models and `aliases` as
+/// its alias table: `good` answers, `down` and `limited` fail every call, and `bad`,
+/// `bad-too` and `unrelated` cannot be built. `log` is the log filter.
+/// Returns the exit code, stdout, stderr and the number of calls to `good`.
+async fn test_command_on_a_partly_broken_config(
+    aliases: &str,
+    target: &str,
+    log: &'static str,
+) -> (i32, String, String, usize) {
+    let good = answering_upstream().await;
+    let down = failing_upstream(500).await;
+    let limited = failing_upstream(429).await;
+    let entry = |name: &str, url: &str, credential: &str| {
+        format!(
+            "[providers.p-{name}]\n\
+             format = \"openai-chat\"\n\
+             base_url = \"{url}/v1\"\n\
+             credential = \"{credential}\"\n\
+             auth = \"bearer\"\n\
+             [models.{name}]\n\
+             provider = \"p-{name}\"\n\
+             upstream = \"gpt-4o-mini\"\n"
+        )
+    };
+    let key = common::file_ref("test-key");
+    let config = [
+        format!("version = {CURRENT}\n[retry]\nmax_attempts = 1\n"),
+        entry("good", &good.uri(), &key),
+        entry("down", &down.uri(), &key),
+        entry("limited", &limited.uri(), &key),
+        entry("bad", "http://127.0.0.1:1", "env://ROUTECTL_TEST_ABSENT"),
+        entry(
+            "bad-too",
+            "http://127.0.0.1:1",
+            "env://ROUTECTL_TEST_ABSENT_TOO",
+        ),
+        entry(
+            "unrelated",
+            "http://127.0.0.1:1",
+            "env://ROUTECTL_TEST_ABSENT_UNRELATED",
+        ),
+        format!("[aliases]\n{aliases}\n"),
+    ]
+    .concat();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let config_path = tmp.path().join("config.toml");
+    std::fs::write(&config_path, config).expect("write config");
+    let target = target.to_owned();
+    let out = tokio::task::spawn_blocking(move || {
+        sandboxed(
+            &mut std::process::Command::new(env!("CARGO_BIN_EXE_routectl")),
+            tmp.path(),
+        )
+        .env("ROUTECTL_LOG", log)
+        .env("NO_COLOR", "1")
+        .arg("--config")
+        .arg(&config_path)
+        .args(["test", &target])
+        .output()
+        .expect("spawn routectl binary")
+    })
+    .await
+    .expect("command thread");
+    let calls = good.received_requests().await.expect("recording is on");
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+        calls.len(),
+    )
+}
+
+const BAD: &str = "  - bad: auth: env var ROUTECTL_TEST_ABSENT not set\n";
+const BAD_TOO: &str = "  - bad-too: auth: env var ROUTECTL_TEST_ABSENT_TOO not set\n";
+
+/// The answer stays alone on stdout; the note beside it goes to stderr.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_command_answers_and_names_only_the_chain_models_that_cannot_build() {
+    let both = [BAD, BAD_TOO].concat();
+    let mut wrong = Vec::new();
+    for (case, target, aliases, named) in [
+        ("nothing broken", "a", "a = \"good\"", ""),
+        ("direct chain", "a", "a = [\"bad\", \"good\"]", BAD),
+        ("broken model last", "a", "a = [\"good\", \"bad\"]", BAD),
+        (
+            "nested chain",
+            "outer",
+            "outer = \"inner\"\ninner = [\"bad\", \"good\"]",
+            BAD,
+        ),
+        (
+            "glob key",
+            "claude-z",
+            "\"claude-*\" = [\"bad\", \"good\"]",
+            BAD,
+        ),
+        ("default", "unlisted", "default = [\"bad\", \"good\"]", BAD),
+        (
+            "one model reached twice",
+            "outer",
+            "outer = [\"inner\", \"bad\", \"good\"]\ninner = \"bad\"",
+            BAD,
+        ),
+        (
+            "two broken models",
+            "a",
+            "a = [\"bad\", \"bad-too\", \"good\"]",
+            both.as_str(),
+        ),
+    ] {
+        // Act
+        let (code, stdout, stderr, _) =
+            test_command_on_a_partly_broken_config(aliases, target, "off").await;
+
+        // Assert
+        let answer = format!("[provider: p-good, model: {target}]\nok\n");
+        let note = if named.is_empty() {
+            String::new()
+        } else {
+            format!("note: target `{target}` skips model(s) that failed to build:\n{named}")
+        };
+        if code != 0 || stdout != answer || stderr != note {
+            wrong.push(format!(
+                "{case}: exit {code}, stdout {stdout:?}, stderr {stderr:?}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A healthy `default` is not part of the target's chain, so it does not
+/// answer in its place.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_command_fails_naming_the_models_when_the_whole_chain_cannot_build() {
+    let both = [BAD, BAD_TOO].concat();
+    let mut wrong = Vec::new();
+    for (case, target, aliases, named) in [
+        (
+            "direct chain",
+            "a",
+            "a = [\"bad\", \"bad-too\"]",
+            both.as_str(),
+        ),
+        (
+            "nested alias",
+            "outer",
+            "outer = \"inner\"\ninner = \"bad\"",
+            BAD,
+        ),
+        (
+            "nested alias beside a healthy default",
+            "outer",
+            "outer = \"inner\"\ninner = \"bad\"\ndefault = \"good\"",
+            BAD,
+        ),
+        ("glob key", "claude-z", "\"claude-*\" = \"bad\"", BAD),
+        ("default", "unlisted", "default = \"bad\"", BAD),
+        (
+            "one model reached twice",
+            "outer",
+            "outer = [\"inner\", \"bad\"]\ninner = \"bad\"",
+            BAD,
+        ),
+    ] {
+        // Act
+        let (code, stdout, stderr, calls) =
+            test_command_on_a_partly_broken_config(aliases, target, "off").await;
+
+        // Assert
+        let error = format!(
+            "error: config: target `{target}` references model(s) that failed to build:\n{named}"
+        );
+        if code != 1 || !stdout.is_empty() || stderr.trim_end() != error.trim_end() || calls != 0 {
+            wrong.push(format!(
+                "{case}: exit {code}, stdout {stdout:?}, stderr {stderr:?}, {calls} calls"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_command_names_the_unbuildable_model_when_the_rest_of_the_chain_fails() {
+    // Act
+    let (code, stdout, stderr, _) =
+        test_command_on_a_partly_broken_config("a = [\"bad\", \"down\"]", "a", "off").await;
+
+    // Assert
+    assert_eq!((code, stdout.as_str()), (1, ""), "{stderr}");
+    let note = format!("note: target `a` skips model(s) that failed to build:\n{BAD}");
+    let error = stderr.strip_prefix(&note).unwrap_or_else(|| {
+        panic!("the note comes first: {stderr:?}");
+    });
+    assert!(
+        error.starts_with("error: provider `openai-compat:p-down`: upstream HTTP 500"),
+        "{stderr}"
+    );
+}
+
+/// The fallback log line reaches the terminal at the default log level.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_command_output_names_a_chain_model_that_fails_when_called() {
+    for (case, model, status) in [
+        ("server error", "down", "status: 500"),
+        ("rate limit", "limited", "status=429"),
+    ] {
+        // Act
+        let aliases = format!("a = [\"{model}\", \"good\"]");
+        let (code, stdout, stderr, _) =
+            test_command_on_a_partly_broken_config(&aliases, "a", "info").await;
+
+        // Assert
+        assert_eq!(code, 0, "{case}: {stderr}");
+        assert!(stdout.contains("provider: p-good"), "{case}: {stdout}");
+        let named = stderr.lines().any(|line| {
+            line.contains("fallback to next")
+                && line.contains(&format!("model={model} "))
+                && line.contains(status)
+        });
+        assert!(named, "{case}: {stderr}");
     }
 }
 
@@ -596,7 +1084,7 @@ async fn refresh_codex_without_record_reports_not_logged_in() {
         .await
         .expect_err("refresh codex with no record must error");
     match err {
-        routectl_core::Error::Auth(msg) => {
+        routectl_core::Error::StoredLogin(msg) => {
             assert!(
                 !msg.contains("unknown oauth provider"),
                 "codex must be a known provider, not rejected: {msg}"
@@ -745,8 +1233,9 @@ async fn whoami_lists_seats_grouped_by_provider() {
 // freshly-built binary path via `CARGO_BIN_EXE_routectl`, so no extra
 // dev-dependency (assert_cmd etc.) is needed.
 
-/// Point `XDG_CONFIG_HOME` and `HOME` at `dir` and drop `APPDATA`, so the
-/// spawned binary reads no real config folder, credentials or old folder.
+/// Point `XDG_CONFIG_HOME` and `HOME` at `dir` and drop `APPDATA` and
+/// `ROUTECTL_COOKIE_FILE`, so the spawned binary reads no real config folder,
+/// credentials, old folder or cookie jar.
 fn sandboxed<'a>(
     command: &'a mut std::process::Command,
     dir: &std::path::Path,
@@ -755,6 +1244,7 @@ fn sandboxed<'a>(
         .env("XDG_CONFIG_HOME", dir)
         .env("HOME", dir)
         .env_remove("APPDATA")
+        .env_remove("ROUTECTL_COOKIE_FILE")
 }
 
 /// Run `routectl <args...>` with a sandboxed (empty) XDG dir and HOME and
@@ -978,6 +1468,120 @@ fn serve_cold_start_surfaces_did_you_mean_for_unknown_field() {
     );
 }
 
+/// `config check` and `serve` refuse an unknown key by its name and table and
+/// print no part of its value, whatever shape the value has. The provider row
+/// is the entry whose own diagnostic points at the table header.
+#[test]
+fn an_unknown_key_is_refused_by_name_and_table_without_its_value() {
+    const SECRET: &str = "sk-live-PLANTED42";
+    let provider = "[providers.p]\nformat = \"openai-chat\"\n\
+                    base_url = \"http://127.0.0.1:1\"\ncredential = \"env://K\"\n\
+                    auth = \"bearer\"\n";
+    let tables = [
+        ("[retry]\n", "unknown key `max_atempts` in `[retry]`"),
+        (provider, "unknown key `max_atempts` in `[providers.p]`"),
+    ];
+    let values = [
+        format!("\"{SECRET}\""),
+        format!("{{ inner = \"{SECRET}\" }}"),
+        format!("[\"{SECRET}\"]"),
+    ];
+
+    for (table, expected) in tables {
+        for value in &values {
+            let dir = tempfile::tempdir().unwrap();
+            let config_path = dir.path().join("config.toml");
+            let text = format!("version = {CURRENT}\n{table}max_atempts = {value}\n");
+            std::fs::write(&config_path, text).unwrap();
+            let path = config_path.to_str().unwrap();
+
+            for command in [&["config", "check"][..], &["serve"][..]] {
+                let args = [&["--config", path], command].concat();
+                let (code, stdout, stderr) = run_routectl_full(&args);
+
+                assert_ne!(code, 0, "{command:?}: {stderr}");
+                assert!(stderr.contains(expected), "{command:?}: {stderr}");
+                assert!(!stdout.contains(SECRET), "{command:?}: {stdout}");
+                assert!(!stderr.contains(SECRET), "{command:?}: {stderr}");
+            }
+        }
+    }
+}
+
+/// An unknown key shaped like a secret is not printed by any command that
+/// reads the config; its table and line still are.
+#[test]
+fn an_unknown_key_shaped_like_a_secret_is_withheld() {
+    let key_ref = common::file_ref("test-key");
+    let commands: [&[&str]; 5] = [
+        &["config", "check"],
+        &["serve"],
+        &["config", "set", "server.port", "8080"],
+        &["init", "--yes"],
+        &[
+            "provider",
+            "add",
+            "--name",
+            "x",
+            "--format",
+            "openai-chat",
+            "--base-url",
+            "http://127.0.0.1:1",
+            "--secret-ref",
+            &key_ref,
+        ],
+    ];
+    let keys = [
+        ("sk-live-ABC_123", "ABC_123"),
+        ("deadbeef0123456789abcdef", "deadbeef"),
+        ("\"literal:sk.live\"", "sk.live"),
+    ];
+    for (key, secret) in keys {
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("config.toml");
+        let text = format!("version = {CURRENT}\n[retry]\n{key} = \"PLANTEDVALUE\"\n");
+        std::fs::write(&config_path, &text).unwrap();
+        let path = config_path.to_str().unwrap();
+
+        for command in commands {
+            let args = [&["--config", path], command].concat();
+            let (code, stdout, stderr) = run_routectl_full(&args);
+
+            assert_ne!(code, 0, "{command:?}: {stderr}");
+            assert!(
+                stderr.contains("unknown key (name withheld) in `[retry]`"),
+                "{command:?}: {stderr}"
+            );
+            assert!(stderr.contains("line 3"), "{command:?}: {stderr}");
+            for output in [&stdout, &stderr] {
+                assert!(!output.contains(secret), "{command:?}: {output}");
+                assert!(!output.contains("PLANTEDVALUE"), "{command:?}: {output}");
+            }
+        }
+        assert_eq!(std::fs::read_to_string(&config_path).unwrap(), text);
+    }
+}
+
+/// A retired `[retry]` key keeps its own guidance, also beside an unknown one.
+#[test]
+fn a_retired_retry_key_is_refused_by_its_own_message() {
+    for key in ["retry_allowlist", "retry_denylist"] {
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("config.toml");
+        let text = format!("version = {CURRENT}\n[retry]\nmax_atempts = 1\n{key} = [500]\n");
+        std::fs::write(&config_path, text).unwrap();
+        let path = config_path.to_str().unwrap();
+        let expected = routectl_router::retired_key_message(&format!("retry.{key}"))
+            .expect("the key has a retired row");
+
+        let (code, stderr) = run_routectl(&["--config", path, "config", "check"]);
+
+        assert_ne!(code, 0, "{stderr}");
+        assert!(stderr.contains(&expected), "{stderr}");
+        assert!(!stderr.contains("unknown"), "{stderr}");
+    }
+}
+
 /// Run `routectl <args...>` with a sandboxed (empty) XDG dir and HOME and
 /// return `(exit_code, stdout, stderr)`. `check`'s rendered error list prints to
 /// stdout; [`run_routectl`] captures only stderr, so this variant is used
@@ -1152,6 +1756,139 @@ fn config_check_and_show_print_a_conforming_env_name() {
             assert!(
                 !output.contains(NOT_A_NAME),
                 "row `{row}` / `{name}`: phrase used for a name: {output}"
+            );
+        }
+    }
+}
+
+/// `routectl config show <extra>` over a config holding `text`, as
+/// (exit code, stdout, stderr).
+fn config_show(text: &str, extra: &[&str]) -> (i32, String, String) {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("config.toml");
+    std::fs::write(&path, text).expect("write config");
+    let mut args = vec!["--config", path.to_str().unwrap(), "config", "show"];
+    args.extend(extra);
+    run_routectl_with_xdg(tmp.path(), &args)
+}
+
+#[test]
+fn config_show_prints_an_oauth_ref_only_when_it_names_a_known_login() {
+    const PLANTED: &str = "sk-live-FAKE42";
+    let config = |account: &str, token: &str| {
+        format!(
+            "version = {}\n[server.auth]\ntokens = [\"{token}\"]\n\
+             [providers.c]\nformat = \"openai-responses\"\n\
+             base_url = \"https://chatgpt.com/backend-api/codex\"\n\
+             credential = \"oauth://codex\"\nauth = \"bearer\"\n\
+             account_id_ref = \"{account}\"\n\
+             [models.m]\nprovider = \"c\"\nupstream = \"u\"\n",
+            routectl_router::CURRENT_CONFIG_VERSION
+        )
+    };
+    let good = "oauth://codex#work";
+
+    for malformed in [format!("oauth://{PLANTED}#"), format!("oauth://#{PLANTED}")] {
+        for (slot, text) in [
+            ("account_id_ref", config(&malformed, good)),
+            ("listener token", config(good, &malformed)),
+        ] {
+            for (extra, copies) in [(&[][..], 1), (&["--effective"][..], 2)] {
+                let (code, stdout, stderr) = config_show(&text, extra);
+
+                let row = format!("{slot} `{malformed}` {extra:?}: {stdout} / {stderr}");
+                assert_eq!(code, 0, "{row}");
+                assert!(!format!("{stdout}{stderr}").contains(PLANTED), "{row}");
+                assert_eq!(
+                    stdout.matches("oauth://[REDACTED]").count(),
+                    copies,
+                    "{row}"
+                );
+                assert_eq!(stdout.matches(good).count(), copies, "{row}");
+            }
+        }
+    }
+}
+
+#[test]
+fn config_show_names_the_key_of_a_wrong_type_line_only_when_it_is_showable() {
+    let withheld_in = |table: &str| {
+        format!(
+            "value rejected (type/value mismatch) in table `{table}`; the key is not shown, in \
+             case it is a secret"
+        )
+    };
+    let in_providers = withheld_in("providers");
+    let in_models = withheld_in("models");
+    let in_aliases = withheld_in("aliases");
+    let rows = [
+        ("[providers]\nsk-live-FAKE42 = 5\n", in_providers.as_str()),
+        ("[aliases]\nsk-live-FAKE42 = 5\n", in_aliases.as_str()),
+        ("[aliases]\nclaude-opus-5-5 = 5\n", in_aliases.as_str()),
+        (
+            "[aliases]\nheavy = 5\n",
+            "value rejected for field `heavy` (type/value mismatch)",
+        ),
+        (
+            "[models]\nsk-live-FAKE42.context_window = \"x\"\n",
+            in_models.as_str(),
+        ),
+        (
+            "[models.claude-opus-5-5]\ncontext_window = \"x\"\n",
+            "value rejected for field `context_window` (type/value mismatch)",
+        ),
+        (
+            "[models.\"sk.live-FAKE42\"]\n\"context_window\" = \"x\"\n",
+            in_models.as_str(),
+        ),
+        (
+            "server.auth.tokens = [\n  5, # sk-live-FAKE42\n]\n",
+            "value rejected (type/value mismatch) in table `server.auth`",
+        ),
+        (
+            "\n[[models.sk-live-FAKE42]]\nprovider = \"p\"\n",
+            "value rejected (type/value mismatch) in table `models`",
+        ),
+        (
+            "\n[[aliases]]\nsk-live-FAKE42 = 5\n",
+            "value rejected (type/value mismatch)",
+        ),
+        (
+            "[providers.sk-live-FAKE42]\nformat = 5\n",
+            "value rejected for field `format` (type/value mismatch)",
+        ),
+        (
+            "[providers]\nsk-live-FAKE42.format = 5\n",
+            in_providers.as_str(),
+        ),
+        (
+            "\n\"server\" = \"sk-live-FAKE42\"\n",
+            "value rejected (type/value mismatch); the key is not shown, in case it is a secret",
+        ),
+        (
+            "[retry]\nmax_attempts = \"x\"\n",
+            "value rejected for field `max_attempts` (type/value mismatch)",
+        ),
+        (
+            "[retry.classes]\nserver-error = \"x\"\n",
+            "value rejected for field `server-error` (type/value mismatch)",
+        ),
+    ];
+
+    for (line, expected) in rows {
+        let text = format!(
+            "version = {}\n{line}",
+            routectl_router::CURRENT_CONFIG_VERSION
+        );
+        let (code, stdout, stderr) = config_show(&text, &[]);
+
+        assert_eq!(code, 1, "{line}: {stdout} / {stderr}");
+        assert!(stderr.contains("at line 3, column "), "{line}: {stderr}");
+        assert_eq!(stderr.lines().last(), Some(expected), "{line}: {stderr}");
+        for name in ["FAKE42", "claude-opus-5-5"] {
+            assert!(
+                !format!("{stdout}{stderr}").contains(name),
+                "{line}: {stdout} / {stderr}"
             );
         }
     }
@@ -1426,10 +2163,74 @@ fn cfg_reserved_class_override() -> Config {
     toml::from_str("[retry.classes]\nfeature-unsupported = 1\n").expect("fixture must parse")
 }
 
+/// `[aliases]` text for `d0 -> d1 -> ... -> d{edges} -> {model}`: `edges`
+/// alias edges below `d0`.
+fn nested_aliases(edges: usize, model: &str) -> String {
+    let mut text = String::from("[aliases]\n");
+    for i in 0..edges {
+        text.push_str(&format!("d{i} = \"d{}\"\n", i + 1));
+    }
+    text.push_str(&format!("d{edges} = \"{model}\"\n"));
+    text
+}
+
+/// One alias edge over the nesting limit (`validate_alias_chain_targets`),
+/// with every target known.
+fn cfg_alias_nested_too_deep() -> Config {
+    toml::from_str(&format!(
+        "[providers.p]\nformat = \"openai-chat\"\nbase_url = \"http://127.0.0.1:1\"\n\
+         credential = \"env://ROUTECTL_TEST_KEY\"\nauth = \"bearer\"\n\
+         [models.m]\nprovider = \"p\"\nupstream = \"u\"\n{}",
+        nested_aliases(9, "m")
+    ))
+    .expect("fixture must parse")
+}
+
+/// `config check` through the real binary accepts eight nested alias edges
+/// and refuses nine, naming the alias, its line and the limit.
+#[test]
+fn config_check_refuses_nine_nested_alias_edges_and_accepts_eight() {
+    let run = |edges: usize| {
+        let tmp = tempfile::tempdir().unwrap();
+        let config_path = tmp.path().join("config.toml");
+        let key_ref = routectl_testkit::secret_file_ref("test-key");
+        std::fs::write(
+            &config_path,
+            format!(
+                "version = {CURRENT}\n\
+                 [providers.p]\nformat = \"openai-chat\"\n\
+                 base_url = \"http://127.0.0.1:1\"\ncredential = \"{key_ref}\"\n\
+                 auth = \"bearer\"\n\
+                 [models.m]\nprovider = \"p\"\nupstream = \"u\"\n{}",
+                nested_aliases(edges, "m")
+            ),
+        )
+        .unwrap();
+        run_routectl_with_xdg(
+            tmp.path(),
+            &["--config", config_path.to_str().unwrap(), "config", "check"],
+        )
+    };
+
+    let (accepted, stdout, stderr) = run(8);
+    assert_eq!(accepted, 0, "stdout: {stdout}\nstderr: {stderr}");
+
+    let (refused, stdout, stderr) = run(9);
+    let output = format!("{stdout}\n{stderr}");
+    assert_ne!(refused, 0, "{output}");
+    assert!(
+        output.contains(
+            "(line 11): config: alias `d0`: nested 9 aliases deep, over the limit of 8: d0 -> d1"
+        ),
+        "{output}"
+    );
+}
+
 fn bad_config_fixtures() -> Vec<(&'static str, Config)> {
     vec![
         ("unknown-alias-target", cfg_unknown_alias_target()),
         ("reserved-class-override", cfg_reserved_class_override()),
+        ("alias-nested-too-deep", cfg_alias_nested_too_deep()),
     ]
 }
 
@@ -1457,21 +2258,15 @@ async fn test_command_rejects_each_centralized_bad_config() {
 
 #[test]
 fn prompt_size_rejects_each_centralized_bad_config() {
-    use routectl_cli::commands::prompt_size::{self, ProjectionArgs};
+    use routectl_cli::commands::prompt_size;
     use std::path::Path;
 
     // Validation runs before the request fixture is read, so a
     // non-existent path never matters -- the bad config fails first.
     let missing = Path::new("/nonexistent/request.json");
-    let projection = ProjectionArgs {
-        hypothetical_d: None,
-        hypothetical_k: None,
-        c_after: None,
-        steady_state: false,
-    };
 
     for (name, config) in bad_config_fixtures() {
-        match prompt_size::run(config, "fast", missing, projection) {
+        match prompt_size::run(config, "fast", missing) {
             Err(routectl_core::Error::Config(_)) => {}
             Ok(()) => panic!("prompt-size must reject `{name}` before reading the fixture"),
             Err(other) => panic!("expected Config error for `{name}`, got: {other:?}"),
@@ -2490,6 +3285,78 @@ fn config_set_refuses_the_retired_wire_check_table_with_the_loaders_line() {
     );
 }
 
+/// A file carrying the retired cache key is refused by name on every surface
+/// that reads it, whatever the value, and is never rewritten. The same file
+/// without the key passes each surface, so the refusals are the key's doing.
+#[test]
+fn every_config_surface_refuses_the_retired_cache_key_and_leaves_the_file_alone() {
+    const LINE: &str = "`cache.k_gated_emission` is retired: nothing replaces it: automatic \
+                        cache markers no longer depend on measured reuse; delete it";
+    let surfaces: [(&str, &[&str]); 5] = [
+        ("startup", &["serve", "--port", "0"]),
+        ("config check", &["config", "check"]),
+        (
+            "config show --effective",
+            &["config", "show", "--effective"],
+        ),
+        (
+            "config set on the key",
+            &["config", "set", "cache.k_gated_emission", "true"],
+        ),
+        (
+            "config set on another key",
+            &["config", "set", "cache.normalize_tools", "false"],
+        ),
+    ];
+
+    for value in ["true", "false", "\"x\""] {
+        for (surface, args) in surfaces {
+            // Arrange
+            let tmp = tempfile::tempdir().unwrap();
+            let config_path = two_seat_pool_config(tmp.path());
+            let mut text = std::fs::read_to_string(&config_path).expect("read config");
+            text.push_str(&format!(
+                "[cache]\nnormalize_tools = true\nk_gated_emission = {value}\n"
+            ));
+            std::fs::write(&config_path, &text).expect("write config");
+            let mut full = vec!["--config", config_path.to_str().unwrap()];
+            full.extend(args);
+
+            // Act
+            let (code, stdout, stderr) = run_routectl_with_xdg(tmp.path(), &full);
+
+            // Assert
+            assert_ne!(code, 0, "{surface}, {value}: {stdout} / {stderr}");
+            assert!(
+                format!("{stdout}{stderr}").contains(LINE),
+                "{surface}, {value}: {stdout} / {stderr}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(&config_path).expect("read config"),
+                text,
+                "{surface}, {value}: the file must be unchanged"
+            );
+        }
+    }
+
+    for (surface, args) in &surfaces[1..] {
+        if *surface == "config set on the key" {
+            continue;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let config_path = two_seat_pool_config(tmp.path());
+        let mut text = std::fs::read_to_string(&config_path).expect("read config");
+        text.push_str("[cache]\nnormalize_tools = true\n");
+        std::fs::write(&config_path, &text).expect("write config");
+        let mut full = vec!["--config", config_path.to_str().unwrap()];
+        full.extend(*args);
+
+        let (code, stdout, stderr) = run_routectl_with_xdg(tmp.path(), &full);
+
+        assert_eq!(code, 0, "control, {surface}: {stdout} / {stderr}");
+    }
+}
+
 // -- config check's secret-ref validation: read-only by construction, and
 // control-char-filtered at the one point it prints operator-written keys.
 
@@ -2511,12 +3378,13 @@ fn seed_near_expiry_seats(xdg: &std::path::Path, seats: &[&str]) {
                 "access_token": "seeded-access-near-expiry",
                 "refresh_token": "seeded-refresh-near-expiry",
                 "token_type": "Bearer",
-                // Well inside the 300s refresh lead, but not yet expired: a
-                // resolving read refreshes here, a presence read does not.
+                // An hour-long token with 30 s left is due for renewal but not
+                // yet expired: a resolving read refreshes here, a presence
+                // read does not.
                 "expires_at_unix": now + 30,
                 "scopes": ["openid", "offline_access"],
                 "account": { "email": "near@example.com", "account_id": "acct-near" },
-                "obtained_at_unix": now
+                "obtained_at_unix": now - 3570
             }),
         );
     }
@@ -2792,4 +3660,192 @@ fn config_check_exits_non_zero_for_a_pool_member_that_cannot_be_built() {
         "{stdout}"
     );
     assert!(!stdout.contains("seeded-access"), "{stdout}");
+}
+
+/// Run `routectl config check` over a Codex pool whose member builds, with
+/// `ROUTECTL_COOKIE_FILE` naming a probe on the spawned command: placed
+/// before `sandboxed` (as an inherited value would be) or after it. Returns
+/// whether the binary read the probe.
+#[cfg(unix)]
+fn config_check_reads_cookie_override(set_after_sandbox: bool) -> bool {
+    use routectl_testkit::cookie_probe::CookieFileProbe;
+
+    let tmp = tempfile::tempdir().unwrap();
+    seed_credentials(tmp.path(), &[("codex#seat-c", "seat-c@example.com")]);
+    let config_path = tmp.path().join("config.toml");
+    std::fs::write(
+        &config_path,
+        format!(
+            "version = {CURRENT}\n\
+             [providers.seat-c]\n\
+             format = \"openai-responses\"\n\
+             base_url = \"https://chatgpt.com/backend-api/codex\"\n\
+             credential = \"oauth://codex#seat-c\"\n\
+             auth = \"bearer\"\n\
+             [pools.beta]\n\
+             members = [\"seat-c\"]\n\
+             [models.gpt]\n\
+             provider = \"beta\"\n\
+             upstream = \"gpt-5-codex\"\n"
+        ),
+    )
+    .unwrap();
+    let probe_dir = tempfile::tempdir().unwrap();
+    let probe = CookieFileProbe::arm(&probe_dir.path().join("chatgpt.json"));
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_routectl"));
+    if !set_after_sandbox {
+        command.env("ROUTECTL_COOKIE_FILE", probe.path());
+    }
+    sandboxed(&mut command, tmp.path());
+    if set_after_sandbox {
+        command.env("ROUTECTL_COOKIE_FILE", probe.path());
+    }
+    let out = command
+        .args(["--config", config_path.to_str().unwrap(), "config", "check"])
+        .output()
+        .expect("spawn routectl binary");
+    assert!(
+        out.status.success(),
+        "the member builds: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    probe.was_read_within(std::time::Duration::from_millis(300))
+}
+
+#[cfg(unix)]
+#[test]
+fn the_sandbox_keeps_a_cookie_file_override_from_the_spawned_binary() {
+    // Act
+    let read_through_sandbox = config_check_reads_cookie_override(false);
+    let read_when_set_after = config_check_reads_cookie_override(true);
+
+    // Assert
+    assert!(!read_through_sandbox, "the sandbox must drop the override");
+    assert!(
+        read_when_set_after,
+        "control: the binary reads an override it sees"
+    );
+}
+
+/// What each command prints for one config error of each kind, word for word.
+#[test]
+fn every_command_prints_one_reading_of_a_config_parse_error() {
+    const FORMATS: &str = "`anthropic-messages`, `openai-chat`, `openai-responses`, \
+                           `bedrock-invoke`, `bedrock-converse`, `gemini`, `gemini-cloud-code`";
+    let server_keys = "unknown field rejected, expected one of `host`, `port`, `auth`, \
+                       `max_body_bytes`";
+    let at = |line: u32, column: u32| format!("TOML parse error at line {line}, column {column}");
+    let rows = [
+        (
+            "wrong type",
+            "[server]\nport = \"x\"\n",
+            format!(
+                "{}\nvalue rejected for field `port` (type/value mismatch)",
+                at(3, 8)
+            ),
+        ),
+        (
+            "unknown key with a suggestion",
+            "[server]\nprt = 8080\n",
+            format!(
+                "{}\n{server_keys}\nunknown key `prt` in `[server]`\ndid you mean `port`?",
+                at(3, 1)
+            ),
+        ),
+        (
+            "unknown key without a suggestion",
+            "[server]\nqqqqqqqq = 1\n",
+            format!(
+                "{}\n{server_keys}\nunknown key `qqqqqqqq` in `[server]`",
+                at(3, 1)
+            ),
+        ),
+        (
+            "unknown key in a named entry",
+            "[pools.my-entry]\nmembers = [\"p\"]\nqqqqqqqq = 1\n",
+            format!(
+                "{}\nunknown field rejected, expected one of `members`, `seat_selection`, \
+                 `accepts_new_logins`, `circuit_failures`, `circuit_cooldown_ms`, `rpm_limit`, \
+                 `request_timeout_ms`, `stream_first_byte_timeout_ms`\nunknown key `qqqqqqqq` in `[pools.my-entry]`",
+                at(4, 1)
+            ),
+        ),
+        (
+            "unknown key in a provider entry",
+            "[providers.my-entry]\nformat = \"openai-chat\"\ncredential = \"env://K\"\n\
+             auth = \"bearer\"\nmax_atempts = 1\n",
+            format!(
+                "{}\nunknown field rejected\nunknown key `max_atempts` in \
+                 `[providers.my-entry]`",
+                at(2, 1)
+            ),
+        ),
+        (
+            "unknown variant",
+            "[providers.p]\nformat = \"openai-chatt\"\n",
+            format!(
+                "{}\nunknown variant rejected, expected one of {FORMATS}\n\
+                 did you mean `openai-chat`?",
+                at(3, 10)
+            ),
+        ),
+        (
+            "missing field",
+            "[models.m]\nprovider = \"p\"\n",
+            format!("{}\nmissing field `upstream`", at(2, 1)),
+        ),
+        ("missing value", "[server]\nport =\n", at(3, 7)),
+        ("duplicate key", "[server]\nport = 1\nport = 2\n", at(4, 1)),
+        ("syntax error", "this = = broken\n", at(2, 8)),
+    ];
+    let before_edit = "error: config: current config does not parse; fix it before editing: ";
+    let commands: [(&[&str], &str); 7] = [
+        (&["config", "check"], "error: "),
+        (&["config", "show"], "error: "),
+        (&["config", "show", "--effective"], "error: "),
+        (&["serve", "--port", "0"], "error: "),
+        (&["config", "set", "server.port", "1", "--yes"], before_edit),
+        (
+            &[
+                "provider",
+                "add",
+                "--name",
+                "extra",
+                "--format",
+                "openai-chat",
+                "--base-url",
+                "http://127.0.0.1:1/api",
+                "--secret-ref",
+                "env://ROUTECTL_TEST_UNSET_KEY",
+                "--yes",
+            ],
+            before_edit,
+        ),
+        (&["doctor"], "config schema: config could not be loaded: "),
+    ];
+    for (row, body, expected) in rows {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.toml");
+        std::fs::write(&path, format!("version = {CURRENT}\n{body}")).unwrap();
+        for (command, opening) in commands {
+            let mut args = vec!["--config", path.to_str().unwrap()];
+            args.extend(command);
+
+            let (code, stdout, stderr) = run_routectl_with_xdg(tmp.path(), &args);
+
+            assert_eq!(code, 1, "row `{row}`, {command:?}: {stdout} / {stderr}");
+            if command == ["doctor"] {
+                assert!(
+                    stdout.contains(&format!("{opening}{expected}\n")),
+                    "row `{row}`: {stdout}"
+                );
+            } else {
+                assert_eq!(
+                    stderr,
+                    format!("{opening}{expected}\n"),
+                    "row `{row}`, {command:?}"
+                );
+            }
+        }
+    }
 }

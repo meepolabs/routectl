@@ -12,8 +12,8 @@ use serde::de::Error as DeError;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
-use routectl_core::CacheControl;
 use routectl_core::schema::CacheCreation;
+use routectl_core::{CacheControl, ReplyDefect};
 
 // ---------------------------------------------------------------------------
 // Request body
@@ -213,7 +213,9 @@ pub enum ContentBlock {
     },
     Thinking {
         thinking: String,
-        signature: String,
+        /// `None` when a reply carries no `signature`: an Anthropic-compatible
+        /// upstream leaves it out for a model that does not sign.
+        signature: Option<String>,
         cache_control: Option<CacheControl>,
         extras: Map<String, Value>,
     },
@@ -332,10 +334,15 @@ impl Serialize for ContentBlock {
                 signature,
                 cache_control,
                 extras: _,
-            } => merge_cc(
-                json!({"type": "thinking", "thinking": thinking, "signature": signature}),
-                cache_control,
-            ),
+            } => {
+                let mut obj = serde_json::Map::new();
+                obj.insert("type".into(), Value::String("thinking".into()));
+                obj.insert("thinking".into(), Value::String(thinking.clone()));
+                if let Some(s) = signature {
+                    obj.insert("signature".into(), Value::String(s.clone()));
+                }
+                merge_cc(Value::Object(obj), cache_control)
+            }
             Self::RedactedThinking {
                 data,
                 cache_control,
@@ -407,18 +414,16 @@ fn merge_cc(mut v: Value, cc: &Option<CacheControl>) -> Value {
 impl<'de> Deserialize<'de> for ContentBlock {
     fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
         let mut v: Value = Value::deserialize(de)?;
-        let obj = v
-            .as_object_mut()
-            .ok_or_else(|| D::Error::custom("expected object"))?;
+        let Some(obj) = v.as_object_mut() else {
+            return Err(D::Error::custom(ReplyDefect::mismatch("object", &v)));
+        };
 
-        let type_tag = obj
-            .remove("type")
-            .and_then(|t| t.as_str().map(std::string::ToString::to_string))
-            .ok_or_else(|| D::Error::custom("missing `type` field"))?;
+        let type_tag = take_str(obj, "type").map_err(D::Error::custom)?;
         let cache_control = obj
             .remove("cache_control")
-            .map(serde_json::from_value::<CacheControl>)
+            .map(|raw| routectl_core::read_reply::<CacheControl>(&raw))
             .transpose()
+            .map_err(|defect| defect.within("cache_control"))
             .map_err(D::Error::custom)?;
 
         match type_tag.as_str() {
@@ -429,16 +434,16 @@ impl<'de> Deserialize<'de> for ContentBlock {
                 extras: std::mem::take(obj),
             }),
             "image" => Ok(Self::Image {
-                source: obj
-                    .remove("source")
-                    .ok_or_else(|| D::Error::custom("image missing source"))?,
+                source: obj.remove("source").ok_or_else(|| {
+                    D::Error::custom(ReplyDefect::member("source", "object", None))
+                })?,
                 cache_control,
                 extras: std::mem::take(obj),
             }),
             "document" => {
-                let source = obj
-                    .remove("source")
-                    .ok_or_else(|| D::Error::custom("document missing source"))?;
+                let source = obj.remove("source").ok_or_else(|| {
+                    D::Error::custom(ReplyDefect::member("source", "object", None))
+                })?;
                 let title = obj
                     .remove("title")
                     .and_then(|v| v.as_str().map(std::string::ToString::to_string));
@@ -453,7 +458,11 @@ impl<'de> Deserialize<'de> for ContentBlock {
             }
             "thinking" => Ok(Self::Thinking {
                 thinking: take_str(obj, "thinking").map_err(D::Error::custom)?,
-                signature: take_str(obj, "signature").map_err(D::Error::custom)?,
+                signature: obj
+                    .contains_key("signature")
+                    .then(|| take_str(obj, "signature"))
+                    .transpose()
+                    .map_err(D::Error::custom)?,
                 cache_control,
                 extras: std::mem::take(obj),
             }),
@@ -493,10 +502,11 @@ impl<'de> Deserialize<'de> for ContentBlock {
     }
 }
 
-fn take_str(obj: &mut Map<String, Value>, key: &str) -> Result<String, String> {
-    obj.remove(key)
-        .and_then(|v| v.as_str().map(std::string::ToString::to_string))
-        .ok_or_else(|| format!("missing string field `{key}`"))
+fn take_str(obj: &mut Map<String, Value>, key: &'static str) -> Result<String, ReplyDefect> {
+    match obj.remove(key) {
+        Some(Value::String(text)) => Ok(text),
+        found => Err(ReplyDefect::member(key, "string", found.as_ref())),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -829,6 +839,26 @@ mod tests {
     }
 
     #[test]
+    fn a_thinking_signature_is_optional_but_never_of_another_type() {
+        let thinking = json!({"type": "thinking", "thinking": "t"});
+        let with = |signature: Value| {
+            let mut block = thinking.clone();
+            block["signature"] = signature;
+            block
+        };
+        for accepted in [thinking.clone(), with(json!("sig")), with(json!(""))] {
+            let block: ContentBlock = serde_json::from_value(accepted.clone()).unwrap();
+            assert_eq!(serde_json::to_value(&block).unwrap(), accepted);
+        }
+        for refused in [with(Value::Null), with(json!(7))] {
+            assert!(
+                serde_json::from_value::<ContentBlock>(refused.clone()).is_err(),
+                "{refused}"
+            );
+        }
+    }
+
+    #[test]
     fn unknown_block_type_falls_to_other_and_round_trips() {
         let v = json!({
             "type": "server_tool_use",
@@ -905,7 +935,7 @@ mod tests {
                 "thinking",
                 ContentBlock::Thinking {
                     thinking: "t".into(),
-                    signature: "s".into(),
+                    signature: Some("s".into()),
                     cache_control: cc(),
                     extras: none(),
                 },

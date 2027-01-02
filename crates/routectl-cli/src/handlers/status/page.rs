@@ -45,6 +45,7 @@ const STYLE_PARTS: &[&str] = &[
     include_str!("dash_components.css"),
     include_str!("dash_list_pane.css"),
     include_str!("dash_tabs.css"),
+    include_str!("dash_problems.css"),
 ];
 const SCRIPT_PARTS: &[&str] = &[
     include_str!("dash_00_state.js"),
@@ -63,7 +64,9 @@ const SCRIPT_PARTS: &[&str] = &[
     include_str!("dash_63_view_models.js"),
     include_str!("dash_72_tab_config.js"),
     include_str!("dash_73_tab_doctor.js"),
+    include_str!("dash_74_problems.js"),
     include_str!("dash_80_views.js"),
+    include_str!("dash_85_report.js"),
     include_str!("dash_90_chrome.js"),
 ];
 
@@ -582,6 +585,10 @@ mod tests {
                 "models".to_string(),
                 crate::handlers::status::models::SCHEMA_VERSION,
             ),
+            (
+                "problems".to_string(),
+                crate::handlers::status::problems::SCHEMA_VERSION,
+            ),
         ]
         .into_iter()
         .collect();
@@ -627,6 +634,7 @@ mod tests {
             "QUERY_TOKENS",
             "QUERY_MISSING_PRICE_LISTS",
             "QUERY_COUNT_MAPS",
+            "QUERY_SOURCE_MAPS",
         ] {
             let tokens = string_array(name);
             assert!(
@@ -774,18 +782,19 @@ mod tests {
         assert_eq!(page_nullable, server_nullable);
     }
 
-    /// The `[token, label]` pairs of the page's `GROUP_BYS`, tokens only, in
-    /// declaration order. One pair per line, as the page writes it.
-    fn group_by_tokens() -> Vec<String> {
+    /// The `[token, label]` pairs of the page's `var <name> = [ ... ]` list,
+    /// tokens only, in declaration order. One pair per line, as the page
+    /// writes it.
+    fn pair_tokens(name: &str) -> Vec<String> {
         let script = script();
-        let needle = "var GROUP_BYS = [";
+        let needle = format!("var {name} = [");
         let start = script
-            .find(needle)
-            .expect("dashboard JS declares `var GROUP_BYS = [`")
+            .find(&needle)
+            .unwrap_or_else(|| panic!("dashboard JS declares `{needle}`"))
             + needle.len();
         let end = script[start..]
             .find("\n  ];")
-            .expect("GROUP_BYS literal is closed")
+            .unwrap_or_else(|| panic!("{name} literal is closed"))
             + start;
         script[start..end]
             .lines()
@@ -796,7 +805,7 @@ mod tests {
                     .trim_end_matches(',')
                     .strip_prefix('[')
                     .and_then(|rest| rest.strip_suffix(']'))
-                    .unwrap_or_else(|| panic!("GROUP_BYS line `{line}` is not one pair"));
+                    .unwrap_or_else(|| panic!("{name} line `{line}` is not one pair"));
                 let token = pair.split(',').next().unwrap_or_default();
                 token.trim().trim_matches('\'').to_string()
             })
@@ -816,7 +825,7 @@ mod tests {
             .map(|dim| dim.as_str().to_string())
             .collect();
 
-        let page = group_by_tokens();
+        let page = pair_tokens("GROUP_BYS");
 
         assert_eq!(page, server);
     }
@@ -857,6 +866,170 @@ mod tests {
             &script[start..end],
             crate::commands::usage::UNKNOWN_LIFETIME_LABEL
         );
+    }
+
+    /// The fallback tile's share is of all requests in the window, and a
+    /// window with none has no share: it reads `-`, never `0%`, over an empty
+    /// line, never `0 of 0`.
+    ///
+    /// Mutation checks: draw `figure('0', '%', null)` for no requests -> red;
+    /// draw the count without the `req > 0` condition -> red.
+    #[test]
+    fn the_fallback_tile_has_no_share_without_requests() {
+        let tile = compact(&function_body("fallbackTile"));
+
+        assert!(
+            tile.contains("varreq=num0(t.requests),served=num0(t.fallback_served);"),
+            "{tile}"
+        );
+        assert!(
+            tile.contains(
+                "req>0?figure(string(math.round(served/req*100)),'%',null)\
+                 :figure('-',null,null)"
+            ),
+            "{tile}"
+        );
+        assert!(
+            tile.contains("subnote(req>0?humancount(served)+'of'+humancount(req)+'req':'',false)"),
+            "{tile}"
+        );
+    }
+
+    /// The error rate divides by successes plus failures, never by every
+    /// request, and has no value when there were neither.
+    ///
+    /// Mutation check: divide by `num0(m.requests)` -> red.
+    #[test]
+    fn the_error_rate_is_over_successes_and_failures() {
+        let rate = compact(&function_body("errorRate"));
+
+        for needle in ["m.ok", "m.errors", ":null"] {
+            assert!(rate.contains(needle), "`{needle}`: {rate}");
+        }
+        assert!(!rate.contains("m.requests"), "{rate}");
+    }
+
+    /// What the error rate leaves out is shown beside it, from the three counts
+    /// that do not overlap: the pre-dispatch count is part of the disconnect
+    /// count, so it is not read.
+    ///
+    /// Mutation check: drop `not_sent_total` from `QUERY_METRICS` -> red.
+    #[test]
+    fn every_requests_figure_reads_the_same_three_left_out_counts() {
+        let metrics = string_array("QUERY_METRICS");
+        let kinds = function_body("earlyEndings");
+
+        for count in [
+            "client_disconnect_total",
+            "cancelled_total",
+            "not_sent_total",
+        ] {
+            assert!(metrics.contains(&count.to_string()), "{count}: {metrics:?}");
+            assert!(kinds.contains(&format!("m.{count}")), "{count}: {kinds}");
+        }
+        assert!(!kinds.contains("pre_dispatch"), "{kinds}");
+        for (caller, call) in [
+            ("endedEarlyBlock", "earlyEndings(m)"),
+            ("earlyEndingLines", "earlyEndings(m)"),
+            ("trafficRow", "endedEarlyBlock(m, "),
+            ("requestsFigure", "earlyEndingLines(m)"),
+            ("requestsLines", "earlyEndingLines(t, "),
+        ] {
+            assert!(function_body(caller).contains(call), "{caller}: {call}");
+        }
+    }
+
+    /// The amounts the page reads from a credential source's entry are fields
+    /// the server sends, null when nothing was priced.
+    ///
+    /// Mutation check: spell `'estimated_cost'` in SOURCE_AMOUNTS -> red.
+    #[test]
+    fn the_source_amounts_are_nullable_dto_fields() {
+        let entry = serde_json::to_value(routectl_usage::SourceUsage::default())
+            .expect("SourceUsage serializes");
+
+        let amounts = string_array("SOURCE_AMOUNTS");
+
+        assert!(!amounts.is_empty());
+        for amount in &amounts {
+            assert_eq!(
+                entry.get(amount),
+                Some(&serde_json::Value::Null),
+                "{amount}"
+            );
+        }
+    }
+
+    /// The credential sources the page names are the server's tokens.
+    ///
+    /// Mutation check: spell `'client-provided'` in CREDENTIAL_SOURCES -> red.
+    #[test]
+    fn the_named_credential_sources_are_the_server_tokens() {
+        use routectl_usage::CredentialSource;
+        let server = [
+            CredentialSource::ManagedLogin,
+            CredentialSource::ConfiguredCredential,
+            CredentialSource::ClientProvided,
+            CredentialSource::Unknown,
+        ]
+        .map(CredentialSource::as_str);
+
+        assert_eq!(pair_tokens("CREDENTIAL_SOURCES"), server);
+        assert!(script().contains(&format!(
+            "var CONFIGURED_SOURCE = '{}';",
+            CredentialSource::ConfiguredCredential.as_str()
+        )));
+    }
+
+    /// The page's one cost figure is read from the credential sources, and
+    /// nothing on the page reads either single-channel amount of the wire.
+    ///
+    /// Mutation check: add `m.cost_usd` in estimatedCost -> red.
+    #[test]
+    fn the_cost_figure_reads_the_credential_sources_alone() {
+        let figure = function_body("estimatedCost");
+        let code = strip_js_comments(&script());
+
+        assert!(figure.contains("m.credential_sources"), "{figure}");
+        assert!(code.contains("estimated_cost_usd"), "positive control");
+        assert!(
+            !code.replace("estimated_cost_usd", "").contains("cost_usd"),
+            "the page reads a single-channel amount"
+        );
+    }
+
+    /// "no errors" is said only after a success and when every request was
+    /// sent; a window with neither a success nor a failure has no such note.
+    ///
+    /// Mutation check: drop the `t.ok` or the `t.not_sent_total` test -> red.
+    #[test]
+    fn the_requests_tile_says_no_errors_only_after_a_success_with_nothing_unsent() {
+        let note = compact(&function_body("requestsNote"));
+
+        assert!(
+            note.contains("num0(t.ok)>0&&num0(t.not_sent_total)===0?'noerrors':null"),
+            "{note}"
+        );
+    }
+
+    /// The billed cache-read sum is 0 both when a provider reported zero and
+    /// when it reported nothing, so one function reads it, beside the count
+    /// that tells the two apart; every figure and line goes through that.
+    ///
+    /// Mutation check: read `t.cache_read_billed` in cacheTrafficTile -> red.
+    #[test]
+    fn the_billed_cache_read_is_read_only_beside_its_presence() {
+        let read = compact(&function_body("cacheReadTokens"));
+        let mentions = strip_js_comments(&script())
+            .matches("cache_read_billed")
+            .count();
+
+        assert!(
+            read.contains("num0(m.cache_read_present)>0?num0(m.cache_read_billed):null"),
+            "{read}"
+        );
+        assert!(string_array("QUERY_METRICS").contains(&"cache_read_billed".to_string()));
+        assert_eq!(mentions, 2, "the vocabulary entry and cacheReadTokens");
     }
 
     /// The string entries of a `var <name> = [ ... ]` array literal in the
@@ -1338,11 +1511,11 @@ mod tests {
             ),
             (
                 "FETCH_SOURCES",
-                "varfetch_sources=[aggregate_fetch].concat(query_sources);",
+                "varfetch_sources=[aggregate_fetch,problems_source].concat(query_sources);",
             ),
             (
                 "ALL_SOURCES",
-                "varall_sources=get_sources.concat(query_sources);",
+                "varall_sources=get_sources.concat(problems_source,query_sources);",
             ),
         ] {
             assert!(
@@ -1484,7 +1657,7 @@ mod tests {
                 .map(|shape| serde_json::from_str(shape).expect("QUERY_SHAPES entry is JSON"))
                 .collect();
         let windows = string_array("WINDOWS");
-        let groups = group_by_tokens();
+        let groups = pair_tokens("GROUP_BYS");
         let mut checked = 0;
         for def in query_source_defs() {
             let call = def
@@ -1826,6 +1999,14 @@ mod tests {
             include_str!("page_browser_states_tests.rs"),
         ),
         (
+            "page_browser_busy_tests.rs",
+            include_str!("page_browser_busy_tests.rs"),
+        ),
+        (
+            "page_browser_reads_tests.rs",
+            include_str!("page_browser_reads_tests.rs"),
+        ),
+        (
             "page_browser_accounts_tests.rs",
             include_str!("page_browser_accounts_tests.rs"),
         ),
@@ -1860,6 +2041,10 @@ mod tests {
         (
             "page_browser_config_tests.rs",
             include_str!("page_browser_config_tests.rs"),
+        ),
+        (
+            "page_browser_problems_tests.rs",
+            include_str!("page_browser_problems_tests.rs"),
         ),
     ];
 
@@ -2003,6 +2188,10 @@ mod tests {
         );
     }
 
+    /// The one `URL(` call of the script, which parses the bug form's address
+    /// and fetches nothing. Case-folded it reads like a CSS `url(`.
+    const REPORT_ADDRESS_PARSER: &str = "newurl(report_form_url)";
+
     /// Self-containment guard on the ASSEMBLED page (what the handler serves,
     /// not the three authoring sources). The single-file, renders-offline
     /// constraint is what the compile-time assembly must preserve: no
@@ -2071,7 +2260,7 @@ mod tests {
         let code = [
             compact(&strip_html_comments(MARKUP)),
             compact(&strip_css_comments(&style)),
-            compact(&strip_js_comments(&script)),
+            compact(&strip_js_comments(&script)).replacen(REPORT_ADDRESS_PARSER, "", 1),
         ];
         for source in &code {
             assert!(
@@ -2197,92 +2386,34 @@ mod tests {
         }
     }
 
-    /// A `db_busy` answer to a QUERY that superseded the page's own aborted
-    /// read is the server still releasing the permit that read held, not an
-    /// outage: the round must take the short retry schedule and never reach
-    /// the outcome renderer or the backoff ladder. Read from the wiring: the
-    /// round must hand its answer to `retrySupersededBusy` and return before
-    /// `applyQueryOutcome`, and that function must re-arm `queryRound` from
-    /// its own short schedule, gated on the page's own abort and the server's
-    /// own busy code. That the panel stays in Loading is on the manual
-    /// checklist.
+    /// The page's busy schedule against the server it waits for: it knows the
+    /// answer by the server's own code, its short steps end long before the
+    /// limit, and the limit outlasts one read's whole budget, so a single
+    /// slow read elsewhere is never shown as a problem.
     #[test]
-    fn a_busy_answer_after_the_pages_own_abort_retries_briefly_outside_the_backoff_ladder() {
+    fn the_busy_schedule_outlasts_one_read_and_names_the_servers_code() {
         use crate::handlers::status::types::vocabulary::codes;
 
-        let compact_code =
-            |body: String| -> String { body.chars().filter(|c| !c.is_whitespace()).collect() };
-        let round = compact_code(function_body("queryRound"));
-        let diverted = round
-            .find("if(retrySupersededBusy(out,revision)){return;}")
-            .expect("queryRound must return early when retrySupersededBusy takes the answer");
-        let rendered = round
-            .find("applyQueryOutcome(")
-            .expect("queryRound renders through applyQueryOutcome");
-        assert!(
-            diverted < rendered,
-            "queryRound must divert a superseded busy answer BEFORE applyQueryOutcome, or it \
-             renders the red unavailable panel and enters the backoff ladder"
-        );
+        let limit_ms = script_ms("BUSY_LIMIT_MS");
+        let steady_ms = script_ms("BUSY_STEADY_RETRY_MS");
+        let short_ms: u64 = literal_body("BUSY_RETRY_MS", '[', ']')
+            .split(',')
+            .map(|step| step.trim().parse::<u64>().expect("a u64 ms delay"))
+            .sum();
 
-        let retry = compact_code(function_body("retrySupersededBusy"));
         assert!(
-            retry.contains("setTimeout(queryRound,SUPERSEDED_BUSY_RETRY_MS["),
-            "retrySupersededBusy must re-arm queryRound on SUPERSEDED_BUSY_RETRY_MS: {retry}"
-        );
-        for backoff in ["scheduleNextQuery", "BACKOFF_STEPS_MS", "queryBackoffIndex"] {
-            assert!(
-                !retry.contains(backoff),
-                "retrySupersededBusy names `{backoff}`; a superseded busy answer must not \
-                 enter the backoff ladder"
-            );
-        }
-        assert!(
-            retry.contains("queryOwnAbortRevision!==revision")
-                && retry.contains(&format!("'{}'", codes::DB_BUSY)),
-            "retrySupersededBusy must be gated on a page abort at the round's own selection \
-             revision AND the server's `{}` code; any other failure keeps the error and \
-             backoff path",
+            strip_js_comments(&script())
+                .contains(&format!("var BUSY_CODE = '{}';", codes::DB_BUSY)),
+            "BUSY_CODE must be the server's `{}`",
             codes::DB_BUSY
         );
-        let status = compact_code(function_body("queryStatus"));
         assert!(
-            status.contains("queryCtrl.abort();queryOwnAbortRevision=querySelectionRevision;"),
-            "queryStatus must record the selection revision it aborted its own read at"
+            limit_ms > crate::server::status_gate::QUERY_BUDGET_MS + steady_ms,
+            "BUSY_LIMIT_MS = {limit_ms}ms must outlast one read's budget and the retry after it"
         );
         assert!(
-            round.contains("varrevision=querySelectionRevision;")
-                && round.contains("retrySupersededBusy(out,revision)"),
-            "queryRound must hand retrySupersededBusy the revision the round was issued at"
-        );
-        assert!(
-            compact_code(function_body("queryInputChanged"))
-                .starts_with("querySelectionRevision+=1;"),
-            "every selection change must move the selection revision first"
-        );
-
-        let schedule: Vec<u64> = literal_body("SUPERSEDED_BUSY_RETRY_MS", '[', ']')
-            .split(',')
-            .map(str::trim)
-            .filter(|step| !step.is_empty())
-            .map(|step| {
-                step.parse()
-                    .expect("SUPERSEDED_BUSY_RETRY_MS entry is a u64 ms delay")
-            })
-            .collect();
-        let first_backoff = literal_body("BACKOFF_STEPS_MS", '[', ']')
-            .split(',')
-            .next()
-            .and_then(|step| step.trim().parse::<u64>().ok())
-            .expect("BACKOFF_STEPS_MS has a first step");
-        assert!(
-            (1..=4).contains(&schedule.len()),
-            "SUPERSEDED_BUSY_RETRY_MS must be a short bounded schedule: {schedule:?}"
-        );
-        assert!(
-            schedule.iter().sum::<u64>() < first_backoff,
-            "the whole short busy schedule {schedule:?} must finish before the first \
-             backoff step ({first_backoff}ms), or it is no faster than backing off"
+            short_ms + steady_ms < limit_ms,
+            "the short steps ({short_ms}ms) must leave room for steady ones inside {limit_ms}ms"
         );
     }
 
@@ -2374,6 +2505,21 @@ mod tests {
         include!("page_browser_states_tests.rs");
     }
 
+    mod browser_busy {
+        use super::*;
+        include!("page_browser_busy_tests.rs");
+    }
+
+    mod browser_reads {
+        use super::*;
+        include!("page_browser_reads_tests.rs");
+    }
+
+    mod browser_stale {
+        use super::*;
+        include!("page_browser_stale_tests.rs");
+    }
+
     mod browser_verdict {
         use super::*;
         include!("page_browser_verdict_tests.rs");
@@ -2409,6 +2555,16 @@ mod tests {
         include!("page_browser_now_tests.rs");
     }
 
+    mod browser_model_load {
+        use super::*;
+        include!("page_browser_model_load_tests.rs");
+    }
+
+    mod browser_request_limit {
+        use super::*;
+        include!("page_browser_request_limit_tests.rs");
+    }
+
     mod browser_accounts {
         use super::*;
         include!("page_browser_accounts_tests.rs");
@@ -2432,6 +2588,16 @@ mod tests {
     mod browser_doctor {
         use super::*;
         include!("page_browser_doctor_tests.rs");
+    }
+
+    mod browser_problems {
+        use super::*;
+        include!("page_browser_problems_tests.rs");
+    }
+
+    mod problems_words {
+        use super::*;
+        include!("page_problems_tests.rs");
     }
 
     mod browser_config {

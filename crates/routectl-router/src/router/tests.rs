@@ -38,6 +38,7 @@ fn decided(err: &Error, class: &FailureClass, policy: &RetryPolicy) -> Dispositi
         native_class: class,
         class,
         native_capability_typed: false,
+        account_refused_model: false,
         is_probe: false,
         surface: DispatchSurface::Complete,
         deadline_fired: false,
@@ -405,7 +406,7 @@ fn carry_over_sticky_from_preserves_pins() {
 fn carry_over_sticky_from_shares_the_pins_arc() {
     // Regression guard for the silent-collapse trap, sticky-pin edition: the
     // carry-over shares the outgoing Router's `StickyPins` Arc rather than
-    // snapshotting it, mirroring `carry_over_k_store_from`.
+    // snapshotting it.
     let config = Arc::new(Config::default());
     let before = Router::new(config.clone());
     let mut after = Router::new(config);
@@ -456,51 +457,27 @@ fn carry_over_sticky_from_makes_a_swap_window_pin_visible() {
     );
 }
 
-#[test]
-fn carry_over_k_store_from_shares_the_store_arc() {
-    // Regression guard for the silent-collapse trap, K-store edition: a
-    // hot-reload must NOT drop per-session K windows. The carry-over shares
-    // the outgoing Router's store Arc rather than snapshotting it (see
-    // `carry_over_k_store_from`'s doc comment for why); LRU-order
-    // preservation under Arc-sharing is covered at the store level
-    // (`k_session_store_export_returns_lru_order` in `k_estimator::store`).
-    let config = Arc::new(Config::default());
-    let before = Router::new(config.clone());
-    let mut after = Router::new(config);
-
-    // Act
-    after.carry_over_k_store_from(&before);
-
-    // Assert: the store handle itself is shared, not copied.
-    assert!(
-        Arc::ptr_eq(&after.k_session_store, &before.k_session_store),
-        "carry_over_k_store_from must share the store Arc, not snapshot it",
-    );
-}
-
 /// A sample sink taken from a Router that a hot reload then replaces keeps
-/// writing into the live stores, and does not keep the replaced Router
+/// writing into the live store, and does not keep the replaced Router
 /// alive: a response body still being sent across a reload records its
 /// samples where the new Router reads them.
 #[test]
 fn a_live_sample_sink_outlives_its_router_across_a_reload() {
     use std::time::SystemTime;
 
-    // Arrange: the reload's own carry-over of both stores.
+    // Arrange: the reload's own carry-over of the store.
     let kind = "openai-compat";
     let nickname = "opus";
     let config = config_serving_lanes();
     let before = Arc::new(Router::new(config.clone()));
     let sink = before.live_samples();
     let mut after = router_serving_nicknames(&config, &[nickname]);
-    after.carry_over_k_store_from(&before);
     after.carry_over_calibration_from(&before);
     let replaced = Arc::downgrade(&before);
     drop(before);
 
     // Act
     let now = SystemTime::now();
-    sink.record_k_sample(Some("sess-reload"), kind, nickname, 7, now);
     sink.record_calibration_sample(
         Some(kind),
         Some(nickname),
@@ -515,18 +492,9 @@ fn a_live_sample_sink_outlives_its_router_across_a_reload() {
         replaced.upgrade().is_none(),
         "the sink must not keep the replaced Router alive",
     );
-    let window = after
-        .k_session_store
-        .get(&crate::k_estimator::KSessionKey {
-            session_key: "sess-reload".to_string(),
-            provider_kind: kind.to_string(),
-            model: nickname.to_string(),
-        })
-        .expect("the K sample reaches the new Router's store");
-    assert_eq!(window.len(), 1);
     assert_eq!(
-        after.calibration_lanes(),
-        vec![(kind.to_string(), nickname.to_string())],
+        after.calibration_sample_counts_for_tests(),
+        vec![(kind.to_string(), nickname.to_string(), 1)],
         "the calibration sample reaches the new Router's store",
     );
 }
@@ -642,7 +610,7 @@ fn carry_over_calibration_from_drops_lanes_the_new_config_no_longer_serves() {
 fn carry_over_calibration_from_shares_the_store_arc() {
     // Regression guard for the silent-collapse trap, calibration edition: the
     // carry-over shares the outgoing Router's store Arc rather than
-    // snapshotting it, mirroring `carry_over_k_store_from`.
+    // snapshotting it.
     let config = Arc::new(Config::default());
     let before = Router::new(config.clone());
     let mut after = Router::new(config);
@@ -876,7 +844,7 @@ fn carry_over_quota_from_drops_a_seat_the_new_config_no_longer_declares() {
 fn carry_over_quota_from_shares_the_store_arc() {
     // Regression guard for the silent-collapse trap, quota edition: the
     // carry-over shares the outgoing Router's store Arc rather than
-    // snapshotting it, mirroring `carry_over_k_store_from`.
+    // snapshotting it.
     let config = Arc::new(Config::default());
     let before = router_serving_one_oauth_seat(&config, Some("seat-b"));
     let mut after = router_serving_one_oauth_seat(&config, Some("seat-b"));
@@ -1510,9 +1478,9 @@ fn a_reload_under_frozen_revision_stamps_neither_invalidates_nor_warns() {
     );
 }
 
-/// The boundary prune evicts nothing: no learned key is catalog-scoped, so a
+/// A real boundary evicts nothing: no learned key is catalog-scoped, so a
 /// field verdict and a former catalog-scoped verdict sharing one registry both
-/// survive the generation advance.
+/// survive the cut and the generation advance.
 #[test]
 fn the_boundary_prune_keeps_field_and_non_field_entries() {
     // Arrange
@@ -1527,11 +1495,24 @@ fn the_boundary_prune_keeps_field_and_non_field_entries() {
     assert_eq!(resident_feature_keys(&router).len(), 2);
 
     // Act
-    router.learned_capabilities.advance_generation();
-    let pruned = router.learned_capabilities.prune_catalog_scoped();
+    let crate::learned_capability::BoundaryCut::Taken { receipt, .. } = router
+        .learned_capabilities
+        .with_boundary_cut(|_, _| (), |()| true)
+    else {
+        panic!("the boundary must be admitted");
+    };
+    let settled = router
+        .learned_capabilities
+        .commit_boundary_transition(&receipt);
 
     // Assert
-    assert_eq!(pruned, 0);
+    assert!(
+        matches!(
+            settled,
+            crate::learned_capability::BoundarySettlement::Applied { pruned: 0, .. }
+        ),
+        "got {settled:?}"
+    );
     let mut expected = vec![field_key, "web_search".to_string()];
     expected.sort();
     assert_eq!(resident_feature_keys(&router), expected);
@@ -1773,206 +1754,6 @@ fn cold_rebuild_seeds_field_canary_state_from_the_replayed_entries() {
     );
     assert_eq!(quiet_snap.confirmations, 1);
     assert_eq!(quiet_snap.incarnation, quiet_resident_incarnation);
-}
-
-#[test]
-fn record_k_sample_skips_keyless_and_records_keyed() {
-    use crate::k_estimator::KSessionKey;
-    use std::time::UNIX_EPOCH;
-
-    // Arrange
-    let config = Arc::new(Config::default());
-    let router = Router::new(config);
-
-    // Act: a keyless request must NOT create any window.
-    router.record_k_sample(None, "anthropic-api", "opus", 5, UNIX_EPOCH);
-
-    // Assert: the store stays empty -- keyless requests are untracked.
-    assert!(
-        router.k_session_store.is_empty(),
-        "a keyless request must not be recorded",
-    );
-
-    // Act: a keyed request with a cache hit records one reuse sample.
-    router.record_k_sample(Some("sess-1"), "anthropic-api", "opus", 7, UNIX_EPOCH);
-    // A keyed request with no cache hit records a no-reuse sample.
-    router.record_k_sample(Some("sess-1"), "anthropic-api", "opus", 0, UNIX_EPOCH);
-
-    // Assert: both samples landed under the one triple, with
-    // observed_reuse tracking cache_read > 0.
-    let window = router
-        .k_session_store
-        .get(&KSessionKey {
-            session_key: "sess-1".into(),
-            provider_kind: "anthropic-api".into(),
-            model: "opus".into(),
-        })
-        .expect("triple recorded");
-    let reuse: Vec<bool> = window.iter().map(|s| s.observed_reuse).collect();
-    assert_eq!(reuse, vec![true, false]);
-}
-
-/// `carry_over_k_store_from` rebinds `k_estimator` over the shared store:
-/// the freshly-built router's estimator was constructed against its OWN
-/// (about-to-be-discarded) store, so the carry-over must repoint it at the
-/// shared one or the estimator silently keeps reading an empty map even
-/// though `k_session_store` itself is now shared. Builds a
-/// `Calibrated`-sized window in the source, carries it over, and proves the
-/// new router's estimator returns a non-cold estimate for the carried
-/// triple.
-#[test]
-fn carried_store_is_read_by_new_routers_estimator() {
-    use crate::k_estimator::{Confidence, KQuery, KSessionKey, KSessionWindow, Sample};
-    use std::time::{Duration, SystemTime};
-
-    // Arrange: enough samples in the source store that the estimator
-    // classifies the triple as `Calibrated` (>= CALIBRATED_MIN_TRIALS
-    // trials). They are timestamped inside the TTL window of the query
-    // below, which runs on the real dispatch clock: the estimator counts
-    // only samples younger than the queried TTL.
-    let ttl = Duration::from_mins(5);
-    let base = SystemTime::now() - Duration::from_secs(30);
-    let mut window = KSessionWindow::new();
-    for i in 0..12u64 {
-        window.push(Sample {
-            ts: base + Duration::from_secs(i),
-            observed_reuse: true,
-        });
-    }
-    let key = KSessionKey {
-        session_key: "carried-sess".into(),
-        provider_kind: "anthropic-api".into(),
-        model: "opus".into(),
-    };
-
-    let config = Arc::new(Config::default());
-    let before = Router::new(config.clone());
-    before.k_session_store.put(key, window);
-
-    // Act: a freshly-built router shares the source's store, then its
-    // rebound estimator is queried.
-    let mut after = Router::new(config);
-    after.carry_over_k_store_from(&before);
-    let estimate = after.k_estimator.estimate(&KQuery {
-        session_key: Some("carried-sess"),
-        provider_kind: "anthropic-api",
-        model: "opus",
-        ttl,
-        now: SystemTime::now(),
-    });
-
-    // Assert: the estimator saw the carried samples (not a cold default).
-    assert_eq!(
-        estimate.confidence,
-        Confidence::Calibrated,
-        "new router's estimator must read the carried-over store",
-    );
-    assert!(estimate.samples >= 12);
-}
-
-#[test]
-fn carry_over_k_store_from_makes_a_swap_window_sample_visible() {
-    // Regression guard for the snapshot-copy race: a response that completes
-    // AFTER `carry_over_k_store_from` runs but BEFORE the new Router is
-    // published still holds a reference to the OUTGOING Router. Under a
-    // copy-based carry-over that late sample lands only in the store the
-    // swap discards; under a shared store it lands in the same map the new
-    // Router reads. Exercises both the shared store directly and the
-    // rebound estimator, so a regression in either the field-share or the
-    // estimator rebind fails this test.
-    use crate::k_estimator::{Confidence, KQuery};
-    use std::time::SystemTime;
-
-    let config = Arc::new(Config::default());
-    let before = Router::new(config.clone());
-    let mut after = Router::new(config);
-
-    // Act: carry over first, exactly as the hot-reload coordinator does
-    // before publishing the new Router...
-    after.carry_over_k_store_from(&before);
-
-    // ...then a request still in flight against the OUTGOING router records
-    // its sample after the carry-over ran.
-    let now = SystemTime::now();
-    for _ in 0..12 {
-        before.record_k_sample(Some("late-sess"), "anthropic-api", "opus", 7, now);
-    }
-
-    // Assert: the shared store already reflects the late sample.
-    assert!(
-        !after.k_session_store.is_empty(),
-        "a sample recorded on the outgoing router after carry-over must \
-             land in the store the new router reads",
-    );
-
-    // Assert: the new router's OWN estimator (rebound by the carry-over)
-    // reads it too, not just the raw store.
-    let estimate = after.k_estimator.estimate(&KQuery {
-        session_key: Some("late-sess"),
-        provider_kind: "anthropic-api",
-        model: "opus",
-        ttl: std::time::Duration::from_mins(5),
-        now,
-    });
-    assert_eq!(
-        estimate.confidence,
-        Confidence::Calibrated,
-        "the new router's estimator must observe a swap-window sample \
-             recorded through the outgoing router after carry-over",
-    );
-}
-
-/// The `would_trim_k_floor_for_meta` truth table, one assertion per row.
-/// The verdict (met / unmet / cold / unpriced) is derived downstream from
-/// the numeric advisory columns; here we only pin the recorded Option.
-#[test]
-fn would_trim_k_floor_for_meta_truth_table() {
-    use crate::k_estimator::{Confidence, EstimateSource, KEstimate};
-
-    fn estimate(k_floor: f64, confidence: Confidence) -> KEstimate {
-        KEstimate {
-            k_floor,
-            k_point: k_floor,
-            k_ceiling: k_floor,
-            samples: 16,
-            confidence,
-            source: EstimateSource::LiveLedger,
-        }
-    }
-
-    // Row 1: Some(K*), Calibrated, k_floor >= K* -> Some(k_floor).
-    assert_eq!(
-        would_trim_k_floor_for_meta(Some(50.0), &estimate(60.0, Confidence::Calibrated)),
-        Some(60.0),
-    );
-
-    // Row 2: Some(K*), Calibrated, k_floor < K* -> Some(k_floor)
-    // (both met and unmet record the floor; the comparison is derived).
-    assert_eq!(
-        would_trim_k_floor_for_meta(Some(50.0), &estimate(40.0, Confidence::Calibrated)),
-        Some(40.0),
-    );
-
-    // Row 3a: Some(K*), Low -> None.
-    assert_eq!(
-        would_trim_k_floor_for_meta(Some(50.0), &estimate(99.0, Confidence::Low)),
-        None,
-    );
-
-    // Row 3b: Some(K*), Cold -> None.
-    assert_eq!(
-        would_trim_k_floor_for_meta(Some(50.0), &estimate(0.0, Confidence::Cold)),
-        None,
-    );
-
-    // Row 4: None (unverified pricing), any confidence -> None.
-    for conf in [Confidence::Calibrated, Confidence::Low, Confidence::Cold] {
-        assert_eq!(
-            would_trim_k_floor_for_meta(None, &estimate(99.0, conf)),
-            None,
-            "conf={conf:?}",
-        );
-    }
 }
 
 #[test]

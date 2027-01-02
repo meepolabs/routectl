@@ -641,6 +641,40 @@ fn a_replay_strip_declares_each_wholly_removed_reasoning_input_item() {
 }
 
 #[test]
+fn a_strip_of_all_sent_reasoning_declares_each_item_the_lane_was_sent() {
+    let body = json!({"input": [
+        {"type": "reasoning", "id": "rs_own", "encrypted_content": "blob"},
+        {"type": "message", "role": "assistant", "content": "a"},
+        {"type": "reasoning", "id": "rs_gray", "encrypted_content": "blob"},
+        {"type": "reasoning", "id": "rs_foreign", "encrypted_content": "blob"}
+    ]});
+    let mut req = request(IngressDialect::Responses, &body);
+    let mut assistant = text_message(Role::Assistant, "a");
+    assistant.reasoning_details = vec![
+        encrypted_detail("rs_own", routectl_core::BEDROCK_MANTLE),
+        encrypted_detail("rs_gray", routectl_core::OPENAI_RESPONSES_V1),
+        encrypted_detail("rs_foreign", routectl_core::CODEX_OAUTH),
+    ];
+    req.messages = vec![assistant].into();
+    let mut meta = super::super::DispatchMeta::for_alias(ALIAS);
+
+    let removed = super::super::replay_repair::strip_sent_reasoning_recalibrating(
+        &mut req,
+        routectl_core::ReplayScheme::Mantle,
+        &mut meta,
+    );
+
+    assert_eq!(removed.artifacts, 2);
+    assert_eq!(
+        declared(&req, EditSite::ReplayStrip),
+        [
+            edit("/input/0", EditKind::Remove),
+            edit("/input/2", EditKind::Remove)
+        ]
+    );
+}
+
+#[test]
 fn a_replay_strip_with_nothing_removable_declares_nothing() {
     let body = json!({"input": [{"type": "reasoning", "id": "rs_keep"}]});
     let mut req = request(IngressDialect::Responses, &body);

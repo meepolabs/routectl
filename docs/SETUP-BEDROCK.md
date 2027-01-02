@@ -60,7 +60,7 @@ Open `~/.config/routectl/config.toml` and add:
 ```toml
 [models.sonnet-bedrock]
 provider = "bedrock"
-upstream = "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
+upstream = "us.anthropic.claude-sonnet-5-6"
 ```
 
 `sonnet-bedrock` is the model name your harness asks for. `upstream` is the model id or inference profile
@@ -68,7 +68,7 @@ id exactly as AWS lists it for your account and region.
 
 AWS gives both ids on each model's page, reached from
 [Models at a glance](https://docs.aws.amazon.com/bedrock/latest/userguide/model-cards.html) (read
-2026-12-08). AWS changes its model ids over time, so treat the id on this page as an example and check that
+2027-01-01). AWS changes its model ids over time, so treat the id on this page as an example and check that
 page before you copy it. [Tested models](TESTED_MODELS.md) lists the ids the release run covered.
 
 Check the file:
@@ -116,7 +116,7 @@ From another terminal, ask for the model by name:
 curl http://127.0.0.1:8787/v1/messages \
   -H 'content-type: application/json' \
   -H 'anthropic-version: 2023-06-01' \
-  -d '{"model":"sonnet-bedrock","max_tokens":64,"messages":[{"role":"user","content":"hello"}]}'
+  -d '{"model":"sonnet-bedrock","max_tokens":1024,"messages":[{"role":"user","content":"hello"}]}'
 ```
 
 The reply is a message in the Anthropic format. An OpenAI-format request to `/v1/chat/completions` with the
@@ -149,7 +149,7 @@ auth       = "aws-sigv4"
 
 [models.sonnet-bedrock]
 provider = "bedrock"
-upstream = "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
+upstream = "us.anthropic.claude-sonnet-5-6"
 
 [aliases]
 default = "sonnet-bedrock"

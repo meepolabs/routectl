@@ -3,12 +3,14 @@
 use super::*;
 use crate::db::open;
 use crate::record::UsageRecord;
+use crate::test_support::{WRITER_HANG_LIMIT, drain_writer};
 use crate::writer::UsageWriter;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
-/// The three index names v22 creates.
+/// The three read indexes of a file at v22 or later. A ledger that climbs here
+/// gets the first from the v23 -> v24 step.
 const V22_INDEX_NAMES: [&str; 3] = [
     "idx_requests_agg",
     "idx_requests_errors",
@@ -21,7 +23,7 @@ fn temp_db_path() -> (TempDir, PathBuf) {
     (dir, path)
 }
 
-/// `(name, sql)` of every v22 index present on the file, in name order.
+/// `(name, sql)` of every one of those present on the file, in name order.
 fn v22_indexes(conn: &Connection) -> Vec<(String, String)> {
     let mut stmt = conn
         .prepare(
@@ -86,7 +88,7 @@ fn v21_file(path: &Path) {
 }
 
 fn wait_persisted(writer: &UsageWriter, want: u64) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + WRITER_HANG_LIMIT;
     while writer.counters().persisted() < want && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -109,7 +111,7 @@ fn a_fresh_file_is_stamped_current_with_all_three_read_indexes() {
 }
 
 #[test]
-fn the_writer_migrates_a_v21_ledger_to_the_fresh_v22_state_with_rows_intact() {
+fn the_writer_migrates_a_v21_ledger_to_the_fresh_state_with_rows_intact() {
     // Arrange
     let (_dir, path) = temp_db_path();
     v21_file(&path);
@@ -125,7 +127,7 @@ fn the_writer_migrates_a_v21_ledger_to_the_fresh_v22_state_with_rows_intact() {
     });
     wait_persisted(&writer, 1);
     drop(handle);
-    writer.shutdown();
+    drain_writer(writer);
     let db = open(&path).expect("reopen at the current version");
 
     // Assert: both stamps read current, the three indexes match a fresh

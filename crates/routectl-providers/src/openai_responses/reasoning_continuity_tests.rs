@@ -14,14 +14,15 @@
 //! that hand-rolled the bytes would pass while the real pairing broke.
 
 use routectl_core::{
-    BEDROCK_MANTLE, CODEX_OAUTH, ContentPart, KnownContentPart, Message, MessageContent,
-    ReasoningDetail, ReasoningDetailKind, Role, reasoning_envelope,
+    ANTHROPIC_CLAUDE_V1, BEDROCK_MANTLE, CODEX_OAUTH, ContentPart, KnownContentPart, Message,
+    MessageContent, OPENAI_RESPONSES_V1, ReasoningDetail, ReasoningDetailKind, RemovedReasoning,
+    Role, reasoning_envelope, remove_replayed_reasoning, sends_encrypted_reasoning,
 };
 use serde_json::json;
 
-use super::AuthKind;
 use super::messages::{build_input, retain_replayable_reasoning, translate_thinking_part};
 use super::types::{CarriedMembers, ResponseInputItem};
+use super::{AuthKind, lane_scheme};
 
 /// A Fernet-shaped blob, the family the id-validating lanes mint.
 const CODEX_BLOB: &str = "gAAAAABmock-codex-artifact-bytes";
@@ -79,11 +80,16 @@ fn thinking(text: &str, signature: Option<&str>) -> ContentPart {
 
 /// The `input[]` a client turn carrying `parts` produces on `lane`.
 fn input_for(lane: AuthKind, parts: Vec<ContentPart>) -> Vec<ResponseInputItem> {
+    input_of(lane, assistant_parts(parts))
+}
+
+/// The `input[]` a user turn and then `turn` produce on `lane`.
+fn input_of(lane: AuthKind, turn: Message) -> Vec<ResponseInputItem> {
     build_input(
         "test",
         lane,
         routectl_core::RequestProvenance::Library,
-        &[user_turn("hi"), assistant_parts(parts)],
+        &[user_turn("hi"), turn],
         None,
         &mut super::extras::PromptCacheWithheldTally::default(),
     )
@@ -592,5 +598,91 @@ fn a_natively_tagged_same_family_artifact_still_replays() {
         reasoning_items(&out),
         vec![(&Some(UPSTREAM_ITEM_ID.to_string()), CODEX_BLOB)],
         "a natively tagged same-family artifact must still replay verbatim"
+    );
+}
+
+// ---------------------------------------------------------------------
+// What the router is told the egress sends
+// ---------------------------------------------------------------------
+
+/// Every subset of the artifact shapes a turn can hold, on every lane: the
+/// shared answers match the input items this egress builds, and a removal
+/// leaves exactly the other items.
+#[test]
+fn the_shared_reading_of_sent_reasoning_matches_the_wire() {
+    let detail = |kind, format: &str, id: &str, payload| ReasoningDetail {
+        kind,
+        id: Some(id.into()),
+        format: Some(format.into()),
+        index: None,
+        payload,
+    };
+    let encrypted = |format, id, blob: &str| {
+        let payload = json!({"encrypted_content": blob});
+        detail(ReasoningDetailKind::Encrypted, format, id, payload)
+    };
+    let details = [
+        encrypted(BEDROCK_MANTLE, "rs_m", ""),
+        encrypted(BEDROCK_MANTLE, "rs_m", MANTLE_BLOB),
+        encrypted(CODEX_OAUTH, "rs_c", CODEX_BLOB),
+        encrypted(OPENAI_RESPONSES_V1, "rs_g", CODEX_BLOB),
+        encrypted(ANTHROPIC_CLAUDE_V1, "rs_a", CODEX_BLOB),
+        detail(
+            ReasoningDetailKind::Summary,
+            BEDROCK_MANTLE,
+            "rs_s",
+            json!({"text": "s"}),
+        ),
+    ];
+    let parts = [
+        redacted(&reasoning_envelope::wrap(BEDROCK_MANTLE, None, MANTLE_BLOB)),
+        redacted(&reasoning_envelope::wrap(CODEX_OAUTH, None, CODEX_BLOB)),
+        redacted(NATIVE_REDACTED_BLOB),
+        thinking("t", Some("sig")),
+    ];
+    let subset = |bits: usize, len: usize| (0..len).filter(move |i| bits >> i & 1 == 1);
+    let mut sending = 0;
+    for auth_kind in [AuthKind::BedrockMantle, AuthKind::ChatgptOauth] {
+        let lane = lane_scheme(auth_kind);
+        for bits in 0..1usize << (details.len() + parts.len()) {
+            // Arrange
+            let mut held: Vec<ContentPart> = subset(bits >> details.len(), parts.len())
+                .map(|i| parts[i].clone())
+                .collect();
+            held.push(
+                serde_json::from_value(json!({"type": "text", "text": "answer"}))
+                    .expect("a text part"),
+            );
+            let mut msg = assistant_parts(held);
+            msg.reasoning_details = subset(bits, details.len())
+                .map(|i| details[i].clone())
+                .collect();
+            let wire = |msg: &Message| input_of(auth_kind, msg.clone());
+            let is_reasoning =
+                |item: &ResponseInputItem| matches!(item, ResponseInputItem::Reasoning { .. });
+            let sent = wire(&msg);
+            let sends = reasoning_items(&sent)
+                .iter()
+                .any(|(_, blob)| !blob.is_empty());
+
+            // Act
+            let told = sends_encrypted_reasoning(&msg, lane);
+            let mut removed = RemovedReasoning::default();
+            remove_replayed_reasoning(&mut msg, lane, &mut removed);
+
+            // Assert
+            assert_eq!(told, sends, "{auth_kind:?}, shapes {bits:b}");
+            let left = wire(&msg);
+            assert!(
+                !left.iter().any(is_reasoning),
+                "{auth_kind:?}, shapes {bits:b}"
+            );
+            assert_eq!(left.len(), 2, "{auth_kind:?}, shapes {bits:b}: both texts");
+            sending += usize::from(sends);
+        }
+    }
+    assert!(
+        sending > 0 && sending < 2048,
+        "both answers occur: {sending}"
     );
 }

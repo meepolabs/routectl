@@ -5,18 +5,22 @@
 //! non-`Option` fields are NOT NULL, except the v18 request-observation
 //! columns, the v19 skip counts and the v20 walk counts, which are
 //! non-`Option` in the record but NULLable on disk so rows written before
-//! them need no rewrite. The DDL additionally retains four
+//! them need no rewrite. The DDL additionally retains fourteen
 //! intentionally write-stopped legacy columns (`strategy`,
-//! `reduction_strategy`, `selection_decision`, `would_trim_raw_marks`) that
-//! have no `UsageRecord` field, so old databases keep opening and historical
-//! values stay readable. Timestamps
-//! are epoch-millis `INTEGER`; JSON columns are `TEXT` (JSON1-queryable);
-//! the two quota-utilization ratios are `REAL`.
+//! `reduction_strategy`, `selection_decision` and the eleven `would_trim_*`
+//! columns) that have no `UsageRecord` field: new rows store NULL in them, old
+//! databases keep opening, and older binaries that still name them in their
+//! INSERT can write to the file. Historical values stay readable in `strategy`,
+//! `reduction_strategy` and `selection_decision`. The usage writer sets the
+//! eleven `would_trim_*` columns to NULL once per database
+//! (`speculative_clear.rs`); a value an older binary adds after that stays.
+//! Timestamps are epoch-millis `INTEGER`; JSON columns are `TEXT`
+//! (JSON1-queryable); the two quota-utilization ratios are `REAL`.
 
 /// Current on-disk schema version. The migrate-on-open ladder advances a
 /// freshly-created or older DB to this version. Bump alongside a new
 /// migration step in `migrate.rs`.
-pub const SCHEMA_VERSION: i64 = 23;
+pub const SCHEMA_VERSION: i64 = 24;
 
 /// `meta` key holding the DB creation timestamp (epoch ms).
 pub const META_CREATED_AT_MS: &str = "created_at_ms";
@@ -30,6 +34,12 @@ pub const META_SCHEMA_VERSION: &str = "schema_version";
 /// has run; its value is the number of rows that purge deleted. Its presence is
 /// what makes the purge run at most once per database.
 pub const META_LEGACY_CAPABILITY_PURGE: &str = "legacy_capability_purge_deleted";
+
+/// `meta` key recording that the one-time clear of the `would_trim_*` columns
+/// has finished. Its value is the number of rows changed by the process that
+/// finished it, not by earlier ones that were stopped part way. Its presence is
+/// what keeps the clear from running again.
+pub const META_SPECULATIVE_CLEAR: &str = "speculative_measurements_cleared";
 
 /// DDL for the `requests` table.
 ///
@@ -129,55 +139,41 @@ CREATE TABLE IF NOT EXISTS requests (
     -- selection_decision`, which always appends).
     selection_decision TEXT,
 
-    -- STEADY-STATE WOULD-TRIM ADVISORY (v5): the non-mutating record of the
-    -- steady-state trimmer's would-cut candidate for this request. NULL when
-    -- the trimmer proposed no cut. `would_trim_tokens` is the candidate's
-    -- freed-token count `d`; `would_trim_break_even_k` is the break-even reuse
-    -- count K* the cost gate priced for it. Appended last so these columns
-    -- land in the same ordinal position whether the DB was created fresh at v5
-    -- or migrated from v4 via `ALTER TABLE ... ADD COLUMN` (which always
-    -- appends). The live request is NEVER mutated -- this is recording only.
+    -- STEADY-STATE WOULD-TRIM ADVISORY (v5): write-stopped; new rows store
+    -- NULL. Older rows may hold an estimate of a trim that was never applied:
+    -- `would_trim_tokens` is the estimated freed-token count and
+    -- `would_trim_break_even_k` the reuse count at which that trim would have
+    -- paid for itself. Appended last so these columns land in the same ordinal
+    -- position whether the DB was created fresh at v5 or migrated from v4 via
+    -- `ALTER TABLE ... ADD COLUMN` (which always appends).
     would_trim_tokens INTEGER,
     would_trim_break_even_k REAL,
 
-    -- STEADY-STATE WOULD-TRIM K FLOOR (v6): the per-session K estimator's
-    -- lower confidence bound `k_floor`, recorded only when the estimate was
-    -- `Calibrated` for the request's (session, provider_kind, model) triple.
-    -- NULL for a cold / thin estimate, for an unverified pricing cell, and
-    -- when the trimmer proposed no cut. Appended last so it lands in the same
-    -- ordinal position whether the DB was created fresh at v6 or migrated from
-    -- v5 via `ALTER TABLE ... ADD COLUMN` (which always appends). The live
-    -- request is NEVER mutated -- this is recording only.
+    -- STEADY-STATE WOULD-TRIM K FLOOR (v6): write-stopped; new rows store
+    -- NULL. Older rows may hold the lower confidence bound of the session's
+    -- estimated prefix reuse. Appended last so it lands in the same ordinal
+    -- position whether the DB was created fresh at v6 or migrated from v5 via
+    -- `ALTER TABLE ... ADD COLUMN` (which always appends).
     would_trim_k_floor REAL,
 
-    -- SHADOW MISFIRE MONITOR (v7): 0 = Stable (prefix byte-identical),
-    -- 1 = Misfire (prefix shifted turn-to-turn), NULL = FirstSeen or no session
-    -- key. Appended last so it lands in the same ordinal position whether the
-    -- DB was created fresh at v7 or migrated from v6 via `ALTER TABLE ... ADD
-    -- COLUMN` (which always appends). The live request is NEVER mutated.
+    -- SHADOW MISFIRE MONITOR (v7): write-stopped; new rows store NULL. Older
+    -- rows may hold 0 (the trimmed prefix was byte-identical to the prior
+    -- turn's) or 1 (it shifted). Appended last so it lands in the same ordinal
+    -- position whether the DB was created fresh at v7 or migrated from v6 via
+    -- `ALTER TABLE ... ADD COLUMN` (which always appends).
     would_trim_shadow_misfire INTEGER,
 
-    -- NEAR-LOSSLESS ATTRIBUTION (v8): plumbing only -- this wires the
-    -- columns end-to-end (DispatchMeta -> observe_meta -> UsageRecord ->
-    -- SQLite); the near-lossless recorder pass computes the values.
-    -- `would_trim_dedup_tokens`
-    -- / `would_trim_supersession_tokens` are per-heuristic freed-token counts
-    -- (plain columns, not a bitmask). `would_trim_path_units` /
-    -- `would_trim_path_extractable` are a count-pair (NOT a pre-averaged
-    -- rate) so the extractability rate is reconstructable offline via
-    -- SUM/SUM. `would_trim_recorder_version` is NULL on rows written before
-    -- the recorder existed and stamped by the near-lossless recorder, so
-    -- reporting can filter to non-NULL rows and never mix unstamped baseline
-    -- against recorded semantics in an aggregate.
-    -- `would_trim_raw_marks` is write-stopped: it held a capped JSON blob of
-    -- per-mark ordering, is no longer written (new rows store NULL), and is
-    -- kept so older binaries that still name it in their INSERT can write
-    -- to this file. `would_trim_context_fraction` is NULL
-    -- when the pricing row's context window is unknown. Appended last so
-    -- these columns land in the same ordinal position whether the DB was
-    -- created fresh at v8 or migrated from v7 via `ALTER TABLE ... ADD
-    -- COLUMN` (which always appends). The live request is NEVER mutated --
-    -- this is recording only.
+    -- NEAR-LOSSLESS ATTRIBUTION (v8): write-stopped; new rows store NULL in
+    -- all seven. In older rows `would_trim_dedup_tokens` and
+    -- `would_trim_supersession_tokens` are per-heuristic freed-token estimates;
+    -- `would_trim_path_units` / `would_trim_path_extractable` are a count pair
+    -- to be read as SUM/SUM, not a rate; `would_trim_recorder_version` is
+    -- non-NULL only where the recorder ran; `would_trim_raw_marks` is a capped
+    -- JSON blob of per-mark ordering; and `would_trim_context_fraction` is
+    -- NULL when the context window was unknown. Appended last so these columns
+    -- land in the same ordinal position whether the DB was created fresh at v8
+    -- or migrated from v7 via `ALTER TABLE ... ADD COLUMN` (which always
+    -- appends).
     would_trim_dedup_tokens INTEGER,
     would_trim_supersession_tokens INTEGER,
     would_trim_path_units INTEGER,
@@ -187,11 +183,11 @@ CREATE TABLE IF NOT EXISTS requests (
     would_trim_context_fraction REAL,
 
     -- RESOLVED FAILURE CLASS (v12): the canonical kebab failure-class token
-    -- (FailureClass::class_token) for a request that reached a dispatch
-    -- attempt and failed, stamped by the CLI capture. NULL for a success and
-    -- for any pre-dispatch / validation / local-gate failure that never
-    -- reached an upstream (those read back as unclassified), and NULL when the
-    -- class has no token (Unknown). Appended last so this column lands in the
+    -- (FailureClass::class_token) for a request that failed after a target was
+    -- evaluated, also when nothing was sent to it, stamped by the CLI capture.
+    -- NULL for a success, for a failure before any target was evaluated (it
+    -- reads back as unclassified), and when the class has no token (Unknown).
+    -- Appended last so this column lands in the
     -- same ordinal position whether the DB was created fresh at v12 or migrated
     -- from v11 via ALTER TABLE ... ADD COLUMN resolved_class (which always
     -- appends). No backfill -- older rows stay NULL.
@@ -270,14 +266,15 @@ CREATE TABLE IF NOT EXISTS requests (
     -- -- one contract-frozen vocabulary across log and ledger, never the
     -- write-stopped v1 `strategy` column above.
     --
-    -- `prefix_epoch_event` is an INTEGER fact mirroring
-    -- `would_trim_shadow_misfire`'s shape: 0 = stable (the cacheable prefix was
-    -- byte-identical to the prior turn's), 1 = rewritten (the prefix shifted),
-    -- 2 = reseeded (a new epoch was seeded for the session). NULL whenever there
-    -- was no comparable prior prefix to classify against: no session key, the
-    -- session's first turn, the first turn after a process restart, or the first
-    -- turn after the session was evicted from the detector's bounded store.
-    -- NULL is therefore an ABSENCE of evidence, never a measured `stable`.
+    -- `prefix_epoch_event` is an INTEGER fact: 0 = stable (the cacheable prefix
+    -- was byte-identical to the prior turn's), 1 = rewritten (the prefix
+    -- shifted), 2 = reseeded (the prefix got shorter, so the baseline was
+    -- replaced). NULL whenever there was no comparable prior prefix to classify
+    -- against: no session key, the session's first turn, the first turn after a
+    -- process restart, or the first turn after the session was evicted from the
+    -- detector's bounded store. NULL too when the detector never ran: a token
+    -- count, or a request refused before dispatch. NULL is therefore an ABSENCE
+    -- of evidence, never a measured `stable`.
     --
     -- There is deliberately NO per-marker OUTCOME column: providers report
     -- cache-write tokens only in aggregate, so per-breakpoint economic
@@ -381,35 +378,57 @@ pub const CREATE_TS_START_INDEX: &str =
     "CREATE INDEX IF NOT EXISTS idx_requests_ts_start ON requests (ts_start)";
 
 /// Partial index over `ts_start` holding only the rows that carry a positive
-/// cache-write total (v21), so the per-lifetime write read visits neither the
-/// rows that wrote nothing (a reported zero included) nor the legacy rows,
-/// whose writes the aggregate already sums.
-/// SQLite uses a partial index only when the query's WHERE implies the
-/// index's, so the read filters on this same predicate.
+/// cache-write total (v21). Since v24 no statement here reads through it: the
+/// per-lifetime write read is answered by [`CREATE_AGG_COVERING_INDEX`].
 pub const CREATE_CACHE_WRITE_TS_START_INDEX: &str = concat!(
     "CREATE INDEX IF NOT EXISTS idx_requests_cache_write_ts_start ON requests (ts_start) ",
     "WHERE cache_write_tokens > 0"
 );
 
-/// Covering index for the windowed aggregate reads (v22): `ts_start` first for
-/// the window range, then every `requests` column the aggregate statements
-/// read, so a window is answered from the index alone without visiting the
-/// wide table rows. A statement that reads one more column silently falls
-/// back to a table lookup per row, so the column set is welded to the
-/// statements by a test.
-pub const CREATE_AGG_COVERING_INDEX: &str = "\
+/// Whether a row carries the forwarded-credential marker: 1, 0, or NULL when
+/// `extra` holds no readable marker. `json_extract` fails the whole statement
+/// on one malformed value, hence `json_valid`.
+///
+/// Shared by [`CREATE_AGG_COVERING_INDEX`] and the statements it serves: SQLite
+/// reads an indexed expression from the index only where the statement spells
+/// it the same way. Changing it needs a migration step that rebuilds the index.
+macro_rules! forwarded_marker_expr {
+    () => {
+        "(CASE WHEN json_valid(extra)
+            THEN json_extract(extra, '$.credential_source') END = 'forwarded')"
+    };
+}
+
+/// Covering index for the grouped read and the windowed aggregates (v24;
+/// without its last four entries at v22): `ts_start` first for the window
+/// range, then everything the aggregate, error-class, cache-write and timing
+/// statements read, so each is answered without visiting the wide table rows;
+/// the statements of the client grouping alone read one column it lacks.
+/// `extra` is held only as the marker it is read for. Reading one more column
+/// silently falls back to a table lookup per row, so tests weld the column set
+/// to the statements and check that their programs read no row.
+pub const CREATE_AGG_COVERING_INDEX: &str = concat!(
+    "\
 CREATE INDEX IF NOT EXISTS idx_requests_agg ON requests (
     ts_start, operation,
     model, requested_model, provider, upstream, alias, provider_kind, seat,
     outcome, stream, fallback_count, latency_ms, ttfb_ms,
     input_tokens, output_tokens, reasoning_tokens, cache_read,
-    cache_write_5m, cache_write_1h, cache_write_tokens, server_tool_use
-)";
+    cache_write_5m, cache_write_1h, cache_write_tokens, server_tool_use,
+    attempt_count, ",
+    forwarded_marker_expr!(),
+    ",
+    cache_write_lifetimes, resolved_class
+)"
+);
 
-/// Partial covering index over the error rows (v22) for the error-class read.
+/// Partial index over the error rows (v22) for the error-class read that
+/// decides no credential source, which it covers. The reads that do decide one
+/// are answered by [`CREATE_AGG_COVERING_INDEX`].
 /// SQLite uses a partial index only when the query's WHERE implies the
-/// index's, so the predicate is the class statement's error predicate
-/// verbatim.
+/// index's, so the class statements hold this predicate verbatim. They add a
+/// condition of their own: requests never sent have rows here and are not
+/// errors.
 pub const CREATE_ERROR_ROWS_INDEX: &str = "\
 CREATE INDEX IF NOT EXISTS idx_requests_errors ON requests (
     ts_start, operation,
@@ -518,13 +537,18 @@ pub const CREATE_CAPABILITY_EVENTS_TS_INDEX: &str =
 
 /// DDL for the `ledger_gaps` table (v18).
 ///
-/// One row per writer check that found new request rows lost to a full
-/// queue: `ts_ms` is when the writer recorded the gap (epoch-millis), `cause`
-/// names why the rows were dropped, and `dropped` is how many were lost since
-/// the previous gap row. The writer checks after every message, so sustained
-/// saturation writes close to one row per processed message. A time window
-/// containing a gap row is incomplete. Carries counts only, never request
-/// content.
+/// Request rows the ledger lost: `cause` names why and `dropped` is how many.
+/// Carries counts only, never request content. A time window containing a gap
+/// row is incomplete.
+///
+/// - `queue_full`: the writer's queue was full. One row per writer check that
+///   found new drops, `ts_ms` (epoch-millis) being when the writer recorded
+///   them. The writer checks after every message, so sustained saturation
+///   writes close to one row per processed message.
+/// - `write_error`: the insert failed. One row per distinct `ts_start` among
+///   the lost rows, written once writing works again, `ts_ms` being that
+///   `ts_start`. Losses with the same start share a row while it is pending;
+///   one after that row was written adds another.
 pub const CREATE_LEDGER_GAPS_TABLE: &str = "\
 CREATE TABLE IF NOT EXISTS ledger_gaps (
     ts_ms   INTEGER NOT NULL,
@@ -541,9 +565,11 @@ pub const CREATE_LEDGER_GAPS_TS_INDEX: &str =
 
 /// DDL for the `account_readings` table (v23).
 ///
-/// One row per window of an accepted account-meter observation, or one
-/// `no_windows` row for a complete report that the account has none: `ts_ms`
-/// is when the observation was read (epoch-millis), `account` the account it
+/// The highest accepted account-meter reading of each account, window and
+/// 5-minute slot, from response headers or the usage poll, or one
+/// `no_windows` row for a complete report that the account has none; a slot in
+/// which the window reset holds a second row. The writer keeps to that, not a
+/// constraint (see `account_reading.rs`). `ts_ms` is when the reading was read (epoch-millis), `account` the account it
 /// is for. The window columns are NULL exactly on a `no_windows` row, which
 /// the table CHECK enforces. `reset_ms` is NULL when the source reported no
 /// reset. Carries no token, header or body.

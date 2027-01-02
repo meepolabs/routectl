@@ -19,14 +19,18 @@ pub(crate) mod util;
 pub mod vllm;
 
 use std::borrow::Cow;
-use std::cell::Cell;
+use std::cell::{Cell, Ref, RefCell};
 
 use serde_json::Value;
 
 use routectl_core::wire_check::{EditKind, EditSite, WireTap};
-use routectl_core::{ChatReasoningKey, ChatRequest, Message, Result};
+use routectl_core::{ChatReasoningKey, ChatRequest, Message, RequestProvenance, Result};
 
 use super::dialect::ReasoningDialect;
+
+mod streamed_reasoning;
+pub use streamed_reasoning::StreamedReasoning;
+pub(in crate::openai_compat) use streamed_reasoning::unshown_plain;
 
 /// Per-dialect normalization hooks. All methods take `&self` and mutate
 /// their inputs by reference, so impls can be zero-sized statics.
@@ -91,11 +95,19 @@ pub trait Dialect: Send + Sync {
         Ok(())
     }
 
+    /// The level [`Self::apply_request`] writes as `reasoning_effort` for
+    /// `req`, or `None` when this dialect writes none.
+    fn emitted_effort<'r>(&self, req: &'r ChatRequest) -> Option<Cow<'r, str>> {
+        let _ = req;
+        None
+    }
+
     /// Mutate the deserialized response message in place: lift
     /// reasoning fields into `reasoning_details`, strip embedded
-    /// `<think>` tags from content, etc.
-    fn apply_response(&self, id: &str, msg: &mut Message) -> Result<()> {
-        let _ = (id, msg);
+    /// `<think>` tags from content, etc. `client` is the caller the reply
+    /// goes to, for a lift that depends on what it is shown.
+    fn apply_response(&self, id: &str, msg: &mut Message, client: RequestProvenance) -> Result<()> {
+        let _ = (id, msg, client);
         Ok(())
     }
 
@@ -103,13 +115,15 @@ pub trait Dialect: Send + Sync {
     /// chunk after generic shape coalescing but before final
     /// deserialization into `ChatChunk`.
     ///
-    /// `reasoning_index` is a per-stream, monotonically incrementing
-    /// counter owned by the streaming caller. Dialects that lift
-    /// streamed reasoning into `reasoning_details` thread it into the
-    /// detail's `index` so successive deltas stay distinct; dialects
-    /// that emit no reasoning leave it untouched.
-    fn apply_chunk(&self, id: &str, val: &mut Value, reasoning_index: &mut u32) -> Result<()> {
-        let _ = (id, val, reasoning_index);
+    /// `reasoning` is what the stream's lifts share, owned by the streaming
+    /// caller. Dialects that emit no reasoning leave it untouched.
+    fn apply_chunk(
+        &self,
+        id: &str,
+        val: &mut Value,
+        reasoning: &mut StreamedReasoning,
+    ) -> Result<()> {
+        let _ = (id, val, reasoning);
         Ok(())
     }
 }
@@ -126,6 +140,7 @@ pub struct HistoryReplay<'a> {
     tap: Option<&'a WireTap>,
     indices: MessageIndices<'a>,
     stripped: Cell<bool>,
+    moved: RefCell<Vec<usize>>,
 }
 
 /// How a wire message index becomes the index the wire check names it by.
@@ -168,6 +183,7 @@ impl<'a> HistoryReplay<'a> {
             tap: crate::wire_declare::tap(req),
             indices,
             stripped: Cell::new(false),
+            moved: RefCell::default(),
         }
     }
 
@@ -175,6 +191,25 @@ impl<'a> HistoryReplay<'a> {
     /// sending it under another name.
     pub(in crate::openai_compat) const fn stripped(&self) -> bool {
         self.stripped.get()
+    }
+
+    /// Whether the client's format sends a reply back as separate items, so its
+    /// reasoning and its answer arrive as two assistant turns.
+    pub(crate) fn splits_replies(&self) -> bool {
+        self.req.is_some_and(|req| {
+            req.routectl_internal.provenance == RequestProvenance::ResponsesIngress
+        })
+    }
+
+    /// Note that the reasoning of an assistant turn, named by its place among
+    /// them, goes out on a later turn.
+    pub(crate) fn note_moved(&self, place: usize) {
+        self.moved.borrow_mut().push(place);
+    }
+
+    /// The turns [`Self::note_moved`] noted.
+    pub(in crate::openai_compat) fn moved(&self) -> Ref<'_, Vec<usize>> {
+        self.moved.borrow()
     }
 
     /// Declare every reasoning slot of the message at wire index `wire`
@@ -264,6 +299,11 @@ mod tests {
             let tag = variant.as_dyn().format_tag();
             assert!(!tag.is_empty(), "{variant:?} has empty format_tag");
             assert_eq!(tag, variant.format_tag(), "trait/enum tags must agree");
+            assert_eq!(
+                variant.as_dyn().lifts_reasoning_content(),
+                variant.lifts_reasoning_content(),
+                "{variant:?}: trait/enum lifts must agree"
+            );
         }
     }
 }

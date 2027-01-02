@@ -300,6 +300,14 @@ fn model_switch_conversation(later: Option<&str>) -> Vec<Message> {
     messages
 }
 
+/// [`model_switch_conversation`] as the Responses ingress hands it over: the
+/// two leading turns are in `system`, and the later one is message 5.
+fn model_switch_request(later: Option<&str>) -> ChatRequest {
+    let mut req = responses_request(model_switch_conversation(later).split_off(2));
+    req.system = Some(SystemContent::Text("permissions\nenvironment".into()));
+    req
+}
+
 /// The role-rewrite declarations among `edits`.
 fn role_rewrites(edits: &[DeclaredRequestEdit]) -> Vec<DeclaredRequestEdit> {
     edits
@@ -326,49 +334,49 @@ fn a_later_system_turn_rides_in_place_and_only_the_leading_run_joins_instruction
         (
             "chatgpt-oauth, recorded developer",
             cfg(),
-            vec![0, 1, 7],
+            vec![5],
             "developer",
             vec![],
         ),
         (
             "chatgpt-oauth, not recorded",
             cfg(),
-            vec![0, 1],
+            vec![],
             "developer",
             declared_rewrite,
         ),
         (
             "api-key, recorded developer",
             cfg_api_key(),
-            vec![0, 1, 7],
+            vec![5],
             "developer",
             vec![],
         ),
         (
             "api-key, not recorded",
             cfg_api_key(),
-            vec![0, 1],
+            vec![],
             "system",
             vec![],
         ),
         (
             "bedrock-mantle, recorded developer",
             cfg_bedrock_mantle(),
-            vec![0, 1, 7],
+            vec![5],
             "developer",
             vec![],
         ),
         (
             "bedrock-mantle, not recorded",
             cfg_bedrock_mantle(),
-            vec![0, 1],
+            vec![],
             "system",
             vec![],
         ),
     ];
     for (row, cfg, developer_turns, role, declared) in rows {
         // Arrange
-        let mut req = responses_request(model_switch_conversation(Some(LATER_DEVELOPER_TEXT)));
+        let mut req = model_switch_request(Some(LATER_DEVELOPER_TEXT));
         req.routectl_internal.responses_developer_turns = developer_turns;
 
         // Act
@@ -377,7 +385,7 @@ fn a_later_system_turn_rides_in_place_and_only_the_leading_run_joins_instruction
         // Assert
         assert_eq!(
             wire["instructions"],
-            json!("permissions\n\nenvironment"),
+            json!("permissions\nenvironment"),
             "{row}: {wire}"
         );
         assert_eq!(
@@ -546,16 +554,66 @@ fn a_system_turn_that_emits_no_item_declares_no_role_rewrite() {
 #[test]
 fn chatgpt_oauth_instructions_ignore_a_later_system_turn() {
     let instructions = |later: Option<&str>| {
-        translate_to_json(&cfg(), &responses_request(model_switch_conversation(later)))
-            ["instructions"]
-            .clone()
+        translate_to_json(&cfg(), &model_switch_request(later))["instructions"].clone()
     };
 
     let without = instructions(None);
 
-    assert_eq!(without, json!("permissions\n\nenvironment"));
+    assert_eq!(without, json!("permissions\nenvironment"));
     assert_eq!(instructions(Some(LATER_DEVELOPER_TEXT)), without);
     assert_eq!(instructions(Some("another notice")), without);
+}
+
+/// A leading system turn the Responses ingress left in `messages` rides
+/// `input[]` even with nothing left that would keep it there, as after a
+/// refused member was taken off it: its billing block is withheld in place,
+/// counted once, and no rewrite of `instructions` is declared. A library
+/// caller's same turn, which nobody lifted, joins `instructions`.
+#[test]
+fn a_leading_system_turn_the_ingress_left_rides_in_place_without_members() {
+    use routectl_core::wire_check::EditSite;
+    let strips_instructions = |edits: &[DeclaredRequestEdit]| {
+        edits.iter().any(|(site, path, _)| {
+            *site == EditSite::ClientFingerprintStrip && path == "/instructions"
+        })
+    };
+    let rows = [
+        ("api-key", cfg_api_key(), "system"),
+        ("chatgpt-oauth", cfg(), "developer"),
+        ("bedrock-mantle", cfg_bedrock_mantle(), "system"),
+    ];
+    for (row, cfg, role) in rows {
+        // Arrange
+        let turns = vec![
+            system_parts(&[RESPONSES_FINGERPRINT, "be brief"]),
+            user_text("hi"),
+        ];
+        let left = responses_request(turns.clone());
+        let library = req_with(turns);
+        let before = responses_fingerprint_strip_count();
+
+        // Act
+        let (wire, edits) = translate_declaring(&cfg, &left);
+        let delta = responses_fingerprint_strip_count() - before;
+        let (lifted, lifted_edits) = translate_declaring(&cfg, &library);
+
+        // Assert
+        assert_eq!(
+            wire["input"][0],
+            json!({"type": "message", "role": role,
+                   "content": [{"type": "input_text", "text": "be brief"}]}),
+            "{row}: {wire}"
+        );
+        assert_eq!(wire["instructions"], json!(""), "{row}: {wire}");
+        assert_eq!(delta, 1, "{row}");
+        assert!(!strips_instructions(&edits), "{row}: {edits:?}");
+        assert!(
+            strips_instructions(&lifted_edits),
+            "{row}: {lifted_edits:?}"
+        );
+        assert_eq!(lifted["instructions"], json!("be brief"), "{row}: {lifted}");
+        assert_eq!(lifted["input"][0]["role"], json!("user"), "{row}: {lifted}");
+    }
 }
 
 /// The developer-turn record names a kept system turn only: a user turn at
@@ -756,10 +814,9 @@ fn tool_output_turn(first: serde_json::Map<String, Value>) -> Message {
     )
 }
 
-/// A tool output whose text parts carry a member keeps its items on the
-/// first-party surfaces, the member on its item; the same output with no
-/// member, a member from another dialect, or the Mantle surface, which
-/// withholds and declares it, keeps the flat string or loses the member.
+/// A Responses client's tool output keeps its items, and on the first-party
+/// surfaces each item its member, which Mantle withholds and declares. The
+/// parts of another dialect go out as a flat string without the member.
 #[test]
 fn a_tool_output_text_member_rides_its_item_on_the_first_party_surfaces_only() {
     use routectl_core::wire_check::{EditKind, EditSite};
@@ -790,7 +847,7 @@ fn a_tool_output_text_member_rides_its_item_on_the_first_party_surfaces_only() {
             "bedrock-mantle",
             cfg_bedrock_mantle(),
             responses_request(vec![user_text("hi"), tool_output_turn(member())]),
-            withheld_items,
+            withheld_items.clone(),
             true,
         ),
         (
@@ -800,7 +857,7 @@ fn a_tool_output_text_member_rides_its_item_on_the_first_party_surfaces_only() {
                 user_text("hi"),
                 tool_output_turn(serde_json::Map::new()),
             ]),
-            json!("4\n2"),
+            withheld_items.clone(),
             false,
         ),
         (

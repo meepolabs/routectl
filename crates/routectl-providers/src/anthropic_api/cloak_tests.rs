@@ -447,6 +447,50 @@ fn relocate_identity_only_system_leaves_messages_untouched() {
 }
 
 #[test]
+fn relocate_excludes_every_known_identity_line_from_the_reminder() {
+    for line in RECOGNIZED_IDENTITY_LINES {
+        let mut body = json!({
+            "system": [
+                {"type": "text", "text": line},
+                {"type": "text", "text": "rules"},
+            ],
+            "messages": [{"role": "user", "content": "hello"}]
+        });
+
+        let _ = relocate_client_system(&mut body, false).expect("relocates");
+
+        assert_eq!(
+            body["system"],
+            json!([{"type": "text", "text": INTERACTIVE_IDENTITY_LINE}]),
+            "{line}"
+        );
+        assert_eq!(
+            body["messages"][0]["content"][0]["text"],
+            format!("{SYSTEM_REMINDER_OPEN}\nrules\n{SYSTEM_REMINDER_CLOSE}"),
+            "{line}"
+        );
+    }
+}
+
+/// A block that goes on after the line holds client text, so the relocation
+/// keeps it whole.
+#[test]
+fn relocate_keeps_a_block_that_goes_on_after_the_line() {
+    let text = format!("{INTERACTIVE_IDENTITY_LINE}\nrules");
+    let mut body = json!({
+        "system": [{"type": "text", "text": text}],
+        "messages": [{"role": "user", "content": "hello"}]
+    });
+
+    let _ = relocate_client_system(&mut body, false).expect("relocates");
+
+    assert_eq!(
+        body["messages"][0]["content"][0]["text"],
+        format!("{SYSTEM_REMINDER_OPEN}\n{text}\n{SYSTEM_REMINDER_CLOSE}")
+    );
+}
+
+#[test]
 fn relocate_excludes_identity_line_from_reminder() {
     // Arrange: client system = [identity line, real body].
     let mut body = json!({
@@ -800,9 +844,9 @@ fn cloak_non_cc_strips_billing_stamps_identity_and_metadata() {
 }
 
 #[test]
-fn cloak_genuine_cc_strips_billing_but_does_not_stamp() {
+fn cloak_genuine_cc_strips_billing_and_adds_only_the_missing_line() {
     // Arrange: genuine CC (is_non_cc = false). Billing must still be
-    // stripped, but no identity block, no metadata, no reminder added.
+    // stripped and the missing line added, but no metadata, no reminder.
     let id = identity();
     let req = ChatRequest::default();
     let mut body = json!({
@@ -817,11 +861,15 @@ fn cloak_genuine_cc_strips_billing_but_does_not_stamp() {
     cloak_oauth_egress(&mut body, &req, &id, false, &CloakConfig::default(), None)
         .expect("cloak applies");
 
-    // Assert: billing stripped, but identity NOT stamped, metadata absent,
-    // client system retained in `system`, and NO reminder anywhere.
-    let arr = body["system"].as_array().unwrap();
-    assert_eq!(arr.len(), 1);
-    assert_eq!(arr[0]["text"], "custom");
+    // Assert: billing stripped, the line ahead of the client's block,
+    // metadata absent, and NO reminder anywhere.
+    assert_eq!(
+        body["system"],
+        json!([
+            {"type": "text", "text": INTERACTIVE_IDENTITY_LINE},
+            {"type": "text", "text": "custom"},
+        ])
+    );
     assert!(body.get("metadata").is_none());
     assert_eq!(body["messages"][0]["content"], "hello");
     let serialized = serde_json::to_string(&body).unwrap();
@@ -1056,28 +1104,6 @@ fn builtin_tool_with_type_is_skipped() {
 }
 
 #[test]
-fn collision_guard_skips_when_renamed_form_already_exists() {
-    // Arrange: renaming mcp_foo would collide with an existing mcp__foo.
-    let mut body = json!({
-        "tools": [
-            {"name": "mcp_foo"},
-            {"name": "mcp__foo"}
-        ]
-    });
-
-    // Act
-    let reverse = normalize_tool_names_to_mcp(&mut body);
-
-    // Assert: the colliding rename is skipped; both names preserved.
-    assert_eq!(body["tools"][0]["name"], "mcp_foo");
-    assert_eq!(body["tools"][1]["name"], "mcp__foo");
-    assert!(
-        reverse.is_empty(),
-        "collision must skip the rename and record no reverse entry"
-    );
-}
-
-#[test]
 fn bare_name_is_prefixed_with_mcp_double() {
     // Arrange: a bare snake_case tool name (the hermes-style set).
     let mut body = json!({"tools": [{"name": "read_file"}]});
@@ -1308,8 +1334,8 @@ fn default_config_byte_identical_to_base_transforms() {
 
 /// Companion guard for the GENUINE-CC path (is_non_cc=false): with a
 /// DEFAULT config, the post-cloak body must be byte-identical to the base
-/// CC sequence -- strip_billing_block + normalize_tool_names_to_mcp ONLY,
-/// with NO identity block prepended and NO metadata user_id minted.
+/// CC sequence -- strip_billing_block + add_missing_identity_line +
+/// normalize_tool_names_to_mcp ONLY, with NO metadata user_id minted.
 #[test]
 fn default_config_byte_identical_to_base_transforms_genuine_cc() {
     // Arrange: same representative body as the non-CC guard.
@@ -1328,8 +1354,8 @@ fn default_config_byte_identical_to_base_transforms_genuine_cc() {
     });
 
     // Act: default config with is_non_cc=false vs. the base CC sequence
-    // (billing strip + tool-name normalize only -- no identity, no
-    // user_id mint).
+    // (billing strip + missing line + tool-name normalize only -- no
+    // relocation, no user_id mint).
     let mut via_config = template.clone();
     cloak_oauth_egress(
         &mut via_config,
@@ -1343,6 +1369,7 @@ fn default_config_byte_identical_to_base_transforms_genuine_cc() {
 
     let mut via_base = template;
     strip_billing_block(&mut via_base);
+    assert!(add_missing_identity_line(&mut via_base));
     let _ = normalize_tool_names_to_mcp(&mut via_base);
 
     // Assert: byte-identical serialized output.
@@ -1353,10 +1380,9 @@ fn default_config_byte_identical_to_base_transforms_genuine_cc() {
     // The broadened normalization still applies on the CC path...
     assert_eq!(via_config["tools"][0]["name"], "mcp__linear_get_issue");
     assert_eq!(via_config["tools"][1]["name"], "mcp__Bash");
-    // ...but NO identity block was prepended (system[0] is still the
-    // client's billing-stripped first block, not the interactive line)
-    // and NO metadata was minted.
-    assert_ne!(via_config["system"][0]["text"], INTERACTIVE_IDENTITY_LINE);
+    // ...the client's prompt stays in `system` after the line, and NO
+    // metadata was minted.
+    assert_eq!(via_config["system"][1]["text"], "custom system prompt");
     assert!(via_config.get("metadata").is_none());
 }
 

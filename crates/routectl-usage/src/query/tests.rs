@@ -337,7 +337,7 @@ fn aggregate_errors_excludes_client_disconnect_rows() {
 }
 
 #[test]
-fn aggregate_errors_still_counts_gate_blocked_and_upstream_error() {
+fn aggregate_counts_a_request_never_sent_apart_from_the_errors() {
     // Arrange: a gate_blocked and an upstream_error row, plus one ok row.
     let (_dir, path) = temp_db_path();
     let db = open(&path).expect("open");
@@ -387,10 +387,12 @@ fn aggregate_errors_still_counts_gate_blocked_and_upstream_error() {
     // Act
     let rows = aggregate(&db, 0, 1000).expect("aggregate");
 
-    // Assert: both non-ok, non-disconnect outcomes count as errors.
+    // Assert
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].requests, 3);
-    assert_eq!(rows[0].errors, 2);
+    assert_eq!(
+        (rows[0].requests, rows[0].errors, rows[0].not_sent_total),
+        (3, 1, 1)
+    );
 }
 
 #[test]

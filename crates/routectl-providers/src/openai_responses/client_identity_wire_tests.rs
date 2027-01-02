@@ -2,13 +2,15 @@
 //! `client_identity` says so, whatever the auth kind; the wire dialect
 //! still follows the auth kind.
 
+use crate::openai_responses::scratch_jar_test_support::provider_with_scratch_jar;
 use std::sync::Arc;
 
+use futures::StreamExt as _;
 use routectl_core::identity::codex::{
-    CODEX_ORIGINATOR, RESIDENCY_HEADER_VALUE, codex_user_agent, is_codex_cli_user_agent,
-    resolved_identity,
+    CODEX_ORIGINATOR, codex_user_agent, is_codex_cli_user_agent, resolved_identity,
 };
 use routectl_core::{ChatRequest, Message, MessageContent, Provider, Role, StaticToken};
+use routectl_testkit::jwt::openai_access_token;
 use serde_json::{Value, json};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -67,12 +69,18 @@ fn request() -> ChatRequest {
     }
 }
 
-/// A config carrying a session id and an installation id, so an absent
-/// header on the wire is the gate's doing, never a missing value.
+/// An access token naming a region.
+fn token_naming_a_region() -> String {
+    openai_access_token(&json!({"chatgpt_data_residency": "eu"}))
+}
+
+/// A config carrying a session id, an installation id and a token that names
+/// a region, so an absent header on the wire is the gate's doing, never a
+/// missing value.
 fn config(base_url: &str, auth_kind: AuthKind, client_identity: bool) -> OpenAiResponsesConfig {
     let mut cfg = OpenAiResponsesConfig::new_with_auth(
         "openai-responses:identity",
-        Arc::new(StaticToken::new("wire-token")),
+        Arc::new(StaticToken::new(token_naming_a_region())),
     );
     cfg.base_url = base_url.to_string();
     cfg.auth_kind = auth_kind;
@@ -157,8 +165,7 @@ fn assert_no_identity(case: &str, wire: &Captured) {
 #[tokio::test]
 async fn client_identity_sends_the_codex_identity_on_the_wire() {
     let server = upstream().await;
-    let provider =
-        OpenAiResponsesProvider::new(config(&server.uri(), AuthKind::ChatgptOauth, true));
+    let provider = provider_with_scratch_jar(config(&server.uri(), AuthKind::ChatgptOauth, true));
 
     let first = send(&provider, &server).await;
     let second = send(&provider, &server).await;
@@ -173,7 +180,7 @@ async fn client_identity_sends_the_codex_identity_on_the_wire() {
     );
     assert_eq!(
         first.header("x-openai-internal-codex-residency").as_deref(),
-        Some(RESIDENCY_HEADER_VALUE)
+        Some("eu")
     );
     assert_eq!(
         first.header("version").as_deref(),
@@ -206,17 +213,126 @@ async fn first_party_lanes_without_client_identity_send_none_of_it() {
         ("chatgpt dialect with an env bearer", AuthKind::ChatgptOauth),
     ] {
         let server = upstream().await;
-        let provider = OpenAiResponsesProvider::new(config(&server.uri(), auth_kind, false));
+        let provider = provider_with_scratch_jar(config(&server.uri(), auth_kind, false));
 
         let wire = send(&provider, &server).await;
 
         assert_no_identity(case, &wire);
         assert_eq!(
             wire.header("authorization").as_deref(),
-            Some("Bearer wire-token"),
+            Some(format!("Bearer {}", token_naming_a_region()).as_str()),
             "{case}: the credential is still sent"
         );
     }
+}
+
+/// The region header of one whole and one streamed request on `cfg`.
+async fn sent_regions(cfg: impl Fn(&str) -> OpenAiResponsesConfig) -> [Option<String>; 2] {
+    let server = upstream().await;
+    let provider = provider_with_scratch_jar(cfg(&server.uri()));
+    provider.complete(request()).await.expect("complete");
+    let mut chunks = provider.stream(request()).await.expect("stream");
+    while let Some(chunk) = chunks.next().await {
+        chunk.expect("chunk");
+    }
+    let received = server.received_requests().await.expect("captured requests");
+    let [whole, streamed] = received.as_slice() else {
+        panic!("expected two requests, saw {}", received.len());
+    };
+    [whole, streamed].map(|sent| {
+        let values = sent.headers.get_all("x-openai-internal-codex-residency");
+        let values: Vec<_> = values.iter().collect();
+        assert!(values.len() <= 1, "the region is sent once");
+        values
+            .first()
+            .map(|v| v.to_str().expect("ASCII").to_string())
+    })
+}
+
+#[tokio::test]
+async fn a_request_names_the_region_of_its_login_or_none() {
+    let rows = [
+        (
+            "data region",
+            openai_access_token(&json!({"chatgpt_data_residency": "eu"})),
+            Some("eu"),
+        ),
+        (
+            "compute region",
+            openai_access_token(&json!({"chatgpt_compute_residency": "jp"})),
+            Some("jp"),
+        ),
+        (
+            "both",
+            openai_access_token(
+                &json!({"chatgpt_data_residency": "eu", "chatgpt_compute_residency": "jp"}),
+            ),
+            Some("eu"),
+        ),
+        ("no region", openai_access_token(&json!({})), None),
+        ("no JWT", "opaque-token".to_string(), None),
+    ];
+    for (case, token, region) in rows {
+        let sent = sent_regions(|base| {
+            let mut cfg = config(base, AuthKind::ChatgptOauth, true);
+            cfg.auth = Arc::new(StaticToken::new(token.clone()));
+            cfg
+        })
+        .await;
+
+        let region = region.map(str::to_string);
+        assert_eq!(sent, [region.clone(), region], "{case}");
+    }
+}
+
+/// The malformed `x-control` header is the control: its log line shows that
+/// one about the region would have been captured.
+#[test]
+fn a_region_that_is_no_header_value_is_left_out_without_a_log_line() {
+    let token = openai_access_token(&json!({"chatgpt_data_residency": "mark\ner"}));
+    let mut cfg = config("https://chatgpt.test", AuthKind::ChatgptOauth, true);
+    cfg.header_extras = vec![("x-control".into(), "bad\nvalue".into())];
+    let provider = provider_with_scratch_jar(cfg);
+    let credential = routectl_core::Credential {
+        token,
+        identity: None,
+    };
+    let mut sent = None;
+
+    let events = routectl_testkit::capture_events(|| {
+        let rb = provider.client.post("https://chatgpt.test");
+        sent = provider.build_headers(rb, &request(), &credential).ok();
+    });
+
+    let sent = sent.expect("headers build").build().expect("request");
+    assert!(
+        sent.headers()
+            .get("x-openai-internal-codex-residency")
+            .is_none()
+    );
+    let logged: Vec<_> = events
+        .iter()
+        .flat_map(|e| &e.fields)
+        .filter(|(name, _)| name == "header")
+        .map(|(_, value)| value.as_str())
+        .collect();
+    assert_eq!(logged, ["x-control"]);
+    assert_eq!(events.len(), 1);
+}
+
+#[tokio::test]
+async fn an_operators_region_replaces_the_logins() {
+    let sent = sent_regions(|base| {
+        let mut cfg = config(base, AuthKind::ChatgptOauth, true);
+        cfg.header_extras = vec![(
+            "x-openai-internal-codex-residency".into(),
+            "operator".into(),
+        )];
+        cfg
+    })
+    .await;
+
+    assert_eq!(sent, [Some("operator".into()), Some("operator".into())]);
 }
 
 /// The dialect follows the auth kind, not the identity: the chatgpt
@@ -235,8 +351,7 @@ async fn the_wire_dialect_follows_the_auth_kind_not_the_identity() {
         ("api-key", AuthKind::ApiKey, false, true),
     ] {
         let server = upstream().await;
-        let provider =
-            OpenAiResponsesProvider::new(config(&server.uri(), auth_kind, client_identity));
+        let provider = provider_with_scratch_jar(config(&server.uri(), auth_kind, client_identity));
 
         let wire = send(&provider, &server).await;
 
@@ -351,8 +466,7 @@ async fn the_mantle_upstream_never_receives_a_clients_client_metadata() {
 async fn the_codex_upstream_receives_the_clients_client_metadata() {
     // Arrange
     let server = upstream().await;
-    let provider =
-        OpenAiResponsesProvider::new(config(&server.uri(), AuthKind::ChatgptOauth, false));
+    let provider = provider_with_scratch_jar(config(&server.uri(), AuthKind::ChatgptOauth, false));
     let (req, tap) = request_with_client_metadata();
 
     // Act

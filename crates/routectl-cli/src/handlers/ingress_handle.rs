@@ -31,6 +31,7 @@ use tracing::Instrument;
 
 use crate::handlers::ingress_wire::{capture_ingress_wire, classify_harness};
 use crate::handlers::opening_meter::{OpeningMeter, StreamTurn};
+use crate::handlers::problem_report::{ProblemReport, report_after};
 use crate::handlers::pure_proxy_admission::enforce_pure_proxy_admission;
 use crate::handlers::response_wire::{
     CheckedBody, ClientSink, PendingRow, abandon_unrendered, response_edits_for,
@@ -39,13 +40,16 @@ use crate::handlers::stream_evidence_settle::{StreamEvidenceSettler, StreamEvide
 use crate::handlers::usage_capture::{
     StreamStage, UsageCapture, build_usage_draft, outcome_for_dispatch_err,
 };
+use crate::ingress::shown_choice::only_shown_choice;
 use crate::ingress::{
     ErrorEnvelopeShape, IngressAdapter, IngressStreamState, RenderContext, SseEvent,
     StreamRequestContext,
 };
 use crate::server::AppState;
 use crate::server::confirmation_advance::ConfirmationTracker;
+use crate::server::problems::ProblemStore;
 use crate::server::request_id::RequestId;
+use crate::server::unread_cache_writes::UnreadCacheWrites;
 
 const DISABLE_FALLBACKS_HEADER: &str = "x-routectl-disable-fallbacks";
 
@@ -185,6 +189,8 @@ pub async fn ingress_handle<A: IngressAdapter + 'static>(
             opts,
             adapter,
             state.usage.clone(),
+            Arc::clone(&state.unread_cache_writes),
+            Arc::clone(&state.problems),
             confirmations,
             draft,
             meter,
@@ -199,6 +205,8 @@ pub async fn ingress_handle<A: IngressAdapter + 'static>(
             adapter,
             envelope,
             state.usage.clone(),
+            Arc::clone(&state.unread_cache_writes),
+            Arc::clone(&state.problems),
             confirmations,
             draft,
         )
@@ -511,9 +519,9 @@ fn ok_json_response(body: impl Into<Body>) -> Response {
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is a distinct owned input or sink this walk needs for its \
-              whole life -- the adapter, the envelope shape, and the two daemon-owned \
-              sinks (usage, confirmations) are read at unrelated points, so bundling \
-              them would make one struct nobody reads as a unit"
+              whole life -- the adapter, the envelope shape, and the four daemon-owned \
+              sinks (usage, unread writes, problems, confirmations) are read at unrelated points, so \
+              bundling them would make one struct nobody reads as a unit"
 )]
 async fn complete_response<A: IngressAdapter>(
     router: Arc<routectl_router::Router>,
@@ -522,15 +530,24 @@ async fn complete_response<A: IngressAdapter>(
     adapter: A,
     envelope: ErrorEnvelopeShape,
     usage: UsageHandle,
+    unread_writes: Arc<UnreadCacheWrites>,
+    problems: Arc<ProblemStore>,
     confirmations: Arc<ConfirmationTracker>,
     draft: UsageRecord,
 ) -> Response {
-    let mut capture = UsageCapture::for_request(draft, usage, adapter.id().to_string(), &mut req);
-    crate::ingress::openai_responses::tools::note_collisions_on_observation(&req);
+    let mut capture = UsageCapture::for_request(
+        draft,
+        usage,
+        adapter.id().to_string(),
+        &mut req,
+        unread_writes,
+        problems,
+    );
+    crate::ingress::openai_responses::note_parse_drops_on_observation(&req);
     // Extract the canonical live session key BEFORE dispatch moves `req`
-    // into the router. POST-response K-sample recording (below) keys on
-    // this same value the usage ledger's `session_id` column was seeded
-    // from (`build_usage_draft`) -- one derivation, read twice.
+    // into the router. POST-response calibration recording (below)
+    // groups by this same value the usage ledger's `session_id` column was
+    // seeded from (`build_usage_draft`) -- one derivation, read twice.
     let session_key = req.routectl_internal.inbound_session_key.clone();
     let render_ctx = RenderContext::of(&req);
     let mut dispatched = router.complete_with_options(req, opts).await;
@@ -568,7 +585,7 @@ async fn complete_response<A: IngressAdapter>(
                 Ok(body) => {
                     // Upstream delivered AND we serialized it: this is the
                     // only path where the client receives 200 + body. The
-                    // row (and the live K / calibration samples sharing its
+                    // row (and the live calibration sample sharing its
                     // `ok` boundary) is written by the body once it is sent,
                     // after the response-leg compare, so the row counts what
                     // that compare found; a body dropped unsent writes it as
@@ -596,16 +613,16 @@ async fn complete_response<A: IngressAdapter>(
                     // serialize it to wire bytes -> the client receives an
                     // error, so the row must not say `ok`.
                     abandon_unrendered(response_check);
-                    capture.observe_error(&e);
+                    capture.observe_render_failure(&e);
                     capture.finalize(Outcome::UpstreamError);
-                    map_error(envelope, e)
+                    report_after(map_error(envelope, e), capture.take_report())
                 }
             }
         }
         Err(e) => {
             capture.observe_error(&e);
             capture.finalize(outcome_for_dispatch_err(&dispatched.meta));
-            map_error(envelope, e)
+            report_after(map_error(envelope, e), capture.take_report())
         }
     }
 }
@@ -622,16 +639,25 @@ async fn stream_response<A: IngressAdapter + 'static>(
     mut opts: RouterOptions,
     adapter: A,
     usage: UsageHandle,
+    unread_writes: Arc<UnreadCacheWrites>,
+    problems: Arc<ProblemStore>,
     confirmations: Arc<ConfirmationTracker>,
     draft: UsageRecord,
     meter: Option<OpeningMeter>,
     evidence: StreamEvidenceSlot,
 ) -> Response {
-    let capture = UsageCapture::for_request(draft, usage, adapter.id().to_string(), &mut req);
-    crate::ingress::openai_responses::tools::note_collisions_on_observation(&req);
+    let capture = UsageCapture::for_request(
+        draft,
+        usage,
+        adapter.id().to_string(),
+        &mut req,
+        unread_writes,
+        problems,
+    );
+    crate::ingress::openai_responses::note_parse_drops_on_observation(&req);
     // Extract the canonical live session key BEFORE dispatch moves `req`
     // into the router; it rides into the render task for POST-response
-    // K-sample recording at natural end-of-stream.
+    // calibration recording at natural end-of-stream.
     let session_key = req.routectl_internal.inbound_session_key.clone();
     // Build the stream-state seed from `req` BEFORE dispatch moves it:
     // the display input-token estimate (for a non-zero
@@ -660,8 +686,8 @@ async fn stream_response<A: IngressAdapter + 'static>(
     // for the returned future's life, so an `Arc` clone is MOVED into the
     // async block to make the future `'static` -- required because the
     // grace-expiry branch moves it into the spawned warm render task. The
-    // original `router` Arc stays available for the render task's K-sample
-    // recording.
+    // original `router` Arc stays available for the render task's
+    // calibration recording.
     let router_for_dispatch = Arc::clone(&router);
     let fut: DispatchFut =
         Box::pin(async move { router_for_dispatch.stream_with_options(req, opts).await });
@@ -766,7 +792,7 @@ async fn stream_dispatch_gated<A: IngressAdapter + 'static>(
                     // committed -- this is NOT an in-stream frame.
                     capture.observe_error(&e);
                     capture.finalize(outcome_for_dispatch_err(&dispatched.meta));
-                    map_error(envelope, e)
+                    report_after(map_error(envelope, e), capture.take_report())
                 }
             }
         }
@@ -793,8 +819,9 @@ async fn stream_dispatch_gated<A: IngressAdapter + 'static>(
 /// on the `ReceiverStream`; `KeepAlive` emits the comment heartbeat that
 /// keeps a warm-hold connection alive while the upstream prefill runs.
 fn build_sse_response(rx: tokio::sync::mpsc::Receiver<SseEvent>, egress_id: &str) -> Response {
-    let receiver_stream =
-        ReceiverStream::new(rx).map(|ev| Ok::<Event, std::convert::Infallible>(sse_to_axum(ev)));
+    let receiver_stream = ReceiverStream::new(rx)
+        .take_while(|ev| std::future::ready(!ev.is_end_of_stream()))
+        .map(|ev| Ok::<Event, std::convert::Infallible>(sse_to_axum(ev)));
     let resp = Sse::new(receiver_stream)
         .keep_alive(axum::response::sse::KeepAlive::default())
         .into_response();
@@ -941,11 +968,14 @@ async fn warm_render_task<A: IngressAdapter>(
             capture.finalize(outcome_for_dispatch_err(&dispatched.meta));
             let safe_msg = sanitize_stream_error_for_client(&e);
             let class = crate::ingress::StreamErrorClass::from_error(&e);
-            for ev in adapter.render_error_eos(state.as_mut(), &safe_msg, &class) {
-                if tx.send(ev).await.is_err() {
-                    return;
-                }
+            // The router names the reason when the failure's class allows a
+            // fallback, and says nothing when the walk ends on it. Which one
+            // happened is not known here, so a refused reply can get both.
+            if e.reply_defect().is_some() {
+                log_stream_failure(&e, &safe_msg, &class);
             }
+            let last = adapter.render_error_eos(state.as_mut(), &safe_msg, &class);
+            end_stream_then_report(tx, last, capture.take_report()).await;
         }
     }
 }
@@ -1009,6 +1039,9 @@ async fn drive_stream<A: IngressAdapter>(
     turn: StreamTurn,
     mut state: Box<dyn IngressStreamState>,
 ) {
+    if adapter.holds_one_answer() {
+        upstream = only_shown_choice(upstream);
+    }
     let ClientSink {
         tx,
         check: mut client_check,
@@ -1103,21 +1136,19 @@ async fn drive_stream<A: IngressAdapter>(
                         // observed for the row detail) so the row is
                         // visible to `routectl usage` as a non-ok
                         // outcome instead of being mislabeled as a
-                        // bare client disconnect. The send-failure
-                        // result is intentionally discarded: if the
-                        // client already disconnected, the row is
-                        // already finalized.
+                        // bare client disconnect. If the client already
+                        // disconnected, the row is already finalized.
                         tracing::error!(error = ?e, "ingress chunk render failed");
-                        let render_err = routectl_core::Error::Streaming(e.to_string());
+                        let render_err = routectl_core::Error::streaming(e.to_string());
                         let safe_msg = sanitize_stream_error_for_client(&render_err);
                         let class = crate::ingress::StreamErrorClass::from_error(&render_err);
                         client_check.finish(StreamExit::RenderFailure);
-                        capture.observe_error(&render_err);
+                        capture.observe_render_failure(&render_err);
+                        capture.mark_stream_stage(StreamStage::Render);
                         capture.finalize(Outcome::UpstreamError);
                         evidence.end(StreamExit::RenderFailure);
-                        for ev in adapter.render_error_eos(state.as_mut(), &safe_msg, &class) {
-                            let _ = tx.send(ev).await;
-                        }
+                        let last = adapter.render_error_eos(state.as_mut(), &safe_msg, &class);
+                        end_stream_then_report(tx, last, capture.take_report()).await;
                         return;
                     }
                 }
@@ -1132,30 +1163,16 @@ async fn drive_stream<A: IngressAdapter>(
                 // event reaches the client.
                 let safe_msg = sanitize_stream_error_for_client(&e);
                 let class = crate::ingress::StreamErrorClass::from_error(&e);
-                // Log the sanitized client-facing detail and the error
-                // class -- NOT `?e`, whose `Error::Upstream` Debug embeds
-                // the raw upstream body (now the full `{error:...}`
-                // envelope for structured errors). The full raw body
-                // remains available at DEBUG via `debug_upstream_error_body`
-                // on the egress side.
-                tracing::warn!(
-                    detail = %safe_msg,
-                    class = ?class,
-                    "upstream stream error -- emitting terminal error event"
-                );
+                log_stream_failure(&e, &safe_msg, &class);
                 client_check.finish(StreamExit::UpstreamError);
-                capture.observe_error(&e);
+                capture.observe_mid_stream_error(&e);
                 capture.mark_stream_stage(StreamStage::MidStream);
                 capture.finalize(Outcome::UpstreamError);
                 evidence.end(StreamExit::UpstreamError);
-                for ev in adapter.render_error_eos(state.as_mut(), &safe_msg, &class) {
-                    if tx.send(ev).await.is_err() {
-                        // Client disconnected before we could deliver the
-                        // terminal error event. The row is already
-                        // finalized; Drop is a no-op.
-                        return;
-                    }
-                }
+                // A client that leaves before the terminal error event
+                // changes nothing: the row is already finalized.
+                let last = adapter.render_error_eos(state.as_mut(), &safe_msg, &class);
+                end_stream_then_report(tx, last, capture.take_report()).await;
                 return;
             }
         }
@@ -1174,14 +1191,12 @@ async fn drive_stream<A: IngressAdapter>(
         capture.mark_stream_http_committed();
     }
     // Natural EOS reached. Compare the delivered stream first, so the row
-    // counts what that compare found. Then record the observed cache-reuse
-    // into the per-session K-estimator store BEFORE finalizing --
-    // best-effort, never affects the bytes already sent. Then finalize the
-    // row as a clean completion; the egress trace-summary fires from inside
-    // `finalize`.
+    // counts what that compare found. Then record the live calibration
+    // sample BEFORE finalizing -- best-effort, never affects the bytes
+    // already sent. Then finalize the row as a clean completion; the egress
+    // trace-summary fires from inside `finalize`.
     client_check.finish(StreamExit::Ended);
     let samples = router.live_samples();
-    capture.record_k_sample(&samples, session_key.as_deref());
     capture.record_calibration_sample(&samples, session_key.as_deref());
     // Only this natural, fully delivered end may anchor the next turn;
     // every earlier return drops the pending turn unpublished.
@@ -1191,6 +1206,85 @@ async fn drive_stream<A: IngressAdapter>(
     }
     capture.finalize(Outcome::Ok);
     evidence.settle(&capture);
+    end_stream_then_report(tx, Vec::new(), capture.take_report()).await;
+}
+
+/// WARN that a stream whose head is sent ends in `e`: how it failed, what was
+/// wrong with a chunk routectl refused, and the client's message and class.
+/// With `ROUTECTL_LOG_REDACT_PROMPTS` on, the provider's words in that message
+/// show as their length.
+/// Never `e` itself, whose rendering can hold the raw upstream body; that is
+/// at DEBUG on the egress side.
+pub(super) fn log_stream_failure(
+    e: &Error,
+    safe_msg: &str,
+    class: &crate::ingress::StreamErrorClass,
+) {
+    let hidden = (routectl_core::redact_prompts_enabled() && matches!(e, Error::Upstream { .. }))
+        .then(|| {
+            let words = upstream_error_detail(e.parsed_body(), e.client_detail());
+            stream_error_message(e, words.map(|w| routectl_core::sanitize_detail_for_log(&w)))
+        });
+    let safe_msg = hidden.as_deref().unwrap_or(safe_msg);
+    tracing::warn!(
+        kind = e.stream_failure_kind().as_str(),
+        reason = e.reply_defect().map(tracing::field::display),
+        detail = %safe_msg,
+        class = ?class,
+        "upstream stream error -- emitting terminal error event"
+    );
+}
+
+/// Longest the report of a listed stream waits for the client to take the end
+/// of it. Until then the report holds the client's body.
+const REPORT_WAIT_LIMIT: Duration = Duration::from_secs(30);
+
+/// Send the `last` events of a stream whose row is written, and end it. For a
+/// request that is listed, wait until the connection has let go of the stream:
+/// it does so in the same step that writes the end, so the report, which
+/// outlines the body on this task, cannot hold that end back.
+///
+/// Past [`REPORT_WAIT_LIMIT`] the report goes first. The stream is not cut by
+/// that: `last` is still sent, and dropping `tx` without the end marker ends
+/// the stream behind the events the client has yet to read.
+async fn end_stream_then_report(
+    tx: tokio::sync::mpsc::Sender<SseEvent>,
+    last: Vec<SseEvent>,
+    report: Option<Box<ProblemReport>>,
+) {
+    let mut report = report;
+    let limit = tokio::time::sleep(REPORT_WAIT_LIMIT);
+    tokio::pin!(limit);
+    // An error means the client left, so there is nothing to wait for.
+    let sending = async {
+        for ev in last {
+            tx.send(ev).await?;
+        }
+        Ok::<(), tokio::sync::mpsc::error::SendError<SseEvent>>(())
+    };
+    tokio::pin!(sending);
+    let sent = tokio::select! {
+        biased;
+        sent = &mut sending => sent,
+        () = &mut limit, if report.is_some() => {
+            drop(report.take());
+            sending.await
+        }
+    };
+    if sent.is_err() || report.is_none() {
+        return;
+    }
+    let taken = async {
+        if tx.send(SseEvent::end_of_stream()).await.is_ok() {
+            tx.closed().await;
+        }
+    };
+    tokio::select! {
+        biased;
+        () = taken => {}
+        () = &mut limit => {}
+    }
+    drop(report);
 }
 
 /// Merge a metered stream's opening diagnostics into its usage row; a no-op
@@ -1215,9 +1309,9 @@ fn stamp_opening(capture: &mut UsageCapture, meter: Option<&OpeningMeter>) {
 /// PARSED and length-bounded through the same `upstream_error_detail`
 /// extractor the non-streaming path uses -- the exact client-safe
 /// string `map_error` already returns, never a sibling key or the raw
-/// dump. Falls back to a status-only summary when the body carries no
-/// such message. Operators reading routectl logs still see the
-/// sanitized detail and error class on the same path's ERROR line; the
+/// dump, or the message of a flat rejection the lane recognized. Falls back
+/// to a status-only summary when the error carries neither. Operators
+/// reading routectl logs still see the sanitized detail and error class on the same path's ERROR line; the
 /// full raw upstream body is available at DEBUG via
 /// `debug_upstream_error_body` on the egress side.
 ///
@@ -1225,8 +1319,15 @@ fn stamp_opening(capture: &mut UsageCapture, meter: Option<&OpeningMeter>) {
 /// non-streaming path goes through `map_error`, which carries
 /// caller-actionable validation detail and is appropriate to surface.
 fn sanitize_stream_error_for_client(e: &Error) -> String {
+    let words = upstream_error_detail(e.parsed_body(), e.client_detail());
+    stream_error_message(e, words)
+}
+
+/// The message of the error `e` a stream ends in, with `words` for what the
+/// provider said.
+fn stream_error_message(e: &Error, words: Option<String>) -> String {
     let message = match e {
-        Error::Upstream { status, .. } => match upstream_error_detail(e.parsed_body()) {
+        Error::Upstream { status, .. } => match words {
             Some(detail) => format!("upstream stream error (HTTP {status}): {detail}"),
             None => format!("upstream stream error (HTTP {status})"),
         },
@@ -1244,13 +1345,15 @@ fn sanitize_stream_error_for_client(e: &Error) -> String {
         Error::LocallyUnavailable {
             reason,
             retry_after,
+            ..
         } => super::local_unavailable::locally_unavailable_message(
             *reason,
             retry_after.map(super::local_unavailable::retry_after_secs),
         ),
         _ => "upstream stream error".to_string(),
     };
-    super::reason_detail::with_reason_suffix(message, e.upstream_reason())
+    let message = super::reason_detail::with_reason_suffix(message, e.upstream_reason());
+    super::credential_message::with_doctor_hint(message, e)
 }
 
 /// The `error.type` a local refusal carries on both envelopes: the one the
@@ -1344,7 +1447,7 @@ pub(crate) fn map_error(shape: ErrorEnvelopeShape, e: Error) -> Response {
     // HTTP body. Other classes (Upstream, Validation, ...) carry
     // user-actionable detail and stay verbose.
     let public_message: String = match &e {
-        Error::Auth(_) => {
+        Error::Auth(_) | Error::StoredLogin(_) => {
             tracing::error!(error = %e, "auth error suppressed in HTTP response");
             "auth error: server-side credential resolution failed".to_string()
         }
@@ -1393,10 +1496,16 @@ pub(crate) fn map_error(shape: ErrorEnvelopeShape, e: Error) -> Response {
             tracing::warn!(
                 provider = %routectl_core::sanitize_for_log(provider),
                 status = *status,
-                upstream_type = ?upstream_type,
+                upstream_type = ?upstream_type.as_deref().map(routectl_core::upstream_label_for_log),
+                // Only text routectl wrote: a token count and a request with
+                // fallback off log no other line naming the address.
+                error = e
+                    .unreachable_detail()
+                    .map(|text| tracing::field::display(routectl_core::scrub_upstream_text(text))),
+                reason = e.reply_defect().map(tracing::field::display),
                 "upstream error sanitized in HTTP response"
             );
-            sanitize_upstream_for_client(*status, e.parsed_body())
+            sanitize_upstream_for_client(*status, e.parsed_body(), e.client_detail())
         }
         // Normalization failures embed the internal provider config id
         // and raw serialization/translation detail in their Display
@@ -1411,8 +1520,13 @@ pub(crate) fn map_error(shape: ErrorEnvelopeShape, e: Error) -> Response {
             );
             "request could not be prepared for the upstream".to_string()
         }
-        Error::NormalizeResponse(provider, detail) => {
-            let safe_detail = routectl_core::sanitize_detail_for_log(detail);
+        Error::NormalizeResponse(provider, fault) => {
+            // A defect holds no value of the reply, so prompt redaction
+            // leaves it readable.
+            let safe_detail = fault.defect().map_or_else(
+                || routectl_core::sanitize_detail_for_log(fault),
+                ToString::to_string,
+            );
             tracing::error!(
                 provider = %routectl_core::sanitize_for_log(provider),
                 detail = %safe_detail,
@@ -1492,6 +1606,7 @@ pub(crate) fn map_error(shape: ErrorEnvelopeShape, e: Error) -> Response {
         Error::LocallyUnavailable {
             reason,
             retry_after,
+            ..
         } => {
             let wait_secs = retry_after.map(super::local_unavailable::retry_after_secs);
             tracing::debug!(
@@ -1505,10 +1620,21 @@ pub(crate) fn map_error(shape: ErrorEnvelopeShape, e: Error) -> Response {
         // caller-derived input, so the verbose message stays. Kept as
         // explicit arms (no wildcard) so a new core Error variant fails
         // to compile here and forces a client-exposure decision.
-        Error::UnknownAlias(_) | Error::Validation(..) => e.to_string(),
+        Error::UnknownAlias(_) | Error::ModelNotLoaded(_) | Error::Validation(..) => e.to_string(),
         // A stream framing failure quotes upstream bytes (a serde error
         // over an SSE frame, an in-stream error message).
-        Error::Streaming(_) => client_upstream_detail(&e.to_string()),
+        Error::Streaming(_) => {
+            // A walk that may not fall back ends without a line of the
+            // router's, so the reason is named here.
+            if let Some(defect) = e.reply_defect() {
+                tracing::warn!(
+                    kind = e.stream_failure_kind().as_str(),
+                    reason = %defect,
+                    "upstream error sanitized in HTTP response"
+                );
+            }
+            client_upstream_detail(&e.to_string())
+        }
     };
     // Lift the upstream classifier so an SDK that branches on
     // `error.type` / `error.code` keeps the upstream signal instead of
@@ -1553,6 +1679,7 @@ pub(crate) fn map_error(shape: ErrorEnvelopeShape, e: Error) -> Response {
     let upstream_param = upstream_error_param(e.parsed_body());
     let public_message =
         super::reason_detail::with_reason_suffix(public_message, e.upstream_reason());
+    let public_message = super::credential_message::with_doctor_hint(public_message, &e);
     error_response(
         shape,
         status,
@@ -1570,17 +1697,21 @@ pub(crate) fn map_error(shape: ErrorEnvelopeShape, e: Error) -> Response {
 /// Build a client-safe message for an `Error::Upstream`. STRIPS the
 /// internal provider config section name and the raw upstream response
 /// body. When the body parsed as JSON with a top-level `error.message`
-/// (or, failing that, `error.type`), surface that short upstream-authored
-/// classifier alongside the HTTP status; otherwise surface the status
-/// alone.
+/// (or, failing that, `error.type`), or the lane recognized a flat rejection
+/// (`client_detail`), surface that short upstream-authored text alongside the
+/// HTTP status; otherwise surface the status alone.
 ///
 /// Counterpart to `sanitize_stream_error_for_client` on the streaming
 /// path: both refuse to forward the provider name or the raw body. The
 /// non-streaming path can afford the upstream's own top-level
 /// `error.message` because the egress already parsed it from the wire,
 /// but never a sibling key or the raw dump.
-fn sanitize_upstream_for_client(status: u16, parsed: Option<&ParsedErrorBody>) -> String {
-    if let Some(detail) = upstream_error_detail(parsed) {
+fn sanitize_upstream_for_client(
+    status: u16,
+    parsed: Option<&ParsedErrorBody>,
+    client_detail: Option<&str>,
+) -> String {
+    if let Some(detail) = upstream_error_detail(parsed, client_detail) {
         format!("upstream error (HTTP {status}): {detail}")
     } else {
         format!("upstream error (HTTP {status})")
@@ -1588,8 +1719,10 @@ fn sanitize_upstream_for_client(status: u16, parsed: Option<&ParsedErrorBody>) -
 }
 
 /// Read the upstream's own top-level `error.message` (preferred) or
-/// `error.type` from the error's carried body parse. Returns `None` when
-/// there is no parse (non-JSON, unparseable, or over
+/// `error.type` from the error's carried body parse, else the raw
+/// `client_detail` the lane recognized ([`Error::client_detail`]). With no
+/// `client_detail`, returns `None` when there is no parse (non-JSON,
+/// unparseable, or over
 /// [`routectl_core::MAX_ERROR_BODY_BYTES`] -- an over-cap body is never
 /// parsed, so nothing in it reaches the client) or the parse has no
 /// top-level `error` object carrying one of those string fields, so the
@@ -1601,10 +1734,12 @@ fn sanitize_upstream_for_client(status: u16, parsed: Option<&ParsedErrorBody>) -
 /// ([`MAX_UPSTREAM_DETAIL_CHARS`]), since a non-AWS nested
 /// `{"error":{"message":...}}` envelope (a reverse proxy or custom endpoint)
 /// could otherwise reflect credential-shaped or oversized text verbatim.
-fn upstream_error_detail(parsed: Option<&ParsedErrorBody>) -> Option<String> {
-    let parsed = parsed?;
-    let detail = parsed.error_message().or_else(|| parsed.error_type())?;
-    Some(client_upstream_detail(detail))
+fn upstream_error_detail(
+    parsed: Option<&ParsedErrorBody>,
+    client_detail: Option<&str>,
+) -> Option<String> {
+    let nested = parsed.and_then(|p| p.error_message().or_else(|| p.error_type()));
+    Some(client_upstream_detail(nested.or(client_detail)?))
 }
 
 /// Read the upstream's own top-level `error.param` from the error's
@@ -1657,7 +1792,7 @@ fn bound_upstream_detail(detail: &str) -> String {
 
 pub(crate) fn error_status_and_type(e: &Error) -> (StatusCode, &'static str) {
     match e {
-        Error::UnknownAlias(_) | Error::UnknownProvider(_) => {
+        Error::UnknownAlias(_) | Error::ModelNotLoaded(_) | Error::UnknownProvider(_) => {
             (StatusCode::NOT_FOUND, "unknown_alias")
         }
         Error::Upstream { status, .. } => {
@@ -1675,7 +1810,7 @@ pub(crate) fn error_status_and_type(e: &Error) -> (StatusCode, &'static str) {
         Error::LocalRefusal { .. } | Error::CapabilityUnsupportedEverywhere { .. } => {
             (StatusCode::BAD_REQUEST, "bad_request")
         }
-        Error::Auth(_) | Error::Credential { .. } => {
+        Error::Auth(_) | Error::StoredLogin(_) | Error::Credential { .. } => {
             (StatusCode::SERVICE_UNAVAILABLE, "auth_error")
         }
         Error::LocallyUnavailable { reason, .. } => {
@@ -1879,6 +2014,10 @@ pub(crate) mod opening_rig;
 mod opening_e2e_tests;
 
 #[cfg(test)]
+#[path = "later_attempt_e2e_tests.rs"]
+mod later_attempt_e2e_tests;
+
+#[cfg(test)]
 #[path = "opening_anchor_e2e_tests.rs"]
 mod opening_anchor_e2e_tests;
 
@@ -1887,8 +2026,28 @@ mod opening_anchor_e2e_tests;
 mod opening_ratio_e2e_tests;
 
 #[cfg(test)]
+#[path = "unreachable_provider_e2e_tests.rs"]
+mod unreachable_provider_e2e_tests;
+
+#[cfg(test)]
 #[path = "placement_ledger_e2e_tests.rs"]
 mod placement_ledger_e2e_tests;
+
+#[cfg(test)]
+#[path = "usage_figures_e2e_tests.rs"]
+mod usage_figures_e2e_tests;
+
+#[cfg(test)]
+#[path = "usage_row_evidence_tests.rs"]
+pub(crate) mod usage_row_evidence_tests;
+
+#[cfg(test)]
+#[path = "usage_row_seat_kinds_tests.rs"]
+mod usage_row_seat_kinds_tests;
+
+#[cfg(test)]
+#[path = "cache_read_presence_e2e_tests.rs"]
+mod cache_read_presence_e2e_tests;
 
 #[cfg(test)]
 #[path = "conversation_key_arrival_e2e_tests.rs"]
@@ -1951,8 +2110,40 @@ mod carried_excerpt_reader_tests;
 mod stream_evidence_settle_tests;
 
 #[cfg(test)]
+#[path = "stream_refusal_settle_tests.rs"]
+mod stream_refusal_settle_tests;
+
+#[cfg(test)]
+#[path = "stream_refusal_delivery_tests.rs"]
+mod stream_refusal_delivery_tests;
+
+#[cfg(test)]
+#[path = "stream_error_event_e2e_tests.rs"]
+mod stream_error_event_e2e_tests;
+
+#[cfg(test)]
+#[path = "refusal_clients_tests.rs"]
+mod refusal_clients_tests;
+
+#[cfg(test)]
+#[path = "stream_report_wait_tests.rs"]
+mod stream_report_wait_tests;
+
+#[cfg(test)]
+#[path = "refusal_next_turn_tests.rs"]
+mod refusal_next_turn_tests;
+
+#[cfg(test)]
+#[path = "cut_tool_call_e2e_tests.rs"]
+mod cut_tool_call_e2e_tests;
+
+#[cfg(test)]
 #[path = "ingress_observation_tests.rs"]
 mod ingress_observation_tests;
+
+#[cfg(test)]
+#[path = "stored_login_error_tests.rs"]
+mod stored_login_error_tests;
 
 #[cfg(test)]
 #[path = "locally_unavailable_envelope_tests.rs"]
