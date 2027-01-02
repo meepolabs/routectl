@@ -5972,10 +5972,9 @@ table. No other value changes, and no request row is removed.
   old bytes can stay inside the database file until SQLite reuses the space, and
   the file does not get smaller. Backups are not changed, including the
   `.pre-v<N>-<time>.bak` copies described below: they still hold the values.
-- **If you go back to v0.10.0,** it opens the database and works as before, and
-  it records new estimates. If the clear had already finished, those stay when
-  you upgrade again, and nothing in this release shows them. If it had not, they
-  are cleared too. A restored backup made before the clear is cleared as well.
+- **If you go back to v0.10.0,** it cannot open the upgraded database. Restore
+  the copy made before the upgrade, as described below. v0.10.0 records new
+  estimates in it, and when you upgrade again they are cleared with the old ones.
 
 ### Restoring the usage database
 

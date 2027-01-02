@@ -4,11 +4,17 @@ routectl is a local LLM gateway in a single binary. This file lists shipped
 releases, planned work, deferred items, and explicit non-goals. For
 per-feature change history see [CHANGELOG.md](CHANGELOG.md).
 
-## Since v0.10.0
+## Since v0.10.1
 
 Nothing yet. Changes land in the `[Unreleased]` section of [CHANGELOG.md](CHANGELOG.md).
 
 ## Released
+
+- **v0.10.1** (2027-01-02) -- Faster and steadier. About half the delay on large requests; web search across
+  formats; stored logins that survive a failed or interrupted renewal; long Codex tool calls; a list of
+  routectl's own mistakes with a report button; usage figures that leave out requests never sent. BREAKING:
+  four kinds of config are now refused, and 0.10.0 cannot open the upgraded usage database; see the upgrade
+  note in [CHANGELOG.md](CHANGELOG.md).
 
 - **v0.10.0** (2026-12-17) -- The first release meant for people other than its developers. One config
   shape for every provider (`format`, `base_url` or `cloud`, `credential`, `auth`) under config schema

@@ -2655,7 +2655,7 @@ dependencies = [
 
 [[package]]
 name = "routectl-auth"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "async-trait",
  "axum",
@@ -2687,7 +2687,7 @@ dependencies = [
 
 [[package]]
 name = "routectl-cli"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -2751,7 +2751,7 @@ dependencies = [
 
 [[package]]
 name = "routectl-core"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "async-trait",
  "base64",
@@ -2775,7 +2775,7 @@ dependencies = [
 
 [[package]]
 name = "routectl-providers"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -2825,7 +2825,7 @@ dependencies = [
 
 [[package]]
 name = "routectl-router"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -2864,7 +2864,7 @@ dependencies = [
 
 [[package]]
 name = "routectl-testkit"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "base64",
  "nix",
@@ -2882,7 +2882,7 @@ dependencies = [
 
 [[package]]
 name = "routectl-usage"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "rusqlite",
  "rustix",
@@ -2899,7 +2899,7 @@ dependencies = [
 
 [[package]]
 name = "routectl-wiremock"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "tokio",
  "wiremock",

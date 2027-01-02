@@ -37,7 +37,7 @@ Each page gives the command with its arguments.
 | [PROVIDER-QUIRKS.md](PROVIDER-QUIRKS.md) | Tune a specific upstream (Anthropic, DeepSeek, Bedrock, vLLM, ...) or debug a 4xx with the troubleshooting matrix. |
 | [LOGGING.md](LOGGING.md) | Triage a failing request: log levels, body tracing, redaction guarantees, the event catalog. |
 | [REMOTE-CONTROL.md](REMOTE-CONTROL.md) | Read about Remote Control for Claude Code through routectl. Under development, not ready to use. |
-| [TESTED_MODELS.md](TESTED_MODELS.md) | See what the release run tested: each harness on each provider, with versions and models. |
+| [TESTED_MODELS.md](TESTED_MODELS.md) | See which harness versions, providers and models the release run covered. |
 
 ## Contributing to routectl
 

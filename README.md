@@ -124,9 +124,8 @@ routectl serve
 | opencode | SHOULD WORK |
 | An SDK or another client | SHOULD WORK |
 
-TESTED means the harness ran in routectl's release run at a named version: Claude Code 2.1.341 and Codex
-0.177.1 for this release. [Tested models](docs/TESTED_MODELS.md) has the result for each provider and model,
-and the two other harnesses the run uses (Hermes Agent and pi). SHOULD WORK means the client speaks the
+TESTED means the harness ran in routectl's release run. [Tested models](docs/TESTED_MODELS.md) lists the versions,
+the providers and the models, and the two other harnesses the run uses (Hermes Agent and pi). SHOULD WORK means the client speaks the
 Anthropic Messages, OpenAI Chat Completions or OpenAI Responses API, so it is expected to work, but it is not
 part of the release run.
 The [support policy](docs/SUPPORT.md) says what each label covers and what routectl promises.

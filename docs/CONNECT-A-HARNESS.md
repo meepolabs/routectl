@@ -6,9 +6,8 @@ routectl answers a request on your machine; if it does not yet, start with
 
 Each section below says how well that harness is covered:
 
-- **TESTED** means the harness ran in routectl's release run at a named version: Claude Code 2.1.341 and
-  Codex 0.177.1 for this release. [Tested models](TESTED_MODELS.md) has the result for each provider and
-  model.
+- **TESTED** means the harness ran in routectl's release run. [Tested models](TESTED_MODELS.md) lists the
+  versions, the providers and the models.
 - **SHOULD WORK** means the client speaks one of the three API formats routectl accepts, so it is expected to
   work, but it is not part of the release run.
 
