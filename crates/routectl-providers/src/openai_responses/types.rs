@@ -293,19 +293,18 @@ impl ImageRef {
     }
 }
 
-/// The `output` field of a `function_call_output` item. When all tool
-/// result parts are plain text the body collapses to a flat string
-/// (codex parity). When any part is non-text (e.g. an image returned by
-/// a visual tool, or a file) the body becomes an array of typed content
-/// items.
+/// The `output` field of a `function_call_output` item. A Responses client's
+/// output keeps the shape it was sent in, unless its list loses every item,
+/// which leaves an empty string. Any other is a flat string when all
+/// its parts are plain text, and an array of typed content items when one is
+/// not (e.g. an image returned by a visual tool, or a file).
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub enum FunctionCallOutputBody {
-    /// All parts were plain text; concatenated with newlines (most
-    /// common case; avoids wrapping overhead for simple tool results).
+    /// A string, or plain text parts of another dialect joined with
+    /// newlines.
     Text(String),
-    /// At least one part is non-text; every representable part is a
-    /// typed item so the server can handle the mixed payload.
+    /// A list; every representable part is a typed item.
     Items(Vec<FunctionCallOutputContentItem>),
 }
 

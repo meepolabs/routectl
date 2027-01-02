@@ -834,6 +834,11 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Fixed
 
+- **A Responses client's list of texts as a tool result reaches a Responses provider as a list.** Codex sends the result
+  of an MCP tool this way, and routectl joined the texts with newlines into one string. The model still got the text, but
+  not the list the client wrote. A list of texts now stays a list, also with one text or none. Results from
+  Messages and Chat clients, and results sent to providers of another format, go out as before. A conversation that
+  was already running may miss the provider's prompt cache once after the upgrade.
 - **A long freeform tool call reaches a Responses client.** When a streamed reply from an `openai-responses` provider
   opened with a call to a freeform tool, such as Codex's script and patch tools, and its input came in more than about
   60 pieces, the request failed with `emitted more than 64 carriage-only chunks before any content`. Retries failed the

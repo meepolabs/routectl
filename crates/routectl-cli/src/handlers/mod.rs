@@ -155,5 +155,8 @@ mod thinking_off_e2e_tests;
 #[path = "tolerated_reply_log_e2e_tests.rs"]
 mod tolerated_reply_log_e2e_tests;
 #[cfg(test)]
+#[path = "tool_output_list_e2e_tests.rs"]
+mod tool_output_list_e2e_tests;
+#[cfg(test)]
 #[path = "zero_detection_tests.rs"]
 mod zero_detection_tests;

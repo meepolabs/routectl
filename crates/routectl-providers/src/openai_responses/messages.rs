@@ -93,9 +93,9 @@ use serde_json::Value;
 use routectl_core::wire_check::{EditKind, EditSite, WireTap, forwards_unknowns};
 use routectl_core::{
     ChatRequest, ContentPart, Error, KnownContentPart, Message, MessageContent, Replayability,
-    RequestProvenance, ResponsesTurnItems, Result, Role, details_send_reasoning, image_file_id,
-    is_replayable, is_replayed_format, is_responses_family, replayed_envelope, sanitize_for_log,
-    scheme_of, sent_signature,
+    RequestProvenance, ResponsesTurnItemKind, ResponsesTurnItems, Result, Role,
+    details_send_reasoning, image_file_id, is_replayable, is_replayed_format, is_responses_family,
+    replayed_envelope, sanitize_for_log, scheme_of, sent_signature,
 };
 use serde_json::Map;
 
@@ -431,6 +431,24 @@ impl InputPolicy<'_> {
                 .any(|(key, _)| !TOOL_OUTPUT_TEXT_KEYS.contains(&key.as_str()))
     }
 
+    /// Whether the client wrote this tool output as a list for this wire, so
+    /// it goes out as one. A library caller's parts were not written for it.
+    fn keeps_tool_output_list(
+        &self,
+        turn: Option<&ResponsesTurnItems>,
+        content: &MessageContent,
+    ) -> bool {
+        let sent_as_list = || {
+            turn.is_some_and(|turn| {
+                turn.items
+                    .iter()
+                    .any(|item| item.kind == ResponsesTurnItemKind::ToolOutput { is_list: true })
+            })
+        };
+        self.unknown != UnknownParts::Drop
+            && (matches!(content, MessageContent::Parts(_)) || sent_as_list())
+    }
+
     fn tool_output_text_carried(&self, part: &KnownContentPart) -> CarriedMembers {
         self.carriers.carried(
             part.forwardable_extras(),
@@ -608,7 +626,10 @@ fn build_input_tallied(
                 let turn = placement.turn(index);
                 translate_assistant_message(id, policy, turn, msg, &mut out, tally, placement)?;
             }
-            Role::Tool => translate_tool_message(id, policy, msg, &mut out, tally)?,
+            Role::Tool => {
+                let turn = placement.turn(index);
+                translate_tool_message(id, policy, turn, msg, &mut out, tally)?;
+            }
             // This function serves callers whose ingress dialect is
             // openai_responses itself as well as callers translating in
             // from other dialects. Unlike Anthropic/Gemini/Converse, the
@@ -814,9 +835,9 @@ fn mark_failed_output(output: FunctionCallOutputBody) -> FunctionCallOutputBody 
 /// Translate the Anthropic-shape `tool_result.content` value into a
 /// FunctionCallOutputBody. Anthropic's content slot is permissive: a
 /// flat string, an array of blocks, or any JSON value. An array of text
-/// blocks collapses to a flat string (codex parity); any other array goes
-/// through the same typed item build the canonical tool turn uses, so an
-/// image becomes an `input_image` item. A value outside an array keeps its
+/// blocks collapses to a flat string; any other array goes through the same
+/// typed item build the canonical tool turn uses, so an image becomes an
+/// `input_image` item. A value outside an array keeps its
 /// JSON text unless it holds inline media, which is built as a one-block
 /// array instead: media never rides as text.
 fn tool_result_to_output_body(
@@ -1375,16 +1396,32 @@ struct ReasoningGroup {
 ///
 /// An absent or empty `tool_call_id` forwards as an empty `call_id`; see
 /// `extract_tool_results` for the same rule on the Anthropic-shape lane.
+///
+/// `turn` is the client's record of the message. A Responses client's string
+/// stays a string and its list a list, less the items this lane cannot send;
+/// a list left with none goes out as an empty string.
 fn translate_tool_message(
     id: &str,
     policy: InputPolicy<'_>,
+    turn: Option<&ResponsesTurnItems>,
     msg: &Message,
     out: &mut Vec<ResponseInputItem>,
     tally: &mut ResponsesDropTally,
 ) -> Result<()> {
     let raw_call_id = msg.tool_call_id.as_deref().unwrap_or("");
     let call_id = crate::tool_id::sanitize_tool_id(raw_call_id).into_owned();
+    let is_list = policy.keeps_tool_output_list(turn, &msg.content);
     let output = match &msg.content {
+        MessageContent::Text(text) if is_list => {
+            FunctionCallOutputBody::Items(vec![FunctionCallOutputContentItem::InputText {
+                text: text.clone(),
+                carried: CarriedMembers::default(),
+            }])
+        }
+        MessageContent::Null if is_list => FunctionCallOutputBody::Items(Vec::new()),
+        MessageContent::Parts(parts) if is_list => {
+            build_tool_output_items(id, policy, parts, tally)?
+        }
         MessageContent::Text(t) => FunctionCallOutputBody::Text(t.clone()),
         MessageContent::Null => FunctionCallOutputBody::Text(String::new()),
         MessageContent::Parts(parts) => build_tool_output_body(id, policy, parts, tally)?,
@@ -2036,12 +2073,13 @@ fn translate_image_source(
     }
 }
 
-/// Build a `FunctionCallOutputBody` from a parts slice. When every part is
-/// plain text with no member this lane emits, the result collapses to a flat
-/// string (codex parity, most-common path): a flat string has nowhere to keep
-/// a part's members. Otherwise each part becomes a typed item; a body left
-/// with no item after drops collapses to an empty string, as a null content
-/// does. An image or file part no slot can hold fails the request.
+/// Build a `FunctionCallOutputBody` from parts no Responses client listed
+/// (see [`InputPolicy::keeps_tool_output_list`]). When every part is plain
+/// text with no member this lane emits, the result collapses to a flat
+/// string, which has nowhere to keep a part's members. Otherwise each part
+/// becomes a typed item; a body left with no item after drops collapses to an
+/// empty string, as a null content does. An image or file part no slot can
+/// hold fails the request.
 fn build_tool_output_body(
     id: &str,
     policy: InputPolicy<'_>,

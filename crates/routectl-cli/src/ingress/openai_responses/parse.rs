@@ -593,7 +593,7 @@ fn build_messages_from_items(items: Vec<Value>) -> ParsedInput {
             }
             "function_call_output" => {
                 messages.push(function_call_output_message(&item));
-                item_order.message(&messages, index);
+                item_order.tool_output(&messages, index, &item);
                 modeled_prefix += 1;
             }
             "reasoning" => {

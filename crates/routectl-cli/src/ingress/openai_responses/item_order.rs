@@ -19,9 +19,19 @@ pub(super) struct ItemOrder {
 }
 
 impl ItemOrder {
-    /// Note a `message` or `function_call_output` item.
+    /// Note a `message` item.
     pub(super) fn message(&mut self, messages: &[Message], index: usize) {
         self.push(messages, index, ResponsesTurnItemKind::Message);
+    }
+
+    /// Note a `function_call_output` item.
+    pub(super) fn tool_output(&mut self, messages: &[Message], index: usize, item: &Value) {
+        let is_list = item.get("output").is_some_and(Value::is_array);
+        self.push(
+            messages,
+            index,
+            ResponsesTurnItemKind::ToolOutput { is_list },
+        );
     }
 
     /// Note a `function_call` item.

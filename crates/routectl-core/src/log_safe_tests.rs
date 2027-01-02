@@ -656,8 +656,7 @@ fn redact_function_call_arguments_string_redacted() {
 fn redact_openai_responses_function_call_output_string_form_redacted() {
     // OpenAI Responses outgoing body carries prior turns'
     // function_call_output items in `input`. The `output` field is the
-    // tool result -- either a flat string (most common; codex parity)
-    // or an array of typed parts. The flat-string form previously fell
+    // tool result -- either a flat string or an array of typed parts. The flat-string form previously fell
     // into the generic `_` arm of the per-key sweep, which is a no-op
     // on Strings, so the tool result leaked verbatim into the trace
     // log even with ROUTECTL_LOG_REDACT_PROMPTS=1.

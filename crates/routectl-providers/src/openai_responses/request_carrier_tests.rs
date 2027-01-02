@@ -814,10 +814,9 @@ fn tool_output_turn(first: serde_json::Map<String, Value>) -> Message {
     )
 }
 
-/// A tool output whose text parts carry a member keeps its items on the
-/// first-party surfaces, the member on its item; the same output with no
-/// member, a member from another dialect, or the Mantle surface, which
-/// withholds and declares it, keeps the flat string or loses the member.
+/// A Responses client's tool output keeps its items, and on the first-party
+/// surfaces each item its member, which Mantle withholds and declares. The
+/// parts of another dialect go out as a flat string without the member.
 #[test]
 fn a_tool_output_text_member_rides_its_item_on_the_first_party_surfaces_only() {
     use routectl_core::wire_check::{EditKind, EditSite};
@@ -848,7 +847,7 @@ fn a_tool_output_text_member_rides_its_item_on_the_first_party_surfaces_only() {
             "bedrock-mantle",
             cfg_bedrock_mantle(),
             responses_request(vec![user_text("hi"), tool_output_turn(member())]),
-            withheld_items,
+            withheld_items.clone(),
             true,
         ),
         (
@@ -858,7 +857,7 @@ fn a_tool_output_text_member_rides_its_item_on_the_first_party_surfaces_only() {
                 user_text("hi"),
                 tool_output_turn(serde_json::Map::new()),
             ]),
-            json!("4\n2"),
+            withheld_items.clone(),
             false,
         ),
         (

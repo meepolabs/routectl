@@ -419,8 +419,15 @@ pub struct ResponsesTurnItem {
 /// The kind and identity of a [`ResponsesTurnItem`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResponsesTurnItemKind {
-    /// A `message` or `function_call_output` item: the message's content.
+    /// A `message` item: the message's content.
     Message,
+    /// A `function_call_output` item: the message's content. Canonical holds
+    /// a list of one plain text as text and an empty list as null, so only
+    /// `is_list` tells them from a string.
+    ToolOutput {
+        /// Whether the client sent `output` as a list.
+        is_list: bool,
+    },
     /// A `reasoning` item: `details` consecutive `reasoning_details`
     /// entries, each carrying `id`.
     Reasoning {
@@ -728,9 +735,9 @@ pub struct RoutectlInternal {
     /// The client `input[]` items each entry of `ChatRequest.messages` was
     /// built from, recorded by the OpenAI Responses ingress, one entry per
     /// message. Only the Responses egress reads it, to emit each turn's
-    /// items in the client's order; it ignores a record that no longer
-    /// matches the messages. Empty for library consumers and for every
-    /// non-Responses ingress.
+    /// items in the client's order and a listed tool output as a list; it
+    /// ignores a record that no longer matches the messages. Empty for
+    /// library consumers and for every non-Responses ingress.
     pub responses_item_order: Vec<ResponsesTurnItems>,
 
     /// The OpenAI Responses ingress left Claude thinking out of the client's
