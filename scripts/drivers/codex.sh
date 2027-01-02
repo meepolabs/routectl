@@ -75,6 +75,13 @@ CODEX_EFFORT="$(driver_case_field "$CASE_FILE" effort)"
 CODEX_LOCAL_KEY_VAR=CODEX_ROUTECTL_LOCAL_API_KEY
 export "$CODEX_LOCAL_KEY_VAR=$(driver_local_api_key)"
 
+# An inherited CODEX_HOME would hand codex the operator's own config, MCP
+# servers included; unset, codex keeps its state under the run's HOME.
+unset CODEX_HOME
+
+CODEX_MCP=false
+if driver_case_wants_mcp "$CASE_FILE"; then CODEX_MCP=true; fi
+
 # codex's own config-override mechanism, not a base-url env var: values
 # are parsed as TOML, so a string needs its own embedded quotes. Re-built
 # fresh for every invocation below, because each `codex exec` is an
@@ -94,6 +101,14 @@ codex_config_args() {
   printf '%s\n%s\n' -c model_providers.routectl.wire_api='"responses"'
   if [ -n "$CODEX_EFFORT" ]; then
     printf '%s\n%s\n' -c "model_reasoning_effort=\"$CODEX_EFFORT\""
+  fi
+  if [ "$CODEX_MCP" = true ]; then
+    printf '%s\n%s\n' -c "mcp_servers.$DRIVER_MCP_SERVER.command=\"$DRIVER_MCP_COMMAND\""
+    printf '%s\n%s\n' -c "mcp_servers.$DRIVER_MCP_SERVER.args=[\"$DRIVER_MCP_STUB\"]"
+    # A model codex runs in code mode reaches MCP tools only from inside its
+    # `exec` scripts, which puts no MCP tool on the wire; this declares the
+    # server's namespace to the model directly.
+    printf '%s\n%s\n' -c "features.code_mode.direct_only_tool_namespaces=[\"mcp__$DRIVER_MCP_SERVER\"]"
   fi
 }
 
@@ -128,5 +143,7 @@ done < <(driver_case_turns "$CASE_FILE")
 # rig would run against a trace holding no dialogue and either refuse or,
 # worse, land whatever else the daemon logged.
 [ "$turn" -gt 0 ] || driver_die "case '$ROUTECTL_FIXTURE_CASE_ID' yielded no turns" 1
+
+driver_check_mcp_session "$CASE_FILE"
 
 echo "driver: codex case=$ROUTECTL_FIXTURE_CASE_ID mode=$ROUTECTL_FIXTURE_CONNECTION_MODE turns=$turn"

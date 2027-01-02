@@ -252,6 +252,15 @@ def ingress_token(line: str) -> str | None:
     return m.group(1) if m else None
 
 
+def ingress_body_text(line: str) -> str | None:
+    """What follows `body=` on an ingress request body line, else None."""
+    rest = _after_target(line, LOG_SAFE_TARGET, INGRESS_MESSAGE)
+    m = INGRESS_FIELD.match(rest) if rest is not None else None
+    if m is None or not rest.startswith("body=", m.end()):
+        return None
+    return rest[m.end() + len("body="):]
+
+
 def counts_as_request_row(line: str) -> bool:
     """True for a `request finished` line whose row /status/usage counts.
     Every such line is counted, a repeated request id included: the ledger

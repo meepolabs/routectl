@@ -196,6 +196,15 @@ if [ "$(driver_case_field "$CASE_FILE" cache_breakpoints)" != true ]; then
   export DISABLE_PROMPT_CACHING=1
 fi
 
+# `--strict-mcp-config` keeps any ambient MCP config out of the run. The
+# client's own default of loading MCP tools through its ToolSearch tool is
+# left alone: a tool is offered once the model has searched for it.
+if driver_case_wants_mcp "$CASE_FILE"; then
+  MCP_CONFIG_PATH="$ROUTECTL_DRIVER_RUN/mcp-config.json"
+  driver_write_mcp_servers "$MCP_CONFIG_PATH"
+  argv+=(--mcp-config "$MCP_CONFIG_PATH" --strict-mcp-config)
+fi
+
 # Type the case's turns into the session, then leave. Written to a file
 # and fed to the pty rather than assembled inline so the delays are
 # explicit and the whole keystroke script is inspectable in a kept run
@@ -355,5 +364,7 @@ if [ "$rc" != 0 ]; then
   tail -n 20 "$ROUTECTL_DRIVER_RUN/session.log" >&2 || true
   exit "$rc"
 fi
+
+driver_check_mcp_session "$CASE_FILE"
 
 echo "driver: claude-code case=$ROUTECTL_FIXTURE_CASE_ID mode=$ROUTECTL_FIXTURE_CONNECTION_MODE turns=$TURN_COUNT"

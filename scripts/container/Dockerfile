@@ -246,7 +246,9 @@ WORKDIR /
 # records there. The venv uses the base image's python3, which satisfies the
 # project's requires-python; uv is told never to download an interpreter.
 # The `anthropic` extra is the SDK hermes needs for its anthropic_messages
-# mode; the openai SDK for the other two modes is a core dependency.
+# mode; the openai SDK for the other two modes is a core dependency. The
+# `mcp` extra is the SDK it needs to connect to an MCP server: without it
+# hermes starts no configured server and says so only at debug level.
 #
 # The .git directory is removed after the check, which turns off upstream's
 # self-update probe (it needs a checkout) and keeps clone metadata out of the
@@ -290,7 +292,7 @@ RUN set -eu \
     && UV_CACHE_DIR=/tmp/hermes-uv-cache UV_PYTHON_DOWNLOADS=never UV_NO_CONFIG=1 \
         UV_PROJECT_ENVIRONMENT=/opt/hermes/venv \
         /tmp/hermes-uv/uv sync --project /opt/hermes/src --frozen --no-dev \
-        --extra anthropic --python /usr/bin/python3 --quiet \
+        --extra anthropic --extra mcp --python /usr/bin/python3 --quiet \
     && rm -rf /tmp/hermes-uv /tmp/hermes-uv.tar.gz /tmp/hermes-uv-cache /tmp/hermes-uv.url /tmp/hermes-uv.sha256 \
         /tmp/uv-*.lock /opt/hermes/venv/.lock \
     && python3 -I -c 'import json, sys; v = sys.argv[1].removeprefix("v"); json.dump({"schemaVersion": 2, "commit": sys.argv[2], "baseVersion": v, "displayVersion": v, "distance": 0, "dirty": False, "updateMechanism": "external"}, open(sys.argv[3], "w")); print(file=open(sys.argv[3], "a"))' \

@@ -62,6 +62,7 @@ DRIVER_FILES=(
 )
 DRIVER_LIBS=(
     "$DRIVERS/lib/common.sh"
+    "$DRIVERS/lib/mcp.sh"
     "$DRIVERS/lib/hermes.sh"
     "$DRIVERS/lib/pi.sh"
     "$DRIVERS/lib/pi-continue-guard.sh"
@@ -1051,31 +1052,126 @@ print("\n".join(sorted(validate_case.WIRE_PATTERNS)))
 ' "$DRIVERS/lib")
 check "every wire pattern in the closed set has a predicate" "0" "$uncovered"
 
-# --- mcp-tools: a namespaced tool name, never a count -------------------
-# A tools-enabled request carries its built-ins on every request once tools
-# are permitted at all, and the declaration block alone runs well over
-# 100KB before any content -- so neither a bare tools-array presence nor a
-# body-size check is evidence of an MCP server. The one shape that can only
-# come from `--mcp-config`, the offered name being server-namespaced
-# (`mcp__<server>__<tool>`), is what the predicate keys on.
+# A stage directory name for a row's label.
+eff_slug() {
+    printf '%s' "$1" | tr -c 'a-z' '-'
+}
 
-mcp_pair='{"tools":[{"name":"Bash"},{"name":"mcp__fixture__add"}],"messages":[
- {"role":"user","content":[{"type":"text","text":"add them"}]}]}'
-exhibits "mcp-tools accepts a body offering a server-namespaced tool name" \
-    "$(stage mcp-namespaced "" "$mcp_pair")" mcp-tools
+# --- mcp-tools: a fixture tool offered, called, and its result sent back --
+# The request body a client sends with the fixture server connected, as far
+# as `stage` says the session got. Each shape is one a client put on the wire
+# offline against a loopback upstream, cut to the fields the predicate reads:
+#   search      Claude Code 2.1.358: ToolSearch loads the tool first
+#   messages    pi 1.12.0 and hermes 1.1.3 on the Messages dialect
+#   chat        pi and hermes on Chat Completions
+#   responses   pi and hermes on Responses
+#   namespace   codex 0.180.0: the tools in a namespace, in the top-level list
+#   additional  codex for a model it runs in code mode: the same namespace in
+#               an `additional_tools` input item
+# Stages: offered (no call), called (no result), other-result (the result
+# answers another call), early-result (the result precedes its call),
+# finished.
+# args: <shape> <stage>
+mcp_body() {
+    python3 - "$@" <<'PY'
+import json, sys
 
-# MANDATORY PAIRED CONTROL: a body whose tools are ALL built-ins, offered
-# under the exact same tools-enabled shape, must fail the same claim -- the
-# positive leg above proves nothing about the predicate's selectivity
-# without this one.
-builtins_only='{"tools":[{"name":"Bash"},{"name":"Read"},{"name":"str_replace_editor"}],"messages":[
- {"role":"user","content":[{"type":"text","text":"add them"}]}]}'
-denies "mcp-tools refuses a body whose tools are all built-ins" \
-    "$(stage mcp-builtins-only "" "$builtins_only")" mcp-tools "no offered tool name is server-namespaced"
+shape, stage = sys.argv[1:3]
+CALL, OTHER = "call_add", "call_other"
+result_id = OTHER if stage == "other-result" else CALL
+user = {"role": "user", "content": "add them"}
+args = {"a": 17, "b": 25}
+if shape in ("search", "messages"):
+    call = {"role": "assistant", "content": [
+        {"type": "tool_use", "id": CALL, "name": "mcp__fixture__add", "input": args}]}
+    result = {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": result_id, "content": [{"type": "text", "text": "42"}]}]}
+    body = {"tools": [{"name": "Bash"}, {"name": "mcp__fixture__add"}]}
+elif shape == "chat":
+    call = {"role": "assistant", "content": None, "tool_calls": [
+        {"id": CALL, "type": "function",
+         "function": {"name": "mcp__fixture__add", "arguments": json.dumps(args)}}]}
+    result = {"role": "tool", "tool_call_id": result_id, "content": "42"}
+    body = {"tools": [{"type": "function", "function": {"name": name}} for name in ("read", "mcp__fixture__add")]}
+else:
+    call = {"type": "function_call", "call_id": CALL, "name": "mcp__fixture__add", "arguments": json.dumps(args)}
+    result = {"type": "function_call_output", "call_id": result_id, "output": "42"}
+    body = {"tools": [{"type": "function", "name": "read"}, {"type": "function", "name": "mcp__fixture__add"}]}
+head = [user]
+if shape == "search":
+    body["tools"] = [{"name": "ToolSearch"}, {"name": "mcp__fixture__add", "defer_loading": True}]
+    head += [{"role": "assistant", "content": [{"type": "tool_use", "id": "call_search", "name": "ToolSearch",
+                                                "input": {"query": "select:mcp__fixture__add"}}]},
+             {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "call_search",
+                                           "content": [{"type": "tool_reference", "tool_name": "mcp__fixture__add"}]}]}]
+if shape in ("namespace", "additional"):
+    call.update(name="add", namespace="mcp__fixture")
+    group = {"type": "namespace", "name": "mcp__fixture",
+             "tools": [{"type": "function", "name": "add"}, {"type": "function", "name": "echo"}]}
+    body["tools"] = [{"type": "function", "name": "exec_command"}, group]
+    if shape == "additional":
+        del body["tools"]
+        head.insert(0, {"type": "additional_tools", "role": "developer", "tools": [
+            {"type": "namespace", "name": "functions", "tools": [{"type": "custom", "name": "exec"}]}, group]})
+turns = {"offered": [], "called": [call], "other-result": [call, result],
+         "early-result": [result, call], "finished": [call, result]}[stage]
+body["input" if "responses" == shape or shape in ("namespace", "additional") else "messages"] = head + turns
+print(json.dumps({"model": "m", **body}))
+PY
+}
+for mcp_shape in search messages chat responses namespace additional; do
+    exhibits "mcp-tools accepts a finished $mcp_shape round trip" \
+        "$(stage "mcp-finished-$mcp_shape" "" "$(mcp_body "$mcp_shape" finished)")" mcp-tools
+    while IFS='|' read -r mcp_stage mcp_needle; do
+        denies "mcp-tools refuses a $mcp_shape body that got as far as $mcp_stage" \
+            "$(stage "mcp-$mcp_stage-$mcp_shape" "" "$(mcp_body "$mcp_shape" "$mcp_stage")")" \
+            mcp-tools "$mcp_needle"
+    done <<'ROWS'
+offered|was offered but never called
+called|was called but its result was never sent back
+other-result|was called but its result was never sent back
+early-result|was called but its result was never sent back
+ROWS
+done
 
-no_tools='{"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}]}'
-denies "mcp-tools refuses a body that offers no tools at all" \
-    "$(stage mcp-no-tools "" "$no_tools")" mcp-tools "offers no tools"
+# A call that is not to a fixture tool, or text about one, is no call.
+MCP_OFFER='"tools":[{"name":"mcp__fixture__add"}]'
+MCP_R_OFFER='"tools":[{"type":"namespace","name":"mcp__fixture","tools":[{"type":"function","name":"add"}]}]'
+while IFS='|' read -r mcp_label mcp_body_text; do
+    denies "mcp-tools does not count $mcp_label as a call" \
+        "$(stage "mcp-nocall-$(eff_slug "$mcp_label")" "" "$mcp_body_text")" mcp-tools "was offered but never called"
+done <<ROWS
+text naming the tool|{$MCP_OFFER,"messages":[{"role":"user","content":"use mcp__fixture__add"},{"role":"assistant","content":[{"type":"text","text":"mcp__fixture__add returned 42"}]}]}
+another tool's finished call|{$MCP_OFFER,"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"mcp__fixture__add"}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"42"}]}]}
+another namespace's add|{$MCP_R_OFFER,"input":[{"type":"function_call","call_id":"c1","name":"add","namespace":"functions"},{"type":"function_call_output","call_id":"c1","output":"42"}]}
+an add with no namespace|{$MCP_R_OFFER,"input":[{"type":"function_call","call_id":"c1","name":"add"},{"type":"function_call_output","call_id":"c1","output":"42"}]}
+a script naming the tool|{$MCP_R_OFFER,"input":[{"type":"custom_tool_call","call_id":"c1","name":"exec","input":"tools.mcp__fixture__add({})"},{"type":"custom_tool_call_output","call_id":"c1","output":"42"}]}
+a user turn holding a call block|{$MCP_OFFER,"messages":[{"role":"user","content":[{"type":"tool_use","id":"t1","name":"mcp__fixture__add"}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"42"}]}]}
+ROWS
+denies "mcp-tools does not pair a call and a result that carry no id" \
+    "$(stage mcp-no-id "" "{$MCP_OFFER,\"messages\":[{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"name\":\"mcp__fixture__add\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"content\":\"42\"}]}]}")" \
+    mcp-tools "its result was never sent back"
+denies "mcp-tools gives a reused id to the call it last named" \
+    "$(stage mcp-reused-id "" "{$MCP_OFFER,\"messages\":[{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"mcp__fixture__add\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Bash\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":\"42\"}]}]}")" \
+    mcp-tools "its result was never sent back"
+denies "mcp-tools refuses a finished round trip in a body that offers no fixture tool" \
+    "$(stage mcp-unoffered "" '{"tools":[{"name":"Bash"}],"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"mcp__fixture__add"}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"42"}]}]}')" \
+    mcp-tools "never offered"
+
+# The same shapes with the fixture server's tools absent.
+while IFS='|' read -r mcp_label mcp_body mcp_needle; do
+    denies "mcp-tools refuses $mcp_label" \
+        "$(stage "mcp-no-$(eff_slug "$mcp_label")" "" "$mcp_body")" mcp-tools "$mcp_needle"
+done <<'ROWS'
+a body whose tools are all built-ins|{"tools":[{"name":"Bash"},{"name":"Read"}],"messages":[{"role":"user","content":"add them"}]}|is the fixture MCP server's
+a body that offers no tools at all|{"messages":[{"role":"user","content":"hi"}]}|offers no tools
+a tool only named in the text|{"tools":[{"name":"ToolSearch"}],"messages":[{"role":"user","content":"search for mcp__fixture__add"}]}|is the fixture MCP server's
+another server's tool|{"tools":[{"name":"mcp__other__add"}],"messages":[{"role":"user","content":"add them"}]}|is the fixture MCP server's
+a client's own helper in the server's prefix|{"tools":[{"name":"mcp__fixture__list_resources"}],"messages":[{"role":"user","content":"add them"}]}|is the fixture MCP server's
+a built-in namespace holding an add tool|{"input":[{"type":"additional_tools","tools":[{"type":"namespace","name":"functions","tools":[{"type":"function","name":"add"}]}]},{"role":"user","content":"add them"}]}|is the fixture MCP server's
+the namespace with none of the server's tools|{"tools":[{"type":"namespace","name":"mcp__fixture","tools":[]},{"type":"function","name":"add"}],"input":[{"role":"user","content":"add them"}]}|is the fixture MCP server's
+tools listed in an input item of another type|{"input":[{"type":"message","role":"user","tools":[{"type":"function","name":"mcp__fixture__add"}]}]}|offers no tools
+ROWS
 
 denies "a fixture with no ingress body is refused for mcp-tools" \
     "$pat/tools-no-body" mcp-tools "recorded no ingress body"
@@ -1136,9 +1232,6 @@ eff_denies() {
     else
         echo "PASS: $label"
     fi
-}
-eff_slug() {
-    printf '%s' "$1" | tr -c 'a-z' '-'
 }
 
 # One accepted body per carrier routectl's ingress reads, each under the
@@ -1292,15 +1385,7 @@ cache-breakpoints|openai|*|deny|$(app_line openai "" 0 4)|{"model":"m","messages
 cache-breakpoints|openai-responses|*|deny|$(app_line openai-responses "" 0 0)|{"model":"m","prompt_cache_key":"k","input":[{"role":"user","content":"hi"}]}|want at least 1
 thinking|openai-responses|codex|accept|$(app_line openai-responses "" 0 0)|{"model":"m","reasoning":{"context":"all_turns","effort":"low"},"include":["reasoning.encrypted_content"],"input":[{"role":"user","content":"Reply with the single word acknowledged and nothing else."}]}|
 large-context|openai-responses|codex|deny|$(app_line openai-responses "" 0 0)|{"model":"m","tool_choice":"auto","input":[{"type":"additional_tools","role":"developer","tools":[{"type":"namespace","name":"functions","tools":[{"type":"custom","name":"exec"},{"type":"function","name":"wait"},{"type":"function","name":"request_user_input_async"},{"type":"function","name":"send_message_to_user_async"},{"type":"function","name":"list_agent_models"}]},{"type":"namespace","name":"clock","tools":[{"type":"function","name":"sleep"}]},{"type":"namespace","name":"collaboration","tools":[{"type":"function","name":"followup_task"},{"type":"function","name":"interrupt_agent"},{"type":"function","name":"list_agents"},{"type":"function","name":"send_message"},{"type":"function","name":"spawn_agent"},{"type":"function","name":"wait_agent"}]}]},{"role":"user","content":[{"type":"input_text","text":"Using only the file-reading tool and never a shell command, read every generated filler file in the current directory in full, then quote the first and last row of each one verbatim."}]}]}|non-tool floor
-mcp-tools|*|codex|deny|$(app_line openai-responses "" 0 0)|{"model":"m","tool_choice":"auto","input":[{"type":"additional_tools","role":"developer","tools":[{"type":"namespace","name":"functions","tools":[{"type":"custom","name":"exec"}]}]},{"role":"user","content":"hi"}]}|offers no tools
-mcp-tools|*|pi-anthropic|deny|$(app_line anthropic "" 0 4)|{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":$PI_TOOLS}|server-namespaced
-mcp-tools|*|pi-chat|deny|$(app_line openai "" 0 4)|{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"read"}},{"type":"function","function":{"name":"bash"}}]}|server-namespaced
-mcp-tools|*|pi-responses|deny|$(app_line openai-responses "" 0 4)|{"model":"m","input":[{"role":"user","content":"hi"}],"tools":[{"type":"function","name":"read"},{"type":"function","name":"bash"}]}|server-namespaced
-mcp-tools|*|claude-code|deny|$(app_line anthropic "" 0 2)|{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":[{"name":"Read"},{"name":"Bash"}]}|server-namespaced
-mcp-tools|*|external-agent-cli|deny|$(app_line anthropic "" 0 1)|{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":[{"name":"read_file"}]}|server-namespaced
-mcp-tools|*|hermes-anthropic|deny|$(app_line anthropic "" 0 1)|{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":[{"name":"read_file"}]}|server-namespaced
-mcp-tools|*|hermes-chat|deny|$(app_line openai "" 0 1)|{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"read_file"}}]}|server-namespaced
-mcp-tools|*|hermes-responses|deny|$(app_line openai-responses "" 0 1)|{"model":"m","input":[{"role":"user","content":"hi"}],"tools":[{"type":"function","name":"read_file"}]}|server-namespaced
+mcp-tools|*|external-agent-cli|deny|$(app_line anthropic "" 0 1)|{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":[{"name":"read_file"}]}|is the fixture MCP server's
 ROWS
 )"
 table_keys="$(grep -v '^#' "$APPLICABILITY_TABLE" | grep -v '^$' | cut -f1-3 | tr '\t' '|' | sort)"
@@ -1330,7 +1415,7 @@ done <<<"$app_rows"
 
 # The accepted half: a pair the table does not list is checked. The pi
 # thinking pairs are the ones the dialect-aware predicate reads; Anthropic
-# thinking from any driver; mcp-tools from the one driver that configures a
+# thinking from any driver; mcp-tools from every driver that connects the
 # server; baseline from Claude Code.
 while IFS='|' read -r ok_pattern ok_dialect ok_driver; do
     ok_rc=0
@@ -1341,6 +1426,14 @@ thinking|openai-responses|pi-responses
 thinking|openai|pi-chat
 thinking|anthropic|codex
 mcp-tools|anthropic|claude-code-print
+mcp-tools|anthropic|claude-code
+mcp-tools|openai-responses|codex
+mcp-tools|anthropic|pi-anthropic
+mcp-tools|openai|pi-chat
+mcp-tools|openai-responses|pi-responses
+mcp-tools|anthropic|hermes-anthropic
+mcp-tools|openai|hermes-chat
+mcp-tools|openai-responses|hermes-responses
 baseline|anthropic|claude-code
 baseline|anthropic|claude-code-print
 cache-breakpoints|anthropic|pi-anthropic
@@ -1785,6 +1878,19 @@ print(json.load(sys.stdin)["rc"])
     check "the stub exits on its own once the client closes stdin" "0" "$exit_code"
 fi
 
+# The predicate names the server's tools, and the drivers name the server:
+# both are copies of stub_mcp.py and lib/mcp.sh.
+check "the predicate's MCP tool names are the ones the drivers' server offers" \
+    "$(bash -c 'DRIVERS_DIR="$1"; . "$1/lib/mcp.sh"; printf "mcp__%s" "$DRIVER_MCP_SERVER"' _ "$DRIVERS") add,echo" \
+    "$(python3 -B -c '
+import sys
+sys.path[:0] = [sys.argv[1], sys.argv[1] + "/lib"]
+import stub_mcp, verify_pattern
+served = sorted(t["name"] for t in stub_mcp.TOOLS)
+known = sorted(verify_pattern.MCP_TOOLS)
+print(verify_pattern.MCP_NAMESPACE, ",".join(known) if known == served else f"{known} != {served}")
+' "$DRIVERS")"
+
 # ---------------------------------------------------------------------
 # Part 2: driver hygiene, asserted on the committed files
 # ---------------------------------------------------------------------
@@ -1919,6 +2025,11 @@ check "the run record's basename is non-empty in the driver library" \
 check "the runner reads the same run-record basename the library writes" \
     "$lib_record" "$runner_record"
 
+# The daemon's trace is likewise named by the runner and read by lib/mcp.sh.
+check "the drivers read the trace the runner writes" \
+    "$(sed -n 's|^TRACE="\$RUN/\(.*\)"$|\1|p' "$ROOT/scripts/capture_driver.sh")" \
+    "$(sed -n 's/^DRIVER_TRACE_RECORD="\(.*\)"$/\1/p' "$DRIVERS/lib/mcp.sh")"
+
 # EVERY DRIVER RECORDS ITS OWN BASENAME as the client name. The runner
 # forwards that name as the driver token of the landing key
 # `<lane>/<case>__<driver>__<lane config stem>` and hashes
@@ -1970,10 +2081,10 @@ canned_trace() {
     local structural="kind=\"ingress\" id=\"anthropic\" $fields"
     local structural_out="kind=\"anthropic\" id=\"anthropic-api:anthropic\" $fields"
     cat <<TRACE
-2026-08-26T10:00:00.000000Z TRACE $span:messages{ingress="anthropic"}: $target ingress request body ingress="anthropic" body={"model":"claude-sonnet-4-5"} redact_prompts_enabled=false
-2026-08-26T10:00:00.100000Z TRACE $span:complete_with_options{alias=my-alias}:complete{provider=anthropic:p model=claude-sonnet-4-5}: $target outgoing request body provider_kind="anthropic" provider=p body={"model":"claude-sonnet-4-5"} redact_prompts_enabled=false
-2026-08-26T10:00:00.200000Z TRACE $span: $target upstream success body provider_kind="anthropic" provider=p body={"id":"msg_1"} redact_prompts_enabled=false
-2026-08-26T10:00:00.300000Z TRACE $span: $target egress response body ingress="anthropic" body={"id":"msg_1"} redact_prompts_enabled=false
+2026-08-26T10:00:00.000000Z TRACE $span:messages{ingress="anthropic"}: $target ingress request body ingress="anthropic" body={"model":"claude-sonnet-4-5"}
+2026-08-26T10:00:00.100000Z TRACE $span:complete_with_options{alias=my-alias}:complete{provider=anthropic:p model=claude-sonnet-4-5}: $target outgoing request body provider_kind="anthropic" provider=p body={"model":"claude-sonnet-4-5"}
+2026-08-26T10:00:00.200000Z TRACE $span: $target upstream success body provider_kind="anthropic" provider=p body={"id":"msg_1"}
+2026-08-26T10:00:00.300000Z TRACE $span: $target egress response body ingress="anthropic" body={"id":"msg_1"}
 2026-08-26T10:00:00.010000Z TRACE $span: $target ingress request headers direction="ingress" headers=[["user-agent","claude-cli/9.9.9 (external, cli)"],["content-type","application/json"]]
 2026-08-26T10:00:00.110000Z TRACE $span: $target outgoing request headers direction="outgoing" headers=[["content-type","application/json"]]
 2026-08-26T10:00:00.210000Z TRACE $span: $target upstream response headers direction="upstream" headers=[["content-type","application/json"]]
@@ -2011,10 +2122,10 @@ canned_trace_openai_responses_tools() {
     local structural="kind=\"ingress\" id=\"openai-responses\" $fields"
     local structural_out="kind=\"openai-responses\" id=\"openai-responses:codex\" $fields"
     cat <<TRACE
-2026-08-26T10:00:00.000000Z TRACE $span:messages{ingress="openai-responses"}: $target ingress request body ingress="openai-responses" body=$body redact_prompts_enabled=false
-2026-08-26T10:00:00.100000Z TRACE $span:complete_with_options{alias=my-alias}:complete{provider=codex:p model=gpt-5}: $target outgoing request body provider_kind="openai-responses" provider=p body={"model":"gpt-5"} redact_prompts_enabled=false
-2026-08-26T10:00:00.200000Z TRACE $span: $target upstream success body provider_kind="openai-responses" provider=p body={"id":"resp_1"} redact_prompts_enabled=false
-2026-08-26T10:00:00.300000Z TRACE $span: $target egress response body ingress="openai-responses" body={"id":"resp_1"} redact_prompts_enabled=false
+2026-08-26T10:00:00.000000Z TRACE $span:messages{ingress="openai-responses"}: $target ingress request body ingress="openai-responses" body=$body
+2026-08-26T10:00:00.100000Z TRACE $span:complete_with_options{alias=my-alias}:complete{provider=codex:p model=gpt-5}: $target outgoing request body provider_kind="openai-responses" provider=p body={"model":"gpt-5"}
+2026-08-26T10:00:00.200000Z TRACE $span: $target upstream success body provider_kind="openai-responses" provider=p body={"id":"resp_1"}
+2026-08-26T10:00:00.300000Z TRACE $span: $target egress response body ingress="openai-responses" body={"id":"resp_1"}
 2026-08-26T10:00:00.010000Z TRACE $span: $target ingress request headers direction="ingress" headers=[["user-agent","codex_cli_rs/9.9.9"],["content-type","application/json"]]
 2026-08-26T10:00:00.110000Z TRACE $span: $target outgoing request headers direction="outgoing" headers=[["content-type","application/json"]]
 2026-08-26T10:00:00.210000Z TRACE $span: $target upstream response headers direction="upstream" headers=[["content-type","application/json"]]
@@ -2038,10 +2149,10 @@ canned_trace_openai_chat_tools() {
     local structural="kind=\"ingress\" id=\"openai\" $fields"
     local structural_out="kind=\"openai-compat\" id=\"openai-compat:openai\" $fields"
     cat <<TRACE
-2026-08-26T10:00:00.000000Z TRACE $span:chat_completions{ingress="openai"}: $target ingress request body ingress="openai" body=$body redact_prompts_enabled=false
-2026-08-26T10:00:00.100000Z TRACE $span:complete_with_options{alias=my-alias}:complete{provider=openai:p model=gpt-4o}: $target outgoing request body provider_kind="openai-compat" provider=p body={"model":"gpt-4o"} redact_prompts_enabled=false
-2026-08-26T10:00:00.200000Z TRACE $span: $target upstream success body provider_kind="openai-compat" provider=p body={"id":"chatcmpl_1"} redact_prompts_enabled=false
-2026-08-26T10:00:00.300000Z TRACE $span: $target egress response body ingress="openai" body={"id":"chatcmpl_1"} redact_prompts_enabled=false
+2026-08-26T10:00:00.000000Z TRACE $span:chat_completions{ingress="openai"}: $target ingress request body ingress="openai" body=$body
+2026-08-26T10:00:00.100000Z TRACE $span:complete_with_options{alias=my-alias}:complete{provider=openai:p model=gpt-4o}: $target outgoing request body provider_kind="openai-compat" provider=p body={"model":"gpt-4o"}
+2026-08-26T10:00:00.200000Z TRACE $span: $target upstream success body provider_kind="openai-compat" provider=p body={"id":"chatcmpl_1"}
+2026-08-26T10:00:00.300000Z TRACE $span: $target egress response body ingress="openai" body={"id":"chatcmpl_1"}
 2026-08-26T10:00:00.010000Z TRACE $span: $target ingress request headers direction="ingress" headers=[["user-agent","OpenAI/9.9.9"],["content-type","application/json"]]
 2026-08-26T10:00:00.110000Z TRACE $span: $target outgoing request headers direction="outgoing" headers=[["content-type","application/json"]]
 2026-08-26T10:00:00.210000Z TRACE $span: $target upstream response headers direction="upstream" headers=[["content-type","application/json"]]
@@ -2057,16 +2168,36 @@ canned_trace_thinking() {
     canned_trace | sed 's/thinking_shape=disabled/thinking_shape=enabled:8192/'
 }
 
-# A canned trace whose ingress body offers a server-namespaced tool name
-# alongside a built-in: the shape an `mcp-tools` case claims. The stub
-# client used by driver_run never actually talks to an MCP server, so
-# without this the rig's promotion gate would refuse every mcp-tools run
-# regardless of what the driver wired up on argv.
-canned_trace_mcp_tools() {
-    local body='{"model":"claude-sonnet-4-5","tools":[{"name":"Bash"},{"name":"mcp__fixture__add"}],"messages":[{"role":"user","content":"add them"}]}'
-    canned_trace |
-        sed "s|ingress request body ingress=\"anthropic\" body={\"model\":\"claude-sonnet-4-5\"}|ingress request body ingress=\"anthropic\" body=$body|" |
-        sed 's/tools_len=0/tools_len=2/'
+# The trace on stdin with its ingress request body replaced by `$1`.
+with_ingress_body() {
+    python3 -c '
+import re, sys
+body = sys.argv[1]
+for line in sys.stdin:
+    if "ingress request body ingress=" in line:
+        line = re.sub(r" body=.*", lambda _: f" body={body}", line)
+    sys.stdout.write(line)
+' "$1"
+}
+
+# Canned traces of a session with the fixture MCP server connected, one per
+# shape the drivers' clients send, as far as the stage in `$1` (mcp_body's;
+# a finished round trip by default). The stub clients connect to no server,
+# so the trace is what stands for what the session did.
+canned_trace_mcp_search() {
+    canned_trace | with_ingress_body "$(mcp_body search "${1:-finished}")"
+}
+canned_trace_mcp_messages() {
+    canned_trace | with_ingress_body "$(mcp_body messages "${1:-finished}")"
+}
+canned_trace_mcp_chat() {
+    canned_trace_openai_chat_tools | with_ingress_body "$(mcp_body chat "${1:-finished}")"
+}
+canned_trace_mcp_responses() {
+    canned_trace_openai_responses_tools | with_ingress_body "$(mcp_body responses "${1:-finished}")"
+}
+canned_trace_mcp_codex() {
+    canned_trace_openai_responses_tools | with_ingress_body "$(mcp_body additional "${1:-finished}")"
 }
 
 # A canned trace whose ingress structural line carries cache breakpoints:
@@ -2090,8 +2221,11 @@ assert_trace_replicas "canned_trace_cache_breakpoints replica" cache-breakpoints
     < <(canned_trace_cache_breakpoints) || replica_fails=$((replica_fails + $?))
 assert_trace_replicas "canned_trace_tools replica" - "$VERIFIER" "$EMITTER_SRC" \
     < <(canned_trace_tools) || replica_fails=$((replica_fails + $?))
-assert_trace_replicas "canned_trace_mcp_tools replica" - "$VERIFIER" "$EMITTER_SRC" \
-    < <(canned_trace_mcp_tools) || replica_fails=$((replica_fails + $?))
+for mcp_trace in canned_trace_mcp_search canned_trace_mcp_messages canned_trace_mcp_chat canned_trace_mcp_responses \
+    canned_trace_mcp_codex; do
+    assert_trace_replicas "$mcp_trace replica" - "$VERIFIER" "$EMITTER_SRC" \
+        < <("$mcp_trace") || replica_fails=$((replica_fails + $?))
+done
 assert_trace_replicas "canned_trace_openai_responses_tools replica" - "$VERIFIER" \
     "$EMITTER_SRC" \
     < <(canned_trace_openai_responses_tools) || replica_fails=$((replica_fails + $?))
@@ -2217,9 +2351,10 @@ SH
 # failure propagation is asserted. `STUB_CLIENT_VERSION` empty is how a
 # client that cannot state its version is asserted. `STUB_CLIENT_LEAK_MCP`,
 # when set to a needle, spawns a background process whose cmdline carries
-# that needle and does NOT wait for it -- modeling a client that leaks its
-# MCP stdio child instead of letting it die on exit, which is the one
-# misbehavior the driver's post-run leak check exists to catch.
+# that needle, in a session of its own, and does NOT wait for it -- modeling
+# a client that leaks its MCP stdio child instead of letting it die on exit,
+# which is the one misbehavior the driver's post-run leak check exists to
+# catch. The hermes and pi stubs honor it too.
 # `STUB_CLIENT_HANG`, when set to a needle, makes the client drain stdin and
 # then never exit, running under that needle as its own command line: the
 # shape of an interactive session that outlives its `/exit`. It first
@@ -2243,7 +2378,7 @@ for arg in "$@"; do
     fi
 done
 if [ -n "${STUB_CLIENT_LEAK_MCP:-}" ]; then
-    ( exec -a "$STUB_CLIENT_LEAK_MCP" sleep 30 ) &
+    setsid bash -c 'exec -a "$1" sleep 30' _ "$STUB_CLIENT_LEAK_MCP" </dev/null >/dev/null 2>&1 &
     disown
 fi
 stdin_bytes="$(cat | wc -c | tr -d ' ')"
@@ -2261,6 +2396,7 @@ stdin_bytes="$(cat | wc -c | tr -d ' ')"
     printf 'invocation cwd=%s\n' "$PWD"
     printf 'invocation home=%s\n' "$HOME"
     printf 'invocation shell=%s\n' "${SHELL-unset}"
+    printf 'invocation codex_home=%s\n' "${CODEX_HOME-unset}"
     printf 'invocation notes_alpha=%s\n' "$([ -f notes-alpha.txt ] && echo yes || echo no)"
     printf 'invocation filler=%s\n' "$(ls filler-*.txt 2>/dev/null | wc -l)"
     printf 'invocation filler_max_bytes=%s\n' \
@@ -2337,6 +2473,11 @@ SH
 # Like the generic stub it DRAINS stdin, so the once-per-turn assertion
 # can fail. `STUB_HERMES_NO_SESSION` makes it record no session id, the
 # shape of a turn that left nothing for `-c` to resume.
+# `STUB_HERMES_GATEWAY_MCP`, when set to a needle, makes the first turn leave
+# a process running under it that only `gateway stop` ends: the real client's
+# gateway daemon, not the turn, owns the MCP server.
+# `STUB_HERMES_FIRST_STOP_FAILS` makes the first `gateway stop` of a run fail
+# and stop nothing.
 write_stub_hermes() {
     mkdir -p "$(dirname "$1")"
     cat >"$1" <<'SH'
@@ -2352,6 +2493,14 @@ for arg in "$@"; do
 done
 if [ "${1:-}" = gateway ] && [ "${2:-}" = stop ]; then
     printf 'gateway_stop hermes_home=%s argv=%s\n' "${HERMES_HOME:-}" "$*" >>"$CLIENT_OUT"
+    if [ -n "${STUB_HERMES_FIRST_STOP_FAILS:-}" ] && [ ! -e "$HERMES_HOME/stub-stop-failed" ]; then
+        : >"$HERMES_HOME/stub-stop-failed"
+        exit 1
+    fi
+    if [ -s "$HERMES_HOME/stub-gateway-mcp.pid" ]; then
+        kill "$(cat "$HERMES_HOME/stub-gateway-mcp.pid")"
+        rm -f "$HERMES_HOME/stub-gateway-mcp.pid"
+    fi
     exit "${STUB_HERMES_GATEWAY_STOP_RC:-0}"
 fi
 stdin_bytes="$(cat | wc -c | tr -d ' ')"
@@ -2364,6 +2513,15 @@ for arg in "$@"; do
     [ "$arg" = "-c" ] && resume=yes
     prev="$arg"
 done
+if [ -n "${STUB_CLIENT_LEAK_MCP:-}" ]; then
+    setsid bash -c 'exec -a "$1" sleep 30' _ "$STUB_CLIENT_LEAK_MCP" </dev/null >/dev/null 2>&1 &
+    disown
+fi
+if [ -n "${STUB_HERMES_GATEWAY_MCP:-}" ] && [ ! -s "$HERMES_HOME/stub-gateway-mcp.pid" ]; then
+    setsid bash -c 'printf "%s" "$$" >"$2"; exec -a "$1" sleep 30' _ \
+        "$STUB_HERMES_GATEWAY_MCP" "$HERMES_HOME/stub-gateway-mcp.pid" </dev/null >/dev/null 2>&1 &
+    disown
+fi
 session_file="${HERMES_HOME:-$HOME/.hermes}/stub-last-session"
 {
     printf 'invocation argv=%s\n' "$*"
@@ -2492,6 +2650,10 @@ for arg in "$@"; do
     [ "$arg" = "-c" ] && resume=yes
     prev="$arg"
 done
+if [ -n "${STUB_CLIENT_LEAK_MCP:-}" ]; then
+    setsid bash -c 'exec -a "$1" sleep 30' _ "$STUB_CLIENT_LEAK_MCP" </dev/null >/dev/null 2>&1 &
+    disown
+fi
 agent_dir="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
 cwd_key="$(printf '%s' "$PWD" | sed 's|^/||; s|[/:]|-|g')"
 session_dir="$agent_dir/sessions/--$cwd_key--"
@@ -4706,84 +4868,226 @@ while IFS='|' read -r driver lane ingress nomodel; do
 done <<<"$SWITCH_REFUSED_ROWS"
 unset argv turn1 turn2
 
-# --- mcp-tools: the stdio server reaches the client, and its death is
-# checked rather than assumed ---------------------------------------------
+# --- mcp-tools: every client is handed the server, a session with no
+# finished call to it fails, and its death is checked ----------------------
 
-work="$(make_work)"
-canned_trace_mcp_tools >"$work/canned-trace.log"
-driver_run "$work" claude-code-print.sh mcp-tools-01 || true
-if client_get "$work" argv | sed -n 1p | grep -- '--mcp-config' >/dev/null; then
-    echo "PASS: an mcp-tools case hands the client an mcp-config path"
-else
-    fail "an mcp-tools case did not pass --mcp-config to the client"
-fi
-if client_get "$work" argv | sed -n 1p | grep -- '--strict-mcp-config' >/dev/null; then
-    echo "PASS: an mcp-tools case asks the client to ignore ambient MCP config"
-else
-    fail "an mcp-tools case did not pass --strict-mcp-config to the client"
-fi
-mcp_config_path="$(client_get "$work" argv | head -1 |
-    sed 's/.*--mcp-config \([^ ]*\).*/\1/')"
-if [ -n "$mcp_config_path" ] && [ -f "$mcp_config_path" ] &&
-   grep -qF '"command":"python3"' "$mcp_config_path" &&
-   grep -qF 'stub_mcp.py' "$mcp_config_path"; then
-    echo "PASS: the mcp-config file hands the client the committed stub script"
-else
-    fail "the mcp-config file does not point the client at the committed stub"
-fi
-kept="$(kept_run "$work")"
-[ -n "$kept" ] && rm -rf "$kept"
-rm -rf "$work"
+# What the driver told its client to run, started and asked to add 17 and
+# 25: the config is read where that client reads it, so a config the client
+# could not use answers nothing. Prints `<sum> <exposure>`, the exposure
+# being the client's own setting for declaring the tools to the model.
+# args: <kind: claude|codex|pi|hermes> <kept run> <client.txt>
+mcp_config_probe() {
+    python3 - "$@" <<'PY'
+import json, re, subprocess, sys, tomllib
 
-# The well-behaved leg: the stub client here spawns no MCP child at all, so
-# the driver's leak check must find nothing and let the run finish clean --
-# the paired control for the leak leg below, without which a check that
-# always fires (or never runs) would read the same as one that works.
-work="$(make_work)"
-canned_trace_mcp_tools >"$work/canned-trace.log"
-rc=0
-driver_run "$work" claude-code-print.sh mcp-tools-01 || rc=$?
-if [ "$rc" = 0 ]; then
-    echo "PASS: a well-behaved client leaves no mcp stub process behind"
-else
-    fail "a well-behaved run failed the leak check ($rc): $(tail -n 5 "$work/runner.log")"
-fi
-kept="$(kept_run "$work")"
-[ -n "$kept" ] && rm -rf "$kept"
-rm -rf "$work"
+kind, run, client = sys.argv[1:4]
+argv = next(l for l in open(client, encoding="utf-8") if l.startswith("invocation argv="))
 
-# The leak leg: the stub client models a misbehaving one by spawning a
-# detached process whose cmdline carries the stub script's own path, and
-# not waiting for it -- exactly what a client that failed to reap its MCP
-# child would leave behind. The driver must catch this itself rather than
-# trust the client's exit code, since the client here exits 0.
-work="$(make_work)"
-canned_trace_mcp_tools >"$work/canned-trace.log"
-leak_needle="$work/repo/scripts/drivers/stub_mcp.py"
-rc=0
-STUB_CLIENT_LEAK_MCP="$leak_needle" \
-    driver_run "$work" claude-code-print.sh mcp-tools-01 || rc=$?
-if [ "$rc" != 0 ] &&
-   grep -qF "outlived the client that spawned it" "$work/runner.log"; then
-    echo "PASS: a leaked mcp stub process is caught rather than assumed gone"
-else
-    fail "the driver did not catch a leaked mcp stub process: $(tail -n 5 "$work/runner.log")"
-fi
-# Clean up the leaked process by the exact PID this probe finds -- never a
+
+def load(path):
+    with open(path, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+if kind == "claude":
+    path = re.search(r"--mcp-config (\S+) --strict-mcp-config", argv).group(1)
+    servers, exposure = load(path)["mcpServers"], "client-default"
+elif kind == "codex":
+    config = tomllib.loads("\n".join(re.findall(r"-c (\S+=\S+)", argv)))
+    servers = config["mcp_servers"]
+    exposure = ",".join(config["features"]["code_mode"]["direct_only_tool_namespaces"])
+elif kind == "pi":
+    servers = load(f"{run}/client-home/.pi/agent/mcp.json")["mcpServers"]
+    exposure = servers["fixture"]["exposure"]
+else:
+    config = load(f"{run}/client-home/.hermes/config.yaml")
+    servers, exposure = config["mcp_servers"], "tool_search=" + config["tools"]["tool_search"]["enabled"]
+server = servers["fixture"]
+call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "add", "arguments": {"a": 17, "b": 25}}}
+done = subprocess.run([server["command"], *server["args"]], input=json.dumps(call) + "\n",
+                      capture_output=True, text=True, timeout=10)
+print(json.loads(done.stdout)["result"]["content"][0]["text"], exposure)
+PY
+}
+
+# End a stub's leaked process by the exact PID this probe finds -- never a
 # pattern kill, per the same rule the driver's own check follows.
-leaked_pid=""
-for dir in /proc/[0-9]*; do
-    pid="${dir#/proc/}"
-    [ -r "$dir/cmdline" ] || continue
-    if tr '\0' ' ' <"$dir/cmdline" 2>/dev/null | grep -F -- "$leak_needle" >/dev/null; then
-        leaked_pid="$pid"
-        break
-    fi
+kill_leaked() {
+    local dir
+    for dir in /proc/[0-9]*; do
+        [ -r "$dir/cmdline" ] || continue
+        if tr '\0' ' ' <"$dir/cmdline" 2>/dev/null | grep -F -- "$1" >/dev/null; then
+            kill "${dir#/proc/}" 2>/dev/null || true
+        fi
+    done
+}
+
+# driver | lane | expected ingress | trace using the tool | the same
+# client's trace without it | config kind | the exposure setting
+MCP_ROWS='claude-code.sh|anthropic-api|anthropic|canned_trace_mcp_search|canned_trace_tools|claude|client-default
+claude-code-print.sh|anthropic-api|anthropic|canned_trace_mcp_search|canned_trace_tools|claude|client-default
+codex.sh|openai-responses|openai-responses|canned_trace_mcp_codex|canned_trace_openai_responses_tools|codex|mcp__fixture
+pi-anthropic.sh|anthropic-api|anthropic|canned_trace_mcp_messages|canned_trace_tools|pi|direct
+pi-chat.sh|openai-compat|openai|canned_trace_mcp_chat|canned_trace_openai_chat_tools|pi|direct
+pi-responses.sh|openai-responses|openai-responses|canned_trace_mcp_responses|canned_trace_openai_responses_tools|pi|direct
+hermes-anthropic.sh|anthropic-api|anthropic|canned_trace_mcp_messages|canned_trace_tools|hermes|tool_search=off
+hermes-chat.sh|openai-compat|openai|canned_trace_mcp_chat|canned_trace_openai_chat_tools|hermes|tool_search=off
+hermes-responses.sh|openai-responses|openai-responses|canned_trace_mcp_responses|canned_trace_openai_responses_tools|hermes|tool_search=off'
+check "every driver but the arbitrary-client one has an mcp-tools row" \
+    "$(for driver in "${DRIVER_FILES[@]}"; do basename "$driver"; done | grep -vx external-agent-cli.sh | sort)" \
+    "$(cut -d'|' -f1 <<<"$MCP_ROWS" | sort)"
+
+while IFS='|' read -r driver lane ingress used bare kind exposure; do
+    work="$(make_work)"
+    "$used" >"$work/canned-trace.log"
+    rc=0
+    CODEX_HOME="$work/operator-codex" \
+    DRIVER_LANE="$lane" DRIVER_EXPECTED_INGRESS="$ingress" \
+        driver_run "$work" "$driver" mcp-tools-01 || rc=$?
+    check "$driver: a session that used the MCP tools exits 0" "0" "$rc"
+    kept="$(kept_run "$work")"
+    check "$driver: the client's own config starts the server and add answers" "42 $exposure" \
+        "$(mcp_config_probe "$kind" "$kept" "$work/client.txt" 2>&1 | tail -1)"
+    [ "$driver" != codex.sh ] ||
+        check "$driver: an inherited CODEX_HOME never reaches the client" "unset,unset," \
+            "$(client_get "$work" codex_home | tr '\n' ',')"
+    check "$driver: the session that used them lands a fixture" "yes" \
+        "$([ -f "$(landed_meta "$work" mcp-tools-01 "$driver" "$lane" "$lane")" ] && echo yes || echo no)"
+    [ -n "$kept" ] && rm -rf "$kept"
+    rm -rf "$work"
+
+    # The same session stopped short of each step. The driver itself fails
+    # it and names the step, so the cell's recorded driver exit keeps it from
+    # counting as coverage, and a client that was never connected does not
+    # read like a model that never called the tool.
+    for short in "-|never offered" "offered|was offered but never called" \
+        "called|was called but its result was never sent back"; do
+        work="$(make_work)"
+        if [ "${short%%|*}" = - ]; then "$bare"; else "$used" "${short%%|*}"; fi >"$work/canned-trace.log"
+        rc=0
+        DRIVER_LANE="$lane" DRIVER_EXPECTED_INGRESS="$ingress" \
+            driver_run "$work" "$driver" mcp-tools-01 || rc=$?
+        check "$driver: a session whose MCP tool ${short#*|} fails in the driver, by name" "4:yes" \
+            "$rc:$(grep -F 'no evidence about MCP' "$work/runner.log" | grep -qF "${short#*|}" && echo yes || echo no)"
+        kept="$(kept_run "$work")"
+        [ -n "$kept" ] && rm -rf "$kept"
+        rm -rf "$work"
+    done
+
+    # A client that exits 0 and leaves the server running.
+    work="$(make_work)"
+    "$used" >"$work/canned-trace.log"
+    leak_needle="$work/repo/scripts/drivers/stub_mcp.py"
+    rc=0
+    STUB_CLIENT_LEAK_MCP="$leak_needle" \
+    DRIVER_LANE="$lane" DRIVER_EXPECTED_INGRESS="$ingress" \
+        driver_run "$work" "$driver" mcp-tools-01 || rc=$?
+    check "$driver: a server that outlives its client fails the run, by name" "4:yes" \
+        "$rc:$(grep -qF 'outlived the client that spawned it' "$work/runner.log" && echo yes || echo no)"
+    kill_leaked "$leak_needle"
+    kept="$(kept_run "$work")"
+    [ -n "$kept" ] && rm -rf "$kept"
+    rm -rf "$work"
+
+    # No other case is given the server.
+    work="$(make_work)"
+    "$bare" >"$work/canned-trace.log"
+    DRIVER_LANE="$lane" DRIVER_EXPECTED_INGRESS="$ingress" \
+        driver_run "$work" "$driver" tools-multiturn-01 || true
+    kept="$(kept_run "$work")"
+    check "$driver: a case of another pattern is given no MCP server" "ran:no" \
+        "$([ -n "$(client_get "$work" argv)" ] && echo ran):$(
+            { client_get "$work" argv; cat "$kept"/mcp-config.json "$kept"/client-home/.pi/agent/*.json \
+                "$kept"/client-home/.hermes/config.yaml; } 2>/dev/null | grep -qF stub_mcp.py && echo yes || echo no)"
+    [ -n "$kept" ] && rm -rf "$kept"
+    rm -rf "$work"
+done <<<"$MCP_ROWS"
+
+# hermes's gateway daemon owns the server and outlives each turn, so the
+# driver stops the gateway before it looks for the server.
+for driver in hermes-anthropic.sh hermes-chat.sh; do
+    work="$(make_work)"
+    lane=anthropic-api ingress=anthropic used=canned_trace_mcp_messages
+    [ "$driver" = hermes-anthropic.sh ] || lane=openai-compat ingress=openai used=canned_trace_mcp_chat
+    "$used" >"$work/canned-trace.log"
+    leak_needle="$work/repo/scripts/drivers/stub_mcp.py"
+    rc=0
+    STUB_HERMES_GATEWAY_MCP="$leak_needle" \
+    DRIVER_LANE="$lane" DRIVER_EXPECTED_INGRESS="$ingress" \
+        driver_run "$work" "$driver" mcp-tools-01 || rc=$?
+    check "$driver: a server the gateway owns is gone once the gateway is stopped" "0:1" \
+        "$rc:$(grep -c '^gateway_stop ' "$work/client.txt")"
+    kill_leaked "$leak_needle"
+    kept="$(kept_run "$work")"
+    [ -n "$kept" ] && rm -rf "$kept"
+    rm -rf "$work"
 done
-[ -n "$leaked_pid" ] && kill "$leaked_pid" 2>/dev/null || true
-kept="$(kept_run "$work")"
-[ -n "$kept" ] && rm -rf "$kept"
-rm -rf "$work"
+
+# A stop that leaves the server running fails the run, and the stop stays
+# armed: the one at exit ends the server the first did not.
+for driver in hermes-anthropic.sh hermes-chat.sh; do
+    work="$(make_work)"
+    lane=anthropic-api ingress=anthropic used=canned_trace_mcp_messages
+    [ "$driver" = hermes-anthropic.sh ] || lane=openai-compat ingress=openai used=canned_trace_mcp_chat
+    "$used" >"$work/canned-trace.log"
+    leak_needle="$work/repo/scripts/drivers/stub_mcp.py"
+    rc=0
+    STUB_HERMES_GATEWAY_MCP="$leak_needle" STUB_HERMES_FIRST_STOP_FAILS=1 \
+    DRIVER_LANE="$lane" DRIVER_EXPECTED_INGRESS="$ingress" \
+        driver_run "$work" "$driver" mcp-tools-01 || rc=$?
+    check "$driver: a failed gateway stop fails the run and is retried at exit" "4:yes:2:gone" \
+        "$rc:$(grep -qF 'outlived the client that spawned it' "$work/runner.log" && echo yes || echo no):$(
+            grep -c '^gateway_stop ' "$work/client.txt"):$(
+            . "$DRIVERS/lib/common.sh"; sleep 0.5
+            [ -z "$(driver_processes_matching "$leak_needle")" ] && echo gone || echo running)"
+    kill_leaked "$leak_needle"
+    kept="$(kept_run "$work")"
+    [ -n "$kept" ] && rm -rf "$kept"
+    rm -rf "$work"
+done
+
+# The trace check reads every ingress body of the run and nothing else.
+trace_dir="$(mktemp -d)"
+trace_verdict() {
+    python3 -B "$VERIFIER" --trace "$1" mcp-tools >/dev/null 2>&1
+    echo $?
+}
+{ canned_trace_tools; canned_trace_mcp_messages; canned_trace_tools; } >"$trace_dir/one-of-three.log"
+check "one finished round trip among other requests is enough" "0" "$(trace_verdict "$trace_dir/one-of-three.log")"
+canned_trace_mcp_messages | sed 's/ingress request body ingress="anthropic"/outgoing request body provider_kind="anthropic" provider=p/' \
+    >"$trace_dir/outgoing.log"
+check "a round trip only in routectl's outgoing request does not count" "1" "$(trace_verdict "$trace_dir/outgoing.log")"
+# What may stand after a body. The daemon writes the body as the record's
+# last field, so nothing may: a cut body, a second record run into the first,
+# a field it no longer writes, and its own formatting-failure marker are all
+# lines it did not finish as one request.
+mcp_finished="$(mcp_body messages finished)"
+canned_trace | with_ingress_body "$mcp_finished" >"$trace_dir/whole.log"
+check "a body that ends its line counts" "0" "$(trace_verdict "$trace_dir/whole.log")"
+while IFS='|' read -r tail_label tail_text; do
+    canned_trace | with_ingress_body "$mcp_finished$tail_text" >"$trace_dir/tail.log"
+    check "a body followed by $tail_label does not count" "1" "$(trace_verdict "$trace_dir/tail.log")"
+done <<'ROWS'
+the truncation marker|... [truncated at 64 bytes]
+another record|2026-08-26T10:00:00.1Z TRACE request{}: x
+a stray brace|}
+a field the daemon does not write| redact_prompts_enabled=false
+the formatting-failure marker| [field formatting failed]
+ROWS
+canned_trace | with_ingress_body "${mcp_finished%??????????}... [truncated at 64 bytes]" >"$trace_dir/cut.log"
+check "a body the trace cut short does not count" "1" "$(trace_verdict "$trace_dir/cut.log")"
+canned_trace | with_ingress_body '{"system":"a\u{200b}b\x7f and \\u{200b}",'"${mcp_finished#?}" >"$trace_dir/hidden.log"
+check "a body holding characters the daemon's log escapes still counts" "0" "$(trace_verdict "$trace_dir/hidden.log")"
+# The furthest request names the step a run stopped at, whatever its order.
+{ canned_trace_tools; canned_trace_mcp_messages called; canned_trace_mcp_messages offered; canned_trace_tools; } \
+    >"$trace_dir/furthest.log"
+check "the failure names the furthest step any request reached" "1" \
+    "$(python3 -B "$VERIFIER" --trace "$trace_dir/furthest.log" mcp-tools 2>&1 | grep -c 'its result was never sent back')"
+check "the daemon's writer puts the body last on its line" "body = %truncated, \"ingress request body\" );" \
+    "$(sed -n '/^pub fn trace_ingress_body(/,/^}/p' "$EMITTER_SRC" | sed -n '/body = /,/);/p' | tr -s ' \n' ' ' | sed 's/^ //; s/ $//')"
+check "an absent trace does not count" "1" "$(trace_verdict "$trace_dir/absent.log")"
+rm -rf "$trace_dir"
 
 # --- driver_processes_matching itself: found while alive, gone once dead --
 

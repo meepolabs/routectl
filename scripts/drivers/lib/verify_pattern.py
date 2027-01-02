@@ -48,6 +48,7 @@ Usage:
   verify_pattern.py <fixture-dir> <pattern>
   verify_pattern.py --structural-line <pattern>   # line on stdin
   verify_pattern.py --applies <pattern> <dialect> <driver>
+  verify_pattern.py --trace <trace> mcp-tools
 
 The second mode exists for the shared classification set that the Rust
 reference logic reads from the same file: a classification record is one
@@ -59,6 +60,12 @@ The third mode reads pattern_applicability.tsv beside this file: the
 show the pattern, each with its reason. capture_driver.sh asks it before
 the capture rig runs and records a listed combination as not checked
 rather than as refused.
+
+The fourth mode reads every ingress request body the daemon traced in a run
+and asks whether ANY of them exhibits the pattern. A driver runs it on an
+mcp-tools case once its client has ended, and its reason names the step the
+run stopped at: the fixture tool never offered, never called, or its result
+never sent back.
 
 Exit codes: 0 the fixture exhibits the pattern (`--applies`: the pattern
 can appear on that dialect from that driver), 1 it does not (reason on
@@ -156,6 +163,19 @@ APPLICABILITY_FILE = os.path.join(HERE, "pattern_applicability.tsv")
 APPLICABILITY_FIELDS = 4
 ANY = "*"
 NOT_APPLICABLE = 4
+
+# The MCP server every driver hands its client on an mcp-tools case, and the
+# tools stub_mcp.py serves; scripts/drivers.test.sh holds both against the
+# server and lib/mcp.sh. A client prefixes the server's name the same way
+# whether it puts it in the tool's name or in a namespace around the tools.
+MCP_NAMESPACE = "mcp__fixture"
+MCP_TOOLS = ("add", "echo")
+MCP_TOOL_NAMES = tuple(f"{MCP_NAMESPACE}__{tool}" for tool in MCP_TOOLS)
+
+# The Responses spellings of a tool group, and of the input item that
+# declares tools outside the top-level `tools` list.
+NAMESPACE_TYPE = "namespace"
+ADDITIONAL_TOOLS_TYPE = "additional_tools"
 
 # The effort value that asks for no reasoning on the OpenAI dialects.
 INACTIVE_EFFORTS = ("none",)
@@ -408,58 +428,135 @@ def _tool_use_multiturn(fixture_dir):
     raise PatternError(f"no {turns_key} turn carries a tool-call")
 
 
-def _offered_tool_names(body):
-    """Every tool name the ingress body offers, across dialects.
+def _offered_tools(body):
+    """Every tool the ingress body offers, as (namespace or None, name).
 
     The Anthropic and Responses shapes spell an offered tool as
     `{"name": ...}` directly; the chat-completions shape nests it under
-    `{"type": "function", "function": {"name": ...}}`. Reads whichever
-    shape is present rather than gating on a recorded dialect claim, for
-    the same reason `_turn_list` does.
+    `{"type": "function", "function": {"name": ...}}`. A Responses body can
+    also group tools as `{"type": "namespace", "name": ..., "tools": [...]}`,
+    and can declare its tools in an `additional_tools` input item instead of
+    the top-level list. Reads whichever shape is present rather than gating
+    on a recorded dialect claim, for the same reason `_turn_list` does.
     """
-    tools = body.get("tools")
-    if not isinstance(tools, list):
+    declared = [body.get("tools")]
+    items = body.get(RESPONSES_TURNS_KEY)
+    for item in items if isinstance(items, list) else ():
+        if isinstance(item, dict) and item.get("type") == ADDITIONAL_TOOLS_TYPE:
+            declared.append(item.get("tools"))
+    offered = []
+    for tools in declared:
+        for entry in _dicts(tools):
+            if entry.get("type") == NAMESPACE_TYPE:
+                offered += [(entry.get("name"), _tool_name(tool)) for tool in _dicts(entry.get("tools"))]
+            else:
+                offered.append((None, _tool_name(entry)))
+    return [(namespace, name) for namespace, name in offered if name is not None]
+
+
+def _dicts(value):
+    return [entry for entry in value if isinstance(entry, dict)] if isinstance(value, list) else []
+
+
+def _tool_name(entry):
+    name = entry.get("name")
+    if isinstance(name, str):
+        return name
+    function = entry.get("function")
+    if isinstance(function, dict) and isinstance(function.get("name"), str):
+        return function["name"]
+    return None
+
+
+def _is_fixture_mcp_tool(namespace, name):
+    """Whether an offered or called tool is one of the fixture MCP server's.
+
+    Keyed on the server's own tools, never on a count: a tools-enabled
+    request offers its built-ins whether or not a server is connected, and a
+    client can offer another MCP server's tools, or MCP helper tools of its
+    own, with the fixture server absent.
+    """
+    if namespace is None:
+        return name in MCP_TOOL_NAMES
+    return namespace == MCP_NAMESPACE and name in MCP_TOOLS
+
+
+class McpStepError(PatternError):
+    """A body that stops short of a finished fixture-tool call. `step` counts
+    the steps it did show, so a run is reported by its furthest request."""
+
+    def __init__(self, step, message):
+        super().__init__(message)
+        self.step = step
+
+
+def _require_mcp_offered(body):
+    offered = _offered_tools(body)
+    if any(_is_fixture_mcp_tool(namespace, name) for namespace, name in offered):
+        return
+    if not offered:
+        why = "the ingress body offers no tools"
+    else:
+        names = [name if namespace is None else f"{namespace}/{name}" for namespace, name in offered]
+        why = (
+            f"no offered tool is the fixture MCP server's ({', '.join(MCP_TOOL_NAMES)}); "
+            f"offered names: {names!r}"
+        )
+    raise McpStepError(0, f"the fixture MCP tools were never offered: {why}")
+
+
+def _tool_calls(turn):
+    """The tool calls `turn` makes, as (id, namespace or None, name)."""
+    if turn.get("type") == "function_call":
+        return [(turn.get("call_id"), turn.get("namespace"), turn.get("name"))]
+    if turn.get("role") != "assistant":
         return []
-    names = []
-    for entry in tools:
-        if not isinstance(entry, dict):
-            continue
-        name = entry.get("name")
-        if isinstance(name, str):
-            names.append(name)
-            continue
-        function = entry.get("function")
-        if isinstance(function, dict) and isinstance(function.get("name"), str):
-            names.append(function["name"])
-    return names
+    return [
+        (block.get("id"), None, block.get("name"))
+        for block in _content_blocks(turn)
+        if block.get("type") == "tool_use"
+    ] + [(call.get("id"), None, _tool_name(call)) for call in _dicts(turn.get("tool_calls"))]
 
 
-def _is_namespaced_mcp_tool_name(name):
-    """Whether `name` is in the server-namespaced MCP shape
-    `mcp__<server>__<tool>`, as observed on the wire for a client
-    configured with `--mcp-config`.
+def _answered_call_ids(turn):
+    """The ids of the tool calls whose results `turn` carries."""
+    if turn.get("type") == "function_call_output":
+        return [turn.get("call_id")]
+    if turn.get("role") == "tool":
+        return [turn.get("tool_call_id")]
+    return [block.get("tool_use_id") for block in _content_blocks(turn) if block.get("type") == "tool_result"]
 
-    Keyed on SHAPE, never on a count: a tools-enabled request offers its
-    built-ins on every request once tools are permitted, so a count or a
-    bare presence-of-tools check would be satisfied by a fixture that never
-    configured an MCP server at all.
+
+def _body_round_trips_mcp_tool(body):
+    """A fixture tool is offered, called, and that call's result sent back.
+
+    One body decides all three: these clients resend the whole history, so
+    the request that carries a result also carries the call it answers. The
+    two are paired by id, in order; an id used again belongs to its latest
+    call, and a call with no id pairs with nothing.
     """
-    if not isinstance(name, str):
-        return False
-    parts = name.split("__")
-    return len(parts) >= 3 and parts[0] == "mcp" and all(parts[1:])
+    _require_mcp_offered(body)
+    turns, _ = _turn_list(body)
+    fixture_ids, called = set(), False
+    for turn in _dicts(turns):
+        if any(isinstance(answered, str) and answered in fixture_ids for answered in _answered_call_ids(turn)):
+            return
+        for call_id, namespace, name in _tool_calls(turn):
+            is_fixture = _is_fixture_mcp_tool(namespace, name)
+            called = called or is_fixture
+            if not isinstance(call_id, str):
+                continue
+            if is_fixture:
+                fixture_ids.add(call_id)
+            else:
+                fixture_ids.discard(call_id)
+    if called:
+        raise McpStepError(2, "a fixture MCP tool was called but its result was never sent back")
+    raise McpStepError(1, "a fixture MCP tool was offered but never called")
 
 
 def _mcp_tools(fixture_dir):
-    names = _offered_tool_names(_read_ingress_body(fixture_dir))
-    if not names:
-        raise PatternError("the ingress body offers no tools")
-    if any(_is_namespaced_mcp_tool_name(name) for name in names):
-        return
-    raise PatternError(
-        "no offered tool name is server-namespaced (mcp__<server>__<tool>); "
-        f"offered names: {names!r}"
-    )
+    _body_round_trips_mcp_tool(_read_ingress_body(fixture_dir))
 
 
 def _non_tool_body_text(body):
@@ -699,6 +796,11 @@ PREDICATES = {
 # --- END PREDICATES ---
 
 
+# The patterns one request body decides, for a caller that holds a trace
+# rather than a fixture.
+BODY_PREDICATES = {"mcp-tools": _body_round_trips_mcp_tool}
+
+
 def applicability_rows(path=APPLICABILITY_FILE):
     """Every (pattern, dialect, driver, reason) row of the table. A row that
     names no known pattern, has the wrong field count, or gives no reason is
@@ -761,6 +863,62 @@ def verify_structural_line(line, pattern):
     predicate(line)
 
 
+# The daemon's log writer (write_escaped in crates/routectl-cli/src/log_sink.rs)
+# spells a hidden character as `\u{N}` or `\xNN`, neither a JSON escape. A
+# JSON-escaped backslash is matched first so text after one is left alone.
+LOG_ESCAPE = re.compile(r"\\(?:\\|u\{[0-9a-f]+\}|x[0-9a-f]{2})")
+
+
+def _without_log_escapes(text):
+    return LOG_ESCAPE.sub(lambda m: m.group() if m.group() == "\\\\" else "?", text)
+
+
+def _trace_ingress_bodies(trace):
+    """Every ingress request body the daemon traced, parsed.
+
+    The daemon writes the body as the line's last field and nothing after it
+    (trace_ingress_body in crates/routectl-core/src/log_safe.rs), so a line
+    that goes on past one whole JSON object, a truncation marker included, is
+    not a body it finished: it is left out and shows nothing."""
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import cell_evidence
+
+    decoder = json.JSONDecoder()
+    try:
+        with open(trace, encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                text = cell_evidence.ingress_body_text(line)
+                if text is None:
+                    continue
+                text = _without_log_escapes(text.removesuffix("\n"))
+                try:
+                    body, end = decoder.raw_decode(text)
+                except ValueError:
+                    continue
+                if end == len(text) and isinstance(body, dict):
+                    yield body
+    except OSError as exc:
+        raise PatternError(f"unreadable trace: {exc}") from exc
+
+
+def verify_trace(trace, pattern):
+    """Raise PatternError unless some traced ingress body exhibits `pattern`;
+    the reason is that of the request that came furthest."""
+    predicate = BODY_PREDICATES.get(pattern)
+    if predicate is None:
+        raise PatternError(f"{pattern!r} is not decided by a request body alone")
+    furthest = PatternError("the trace holds no ingress request body")
+    for body in _trace_ingress_bodies(trace):
+        try:
+            predicate(body)
+            return
+        except PatternError as exc:
+            if getattr(exc, "step", 0) >= getattr(furthest, "step", 0):
+                furthest = exc
+    raise furthest
+
+
 def _applies_main(pattern, dialect, driver):
     try:
         reason = not_applicable_reason(pattern, dialect, driver, applicability_rows())
@@ -776,12 +934,15 @@ def _applies_main(pattern, dialect, driver):
 def main(argv):
     if len(argv) == 4 and argv[0] == "--applies":
         return _applies_main(*argv[1:])
+    trace_mode = len(argv) == 3 and argv[0] == "--trace"
     structural_mode = len(argv) == 2 and argv[0] == "--structural-line"
-    if not structural_mode and len(argv) != 2:
+    if not trace_mode and not structural_mode and len(argv) != 2:
         print(__doc__, file=sys.stderr)
         return 2
 
-    if structural_mode:
+    if trace_mode:
+        target, pattern = argv[1:]
+    elif structural_mode:
         pattern = argv[1]
         target = "the structural line on stdin"
     else:
@@ -790,6 +951,8 @@ def main(argv):
     try:
         if structural_mode:
             verify_structural_line(sys.stdin.read(), pattern)
+        elif trace_mode:
+            verify_trace(target, pattern)
         else:
             verify(target, pattern)
     except PatternError as exc:

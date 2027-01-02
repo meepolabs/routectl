@@ -26,7 +26,7 @@ per-harness files small enough for the rule to stay affordable.
 | `hermes-anthropic.sh` | `hermes` from PATH | Expected ingress `anthropic`. Names the flags (`-z`, `-c`, `-m`, `--provider anthropic`) and execs `external-agent-cli.sh`, which owns the `ANTHROPIC_BASE_URL` carrier |
 | `hermes-responses.sh` | `hermes` from PATH | Expected ingress `openai-responses`. Owns its carrier: a custom provider with `api_mode: codex_responses` in a config written under the run's HOME |
 | `hermes-chat.sh` | `hermes` from PATH | Expected ingress `openai`. Same carrier as the responses driver, with `api_mode: chat_completions` |
-| `pi-anthropic.sh` | `pi` from PATH | Expected ingress `anthropic`. Writes `providers.anthropic.baseUrl` into `models.json` (pi ignores `ANTHROPIC_BASE_URL`), names the flags (`-p`, `-c`, `--model`, `--thinking`, `--provider anthropic`), and execs `external-agent-cli.sh` with `lib/pi-continue-guard.sh` as its client |
+| `pi-anthropic.sh` | `pi` from PATH | Expected ingress `anthropic`. Writes `providers.anthropic.baseUrl` into `models.json` (pi ignores `ANTHROPIC_BASE_URL`), names the flags (`-p`, `-c`, `--model`, `--thinking`, `--provider anthropic`), and runs `external-agent-cli.sh` with `lib/pi-continue-guard.sh` as its client |
 | `pi-responses.sh` | `pi` from PATH | Expected ingress `openai-responses`. Owns its carrier: a `models.json` custom provider with `api: openai-responses` |
 | `pi-chat.sh` | `pi` from PATH | Expected ingress `openai`. Same carrier as the responses driver, with `api: openai-completions` |
 
@@ -140,13 +140,41 @@ env-check and lands a fixture that is evidence for the wrong dialect. That
 is also why a client whose dialect differs earns its own driver file rather
 than a flag on an existing one.
 
+## The MCP server
+
+On an `mcp-tools` case every driver but a direct `external-agent-cli.sh`
+run connects its client to [stub_mcp.py](stub_mcp.py), a stdio server named
+`fixture` with two tools, `add` and `echo`. [lib/mcp.sh](lib/mcp.sh) holds
+what they share; each client learns of the server its own way, inside the
+run workspace:
+
+| Client | Where the server is named | How its tools reach the model |
+|---|---|---|
+| Claude Code | `--mcp-config <file> --strict-mcp-config` | The client's default: a tool is offered (`mcp__fixture__add`) in the requests after the model loads it with ToolSearch |
+| codex | `-c mcp_servers.fixture.*` | `features.code_mode.direct_only_tool_namespaces` declares an `mcp__fixture` namespace holding `add` and `echo`; without it a code-mode model reaches them only inside `exec` scripts. `CODEX_HOME` is unset |
+| pi | `mcp.json` beside `models.json` | `exposure: direct` declares `mcp__fixture__add`; the default keeps it behind the codemode tool |
+| hermes | `mcp_servers` in `config.yaml` | `tools.tool_search.enabled: "off"` declares `mcp__fixture__add`; the default keeps it behind a search tool. Needs the image's hermes to carry its `mcp` extra |
+
+Once the client has ended, the driver fails the run when the server is
+still running, and when no request in the daemon's trace shows all three
+steps: one of the server's tools offered, a call to one, and that call's
+result sent back, matched by the call's id. A client that never connected,
+or a model that never called the tool, still ends its session normally, and
+the failure is what keeps such a cell from counting as MCP coverage. It
+names the missing step (`never offered`, `offered but never called`, `called
+but its result was never sent back`), so the two read differently. A Claude
+Code model that never ran ToolSearch reads as `never offered`. hermes's
+gateway daemon owns its server, so the hermes drivers stop the gateway
+first.
+
 ## A pattern a driver's client cannot show is not checked
 
 A case names a wire pattern, and some (pattern, dialect, driver)
 combinations can never carry it: `baseline` and `cache-breakpoints` are
 Anthropic shapes, pi sends adaptive thinking and cache markers whatever its
-settings, codex sends a reasoning effort on every request, and no driver but
-`claude-code-print.sh` gives its client an MCP server.
+settings, codex sends a reasoning effort on every request, and
+`external-agent-cli.sh` run directly cannot give an arbitrary client an MCP
+server.
 [lib/pattern_applicability.tsv](lib/pattern_applicability.tsv) lists each
 one with its reason, and the runner skips the capture rig for a listed
 combination on a run whose trace shows only the expected dialect, recording

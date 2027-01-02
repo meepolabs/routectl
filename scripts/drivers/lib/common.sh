@@ -31,6 +31,9 @@ VALIDATE_CASE="$DRIVERS_DIR/lib/validate_case.py"
 # asserts the two spellings agree).
 DRIVER_CLIENT_RECORD="client.txt"
 
+# shellcheck source=scripts/drivers/lib/mcp.sh
+. "$DRIVERS_DIR/lib/mcp.sh"
+
 driver_die() {
   echo "driver: $1" >&2
   exit "${2:-1}"

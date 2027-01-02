@@ -131,6 +131,16 @@ with open(path, "w", encoding="utf-8") as fh:
 PY
 }
 
+# Write $PI_CODING_AGENT_DIR/mcp.json on an mcp-tools case. pi's default
+# exposure keeps MCP tools behind its codemode tool and off the wire;
+# `direct` declares them like built-in tools, and makes the first prompt
+# wait for the server.
+# args: <case-file>
+pi_write_mcp() {
+  driver_case_wants_mcp "$1" || return 0
+  driver_write_mcp_servers "$PI_CODING_AGENT_DIR/mcp.json" direct
+}
+
 # Whether pi has recorded a session `-c` could resume. pi writes a session
 # file only once the conversation holds a message, under
 # $PI_CODING_AGENT_DIR/sessions/<encoded cwd>/; the run has one cwd.
@@ -164,6 +174,7 @@ pi_prepare_custom_provider() {
   pi_use_run_home
   pi_write_models "$case_file" "$PI_PROVIDER_NAME" "$ROUTECTL_BASE_URL/v1" "$api"
   pi_write_settings "$case_file"
+  pi_write_mcp "$case_file"
   # shellcheck disable=SC2034 # read by the sourcing driver
   PI_CASE_FILE="$case_file"
 }
@@ -209,6 +220,8 @@ pi_run_turns() {
   done < <(driver_case_turns "$case_file")
 
   [ "$turn" -gt 0 ] || driver_die "case '$ROUTECTL_FIXTURE_CASE_ID' yielded no turns" 1
+
+  driver_check_mcp_session "$case_file"
 
   echo "driver: $name case=$ROUTECTL_FIXTURE_CASE_ID mode=$ROUTECTL_FIXTURE_CONNECTION_MODE turns=$turn"
 }

@@ -1499,9 +1499,16 @@ client sends, not the provider dialect the request is translated into.
 `baseline`, `thinking`, and `cache-breakpoints` read the ingress structural
 summary line from `structural.txt`; `tool-use-multiturn`, `large-context`,
 `mcp-tools`, `effort` and `model-switch` read `ingress_request.json` (a
-resent tool-call / result pair, a body floor, an offered tool name in the
-server-namespaced `mcp__<server>__<tool>` shape, an effort level, and a
+resent tool-call / result pair, a body floor, a finished call to the
+drivers' own MCP server, an effort level, and a
 `switch-target` model request that carries an earlier assistant turn).
+`mcp-tools` needs one of the server's tools offered, a call to one, and that
+call's result, matched by the call's id; being offered is not enough, and a
+tool search or another tool's call does not count. It accepts the tools as
+`mcp__fixture__add` / `mcp__fixture__echo` in any dialect's tool list, or as
+`add` / `echo` inside an `mcp__fixture` namespace, which codex puts in the
+top-level list or in an `additional_tools` input item; codex's call names
+`add` and carries the namespace beside it.
 `effort` also reads `meta.json`: the level the body must carry is the
 `knobs.effort` of the case its `case_id` names, and a fixture with no
 `case_id`, or a case whose `effort` is null, is refused. The body's level
@@ -1574,7 +1581,10 @@ a harness this box cannot drive has NO file, because a dead branch still
 reads as coverage and a harness whose name cannot be committed could not be
 driven at all if the enumeration lived in tracked content. Shared behavior
 (reading the case, seeding the throwaway cwd, the daemon precondition, the
-client-version read) lives in `scripts/drivers/lib/common.sh`.
+client-version read) lives in `scripts/drivers/lib/common.sh`, and the MCP
+server of an `mcp-tools` case, with the checks that it was used and is
+gone, in `scripts/drivers/lib/mcp.sh` (see
+[scripts/drivers/README.md](../scripts/drivers/README.md) "The MCP server").
 
 | Driver | Client | Selected by |
 |---|---|---|
