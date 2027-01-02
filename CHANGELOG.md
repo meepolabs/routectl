@@ -125,11 +125,11 @@ standalone release tags; their changes are folded into the 0.4.0 and
   stored the client. This grouping reads more of the usage database than the others, so over a very large history it
   can run out of time on the dashboard. A Traffic read that runs out of time now says that it is retrying and suggests
   a shorter range.
-- **The Models tab marks models with active restrictions.** A model shows `Restrictions` beside its state when a rule
-  in force keeps a request from getting one of its capabilities as asked: a refusal routectl learned and acts on, an
-  `unsupported` override, or a shipped default. Bedrock models normally show it, because three beta flags are
-  withheld there by default. Each capability on `/status/models` gains `restricted`. For Rust users,
-  `routectl_router` gains `dispatch_carries_out`.
+- **The Models tab marks models with active restrictions.** A model shows `Restrictions` beside its state when a
+  refusal routectl learned and acts on, or an `unsupported` override you set, keeps a request from getting one of its
+  capabilities as asked. Shipped defaults are not counted, so a Bedrock model does not show it for the three beta
+  flags withheld there by default; the model's detail pane lists those. Each capability on `/status/models` gains
+  `restricted`, and the panel is now schema 3. For Rust users, `routectl_router` gains `dispatch_carries_out`.
 - **The dashboard shows cancelled and disconnected requests without opening a row.** Under the Requests figure, on Now
   and on each Traffic row, a line counts the requests whose client disconnected and another the cancelled ones, each
   only when there were any. The error rate still leaves both out.
@@ -170,6 +170,14 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Changed
 
+- **The shipped price table is from 2027-01-01.** Models released since 2026-11-09, such as `claude-opus-5-6`,
+  `claude-sonnet-5-6`, `gpt-6.2-astra` and `gpt-6.2-sol`, now have a price without a refresh. Models the source no
+  longer lists, such as `claude-sonnet-4-5` on Anthropic's API and `gpt-5`, have no estimated cost, past usage
+  included: they show `n/a`, not 0, unless you set `[models.X.pricing]` or a `prices.json` you refreshed earlier still
+  lists them.
+- **The example config, the setup guides and the hints of `routectl init` name current models.** The example's Bedrock
+  models are Claude Sonnet 5.6 and Haiku 5.5, which take every effort level. Model names that match no alias there now
+  go to `codex-fast` (`gpt-6.2-sol`), because not every ChatGPT account has the model behind `codex-deep`.
 - **The top of the dashboard's Doctor tab has one order.** It reads from what needs attention through the findings to
   one report card with one fact per row, then the problem list. "Nothing needs attention now." stands where a bare 0
   stood above a count of routectl's own errors, and that count now says that it is of entries since the start. When not
