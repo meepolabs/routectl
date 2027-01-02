@@ -201,6 +201,9 @@ RUN mkdir -p /opt/node \
 # tree, verifying every tarball against the lock's integrity record. A
 # registry install of the bare package would resolve its ranged transitive
 # dependencies live, so two builds of one pin could carry different code.
+# The override in pi/package.json installs a fixed minimatch package in place
+# of the one pi pins; the pi CLI bundle carries its own copy. Drop the
+# override once pi's own release depends on a fixed minimatch.
 # build.sh reads PI_VERSION out of that lock and passes it here only so the
 # smoke test below can check what the lock installed; it selects nothing. It
 # has no default here: the lock is its one record, and a build that does not
